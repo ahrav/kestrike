@@ -69,9 +69,9 @@ impl Request {
 pub(super) enum Form {
     /// A measuring driver's file, form 2, with its header's word on the driver's build:
     /// whether the driver ran with debug assertions on. A run whose word is `true` is a
-    /// rehearsal: the driver
-    /// regenerates and compares each hit's bytes as it drives, a development build slows that
-    /// work many times over, and no figure of such a run is a figure of the kind.
+    /// rehearsal: the driver compares each hit's bytes as it drives and generates the content
+    /// it compares with, a development build slows that work, and no figure of such a run is
+    /// a figure of the kind.
     Driven { debug_assertions: bool },
     /// The file of the open-loop hit gate's client cell, with the request slots its header
     /// states. Such a run opens no phase, and each of its requests is a steady GET.
@@ -114,9 +114,10 @@ impl Run {
 
 /// `dividend` divided by `divisor`, rounded down to a thousandth, as a JSON number of at most
 /// three decimals, and `None` where `divisor` is 0. A phase's mean count of requests in flight
-/// is its microseconds in flight over its span, and the least mean a throughput line asks is a
-/// count of twentieths of the concurrency over 20. A whole count of twentieths is a whole count
-/// of thousandths, so a mean reads under that bound exactly where it stands under it.
+/// is its microseconds in flight over its span, and the least mean a throughput line asks is
+/// 19 times the concurrency over 20, a whole count of twentieths. A whole count of twentieths
+/// is a whole count of thousandths, so a mean reads under that bound exactly where it stands
+/// under it.
 ///
 /// `dividend` times 1,000 stands in 128 bits: both callers give the microseconds in flight of
 /// one phase, as [`Run::flown_us`] bounds them, or 19 times a concurrency.

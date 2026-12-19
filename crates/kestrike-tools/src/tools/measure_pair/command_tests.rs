@@ -149,9 +149,11 @@ fn a_driver_s_file_ended_by_a_failed_line_prints_no_line_and_names_it() {
 /// A driver's file states its driver's build, and a run on a build with debug assertions is a
 /// rehearsal. From the fixture, whose header states `false`, the command prints the kind's seven
 /// lines. From the same rows under a header that states `true` it prints no latency line and no
-/// throughput line and gives one note, at exit 0, and its record states the header's word and
-/// the same counts as the other file's. From the same rows under a header without the member it
-/// prints no line, exits 1 with the member's name and creates no record.
+/// throughput line and gives one note, at exit 0, and its record is the other file's but for
+/// the header's word. Beside a targets file of two rows or of none it gives that one note alone
+/// as well. A rehearsal is read as any file is: one whose header names another workload file's
+/// digest is refused at exit 1 and creates no record. From the same rows under a header without
+/// the member the command prints no line, exits 1 with the member's name and creates no record.
 #[test]
 fn a_driver_s_file_gives_its_lines_by_the_build_its_header_states() {
     let desk = Desk::new();
@@ -163,7 +165,7 @@ fn a_driver_s_file_gives_its_lines_by_the_build_its_header_states() {
         lines[0] = driver[0].replace(stated, to);
         lines
     };
-    let (printed, kept) = recorded(&desk, &driver, "release.json");
+    let (printed, mut kept) = recorded(&desk, &driver, "release.json");
     assert_eq!(targets(&printed.out), kind_rows(&ROWS));
     assert_eq!(held(&kept, &["debug_assertions"]), "false");
 
@@ -174,19 +176,33 @@ fn a_driver_s_file_gives_its_lines_by_the_build_its_header_states() {
                 of the kind: the file gives no latency line and no throughput line";
     assert_eq!(ended.err, [note]);
     assert_eq!(ended, desk.lines(&debug, &[]), "without --record");
-    assert_eq!(held(&record, &["debug_assertions"]), "true");
-    let Value::Object(members) = &kept else {
+    let Value::Object(members) = &mut kept else {
         panic!("{kept:?} is no object");
     };
-    #[rustfmt::skip]
-    let counts = [
-        "form", "workload_sha256", "seed", "zero_unix_us", "outcomes", "owners", "sizes",
-        "expected", "lag_us", "rates", "in_flight", "in_flight_most", "in_flight_mean",
-    ];
-    assert_eq!(members.len(), counts.len() + 1, "the record's members");
-    for name in counts {
-        assert_eq!(held(&record, &[name]), held(&kept, &[name]), "{name}");
+    assert_eq!(members.len(), 14, "the record's members");
+    *members.get_mut("debug_assertions").expect("the member") = Value::Bool(true);
+    assert_eq!(record, kept, "the rehearsal's record");
+    let two =
+        r#"{"kind":"io2","targets":[{"id":"io2.hit-latency-p99"},{"id":"io2.fill-throughput"}]}"#;
+    for (name, targets) in [
+        ("two.json", two),
+        ("none.json", r#"{"kind":"io2","targets":[]}"#),
+    ] {
+        let path = desk.put(name, targets);
+        let beside = desk.lines(&debug, &["--targets", path.to_str().expect("UTF-8")]);
+        assert_eq!(beside, ended, "beside {name}");
     }
+
+    let digest = "\"workload_sha256\":\"";
+    let at = debug[0].find(digest).expect("the header's digest") + digest.len();
+    let mut other = debug.clone();
+    let turned = if &debug[0][at..=at] == "0" { "1" } else { "0" };
+    other[0].replace_range(at..=at, turned);
+    let ended = desk.lines(&other, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let refusal = "the header names another workload file's digest";
+    assert!(ended.err[0].ends_with(refusal), "{:?}", ended.err);
+    desk.unrecorded(&text(&other), &ended);
 
     let bare = headed("}");
     let ended = desk.lines(&bare, &[]);

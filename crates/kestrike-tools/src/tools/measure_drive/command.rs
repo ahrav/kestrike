@@ -14,6 +14,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::os::fd::AsFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use super::NAME;
@@ -43,7 +44,8 @@ stand-in is an in-memory store that admits every request, answers it at the next
 of 1,000 microseconds on its own clock, names the owner 0 and reads the wall clock as 0; it keeps
 every object of the run in memory. The driver writes the rows of a phase when the phase closes, so
 a dry run also holds, until its saturation phase closes, one row for each request of that phase: on
-the stand-in that is concurrency * 1,000 * saturation_s rows.
+the stand-in that is concurrency * 1,000 * saturation_s rows. The samples file is created with the
+mode 0644 at most, so that no group and no other account can write it.
 A workload file and a plan are read up to 1 MiB and a tape up to 4 GiB.
 Exit 0 where the plan is printed or the samples file closed. Exit 1 where the driver stopped ahead
 of the closing line or the samples file did not take every byte, with the samples file left as the
@@ -119,9 +121,11 @@ pub(super) fn dry(plan: &Path, tape: &Path, samples: &Path) -> Result<(), (u8, S
     let plan_read = plan_read.map_err(|reason| refused(plan, reason))?;
     let tape_read = text(tape, TAPE_MAX_BYTES).and_then(|text| Tape::read(&text, plan_read));
     let tape_read = tape_read.map_err(|reason| refused(tape, reason))?;
+    // The open asks for no write bit of the group or of others, less what the umask takes.
     let created = OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(0o644)
         .open(samples);
     let out = BufWriter::new(created.map_err(|error| refused(samples, error.to_string()))?);
     let driven = drive(

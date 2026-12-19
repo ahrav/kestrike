@@ -40,16 +40,28 @@ fn a_reused_buffer_grows_to_exactly_a_longer_content_s_words_and_holds_a_shorter
 }
 
 /// The expected bytes come from the cases' second copy of the rule, which computes each byte
-/// from its own word and knows no block.
+/// from its own word and knows no block. The sizes stand around the first blocks' ends, around
+/// word 256 of the stream, and at the four sizes of the kind's workload.
 #[test]
 fn a_content_that_ends_inside_a_block_at_its_end_or_around_it_is_the_rule_s_bytes() {
-    for bytes in [
+    #[rustfmt::skip]
+    let sizes = [
         0, 1, 7, 8, 9, 255, 256, 257, 263, 264, 265, 511, 512, 513, 1931,
-    ] {
+        2047, 2048, 2049, 2056, 8076, 8192, 15743, 241_011,
+    ];
+    for bytes in sizes {
         let out = alone(21, bytes);
         assert_eq!(out, rule(21, bytes), "{bytes} bytes");
         assert_eq!(out.capacity(), bytes.next_multiple_of(8), "{bytes} bytes");
     }
+}
+
+/// A size whose words pass the address width is no content: the generator dies in its
+/// reservation, with the vector's own words, and returns no empty buffer.
+#[test]
+#[should_panic(expected = "capacity overflow")]
+fn a_size_whose_words_pass_the_address_width_dies_in_the_reservation() {
+    alone(21, usize::MAX - 3);
 }
 
 /// A driver's run plants a wrong byte at a few offsets of a hit. Here the comparison itself is

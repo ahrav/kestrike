@@ -41,22 +41,25 @@
 //! size are one record size, whose rows and weights are taken together. A rate part's row is intended at its
 //! start, so its start is its end less its latency.
 //!
-//! The bound by count does not hold the slot time a lost exchange takes. The raw wire case ends an exchange as
-//! lost [`LOST_US`] behind its send, and the exchange holds one of the part's `depth` slots for that time: a
+//! The bound by count does not hold the slot time a lost exchange takes. The raw wire case finds an exchange
+//! lost once [`LOST_US`] have passed behind its send, at the turn that finds it, and the exchange holds one of
+//! the part's `depth` slots at least that long: a
 //! part can pass the bound by count with most of its slot time held by a few lost exchanges, and its rate is
 //! then the rate of the slots that were left. So a throughput row also prints no line where the lost exchanges
-//! of the wire's rate part at depth `concurrency` held more than [`LOST_SLOT_SHARE`] of the part's slot time:
+//! of the wire's part `hit` or `fill`, its rate parts at depth `concurrency`, held more than
+//! [`LOST_SLOT_SHARE`] of the part's slot time:
 //! the slot time is the part's depth times its span, and each lost row holds [`LOST_US`] from its start, cut at
-//! the span's end. A part at the bound gives its line. The note names the slot time the lost exchanges held
-//! and the slot time allowed. The volume's parts hold no such bound: a failed device command ends as it
-//! completes and holds its queue entry for no set time.
+//! the span's end, which is the least it held. A part at the bound gives its line. The note names the slot
+//! time the lost exchanges held and the slot time allowed. The wire's parts `hit-1` and `fill-1` withhold no
+//! line, at a concurrency of 1 as well. The volume's parts hold no such bound: a failed device command ends
+//! as it completes and holds its queue entry for no set time.
 //!
 //! A latency runs from a row's intended send to its end. A row whose outcome is not `ok` counts for no line, and
 //! a note counts such rows. A line has no value, and a note names the cause in its place, where a class the line
 //! counts on the volume has no counting row on the wire, where more than one in a thousand of its operations
 //! on a side ended otherwise, where the volume's counting rows of the line are too
 //! few for a value with both ranks of the interval, where a rate part at depth `concurrency` does not hold the
-//! bound by record size, where the lost exchanges of the wire's rate part at that depth held more of its slot
+//! bound by record size, where the lost exchanges of the wire's part `hit` or `fill` held more of its slot
 //! time than the bound allows, or where either file's part at depth `concurrency` holds no
 //! counting row that ends inside the span.
 
@@ -81,6 +84,10 @@ const MICROS: u128 = 1_000_000;
 /// The most of a wire rate part's slot time that its lost exchanges hold under a throughput line, as a numerator
 /// and a denominator: 0.05. It is a working value of the kind's measurement.
 pub const LOST_SLOT_SHARE: (u128, u128) = (1, 20);
+
+// The record states a share rounded up to a thousandth, which reads on the bound's side of the comparison
+// only where the bound is a whole count of thousandths.
+const _: () = assert!((LOST_SLOT_SHARE.0 * 1_000).is_multiple_of(LOST_SLOT_SHARE.1));
 
 /// The latencies, in ascending order, of the counting rows of `part` that `above` and `counts` select. `above`
 /// selects the operation: `true` the write or the fill, which the open part gives a key above the population,

@@ -8,6 +8,7 @@ use std::fmt::Display;
 use std::fs;
 use std::io;
 use std::ops::Range;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use super::command::{Ended, ended};
@@ -177,11 +178,15 @@ impl Desk {
 }
 
 /// The command's ending on the samples file `lines` with `--record` at the name `name` of
-/// `desk`, which is exit 0, and the record it wrote there, one JSON object.
+/// `desk`, which is exit 0, and the record it wrote there, one JSON object. The record's entry
+/// holds no permission bit outside 0644: the open asks for that mode and the umask takes from it.
 pub(crate) fn recorded(desk: &Desk, lines: &[String], name: &str) -> (Ended, Value) {
     let path = desk.path(name);
     let ended = desk.lines(lines, &["--record", path.to_str().expect("UTF-8")]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let mode = fs::metadata(&path).expect("the record's entry");
+    let mode = mode.permissions().mode() & 0o7777;
+    assert_eq!(mode & !0o644, 0, "the record's mode {mode:o}");
     let record = fs::read_to_string(&path).expect("the record stands");
     (ended, json::parse(&record).expect("the record is JSON"))
 }
@@ -289,9 +294,10 @@ pub(crate) fn driver() -> Vec<String> {
 ///
 /// Both closed phases hold the workload's concurrency of 4 by their mean count in flight, at or
 /// above the 3.8 a throughput line asks. The load holds four fills in flight from its begin to
-/// its end: the first four start at the begin, each later fill starts 10 microseconds behind
-/// the fill before it, where the fourth ahead of it ends 40 microseconds behind its own start,
-/// and the last four end together, where the phase closes, a mean of 4. A saturation GET starts
+/// its end: the first four start at the begin and end 40, 50, 60 and 70 microseconds behind it,
+/// and fill `i` from the fifth on starts `10 * i` microseconds behind the begin, where fill
+/// `i - 4` ends. Each such fill lasts 40 microseconds, but the last four, which end together
+/// where the phase closes, a mean of 4. A saturation GET starts
 /// 2,500 microseconds behind the GET before it and lasts 9,900, 100 short of the start of the
 /// fourth behind it: 392 GETs of 9,900 microseconds over one second, a mean of 3.88.
 pub(crate) fn driver_of(seed: u64) -> Vec<String> {

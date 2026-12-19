@@ -322,7 +322,10 @@ fn negative_control_a_floor_rank_stands_at_another_value() {
 fn resaturated(lines: &[String], count: usize, spans: impl Fn(u64) -> (u64, u64)) -> Vec<String> {
     let place = rows(lines, "saturation");
     let cycle = workload().population_objects() as usize;
-    let begin = number(&lines[place.start], 1);
+    // The phase's begin, the stamp of its opening line.
+    let opening = lines[place.start - 1].rsplit(':').next();
+    let opening = opening.map(|stamp| stamp.trim_end_matches('}'));
+    let begin: u64 = opening.expect("a stamp").parse().expect("a number");
     let compared = |rows: &[String]| rows.iter().map(|line| number(line, 7)).sum::<u64>();
     let made: Vec<String> = (0..count)
         .map(|j| {
@@ -346,11 +349,12 @@ fn resaturated(lines: &[String], count: usize, spans: impl Fn(u64) -> (u64, u64)
 
 /// [`resaturated`] with the rows at equal gaps, each lasting four gaps, so each starts where
 /// the fourth ahead of it ends and four are in flight: the phase holds the workload's
-/// concurrency by its mean for every `count` of 60 or more. The gap is one second over
-/// `count + 3`, rounded down, so every row ends inside the fixture's phase of one second.
+/// concurrency by its mean for every `count` of 60 or more. A gap is one second over
+/// `count + 3`, and each stamp is its count of gaps rounded down by itself, so the last row
+/// ends at the end of the fixture's phase of one second and no rounding adds up.
 fn saturated(lines: &[String], count: usize) -> Vec<String> {
-    let gap = 1_000_000 / (count as u64 + 3);
-    resaturated(lines, count, |j| (j * gap, (j + 4) * gap))
+    let at = |gaps: u64| gaps * 1_000_000 / (count as u64 + 3);
+    resaturated(lines, count, |j| (at(j), at(j + 4)))
 }
 
 /// Whether `out` holds `line` as one of its lines.
@@ -381,6 +385,16 @@ fn printed(out: &str, line: &str) -> bool {
 /// A phase can hold its width and end no request in a tenth of its span. Sixteen turns of four
 /// GETs, fifteen of 50,000 microseconds and the last through the 250,000 that are left, hold a
 /// mean of 4 and end no GET in the ninth tenth: the line stands with a `low` of 0.
+///
+/// The mean stands over the phase's whole span, its drain included. A hundred turns of four
+/// GETs of 10,000 microseconds hold four in flight through the second in which the loop
+/// admits; with one GET of the last turn ended 300,000 microseconds behind the others the
+/// phase closes there, and its 4,300,000 microseconds in flight over 1,300,000 are a mean of
+/// 3.307: the row gives its note, where a mean over the admitting second alone would read 4.
+///
+/// The bound follows the workload file's concurrency. Under a workload of concurrency 5 the
+/// fixture's rows, whose phases hold means of 3.88 and 4, stand under 4.75, and both
+/// throughput rows give their notes.
 #[test]
 fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bound() {
     let desk = Desk::new();
@@ -450,6 +464,36 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
     let line = rate_line(&gapped, hits.0, hits.1);
     assert!(line.contains("\"low\": 0,"), "{line}");
     assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
+
+    let turn = |j: u64| match j {
+        396 => (990_000, 1_300_000),
+        j => (j / 4 * 10_000, (j / 4 + 1) * 10_000),
+    };
+    let mut drained = resaturated(&base, 400, turn);
+    let closing = rows(&drained, hits.1).end;
+    drained[closing] = counted(&drained[closing], "end_us", |end| end + 300_000);
+    let (ended, record) = recorded(&desk, &drained, "drained.json");
+    assert_eq!(ended.err, [uncounted(&drained), under("3.307")]);
+    assert!(!ended.out.contains(hits.0), "{}", ended.out);
+    let line = rate_line(&drained, fills.0, fills.1);
+    assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
+    assert_eq!(held(&record, &["in_flight_mean", hits.1]), "3.307");
+
+    let wider = WORKLOAD.replace("\"concurrency\": 4", "\"concurrency\": 5");
+    desk.put("workload.json", &wider);
+    let wider = Workload::read(wider.as_bytes()).expect("the workload reads");
+    assert_eq!(wider.concurrency(), 5);
+    let five = driver_for(&wider, SEED);
+    let ended = desk.lines(&five, &[]);
+    assert_eq!((ended.code, ended.out.lines().count()), (0, 5), "{ended:?}");
+    let under = |(row, phase): (&str, &str), mean: &str| {
+        format!(
+            "measure-pair: {row}: phase {phase} held a mean of {mean} requests in flight, under \
+             the 4.75 that the workload file's concurrency of 5 asks"
+        )
+    };
+    let notes = [uncounted(&five), under(hits, "3.88"), under(fills, "4.0")];
+    assert_eq!(ended.err, notes);
 }
 
 /// The line of the throughput row `name` over the rows of `phase` in `lines`: the body bytes

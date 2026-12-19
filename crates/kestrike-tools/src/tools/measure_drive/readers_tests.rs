@@ -76,6 +76,7 @@ fn the_plan_s_reader_takes_the_one_text_of_a_plan_inside_its_bounds() {
         (digest, &format!("{digest}0"), unformed.to_owned()),
         (digest, &digest.to_uppercase(), unformed.to_owned()),
         (digest, &digest.replacen('f', "g", 1), unformed.to_owned()),
+        (line.as_str(), &format!("{line}{line}"), other.to_owned()),
         (
             "concurrency 3",
             "concurrency 0",
@@ -390,4 +391,8 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
         assert!(refused.starts_with("line "), "{what}: {refused}");
         assert!(refused.ends_with(refusal), "{what}: {refused}");
     }
+    // A kind of 32 bytes, the most a header names, is read.
+    let widest = format!("\"kind\":\"{}\"", "k".repeat(32));
+    let widest = written("\"kind\":\"io2\"", &widest);
+    assert!(Tape::read(&widest, plan()).is_ok(), "a kind of 32 bytes");
 }

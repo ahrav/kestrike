@@ -37,13 +37,16 @@
 //! client admitted one request at a time, gives the rate of a narrower run under the kind's
 //! name. The phase's mean count of requests in flight is the sum of each row's end less its
 //! start, over every row of the phase, divided by the phase's span, the span its rate divides
-//! by. Where that mean is under 0.95 of the `concurrency`, as [`WIDTH_HELD`] states it, the row gives a note
-//! with the mean and no line; a mean at the bound gives the line. The steady phase's count in
-//! flight follows from its offered rate, and no latency row reads it.
+//! by. Where that mean is under 0.95 of the `concurrency`, as [`WIDTH_HELD`] states it, the row
+//! gives a note with the mean and no line; a mean at the bound gives the line. A phase that
+//! breaks the bound by record size gives that bound's note alone: its mean stands in the
+//! record. The steady phase's count in flight follows from its offered rate, and no latency row
+//! reads it.
 //!
 //! A driver's file whose header states `debug_assertions` as `true` gives no line of either
 //! kind and one note: the driver ran with debug assertions, and its lines are no lines of the
-//! kind. Such a file is still refused where a latency row counts more samples than the limit of
+//! kind. Its verdict names no row, so a targets file adds no note of a row left out. Such a
+//! file is still refused where a latency row counts more samples than the limit of
 //! one measure. The hit gate's file, whose GETs all stand in one steady
 //! phase, gives the four hit-latency rows alone.
 
@@ -73,6 +76,10 @@ const MICROS: u128 = 1_000_000;
 /// requests in flight holds for its throughput line, as a numerator and a denominator: 0.95.
 /// It is a working value of the kind's measurement.
 const WIDTH_HELD: (u128, u128) = (19, 20);
+
+// The record states a mean rounded down to a thousandth, which reads on the bound's side of the
+// comparison only where the bound is a whole count of thousandths.
+const _: () = assert!((WIDTH_HELD.0 * 1_000).is_multiple_of(WIDTH_HELD.1));
 
 /// The one note of a driver's file whose header states `debug_assertions` as `true`.
 const REHEARSAL: &str = "the driver ran with debug assertions, and its lines are no lines of \
@@ -167,9 +174,10 @@ fn lines_within(workload: &Workload, run: &Run, limit: u64) -> Result<Verdict, S
             figures.row_within(&[(fill_p99, P99)], fills, limit)?;
             if debug_assertions {
                 // A rehearsal is held to the limit of a latency row's samples above, as any
-                // file is, and gives none of the figures: its one note stands alone.
+                // file is, and gives none of the figures: its one note stands alone, and its
+                // verdict names no row that a targets file could leave out.
                 let note = vec![REHEARSAL.to_owned()];
-                return Ok(Verdict::new(workload.kind(), &ROWS, Vec::new(), note));
+                return Ok(Verdict::new(workload.kind(), &[], Vec::new(), note));
             }
             figures.throughput(hit_rate, workload, run, Stage::Saturation, Outcome::Hit);
             figures.throughput(fill_rate, workload, run, Stage::Load, Outcome::Acked);

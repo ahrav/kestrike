@@ -92,7 +92,7 @@ fn number(text: &str) -> Option<u64> {
     written.then(|| text.parse().ok()).flatten()
 }
 
-fn header(line: &str) -> Option<(String, u64, String)> {
+fn header(line: &str) -> Option<(String, u64, &str)> {
     let rest = line.strip_prefix("{\"form\":1,\"kind\":\"")?;
     let (kind, rest) = rest.split_once("\",\"seed\":")?;
     let (seed, rest) = rest.split_once(",\"workload_sha256\":\"")?;
@@ -101,7 +101,7 @@ fn header(line: &str) -> Option<(String, u64, String)> {
     let kind_formed = (1..=KIND_MAX_BYTES).contains(&kind.len()) && kind.bytes().all(named);
     let formed = kind_formed && digest_formed(digest);
     let seed = number(seed).filter(|_| formed)?;
-    Some((kind.to_owned(), seed, digest.to_owned()))
+    Some((kind.to_owned(), seed, digest))
 }
 
 /// The values of a row `[offset,op,key,class,1]`: its offset, whether it is a fill, its key and its

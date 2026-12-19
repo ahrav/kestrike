@@ -167,6 +167,11 @@ impl Plan {
         self.saturation_s
     }
 
+    /// The plan's one text: seven lines, each a name, a space and its values and each ended by
+    /// a line feed, in the order `run`, `object_bytes`, `metadata_bytes`, `concurrency`,
+    /// `steady_s`, `saturation_s` and `workload_sha256`. The sizes of a line stand in the
+    /// classes' order with one space between two, and the last line's value is the workload
+    /// file's SHA-256 in 64 lowercase hexadecimal digits.
     pub fn text(&self) -> String {
         let joined = |sizes: &[usize]| {
             let words: Vec<String> = sizes.iter().map(usize::to_string).collect();

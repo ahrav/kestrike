@@ -5,6 +5,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 
 use super::command::{dry, plan};
 use super::readers_tests::{PLAN, edited};
@@ -96,6 +97,10 @@ fn a_dry_run_on_a_plan_and_a_tape_of_kind_io2_closes_and_a_second_run_writes_the
     assert_eq!(dry(&plan, &tape, &second), Ok(()));
     let text = fs::read_to_string(&first).expect("the samples file reads");
     assert_eq!(fs::read_to_string(&second).expect("the file reads"), text);
+    // The open asks for the mode 0644 and the umask takes from it: no bit outside it stands.
+    let mode = fs::metadata(&first).expect("the samples file's entry");
+    let mode = mode.permissions().mode() & 0o7777;
+    assert_eq!(mode & !0o644, 0, "the samples file's mode {mode:o}");
     // The header, then each phase opened and closed in its order, then the closing line.
     let lines: Vec<&str> = text.lines().collect();
     let header = "{\"form\":2,\"kind\":\"io2\",\"seed\":1,\"workload_sha256\":\"";

@@ -25,7 +25,8 @@
 //! The record holds the terms of the lines and not the lines. A throughput line's value is the smaller of the
 //! two files' rates at depth `concurrency`; the counts by record size that the bound on a throughput line reads,
 //! of the rows a rate part started inside its span, stand in no member, and a line that a bound withholds is
-//! named with its counts, or with the lost and the allowed slot time, on standard error alone. A latency line is a quantile of sums, which the volume's quantiles
+//! named with its counts, or with the lost and the allowed slot time, on standard error alone. A latency
+//! line is a quantile of sums, which the volume's quantiles
 //! and the wire's medians give only where the line counts one record size: the large object's line is its reads'
 //! p99 plus the median of its hits, the two figures under `large`, which take the rows of every class of the
 //! large object's body size together. No line's `low` and `high` stand in the record: the sums at the two ranks

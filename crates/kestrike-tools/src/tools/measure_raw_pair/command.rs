@@ -97,18 +97,19 @@ span, or more than one in a thousand of the rows of one record size that started
 the row prints no line, and a sentence on standard error names the part and, for each record size, the
 count that ended otherwise and the count that started there. A record size is a body size: the classes
 that hold one body size are one record size, whose rows and weights are taken together. A throughput row
-also prints no line where the lost exchanges of the wire's part at depth concurrency held more than 0.05 of
-the part's slot time: the slot time is the part's depth times its saturation_s, and each lost row holds
-the wire case's loss time of 1000000 microseconds from its start, cut at the span's end. A part at the
-bound gives its line, and the sentence on standard error names the slot time the lost exchanges held and
-the slot time allowed. Above a
+also prints no line where the lost exchanges of the wire's part hit or fill, its rate parts at depth
+concurrency, held more than 0.05 of the part's slot time: the slot time is the part's depth times its
+saturation_s, and each lost row holds the wire case's loss time of 1000000 microseconds from its start, cut
+at the span's end. A part at the bound gives its line, and the sentence on standard error names the slot
+time the lost exchanges held and the slot time allowed. The wire's parts hit-1 and fill-1 state their share
+in the record and withhold no line, at a concurrency of 1 as well. Above a
 saturation_s of 111 the 33554432 rows of a part, and not the raw cases' reserve of 300000 rows a second,
 bound the rate a part can hold: 33554432 rows divided by saturation_s. A row that is not ok counts for no
 line, and a sentence on standard error counts such rows for each file. A line has no value where a class
 the line counts on the volume has no counting row on the wire, where more than one in a thousand of its
 operations on a side ended otherwise, where the volume's counting rows of the line
 are too few for a value with both ranks of the interval, where a rate part at depth concurrency does not
-hold the bound by record size, where the lost exchanges of the wire's part at that depth held more of its
+hold the bound by record size, where the lost exchanges of the wire's part hit or fill held more of its
 slot time than the bound allows, or where a part at depth concurrency holds no
 counting row that ends inside its saturation_s: no line is printed for it, and one sentence on standard
 error names the cause. Exit 0 says that each line with a value is written whole, and not that seven lines
@@ -137,7 +138,8 @@ row behind its intended send in microseconds, the device's and the transport's a
 part of the wire, under lost_share, the share of its slot time that its lost exchanges held, a number of
 three decimals rounded up. The record holds no
 line's low and high, and none of the counts by record size that the bound on a throughput line reads: a
-line that a bound withholds is named with its counts or its slot times on standard error alone. FILE is synced ahead of the
+line that a bound withholds is named with its counts or its slot times on standard error alone. FILE is
+synced ahead of the
 lines.
 A workload file is read up to 1 MiB, and one whose open part, requests_per_second times steady_s, holds more
 than 33554432 rows is refused: a part of a raw samples file holds no more. A workload whose tape holds more

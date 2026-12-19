@@ -373,10 +373,11 @@ impl<C: Client, W: Write> Run<'_, C, W> {
 /// header's members and wall clock are read once, in the calls directly behind the reading that
 /// is the sample clock's zero.
 ///
-/// `debug_assertions` is the header's word on the driver's build: whether the program that calls
-/// was built with debug assertions on. The caller reads it of its own build's configuration and
-/// states it at each call: the driver's files name no build configuration and hold no default
-/// for it.
+/// `debug_assertions` is the header's word on the driver's build: whether the crate that
+/// compiles this driver was built with debug assertions on. The caller states it at each call:
+/// the driver's files name no build configuration and hold no default for it. The command of
+/// this crate reads it of the crate's own build; a caller in another crate states the word of
+/// the build that compiled the driver, which a profile can set apart from its own.
 ///
 /// The run takes a client of its own, one that holds no admitted request and no decision to hand
 /// over as the run starts: the run's tokens count from 0, so a decision of an earlier run would

@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use super::run::object;
@@ -41,10 +41,12 @@ weight has no request that the phase started, or where more than one in a thousa
 requests of one record size ended otherwise than as an acknowledged fill in the load phase or a
 hit in the saturation phase. It gives a note with the phase's mean count of requests in flight
 and no line where that mean, the sum of each row's end less its start over the phase's span, is
-under 0.95 of the workload file's concurrency; a mean at the bound gives the line.
+under 0.95 of the workload file's concurrency; a mean at the bound gives the line. A phase that
+breaks the bound by record size gives that bound's note alone, and the record states its mean.
 A driver's file whose header states debug_assertions as true gives no latency line and no
 throughput line, and one note: the driver ran with debug assertions, and its lines are no lines
-of the kind. The exit status is 0 and --record still states the file's counts. A driver's file
+of the kind; beside --targets it gives that note alone as well. The exit status is 0 and
+--record still states the file's counts. A driver's file
 whose header holds no member debug_assertions is refused, and the refusal names the member.
 A driver's file is refused where its header or its rows differ from the tape of the workload
 file and the header's seed, where it holds another count of load rows or of steady GETs than
@@ -97,11 +99,12 @@ and the samples file at most 8 GiB, its first line at most 65,536 bytes and ever
 most 4,096, a line's bytes counted without its line feed.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out. --member adds one member to every line printed for the hit gate's file and is refused beside a
-driver's file, whose header names the run's members. --record creates FILE new, ahead of the
+driver's file, whose header names the run's members. --record creates FILE new, with the mode
+0644 at most so that no group and no other account can write it, ahead of the
 lines, with one JSON object of the run's counts, its table by object size, the two counts of
-each latency row, its closed-loop
-rates and, for a driver's file, each closed-loop phase's mean count of requests in flight and
-the header's debug_assertions; an entry at FILE is refused. Where the write or its sync fails, the command removes the
+each latency row, its closed-loop rates and, for a driver's file, each closed-loop phase's mean
+count of requests in flight and the header's debug_assertions; an entry at FILE is refused.
+Where the write or its sync fails, the command removes the
 entry at FILE only where it is still the file it created; another file found there stays, and a
 removal that fails or an entry that cannot be read is named in the refusal. The comparison and
 the removal are two steps, so a file put at FILE between the two is removed in the created
@@ -299,7 +302,9 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
     Ok((membered(&verdict.text(), &run.members), notes))
 }
 
-/// Creates the record at `path`, which holds no entry, and hands the new file to `write`.
+/// Creates the record at `path`, which holds no entry, and hands the new file to `write`. The
+/// open asks for the mode 0644, less what the umask takes: no write bit of the group or of
+/// others.
 /// Where `write` fails, the entry at `path` is removed only where it is still the file this
 /// call created, as [`cleared`] reads it. A record that is not written whole then leaves no
 /// entry and the same words can run again.
@@ -310,7 +315,9 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
 /// `write`, with what [`cleared`] learned of the entry behind it where one stays or may stay.
 fn created(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> Result<(), String> {
     let unwritten = |error: io::Error| format!("{path:?}: the record is not written: {error}");
-    let created = OpenOptions::new().write(true).create_new(true).open(path);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true).mode(0o644);
+    let created = options.open(path);
     let mut file = created.map_err(unwritten)?;
     write(&mut file).map_err(
         |error| match cleared(path, &file, |path| fs::remove_file(path)) {

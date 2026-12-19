@@ -4,9 +4,10 @@
 //! clock, which reads 0 as the driver starts.
 //!
 //! The header's last member, `debug_assertions`, states the driver's build: `true` where the
-//! driver was built with debug assertions on. The program that starts the driver reads that of
-//! its own build and hands it over as a value, since no file of the driver names a build
-//! configuration; a reader of the file tells a rehearsal from a run of the kind by it.
+//! crate that compiles the driver was built with debug assertions on. The command that starts
+//! the driver, a file of the same crate, reads that of the crate's build and hands it over as a
+//! value, since no file of the driver names a build configuration; a reader of the file tells
+//! a rehearsal from a run of the kind by it.
 //!
 //! The closing line's counts are the rows' own: `hits` counts the rows whose outcome is `hit`,
 //! `compared_bytes` sums their `compared`, and `fills` counts the `fill` rows whose outcome is
