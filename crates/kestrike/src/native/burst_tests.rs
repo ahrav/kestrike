@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use spdk_sys as sys;
 
-use super::burst::{Burst, BurstError, BurstRefusal, Link, Port, STRIPE_FRAGMENTS};
+use super::burst::{AHEAD, Burst, BurstError, BurstRefusal, Link, Port, STRIPE_FRAGMENTS};
 use super::env::Environment;
 use super::mempool::{OpsState, PacketMempool, Role};
 use super::mock::{self, COUNT, Forged, MockPort, arrive_on, iova, segment_bytes as bytes};
@@ -1083,6 +1083,26 @@ fn a_debug_build_rechecks_each_segment_iova() {
         ],
     };
     let _ = f.burst.send(&[datagram]);
+}
+
+/// Each send leaves its first chain's address in the slots behind the chains it built, for a burst of one, of some and of the whole batch; the driver's transmit reads that far past the packets it sends.
+#[test]
+fn the_slots_behind_a_burst_name_its_first_chain() {
+    let mut f = fixture();
+    f.burst.port_mut().cleanup = (0, usize::MAX);
+    let header = [0x55; 192];
+    let datagram = Outgoing {
+        peer: PeerId(0),
+        header: &header,
+        payload: [Payload::Inline(b"x"), Payload::EMPTY],
+    };
+    for count in [1, 3, 8] {
+        assert_eq!(f.burst.send(&vec![datagram; count]), Ok(count));
+        let accepted = f.burst.port_mut().take_accepted();
+        assert_eq!(accepted.len(), count);
+        assert_eq!(*f.burst.behind(count), [accepted[0]; AHEAD]);
+        f.burst.reclaim();
+    }
 }
 
 /// Cleanup's numeric result changes no custody, whether it reports a count, zero or unsupported; returns the device makes during cleanup release exactly their own chains, including the final transmit with no later send.

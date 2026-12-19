@@ -33,6 +33,11 @@
 //!   headers are encoded once, at construction; a send copies them and
 //!   writes the source port its first frame's wire slot and stripe select
 //!   and the two length fields.
+//! - The chain array keeps [`AHEAD`] slots behind the longest burst, and each
+//!   send points the slots behind the chains it built at the first of them.
+//!   The ENA driver's transmit reads the slot four places past each packet it
+//!   sends and asks for the first line of the packet that slot names, so its
+//!   read stays inside the array and names a line the send wrote.
 //! - A send prepares the chains it built, bursts the prepared prefix, and
 //!   before it returns releases every chain the device definitely did not
 //!   accept, so an unaccepted datagram holds no header buffer and no device
@@ -124,6 +129,11 @@ use crate::net::{
 };
 use crate::storage::prefetch;
 use crate::storage::{Buffer, EngineBudget, EngineBudgetExceeded, PacketLayout, SourceRange};
+
+/// Slots the chain array keeps behind the longest burst. The ENA driver's transmit reads the slot this many
+/// places past each packet it sends, whatever the burst's count, and asks the processor for the first line
+/// of the packet that slot names.
+pub(super) const AHEAD: usize = 4;
 
 /// Finished transmits one turn's cleanup asks the device to return.
 const CLEANUP_BUDGET: NonZeroU32 = NonZeroU32::new(64).unwrap();
@@ -445,6 +455,7 @@ pub struct Burst<'a, P: Port> {
     link: Link,
     /// The header buffers' layout.
     layout: PacketLayout,
+    /// The chains of the send in progress in its leading slots, and behind them [`AHEAD`] slots that name the send's first chain, whose first line the send just wrote.
     chains: Box<[*mut sys::rte_mbuf]>,
     rx: Box<[*mut sys::rte_mbuf]>,
     /// The buffer index of each frame in `rx` whose descriptor passed, kept posted by index between a receive's two passes.
@@ -595,7 +606,7 @@ impl<'a, P: Port> Burst<'a, P> {
             routes,
             link: Link::Up,
             layout,
-            chains: iter::repeat_n(ptr::null_mut(), batch).collect(),
+            chains: iter::repeat_n(ptr::null_mut(), batch + AHEAD).collect(),
             rx: iter::repeat_n(ptr::null_mut(), batch).collect(),
             posted: iter::repeat_n(0, batch).collect(),
             quarantine: None,
@@ -608,13 +619,14 @@ impl<'a, P: Port> Burst<'a, P> {
 
     /// The heap bytes burst logic over `translations` payload buffers,
     /// `peers` peers and batches of `batch` keeps: the payload translations,
-    /// the routes and the three batch arrays; `None` when they exceed the
+    /// the routes and the three batch arrays, the chain array with its
+    /// [`AHEAD`] slots; `None` when they exceed the
     /// address space.
     pub(crate) fn charge(translations: usize, peers: usize, batch: usize) -> Option<usize> {
         [
             Layout::array::<Option<u64>>(translations),
             Layout::array::<Route>(peers),
-            Layout::array::<*mut sys::rte_mbuf>(batch),
+            Layout::array::<*mut sys::rte_mbuf>(batch.checked_add(AHEAD)?),
             Layout::array::<*mut sys::rte_mbuf>(batch),
             Layout::array::<u32>(batch),
         ]
@@ -696,6 +708,12 @@ impl<'a, P: Port> Burst<'a, P> {
 
     pub fn port(&self) -> &P {
         &self.port
+    }
+
+    /// The [`AHEAD`] slots behind a burst of `built` chains.
+    #[cfg(test)]
+    pub(crate) fn behind(&self, built: usize) -> &[*mut sys::rte_mbuf] {
+        &self.chains[built..built + AHEAD]
     }
 
     #[cfg(test)]
@@ -793,7 +811,7 @@ impl<'a, P: Port> Burst<'a, P> {
                 code: Some(libc::ESTALE),
             });
         }
-        let limit = batch.len().min(self.chains.len());
+        let limit = batch.len().min(self.chains.len() - AHEAD);
         let mut built = 0;
         for datagram in &batch[..limit] {
             match self.build(datagram) {
@@ -817,6 +835,10 @@ impl<'a, P: Port> Burst<'a, P> {
                     break;
                 }
             }
+        }
+        // The driver's transmit reads the slot `AHEAD` places past each packet it sends and asks for that packet's first line; the slots behind the built chains name the first of them.
+        if let Some(&first) = self.chains[..built].first() {
+            self.chains[built..built + AHEAD].fill(first);
         }
         // SAFETY: each chain is one this call built from its own pools and holds.
         let prepared = unsafe { self.port.tx_prepare(&mut self.chains[..built]) };
