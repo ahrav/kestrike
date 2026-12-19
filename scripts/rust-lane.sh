@@ -942,14 +942,14 @@ workspace() {
   export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
-  step fmt deadline 2m "${STABLE_CARGO[@]}" fmt --all -- --check
+  step fmt deadline 1m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 3m "${STABLE_CARGO[@]}" check --locked --workspace
-  # The `kestrike-measure` target requires the `measure` feature. An unfulfilled `expect` is a warning, which
-  # `-D warnings` turns into the step's failure. In posix mode the special builtins `unset` and `exec` run ahead
-  # of an inherited function of the same name, and `unset -f` clears an inherited function `cargo`.
+  # The `kestrike-measure` target requires the `measure` feature. Any Clippy warning, including an unfulfilled
+  # `expect`, fails the `measure` step. In posix mode bash refuses to import a function under the name of a
+  # special builtin such as `unset`, and `unset -f` clears an inherited function `cargo`.
   step measure deadline 2m bash --posix -c '\unset -f cargo &&
     "$@" check --locked -p kestrike --features measure --bin kestrike-measure &&
-    exec "$@" clippy --locked -p kestrike --features measure --bin kestrike-measure -- -D warnings' bash \
+    "$@" clippy --locked -p kestrike --features measure --bin kestrike-measure -- -D warnings' bash \
     "${STABLE_CARGO[@]}"
   began=$SECONDS
   deadline 3m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
@@ -1007,12 +1007,13 @@ workspace() {
   # and in such a cgroup on 2026-12-11, on four test threads and from built test binaries, the suite took
   # 3,990 s: the `tools` test executable 1,595 s of them, the tools crate's library tests 676 s, the kernel
   # library's 382 s, the supervisor library's 376 s and `net_unit` 339 s. The `tools` executable alone took
-  # 1,595 s, 1,607 s and 1,633 s in three runs. The 132-minute watchdog allows about 1.98 times the suite's
-  # 3,990 s. The lane's
+  # 1,595 s, 1,607 s and 1,633 s in three runs. The suite's 133-minute watchdog allows twice its 3,990-second
+  # runtime. The lane's
   # deadlines, the 60 s of the run of the cases that mount, the 30 s of the probe of the suite's hold and the 30 s of
   # those listings among them, sum to 298 minutes, leaving 5 minutes in the workflow's 303-minute step.
-  # At two Cargo jobs in such a cgroup on an aarch64 host of 16 CPUs (Neoverse V2), `fmt` took 25 s and the
-  # `tool` step, which finds the binary built, under a second; their deadlines hold above four times those runs.
+  # At two Cargo jobs in such a cgroup on an aarch64 host of 16 CPUs (Neoverse V2), `fmt` took 25 s, and with the
+  # binary already built the `tool` step took less than a second. The 60-second deadlines allow 2.4 times the
+  # measured `fmt` runtime and more than 60 times the measured `tool` runtime.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
@@ -1067,7 +1068,7 @@ workspace() {
   RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
     "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
-  judge 132m --cfg ordinary
+  judge 133m --cfg ordinary
   # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
