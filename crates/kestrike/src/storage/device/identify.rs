@@ -20,6 +20,10 @@ pub const IDENTIFY_LEN: usize = 4096;
 const _: () = assert!(size_of::<sys::spdk_nvme_ctrlr_data>() == IDENTIFY_LEN);
 const _: () = assert!(size_of::<sys::spdk_nvme_ns_data>() == IDENTIFY_LEN);
 const _: () = assert!(offset_of!(sys::spdk_nvme_ns_data, vendor_specific) + 3712 == IDENTIFY_LEN);
+const _: () = assert!(
+    offset_of!(sys::spdk_nvme_ctrlr_data, mn) - offset_of!(sys::spdk_nvme_ctrlr_data, sn)
+        == crate::bind::SERIAL_MAX
+);
 
 /// Owned copies of a controller's and one namespace's Identify data.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,7 +86,7 @@ impl IdentifyRaw {
     }
 
     /// Both structures from bytes a caller already holds.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn from_parts(
         nsid: u32,
         controller: Box<[u8; IDENTIFY_LEN]>,

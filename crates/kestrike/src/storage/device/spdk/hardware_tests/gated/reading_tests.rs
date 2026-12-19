@@ -7932,8 +7932,14 @@ fn a_report_through_the_driver_that_is_neither_cut_nor_removed_ends_the_owner_be
         assert_eq!(owned.matches(scope).count(), 1, "{owned}");
         let gated = include_str!("commands.rs");
         assert!(
-            gated.contains(" = commands::owned("),
+            gated.contains(" = commands::owner_held("),
             "the gated owner's tenure"
+        );
+        let held = &cell[cell.find("\npub(crate) fn owner_held(").expect("the hold")..];
+        let held = &held[..held.find("\n}\n").unwrap()];
+        assert!(
+            held.contains("\n    let exit = owned(base, ordinal, tenure);\n"),
+            "the hold runs the tenure through the owner entry: {held}"
         );
         let marks = Scratch::new();
         let env = [(UNPROVEN_MARKS, marks.path().to_str().unwrap())];

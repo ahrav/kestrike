@@ -37,6 +37,9 @@ use std::time::{Duration, Instant};
 
 use super::Kernel;
 use crate::bind::fixture::{Fixture, TRACER};
+use crate::bind::identity::{IdentityError, ring_label};
+use crate::bind::reading_label_tests::printed;
+use crate::bind::walk::Unanswered;
 use crate::exact_child;
 
 /// Bounds a case's fresh child, which starts as many threads as two
@@ -340,7 +343,7 @@ fn pass_beside(exits: bool, starts: bool, fails: bool) -> (Option<Vec<String>>, 
     let mut names = BTreeSet::new();
     let reported = (fixture.host)
         .ring_runs(kernel, &matches, &mut names)
-        .map(|()| names.into_iter().collect());
+        .map(|()| names.into_iter().collect::<Vec<String>>());
     let after = shows(holder.tid, HELD);
     assert_eq!(
         step.load(Ordering::Acquire),
@@ -365,11 +368,12 @@ fn pass_beside(exits: bool, starts: bool, fails: bool) -> (Option<Vec<String>>, 
     );
     if fails {
         assert_eq!(
-            reported, None,
+            reported,
+            Err(Unanswered::Threads),
             "premise: the runs fail on the process without an exact pair"
         );
     }
-    (reported, before && after)
+    (reported.ok(), before && after)
 }
 
 /// The judgment the cases share: the thread held its ring through the runs,
@@ -433,5 +437,31 @@ fn a_pass_that_fails_while_threads_exit_beside_it_is_accepted() {
         "bind::rings::thread_listing_tests::a_pass_that_fails_while_threads_exit_beside_it_is_accepted",
         CHILD_DEADLINE,
         || judge(true, false, true),
+    );
+}
+
+/// A process whose `task` directory gives no exact pair of listings fails
+/// the ring pass at its bound on those listings, and the in-use check,
+/// whose first reading of the processes is a ring pass, refuses with that
+/// cause under the rings' threads label. The process is the fixture's own
+/// and holds no thread of this one, so the case starts none.
+#[test]
+fn a_process_whose_listings_hold_no_exact_pair_refuses_under_the_threads_label() {
+    let fixture = Fixture::new(4096);
+    assert_eq!(
+        fixture.host.registered_through(|_| true, false),
+        Ok(Vec::new()),
+        "premise: the pass answers over the fixture's own table"
+    );
+    unpaired(&fixture);
+    let refused = fixture.host.registered_through(|_| true, false);
+    assert_eq!(refused, Err(Unanswered::Threads));
+    assert_eq!(
+        refused.map_err(|cause| printed(ring_label(cause))),
+        Err("kestrike-bind: identity: unverifiable what=rings-threads".to_owned())
+    );
+    assert_eq!(
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("rings-threads"))
     );
 }

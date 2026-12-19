@@ -4,14 +4,14 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
-use super::super::cell::binding::{
-    Binder, HeldLog, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound,
-};
+use super::super::cell::binding::{Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
 use super::super::cell::commands::{
     self, Hand, Kind, Owner, Put, Var, held_last, open_published, own_euid, refusal, relinquished,
     taken, told,
 };
-use super::super::cell::device::{Spdk, arena, finish, no_iommu_allowed, reported, unbound};
+use super::super::cell::device::{
+    Spdk, Teardown, arena, finish, no_iommu_allowed, reported, unbound,
+};
 use super::super::cell::exercise::{
     Exercise, USAGE, composing, entered, in_host_time, last_start, started,
 };
@@ -781,11 +781,8 @@ pub(crate) fn served(
         return usage(&why);
     }
     let _composed = composing(Composition::Cache { named: None });
-    // SAFETY: `HeldLog::begin` runs before `tenure` starts the owner's SPDK environment.
-    let held = unsafe { HeldLog::begin() };
-    let serving = Serving::start(std::time::Duration::MAX);
     let watching = instants::watching(watch);
-    let exit = commands::owned(&exercise.base, ordinal, |lock| {
+    let exit = commands::owner_held(&exercise.base, ordinal, |lock| {
         tenure(
             exercise,
             (ordinal, lock),
@@ -797,8 +794,6 @@ pub(crate) fn served(
         )
     });
     drop(watching);
-    drop(held);
-    drop(serving);
     exit
 }
 
@@ -1038,22 +1033,12 @@ fn tenure(
         readying.withdraw();
     }
     reported(&mut rig.started);
-    let idle = rig.registration.is_none() && !rig.unstopped;
+    let idle = rig.idle();
     drop(rig);
     drop(guard);
-    let stopped = match (idle, &tenured.stopped) {
-        (true, Stopped::Clean | Stopped::Unfinished(_)) => match finish(env, arena) {
-            Ok(()) => tenured.stopped.clone(),
-            Err(unfinished) => Stopped::Unfinished(unfinished),
-        },
-        (_, stopped) => {
-            std::mem::forget((env, arena));
-            match stopped {
-                Stopped::Unproven(why) => Stopped::Unproven(why.clone()),
-                _ => Stopped::Unproven("a driver's stop is unproven".to_owned()),
-            }
-        }
-    };
+    let stopped = tenure_stopped_by(idle, &tenured.stopped, (env, arena), |(env, arena)| {
+        finish(env, arena)
+    });
     let accepted = ended_clean(&tenured);
     let clean = stopped == Stopped::Clean;
     let until = hand.until(&parting);
@@ -1075,6 +1060,24 @@ fn tenure(
         ));
     }
     parted && served && !latched
+}
+
+/// `tenure_stopped_by` passes the pair to [`commands::tenure_stopped_by`] as idle only where `idle` is true and `ended` is `Clean` or `Unfinished`. Clean teardown preserves `ended`. If both teardown and `ended` report `Unproven`, the reason from `ended` takes precedence.
+pub(crate) fn tenure_stopped_by(
+    idle: bool,
+    ended: &Stopped,
+    pair: Teardown,
+    finish: impl FnOnce(Teardown) -> Result<(), String>,
+) -> Stopped {
+    let proven = matches!(ended, Stopped::Clean | Stopped::Unfinished(_));
+    match (
+        commands::tenure_stopped_by(idle && proven, pair, finish),
+        ended,
+    ) {
+        (Stopped::Clean, ended) => ended.clone(),
+        (Stopped::Unproven(_), Stopped::Unproven(why)) => Stopped::Unproven(why.clone()),
+        (stopped, _) => stopped,
+    }
 }
 
 pub(crate) type Publishing = Box<dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()> + Send>;
