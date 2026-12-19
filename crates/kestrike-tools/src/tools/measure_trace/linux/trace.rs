@@ -23,11 +23,19 @@ fn traces(out: &Path) -> Result<Vec<(u32, PathBuf)>, Fault> {
     for entry in fs::read_dir(out)? {
         let entry = entry?;
         let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(|name| name.strip_prefix("trace.")) else {
+        if !name.as_encoded_bytes().starts_with(b"trace.") {
             continue;
+        }
+        let text = name.to_str().and_then(|name| name.strip_prefix("trace."));
+        let pid = text.and_then(|text| {
+            text.parse::<u32>()
+                .ok()
+                .filter(|pid| pid.to_string() == text)
+        });
+        let Some(pid) = pid.filter(|pid| *pid >= 2) else {
+            return Err(format!("invalid or excess trace file {:?}", entry.path()).into());
         };
-        let pid = pid.parse::<u32>()?;
-        if pid < 2 || !entry.file_type()?.is_file() || found.len() >= 4096 {
+        if !entry.file_type()?.is_file() || found.len() >= 4096 {
             return Err(format!("invalid or excess trace file {:?}", entry.path()).into());
         }
         found.push((pid, entry.path()));

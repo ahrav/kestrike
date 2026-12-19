@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
@@ -55,6 +56,70 @@ fn judge_from(
         (300, census(false, socket)),
     ]);
     trace::judge(&scratch.0, &stops).map_err(|e| e.to_string())
+}
+
+#[test]
+fn a_trace_file_of_a_noncanonical_or_unreadable_name_is_refused() {
+    let tool = |verb: &str, action: &str| {
+        format!(
+            "execve(\"/proc/self/fd/3\", [\"/proc/self/fd/3\", \"/top\", \"{verb}\", \"{action}\", \"--flag\"], 0x1) = 0 (DELAYED)\n"
+        )
+    };
+    let census = trace::Census {
+        child: (0..3).map(|fd| (fd, PathBuf::from("/dev/null"))).collect(),
+        parent: BTreeMap::new(),
+    };
+    let stops = BTreeMap::from([(200, census)]);
+    for name in ["trace.0200", "trace.+200"] {
+        let scratch = Scratch::new("measure-trace-names");
+        fs::write(scratch.0.join("trace.100"), format!("{ROOT}{END}")).unwrap();
+        let tape = format!("{}{END}", tool("measure-tape", "tape"));
+        fs::write(scratch.0.join("trace.200"), tape).unwrap();
+        let judged = format!("{}{END}", tool("measure-judge", "samples"));
+        fs::write(scratch.0.join(name), judged).unwrap();
+        let refused = trace::judge(&scratch.0, &stops).map_err(|e| e.to_string());
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|why| why.contains("invalid or excess trace file")),
+            "{name} reads as the census of 200 beside trace.200: {refused:?}"
+        );
+    }
+    let scratch = Scratch::new("measure-trace-bytes");
+    fs::write(scratch.0.join("trace.100"), format!("{ROOT}{END}")).unwrap();
+    let unread = std::ffi::OsStr::from_bytes(b"trace.\xff");
+    fs::write(scratch.0.join(unread), END).unwrap();
+    let refused = trace::judge(&scratch.0, &BTreeMap::new()).map_err(|e| e.to_string());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|why| why.contains("invalid or excess trace file")),
+        "a trace name that is no UTF-8: {refused:?}"
+    );
+}
+
+#[test]
+fn evidence_text_reads_a_regular_file_alone_and_follows_no_link() {
+    let scratch = Scratch::new("measure-trace-text");
+    let file = scratch.0.join("file");
+    fs::write(&file, "bytes").unwrap();
+    assert_eq!(
+        evidence::text(&file).map_err(|e| e.to_string()),
+        Ok("bytes".to_owned())
+    );
+    let link = scratch.0.join("link");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    assert!(evidence::text(&link).is_err(), "a link to a regular file");
+    let fifo = scratch.0.join("fifo");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    assert!(
+        evidence::text(&fifo).is_err(),
+        "a FIFO with no writer is refused without a wait"
+    );
 }
 
 #[test]
