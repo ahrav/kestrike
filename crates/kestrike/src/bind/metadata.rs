@@ -7,6 +7,11 @@
 //! head included, accumulates into one buffer of the byte bound, refused at
 //! the first byte past it. The returned body is that same buffer with its
 //! head drained, so one owned copy of a response exists at a time.
+//!
+//! For a non-200 response, the error displays `status <code>`; its kind is
+//! `NotFound` for 404 and `InvalidData` for every other status. `Imds::open`
+//! prefixes the message of a failed session request with
+//! `session request: `.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -77,7 +82,9 @@ impl Imds {
     ///
     /// # Errors
     ///
-    /// As [`Metadata::get`] for [`Imds`], for the token request.
+    /// The token request follows the error contract of [`Metadata::get`]
+    /// for [`Imds`] and prefixes each error message with
+    /// `session request: `.
     pub fn connect(ttl_seconds: u32) -> io::Result<Self> {
         Self::open(SocketAddr::from(ENDPOINT), LIMITS, ttl_seconds)
     }
@@ -89,7 +96,8 @@ impl Imds {
     ///
     /// `InvalidInput`, before any connection, when a field of `limits` is
     /// zero or exceeds its corresponding field in [`LIMITS`]. Otherwise,
-    /// `open` propagates any token request error.
+    /// `open` preserves the token request's error kind and prefixes the
+    /// message with `session request: `.
     pub fn open(endpoint: SocketAddr, limits: Limits, ttl_seconds: u32) -> io::Result<Self> {
         let within = |value: Duration, bound: Duration| !value.is_zero() && value <= bound;
         if !(within(limits.io, LIMITS.io)
@@ -104,7 +112,8 @@ impl Imds {
             &format!(
                 "PUT /latest/api/token HTTP/1.1\r\nHost: 169.254.169.254\r\nX-aws-ec2-metadata-token-ttl-seconds: {ttl_seconds}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
             ),
-        )?;
+        )
+        .map_err(|error| io::Error::new(error.kind(), format!("session request: {error}")))?;
         Ok(Self {
             token,
             endpoint,
@@ -118,8 +127,10 @@ impl Metadata for Imds {
     ///
     /// `TimedOut` when the request passes its total deadline or one wait
     /// passes its per-I/O timeout, `FileTooLarge` for a response longer
-    /// than its byte bound, `InvalidData` for a malformed response,
-    /// `NotFound` for 404, or the connect or write error.
+    /// than its byte bound, `InvalidData` for a malformed response or a
+    /// status other than 200 and 404, `NotFound` for 404, or the connect or
+    /// write error. For a non-200 response, the error displays
+    /// `status <code>`.
     fn get(&self, path: &str) -> io::Result<String> {
         request(
             self.endpoint,
@@ -191,6 +202,19 @@ fn timed_out(error: io::Error) -> io::Error {
     }
 }
 
+/// For a non-200 response, [`body`] returns an `io::Error` whose
+/// `get_ref()` exposes the `Status`.
+#[derive(Debug)]
+struct Status(u16);
+
+impl fmt::Display for Status {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "status {}", self.0)
+    }
+}
+
+impl std::error::Error for Status {}
+
 /// The body of a 200 response, in `response`'s own buffer with the head
 /// drained; `NotFound` for a 404.
 ///
@@ -208,7 +232,8 @@ fn timed_out(error: io::Error) -> io::Error {
 /// # Errors
 ///
 /// `InvalidData` for a response outside that framing, one carrying a
-/// `Transfer-Encoding` header, or a status other than 200 and 404.
+/// `Transfer-Encoding` header, or a status other than 200 and 404. For a
+/// non-200 response, the error displays `status <code>`.
 pub(super) fn body(mut response: String) -> io::Result<String> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let text = response.as_str();
@@ -255,8 +280,8 @@ pub(super) fn body(mut response: String) -> io::Result<String> {
             response.drain(..start);
             Ok(response)
         }
-        404 => Err(io::ErrorKind::NotFound.into()),
-        _ => Err(invalid()),
+        404 => Err(io::Error::new(io::ErrorKind::NotFound, Status(code))),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, Status(code))),
     }
 }
 

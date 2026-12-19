@@ -28,6 +28,27 @@
 //! root-owned and writable by root only.
 //! The state directory must reside on a local file system type.
 //!
+//! A bind with `--eni` opens one IMDSv2 session of 3,600 seconds with the
+//! instance metadata service at 169.254.169.254, port 80: a `PUT` of
+//! `/latest/api/token`, then the interface listing, each listed
+//! interface's ID and the named interface's fields. Each request waits at
+//! most 2 seconds on a connect, a write or a read and ends within 6
+//! seconds. The bind refuses with `Eni(Limit("deadline"))` once a round of
+//! the reads behind the session ends more than 15 seconds after the
+//! resolution of the interface began. A failed session request prints
+//! `instance metadata: session request:` and its error, and a failed read
+//! behind it prints `Eni(Metadata("<path>: <error>"))`. The error is
+//! `status <code>` for a response of a status other than 200, `timed out`
+//! for a wait past its bound, `invalid data` for a response outside the
+//! HTTP framing the bind reads, and otherwise the connect's or the write's
+//! own error. EC2 documents status 403 for a metadata service that the
+//! instance's metadata options turn off, 401 for a session token that is
+//! invalid or expired, and 500 and 503 for a request to send again. The
+//! service sends the response to a session request across at most the
+//! response hop limit of those options, 1 by default, so a bind in a
+//! network namespace one hop further, such as behind a container's bridge,
+//! gets `session request: timed out`.
+//!
 //! For an ENI a bind and a release read the host's links and routes as
 //! `ip` prints them, and refuse the listings they cannot take whole. A
 //! listing `ip` flags as interrupted, with a warning on its standard error

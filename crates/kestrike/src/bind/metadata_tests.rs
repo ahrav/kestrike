@@ -474,3 +474,69 @@ fn ib_http_framing_agrees_with_the_byte_grammar_over_generated_responses() {
     }
     assert!(admitted > 0);
 }
+
+#[test]
+fn a_non_200_response_displays_its_status_and_a_malformed_one_does_not() {
+    use io::ErrorKind::{InvalidData, NotFound};
+    for (response, kind, text) in [
+        ("HTTP/1.1 404 Not Found\r\n\r\n", NotFound, "status 404"),
+        (
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\n\r\nno",
+            InvalidData,
+            "status 403",
+        ),
+        (
+            "HTTP/1.1 401 Unauthorized\r\n\r\n",
+            InvalidData,
+            "status 401",
+        ),
+        (
+            "HTTP/1.0 503 Service Unavailable\r\n\r\n",
+            InvalidData,
+            "status 503",
+        ),
+        (
+            "HTTP/1.1 403 Forbidden\nContent-Length: 0\n\n",
+            InvalidData,
+            "invalid data",
+        ),
+        (
+            "HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            InvalidData,
+            "invalid data",
+        ),
+    ] {
+        let refused = super::metadata::body(response.to_owned()).unwrap_err();
+        assert_eq!(
+            (refused.kind(), refused.to_string().as_str()),
+            (kind, text),
+            "{response:?}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_session_request_names_itself_ahead_of_its_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let refusal = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+        reply(stream, &Answer::Whole(refusal.to_vec()));
+    });
+    let refused = Imds::open(address, LIMITS, 60).unwrap_err();
+    assert_eq!(
+        (refused.kind(), refused.to_string().as_str()),
+        (io::ErrorKind::InvalidData, "session request: status 403")
+    );
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let refused = Imds::open(closed, LIMITS, 60).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
+    assert!(
+        refused.to_string().starts_with("session request: "),
+        "{refused}"
+    );
+}

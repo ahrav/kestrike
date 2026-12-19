@@ -358,7 +358,6 @@ pub struct NetState {
 pub enum EniError {
     /// The ENI ID is not `eni-` followed by hexadecimal digits.
     Id,
-    /// The metadata service did not answer for this path.
     Metadata(String),
     NotFound,
     /// More than one interface, or more than one network device, matches.
@@ -676,7 +675,7 @@ impl Host {
         let answer = |path: &String, body: &io::Result<String>| {
             body.as_ref()
                 .map(|text| text.trim().to_owned())
-                .map_err(|_| EniError::Metadata(path.clone()))
+                .map_err(|error| EniError::Metadata(format!("{path}: {error}")))
         };
         let mut early = vec![base.to_owned()];
         if let Some(seen) = seen {

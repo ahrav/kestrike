@@ -2227,8 +2227,32 @@ fn ib_metadata_envelope_failed_thread_start() {
     super::eni::UNSTARTABLE.with_borrow_mut(|unstartable| *unstartable = Some(path.clone()));
     let refused = fixture.host.resolve_eni(&FakeMetadata::new(), ENI);
     super::eni::UNSTARTABLE.with_borrow_mut(|unstartable| *unstartable = None);
-    assert_eq!(refused, Err(EniError::Metadata(path)));
+    assert!(
+        matches!(&refused, Err(EniError::Metadata(text)) if text.starts_with(&format!("{path}: "))),
+        "{refused:?}"
+    );
     assert!(fixture.host.resolve_eni(&FakeMetadata::new(), ENI).is_ok());
+}
+
+#[test]
+fn a_refused_metadata_read_names_its_path_and_its_status() {
+    struct Refusing(FakeMetadata, &'static str);
+    impl super::metadata::Metadata for Refusing {
+        fn get(&self, path: &str) -> std::io::Result<String> {
+            if path == self.1 {
+                return body("HTTP/1.1 503 Service Unavailable\r\n\r\n".to_owned());
+            }
+            self.0.get(path)
+        }
+    }
+    let fixture = Fixture::new(512);
+    let path = "network/interfaces/macs/0a:11:22:33:44:55/local-ipv4s";
+    assert_eq!(
+        fixture
+            .host
+            .resolve_eni(&Refusing(FakeMetadata::new(), path), ENI),
+        Err(EniError::Metadata(format!("{path}: status 503")))
+    );
 }
 
 /// A resolution whose round of requests ends past the 15-second deadline

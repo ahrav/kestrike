@@ -490,3 +490,52 @@ ungated write steps.
 Three checks back this: that call path, the service test's check that its
 fake table receives no `PutItem`, and the role's limits, which refuse every
 other action at the deployment.
+
+### Credential read
+
+A call reads the role's credentials when it holds none, or when the ones
+it holds have under 10 minutes left: one IMDSv2 session of 60 s
+(`PUT /latest/api/token`), the role listing
+(`/latest/meta-data/iam/security-credentials/`) and the listed role's
+document. With none held the three requests share 500 ms; with unexpired
+ones held they share at most half the time the call has left, and a read
+that fails leaves the held ones in use. A read that fails with none held
+ends the call at `stage: Credentials` with the read's `kind`. At a start
+that call is the table's open, so the run exits 1 with
+`DescribeTable call failed: Fault { action: "DescribeTable", stage: Credentials, kind: ..., elapsed: ... }`,
+and the unit starts it again every 30 s. The line carries the kind and
+neither the request nor its status:
+
+| `kind` | What the read met |
+| --- | --- |
+| `ConnectionRefused`, `NetworkUnreachable` | No metadata service at 169.254.169.254, port 80, in the service's network namespace. |
+| `TimedOut` | The three requests did not end within their 500 ms: one got no answer, or the answers came late. EC2 sends the response to the session request across at most the instance's metadata response hop limit, 1 by default, so a service one network hop behind the instance's interface, as in a container, gets none. |
+| `NotFound` | A request got status 404: the instance has no role (no instance profile), or the service lists a role and has no document for it. |
+| `InvalidData` | A request got a status other than 200 and 404; EC2 documents 403 for a metadata service that the instance's metadata options turn off, 401 for an invalid or expired session token, and 500 and 503 for a request to send again. Or a response outside the client's HTTP framing. Or a listing with no role, more than one, or a name that is no single path segment. Or a document without `Code` `Success`, `AccessKeyId`, `SecretAccessKey`, `Token` and an `Expiration` still ahead. |
+| `FileTooLarge` | A response longer than 64 KiB. |
+| another kind | The connect's, the write's or the read's own error, such as `ConnectionReset`. |
+
+A state of the instance in this table stands until someone changes the
+instance, and each restart ends the same way until then. To tell the
+states of one kind apart, make the three requests as the service's user
+and read each status and time:
+
+```sh
+sudo -u kestrike-reconciler curl -s -m 2 -o /dev/null -w '%{http_code} %{time_total}\n' -X PUT \
+  -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token
+TOKEN=$(sudo -u kestrike-reconciler curl -s -m 2 -X PUT \
+  -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)
+sudo -u kestrike-reconciler curl -s -m 2 -w '\n%{http_code} %{time_total}\n' \
+  -H "X-aws-ec2-metadata-token: $TOKEN" \
+  http://169.254.169.254/latest/meta-data/iam/security-credentials/
+sudo -u kestrike-reconciler curl -s -m 2 \
+  -H "X-aws-ec2-metadata-token: $TOKEN" \
+  http://169.254.169.254/latest/meta-data/iam/security-credentials/<role> | jq -r '.Code?, .Expiration?'
+```
+
+The first command prints the session request's status and its seconds,
+`000` where no answer came within 2 s. The third prints the listing, its
+status and its seconds. The last, with the listed role in place of
+`<role>`, prints the document's `Code` and `Expiration` and no key, or a
+parse error of `jq` where the answer is no JSON document.
+Print the document no other way: it holds the credentials.
