@@ -25,8 +25,8 @@
 //!   end with neither a refusal nor a tenure: a sequence that unwound, and one that succeeded while its fencer kept
 //!   a command, leave the attempt running. The status confers nothing: no sequence, exit or authority reads it
 //!   (`ReportsConferNoAuthority`).
-//! - NAMED-STANDBY, DETECTION-CARRIES-NO-SAFETY: [`stand_by`] starts a takeover only from a witness that names its
-//!   shard and has yet to expire, and the takeover's own step 1 and compare-and-swap decide.
+//! - NAMED-STANDBY, DETECTION-CARRIES-NO-SAFETY: the takeover's own step 1 and compare-and-swap decide each takeover
+//!   [`stand_by`] starts.
 //! - ENROLL-BEFORE-REGISTER: [`stand_by`] makes an attached unnamed host's local record durable before its one
 //!   enrollment write. Its wait and its enrollment issue no Register; a standby's pair is registered at the
 //!   device only by its takeover, at the takeover's own step, when the first Report lists none.
@@ -58,8 +58,9 @@ use crate::failover::records::{
     Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryKind,
-    RecoveryNext, RecoveryRefusal, RecoveryStatus, RefusedLoad, VolumeEntry, held_tenure,
+    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryCheck,
+    RecoveryKind, RecoveryNext, RecoveryOutcome, RecoveryRefusal, RecoveryStatus, RefusedLoad,
+    VolumeEntry, held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
@@ -852,11 +853,37 @@ where
             }
             Ok((Role::Unnamed, ..)) => None,
             Ok((Role::Standby { .. }, volume, _)) if volume.enrolled(holder.host).is_none() => None,
-            Ok((Role::Standby { .. }, volume, _)) => {
-                let witness = witness()?;
+            Ok((Role::Standby { .. }, volume, shard)) => {
+                let kept = recovery.takeover(now()).filter(|(part, target)| {
+                    (part.outcome, part.check)
+                        == (
+                            Some(RecoveryOutcome::Refused),
+                            Some(RecoveryCheck::Unfenced),
+                        )
+                        && *target == Target::of(&shard)
+                });
+                let marked = kept
+                    .filter(|(_, target)| volume.deposed(target.owner).is_some())
+                    .map(|(_, target)| Revalidated {
+                        shard: inputs.shard(),
+                        target,
+                        until_us: 0,
+                    });
+                let fresh = witness();
+                if fresh.is_none() && marked.is_none() {
+                    return None;
+                }
                 let peers = inputs::peers(&holder, &volume, instance)?;
                 let accepted_us = now();
-                let takeover = inputs::takeover(inputs, &peers, &witness, accepted_us)?;
+                let nominated = fresh.and_then(|fresh| {
+                    let takeover = inputs::takeover(inputs, &peers, &fresh, accepted_us)?;
+                    Some((fresh, takeover))
+                });
+                let retried = || {
+                    let kept = marked?;
+                    Some((kept, inputs::at_mark(inputs, &peers, &kept)?))
+                };
+                let (witness, takeover) = nominated.or_else(retried)?;
                 recovery.start_takeover(witness.target, accepted_us);
                 // An unwound takeover resumes nothing; the fencer's release keeps every command it still owns.
                 match contain(|| takeover.run(client, local, &mut fencer)) {

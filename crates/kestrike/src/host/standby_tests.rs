@@ -414,6 +414,43 @@ fn standby_role(store: &Shared) -> Role {
 /// skipped for a registered pair, the lineage preempt and Report. The record then names C owner at `E + 1` with no
 /// standby, and the arm returns the tenure and the driver.
 #[test]
+fn a_takeover_refused_unfenced_retries_at_the_role_read_that_finds_the_mark_with_no_new_witness() {
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let fenced = store.clone();
+    let now = Cell::new(999);
+    let stood = stood(
+        &store,
+        &standby(c_host(), c_record(), &registry, &now),
+        &mut |period, stop| match period {
+            2 => Some(witness),
+            3 => {
+                assert_eq!(
+                    shard_now(&fenced),
+                    shard_record(),
+                    "the refused takeover wrote nothing"
+                );
+                fence_owner(&fenced);
+                None
+            }
+            8 => {
+                stop.store(true, Ordering::Release);
+                None
+            }
+            _ => None,
+        },
+        &no_persist,
+    );
+    assert_eq!(
+        stood.exit, None,
+        "the retry at the mark ends the wait in a tenure"
+    );
+    assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+    assert_eq!(stood.tenure, Some(Target::of(&shard_now(&store))));
+}
+
+#[test]
 fn a_valid_witness_starts_one_takeover_that_ends_in_a_tenure() {
     let store = store(shard_record(), with_c());
     fence_owner(&store);

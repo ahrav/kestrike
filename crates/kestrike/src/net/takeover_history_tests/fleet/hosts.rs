@@ -1401,6 +1401,7 @@ pub(crate) struct HostLog {
     /// incarnation ended with an exit naming a rerun (`host::Exit::Rerun`, or a failed role read), each a role read
     /// and `host::recover`.
     pub(crate) refused_reruns: u32,
+    pub(crate) rerun_shards: Vec<u32>,
     /// The agent turns after which the observer's detector read a peer `Dead` with a failure that needs a second
     /// observer class (`Failure::Gray`), the evidence the arbiter declines with `GrayNeedsSecondClass` when every
     /// vote comes from one class.
@@ -1502,6 +1503,7 @@ impl core::fmt::Debug for HostLog {
             rerun_pending,
             rerun_displaced,
             refused_reruns,
+            rerun_shards,
             gray_readings,
             gray,
             takeovers,
@@ -1550,6 +1552,7 @@ impl core::fmt::Debug for HostLog {
             .field("rerun_pending", rerun_pending)
             .field("rerun_displaced", rerun_displaced)
             .field("refused_reruns", refused_reruns)
+            .field("rerun_shards", rerun_shards)
             .field("gray_readings", gray_readings)
             .field("gray", gray)
             .field("takeovers", takeovers)
@@ -5643,7 +5646,8 @@ impl<'c> Fleet<'c> {
             .saturating_sub(H)
             .max(received);
         // The lapse reads the witness's own deadline at the consumption time, apart from the takeover's acceptance.
-        let fresh = consumed < witness.until_us;
+        let retry = self.retries.remove(&(member, at));
+        let fresh = retry || consumed < witness.until_us;
         if !self.addressed(member, volume, witness.shard) {
             self.log.lapsed += 1;
             return Ok(());

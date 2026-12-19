@@ -1320,6 +1320,39 @@ thread_local! {
 }
 
 impl Fleet<'_> {
+    fn retry_at_mark(
+        &self,
+        at: usize,
+        member: usize,
+    ) -> Option<crate::failover::detect::host::Revalidated> {
+        use crate::failover::report::{RecoveryCheck, RecoveryOutcome};
+        let record = self.record_now(at);
+        let host = self.topology.members[member].host;
+        if record.standby != Some(host) {
+            return None;
+        }
+        let status = self.cells[at].marked(host);
+        let (part, target) = status.takeover(self.round * ROUND_US)?;
+
+        let unfenced = (part.outcome, part.check)
+            == (
+                Some(RecoveryOutcome::Refused),
+                Some(RecoveryCheck::Unfenced),
+            );
+        if !unfenced || target != Target::of(&record) {
+            return None;
+        }
+        let store = self.store.0.borrow();
+        let volume = store.current(&crate::storage::store::Key::Volume(record.active));
+        let volume = volume.and_then(|item| VolumeRecord::decode(&item.value).ok())?;
+        volume.deposed(target.owner)?;
+        Some(crate::failover::detect::host::Revalidated {
+            shard: record.shard,
+            target,
+            until_us: 0,
+        })
+    }
+
     /// One view period of every standby wait: each running host the shard record names standby of a shard it does
     /// not hold, and whose nomination queue holds no witness for the shard's active volume, runs `host::stand_by`
     /// for one period with no witness, over its own store client, whose requests the
@@ -1390,6 +1423,12 @@ impl Fleet<'_> {
                 continue;
             };
             let of = self.topology.members[member];
+            if let Some(witness) = self.retry_at_mark(at, member) {
+                self.retries.insert((member, at));
+                let received = self.detector_now();
+                (self.nominated).push_back((member, record.active, witness, received));
+                continue;
+            }
             let counts = WaitCounts::default();
             let mut client = self.standby_client(member, &counts);
             // A read cell outside the layout names no record, and the control plants nothing.
