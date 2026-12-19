@@ -734,8 +734,8 @@ fn stored(
 /// build's intermediate units, the second of [`BUILD_DIRECTORIES`], under which a child's
 /// Cargo would compile the copy, and start its test executables, outside the copy. The
 /// function takes those variables out and reads no Cargo configuration file. The lane's
-/// steps run under what it returns, behind [`unlocked`], which refuses a configuration file
-/// that names a lock file; the command's own two children hold both names again,
+/// steps run under what it returns, behind [`unlocked`], which refuses a configuration in
+/// effect at the worktree's top that names a lock file; the command's own two children hold both names again,
 /// set to their copy's places by [`children`]. A home of
 /// [`HOMES`] that the caller names by a relative path is joined behind the directory this
 /// process runs in, the caller's: a child starts in its copy's worktree, where the path as
@@ -1382,7 +1382,7 @@ impl Arm for Workspace {
     /// The lane's steps run in the copy's worktree with `EVIDENCE` naming `evidence`, the
     /// workflow's count of Cargo's jobs and of test threads, Cargo's terminal settings in their
     /// plain form, [`TERM`] and [`CONCISE`], whatever the caller holds under those names,
-    /// none of the caller's step files or start-up files, no lock file's path of the caller's, under no Cargo configuration file that names one, which [`unlocked`] refuses ahead of the first step, and a home directory
+    /// none of the caller's step files or start-up files, no lock file's path of the caller's, under no Cargo configuration in effect at the worktree's top that names one, which [`unlocked`] refuses ahead of the first step, and a home directory
     /// beside the worktree, made by the recipe itself for the caller alone whatever the caller's umask, with no entry taken that stands at its name, under which the lane script keeps its build directory. The
     /// workflow's pins of the toolchains and of the native install are of two kinds. The
     /// versions and the commits, [`PINS`], are values: the recipe reads them from the judged
