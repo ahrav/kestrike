@@ -2766,3 +2766,70 @@ fn a_refused_run_saves_its_refusal_on_the_sets_its_members_name_and_passes_a_sta
         );
     }
 }
+
+/// The device refuses for its range a run of two members from two sets. Each member's set holds the run's refusal, and each set's later segment, of a further extent and longer than the join, takes that refusal with no submit attempt.
+#[test]
+fn a_refused_run_of_two_sets_saves_its_refusal_on_each_and_refuses_each_set_s_later_segment() {
+    let storage = joined_storage(2 * UNIT);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let sets = adjacent(&storage, &mut volume, &[1, 1, 3, 3]);
+    for index in [0, 1] {
+        assert_eq!(
+            segment(&mut volume, &arena, sets[index].1, index, 1),
+            Ok(())
+        );
+    }
+    assert_eq!(
+        (
+            volume.open_runs.len(),
+            volume.runs[volume.open_runs[0] as usize].members.len()
+        ),
+        (1, 2),
+        "premise: one run holds a member of each set"
+    );
+    control.clear_capture();
+    let refusal = SubmitRefusal {
+        reason: RefusalReason::InvalidRange,
+        code: None,
+    };
+    control.refuse_next(refusal);
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    every_member_failed(&storage, &volume, &sets[..2], "the refused run");
+    for index in [0, 1] {
+        let set = sets[index].1;
+        let record = volume.writes.get(set.slot, set.generation).expect("live");
+        assert_eq!(
+            record.flush_refusal,
+            Some(Refusal::Device(refusal)),
+            "set {index} holds the run's refusal"
+        );
+        volume.next_extent(set, sets[index + 2].0.locator());
+        assert_eq!(
+            segment(&mut volume, &arena, set, index, 3),
+            Err(Refusal::Device(refusal)),
+            "set {index}'s later segment takes the run's refusal"
+        );
+        assert_eq!(
+            (
+                volume.write_outstanding(set),
+                slot_refs(&storage, &sets[index].0)
+            ),
+            (Some(0), 0),
+            "set {index} keeps its counts and installs no right"
+        );
+    }
+    assert_eq!(
+        accepted_writes(&control),
+        [],
+        "the device takes no command of either set"
+    );
+    let report = volume.report();
+    assert_eq!(
+        (report.writes_submitted, report.writes_refused),
+        (0, 1),
+        "the run's submit is the one attempt"
+    );
+    held_matches_census(&volume, "the refused later segments");
+}
