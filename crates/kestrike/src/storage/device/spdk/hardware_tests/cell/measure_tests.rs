@@ -4029,6 +4029,17 @@ fn a_load_whose_segments_wait_together_records_more_members_than_payload_command
         let count = |member: &str| load[member].as_u64().unwrap();
         let (commands, members) = (count("commands"), count("members"));
         assert!(commands > 0 && members > commands, "{load}");
+        assert_eq!(
+            (commands, members),
+            (4, 8),
+            "the scripted load's eight segments ride four joined commands: {load}"
+        );
+        let written = ran_joined.written_in("load");
+        assert_eq!(
+            (commands, members),
+            (written.commands, written.members),
+            "the record holds the run's own count of joined commands"
+        );
         assert_eq!(members, single.members, "a join carries the load's members");
         assert!(
             commands < single.commands,
