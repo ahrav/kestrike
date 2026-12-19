@@ -5221,6 +5221,7 @@
             "storage::volume::write_guard_tests::own_free_and_sequence_slots_raise_nothing",
             "storage::volume::write_join_tests::a_buffer_too_short_for_the_run_opens_its_own_run_and_a_refused_buffer_comes_back_unchanged",
             "storage::volume::write_join_tests::a_failed_terminal_fails_every_member_of_its_command",
+            "storage::volume::write_join_tests::a_full_device_queue_at_the_flush_ends_the_ticks_submit_attempts",
             "storage::volume::write_join_tests::a_full_device_queue_keeps_the_run_and_any_other_refusal_fails_every_member",
             "storage::volume::write_join_tests::a_full_queue_seals_the_runs_queued_behind_the_refused_one",
             "storage::volume::write_join_tests::a_join_takes_no_room_and_a_segment_past_a_gap_refuses_table_full_at_zero_room",

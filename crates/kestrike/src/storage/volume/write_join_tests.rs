@@ -851,6 +851,44 @@ fn a_tick_submits_each_open_run_beside_its_submit_burst_and_counts_both() {
     held_matches_census(&volume, "the tick");
 }
 
+/// A queue-full refusal at the flush ends the tick's submission attempts and preserves the whole run. The next tick submits the run and the read's next command.
+#[test]
+fn a_full_device_queue_at_the_flush_ends_the_ticks_submit_attempts() {
+    use super::volume_tests::{queue_full, refused, submits};
+    let storage = joined_storage(JOIN);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let placed = record(0, 0, 3 * CHUNK, SESSION, 31);
+    place(&storage, &control, &placed);
+    let op = volume.read_raw(&placed.read, u64::MAX).expect("admitted");
+    volume.grant_read(op).expect("live");
+    let sets = adjacent(&storage, &mut volume, &[1]);
+    assert_eq!(segment(&mut volume, &arena, sets[0].1, 0, 1), Ok(()));
+    control.tick(8);
+    control.refuse_next(queue_full());
+    let (sent, before) = (submits(&control), refused(&control));
+    let mut out = Vec::with_capacity(8);
+    let report = volume.poll_storage(0, &mut out);
+    assert_eq!(
+        (refused(&control) - before, submits(&control) - sent),
+        (1, 0),
+        "once the device queue refuses the run, the tick attempts no further submit"
+    );
+    assert_eq!(report.submitted, 0, "{report:?}");
+    assert_eq!(volume.open_runs.len(), 1, "the refused run waits whole");
+    held_matches_census(&volume, "the refused flush");
+    let report = volume.poll_storage(0, &mut out);
+    assert_eq!(
+        (report.submitted, submits(&control) - sent),
+        (2, 2),
+        "the next tick submits the run and the read's next command"
+    );
+    super::super::volume_fixture::settle(&mut volume, &control);
+    let progress = volume.write_progress(sets[0].1).expect("live");
+    assert!(progress.is_ready(), "{progress:?}");
+    held_matches_census(&volume, "the terminals");
+}
+
 /// For segments longer than `write_join`, `write_at` samples the serving clock and returns `Err(Refusal::Closed)` at the window end even when the turn's earlier sample still admits the fill.
 #[test]
 fn a_segment_longer_than_the_join_takes_the_fresh_reading_at_write_at() {

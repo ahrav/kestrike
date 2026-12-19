@@ -3112,7 +3112,8 @@
         "storage::maintain_tests::the_minimum_runs_one_stage_and_less_runs_none",
         "storage::volume::write_join_tests::a_full_device_queue_keeps_the_run_and_any_other_refusal_fails_every_member",
         "storage::volume::write_join_tests::a_run_of_one_member_is_the_command_a_join_size_of_zero_issues",
-        "storage::volume::write_join_tests::a_tick_submits_each_open_run_beside_its_submit_burst_and_counts_both"
+        "storage::volume::write_join_tests::a_tick_submits_each_open_run_beside_its_submit_burst_and_counts_both",
+        "storage::volume::write_join_tests::a_full_device_queue_at_the_flush_ends_the_ticks_submit_attempts"
       ],
       "controls": [
         {"test": "net::put_tests::negative_control_a_lower_command_threshold_fails_in_the_binding_turn", "violation": "turn 9: 1 write commands above 0"},

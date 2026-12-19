@@ -511,16 +511,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `flush_runs` seals every open run even when nonempty `scratch` defers processing. Volume loss bypasses that deferral.
     /// `flush_runs` fails a run on volume loss. Otherwise, it refuses the run if the volume or storage is closed, readiness is `Withheld` or `Closed`, metadata is not open, or the token fails the `Fill` authority check.
     /// A `busy` submission refusal ends the pass with the run first in line for retry; other submission refusals fail the run.
-    pub(super) fn flush_runs(&mut self) -> u32 {
+    /// `flush_runs` returns the submitted command count and whether a `busy` refusal ended the pass.
+    pub(super) fn flush_runs(&mut self) -> (u32, bool) {
         let mut submitted = 0;
         if self.open_runs.is_empty() {
-            return submitted;
+            return (submitted, false);
         }
         for &index in &self.open_runs {
             self.runs[index as usize].state = RunState::Sealed;
         }
         if !self.scratch.is_empty() && !self.observe_recorded_loss() {
-            return submitted;
+            return (submitted, false);
         }
         while let Some(&index) = self.open_runs.front() {
             let token = self.runs[index as usize].token;
@@ -587,7 +588,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         run.state = RunState::Sealed;
                         run.buffer = Some(buffer);
                         self.open_runs.push_front(index);
-                        return submitted;
+                        return (submitted, true);
                     }
                     drop(buffer);
                     if super::tick::lost(refusal) {
@@ -599,7 +600,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
             }
         }
-        submitted
+        (submitted, false)
     }
 
     pub(super) fn fail_open_runs(&mut self) {

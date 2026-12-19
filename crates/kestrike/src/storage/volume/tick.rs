@@ -207,7 +207,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     fn tick(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
-        let flushed = self.flush_runs();
+        let (flushed, full) = self.flush_runs();
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
         let mut drained = false;
@@ -232,7 +232,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             || self.has_step(now)
             || self.authority_report_due()
         {
-            let mut report = self.work(now, out);
+            let mut report = self.work(now, out, full);
             report.submitted += flushed;
             report
         } else {
@@ -260,8 +260,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
 
     /// Applies the taken terminals, fails the unwound writes once the stop is proven, then, when the call serves, with output room and a live read, advances the cursor and serves the reads from its old value while the output has room.
     /// Out of line so a tick with nothing to do stays a short straight path.
+    /// When `flush_runs` returns `full` as true, Report, metadata, and read submissions share a zero budget for the rest of the tick.
     #[inline(never)]
-    fn work(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
+    fn work(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>, full: bool) -> TickReport {
         let taken = !self.scratch.is_empty();
         // Deadlines precede collected terminals and a due Report's submission.
         if taken || self.authority_report_due() {
@@ -282,8 +283,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.fail_unwound_writes();
         }
         // Metadata submits share the burst ahead of reads, after every terminal of this tick applied.
-        let reports = self.authority_reports();
-        let metadata = self.metadata_step(self.tick.submit_burst - reports);
+        let burst = if full { 0 } else { self.tick.submit_burst };
+        let reports = if full { 0 } else { self.authority_reports() };
+        let metadata = self.metadata_step(burst - reports);
         self.observe_recorded_loss();
         let (submitted, validated_bytes) = if spare(out) >= 2
             && self.reads.live() > 0
@@ -291,13 +293,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         {
             let (count, first) = (self.reads.len(), self.cursor);
             self.cursor = if first + 1 == count { 0 } else { first + 1 };
-            self.serve(
-                now,
-                first,
-                stopped,
-                self.tick.submit_burst - metadata - reports,
-                out,
-            )
+            self.serve(now, first, stopped, burst - metadata - reports, out)
         } else {
             (0, 0)
         };
