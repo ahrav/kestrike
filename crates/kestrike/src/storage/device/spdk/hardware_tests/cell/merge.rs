@@ -725,6 +725,8 @@ struct Record {
     gets_reported_from_draining: Keyed<Drained>,
     payload_writes: Keyed<Written>,
     #[serde(deserialize_with = "stated")]
+    restart_wait_us: Option<u64>,
+    #[serde(deserialize_with = "stated")]
     cut: Option<String>,
     #[serde(deserialize_with = "stated")]
     teardown: Option<String>,

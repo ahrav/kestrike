@@ -216,7 +216,11 @@ holds that thread and not the owner's. At each of five
 points it writes a word and a line feed to ready and waits until go holds the same line: load behind the first
 zeroing and ahead of the load's open; steady and saturation ahead of their opening readings, with the tenure
 open and the rig stepped between looks; restart behind the clean stop and ahead of its first reading; refill
-behind the second zeroing and ahead of its first reading. No wait stands inside a timed span. Each turn of a
+behind the second zeroing and ahead of its first reading. No wait stands inside a timed span. RECORD's
+restart_wait_us holds the restart's wait in microseconds, from the wait's first reading behind the clean stop to the
+restart's first reading: the clean stop's time is the saturation's end_us to the restart's begin_us in
+cell-samples less restart_wait_us. It is null where the gate is unset and on a run cut ahead of that reading.
+Each turn of a
 wait reads the run's clock and, where no look is pending, asks one look at go: on an empty pipe whose writer
 stands open the look waits
 up to 5 ms, and it returns at once where the pipe holds a byte or its writer has closed. A turn asks to wait

@@ -203,6 +203,7 @@ pub(crate) fn ended(
         "opens": opens,
         "gets_reported_from_draining": drained,
         "payload_writes": written,
+        "restart_wait_us": ran.and_then(|ran| ran.restart_wait_us),
         "cut": cut.as_deref().map(clipped),
         "teardown": provenance.teardown.as_deref().map(clipped),
         "unstopped": if provenance.unstopped { Some(UNSTOPPED_NOTE) } else { None },
