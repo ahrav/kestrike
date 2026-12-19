@@ -7,13 +7,14 @@
 //! has its items here: [`record_items`] holds the Quint lane's.
 
 use std::cell::OnceCell;
+use std::collections::HashSet;
 
 use super::admit::{CATALOG, quint_gates};
 use super::checker::{Checker, QUINT};
 use super::fault::Fault;
 use super::pointer::shown as quoted;
 use super::pointer_ledgers::entry;
-use super::pointer_links::{judge, linked, record, reference, text, texts};
+use super::pointer_links::{assumed, judge, linked, record, reference, text, texts};
 use super::pointer_sides::Side;
 use super::quint_cases::Listed;
 use super::records::records_of;
@@ -29,13 +30,13 @@ pub(super) struct Registered<'a> {
     /// A commit's catalog and the side's Quint expected-outcome file, each read once.
     catalog: OnceCell<Option<Value>>,
     expected: OnceCell<Option<Value>>,
-    /// The `blocked` mapping of a commit's expected-outcome file as the lane validates it, read
-    /// once, and for a commit whose mapping the lane refuses, why.
-    gates: OnceCell<Result<Object, String>>,
+    /// The `blocked` mapping of the side's expected-outcome file as the lane validates it, read
+    /// once, and for a side whose mapping the lane refuses, the lane's fault.
+    gates: OnceCell<Result<Object, Fault>>,
 }
 
 /// The opening of the item that stands for the block of a case at a commit whose `blocked`
-/// mapping the lane refuses. A block of the working tree is the JSON text of a value, which
+/// mapping the lane refuses. A block that the lane validates is the JSON text of a value, which
 /// never opens with the letter `a`, and a case with none is no bytes, so this item equals
 /// neither.
 const REFUSED: &str = "a blocked mapping that the lane refuses: ";
@@ -152,48 +153,45 @@ impl<'a> Registered<'a> {
         Ok(held)
     }
 
-    /// `gates` is the `blocked` mapping of a commit's expected-outcome file as the lane
+    /// `gates` is the `blocked` mapping of the side's expected-outcome file as the lane
     /// validates it, by [`quint_gates`], read once: the mapping, an empty one for a commit that
-    /// holds no such file, or for a commit whose mapping the lane refuses, the lane's reason.
+    /// holds no such file, or for a side whose mapping the lane refuses, the lane's fault.
     /// A mapping that is no object, that names an undeclared case or that holds an empty gate
     /// is none the lane credits a case under, so it is never read as a mapping with no block.
     ///
     /// # Errors
     ///
     /// `gates` returns the crash of [`Registered::expected`].
-    fn gates(&self) -> Result<&Result<Object, String>, Fault> {
+    fn gates(&self) -> Result<&Result<Object, Fault>, Fault> {
         if let Some(gates) = self.gates.get() {
             return Ok(gates);
         }
-        let read = match self.expected()? {
+        let gates = match self.expected()? {
             Some(expected) => quint_gates(expected),
             None => Ok(Object::new()),
         };
-        let gates = read.map_err(|fault| fault.reason().to_string());
         Ok(self.gates.get_or_init(|| gates))
     }
 
     /// `block` is the gate of `case` under `blocked` of the side's expected-outcome file, which
-    /// decides whether the lane credits the case at all, as a compared item. A commit's
+    /// decides whether the lane credits the case at all, as a compared item. Each side's
     /// mapping is read through the lane's validation: the gate that the mapping of
     /// [`Registered::gates`] holds for the case, no bytes where it holds none, and at a commit
     /// whose mapping the lane refuses an item under [`REFUSED`], which no item of the working
     /// tree equals. A credit therefore stands over no commit whose mapping the lane refuses,
-    /// whatever the head's mapping reads. The working tree's mapping is read as it is written:
-    /// its validation is [`Registered::blocked`], which the head's own rule asks wherever a
-    /// credit stands at the head.
+    /// whatever the head's mapping reads, and over no working tree whose mapping the lane
+    /// refuses, whether the case is one of the record a judge names or of a record a row
+    /// assumes: the head's own rule asks [`Registered::blocked`] of the first alone.
     ///
     /// # Errors
     ///
-    /// `block` returns the crash of [`Registered::declared`] and of [`Registered::gates`].
+    /// `block` returns the crash of [`Registered::gates`], and the lane's fault for a working
+    /// tree whose mapping the lane refuses.
     fn block(&self, case: &Text) -> Result<Item, Fault> {
-        if self.side.commit.is_none() {
-            let blocked = self.declared("blocked")?;
-            return Ok(shown(blocked.and_then(|blocked| blocked.get_text(case))));
-        }
         Ok(match self.gates()? {
             Ok(gates) => shown(gates.get_text(case)),
-            Err(refused) => Item::Bytes(Some(format!("{REFUSED}{refused}").into_bytes())),
+            Err(fault) if self.side.commit.is_none() => return Err(fault.clone()),
+            Err(fault) => Item::Bytes(Some(format!("{REFUSED}{}", fault.reason()).into_bytes())),
         })
     }
 
@@ -367,26 +365,35 @@ pub(super) fn rest_items(row: &Object) -> Items {
     rest.into_iter().map(item).collect()
 }
 
-/// `record_items` adds the record `id` names in the side's catalog, whole, and for a Quint
-/// record the expected outcome and the block of each of its [`cases`]. The record's own item
-/// holds every place a case is named at, so a case named again adds no item.
-pub(super) fn record_items(
-    side: &Registered,
+/// The name of the item that holds the record an entry links: a row's by its judge, and a
+/// property's by its `intent.ref`.
+pub(super) const LINKED: &str = "the obligation record";
+
+/// `record_items` adds the record `id` names in the side's catalog, whole, under `name`, and
+/// for a Quint record the expected outcome and the block of each of its [`cases`] that `seen`
+/// does not hold yet, which it adds to `seen`. The record's own item holds every place a case
+/// is named at, so a case named again adds no item, in this record or in a later one of the
+/// entry whose items share `seen`: the items of a case stand once at the first record that
+/// cites it, where a change of its outcome or of its block differs.
+pub(super) fn record_items<'s>(
+    side: &'s Registered,
     id: Option<&str>,
+    name: &str,
+    seen: &mut HashSet<&'s Text>,
     items: &mut Items,
 ) -> Result<(), Fault> {
     let record = match id {
         Some(id) => side.record(id)?,
         None => None,
     };
-    items.push(("the obligation record".into(), shown(record)));
+    items.push((name.to_owned(), shown(record)));
     let Some(Value::Object(record)) = record else {
         return Ok(());
     };
     if text(record, "job") != Some(QUINT) {
         return Ok(());
     }
-    for case in cases(record) {
+    for case in cases(record).into_iter().filter(|case| seen.insert(*case)) {
         let name = format!("the expected outcome of the case {case}");
         items.push((name, shown(side.outcome(case)?)));
         items.push((format!("the block of the case {case}"), side.block(case)?));
@@ -394,18 +401,34 @@ pub(super) fn record_items(
     Ok(())
 }
 
-/// `row_items` is the items of a row's link: the record its judge names and, for a Quint
-/// record, the expected outcome and the block of each case it names.
+/// `row_items` is the items of a row's links: the record its judge names, none for a selection
+/// of exact tests, and, for a Quint record, the expected outcome and the block of each case it
+/// names; and behind them the same of each record its `assumptions` name, by [`assumed`], each
+/// under the name `the assumed record <id>`, the id quoted. A record that the member names
+/// again is taken once, at its first place, so a side's items grow with the records a row
+/// assumes and not with the member's length: the member itself is compared whole among the
+/// row's own members, by [`rest_items`], where its order and each repetition count. A case
+/// that several of the row's records cite is taken once as well, at the first of them. A row
+/// whose `assumptions` are no list of texts adds none: the head's own rule refuses it.
 pub(super) fn row_items(side: &Registered, row: &Object) -> Result<Items, Fault> {
     let mut items = Vec::new();
-    record_items(side, judge(row).map(|named| named.record), &mut items)?;
+    let named = judge(row).and_then(|named| named.record());
+    let mut seen = HashSet::new();
+    record_items(side, named, LINKED, &mut seen, &mut items)?;
+    let mut taken = HashSet::new();
+    let assumed = assumed(row).unwrap_or_default();
+    for id in assumed.into_iter().filter(|id| taken.insert(*id)) {
+        let name = format!("the assumed record {}", quoted(id));
+        record_items(side, Some(id), &name, &mut seen, &mut items)?;
+    }
     Ok(items)
 }
 
 /// `property_items` is what the rule compares of a held property of `ledger`: its `intent.ref`,
 /// `name` and `target`, the target's `artifact`, `bounds` and `paths`, the record it names with
 /// the expected outcome and the block of each of that record's cases, and the file at each of
-/// the target's paths where those are an array of texts.
+/// the target's paths where those are an array of texts. The cases are counted for the property
+/// alone, whatever a row of the same side holds.
 pub(super) fn property_items(
     side: &Registered,
     ledger: &Value,
@@ -421,7 +444,13 @@ pub(super) fn property_items(
         let held = target.and_then(|target| target.get(name));
         items.push((format!("its target's {name}"), shown(held)));
     }
-    record_items(side, linked(property), &mut items)?;
+    record_items(
+        side,
+        linked(property),
+        LINKED,
+        &mut HashSet::new(),
+        &mut items,
+    )?;
     for path in texts(target.and_then(|target| target.get("paths"))).unwrap_or_default() {
         items.push((format!("the file {path}"), Item::File(path.to_owned())));
     }

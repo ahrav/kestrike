@@ -1757,7 +1757,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.table.tokens()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn table_mut(&mut self) -> &mut CommandTable<'a, D> {
         &mut self.table
     }

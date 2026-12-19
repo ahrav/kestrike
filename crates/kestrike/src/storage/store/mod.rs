@@ -8,7 +8,7 @@
 mod client;
 pub mod contract;
 pub mod dynamo;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) mod sim;
 #[cfg(test)]
 mod sim_tests;
