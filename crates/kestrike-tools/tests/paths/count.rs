@@ -276,7 +276,7 @@ fn source(top: &Path, path: &str, limit: u64) -> Option<Vec<u8>> {
     let regular = file.metadata().is_ok_and(|status| status.is_file());
     assert!(regular, "{path}: no regular file behind its listing");
     let mut bytes = Vec::new();
-    let read = file.take(limit + 1).read_to_end(&mut bytes);
+    let read = file.take(limit.saturating_add(1)).read_to_end(&mut bytes);
     read.unwrap_or_else(|error| panic!("{path}: {error}"));
     let within = u64::try_from(bytes.len()).is_ok_and(|length| length <= limit);
     assert!(within, "{path}: past the bound of {limit} bytes");
@@ -380,9 +380,10 @@ fn the_walk_passes_over_a_directory_for_cargo_s_tag_alone() {
 
 /// The read of a listed file opens its path once, with no link followed at the file's own name
 /// and no wait. A file that is gone since its listing gives none, and a file within the bound
-/// gives its bytes; a link and a FIFO at the name, and a file past the bound, each fail the read
-/// by a text that begins with the path. The reads run on a thread whose answer the case awaits
-/// for five seconds, so a read that waited on the FIFO would fail the case and not hang it.
+/// gives its bytes, under the limit of its own length and under the limit `u64::MAX`; a link and
+/// a FIFO at the name, and a file past the bound, each fail the read by a text that begins with
+/// the path. The reads run on a thread whose answer the case awaits for five seconds, so a read
+/// that waited on the FIFO would fail the case and not hang it.
 #[test]
 fn the_read_of_a_listed_file_refuses_a_link_a_fifo_and_a_file_past_the_bound() {
     use std::os::unix::ffi::OsStrExt as _;
@@ -403,18 +404,23 @@ fn the_read_of_a_listed_file_refuses_a_link_a_fifo_and_a_file_past_the_bound() {
                 .and_then(|payload| payload.downcast::<String>().ok());
             said.map_or_else(String::new, |said| *said)
         };
-        let read = (source(&top, "absent.rs", 8), source(&top, "plain.rs", 4));
+        let read = (
+            source(&top, "absent.rs", 8),
+            source(&top, "plain.rs", 4),
+            source(&top, "plain.rs", u64::MAX),
+        );
         let refusals = [
             refused("link.rs", 8),
             refused("fifo.rs", 8),
             refused("plain.rs", 3),
         ];
-        answer.send((read, refusals))
+        let _ = answer.send((read, refusals));
     });
     let answered = read.recv_timeout(std::time::Duration::from_secs(5));
-    let ((gone, whole), [link, fifo, long]) = answered.expect("a read waits");
+    let ((gone, whole, unbounded), [link, fifo, long]) = answered.expect("a read waits");
     assert_eq!(gone, None);
     assert_eq!(whole.as_deref(), Some(&b"four"[..]));
+    assert_eq!(unbounded.as_deref(), Some(&b"four"[..]));
     assert!(
         link.starts_with("link.rs: a link, or a file that does not open"),
         "{link}"
