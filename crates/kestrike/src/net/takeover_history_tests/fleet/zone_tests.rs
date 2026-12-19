@@ -1668,61 +1668,76 @@ fn the_zone_rule_accepts_the_end_of_one_non_role_entry_alone_and_refuses_every_o
 }
 
 /// The held-ends witness's control: one leftover entry ended at the outage's opening by a write of the plant's own
-/// passes the zone rule and the exact-ends witness. The loop plans and commits the end of each of the other two
-/// entries, so its two ticks differ from the three committed ends, and the run fails the witness by name.
+/// passes the zone rule and the exact-ends witness. The loop plans and commits the end of the other entry, so its one
+/// tick accounts for only one of the two committed ends.
 #[test]
 fn control_a_leftover_end_the_loop_planned_on_no_tick_fails_the_held_ends_witness() {
-    let report = run(&Config::zone_paused(1).hostile(Plant::LeftoverEnd, 0))
-        .expect("a run inside the limits");
+    let report = standby_lost_run(Some(Plant::LeftoverEnd));
     assert!(report.planted);
+    unfenced(&report);
     let zones = &report.zones;
-    assert_eq!((zones.down_writes, zones.down_ends.len()), (0, 3));
-    assert_eq!(zones.leftover.len(), 3);
-    assert_eq!(zones.end_ticks.len(), 2, "{:?}", zones.end_ticks);
+    assert_eq!((zones.down_writes, zones.down_ends.len()), (0, 2));
+    assert_eq!(zones.leftover, [(3, H5), (5, H5)]);
+    assert_eq!(zones.end_ticks.len(), 1, "{:?}", zones.end_ticks);
     assert_eq!(
         hosts::expected(&report),
         Verdict::Unrun("witness ends-under-zone-hold missing"),
         "{}",
         report.summary()
+    );
+    assert_eq!(
+        missing(&report),
+        [hosts::HELD_ENDS],
+        "the one witness missing"
     );
 }
 
 /// The held-ends witness's second control: one leftover entry that a survey of the open outage plans to end is ended
 /// by a write of the plant's own ahead of that survey's actuation. The entry passes the zone rule and the exact-ends
-/// witness, and the loop commits the ends of the other two alone, so its two ticks differ from the three committed
-/// ends, and the run fails the witness by name.
+/// witness, and the loop commits the end of the other entry alone, so its one tick accounts for only one of the two
+/// committed ends.
 #[test]
 fn control_a_leftover_end_another_writer_committed_fails_the_held_ends_witness() {
-    let report = run(&Config::zone_paused(1).hostile(Plant::EndedElsewhere, 0))
-        .expect("a run inside the limits");
+    let report = standby_lost_run(Some(Plant::EndedElsewhere));
     assert!(report.planted);
+    unfenced(&report);
     let zones = &report.zones;
-    assert_eq!((zones.down_writes, zones.down_ends.len()), (0, 3));
-    assert_eq!(zones.leftover.len(), 3);
-    assert_eq!(zones.end_ticks.len(), 2, "{:?}", zones.end_ticks);
+    assert_eq!((zones.down_writes, zones.down_ends.len()), (0, 2));
+    assert_eq!(zones.leftover, [(3, H5), (5, H5)]);
+    assert_eq!(zones.end_ticks.len(), 1, "{:?}", zones.end_ticks);
     assert_eq!(
         hosts::expected(&report),
         Verdict::Unrun("witness ends-under-zone-hold missing"),
         "{}",
         report.summary()
     );
+    assert_eq!(
+        missing(&report),
+        [hosts::HELD_ENDS],
+        "the one witness missing"
+    );
 }
 
 /// The pair-drop witness's second control: a pair the plant removes as the outage closes is absent before any
-/// returning owner polls, so the witness counts two drops of three and the run fails it by name.
+/// returning owner polls, so the witness counts one drop of two.
 #[test]
 fn control_a_pair_gone_before_the_owners_poll_fails_the_pair_drop_witness() {
-    let report = run(&Config::zone_paused(1).hostile(Plant::ReturnPairDrop, 0))
-        .expect("a run inside the limits");
+    let report = standby_lost_run(Some(Plant::ReturnPairDrop));
     assert!(report.planted);
+    unfenced(&report);
     let zones = &report.zones;
     assert_eq!(zones.down_writes, 0);
-    assert_eq!((zones.leftover.len(), zones.dropped), (3, 2));
+    assert_eq!((zones.leftover.len(), zones.dropped), (2, 1));
     assert_eq!(
         hosts::expected(&report),
         Verdict::Unrun("witness leftover-pairs-dropped missing"),
         "{}",
         report.summary()
+    );
+    assert_eq!(
+        missing(&report),
+        [hosts::LEFTOVER_DROPS],
+        "the one witness missing"
     );
 }
 
@@ -1730,7 +1745,7 @@ const RETURN_HORIZON: u64 = 700;
 
 /// H5 of `az`, which serves as the standby of s3 and s5 alone: its loss leaves every shard's owner in place.
 const H5: u64 = 1006;
-const STANDBY_ONLY: usize = 5;
+const STANDBY_ONLY: usize = zones::STANDBY_LOST;
 const STANDBY_DOWN_ROUNDS: u64 = 80;
 
 /// H5 has restarted, at least `STANDBY_DOWN_ROUNDS + hosts::RESUMED_ROUNDS` rounds have elapsed since its stop, and
@@ -1785,10 +1800,37 @@ fn list_h5_running<'w>(fleet: &mut Fleet<'_>, live: &mut Live<'w>, slots: &mut S
     fleet.horizon = horizon;
 }
 
-#[derive(Clone, Copy)]
-enum Script {
-    Scenario,
-    StandbyLost,
+fn standby_lost_run(plant: Option<Plant>) -> Report {
+    let config = match plant {
+        Some(plant) => Config::zone_paused(1).hostile(plant, 0),
+        None => Config::zone_paused(1),
+    };
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    standby_lost(&mut fleet);
+    let _guards = super::guards(&config);
+    let report = fleet.play_script_with(draws, |fleet, live, slots| {
+        list_h5_running(fleet, live, slots);
+        fleet.run_hosts(live, slots)
+    });
+    report.expect("a run inside the limits")
+}
+
+fn unfenced(report: &Report) {
+    assert_eq!(
+        (report.hosts.nominations, report.takeovers),
+        (0, 0),
+        "H5, the standby of s3 and s5, owns no shard: its loss brings no nomination and so no takeover fence: {}",
+        report.summary()
+    );
+}
+
+fn missing(report: &Report) -> Vec<&'static str> {
+    let situations = hosts::situations(report).into_iter();
+    situations
+        .filter(|(reached, _)| !reached)
+        .map(|(_, witness)| witness)
+        .collect()
 }
 
 /// What a serving duty's store writes to a leftover entry's active volume record before another writer's rewrite.
@@ -1809,7 +1851,6 @@ enum DutyWrite {
 /// store, a writer that is no serving duty.
 fn rewritten_after_the_host_loop(
     plant: Option<Plant>,
-    script: Script,
     duty: DutyWrite,
     rewrite: fn(&mut crate::failover::records::VolumeRecord, crate::failover::records::Host),
 ) -> Report {
@@ -1823,14 +1864,10 @@ fn rewritten_after_the_host_loop(
     };
     let mut draws = Draws::record(config.root);
     let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
-    if let Script::StandbyLost = script {
-        standby_lost(&mut fleet);
-    }
+    standby_lost(&mut fleet);
     let _inline = Inline::set();
     let report = fleet.play_script_with(draws, |fleet, live, slots| {
-        if let Script::StandbyLost = script {
-            list_h5_running(fleet, live, slots);
-        }
+        list_h5_running(fleet, live, slots);
         fleet.horizon = RETURN_HORIZON;
         match fleet.run_hosts(live, slots) {
             Ok(()) | Err(Stopped::Stalled(_)) => {}
@@ -1909,24 +1946,25 @@ fn rewritten_after_the_host_loop(
     report.expect("the fleet's report")
 }
 
-/// The pair-drop witness's third control: with no control plane the serving duties drop no pair inside the rounds
-/// the unplanted run drops all three in, and after the host loop a writer that is no serving duty removes each of
-/// H0's three pairs. The witness credits a pair only after a
-/// serving duty's drop of ended pairs from its record, so it counts no drop and the report fails it by name.
 #[test]
 fn control_pairs_a_writer_other_than_the_duties_removes_fail_the_pair_drop_witness() {
     let report = rewritten_after_the_host_loop(
         Some(Plant::ListingWithheld),
-        Script::Scenario,
         DutyWrite::None,
         |volume, host| {
             volume.pairs.retain(|pair| pair.host != host);
         },
     );
     assert!(report.planted);
+    unfenced(&report);
     let zones = &report.zones;
-    assert_eq!((zones.leftover.len(), zones.detached), (3, 0));
-    assert_eq!(zones.dropped, 0, "{}", report.summary());
+    assert_eq!((zones.leftover.len(), zones.detached), (2, 0));
+    assert_eq!(
+        zones.dropped,
+        0,
+        "the pair-drop witness's third control: with the listing withheld the serving duties drop neither of H5's two pairs, and after the host loop a separate writer removes both; the witness credits a pair only after a serving duty's drop of ended pairs from its record, so it counts no drop: {}",
+        report.summary()
+    );
     assert_eq!(
         hosts::expected(&report),
         Verdict::Unrun("witness leftover-pairs-dropped missing"),
@@ -1935,24 +1973,25 @@ fn control_pairs_a_writer_other_than_the_duties_removes_fail_the_pair_drop_witne
     );
 }
 
-/// The pair-drop witness's fourth control: with no control plane the serving duties commit no drop, and after the
-/// host loop a serving duty's drop of each of H0's ended pairs loses its version to another writer's commit, and that
-/// writer then removes the pair. The witness credits a pair only to a serving duty's committed drop that removed it,
-/// so it counts no drop and the report fails it by name.
 #[test]
 fn control_pairs_a_writer_removes_after_a_duties_refused_drop_fail_the_pair_drop_witness() {
     let report = rewritten_after_the_host_loop(
         Some(Plant::ListingWithheld),
-        Script::Scenario,
         DutyWrite::RefusedDrop,
         |volume, host| {
             volume.pairs.retain(|pair| pair.host != host);
         },
     );
     assert!(report.planted);
+    unfenced(&report);
     let zones = &report.zones;
-    assert_eq!((zones.leftover.len(), zones.detached), (3, 0));
-    assert_eq!(zones.dropped, 0, "{}", report.summary());
+    assert_eq!((zones.leftover.len(), zones.detached), (2, 0));
+    assert_eq!(
+        zones.dropped,
+        0,
+        "the pair-drop witness's fourth control: with the listing withheld the serving duties commit no drop, and after the host loop a serving duty's drop of each of H5's two ended pairs is refused on a version another writer's commit took, and that writer then removes the pair; the witness credits a pair only to a serving duty's committed drop that removed it, so it counts no drop: {}",
+        report.summary()
+    );
     assert_eq!(
         hosts::expected(&report),
         Verdict::Unrun("witness leftover-pairs-dropped missing"),
@@ -1961,24 +2000,24 @@ fn control_pairs_a_writer_removes_after_a_duties_refused_drop_fail_the_pair_drop
     );
 }
 
-/// The pair-drop witness's fifth control: with no control plane the serving duties drop none of H0's three pairs.
-/// After the host loop each record takes a second ended entry of H0 with a pair of its own, a serving duty's drop of
-/// that second pair commits, and a writer that is no serving duty removes the pair the record held at the return.
-/// The witness credits an entry only when the duties' committed drops removed every pair its host held at the return,
-/// so it counts no drop and the report fails it by name.
 #[test]
 fn control_pairs_a_writer_removes_beside_a_duties_drop_of_another_pair_fail_the_pair_drop_witness()
 {
     let report = rewritten_after_the_host_loop(
         Some(Plant::ListingWithheld),
-        Script::Scenario,
         DutyWrite::DropOfASecondPair,
         |volume, host| volume.pairs.retain(|pair| pair.host != host),
     );
     assert!(report.planted);
+    unfenced(&report);
     let zones = &report.zones;
-    assert_eq!((zones.leftover.len(), zones.detached), (3, 0));
-    assert_eq!(zones.dropped, 0, "{}", report.summary());
+    assert_eq!((zones.leftover.len(), zones.detached), (2, 0));
+    assert_eq!(
+        zones.dropped,
+        0,
+        "the pair-drop witness's fifth control: with the listing withheld the serving duties drop neither of H5's two pairs; after the host loop each record takes a second ended entry of H5 with a pair of its own, a serving duty's drop of that second pair commits, and a separate writer removes the pair the record held at the return; the witness credits an entry only when the duties' committed drops removed every pair its host held at the return, so it counts no drop: {}",
+        report.summary()
+    );
     assert_eq!(
         hosts::expected(&report),
         Verdict::Unrun("witness leftover-pairs-dropped missing"),
@@ -1990,12 +2029,9 @@ fn control_pairs_a_writer_removes_beside_a_duties_drop_of_another_pair_fail_the_
 /// [`Fleet::reclaims`] requires a `Gone` event for the leftover host in the shard's volume record to credit a reclaim.
 #[test]
 fn a_leftover_entry_deleted_from_its_record_counts_no_reclaim() {
-    let report = rewritten_after_the_host_loop(
-        None,
-        Script::StandbyLost,
-        DutyWrite::None,
-        |volume, host| volume.events.retain(|event| event.host != host),
-    );
+    let report = rewritten_after_the_host_loop(None, DutyWrite::None, |volume, host| {
+        volume.events.retain(|event| event.host != host)
+    });
     let zones = &report.zones;
     assert_eq!(
         (report.hosts.nominations, report.takeovers),
@@ -2062,6 +2098,87 @@ fn the_fence_ends_a_paused_owners_attach_at_its_standbys_nomination_before_any_l
         "the fence ended and marked H0's attaches before zone 1 stopped, so the outage holds no leftover entry, no end and no reclaim of them: {:?}",
         zones.leftover
     );
+    assert_eq!(
+        hosts::expected(&report),
+        Verdict::Pass,
+        "the scenario's own run reaches the fenced form's witnesses, withdrawn and paused-owner-attaches-fenced: {}",
+        report.summary()
+    );
+    let judged = |edit: fn(&mut Report)| {
+        let mut altered = report.clone();
+        edit(&mut altered);
+        hosts::expected(&altered)
+    };
+    let unended: fn(&mut Report) = |report| {
+        (report.recon.outcomes)
+            .retain(|row| !matches!(row.step, Step::End { shard, .. } if shard.get() == 1));
+    };
+    let unmarked: fn(&mut Report) = |report| {
+        (report.recon.outcomes).retain(
+            |row| !matches!(row.step, Step::ReleaseAttach { shard, .. } if shard.get() == 2),
+        );
+    };
+    let left: fn(&mut Report) = |report| report.zones.leftover.push((3, H0));
+    let unnominated: fn(&mut Report) = |report| {
+        (report.hosts.addressed_witnesses).retain(|witness| witness.2 != 3);
+    };
+    let unwithdrawn: fn(&mut Report) = |report| report.hosts.withdrawals.clear();
+    let copies = [
+        ("s1's End rows removed", unended, hosts::FENCED_ENDS),
+        (
+            "s2's ReleaseAttach rows removed",
+            unmarked,
+            hosts::FENCED_ENDS,
+        ),
+        ("H0's s3 entry left over", left, hosts::FENCED_ENDS),
+        ("s3's nominations removed", unnominated, hosts::FENCED_ENDS),
+        ("the withdrawals cleared", unwithdrawn, hosts::WITHDRAWN),
+    ];
+    for (what, edit, witness) in copies {
+        assert_eq!(judged(edit), Verdict::Unrun(witness), "a copy with {what}");
+    }
+    assert_eq!(
+        judged(|report| report.hosts.nominations = 0),
+        Verdict::Unrun(hosts::LEFTOVER_ENDS),
+        "a copy with no nomination is judged by the unfenced form, whose exact-ends witness the fenced run's empty leftover set misses"
+    );
+}
+
+/// In the unfenced zone-paused run, the zone loop ends H5's two leftover entries under the zone host hold, and after
+/// the return the duties drop their pairs and the loop detaches H5's instances and marks both entries gone.
+#[test]
+fn the_standby_loss_run_ends_drops_detaches_and_reclaims_the_lost_standbys_leftover_entries() {
+    let report = standby_lost_run(None);
+    assert!(!report.planted);
+    unfenced(&report);
+    let zones = &report.zones;
+    assert_eq!(zones.leftover, [(3, H5), (5, H5)]);
+    assert_eq!(zones.down_ends, zones.leftover);
+    assert_eq!(
+        (zones.down_writes, zones.down_calls, zones.down_requests),
+        (0, 0, [0, 0, 0])
+    );
+    assert!(
+        zones.end_ticks.iter().all(|tick| tick.3),
+        "{:?}",
+        zones.end_ticks
+    );
+    assert_eq!((zones.dropped, zones.detached, zones.reclaimed), (2, 2, 2));
+    assert_eq!(
+        hosts::expected(&report),
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+    let mut catalog = super::catalog::catalog().into_iter();
+    let entry = catalog.find(|entry| entry.name == "zone-paused");
+    let entry = entry.expect("the catalog's zone-paused entry");
+    assert!(
+        entry.met(&report),
+        "the standby-loss run meets the catalog's zone-paused entry by the unfenced form of its outcome: {}",
+        report.summary()
+    );
+    each_zone_paused_judgment_refuses_a_report_altered_to_miss_it(&report);
 }
 
 /// The restart queue of root 15's drawn zone loss: H0, H2 and H4 of zone 1 stop and return, five of

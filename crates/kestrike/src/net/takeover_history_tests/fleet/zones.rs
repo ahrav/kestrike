@@ -50,6 +50,8 @@ pub(crate) fn deposed(check: &str) -> bool {
 /// The entry a deposed host's incarnation leaves in [`ZoneLog::deposed`] when it acquired a tenure.
 pub(crate) const RESTARTED: &str = "Restarted";
 
+pub(crate) const STANDBY_LOST: usize = 5;
+
 /// The rounds a lost zone stays down.
 pub(crate) const ZONE_DOWN_ROUNDS: u64 = 60;
 
