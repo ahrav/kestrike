@@ -1146,18 +1146,62 @@ fn a_panicking_slot_job_fails_the_warm_load_closed_and_keeps_the_media() {
                 )
             },
             |storage, volume, control| {
+                let depth = maintenance.min(named.units);
+                if depth > 1 {
+                    // The poll behind the root gate submits every slot read, and the device holds the last one, so the
+                    // owner adopts the helper's panic while that sibling read is at the device.
+                    let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                    let slots = slot_submitted(control);
+                    assert_eq!(
+                        slots.len(),
+                        depth as usize,
+                        "the slot reads are at the device"
+                    );
+                    let &(sibling, _) = slots.last().expect("a slot read");
+                    control.hold(sibling);
+                    let failed = |volume: &mut TestVolume<'_, '_>| {
+                        (volume.metadata.reading.as_mut())
+                            .is_some_and(|reading| reading.reader.decode().done())
+                    };
+                    for _ in 0..64 {
+                        if failed(volume) {
+                            break;
+                        }
+                        super::tests::tick(volume, control);
+                    }
+                    assert!(failed(volume), "the owner adopted the helper's panic");
+                    let reading = volume.metadata.reading.as_ref().expect("the read runs");
+                    assert!(
+                        !reading.reader.done(),
+                        "the reader waits for the sibling read"
+                    );
+                    assert_eq!(
+                        control.outstanding(),
+                        1,
+                        "the sibling read is at the device"
+                    );
+                    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Bootstrapping);
+                    assert_eq!(volume.readiness(), State::Loading);
+                    assert_eq!((resident(storage), writes(control)), (0, 0));
+                    control.release(sibling);
+                }
                 load(volume, control);
                 super::super::helpers::PANIC.with(|panic| panic.set(false));
-                let depth = maintenance.min(named.units);
                 assert_eq!(
                     volume.recovery_report().warm_reads_peak,
                     depth,
                     "{maintenance} buffers"
                 );
+                assert_eq!(
+                    control.delivered(Operation::Read),
+                    2 + depth as usize,
+                    "the root gate's two probes and every slot read ended"
+                );
                 assert_eq!(volume.metadata_outcome(), MetadataOutcome::MetadataFailed);
                 assert_eq!(volume.readiness(), State::Withheld);
                 assert_eq!(writes(control), 0);
                 assert_eq!(resident(storage), 0);
+                assert_eq!(volume.recovery_report().warm.installed, 0);
                 assert_eq!(store.borrow()[..], before[..]);
             },
         );
