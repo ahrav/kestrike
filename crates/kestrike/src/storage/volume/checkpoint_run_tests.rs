@@ -946,7 +946,7 @@ fn a_unit_command_whose_success_lands_after_the_volume_withdrew_closed_or_was_lo
 #[test]
 fn a_unit_success_whose_loss_the_driver_latches_at_the_deadline_sample_after_its_pickup_fails_whole()
  {
-    use super::super::device::sim::AtSample;
+    use super::super::device::sim::{AtSample, Unwind};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     for read in [false, true] {
         for terminals in [false, true] {
@@ -1053,6 +1053,11 @@ fn a_unit_success_whose_loss_the_driver_latches_at_the_deadline_sample_after_its
                     "{case}: premise: the poll applied that terminal alone"
                 );
                 if status_failed {
+                    assert_eq!(
+                        dev.control.scripted_unwind(),
+                        (Some(Unwind::LossQuery), 0),
+                        "{case}: premise: the sample armed the loss query's unwind, and no loss query took it"
+                    );
                     dev.control.unwind_next(None);
                 }
                 let lost = act.is_some() && !status_failed;
