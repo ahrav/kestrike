@@ -3194,7 +3194,10 @@ fn a_nonzero_write_join_is_admitted_by_the_head_form_and_refused_by_the_start_fo
  {
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
     let mut joined = shape("a", 0);
-    assert_eq!(joined["buffer_bytes"], 16_384, "premise: the golden shape's buffer");
+    assert_eq!(
+        joined["buffer_bytes"], 16_384,
+        "premise: the golden shape's buffer"
+    );
     joined["write_join"] = 16_384.into();
     let checked = input_refusal(&joined);
     let planned = "write_join: the start form joins no checkpoint units";
