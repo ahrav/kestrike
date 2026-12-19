@@ -659,20 +659,20 @@ fn stored(
 ) -> Result<Option<String>, Fault> {
     let longest = LINE_BOUNDS.1;
     let found = |output: &str, name: &str| {
-        // The parser of test outcomes reads a line less the white space at its ends, and the
-        // reader of the lines around a failure knows an outcome line at a line's first byte
-        // alone. On the standard output, where the harness writes its outcomes, a line that
-        // the parser takes as the selected test's outcome behind such white space is the
+        // The parser of test outcomes reads a line less the white space at its ends and takes
+        // an outcome with a note of the test's kind or with a text behind its verdict, and
+        // the reader of the lines around a failure knows an outcome line at a line's first
+        // byte alone, in fewer forms. On the standard output, where the harness writes its
+        // outcomes, each line that the parser takes as the selected test's outcome is the
         // harness's own, by which the attempt's failure was judged, and is emptied ahead of
         // the search; another test's outcome line is left to [`own`] and to the refusal of a
         // text outside the block.
-        let spaced = |line: &&str| {
-            let stripped = strip_str(line);
-            let own = |read: Line<'_>| matches!(read, Line::Outcome(named, _) if named == test);
-            stripped.len() != line.len() && own(Line::read(stripped, false))
+        let judged = |line: &&str| {
+            let read = Line::read(strip_str(line), false);
+            matches!(read, Line::Outcome(named, _) if named == test)
         };
         let lines = output.split('\n');
-        let lines = lines.map(|line| match name == STREAMS[0] && spaced(&line) {
+        let lines = lines.map(|line| match name == STREAMS[0] && judged(&line) {
             true => "",
             false => line,
         });

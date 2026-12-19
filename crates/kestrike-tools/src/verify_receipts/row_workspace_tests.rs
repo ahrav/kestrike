@@ -822,7 +822,8 @@ fn a_block_ends_at_the_summary_and_a_counted_test_that_no_line_names_is_refused(
 /// failed behind a blank, or ahead of one, is the line by which the attempt's one failure was
 /// judged and none that the test printed: a row's text that stands in that line alone, as
 /// the verdict's own word does, is found in no line of the test's. The same line at a line's
-/// first byte holds none either.
+/// first byte holds none either, and neither does a line that the parser takes as that
+/// outcome with a text behind its verdict or with the note of a documentation test.
 #[test]
 fn an_outcome_line_behind_white_space_holds_no_rejection() {
     let scratch = Directory::new("row-outcome-line");
@@ -847,6 +848,8 @@ fn an_outcome_line_behind_white_space_holds_no_rejection() {
         format!("\n  test {test} ... FAILED\n"),
         format!("\n\u{a0}test {test} ... FAILED\t\n"),
         format!("\ntest {test} ... FAILED  \n"),
+        format!("\ntest {test} ... FAILED, x\n"),
+        format!("\ntest {test} - compile fail ... FAILED\n"),
     ] {
         let output = own.replacen(&reported, &spaced, 1);
         for expect in ["FAILED", "... FAILED"] {
