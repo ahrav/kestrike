@@ -222,18 +222,21 @@ impl Player<'_> {
             };
             disk.waiting = false;
             let reach = disk.sent.len().min(terms.held);
-            let (mut pick, mut least) = (0, f64::INFINITY);
+            let (mut pick, mut least, mut from) = (0, f64::INFINITY, leave);
             for (at, sent) in disk.sent[..reach].iter().enumerate() {
                 if sent.arrive_us > now {
                     break;
                 }
-                let positioning = disk.arm.positioning(leave, sent.command.start);
+                let (positioning, begin) = match disk.arm.through(now, sent.command.start) {
+                    Some(wait) => (wait, now),
+                    None => (disk.arm.positioning(leave, sent.command.start), leave),
+                };
                 if positioning < least {
-                    (pick, least) = (at, positioning);
+                    (pick, least, from) = (at, positioning, begin);
                 }
             }
             let sent = disk.sent.remove(pick);
-            let begin = if least > 0.0 { leave } else { now };
+            let begin = if least > 0.0 { from } else { now };
             let (done, positioned) = disk.arm.serve(begin, sent.command);
             self.played.busy_us[arm] += done - now;
             disk.serving = Some((done, sent, positioned));

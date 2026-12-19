@@ -25,6 +25,7 @@ mod measure_tests;
 pub(super) mod merge;
 mod merge_tests;
 pub(super) mod ops;
+mod outside_armed_tests;
 mod outside_full_pool_tests;
 mod outside_large_object_tests;
 mod outside_memory_tests;

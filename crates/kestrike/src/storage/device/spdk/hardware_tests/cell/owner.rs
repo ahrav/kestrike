@@ -49,6 +49,8 @@ thread_local! {
     pub(super) static SHARE: std::cell::Cell<Option<(u64, u64, u32)>> = const { std::cell::Cell::new(None) };
     /// `FREE_SLOTS` sets the free slots a plan's headroom watermark keeps; `None` keeps one, the soak's count.
     pub(super) static FREE_SLOTS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// `ROOTS` sets the roots of a plan's sequence arena; `None` sizes the arena for every large object the plan can hold at the largest class's block.
+    pub(super) static ROOTS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// Sets the headroom watermark by the soak's rule: the structural floor of `promises` fills under a retired allowance of `allowance` charges of the largest object, with one free slot kept. The soak takes one promise and one charge.
@@ -318,6 +320,9 @@ impl Shape {
     }
 
     pub(crate) fn roots(&self) -> Result<usize, String> {
+        if let Some(roots) = ROOTS.with(std::cell::Cell::get) {
+            return Ok(roots);
+        }
         let extents = (self.largest()? as u64).div_ceil(EXTENT_PAYLOAD).max(2);
         let block = block_bytes(block_order(extents));
         let roots = (self.large_objects()?.checked_mul(block))

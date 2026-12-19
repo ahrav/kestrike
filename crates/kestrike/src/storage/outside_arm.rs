@@ -24,6 +24,10 @@ pub(crate) struct Terms {
     /// A command issued at a completion reaches the disk `behind_us` later.
     pub behind_us: f64,
     pub idle_us: f64,
+    /// The disk reads on for `skip` bytes past the end of the command it served last.
+    pub skip: f64,
+    /// With `strict` set, a command at the last command's end that is positioned after that command ended waits for its first byte to come round.
+    pub strict: bool,
 }
 
 /// [`SPAN`] covers the first 64 GiB of the device.
@@ -42,6 +46,8 @@ impl Terms {
             held: 20,
             behind_us: 20.0,
             idle_us: 300.0,
+            skip: 0.0,
+            strict: false,
         }
     }
 }
@@ -77,10 +83,25 @@ impl Arm {
         }
     }
 
-    /// `positioning` returns the seek time plus rotational wait for `start`, measured from `at_us`. It returns zero when `start` equals the end of the last served command.
+    /// When `skip > 0` and both `start` and the head's read-on position at `at_us` lie in the inclusive range from the last command's end through `skip` bytes beyond it, `through` returns the remaining wait in microseconds, or `Some(0.0)` if the head has already reached `start`.
+    pub(crate) fn through(&self, at_us: f64, start: u64) -> Option<f64> {
+        let terms = &self.terms;
+        let gap = start.checked_sub(self.head?)? as f64;
+        let read_on = (at_us - self.free_us).max(0.0) / terms.turn_us * terms.track_bytes;
+        if terms.skip <= 0.0 || gap > terms.skip || read_on > terms.skip {
+            return None;
+        }
+        let reaches = self.free_us + gap / terms.track_bytes * terms.turn_us;
+        Some((reaches - at_us).max(0.0))
+    }
+
+    /// `positioning` returns the seek time plus rotational wait for `start`, measured from `at_us`. A request at the last command's end incurs zero positioning time; with `strict` set this holds for `at_us` at or before that command's end. A request covered by read-on incurs only the remaining read-on wait.
     pub(crate) fn positioning(&self, at_us: f64, start: u64) -> f64 {
-        if self.head == Some(start) {
+        if self.head == Some(start) && (!self.terms.strict || at_us <= self.free_us) {
             return 0.0;
+        }
+        if let Some(wait) = self.through(at_us, start) {
+            return wait;
         }
         let terms = &self.terms;
         let distance = start.abs_diff(self.head.unwrap_or(0)) as f64 * self.stretch;
@@ -96,7 +117,8 @@ impl Arm {
 
     pub(crate) fn serve(&mut self, at_us: f64, command: Command) -> (f64, bool) {
         let begin = at_us.max(self.free_us);
-        let positioned = self.head != Some(command.start);
+        let positioned =
+            self.head != Some(command.start) && self.through(begin, command.start).is_none();
         let transfer = f64::from(command.bytes) / self.terms.track_bytes * self.terms.turn_us;
         self.free_us = begin + self.positioning(begin, command.start) + transfer;
         self.head = Some(command.end());

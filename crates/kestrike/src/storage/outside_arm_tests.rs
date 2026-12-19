@@ -237,3 +237,48 @@ fn the_fitted_arm_reads_the_disks_ceiling_sets() {
         within(&name, read.p99_us / 1e3, p99, 0.17);
     }
 }
+
+#[test]
+fn a_command_a_few_blocks_past_the_last_end_waits_a_turn_once_the_head_has_passed_it() {
+    let fitted = Terms::fitted();
+    let [first, _] = pieces(1 << 30, 2)[..] else {
+        unreachable!()
+    };
+    let next = first.start + u64::from(first.bytes) + 3_584;
+    let pass = 3_584.0 / fitted.track_bytes * fitted.turn_us;
+    for skip in [0.0, 65_536.0] {
+        let mut arm = Arm::new(Terms { skip, ..fitted }, 1.0);
+        let (ended, _) = arm.serve(0.0, first);
+        assert!((arm.positioning(ended, next) - pass).abs() < 1e-6, "{skip}");
+        let late = arm.positioning(ended + 20.0, next);
+        match skip > 0.0 {
+            true => assert_eq!(late, 0.0),
+            false => assert!(
+                (late - (fitted.turn_us + pass - 20.0)).abs() < 1e-6,
+                "{late}"
+            ),
+        }
+        let far = arm.positioning(ended + 20.0, next + 131_072);
+        assert!(
+            far > 400.0,
+            "a start past the bytes the disk reads on: {far}"
+        );
+    }
+}
+
+#[test]
+fn under_strict_a_command_at_the_last_end_is_free_only_at_that_commands_end() {
+    let fitted = Terms::fitted();
+    let strict = Terms {
+        strict: true,
+        ..fitted
+    };
+    let [first, second] = pieces(1 << 30, 2)[..] else {
+        unreachable!()
+    };
+    let mut arm = Arm::new(strict, 1.0);
+    let (ended, _) = arm.serve(0.0, first);
+    assert_eq!(arm.positioning(ended, second.start), 0.0);
+    let late = arm.positioning(ended + 20.0, second.start);
+    assert!((late - (fitted.turn_us - 20.0)).abs() < 1e-6, "{late}");
+}
