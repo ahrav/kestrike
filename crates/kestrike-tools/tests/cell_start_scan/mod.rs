@@ -129,7 +129,7 @@ fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-const CREDITED: [&str; 30] = [
+const CREDITED: &[&str] = &[
     "binding/held_log_tests.rs a_latch_set_between_a_hold_s_read_and_its_install_gives_no_hold run crate::exact_child",
     "binding/held_log_tests.rs a_hold_begins_under_the_set_latch_once_a_hold_has_installed_the_callback run crate::exact_child",
     "binding/held_log_tests.rs the_drain_ends_an_unterminated_last_line_ahead_of_its_count_and_empties_the_buffer_on_a_refused_write run crate::exact_child",
@@ -165,7 +165,7 @@ const CREDITED: [&str; 30] = [
 #[test]
 fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_its_function() {
     let found = scanned(&cell()).unwrap_or_else(|error| panic!("{error}"));
-    verdict(&found, &CREDITED).unwrap_or_else(|error| panic!("{error}"));
+    verdict(&found, CREDITED).unwrap_or_else(|error| panic!("{error}"));
 }
 
 fn definition(text: &str) -> Result<String, String> {
