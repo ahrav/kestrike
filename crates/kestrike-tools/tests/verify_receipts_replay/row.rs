@@ -145,6 +145,7 @@ const EXPECT_OTHER: &str = "e-expects-another-test-s-id";
 const OF_BINARY: &str = "e-selects-tests-of-a-binary";
 const OF_OTHER: &str = "e-selects-a-test-that-another-target-passes";
 const DASHED: &str = "e-names-a-target-with-a-dash";
+const OF_MEMBER: &str = "e-selects-a-test-of-a-target-whose-name-a-second-package-bears";
 /// A statement file that the checkout holds behind its commit, in no commit.
 const LATER: &str = "verification/e/later.md";
 /// The values of the stand-in under which the judged commit holds three entries by names that
@@ -219,8 +220,9 @@ const PROJECTS: [(&str, &str); 4] = [
 /// one that is part of its test's id, one that opens with a space and one with the
 /// replacement character; one whose mutant expects the id of a test that the stand-in harness
 /// runs beside the selected one; one that selects a test of the package's binary; one that
-/// selects, in the package's integration test, a test that its library alone holds; and one
-/// that names that integration test with a `-` where its name holds a `_`.
+/// selects, in the package's integration test, a test that its library alone holds; one
+/// that names that integration test with a `-` where its name holds a `_`; and one that
+/// selects the integration test's own test in it.
 fn ledger(mutant: [&str; 2]) -> String {
     let record = |id: &str, record: &str| format!("--row {id} --job workspace --record {record}");
     let tests = |id: &str, tests: &str| {
@@ -272,6 +274,8 @@ fn ledger(mutant: [&str; 2]) -> String {
             .replace("--target lib", "--target replay_it"),
         plain(DASHED, tests(DASHED, "--test it::binds"))
             .replace("--target lib", "--target replay-it"),
+        plain(OF_MEMBER, tests(OF_MEMBER, "--test it::binds"))
+            .replace("--target lib", "--target replay_it"),
     ];
     format!(r#"{{"schema": 1, "rows": [{}]}}"#, rows.join(",\n"))
 }
@@ -420,6 +424,9 @@ exec "$git" "$@"
 /// `ROW_STANDIN` give the package other targets: `binary-alone` a binary of the package's name
 /// and no library, `library-renamed` a library of another name beside an integration test of
 /// the package's name, and `dashed-target` the integration test under a name with a `-`.
+/// Under `second-member` the workspace holds a second package, `replay-guest`, whose library
+/// Cargo does not test and whose integration test bears the name of the first package's,
+/// which the first package builds under a feature alone.
 /// Started in a scratch copy
 /// with the name of a shell's start-up file in its environment, or with one of the five
 /// variables by which a caller points Git at another repository, it leaves a file in the
@@ -474,13 +481,18 @@ case "$1" in
     fi ;;
   metadata)
     library='{"kind": ["lib"], "name": "replay", "doctest": false}'
+    member=
     case "${ROW_STANDIN-}" in
       binary-alone) targets='{"kind": ["bin"], "name": "replay"}' ;;
       library-renamed) targets='{"kind": ["lib"], "name": "replay_core"}, {"kind": ["test"], "name": "replay"}' ;;
       dashed-target) targets="$library, "'{"kind": ["test"], "name": "replay-it"}' ;;
+      second-member)
+        targets="$library, "'{"kind": ["test"], "name": "replay_it", "required-features": ["slow"]}'
+        member='{"kind": ["lib"], "name": "replay_guest", "test": false, "doctest": false}, {"kind": ["test"], "name": "replay_it"}' ;;
       *) targets="$library, "'{"kind": ["bin"], "name": "replay-tool"}, {"kind": ["test"], "name": "replay_it"}' ;;
     esac
-    printf '{"packages": [{"name": "replay", "version": "0.0.0", "manifest_path": "%s/crates/replay/Cargo.toml", "source": null, "targets": [%s]}]}\n' "$PWD" "$targets" ;;
+    [ -z "$member" ] || member=$(printf ', {"name": "replay-guest", "version": "0.0.0", "manifest_path": "%s/crates/replay-guest/Cargo.toml", "source": null, "targets": [%s]}' "$PWD" "$member")
+    printf '{"packages": [{"name": "replay", "version": "0.0.0", "manifest_path": "%s/crates/replay/Cargo.toml", "source": null, "targets": [%s]}%s]}\n' "$PWD" "$targets" "$member" ;;
   test)
     [ "${ROW_STANDIN-}" != trace ] || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/a-rerun-built"
     [ "${CARGO_TARGET_DIR-}" = "${PWD%/tree}/target" ] || exit 9
@@ -1394,6 +1406,12 @@ const SECOND_RAN: &[Edit] = &[
         "finished in 0.01s\n\n     Running tests/replay_it.rs (target/debug/deps/replay_it-1a2b3c4d5e6f7a8b)\n\nrunning 1 test\ntest it::binds ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n",
     ),
 ];
+/// The lane's listings and run where the second package's integration test alone ran under
+/// the name `replay_it`, the first package's being built under a feature that the lane does
+/// not turn on. Cargo names a test executable by its target's name and a hash, and its source
+/// by a path below its package, so the header of the second package's executable names no
+/// package, and the run reads as [`SECOND_RAN`] does.
+const MEMBER_RAN: &[Edit] = SECOND_RAN;
 /// The workflow without its pin of DPDK's commit, with its pin of the nightly toolchain
 /// behind a quote that nothing closes, and with its pin of SPDK's version bare in a form that
 /// YAML reads as a number.
@@ -1701,6 +1719,10 @@ const CASES: &[Case] = &[
         shows: "the selection: a target that the judged commit holds under a name with a dash is asked under its executable's name, with _ for the dash, as the lane's run reports it; exit 0",
         committed: SECOND_TARGET, evidence: SECOND_RAN, judged: true, row: DASHED, standin: "dashed-target",
         said: "replay replay-it: workspace credited at {head}; it::binds ... ok", ..GOOD },
+    Case { name: "an exact test that the target of its name in a second package alone passes",
+        shows: "no credit without a judgment, which this run does not hold: exit 0 on a test that ran in another package: two packages of the workspace hold an integration test replay_it, the judge's package builds its own under a feature that the lane does not turn on, the inventory lists the name for the judge's package alone, which the lane's judge of its listing passes, and the lane's run reports the second package's executable under the name with no package; the row is credited by a test that its own package's target did not run",
+        committed: SECOND_TARGET, evidence: MEMBER_RAN, judged: true, row: OF_MEMBER, standin: "second-member",
+        said: "replay replay_it: workspace credited at {head}; it::binds ... ok", ..GOOD },
     Case { name: "exact tests of a stored lane run under a temporary directory that another user can write",
         shows: "the selection: a run of exact tests reads the judged commit's targets from Cargo in a scratch copy, from a stored lane run as from a clean tree, and holds that copy's directory to the caller alone; exit 2, with no fall back to the inventory's names",
         row: UNITS, standin: "shared-tmp", said: "no scratch copy: another user owns or can write", ..REFUSED },
