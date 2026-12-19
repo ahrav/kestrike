@@ -80,8 +80,8 @@ impl std::io::Write for Lines {
 }
 
 /// One simulated volume between two hosts: each host's arena, the holder's first, the registrant table the two
-/// host doubles share, the clock, the sides' record directory with the device and inode it had when the rig made
-/// it, and the sides' lines.
+/// host doubles share, the clock, the sides' record directory, made under the scratch base the crate checks,
+/// with the device and inode it had when the rig made it, and the sides' lines.
 struct Rig {
     arenas: [BufferArena<TestPlatform>; 2],
     registry: Control,
@@ -134,7 +134,8 @@ impl Rig {
         };
         let ((holder, first), (issuer, second)) = (host(1), host(2));
         let arena = || arena_on(TestPlatform::heap(4096), 16, 5);
-        let dir = crate::scratch::own_dir(&std::env::temp_dir(), "fence-premise", 0o700);
+        let base = crate::bind::fixture::temp_base();
+        let dir = crate::scratch::own_dir(&base, "fence-premise", 0o700);
         let rig = Self {
             arenas: [arena(), arena()],
             registry,

@@ -555,7 +555,7 @@ fn an_output_that_takes_no_line_latches_its_refusal_and_the_side_ends_unclean() 
             ended(&rig, seed, output)
         };
         let said = rig.dir.join("output");
-        let taking = std::fs::File::create(&said).unwrap();
+        let taking = std::fs::File::create_new(&said).unwrap();
         let healthy = at_descriptor_1(Some(taking.as_fd()), || ended(1));
         assert_eq!(healthy, (None, true, 3));
         let taken = std::fs::read_to_string(&said).unwrap();

@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use super::super::super::cell::tools::anonymous;
 use super::super::cases::tabled;
 use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::device::identify_tests::SERIAL;
@@ -197,11 +198,12 @@ fn blocks_the_file_size_signal() -> bool {
     }
 }
 
-/// A diagnostic past the file size limit is a refused write and no signal. Standard error is a regular file at
-/// the process's file size limit, and each bring-up runs on a thread of its own that starts with the file size
-/// signal at its default action and unblocked: there a write past the limit ends the process. Under either
-/// failure policy the bring-up passes both diagnostics and returns its driver with the signal blocked on its
-/// thread, the driver stops clean, and the file took no byte.
+/// A diagnostic past the file size limit is a refused write and no signal. Standard error is an anonymous file
+/// at the process's file size limit, which the case holds by its descriptor alone and under no name, and each
+/// bring-up runs on a thread of its own that starts with the file size signal at its default action and
+/// unblocked: there a write past the limit ends the process. Under either failure policy the bring-up passes
+/// both diagnostics and returns its driver with the signal blocked on its thread, the driver stops clean, and
+/// the file took no byte.
 #[test]
 fn a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal() {
     in_child(
@@ -210,8 +212,7 @@ fn a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal() {
             use std::io::{Seek, SeekFrom};
             use std::os::fd::AsFd;
             const LIMIT: u64 = 1 << 20;
-            let dir = crate::scratch::own_dir(&std::env::temp_dir(), "fence-premise-limit", 0o700);
-            let mut at_limit = std::fs::File::create(dir.join("standard-error")).unwrap();
+            let mut at_limit = anonymous(libc::MFD_CLOEXEC).expect("an anonymous file");
             at_limit.set_len(LIMIT).unwrap();
             assert_eq!(at_limit.seek(SeekFrom::End(0)).unwrap(), LIMIT);
             let limit = libc::rlimit {
@@ -263,9 +264,8 @@ fn a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal() {
                 unwinds.is_ok() && stops.is_ok(),
                 "a bring-up failed past the limit"
             );
-            let taken = std::fs::metadata(dir.join("standard-error")).unwrap().len();
+            let taken = at_limit.metadata().unwrap().len();
             assert_eq!(taken, LIMIT, "the diagnostics added no byte to the file");
-            std::fs::remove_dir_all(&dir).unwrap();
         },
     );
 }
