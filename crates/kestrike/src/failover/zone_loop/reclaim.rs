@@ -1061,6 +1061,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.fences.remove(&shard);
     }
 
+    pub(crate) fn fence_from(&self, shard: Shard) -> Option<u64> {
+        self.fences.get(&shard)?.from_us
+    }
+
     pub(crate) fn fence_kept(&self, shard: Shard) -> Option<u64> {
         let fencing = self.fences.get(&shard)?;
         fencing.kept.as_ref().map(|(at, _)| *at)
