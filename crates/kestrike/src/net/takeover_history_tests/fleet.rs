@@ -1237,6 +1237,15 @@ impl Config {
         }
     }
 
+    pub(crate) fn deposed_candidate(root: u64) -> Self {
+        let mut config = Self {
+            scenario: Scenario::DeposedCandidate,
+            ..Self::tiny(root)
+        };
+        config.shape.roles_max = 1;
+        config
+    }
+
     /// H0's loss on `small`, with the store timeout of `cell` on one write of s4's boot tenure's serving duties.
     pub(crate) fn store_unknown(root: u64, cell: hosts::Unknown) -> Self {
         Self {
@@ -1680,6 +1689,7 @@ pub(crate) struct ExitRecords {
     /// once set): a capture start found no free checkpoint slot, a stage was refused for placement, or the suffix
     /// reached its handoff bound.
     pub(crate) roll_due: bool,
+    pub(crate) fenced: bool,
 }
 
 /// What the tenures' serving duties did: the closed tenures whose duties' open ended `Opened` (a tenure whose record
@@ -2821,6 +2831,7 @@ struct Cell {
     /// opened (`Fleet::lose_host`): it entered no activation in the shard's history and reached no sweep, so the
     /// retained-set check counts no sweep due from it ([`Retention::activations`]).
     dropped_rising: Vec<Tenure>,
+    fenced_rising: Vec<Tenure>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
     /// Each tenure that attached, a load that did not open included.
@@ -3117,6 +3128,7 @@ impl Cell {
             pages: record.pages.get(),
             recoveries: Vec::new(),
             dropped_rising: Vec::new(),
+            fenced_rising: Vec::new(),
             unserved: Vec::new(),
             charges: Vec::new(),
             blockers: Vec::new(),
@@ -3326,8 +3338,20 @@ impl Cell {
         }
     }
 
+    pub(super) fn fenced_tenure(&self, tenure: Tenure, record: &ShardRecord) -> bool {
+        let own = (record.generation.get(), u64::from(record.attempts) * 2) == (tenure.g, tenure.a);
+        let store = self.world.records.0.borrow();
+        let item = store.current(&Key::Volume(record.active));
+        let volume = item.and_then(|item| VolumeRecord::decode(&item.value).ok());
+        let ended = volume
+            .as_ref()
+            .and_then(|volume| volume.latest_entry(record.owner));
+        own && ended
+            .is_some_and(|(_, entry)| entry.kind == crate::failover::records::EventKind::Ended)
+    }
+
     /// The shard's current record, read with no store request.
-    fn record_read(&self) -> ShardRecord {
+    pub(super) fn record_read(&self) -> ShardRecord {
         let store = self.world.records.0.borrow();
         let item = store
             .current(&Key::Shard(self.placement.shard))
@@ -3354,6 +3378,7 @@ impl Cell {
                 version: serving.exit_seen.map(|(.., version)| version),
                 closed: (record.generation.get(), u64::from(record.attempts) * 2),
                 roll_due: (serving.duties.as_ref()).is_some_and(|duties| duties.roll_due()),
+                fenced: self.fenced_tenure(serving.tenure, &record),
             };
             self.duty_exits
                 .push((serving.tenure, exit.clone(), records));
@@ -6002,6 +6027,7 @@ impl<'c> Fleet<'c> {
                             |drop: &Dropped| (drop.shard, drop.tenure) == (shard, *tenure);
                         *of == at
                             && !cell.dropped_rising.contains(tenure)
+                            && !cell.fenced_rising.contains(tenure)
                             && !self.drops.iter().any(recorded)
                     })
                     .count(),

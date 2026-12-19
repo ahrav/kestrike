@@ -148,6 +148,8 @@ pub(crate) enum Scenario {
     CorrelatedLate,
     /// s0's volume is lost on `tiny` and reconciler 0 crashes at the cell's write.
     Replace(super::volumes::ReplaceCell),
+    /// On `tiny`, H0 crashes once every shard has booted and returns [`CANDIDATE_DOWN_ROUNDS`] rounds later.
+    DeposedCandidate,
     /// Every host of zone 1 of `az` stops for [`ZONE_DOWN_ROUNDS`] rounds and returns.
     ZoneLoss,
     /// The zone loss of [`Scenario::ZoneLoss`] while the control plane reports each volume of zone 1 impaired.
@@ -404,6 +406,8 @@ pub(crate) const IMPAIRED_ROUNDS: u64 = 40;
 pub(crate) const QUORUM_DOWN_ROUNDS: u64 = 60;
 /// The cell of s2, whose standby [`Scenario::QuorumLoss`] leaves without a quorum while H4 is down.
 pub(crate) const QUORUM_CELL: usize = 2;
+/// The rounds H0 stays down in [`Scenario::DeposedCandidate`].
+pub(crate) const CANDIDATE_DOWN_ROUNDS: u64 = 40;
 
 impl Scenario {
     /// The scenario's identity bytes: its code and a crash-table cell's code.
@@ -433,6 +437,7 @@ impl Scenario {
             Self::Correlated => 21,
             Self::CorrelatedLate => 26,
             Self::Replace(_) => 22,
+            Self::DeposedCandidate => 53,
             Self::ZoneLoss => 23,
             Self::ZoneImpaired => 24,
             Self::ZoneDeposed => 25,
@@ -597,6 +602,7 @@ impl Scenario {
             Self::Restarts | Self::Settle => None,
             Self::Crash(cell) if !cell.fresh => Some(Placing::Tiny),
             Self::Replace(_) => Some(Placing::Tiny),
+            Self::DeposedCandidate => Some(Placing::Tiny),
             Self::ZoneLoss
             | Self::ZoneImpaired
             | Self::ZoneDeposed
@@ -737,6 +743,7 @@ impl Scenario {
                 | Self::StoreLatency
                 | Self::EnrollOutage
                 | Self::StandbyAcrossFlip
+                | Self::DeposedCandidate
                 | Self::Successive(super::successive::Cell::ThirdHost)
         )
     }
@@ -1046,6 +1053,10 @@ impl Scenario {
                 release(),
             ],
             Self::Replace(_) => vec![volume(Action::LoseVolume(0), None)],
+            Self::DeposedCandidate => vec![Episode {
+                heal: Some(CANDIDATE_DOWN_ROUNDS),
+                ..crash(vec![0], Trigger::When(booted))
+            }],
             Self::Handoff | Self::HandoffEnded => vec![Episode {
                 trigger: Trigger::When(|fleet| {
                     booted(fleet) && fleet.cells[HANDOFF_CELL].waiting.is_some()
@@ -1720,6 +1731,7 @@ pub(crate) const AT_CAP: &str = "witness census-at-cap missing";
 pub(crate) const REFUSED_FULL: &str = "witness refused-full missing";
 pub(crate) const PAST_TARGET: &str = "witness standby-past-target missing";
 pub(crate) const REDESIGNATED: &str = "witness redesignated-attached-host missing";
+pub(crate) const DEPOSED_NAMED: &str = "witness deposed-owner-named-standby missing";
 pub(crate) const ATTACH_CLOSED: &str = "witness attach-reclaimed missing";
 pub(crate) const RETIREMENT: &str = "witness retirement-requested missing";
 pub(crate) const SPARE_SERVED: &str = "witness spare-fresh-start missing";
@@ -2139,7 +2151,8 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
                             && handed.committed
                             && handed.exit == Some(crate::host::Exit::Stopped)
                     });
-                let scripted = regression || foreign || planned || handed || rolled;
+                let scripted =
+                    regression || foreign || planned || handed || rolled || records.fenced;
                 // A write after the exit's turn, such as a later takeover of the shard or the same host's rerun,
                 // excuses nothing: the successor stands in the records the duties met.
                 let own = (tenure.g, tenure.a);
@@ -3072,6 +3085,20 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             (recon.contended >= 1, CONTENDED),
         ],
         Scenario::Crash(_) => vec![(!recon.crashed.is_empty(), CRASH_CELL)],
+        Scenario::DeposedCandidate => {
+            // The witness requires a designation of s0's seeded owner as s0's standby after the loss, made while that
+            // owner was unattached to the volume. The match requires both s0's shard row and its first history entry.
+            let shard = report.shards.first().map(|row| row.placement.shard.get());
+            let first = history_at(report, 0).and_then(|versions| versions.first());
+            let owner = first.map(|first| first.owner.get());
+            let named = (recon.designations.iter()).any(|named| {
+                (Some(named.shard), Some(named.host)) == (shard, owner)
+                    && named.repair == Repair::Need(Need::Standby)
+                    && named.after_loss
+                    && !named.attached
+            });
+            vec![(named, DEPOSED_NAMED)]
+        }
         Scenario::Impaired => vec![
             (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
             (blocked(Blocker::VolumeImpaired) >= 1, IMPAIRED),
@@ -5322,7 +5349,7 @@ impl<'c> Fleet<'c> {
             let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
             hosts.into_iter().filter(|&host| !roles(host)).any(|host| {
                 volume
-                    .latest(host)
+                    .latest_entry(host)
                     .is_some_and(|(_, event)| reads(host, event))
             })
         })
@@ -6019,8 +6046,15 @@ impl<'c> Fleet<'c> {
             self.swept = 0;
             let cold = self.cells[at].dropped && !self.cells[at].activated_warm(tenure);
             let mut unanswered = false;
+            // `Recovered::sweep` holds the counts of a sweep over every object; a fence leaves the counts partial.
+            let mut cut = false;
             let from = self.round - self.host_start;
             for n in objects {
+                let cell = &self.cells[at];
+                if cell.fenced_tenure(tenure, &cell.record_read()) {
+                    cut = true;
+                    break;
+                }
                 let cell = &self.cells[at];
                 let captured = cell.dropped && cell.activated_capture(tenure, n);
                 let counted = (n <= retained || (filled && n == fill) || captured)
@@ -6046,7 +6080,7 @@ impl<'c> Fleet<'c> {
                 let shard = self.cells[at].placement.shard.get();
                 (self.log.sweeps).push((shard, from, self.round - self.host_start));
             }
-            (!unanswered).then_some((eligible, self.swept))
+            (!unanswered && !cut).then_some((eligible, self.swept))
         };
         self.planted |= share.owners != self.divisor(member);
         let host = self.topology.members[member].host;

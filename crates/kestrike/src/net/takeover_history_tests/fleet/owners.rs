@@ -784,8 +784,15 @@ impl Fleet<'_> {
                 then,
                 ..
             } = self.rises[index];
-            let held = live[at].as_ref().filter(|serving| serving.tenure == tenure);
+            let cell = &self.cells[at];
+            let fenced = cell.fenced_tenure(tenure, &cell.record_read());
+            let held = live[at]
+                .as_ref()
+                .filter(|serving| serving.tenure == tenure && !fenced);
             let Some(serving) = held else {
+                if fenced {
+                    self.cells[at].fenced_rising.push(tenure);
+                }
                 self.rises.remove(index);
                 self.restart_risen(at, tenure, false);
                 self.risen(live, at, None, then, self.round)?;

@@ -157,7 +157,7 @@ fn a_lost_owner_whose_standby_has_probers_in_one_partition_reads_quorum_unreacha
     assert_eq!(fault.tick.part.hosts.verdicts, [4, 2, 0, 0]);
     assert!(!fault.tick.part.flags.warm_up);
     let steps = &fault.tick.survey.plan().steps;
-    assert!(steps.is_empty(), "{steps:?}");
+    assert_eq!(steps, &[], "no fence of the lost owner with no nomination");
     assert!(!fault.wrote, "the blocker writes no store key");
     let clean = stop(&[2], &[], &[]);
     assert_eq!(row(&clean), (ShardState::Protected, None));

@@ -58,8 +58,8 @@ use crate::failover::records::{
     Execution, Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Ended as Exited, Metadata, Phase, RecordedRole, RecoveryKind, RecoveryNext, RecoveryRefusal,
-    RecoveryStatus, RefusedLoad, VolumeEntry, held_tenure,
+    Ended as Exited, Metadata, Phase, RecordedRole, Recovery as RecoveryPart, RecoveryKind,
+    RecoveryNext, RecoveryRefusal, RecoveryStatus, RefusedLoad, VolumeEntry, held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
@@ -731,7 +731,8 @@ pub struct Signals<'w, W, N, T> {
 /// and incarnation `signals.run`, the shard record's `(g, owner, E)` as its target, no tenure, and an entry with no
 /// tenure and no serving state whose role is `Standby` while the volume read lists this host's enrolled pair for a live
 /// attach that binds this host's instance or none, on an active volume the shard record names active, and `Unrecorded`
-/// otherwise, with `named` and `volume_state` from the same records and every other field absent or unavailable. The
+/// otherwise, with `named` and `volume_state` from the same records, the recovery part of the volume's last attempt
+/// while its kind is `Takeover`, and every other field absent or unavailable. The
 /// arm waits out a view period in calls of `signals.period` bounded by the smaller of [`STATUS_US`] and half of
 /// `signals.window_us`, and by one microsecond at least. After each call that returns before the period passed, and
 /// after a failed role read, it publishes the last successful read's status again once its last accepted publication is
@@ -823,7 +824,8 @@ where
     // A takeover's refusal that ends the incarnation leaves the wait as its exit with the refusal's class.
     let act = |read: Surveyed, client: &mut Client<S, L>| {
         if let Ok((Role::Unnamed | Role::Standby { .. } | Role::Retired, volume, shard)) = &read {
-            let standing = standing((&holder, inputs.shard(), run), volume, shard);
+            let attempt = recovery.takeover(now());
+            let standing = standing((&holder, inputs.shard(), run), (volume, shard), attempt);
             publisher.publish(standing, now());
         }
         match read {
@@ -855,7 +857,7 @@ where
                 let peers = inputs::peers(&holder, &volume, instance)?;
                 let accepted_us = now();
                 let takeover = inputs::takeover(inputs, &peers, &witness, accepted_us)?;
-                recovery.start(RecoveryKind::Takeover, accepted_us);
+                recovery.start_takeover(witness.target, accepted_us);
                 // An unwound takeover resumes nothing; the fencer's release keeps every command it still owns.
                 match contain(|| takeover.run(client, local, &mut fencer)) {
                     Ok(Ok(restarted)) => Some(Ok(Ok(restarted))),
@@ -895,15 +897,18 @@ where
 }
 
 /// The status a waiting host publishes for one view period's role read: phase `Standby` at the shard record's
-/// `(g, owner, E)` with no tenure, and an entry with no tenure and no serving state whose role is `Standby` while the
-/// volume read lists this host's enrolled pair for a live attach that binds this host's instance or none
-/// (INSTANCE-BOUND, `restart::enrolled`), on an active volume the shard record names active, and `Unrecorded`
-/// otherwise. The entry's `named` and `volume_state` come from the same two records, and every other field is
-/// absent or unavailable.
+/// `(g, owner, E)`, and an entry whose role is `Standby` while the volume read lists this host's enrolled pair for a
+/// live attach that binds this host's instance or none (INSTANCE-BOUND, `restart::enrolled`), on an active volume the
+/// shard record names active, and `Unrecorded` otherwise. The entry's `named` and `volume_state` come from the same
+/// two records. `attempt` is [`RecoveryStatus::takeover`]'s value: the last takeover's recovery part and the
+/// `(g, owner, E)` its nomination named. The entry carries that part and, as its tenure, the `(g, 2E)` that
+/// [`held_tenure`] gives that target (WAITING-TARGET in `failover::report`). When `attempt` is `None`, the entry
+/// reports tenure `None` and recovery `RecoveryPart::UNAVAILABLE`. The entry takes its remaining fields from
+/// [`VolumeEntry::unobserved`].
 pub(crate) fn standing(
     (holder, shard, run): (&Holder, Shard, Run),
-    volume: &VolumeRecord,
-    record: &ShardRecord,
+    (volume, record): (&VolumeRecord, &ShardRecord),
+    attempt: Option<(RecoveryPart, Target)>,
 ) -> Status {
     let active = record.active == holder.volume;
     let current = matches!(volume_state(record, volume), Ok(VolumeState::Active));
@@ -913,10 +918,16 @@ pub(crate) fn standing(
         true => RecordedRole::Standby,
         false => RecordedRole::Unrecorded,
     };
+    let (recovery, tenure) = match attempt {
+        Some((part, target)) => (part, held_tenure(target)),
+        None => (RecoveryPart::UNAVAILABLE, None),
+    };
     let entry = VolumeEntry {
         role: Some(role),
+        tenure,
         volume_state: Some(volume.state),
         named: Some(active && record.standby == Some(holder.host)),
+        recovery,
         ..VolumeEntry::unobserved(holder.volume, shard)
     };
     Status {

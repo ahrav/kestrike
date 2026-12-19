@@ -1,0 +1,593 @@
+use crate::failover::records::{EventKind, Host, ShardRecord, VolumeRecord};
+use crate::failover::report::tests::bare;
+use crate::failover::report::{
+    Phase as OwnerPhase, RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, VolumeEntry,
+    held_tenure,
+};
+use crate::failover::retire::Target;
+use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
+use crate::failover::zone_loop::config::FENCE_PERIODS;
+use crate::failover::zone_loop::evidence::{HostEvidence, InstanceState};
+use crate::failover::zone_loop::plan::{Step, Survey};
+use crate::failover::zone_loop::status::{Blocker, ShardState};
+use crate::net::ownership::Shard;
+use crate::storage::store::Key;
+
+use super::actuate::{Cell, plant_volume, take_over};
+use super::directory::instance;
+use super::survey::state_of;
+use super::world::{DetachFault, Event};
+
+pub(super) const TICKS: usize = 400;
+
+fn enrolled(cell: &Cell) -> bool {
+    let named = cell.shard(1).standby;
+    named.is_some_and(|named| cell.volume(1).enrolled(named).is_some())
+}
+
+pub(super) fn fenced_cell() -> (Cell, Host) {
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(80, enrolled);
+    let owner = cell.shard(1).owner;
+    (cell, owner)
+}
+
+pub(super) fn marked(held: &VolumeRecord, owner: Host) -> bool {
+    held.deposed(owner).is_some()
+}
+
+pub(super) fn detach_calls(cell: &Cell, host: Host) -> usize {
+    let events = cell.fixture.world.events();
+    let of = |event: &&Event| matches!(**event, Event::Detach(_, at) if at == instance(host.get()));
+    events.iter().filter(of).count()
+}
+
+fn listed(cell: &Cell, host: Host) -> bool {
+    let instance = instance(host.get());
+    cell.listed(1).iter().any(|id| id == instance.as_str())
+}
+
+/// The fixture models shard 1's standby nomination as a report of one refused takeover attempt.
+pub(super) fn nomination(cell: &Cell, age_us: Option<u64>) -> VolumeEntry {
+    nominating(&cell.shard(1), age_us)
+}
+
+pub(super) fn nominating(record: &ShardRecord, age_us: Option<u64>) -> VolumeEntry {
+    nominating_at(record.shard, Target::of(record), record, age_us)
+}
+
+fn nominating_at(
+    shard: Shard,
+    target: Target,
+    record: &ShardRecord,
+    age_us: Option<u64>,
+) -> VolumeEntry {
+    let volume = record.active;
+    VolumeEntry {
+        shard,
+        volume,
+        tenure: held_tenure(target),
+        phase: Some(OwnerPhase::Standby),
+        recovery: Recovery {
+            kind: Some(RecoveryKind::Takeover),
+            outcome: Some(RecoveryOutcome::Refused),
+            attempts: Some(1),
+            age_us,
+            ..Recovery::UNAVAILABLE
+        },
+        ..bare(volume.as_str(), RecordedRole::Standby)
+    }
+}
+
+pub(super) const FRESH_US: Option<u64> = Some(1_000_000);
+
+pub(super) fn nominated_tick(
+    cell: &mut Cell,
+    standby: Host,
+    age_us: Option<u64>,
+) -> (Survey, Vec<Outcome>) {
+    let entry = nomination(cell, age_us);
+    let survey = cell.survey_of(|number| match number == standby.get() {
+        true => vec![entry],
+        false => Vec::new(),
+    });
+    let outcomes = cell.actuate(&survey);
+    cell.after_actuate();
+    (survey, outcomes)
+}
+
+pub(super) fn run(
+    cell: &mut Cell,
+    standby: Option<Host>,
+    ticks: usize,
+    done: impl Fn(&Cell) -> bool,
+) -> Vec<(u64, Vec<Outcome>)> {
+    let mut seen = Vec::new();
+    for _ in 0..ticks {
+        let at = cell.now_us;
+        let (_, outcomes) = match standby {
+            Some(standby) => nominated_tick(cell, standby, FRESH_US),
+            None => cell.tick(),
+        };
+        seen.push((at, outcomes));
+        if done(cell) {
+            break;
+        }
+    }
+    seen
+}
+
+fn first_at(seen: &[(u64, Vec<Outcome>)], wanted: impl Fn(&Outcome) -> bool) -> Option<u64> {
+    let mut found = seen
+        .iter()
+        .filter(|(_, outcomes)| outcomes.iter().any(&wanted));
+    found.next().map(|(at, _)| *at)
+}
+
+fn owner_step(owner: Host) -> impl Fn(&Outcome) -> bool {
+    move |outcome: &Outcome| match outcome.step {
+        Step::End { host, .. } | Step::Detach { host, .. } | Step::ReleaseAttach { host, .. } => {
+            host == owner
+        }
+        _ => false,
+    }
+}
+
+fn advanced_end(owner: Host) -> impl Fn(&Outcome) -> bool {
+    move |outcome: &Outcome| {
+        let end = matches!(outcome.step, Step::End { host, .. } if host == owner);
+        end && outcome.verdict == Verdict::Advance
+    }
+}
+
+fn requested(owner: Host) -> impl Fn(&Outcome) -> bool {
+    move |outcome: &Outcome| {
+        let detach = matches!(outcome.step, Step::Detach { host, .. } if host == owner);
+        detach && outcome.reclaim == Some(Reclaim::DetachRequested)
+    }
+}
+
+fn verdict_of(survey: &Survey, host: Host) -> HostEvidence {
+    let zone = survey.observation().zone.as_ref().ok().unwrap();
+    let view = zone.hosts.iter().find(|view| view.entry.host == host);
+    view.unwrap().verdict
+}
+
+fn end_instance(cell: &mut Cell, host: Host) {
+    let mut found = cell.fixture.world.instances.iter_mut();
+    let listed = found.find(|listed| listed.instance == instance(host.get()));
+    listed.unwrap().state = InstanceState::Terminated;
+}
+
+fn reach_verdict(cell: &mut Cell, owner: Host, wanted: HostEvidence) {
+    for _ in 0..TICKS {
+        let (survey, outcomes) = cell.tick();
+        assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");
+        if verdict_of(&survey, owner) == wanted {
+            return;
+        }
+    }
+    panic!("the loop never read the owner {wanted:?}");
+}
+
+#[test]
+fn a_lost_owners_fence_ends_then_detaches_then_marks_behind_two_settled_listings() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby;
+    let settle = cell.bounds.config().detach_settle_us;
+    cell.lose(owner.get());
+    let seen = run(&mut cell, standby, TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    let held = cell.volume(1);
+    assert!(marked(&held, owner), "no mark within {TICKS} ticks");
+    let end = first_at(&seen, advanced_end(owner)).unwrap();
+    let detach = first_at(&seen, requested(owner)).unwrap();
+    let mark = seen.last().unwrap().0;
+    assert!(
+        end < detach,
+        "the end at {end} follows the detach at {detach}"
+    );
+    assert!(
+        mark >= detach + 2 * settle,
+        "the mark at {mark}, the detach at {detach}"
+    );
+    assert!(!listed(&cell, owner));
+    let (seq, bound) = held.deposed(owner).unwrap();
+    assert_eq!(bound, instance(owner.get()));
+    assert!(
+        held.pinned(owner, seq).is_some(),
+        "the owner's pair stays recorded"
+    );
+    assert_eq!(cell.shard(1).owner, owner);
+    assert_eq!(detach_calls(&cell, owner), 1);
+    cell.clean();
+}
+
+#[test]
+fn a_detach_that_sticks_alarms_fence_at_the_bound_and_a_force_detach_marks_behind_two_listings() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let config = cell.bounds.config();
+    let (settle, tick) = (config.detach_settle_us, config.tick_us);
+    let lingers = vec![DetachFault::Lingers; 64];
+    cell.fixture.world.faults.detach.extend(lingers);
+    cell.lose(owner.get());
+    let alarmed = |outcome: &Outcome| {
+        owner_step(owner)(outcome) && outcome.verdict == Verdict::Alarm(Reason::Fence)
+    };
+    let mut seen = Vec::new();
+    for _ in 0..TICKS {
+        let at = cell.now_us;
+        let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+        let stop = outcomes.iter().any(alarmed);
+        seen.push((at, outcomes));
+        if stop {
+            break;
+        }
+    }
+    let first = first_at(&seen, requested(owner)).unwrap();
+    let alarm = first_at(&seen, alarmed).unwrap();
+    let bound = settle * FENCE_PERIODS;
+    assert!(
+        alarm >= first + bound,
+        "the alarm at {alarm}, the first detach at {first}"
+    );
+    assert!(
+        alarm <= first + bound + 2 * tick,
+        "the alarm at {alarm}, the first detach at {first}"
+    );
+    assert!(detach_calls(&cell, owner) >= FENCE_PERIODS as usize);
+    assert!(
+        !marked(&cell.volume(1), owner),
+        "no mark while the owner is listed"
+    );
+
+    cell.fixture.world.faults.detach.clear();
+    let forced = cell.now_us;
+    let (volume, bound_instance) = (cell.shard(1).active, instance(owner.get()));
+    cell.fixture.world.detach(volume, bound_instance);
+    run(&mut cell, Some(standby), TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    assert!(
+        marked(&cell.volume(1), owner),
+        "no mark after the force-detach"
+    );
+    assert!(
+        cell.now_us >= forced + 2 * settle,
+        "the mark came before two settled listings"
+    );
+    cell.clean();
+}
+
+#[test]
+fn an_owners_ended_entry_takes_the_detach_and_the_mark_with_no_end() {
+    let (mut cell, owner) = fenced_cell();
+    let seq = cell.volume(1).live(owner).unwrap();
+    plant_volume(&cell, 1, |held| {
+        let entry = held
+            .events
+            .iter_mut()
+            .find(|entry| entry.seq == seq)
+            .unwrap();
+        (entry.kind, entry.instance) = (EventKind::Ended, Some(instance(owner.get())));
+    });
+    let seen = run(&mut cell, None, TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    assert!(
+        marked(&cell.volume(1), owner),
+        "no mark within {TICKS} ticks"
+    );
+    assert_eq!(first_at(&seen, advanced_end(owner)), None);
+    assert!(first_at(&seen, requested(owner)).is_some());
+    cell.clean();
+}
+
+#[test]
+fn a_lost_standby_starts_no_fence_of_its_owner() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    cell.lose(owner.get());
+    cell.lose(standby.get());
+    for _ in 0..40 {
+        let named = cell.shard(1).standby == Some(standby);
+        let entry = nomination(&cell, FRESH_US);
+        cell.fixture.publish(standby.get(), &[entry]);
+        let (survey, outcomes) = cell.tick();
+        assert_ne!(verdict_of(&survey, standby), HostEvidence::Live);
+        let ended = outcomes.iter().any(advanced_end(owner));
+        assert!(!(named && ended), "{outcomes:?}");
+    }
+    cell.clean();
+}
+
+#[test]
+fn reclaim_marks_the_fenced_entry_gone_after_the_pairs_drop() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby;
+    cell.lose(owner.get());
+    run(&mut cell, standby, TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    let (seq, _) = cell.volume(1).deposed(owner).unwrap();
+    take_over(&cell, 1);
+    let gone = |cell: &Cell| {
+        let held = cell.volume(1);
+        held.event(seq)
+            .is_some_and(|entry| entry.kind == EventKind::Gone)
+    };
+    run(&mut cell, None, TICKS, gone);
+    let held = cell.volume(1);
+    assert!(gone(&cell), "{held:?}");
+    assert!(held.pinned(owner, seq).is_none());
+    let latest = held.latest(owner).map(|(_, event)| event.kind);
+    assert_eq!(
+        latest,
+        Some(EventKind::Detach),
+        "the mark stays the host's latest event"
+    );
+    let closed = crate::failover::standbys::own_entry_closed(&held, owner);
+    assert!(
+        !closed,
+        "the host may attach again once its fenced entry is gone"
+    );
+    cell.clean();
+}
+
+#[test]
+fn a_nominated_standby_fences_its_owner_at_every_verdict() {
+    use HostEvidence::{Conflict, Live, Lost, Unknown};
+    for wanted in [Live, Conflict, Unknown, Lost] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let settle = cell.bounds.config().detach_settle_us;
+        match wanted {
+            Live => {}
+            Conflict => end_instance(&mut cell, owner),
+            Unknown => cell.silent.push(owner.get()),
+            Lost => cell.lose(owner.get()),
+        }
+        reach_verdict(&mut cell, owner, wanted);
+        let (mut seen, mut at_end) = (Vec::new(), None);
+        for _ in 0..TICKS {
+            let at = cell.now_us;
+            let (survey, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+            if outcomes.iter().any(advanced_end(owner)) {
+                at_end.get_or_insert(verdict_of(&survey, owner));
+            }
+            seen.push((at, outcomes));
+            if marked(&cell.volume(1), owner) {
+                break;
+            }
+        }
+        assert!(
+            marked(&cell.volume(1), owner),
+            "{wanted:?}: no mark within {TICKS} ticks"
+        );
+        assert_eq!(at_end, Some(wanted), "the owner's verdict at its end");
+        let end = first_at(&seen, advanced_end(owner)).unwrap();
+        let detach = first_at(&seen, requested(owner)).unwrap();
+        let mark = seen.last().unwrap().0;
+        assert!(
+            end < detach,
+            "{wanted:?}: the end at {end}, the detach at {detach}"
+        );
+        assert!(
+            mark >= detach + 2 * settle,
+            "{wanted:?}: the mark at {mark}"
+        );
+        assert!(
+            end <= seen[0].0 + 2 * cell.bounds.config().tick_us,
+            "{wanted:?}: the end at {end}"
+        );
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_routine_designation_with_no_nomination_asks_no_detach_of_a_live_or_lost_owner() {
+    for lost in [false, true] {
+        let mut cell = Cell::new(6, 1);
+        let owner = cell.shard(1).owner;
+        let mut outcomes = cell.run_until(80, enrolled);
+        assert!(
+            cell.shard(1).standby.is_some(),
+            "the loop designated a standby"
+        );
+        if lost {
+            cell.lose(owner.get());
+        }
+        for _ in 0..TICKS {
+            outcomes.extend(cell.tick().1);
+        }
+        assert!(
+            !outcomes.iter().any(owner_step(owner)),
+            "lost {lost}: {outcomes:?}"
+        );
+        assert!(
+            cell.volume(1).live(owner).is_some(),
+            "lost {lost}: the owner's attach stays live"
+        );
+        assert_eq!(detach_calls(&cell, owner), 0, "lost {lost}");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_lost_owners_fence_waits_for_the_standby_s_nomination() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    cell.lose(owner.get());
+    reach_verdict(&mut cell, owner, HostEvidence::Lost);
+    for _ in 0..40 {
+        let (_, outcomes) = cell.tick();
+        assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");
+    }
+    let nominated_from = cell.now_us;
+    let seen = run(&mut cell, Some(standby), TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    let end = first_at(&seen, advanced_end(owner)).expect("the end behind the nomination");
+    assert!(
+        end >= nominated_from,
+        "the end at {end}, the nomination from {nominated_from}"
+    );
+    assert!(marked(&cell.volume(1), owner));
+    cell.clean();
+}
+
+#[test]
+fn an_attempt_past_the_silent_window_or_of_unknown_age_starts_no_fence() {
+    let silent_us = super::config::bounds().silent_us();
+    for (age_us, fences) in [
+        (Some(silent_us + 1), false),
+        (None, false),
+        (Some(silent_us), true),
+    ] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let mut outcomes = Vec::new();
+        for _ in 0..40 {
+            outcomes.extend(nominated_tick(&mut cell, standby, age_us).1);
+        }
+        let ended = outcomes.iter().any(advanced_end(owner));
+        assert_eq!(ended, fences, "age {age_us:?}: {outcomes:?}");
+        if !fences {
+            assert!(!outcomes.iter().any(owner_step(owner)), "age {age_us:?}");
+            assert!(cell.volume(1).live(owner).is_some(), "age {age_us:?}");
+        }
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_refused_attempt_at_the_owners_earlier_attempt_count_starts_no_fence_of_its_bumped_record() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let earlier = Target::of(&cell.shard(1));
+    let mut client = super::actuate::owner(cell.store());
+    let read = client
+        .read::<ShardRecord>(Key::Shard(cell.shard(1).shard))
+        .unwrap();
+    client.bump(&read).unwrap();
+    let bumped = cell.shard(1);
+    assert_eq!(
+        (bumped.owner, bumped.attempts, bumped.standby),
+        (owner, earlier.attempts + 1, Some(standby))
+    );
+    for (target, fences) in [(earlier, false), (Target::of(&bumped), true)] {
+        let entry = nominating_at(bumped.shard, target, &bumped, FRESH_US);
+        let mut outcomes = Vec::new();
+        for _ in 0..40 {
+            let survey = cell.survey_of(|number| match number == standby.get() {
+                true => vec![entry],
+                false => Vec::new(),
+            });
+            outcomes.extend(cell.actuate(&survey));
+            cell.after_actuate();
+        }
+        assert_eq!(
+            outcomes.iter().any(advanced_end(owner)),
+            fences,
+            "{target:?}: {outcomes:?}"
+        );
+        if !fences {
+            assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");
+            assert!(cell.volume(1).live(owner).is_some());
+        }
+    }
+    cell.clean();
+}
+
+#[test]
+fn the_deposed_host_takes_no_standby_designation_while_its_entry_stays_ended() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    run(&mut cell, Some(standby), TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    let others = (1..=6).filter(|&number| ![owner.get(), standby.get()].contains(&number));
+    others.for_each(|number| cell.lose(number));
+    take_over(&cell, 1);
+    let (mut closed, mut gone_at) = (0, None);
+    for tick in 0..80 {
+        let (survey, _) = cell.tick();
+        let held = cell.volume(1);
+        let latest = held.latest_entry(owner).map(|(_, entry)| entry.kind);
+        let named = cell.shard(1).standby == Some(owner);
+        match latest {
+            Some(EventKind::Ended) => {
+                assert!(
+                    !named,
+                    "tick {tick}: the deposed host named while its entry is ended"
+                );
+                assert_eq!(
+                    state_of(survey.plan(), 1),
+                    (ShardState::Closed, Some(Blocker::AttachClosed)),
+                    "tick {tick}"
+                );
+                closed += 1;
+            }
+            _ => {
+                gone_at.get_or_insert(tick);
+            }
+        }
+    }
+    assert!(
+        closed > 0,
+        "the shard read Closed while the deposed entry was ended"
+    );
+    let gone_at = gone_at.expect("the deposed entry went gone");
+    assert_eq!(
+        cell.volume(1)
+            .latest_entry(owner)
+            .map(|(_, entry)| entry.kind),
+        Some(EventKind::Gone)
+    );
+    assert!(
+        gone_at > 0,
+        "the entry went gone behind its settled listings"
+    );
+    cell.clean();
+}
+
+#[test]
+fn a_nomination_whose_takeover_fails_leaves_the_shard_at_a_named_blocker_then_a_new_standby() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let config = cell.bounds.config();
+    let bound = config.detach_settle_us * FENCE_PERIODS;
+    let mut ended_at = None;
+    for _ in 0..TICKS {
+        let (_, outcomes) = nominated_tick(&mut cell, standby, FRESH_US);
+        if outcomes.iter().any(advanced_end(owner)) {
+            ended_at = Some(cell.now_us);
+            break;
+        }
+    }
+    let ended_at = ended_at.expect("the fence started at the nomination");
+    cell.lose(standby.get());
+    let (survey, _) = cell.tick();
+    assert_eq!(
+        state_of(survey.plan(), 1),
+        (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed)),
+        "the shard names its blocker on the survey after the standby's loss"
+    );
+    while !(state_of(cell.survey().plan(), 1).0 == ShardState::Protected
+        && cell.shard(1).standby.is_some_and(|named| named != standby))
+    {
+        assert!(
+            cell.now_us <= ended_at + bound,
+            "no standby within the bound"
+        );
+        cell.tick();
+    }
+    assert_eq!(cell.shard(1).owner, owner);
+    assert!(
+        cell.volume(1).live(owner).is_none(),
+        "the fenced owner takes no attach back"
+    );
+    cell.clean();
+}
