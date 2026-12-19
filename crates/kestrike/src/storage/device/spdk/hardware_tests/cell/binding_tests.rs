@@ -3046,7 +3046,6 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             r#"mv -f -T "$counted" "$copy.units"; counted="#,
             r#"mv -f -T "$vetted" "$copy.symbols"; vetted="#,
             r#"mv -f -T "$summed" "$pair""#,
-            "trap - EXIT",
             UNIGNORED,
             installed.0,
             installed.1,
@@ -3063,6 +3062,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             r#"printf '%s\n' "$sums""#,
             printed_later.0,
             printed_later.1,
+            "trap - EXIT",
             ")",
         ])
         .collect();
@@ -8315,6 +8315,14 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             output.contains(told) && quiet(&output),
             "{build}, {row}: {output}"
         );
+        if build == "swapped-later" {
+            assert_eq!(
+                (copies(&kind).0, count_file.exists()),
+                (None, false),
+                "{build}, {row}: the trap removes the copy and the count file it staged"
+            );
+            continue;
+        }
         let other = format!("{}  codegen-units=1\n", sha256_of(b"other\n"));
         let held = std::fs::read_to_string(&count_file).unwrap();
         assert_eq!(
@@ -8517,8 +8525,17 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
             "{build}: a count line from a publisher ended at its output: {}",
             one.1
         );
-        assert_eq!(copies(&kind), pair(build), "{build}: {}", one.1);
-        assert!(verifies(&kind), "{build}: {}", one.1);
+        if build == "held-later" {
+            assert_eq!(
+                copies(&kind).0,
+                None,
+                "{build}: the trap removes the pair of a publisher ended ahead of its receipt: {}",
+                one.1
+            );
+        } else {
+            assert_eq!(copies(&kind), pair(build), "{build}: {}", one.1);
+            assert!(verifies(&kind), "{build}: {}", one.1);
+        }
         let free = "exec 9>> kind/.publish.lock\nflock -n 9\n";
         assert_eq!(ran(&renames, free, &[]).0, Some(0), "{build}");
     }
@@ -16247,6 +16264,38 @@ fn a_later_build_counts_the_library_and_the_binary_at_one_unit_with_the_feature_
             Some(counts(1, 1, 0, 1)),
         ),
         (
+            "a second feature beside the feature measure on the library's line",
+            format!(
+                "{}{bin}",
+                lib.replacen(
+                    " --cfg 'feature=\"measure\"'",
+                    " --cfg 'feature=\"measure\"' --cfg 'feature=\"extra\"'",
+                    1
+                )
+            ),
+            "rustc",
+            Some(
+                "units: line 1 sets a feature or a joined cfg other than the feature measure: "
+                    .to_owned(),
+            ),
+        ),
+        (
+            "a joined cfg of a second feature on the binary's line",
+            format!(
+                "{lib}{}",
+                bin.replacen(
+                    " --cfg 'feature=\"measure\"'",
+                    " --cfg 'feature=\"measure\"' '--cfg=feature=\"extra\"'",
+                    1
+                )
+            ),
+            "rustc",
+            Some(
+                "units: line 2 sets a feature or a joined cfg other than the feature measure: "
+                    .to_owned(),
+            ),
+        ),
+        (
             "the binary at sixteen units",
             format!("{lib}{binary}{sixteen}"),
             "rustc",
@@ -16990,6 +17039,15 @@ fn a_later_build_publishes_its_copy_and_symbols_where_no_copy_stands_and_ends_na
         (
             landed.to_owned(),
             "a pair file's rename that takes effect and then reports a failure",
+        ),
+        (
+            "cmp() { case \"$3\" in /dev/fd/4) return 1 ;; *) command cmp \"$@\" ;; esac; }".to_owned(),
+            "a final compare of the published symbols file that fails",
+        ),
+        (
+            "printf() { case \"$1\" in 'trees %s'*) return 1 ;; *) builtin printf \"$@\" ;; esac; }"
+                .to_owned(),
+            "a receipt that the block fails to write behind the final checks",
         ),
     ] {
         fresh();

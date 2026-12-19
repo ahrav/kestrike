@@ -348,17 +348,18 @@ A later build checks its measure copy with the tool `measure-symbols` of `crates
 the copy's digest. The tool reads the file's ELF symbol table and no source. It reads each row of the kinds
 `STT_NOTYPE`, `STT_FUNC` and `STT_GNU_IFUNC`, and refuses each such symbol that the table defines and that is of
 libtest's crate `test`; that is named `bcmp`, `memcmp`, `__sanitizer_weak_hook_memcmp` or `LLVMFuzzer*`, or is of
-libFuzzer's namespace `fuzzer`, local names, qualified members and thunks included, or of the crate
+libFuzzer's namespace `fuzzer`, local names, qualified members, thunks and thread-local wrappers included, or of the crate
 `libfuzzer_sys`; or that is of the crate `kestrike` or `kestrike_measure` through a module `tests` or `*_tests`
-other than `spdk::hardware_tests` and `warm::cycle_tests`. It refuses a table that defines no `main` or no
+other than the library's `storage::device::spdk::hardware_tests` and `storage::volume::warm::cycle_tests`, each
+read from the crate root through modules. It refuses a table that defines no `main` or no
 function of the two crates, where only an `STT_FUNC` row whose section index names one of the file's section
 headers counts. A symbol that the table names undefined passes, as `bcmp` and `memcmp` stand in a binary that
 takes them from the C library. It reads Rust's v0 mangling, the paths of a name's generic arguments, impl types,
 bounds and instantiating crate included, and the legacy one behind a suffix that opens with `.`. It refuses as a
 Rust name it cannot read a legacy name that holds `$LT$`, the form in which that mangling writes an impl type or
 a generic argument, a v0 name with a Punycode identifier, and a v0 name that nests its path, type and constant
-entries past 500 deep, enters them more than 65,536 times or reads more than 1 MiB of identifiers and of
-constants' digits, its backrefs' reads included. On a pass it prints one line, the
+entries past 500 deep, enters them more than 65,536 times or reads more than 1 MiB of identifiers, of
+constants' digits and of base-62 numbers, its backrefs' reads included. On a pass it prints one line, the
 SHA-256 of the bytes it read, two spaces and `passed`, and exits 0; it prints one line a refusal behind the same
 digest and exits 1, and it writes one line on standard error and exits 2 where it reads no symbol table, where
 the table's names hold more bytes than the file or where its refusal lines would. The block
@@ -907,6 +908,8 @@ units() {
       u = 0; unit = 0; featured = 0; tested = 0
       for (i = 1; i <= k; i++) { if (w[i] == "--test") tested = 1
         if (w[i] == "--cfg" && i < k && w[i + 1] == "feature=\"measure\"") featured = 1
+        else if ((w[i] == "--cfg" && i < k && w[i + 1] ~ /^feature=/) || w[i] ~ /^--cfg=/) {
+          print "units: line " NR " sets a feature or a joined cfg other than the feature measure: " $0 > "/dev/stderr"; bad++ }
         if (w[i] ~ /^(-[A-Za-z]*C|--C|--codegen)$/ && i < k && w[i + 1] ~ /^codegen[-_]units=/) {
           u++; unit = (w[i] == "-C" && w[i + 1] == "codegen-units=1"); i++ }
         else if (w[i] ~ /^((-[A-Za-z]*C|--C|--codegen)=|-[A-Za-z]*C)codegen[-_]units=/) u++ }
@@ -1169,7 +1172,6 @@ mv -f -T "$paired" "$kept"; paired=
 mv -f -T "$counted" "$copy.units"; counted=
 mv -f -T "$vetted" "$copy.symbols"; vetted=
 mv -f -T "$summed" "$pair"
-trap - EXIT
 trap - HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 owned "$copy" "$made" && owned "$kept" "$mated" && owned "$pair" "$filed" && owned "$copy.units" "$tallied" && owned "$copy.symbols" "$sealed" \
   || { printf '%s, %s, %s, %s or %s does not hold the file this block staged for it\n' "$copy" "$kept" "$pair" "$copy.units" "$copy.symbols" >&2; false; }
@@ -1186,6 +1188,7 @@ printf '%s  %s\n' "${digest%% *}" "$copy" "${second%% *}" "$kept"
 printf '%s\n' "$sums"
 printf 'trees %s\n%s  %s\n%s  %s\n%s  codegen-units=1\n%s  passed\n' "${copy##*/measure-}" "${digest%% *}" "${copy##*/}" \
   "${second%% *}" "${kept##*/}" "${counts%% *}" "${counts%% *}"
+trap - EXIT
 )
 ```
 
@@ -2023,11 +2026,15 @@ as no pair.
   holds that file. Behind the rename it clears the staging name's variable, so the trap removes no entry that
   another party puts at that name. The rename replaces nothing on a file system whose rename takes that flag, as
   Linux's ext4 and XFS do.
-  Where the block ends ahead of the trap's disarm, which follows the pair file's rename, the `EXIT` trap removes
+  Where the block ends ahead of the trap's disarm, which follows the receipt's last line, the `EXIT` trap removes
   each of the five final names that holds the file the block staged for it, by the device and inode it
   recorded, the copy first. A rename of the binder, the count file, the symbols file or the pair file that
-  fails, one that took effect and then reported a failure included, therefore leaves no copy of this run under
-  its final name, and a second run of the block for that commit publishes its pair. The trap leaves a final name
+  fails, one that took effect and then reported a failure included, a final read or compare that fails, and a
+  receipt the block fails to write therefore leave no copy of this run under its final name, and a second run
+  of the block for that commit publishes its pair. Behind the pair file's rename the block restores the twelve
+  signals, and bash 5.2.15 ran the `EXIT` trap at each of them but `PROF`, one run a signal on one aarch64
+  Linux host, so such a signal at the final checks or at the receipt removes the pair as well. The trap
+  leaves a final name
   that holds another entry or whose read fails, and a name whose removal fails stands; a copy that stood ahead
   of the block stands as it
   stood, since the block moves no entry at that name. Behind the count file it renames the symbols file
