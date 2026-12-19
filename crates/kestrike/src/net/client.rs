@@ -361,7 +361,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.state
     }
 
-    /// Whether an owner session is active. An INVALIDATE that [`invalidate`](Self::invalidate) refused for pressure while one still is was refused or failed by the transport, since the other cause of that refusal, a spent send sequence, ends the session.
+    /// Whether an owner session is active. An INVALIDATE that [`invalidate`](Self::invalidate) refused for pressure while one still is had its frame refused or failed by the transport, or failed to seal: the other cause of that refusal, a spent send sequence, ends the session.
     pub(super) fn session_stands(&self) -> bool {
         self.sessions.active(OWNER).is_some()
     }
