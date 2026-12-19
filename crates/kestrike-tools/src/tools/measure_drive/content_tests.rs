@@ -5,10 +5,12 @@
 //!
 //! The comparison `content::difference` reads every byte of both parts: a returned object with
 //! one wrong byte differs at that byte's offset, at each offset of a content of each class of the
-//! cases' workload.
+//! cases' workload. The generator hands the buffer a block of 256 bytes at a time, and a content
+//! that ends inside a block, at its end or a byte around it is the rule's bytes in a buffer of
+//! exactly its words.
 
 use super::content;
-use super::support_tests::WORKLOAD;
+use super::support_tests::{WORKLOAD, content as rule};
 use crate::measure::workload::Workload;
 
 /// The content of `key` in a buffer of its own.
@@ -35,6 +37,19 @@ fn a_reused_buffer_grows_to_exactly_a_longer_content_s_words_and_holds_a_shorter
     content::fill(&mut out, 15, 63);
     assert_eq!((out.len(), out.capacity(), out.as_ptr()), (63, 176, held));
     assert_eq!(out, alone(15, 63));
+}
+
+/// The expected bytes come from the cases' second copy of the rule, which computes each byte
+/// from its own word and knows no block.
+#[test]
+fn a_content_that_ends_inside_a_block_at_its_end_or_around_it_is_the_rule_s_bytes() {
+    for bytes in [
+        0, 1, 7, 8, 9, 255, 256, 257, 263, 264, 265, 511, 512, 513, 1931,
+    ] {
+        let out = alone(21, bytes);
+        assert_eq!(out, rule(21, bytes), "{bytes} bytes");
+        assert_eq!(out.capacity(), bytes.next_multiple_of(8), "{bytes} bytes");
+    }
 }
 
 /// A driver's run plants a wrong byte at a few offsets of a hit. Here the comparison itself is
