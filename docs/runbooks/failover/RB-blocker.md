@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 68 |
+| Revision | 71 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -1005,8 +1005,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   forward reading raises the highest sample, so every lower reading after it starts no count and shows no expiry
   until the clock reaches that reading. No finite time to that end holds without drained ticks and progress of the
   clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver
-  does not state the queue empty, and a driver that states nothing, the measurement cell's capped driver among them
-  since it forwards no word, reads no expiry; with a standing authority, a stamp and valid advancing
+  does not state the queue empty, and a driver that states nothing reads no expiry; the measurement cell's capped
+  driver forwards its inner driver's statement, latched loss and loss word, and no run of the measurement cell
+  measures the deadline; with a standing authority, a stamp and valid advancing
   samples the attach ends held at the first drained tick strictly past the bound with the read still outstanding.
   On the SPDK driver the cases of [RB-activation](RB-activation.md) step 9 run the driver's own statement over
   scripted native work, a cold bootstrap through the command table and the tick over the native fake, and a sealed
@@ -1024,7 +1025,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   the table's caller behind that record, and a table whose record holds a loss asks its driver for none at a
   later pick or stop request. The calls that hold the volume
   exclusively consume it: the start of each tick, each pick, each submit the driver accepted, a Report or a
-  preempt the driver refused, the confirming read's completion behind its authority sample, the driver's
+  preempt the driver refused, the confirming read's completion behind its authority sample, a Report's
+  terminal ahead of its renewal, a naming read's renewal, the start and the completion of replay, a format, the
+  gate's medium admission, the driver's
   service, the volume's close, the verdict ahead of a decision to drop and the fallback's loss check ask the
   table with no pick and no room in the output
   needed. Behind a pick and behind a submit the driver accepted, the table answers from its admission and its
@@ -1035,14 +1038,19 @@ The code tells a volume of another format from a damaged one by the root pair:
   table answers from its admission and its record alone. The first loss read there stops a running attach,
   clears a stored answer and withdraws the readiness. A read that holds the volume shared, the owner's loss
   query among them, asks the table the same way
-  and applies the withdrawal alone, which leaves a closed readiness closed. The owner's reply sites, behind each
-  admission and ahead of each send, and a capture's unit, encode and discard staging make such reads, and the
-  store lane reads the driver's shared loss word immediately ahead of a queued Publish's write, which a loss it
-  reads refuses with no store request. Once the volume consumed a loss, the
+  and applies the withdrawal alone, which leaves a closed readiness closed. A fill's receive, ahead of each
+  further segment it takes, and a fill's publication, inside its visibility bracket behind the authority's
+  admission, read the loss as a shared read does: the receive takes no further byte and the publication
+  refuses `Closed`. The owner's reply sites, behind each admission and ahead of each send, and a capture's unit,
+  encode and discard staging make such reads, and the store lane reads the driver's shared loss word immediately
+  ahead of a queued Publish's write, which a loss it reads refuses with no store request. Once the volume
+  consumed a loss, the
   verdict, the fallback's loss check and a shared query answer from it and ask the table nothing, and the start
   of each later tick still asks the table. A tick, a close or a housekeeping call that unwinds, in a driver
-  call or in its loss query, leaves the volume lost and its readiness withdrawn, and so does a shared query
-  and a reclaim's query behind a preempt the driver accepted that unwinds in the driver's loss query. A loss
+  call or in its loss query, leaves the volume lost and its readiness withdrawn, and so does a shared query,
+  a reclaim's query behind a preempt the driver accepted, and a loss read between turns (the verdict's, the
+  fallback's loss check, a naming read's renewal, a replay step's and a format's) that unwinds in the
+  driver's loss query. A loss
   the driver has not
   latched is not observed where no such call unwinds, and a later report
   or command can meet a loss that the confirming read's pick did not. The attach writes nothing.

@@ -53,6 +53,7 @@ mod store;
 mod writer_tests;
 
 pub use acceptance::{Judged, Unjudged, device_acceptance, exit_status, limits_as_errors};
+pub(crate) use bound::current_cpu;
 pub use bound::{BoundConfig, SMOKE_BOUND, allows_no_iommu, complain, names_mappings, soak_bound};
 #[cfg(test)]
 pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
@@ -155,6 +156,7 @@ pub struct SoakConfig {
     /// The largest body a fill draws; every fill carries no metadata.
     pub body_cap: usize,
     /// Ledger capacity: held leases, live reads and the open fill at once.
+    /// `bound::admit` requires `capacity > pressure + SHAPE.read_ops + 1`.
     pub capacity: usize,
     /// Leases the soak holds at most, below `capacity`.
     pub pressure: usize,
@@ -171,7 +173,7 @@ pub const SMOKE: SoakConfig = SoakConfig {
     seed: 1,
     keys: NonZeroU8::new(32).unwrap(),
     body_cap: 200_000,
-    capacity: 12,
+    capacity: 16,
     pressure: 4,
     cut_every: 64,
     patience: Duration::from_secs(30),
@@ -406,7 +408,9 @@ struct Filling<'s, 'a, P: Platform> {
     taken: usize,
     bytes: Vec<u8>,
     begun: Instant,
-    /// When `pause()` finds an open fill, `paused` preserves pause handling after renewal: a write-set failure returns to `pause()` if `terminal_failed` is false.
+    /// Once `pause()` sets `paused`, the flag stays set for the lifetime of the fill.
+    /// During close, the soak calls `pause()` on the open fill.
+    /// Each poll of a paused fill returns to `pause()`.
     paused: bool,
 }
 
@@ -521,6 +525,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         config: SoakConfig,
         receipt: W,
     ) -> Self {
+        // A `poll_storage` call can emit up to one chunk and one outcome per read operation. It applies terminals while the output has at least two spare slots.
+        let events = (2 * volume.read_shape().read_ops as usize + 2).max(8);
         Self {
             storage,
             volume,
@@ -569,7 +575,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             clock: None,
             #[cfg(test)]
             observe_cancel: None,
-            events: Vec::with_capacity(8),
+            events: Vec::with_capacity(events),
             #[cfg(test)]
             device: None,
             #[cfg(test)]
@@ -1386,12 +1392,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         self.settled += 1;
     }
 
-    /// Cuts the window the steps since the last cut make, releases every
-    /// held lease and polls terminals and overdue reads, then requests
-    /// cancellation of every live read and drains them, then closes the
-    /// volume until it quiesces within a fresh `patience` window, and writes
-    /// the final lifecycle line, which names the remaining logical records
-    /// and physical commands.
+    /// `close` cuts the window when a step ran or an entry settled since the last cut, and releases every held lease.
+    /// `close` polls once before requesting read cancellation. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
     ///
     /// At entry, `close` records [`SoakFailure::Unrenewed`] only when
     /// `self.witnesses.served`, `self.failure.is_none()` and `self.paused()`
@@ -1402,6 +1404,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     ///
     /// The drain polls while a read is live or the open fill has write
     /// commands outstanding, up to the drain's `patience`.
+    /// If a fill remains after the drain, `close` records [`SoakFailure::Fill`] with its key when a write terminal reports failure or any command remains outstanding, and aborts the fill.
     pub fn close(mut self) -> Ended<'s, 'a, P, D, W> {
         if self.witnesses.served && self.failure.is_none() && self.paused() {
             self.fail(SoakFailure::Unrenewed {

@@ -719,21 +719,6 @@ fn the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read() {
     );
 }
 
-/// `Scratch::drop` attempts cleanup during panic unwinding and ignores removal errors if the
-/// thread is already panicking.
-#[cfg(target_os = "linux")]
-struct Scratch(PathBuf);
-
-#[cfg(target_os = "linux")]
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let removed = fs::remove_dir_all(&self.0);
-        if !std::thread::panicking() {
-            removed.expect("the scratch is removed");
-        }
-    }
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn the_walk_refuses_each_entry_that_could_hold_an_unread_source_and_passes_over_the_rest() {
@@ -741,14 +726,10 @@ fn the_walk_refuses_each_entry_that_could_hold_an_unread_source_and_passes_over_
     use std::os::unix::fs::symlink;
     use std::time::Duration;
 
-    let scratch = Scratch(
-        kestrike_tools::temp_dir::make_temp_dir(
-            "start-recorder-",
-            crate::scratch_support::scratch_root(),
-        )
-        .expect("the scratch is made"),
-    );
-    let scratch = &scratch.0;
+    use crate::paths::tests::Scratch;
+
+    let made = Scratch::within(crate::scratch_support::scratch_root(), "start-recorder");
+    let scratch = &made.0;
     let src = scratch.join("src");
     fs::create_dir_all(src.join("tools")).expect("the tree is made");
     fs::write(src.join("tools/recorder.rs"), RECORDER).expect("the recorder is written");
@@ -844,6 +825,21 @@ fn the_walk_refuses_each_entry_that_could_hold_an_unread_source_and_passes_over_
         sources(scratch),
         Err("src: the source directory is a link or no directory".to_owned())
     );
+    // The helper's drop ignores a failed removal, so the case hands its scratch to the entry that
+    // returns the removal's error and then looks for the name: the tree it leaves, with a link in
+    // the source directory's place, removes whole.
+    let root = scratch.clone();
+    if let Err(error) = made.removed() {
+        panic!("{} is not removed: {error}", root.display());
+    }
+    match fs::symlink_metadata(&root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!(
+            "{} does not read behind its removal: {error}",
+            root.display()
+        ),
+        Ok(_) => panic!("{} stands behind the scratch's removal", root.display()),
+    }
 }
 
 #[cfg(target_os = "linux")]
