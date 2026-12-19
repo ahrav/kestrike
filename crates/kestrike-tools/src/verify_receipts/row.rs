@@ -30,6 +30,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use std::{fs, io};
 
 use super::admit::{CATALOG, Checkout, INVENTORY, WORKFLOW, crashed};
 use super::command::{Judged, admission_refusals, judged};
@@ -360,7 +361,8 @@ fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
 /// at that directory's name, at the package's own name or at the name of [`PACKAGES`]: Git
 /// lists a link, and a directory that holds a repository of its own, as one entry, so an
 /// entry at one of those names can stand for every source below it. The listing is read
-/// against the index, which [`commit`] has held to the judged commit.
+/// against the index, which [`commit`] has held to the judged commit. Behind a listing that
+/// names no such entry, [`kinds`] refuses an entry of a kind that Git lists in no form.
 ///
 /// An entry elsewhere refuses nothing: a file beside a package's [`SOURCES`], a build's
 /// output among them, is none that the listed readers open. What still passes is a file
@@ -374,7 +376,8 @@ fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
 /// # Errors
 ///
 /// Git cannot list the entries, or lists them with a warning on its error stream, or the
-/// checkout holds such an entry, which the refusal names as Git prints it.
+/// checkout holds such an entry, which the refusal names as Git prints it; and the refusals
+/// of [`kinds`].
 fn unnamed(top: &Path, environ: &Environ) -> Result<(), Fault> {
     let listing = [
         "-c",
@@ -423,10 +426,65 @@ fn unnamed(top: &Path, environ: &Environ) -> Result<(), Fault> {
             && (package.is_none() || sources.is_none_or(|own| own == SOURCES))
     };
     match listed.lines().find(read) {
-        None => Ok(()),
+        None => kinds(top),
         Some(entry) => Err(refusal(format!(
             "the checkout holds {entry}, which Git does not track, among the sources of a package under {PACKAGES}, which the admission reads by their paths in the checkout: the admission would judge a file that the judged commit does not hold; commit it or take it out of the checkout"
         ))),
+    }
+}
+
+/// `kinds` refuses a checkout that holds, under the [`SOURCES`] of a package's directory, an
+/// entry that is neither a regular file, a directory nor a link: a FIFO, a socket or a
+/// device. Git lists no such entry, tracked or not, so the listing of [`unnamed`] is silent
+/// on it, and a reader that is given its name opens it. The walk reads each entry's kind
+/// from the directory that holds it and opens directories alone, so it waits on no FIFO. It
+/// passes through no link, which Git lists as one entry, and reads the [`SOURCES`] of the
+/// directories directly under [`PACKAGES`], as the listing does. Of several such entries
+/// the refusal names the least by its path.
+///
+/// # Errors
+///
+/// The checkout holds such an entry, which the refusal names by its path below the top; or
+/// a directory among the sources cannot be listed.
+fn kinds(top: &Path) -> Result<(), Fault> {
+    let directory = |path: &Path| fs::symlink_metadata(path).is_ok_and(|found| found.is_dir());
+    let listed = |path: &Path| {
+        let entries =
+            fs::read_dir(path).and_then(|entries| entries.collect::<io::Result<Vec<_>>>());
+        entries.map_err(|error| Fault::system(path, &error))
+    };
+    let kind = |entry: &fs::DirEntry| {
+        let kind = entry.file_type();
+        kind.map_err(|error| Fault::system(&entry.path(), &error))
+    };
+    let packages = top.join(PACKAGES);
+    let mut pending = Vec::new();
+    if directory(&packages) {
+        for package in listed(&packages)? {
+            let sources = package.path().join(SOURCES);
+            if kind(&package)?.is_dir() && directory(&sources) {
+                pending.push(sources);
+            }
+        }
+    }
+    let mut other = Vec::new();
+    while let Some(path) = pending.pop() {
+        for entry in listed(&path)? {
+            match kind(&entry)? {
+                kind if kind.is_dir() => pending.push(entry.path()),
+                kind if kind.is_file() || kind.is_symlink() => {}
+                _ => other.push(entry.path()),
+            }
+        }
+    }
+    match other.into_iter().min() {
+        None => Ok(()),
+        Some(entry) => {
+            let entry = entry.strip_prefix(top).unwrap_or(&entry).display();
+            Err(refusal(format!(
+                "the checkout holds {entry}, which is neither a regular file, a directory nor a link, among the sources of a package under {PACKAGES}: Git lists no such entry, tracked or not, and a reader that is given its name opens it; take it out of the checkout"
+            )))
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 //! The row command's unit cases: the inventory's hold on the name under which a lane's run
 //! reports the target a judge names, the refusal of a commit that lists an entry the
-//! comparison does not read, and the refusal of a checkout that holds an entry Git does not
-//! track among a package's sources.
+//! comparison does not read, and the refusal of a checkout that holds, among a package's
+//! sources, an entry Git does not track or an entry of a kind that Git lists in no form.
 
 use std::fs;
 
@@ -271,4 +271,42 @@ fn a_listing_that_warns_of_a_directory_it_could_not_open_is_refused() {
     let said = held().expect_err("the directory's file, once Git can list it");
     let opening = "the checkout holds crates/a/src/closed/later.rs, which Git does not track";
     assert!(said.starts_with(opening), "{said}");
+}
+
+/// An entry that is neither a regular file, a directory nor a link stands in no listing of
+/// Git, tracked or not, and a reader that is given its name opens it all the same. A FIFO
+/// among a package's sources is refused by its kind, which the walk reads from the directory
+/// that holds it. The FIFO has no mode bit and no writer, so an open of it would fail or
+/// wait: the refusal names the entry, and the call returns. A FIFO beside a package's `src`
+/// refuses nothing.
+#[test]
+fn a_fifo_among_a_package_s_sources_is_refused_by_its_kind_with_no_open() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let scratch = repository(
+        "row-unnamed-kind",
+        &[("crates/a/src/deep/lib.rs", b"pub fn a() {}\n")],
+    );
+    let (top, environ) = (scratch.0.as_path(), environ());
+    tracked_tree::commit(top, "a package");
+    let held = || unnamed(top, &environ).map_err(|refused| refused.reason().to_string());
+    let fifo = |path: &str| {
+        let path = top.join(path);
+        let named = CString::new(path.clone().into_os_string().into_vec());
+        let named = named.expect("a path without NUL");
+        // SAFETY: `named` is a NUL-terminated path that outlives the call, and the call reads
+        // nothing else.
+        assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o000) }, 0);
+        path
+    };
+    let beside = fifo("crates/a/later.rs");
+    assert_eq!(held(), Ok(()), "a FIFO beside the package's sources");
+    fs::remove_file(beside).expect("the FIFO is taken away");
+    let among = fifo("crates/a/src/deep/later.rs");
+    let said = held().expect_err("a FIFO among the package's sources");
+    let opening = "the checkout holds crates/a/src/deep/later.rs, which is neither a regular file, a directory nor a link";
+    assert!(said.starts_with(opening), "{said}");
+    fs::remove_file(among).expect("the FIFO is taken away");
+    assert_eq!(held(), Ok(()));
 }
