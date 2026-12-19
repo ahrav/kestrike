@@ -2945,7 +2945,15 @@ fn a_run_is_refused_as_busy_where_another_command_holds_the_lifecycle_lock_first
     assert!(freed.is_ok(), "freed with the guard still held");
 }
 
-/// The entry holds the guarded directory to the cell's rule of a state directory ahead of the lifecycle lock, whose acquisition makes the lock file. A directory of mode 0755, which the rule refuses, and one that the rule's owner does not own are each refused by the state's variable with the rule's own words, with no probe called, and hold no entry behind the refusal: no lifecycle lock file and no owner lock file. The same directory at mode 0700 is admitted, and the lifecycle lock file then stands in it.
+/// The entry's refusal of a directory that the state rule refuses, asked again while the guard reads as held. The entry takes its guard ahead of the rule, and a parallel case that forks while an earlier entry's guard is open can keep a copy of that guard until its child's `exec`: the entry then answers [`HELD_BY_A_RUN`] ahead of the rule's refusal. Every other answer is returned at once and as it is, so a caller's comparison with the rule's own words accepts no other refusal.
+fn refused_once_free(ask: impl FnMut() -> Result<(), String>) -> Result<(), String> {
+    let held = |entry: &Result<(), String>| {
+        (entry.as_ref()).is_err_and(|held| held.as_str() == HELD_BY_A_RUN)
+    };
+    once_free(ask, held)
+}
+
+/// The entry holds the guarded directory to the cell's rule of a state directory ahead of the lifecycle lock, whose acquisition makes the lock file. A directory of mode 0755, which the rule refuses, and one that the rule's owner does not own are each refused by the state's variable with the rule's own words, with no probe called, and hold no entry behind the refusal: no lifecycle lock file and no owner lock file. The same directory at mode 0700 is admitted, and the lifecycle lock file then stands in it. Each refused entry is asked again while a copy of an earlier entry's guard reads as held ([`refused_once_free`]), and is held to the rule's own words all the same.
 #[test]
 fn a_directory_that_the_state_rule_refuses_is_refused_ahead_of_the_lifecycle_lock_and_gains_no_entry()
  {
@@ -2968,7 +2976,7 @@ fn a_directory_that_the_state_rule_refuses_is_refused_ahead_of_the_lifecycle_loc
     mode(0o755);
     let rule = state_rule(state.path(), user).expect_err("premise: the rule refuses mode 0755");
     let before = entries(state.path());
-    let refused = entered(&base, user, probe).map(|_| ());
+    let refused = refused_once_free(|| entered(&base, user, probe).map(|_| ()));
     assert_eq!(refused, Err(format!("KESTRIKE_CELL_STATE: {rule}")));
     assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
     assert_eq!(entries(state.path()), before, "no lock file is made");
@@ -2977,7 +2985,7 @@ fn a_directory_that_the_state_rule_refuses_is_refused_ahead_of_the_lifecycle_loc
     mode(0o700);
     let other = user.wrapping_add(1);
     let rule = state_rule(state.path(), other).expect_err("premise: the rule refuses the owner");
-    let refused = entered(&base, other, probe).map(|_| ());
+    let refused = refused_once_free(|| entered(&base, other, probe).map(|_| ()));
     assert_eq!(refused, Err(format!("KESTRIKE_CELL_STATE: {rule}")));
     assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
     assert_eq!(entries(state.path()), before, "no lock file is made");
@@ -2994,6 +3002,38 @@ fn a_directory_that_the_state_rule_refuses_is_refused_ahead_of_the_lifecycle_loc
         "the lifecycle lock file of an admitted run"
     );
     drop(lock);
+}
+
+/// A refused directory's entry holds against a guard that another holder keeps for a moment. The holder here is a second open of the directory with the guard's own lock on it, which stands as a forked child's inherited copy of a released guard stands until its `exec`. One ask of the entry under that lock reads the guard's refusal ahead of the rule's, and the entry asked again through [`refused_once_free`] reads the rule's own words once the holder lets go, with no probe called.
+#[test]
+fn a_refused_directory_s_entry_is_asked_again_behind_a_guard_that_another_holder_keeps_for_a_moment()
+ {
+    use super::super::cell::measure::state_rule;
+    let state = Dir::new();
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    let probes = Cell::new(0);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&inputs))
+    };
+    let other = user.wrapping_add(1);
+    let rule = state_rule(state.path(), other).expect_err("premise: the rule refuses the owner");
+
+    let holder = std::fs::File::open(state.path()).expect("the directory opens");
+    holder
+        .try_lock()
+        .expect("the holder takes the guard's lock");
+    let at_once = entered(&base, other, probe).map(|_| ());
+    assert_eq!(at_once, Err(HELD_BY_A_RUN.to_owned()), "one ask under it");
+    let released = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        drop(holder);
+    });
+    let refused = refused_once_free(|| entered(&base, other, probe).map(|_| ()));
+    released.join().expect("the holder lets go");
+    assert_eq!(refused, Err(format!("KESTRIKE_CELL_STATE: {rule}")));
+    assert_eq!(probes.get(), 0, "no owner lock taken and no device read");
 }
 
 /// A symlink retarget can invalidate `Overlap::Apart`. `entered_beside` therefore rechecks the directory opened by the guard and returns `Err("KESTRIKE_CELL_STATE")` on overlap before creating the lifecycle lock file or calling the probe.
