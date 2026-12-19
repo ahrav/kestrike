@@ -5348,6 +5348,7 @@
             "storage::volume::write_join_tests::a_run_a_full_queue_sends_back_takes_no_member_and_its_retry_writes_it_whole",
             "storage::volume::write_join_tests::a_run_of_one_member_is_the_command_a_join_size_of_zero_issues",
             "storage::volume::write_join_tests::a_segment_longer_than_the_join_goes_out_behind_the_runs_already_waiting",
+            "storage::volume::write_join_tests::a_segment_longer_than_the_join_is_refused_at_the_window_s_end_behind_a_flush_s_submit",
             "storage::volume::write_join_tests::a_segment_longer_than_the_join_is_refused_when_the_flush_ahead_of_it_ends_the_waiting_run",
             "storage::volume::write_join_tests::a_segment_longer_than_the_join_is_refused_when_the_flush_ahead_of_it_reads_the_window_s_end",
             "storage::volume::write_join_tests::a_segment_longer_than_the_join_is_submitted_alone_at_once",

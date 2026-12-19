@@ -1489,17 +1489,20 @@ fn a_segment_longer_than_the_join_takes_the_fresh_reading_at_write_at() {
     assert_eq!(slot_refs(&storage, &reservation), 0);
 }
 
-/// A serving clock whose armed step lands between two readings of one call.
+/// A serving clock whose armed step lands between two readings of one call: an armed `(skip, later)` returns the current time for `skip + 1` readings and `later` from the reading after them.
 struct Stepping {
     time: Rc<Cell<u64>>,
-    step: Rc<Cell<Option<u64>>>,
+    step: Rc<Cell<Option<(u32, u64)>>>,
 }
 
 impl ServingClock for Stepping {
     fn now_us(&self) -> Option<u64> {
         let now = self.time.get();
-        if let Some(later) = self.step.take() {
-            self.time.set(later);
+        if let Some((skip, later)) = self.step.take() {
+            match skip.checked_sub(1) {
+                Some(skip) => self.step.set(Some((skip, later))),
+                None => self.time.set(later),
+            }
         }
         Some(now)
     }
@@ -1532,7 +1535,7 @@ fn a_segment_longer_than_the_join_is_refused_when_the_flush_ahead_of_it_reads_th
     );
     assert_eq!(volume.open_runs.len(), 1, "premise: a run waits");
     control.clear_capture();
-    step.set(Some(end));
+    step.set(Some((0, end)));
     assert_eq!(
         segment(&mut volume, &arena, sets[1].1, 1, 3),
         Err(Refusal::Closed),
@@ -1558,6 +1561,74 @@ fn a_segment_longer_than_the_join_is_refused_when_the_flush_ahead_of_it_reads_th
     );
     assert_eq!(slot_refs(&storage, &sets[1].0), 0);
     assert_eq!(volume.report().writes_submitted, 0);
+}
+
+/// For a segment longer than `write_join`, the volume rechecks the serving window after a flush that submitted the waiting run. The flush's reading admits the run, and the next reading is the window end, so the call returns `Err(Refusal::Closed)` with the run's command as the only accepted write.
+#[test]
+fn a_segment_longer_than_the_join_is_refused_at_the_window_s_end_behind_a_flush_s_submit() {
+    let storage = joined_storage(2 * UNIT);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (time, step) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(None)));
+    volume.authority.clock = Box::new(Stepping {
+        time: Rc::clone(&time),
+        step: Rc::clone(&step),
+    });
+    let sets = adjacent(&storage, &mut volume, &[1, 3]);
+    let end = volume
+        .authority
+        .machine
+        .window_end()
+        .expect("premise: the serving window has an end");
+    time.set(end - 1);
+    let out = Vec::with_capacity(8);
+    volume.poll_terminals(0, &out);
+    assert_eq!(
+        segment(&mut volume, &arena, sets[0].1, 0, 1),
+        Ok(()),
+        "joined inside the window"
+    );
+    assert_eq!(volume.open_runs.len(), 1, "premise: a run waits");
+    control.clear_capture();
+    step.set(Some((1, end)));
+    assert_eq!(
+        segment(&mut volume, &arena, sets[1].1, 1, 3),
+        Err(Refusal::Closed),
+        "the reading behind the flush's submit refuses"
+    );
+    assert_eq!(
+        (step.get(), time.get()),
+        (None, end),
+        "premise: the step landed behind the call's second reading"
+    );
+    let first = device_byte(&storage, sets[0].0.locator()) as u64;
+    assert_eq!(
+        accepted_writes(&control),
+        [(first, UNIT)],
+        "the flush submitted the waiting run, and no command follows it behind the window's end"
+    );
+    assert_eq!(volume.open_runs.len(), 0);
+    let report = volume.report();
+    assert_eq!(
+        (report.writes_submitted, report.writes_refused),
+        (1, 0),
+        "the segment takes no submit attempt"
+    );
+    let waiting = volume.write_progress(sets[0].1).expect("live");
+    assert_eq!(
+        (waiting.outstanding_commands, waiting.failed),
+        (1, false),
+        "the run's member awaits its terminal"
+    );
+    assert_eq!(slot_refs(&storage, &sets[0].0), 1);
+    let progress = volume.write_progress(sets[1].1).expect("live");
+    assert_eq!(
+        (progress.outstanding_commands, progress.failed),
+        (0, false),
+        "the refused segment's set keeps its counts"
+    );
+    assert_eq!(slot_refs(&storage, &sets[1].0), 0);
+    held_matches_census(&volume, "the refused segment");
 }
 
 #[derive(Debug, Clone, Copy)]
