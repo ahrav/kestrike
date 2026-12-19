@@ -2159,6 +2159,68 @@ fn a_named_spare_at_its_fence_keeps_a_call_beside_two_attach_steps_that_request_
     cell.clean();
 }
 
+/// A named spare whose record the survey reads naming no shard is refused by the flip's witness ahead of every
+/// detach, call and write (FLIP-ENTRY), so its step keeps no call: both attach steps of the other shards send on
+/// each of its ticks, as the world's log counts them, and the step raises `Step(ForeignVolume)` with no detach.
+/// On ticks whose write and call budgets are spent, the step still runs and raises that alarm.
+#[test]
+fn a_named_spare_whose_record_names_no_shard_keeps_no_call_and_alarms_on_a_spent_tick() {
+    use super::super::actuate::plant_record;
+    use super::super::observe::error;
+    use super::super::turns::two_attaches_requesting;
+    let (mut cell, before, _) = two_attaches_requesting();
+    let layout = cell.bounds.config().replacement;
+    super::open_with(&mut cell, &before, layout, true);
+    cell.fixture.world.volume(before.active, error());
+    let owner = instance(before.owner.get());
+    for _ in 0..20 {
+        if cell.shard(3).spare.is_some() {
+            break;
+        }
+        let from = cell.fixture.world.events().len();
+        cell.tick();
+        let made = receipt(&cell, 3).and_then(|held| held.phase.volume());
+        let events = cell.fixture.world.events();
+        let requested = events[from..].iter().any(|event| match *event {
+            Event::Attach(volume, to) => Some(volume) == made && to == owner,
+            _ => false,
+        });
+        if let (true, Some(replacement)) = (requested, made) {
+            cell.fixture.world.attach(replacement, owner);
+        }
+    }
+    let (spare, _) = cell.shard(3).spare.expect("a spare named within 20 ticks");
+    plant_record(&cell, spare, |held| held.shard = None);
+    let foreign = Some(Verdict::Alarm(Reason::Step(ReconcileError::ForeignVolume)));
+    let others = [1, 2].map(|number| cell.shard(number).active);
+    let bounds = cell.bounds.clone();
+    for spent in [false, false, true, true] {
+        if spent {
+            let spent = bounds.clone().spent();
+            (cell.bounds, cell.zone.bounds) = (spent.clone(), spent);
+        }
+        let from = cell.fixture.world.events().len();
+        let (_, outcomes) = cell.tick();
+        let step = replace_of(&outcomes, 3).map(|step| step.verdict);
+        assert_eq!(step, foreign, "spent {spent}");
+        let requests = attach_requests(&cell, from);
+        let to_others = requests
+            .iter()
+            .filter(|(volume, _)| others.contains(volume));
+        let expected = match spent {
+            true => 0,
+            false => 2,
+        };
+        assert_eq!(to_others.count(), expected, "spent {spent}: {requests:?}");
+        let events = cell.fixture.world.events();
+        let detached = events[from..]
+            .iter()
+            .any(|event| matches!(event, Event::Detach(..)));
+        assert!(!detached, "spent {spent}");
+        assert!(cell.store().0.borrow().flips.is_empty(), "spent {spent}");
+    }
+}
+
 #[test]
 fn a_named_spare_whose_host_stands_under_a_move_leaves_both_calls_to_two_attach_steps() {
     use super::super::observe::error;

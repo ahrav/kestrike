@@ -215,7 +215,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Peer, Unlisted, check};
 use crate::failover::loss::{Health, Phase, Provider, Request};
-use crate::failover::reconcile::{Binding, ReconcileError, StandbyGate, bindings_hold, reservable};
+use crate::failover::reconcile::{
+    Binding, ReconcileError, StandbyGate, belongs, bindings_hold, nameable, reservable,
+};
 use crate::failover::records::{
     EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
@@ -1050,6 +1052,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             || self.alarms(view, shard)
             || refused_listing(view, shard)
             || retiring_row(view, shard)
+            || records(view, shard).is_some_and(disowned)
     }
 
     /// Whether `step` keeps one call of the tick from the `Attach` and `Detach` steps. Only a ranked `Replace` step
@@ -1075,6 +1078,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `unused` for the host of its attach event, `replace::admits` admits that host, the shard record names the
     /// volume spare under that host, and `Moves::holds` is false for that host. When the host is moving, `promote`
     /// returns `Wait(Attacher)` before requesting any detaches, and the `Attach` and `Detach` steps use the call.
+    /// A step whose survey records already show its witness's refusal (`disowned`) is `Self::free` and keeps none.
     fn calls(&self, view: &ZoneView, step: &Step, provider: &impl Provider) -> bool {
         let shard = step.shard();
         if self.replace_call(view, step).is_none() || self.free(view, shard) {
@@ -1974,4 +1978,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(error) => self.failed(error),
         }
     }
+}
+
+/// Whether the survey's records of a shard already show the refusal of its flip's witness (FLIP-ENTRY in
+/// `zone_loop::replace`): the shard record names as spare the volume its receipt records as created, and that
+/// volume's record names another shard or none, or the active volume's record names another shard. The witness
+/// refuses `ForeignVolume` there ahead of every detach, call and write, so the step keeps no call of the tick
+/// (`ZoneLoop::calls`) and runs on a tick whose budgets are spent (`ZoneLoop::free`). Its own reads still judge a
+/// record that changed behind the survey.
+fn disowned(held: &ShardRecords) -> bool {
+    let shard = held.record.shard;
+    let Some(Phase::Created(made)) = pending(held).map(|receipt| receipt.phase) else {
+        return false;
+    };
+    let named = held.record.spare.is_some_and(|(spare, _)| spare == made);
+    let spare = (held.spare.as_ref()).filter(|spare| spare.volume == made);
+    let unowned = spare.is_some_and(|spare| belongs(spare, shard).is_err());
+    named && (unowned || nameable(&held.active, shard).is_err())
 }
