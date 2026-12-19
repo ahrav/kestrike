@@ -634,8 +634,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// A wait of the step ahead of its fence, for the spare's own state or its host's: the standing fence past its
     /// bound over a displaced volume that shows an attachment or reads unknown (`ZoneLoop::fence_lingers`) raises
-    /// `Alarm(Fence)` in its place. The alarm sends no detach and writes no flip. The wait writes the barrier first
-    /// where the survey shows an instance the fence's witness binds (`Self::barred`).
+    /// `Alarm(Fence)` in its place. The alarm preserves the attachment and flip state. Before the wait,
+    /// `Self::barred` writes the barrier when the survey shows an instance that the fence's witness binds.
     fn ahead_of_fence(
         &mut self,
         gate: &StandbyGate,
@@ -653,8 +653,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// An overdue shard fence (`ZoneLoop::fence_overdue`) raises `Alarm(Fence)` while loss confirmation is
-    /// pending. The wait writes the barrier first where the survey shows an instance the fence's witness binds
-    /// (`Self::barred`).
+    /// pending. Before the wait, `Self::barred` writes the barrier when the survey shows an instance that the fence's
+    /// witness binds.
     fn unconfirmed(
         &mut self,
         gate: &StandbyGate,
@@ -668,12 +668,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.barred(gate, tick, (shard, records), verdict)
     }
 
-    /// SHARD-BARRIER on a return of the step ahead of its fence: where the tick's survey row or fresh sightings of
-    /// the standing fence's displaced volume show an instance its witness binds (`ZoneLoop::fence_sighted`), the
-    /// step writes the shard record and the receipt back through `Self::bar` before it returns `verdict`, so a flip
-    /// parked over the witness's versions loses its condition. The write-backs spend no unit of the budget, and the
-    /// step sends no detach and writes no flip. A write-back that refuses or reads unknown returns its own verdict,
-    /// `Alarm(Fence)` past the fence's bound.
+    /// SHARD-BARRIER ahead of the fence: when the tick's survey row or fresh sightings of the fence's displaced volume
+    /// show an instance that its witness binds (`ZoneLoop::fence_sighted`), `barred` writes the shard record and the
+    /// receipt back through `Self::bar` before the step returns `verdict`. A flip commit parked at the witness's
+    /// versions then fails its condition. The write-backs spend zero budget and preserve the attachment and flip
+    /// state. A write-back that refuses or reads unknown replaces `verdict` with its own, which is `Alarm(Fence)` past
+    /// the fence's bound.
     fn barred(
         &mut self,
         gate: &StandbyGate,

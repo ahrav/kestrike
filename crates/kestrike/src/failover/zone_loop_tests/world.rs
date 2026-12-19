@@ -455,9 +455,6 @@ impl World {
         }
     }
 
-    /// With a store configured, `check_leftover` records a break if the stored state violates the leftover detach
-    /// invariant (LEFTOVER-DETACH): `volume`'s record reads retired, names a shard and holds an entry bound to
-    /// `instance`, and that shard's record names `volume` neither active nor spare.
     pub(crate) fn check_leftover(&mut self, volume: VolumeId, instance: InstanceId) {
         use crate::failover::records::ShardRecord;
         let Some(store) = &self.store else {

@@ -1,7 +1,6 @@
 //! `ZoneLoop::step` in `failover/zone_loop/actuate.rs` takes `&StandbyGate` and calls the reclaim step
 //! `ZoneLoop::detach` of `failover/zone_loop/reclaim.rs`, a `pub(super)` function that calls `Attacher::detach`.
-//! `ZoneLoop::leftovers` of the same file, which takes `&StandbyGate`, detaches a retired displaced volume's
-//! attachments behind a tick's steps (LEFTOVER-DETACH). `Attacher::detach` takes a `Witness`.
+//! `Attacher::detach` takes a `Witness`.
 //!
 //! Under `crates/*/src`, the rule skips `tests.rs`, files ending in `_tests.rs`, and directories ending in `_tests`.
 //! It counts a `detach` token immediately after `.` or `::` as a call.

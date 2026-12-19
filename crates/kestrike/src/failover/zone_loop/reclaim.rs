@@ -185,8 +185,6 @@ pub(super) enum Fenced {
     Stop(Verdict),
     /// A listing shows an instance the witness binds beside a readable one it does not bind.
     Mixed,
-    /// A listing or a survey row shows an instance the witness binds: the step writes the barrier, sends a detach
-    /// for each of `due`, and with none sent waits `idle`, `Unlisted` where the volume's own listing failed.
     Listed {
         due: Vec<InstanceId>,
         overdue: bool,
@@ -357,16 +355,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// Whether the loop's last detach request for `entry` is younger than `detach_settle_us` at `now_us`, which
     /// is where the `Detach` step waits `Settling` and sends no repeat request (DETACH-LISTED).
-    /// LEFTOVER-DETACH: the reconciliation behind a loss flip that retires an instance listed on the displaced volume
-    /// after the fence's listings. On a survey that read every shard's records, for each row of its whole volume
-    /// listing whose volume no shard record of the survey names active or spare, with the readable instances the row
-    /// shows outside the spacing of DETACH-LISTED, the step reads the witnesses once ([`Reconciler::leftover`]): the
-    /// volume record retired, naming a shard, with an entry bound to each instance, and that shard's record naming
-    /// the volume in no role. It then lists the volume's attachments and, for each witness whose instance that
-    /// listing shows, sends one graceful detach, one shared call each, whose request time joins the per-volume,
-    /// per-instance map the reclaim steps and the fence keep. The rows come from the survey, so a restarted loop finds
-    /// the same attachments with no memory of the flip. Records that refuse the witnesses, a failed listing and a
-    /// spent call budget send nothing, and a store error ends the pass for the tick.
+    /// LEFTOVER-DETACH: `leftovers` detaches an instance listed on a retired displaced volume after a loss flip. It
+    /// runs only on a survey that read every shard's records. For each row of the survey's volume listing whose volume
+    /// sits outside every shard's active and spare slots, it takes the row's readable instances outside the spacing of
+    /// DETACH-LISTED and reads the witnesses once ([`Reconciler::leftover`]). It then lists the volume's attachments
+    /// and spends one shared call on a graceful detach for each witness whose instance appears in that listing. Each
+    /// request time joins the per-volume, per-instance map that the reclaim steps and the fence keep. The rows come
+    /// from the survey, so a restarted loop finds the same attachments. A witness refusal, a failed listing and a
+    /// spent call budget stop the detach of that volume, and a store error ends the pass for the tick.
     ///
     /// [`Reconciler::leftover`]: crate::failover::reconcile::Reconciler::leftover
     pub(super) fn leftovers(
@@ -946,18 +942,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// SHARD-BARRIER after a detach's return: `Some` on the first fence step behind the return of this loop's last
-    /// fence detach, holding whether the fence is past its bound (`Self::fence_past`).
     pub(super) fn fence_bar_due(&self, tick: &Tick<'_>, shard: Shard) -> Option<bool> {
         let fencing = self.fences.get(&shard)?;
         let returned = fencing.last.is_some_and(|last| last.returned_us.is_some());
         (fencing.bar_due && returned).then(|| self.fence_past(tick, shard))
     }
 
-    /// SHARD-BARRIER on a wait ahead of the fence: the witness of this loop's standing fence of `shard` where the
-    /// tick's survey row or fresh sightings of its displaced volume show an instance that witness binds, so the
-    /// step writes the barrier before it returns its wait. A loop that holds no fence for the shard holds no
-    /// witness and returns `None`.
     pub(super) fn fence_sighted(
         &self,
         tick: &Tick<'_>,

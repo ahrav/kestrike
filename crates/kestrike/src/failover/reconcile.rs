@@ -449,12 +449,12 @@ impl Relisted {
     }
 }
 
-/// LEFTOVER-DETACH: a displaced volume's attachment that outlives the loss flip. A read of the volume record showed
-/// it retired, naming `shard`, with `host`'s entry `seq` bound to `instance`, and a read of `shard`'s record behind
-/// it showed that record name `volume` in no role. The graceful detach of a listed attachment of `instance` takes
-/// this witness, so an instance that relists on the displaced volume after the fence's listings, whose entry the
-/// flip's mark ended, is detached behind the flip. A retired record takes no new entry and no shard record names it
-/// again, so the two reads stand for every later step that takes the witness.
+/// LEFTOVER-DETACH: an attachment of a displaced volume that remains after the loss flip. One read of the volume
+/// record showed it retired, naming `shard`, with `host`'s entry `seq` bound to `instance`. A subsequent read of
+/// `shard`'s record showed `volume` outside the shard's active and spare slots. If `instance` relists on `volume`
+/// after the fence's listings, graceful detach uses the witness to detach the listed attachment after the flip. A
+/// retired record stays retired and outside every shard's slots, so the two reads hold for every later step that
+/// takes the witness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Leftover {
     shard: Shard,
@@ -1678,11 +1678,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         })
     }
 
-    /// LEFTOVER-DETACH: the witnesses the detaches of `volume`'s listed attachments of `instances` take, from one read
-    /// of the volume record that shows it retired and naming a shard, and one read of that shard's record behind it
-    /// that names `volume` neither active nor spare. Each instance an entry of the record binds takes one witness,
-    /// with the latest such entry's host and sequence number, in the order of `instances`; an instance no entry binds
-    /// takes none. The detach call that takes a witness runs under [`StandbyGate`].
+    /// LEFTOVER-DETACH: `leftover` returns the witnesses for detaching `volume`'s listed attachments of `instances`.
+    /// It reads the volume record once and requires it retired and naming a shard, then reads that shard's record
+    /// once and requires `volume` outside the shard's active and spare slots. Each instance that an entry of the
+    /// volume record binds gets one witness with the host and sequence number of the latest such entry, in the order
+    /// of `instances`; `leftover` skips an instance that no entry binds. The detach call that takes a witness runs
+    /// under [`StandbyGate`].
     ///
     /// # Errors
     ///
@@ -3015,13 +3016,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         }
         let shard = Some(after.shard);
-        let standby = read.value().standby;
+        let (owner, standby) = (read.value().owner, read.value().standby);
         // FLIP-MARK: a witnessed flip writes the mark as its displaced record. Where `marked` returns `None`, the flip
         // returns `ReconcileError::Conflict` before writing to `spare`.
         let witness = match witness {
             Some(witness) => {
+                let kept = [Some(owner), standby];
                 let mark =
-                    marked(active.value(), witness, standby).ok_or(ReconcileError::Conflict)?;
+                    marked(active.value(), witness, &kept).ok_or(ReconcileError::Conflict)?;
                 Some((witness, mark))
             }
             None => None,
@@ -3030,7 +3032,18 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         // ACTIVATION-FENCE: the write stores the spare's record as read, so it raises the version and names nothing.
         self.client.replace(&spare, spare.value().clone())?;
         if let Some(witness) = witness {
-            let (witness, mut displaced) = witness;
+            let (witness, mark) = witness;
+            // FLIP-MARK: The displaced record preserves entries for both the original standby and the standby named
+            // by the shard reread.
+            let reread = self.client.read::<ShardRecord>(Key::Shard(after.shard))?;
+            let named = reread.value().standby;
+            let mut displaced = match named == standby {
+                true => mark,
+                false => {
+                    let kept = [Some(owner), standby, named];
+                    marked(active.value(), witness, &kept).ok_or(ReconcileError::Conflict)?
+                }
+            };
             displaced.state = displaced.state.max(VolumeState::Active);
             displaced.shard = shard;
             // The exact-version replace rejects the flip if a binding changes `active` between the read and the
@@ -3338,7 +3351,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     fn write_retired(&mut self, read: &Read<VolumeRecord>) -> Result<(), ReconcileError> {
         let next = VolumeRecord {
             state: VolumeState::Retired,
-            ..read.value().clone()
+            ..ended_live(read.value())
         };
         self.client.replace(read, next)?;
         Ok(())
@@ -3883,21 +3896,24 @@ fn deposed_end(held: &VolumeRecord, seq: u32, lookup: Option<InstanceId>) -> Opt
     Some(next)
 }
 
-/// FLIP-MARK: `held` as the loss flip's displaced write leaves it. Every attach or ended entry that binds an
-/// instance, its own or the one `witness` looked up for its host's live attach, ends with that instance bound, and
-/// each host so ended whose latest event is that entry takes one `Detach` behind it. The entries of `standby`, the
-/// standby the flip's shard read names, stay as they are: a same-volume takeover that commits inside the flip's
-/// step makes that host the owner of this volume. At [`MAX_EVENTS`] entries a `Detach` takes the place of a gone
-/// entry `removable_gone` yields for its host, with no listing check of its own, because the caller has passed
-/// `fenced` with two empty listings.
+/// FLIP-MARK: `marked` returns the record that the loss flip's displaced write stores in place of `held`. Outside
+/// `kept`, `marked` ends `Attach` and `Ended` entries with their bound instance or, for a live unbound `Attach`, the
+/// instance from `witness`. If the ended entry is the host's latest event, `marked` appends one `Detach` for that
+/// host. `kept` holds the owner the flip's shard read names, whose live entry the retirement after the committed
+/// flip ends (RETIRE-ENDS in [`Reconciler::retire`]), so a refused flip leaves no mark of that owner for a takeover
+/// to read. `kept` also holds the standbys that the flip's shard read and the displaced write's own shard read name,
+/// because a same-volume takeover or a designation inside the flip's step makes either named standby the owner or
+/// the standby of this volume. At [`MAX_EVENTS`] entries a `Detach` replaces a gone entry that `removable_gone`
+/// yields for its host; `marked` relies on the caller's successful `fenced` check with two empty listings when it
+/// replaces a gone entry.
 ///
-/// Returns `None`, which refuses the flip ahead of its first write, where a `Detach` the mark owes has no room and
-/// no gone entry to shed or no sequence number left, and where a live unbound attach's looked-up instance is one
-/// another attach or ended entry binds.
+/// `marked` returns `None` to refuse the flip if a required `Detach` would exceed [`MAX_EVENTS`] and
+/// `removable_gone` finds no entry to replace, if the sequence numbers are exhausted, or if a live unbound attach's
+/// looked-up instance matches one bound to another `Attach` or `Ended` entry.
 fn marked(
     held: &VolumeRecord,
     witness: &Displacement,
-    standby: Option<Host>,
+    kept: &[Option<Host>],
 ) -> Option<VolumeRecord> {
     let mut next = held.clone();
     let looked_up = |host: Host, seq: u32| {
@@ -3907,7 +3923,7 @@ fn marked(
     let (mut ended, mut given) = (Vec::new(), Vec::new());
     for entry in &mut next.events {
         if !matches!(entry.kind, EventKind::Attach | EventKind::Ended)
-            || Some(entry.host) == standby
+            || kept.contains(&Some(entry.host))
         {
             continue;
         }
@@ -3945,6 +3961,19 @@ fn marked(
         next.push(EventKind::Detach, host, era)?;
     }
     Some(next)
+}
+
+/// RETIRE-ENDS: `ended_live` returns a copy of `held` in which each host's live instance-bound `Attach` entry becomes
+/// `Ended` and retains its instance.
+fn ended_live(held: &VolumeRecord) -> VolumeRecord {
+    let mut next = held.clone();
+    for entry in &mut next.events {
+        let live = held.live(entry.host) == Some(entry.seq);
+        if entry.kind == EventKind::Attach && entry.instance.is_some() && live {
+            entry.kind = EventKind::Ended;
+        }
+    }
+    next
 }
 
 fn ended_bound(held: &VolumeRecord, host: Host, lookup: InstanceId) -> Option<VolumeRecord> {
