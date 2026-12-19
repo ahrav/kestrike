@@ -4,6 +4,12 @@
 //! `run` constructs the store table and the EC2 zone listings from `kestrike_aws` ([`aws`]) and hands them to
 //! `run::serve`. The run sends only `DescribeTable`, `GetItem`, `DescribeVolumes`, `DescribeVolumeStatus` and
 //! `DescribeInstanceStatus`.
+//!
+//! `verdict` constructs the zone listings, which sends no request, and hands `verdict::report` the zone's bounds,
+//! the volume listing, the boot clock and standard output, and nothing else. It sends only `DescribeVolumes` and
+//! `DescribeVolumeStatus`, and it opens neither the state directory nor the store table. No test runs that path
+//! to its end, since it calls the provider, so a case of the `verdict` module holds the body of `fn verdict`
+//! whole and the dispatch that ends `fn main`: an edit of either changes that case with it.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -14,6 +20,7 @@ use kestrike_reconciler::config::{self, Service};
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
 use kestrike_reconciler::state::State;
+use kestrike_reconciler::verdict;
 
 fn main() -> ExitCode {
     let args: Result<Vec<String>, _> = std::env::args_os()
@@ -30,7 +37,8 @@ fn main() -> ExitCode {
             return ExitCode::from(cli::EXIT_CONFIG);
         }
     };
-    let (Command::Init { config } | Command::Run { config }) = &command;
+    let (Command::Init { config } | Command::Run { config } | Command::Verdict { config }) =
+        &command;
     let service = match config::load(config) {
         Ok(service) => service,
         Err(error) => {
@@ -41,6 +49,7 @@ fn main() -> ExitCode {
     ExitCode::from(match command {
         Command::Init { .. } => init(&service),
         Command::Run { .. } => run(&service),
+        Command::Verdict { .. } => verdict(&service),
     })
 }
 
@@ -76,6 +85,21 @@ fn run(service: &Service) -> u8 {
     );
     if !matches!(exit, Exit::Stopped) {
         cli::report(format_args!("{exit}"));
+    }
+    exit.code()
+}
+
+fn verdict(service: &Service) -> u8 {
+    let (_, mut volumes) =
+        aws::listings(service).expect("config::load accepted the zone's listings");
+    let exit = verdict::report(
+        service.bounds(),
+        &mut volumes,
+        signal::boot_us,
+        &mut std::io::stdout(),
+    );
+    if let verdict::Exit::Clock(error) = &exit {
+        cli::report(format_args!("the boot clock: {error}"));
     }
     exit.code()
 }

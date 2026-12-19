@@ -24,12 +24,12 @@ use crate::failover::zone_loop::directory::{
 };
 use crate::failover::zone_loop::evidence::{
     HostEvidence, Instance, InstanceEvidence, InstanceState, ListedVolumeState, StatusCheck,
-    VolumeCondition, VolumeStatus,
+    VolumeCondition, VolumeMemory, VolumeStatus,
 };
 use crate::failover::zone_loop::observe::{
-    Completeness, Observation, ShardRecords, Source, ZoneView,
+    Completeness, Observation, ShardRecords, Source, ZoneView, one_form,
 };
-use crate::failover::zone_loop::sources::{Unreachable, VolumeSource};
+use crate::failover::zone_loop::sources::{ListedVolume, Unreachable, VolumeSource};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::store::sim::{Arm, AsProvisioner, AsReconciler, MemLog, Shared};
 use crate::storage::store::{Client, Key, StoreError};
@@ -1717,6 +1717,64 @@ fn volume_rows_that_differ_in_capacity_or_layout_tag_are_two_forms() {
         assert_eq!(observation.complete, Completeness { volumes, ..ALL });
         assert_eq!(zone(&observation).volumes, Err(Unlisted), "retag {retag}");
         assert_eq!(records(&observation, 0).judgement.health, None);
+    }
+}
+
+/// A reader of one listing outside the loop composes the loop's volume completeness from public pieces: a whole
+/// source result that passes [`one_form`], and `VolumeMemory::observe` over its conditions. For a failed listing,
+/// a listing that repeats a row in one form, and a listing that names a volume in two forms by its state, its
+/// status, its attachments, its capacity or its layout tag, that composition gives the tick's
+/// `complete.volumes`, and [`one_form`] alone tells the second row's form from the first's.
+#[test]
+fn one_form_and_the_volume_memory_give_the_ticks_volume_completeness() {
+    type Change = fn(&mut ListedVolume);
+    let cases: [(&str, bool, Option<Change>); 7] = [
+        ("a failed listing", false, None),
+        ("a row repeated in one form", true, Some(|_| {})),
+        (
+            "the state",
+            false,
+            Some(|row| row.condition.state = ListedVolumeState::Error),
+        ),
+        (
+            "the status",
+            false,
+            Some(|row| row.condition.status = VolumeStatus::Impaired),
+        ),
+        (
+            "the attachments",
+            false,
+            Some(|row| row.attachments.push(instance(2).as_str().to_owned())),
+        ),
+        ("the capacity", false, Some(|row| row.units += 1)),
+        (
+            "the layout tag",
+            false,
+            Some(|row| row.layout = Some(layout())),
+        ),
+    ];
+    for (case, expected, change) in cases {
+        let mut fixture = Fixture::new(2, 1);
+        match change {
+            Some(change) => {
+                let mut second = fixture.world.volumes[0].clone();
+                change(&mut second);
+                fixture.world.volumes.push(second);
+            }
+            None => fixture.world.faults.volumes = true,
+        }
+        let composed = fixture.world.volumes(ZONE).is_ok_and(|listed| {
+            let conditions: Vec<(VolumeId, VolumeCondition)> = listed
+                .iter()
+                .map(|row| (row.volume, row.condition))
+                .collect();
+            let taken = VolumeMemory::new(&bounds()).observe(Ok(&conditions), 1, START);
+            assert_eq!(one_form(&listed), expected, "one_form: {case}");
+            one_form(&listed) && taken.is_ok()
+        });
+        assert_eq!(composed, expected, "{case}");
+        let observation = fixture.observe(START);
+        assert_eq!(observation.complete.volumes, composed, "{case}");
     }
 }
 
