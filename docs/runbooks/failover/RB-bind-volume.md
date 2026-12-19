@@ -781,8 +781,10 @@ What the read does not see:
   the `--state-dir` this command named and `<volume>` its `--volume`; the line of a bind of an ENI alone
   names no volume. The refusal shows that a record stands there and that this bind was not made. The tool
   read no record for it, so the refusal does not show which device the record names, which driver that
-  device is on, or that the bind which wrote the record ran to its end. Compare the recorded device and
-  its driver with step 1's evidence, and release nothing without that compare: a release restores the
+  device is on, or that the bind which wrote the record ran to its end. Where this entry may be from a
+  bind that ended with no line, follow the no-line instructions above instead. Otherwise compare the
+  recorded device and its driver with step 1's evidence, and release nothing without that compare: if
+  its checks pass, a release attempts to restore the
   devices its record names, whichever they are. As root in step 1's shell, before the first type read, put the exclusion in force: the release reads
   under its own lock, not from this compare. Keep the record unchanged and exclude another bind, release
   or client start in this directory until the release takes its lock. Keep the directory, its mappings
