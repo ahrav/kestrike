@@ -3120,3 +3120,133 @@ fn a_restarted_loop_alarms_fence_three_periods_behind_its_own_first_request() {
     }
     assert_eq!(alarms, 2);
 }
+
+/// The requests the world received from `from` on, an index into its event log, that attach `volume`.
+fn attaches_since(cell: &Cell, from: usize, volume: VolumeId) -> usize {
+    let events = cell.fixture.world.events();
+    let attaches = events[from..].iter().filter(|event| match **event {
+        Event::Attach(sent, _) => sent == volume,
+        _ => false,
+    });
+    attaches.count()
+}
+
+/// CORRELATED-HOLD behind the fence's own detach. The fence's first step detaches each bound instance. One survey
+/// later a second volume of the zone lists `warning`, the hold is due, and the step's one write latches it. For
+/// three fence bounds the plan holds no step of the shard, so the step raises no `Fence` alarm, the loop sends no
+/// detach and no attach request of the displaced volume, that volume lists no attachment, and no flip commits.
+/// The operator's release then lets the flip commit behind the two listings.
+#[test]
+fn a_hold_the_loop_latches_one_survey_behind_its_own_detach_keeps_the_displaced_volume_unattached_until_its_release()
+ {
+    use super::warning;
+    use crate::failover::reconcile::OperatorRelease;
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let first = turn(&mut cell);
+    assert!(!first.detaches.is_empty());
+    assert!(listed(&cell, lost.active).is_empty());
+    let other = lost.other.active;
+    cell.fixture.world.volume(other, warning());
+    let latched = turn(&mut cell);
+    assert_eq!(verdict(&latched), Some(Verdict::Wait(Reason::Held)));
+    assert!(latched.detaches.is_empty());
+    cell.fixture.world.volume(other, in_use());
+    let held = receipt(&cell, 1).unwrap();
+    assert!(held.held && !held.released);
+    let from = cell.fixture.world.events().len();
+    let bound = TICK_US + 3 * SETTLE_US;
+    while cell.now_us <= first.at + 3 * bound {
+        let waited = turn(&mut cell);
+        assert_eq!(verdict(&waited), None, "{}", waited.at);
+        assert!(waited.detaches.is_empty(), "{}", waited.at);
+        assert!(!flipped(&cell, &lost), "{}", waited.at);
+        assert!(listed(&cell, lost.active).is_empty(), "{}", waited.at);
+    }
+    assert_eq!(attaches_since(&cell, from, lost.active), 0);
+    let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), held.request);
+    assert!(released.unwrap().value().released);
+    turns_to_flip(&mut cell, &lost);
+    generation_once(&cell, &lost);
+    cell.clean();
+}
+
+/// A spare that lists `warning` behind a settled detach. The displaced volume lists no attachment, so the wait
+/// for the spare's state raises no `Fence` alarm past the bound (`ZoneLoop::fence_lingers` reads an attachment or
+/// an unread listing). For three fence bounds the step waits `Unhealthy` on every tick, the loop sends no request
+/// of the displaced volume, and no flip commits. The flip commits once the spare lists available again.
+#[test]
+fn a_spare_that_lists_warning_behind_a_settled_detach_waits_unhealthy_past_the_bound_with_no_alarm()
+{
+    use super::warning;
+    let Fenced {
+        mut cell,
+        lost,
+        spare,
+        ..
+    } = fenced_zone();
+    let first = turn(&mut cell);
+    assert!(!first.detaches.is_empty());
+    assert!(listed(&cell, lost.active).is_empty());
+    cell.fixture.world.volume(spare, warning());
+    let from = cell.fixture.world.events().len();
+    let bound = TICK_US + 3 * SETTLE_US;
+    while cell.now_us <= first.at + 3 * bound {
+        let waited = turn(&mut cell);
+        assert_eq!(
+            verdict(&waited),
+            Some(Verdict::Wait(Reason::Unhealthy)),
+            "{}",
+            waited.at
+        );
+        assert!(waited.detaches.is_empty(), "{}", waited.at);
+        assert!(!flipped(&cell, &lost), "{}", waited.at);
+        assert!(listed(&cell, lost.active).is_empty(), "{}", waited.at);
+    }
+    assert_eq!(attaches_since(&cell, from, lost.active), 0);
+    cell.fixture.world.volume(spare, in_use());
+    turns_to_flip(&mut cell, &lost);
+    generation_once(&cell, &lost);
+    cell.clean();
+}
+
+/// LOSS-NEEDS-EVIDENCE behind the fence's own detach, for the status `volume_health` reads as no value. The
+/// displaced volume stays in state `error` and its status lists `insufficient-data` from the survey behind the
+/// detach on. The step waits `Unconfirmed` and alarms `Fence` from the bound on; for three fence bounds the loop
+/// sends no request of the displaced volume, that volume lists no attachment, and no flip commits. The flip
+/// commits once the status lists a value again.
+#[test]
+fn a_displaced_volume_whose_status_lists_insufficient_data_behind_its_detach_is_never_flipped() {
+    use super::super::observe::{condition, error};
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let first = turn(&mut cell);
+    assert!(!first.detaches.is_empty());
+    assert!(listed(&cell, lost.active).is_empty());
+    let unread = condition(ListedVolumeState::Error, VolumeStatus::InsufficientData);
+    cell.fixture.world.volume(lost.active, unread);
+    let from = cell.fixture.world.events().len();
+    let bound = TICK_US + 3 * SETTLE_US;
+    let unconfirmed = cell.now_us + 2 * TICK_US;
+    let mut alarms = 0;
+    while cell.now_us <= first.at + 3 * bound {
+        let waited = turn(&mut cell);
+        let expected = match waited.at >= first.at + bound {
+            true => Verdict::Alarm(Reason::Fence),
+            false => Verdict::Wait(Reason::Unconfirmed),
+        };
+        if waited.at > unconfirmed {
+            assert_eq!(verdict(&waited), Some(expected), "{}", waited.at);
+        }
+        alarms += usize::from(verdict(&waited) == Some(Verdict::Alarm(Reason::Fence)));
+        assert!(waited.detaches.is_empty(), "{}", waited.at);
+        assert!(!flipped(&cell, &lost), "{}", waited.at);
+        assert!(listed(&cell, lost.active).is_empty(), "{}", waited.at);
+    }
+    assert!(alarms > 0);
+    assert_eq!(attaches_since(&cell, from, lost.active), 0);
+    cell.fixture.world.volume(lost.active, error());
+    let turns = turns_to_flip(&mut cell, &lost);
+    assert!(turns.iter().all(|turn| turn.detaches.is_empty()));
+    generation_once(&cell, &lost);
+    cell.clean();
+}
