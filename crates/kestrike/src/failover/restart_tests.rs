@@ -31,7 +31,7 @@ pub(crate) enum Plant {
     NoBeside,
     /// Step 2 of the restart and of the takeover reads no instance of the live entry (INSTANCE-BOUND removed there).
     UnboundStep2,
-    /// The restart starts its device before step 1's record reads, and not again after them.
+    /// The restart starts its device before step 1's record reads, and again after steps 1 and 2 pass.
     StartBeforeRecords,
 }
 
