@@ -116,8 +116,9 @@ pub(super) const TRACER: [&str; 11] = [
     "-o",
 ];
 
-pub(super) fn run(run: &Run) -> Result<Stops, Fault> {
-    let mut child = Command::new("/usr/bin/timeout")
+pub(super) fn traced(run: &Run) -> Command {
+    let mut command = Command::new("/usr/bin/timeout");
+    command
         .arg("--kill-after=10s")
         .arg(format!("{}s", run.seconds))
         .args(TRACER)
@@ -132,9 +133,14 @@ pub(super) fn run(run: &Run) -> Result<Stops, Fault> {
         .env_remove("LD_PRELOAD")
         .env_remove("LD_AUDIT")
         .stdin(Stdio::null())
+        .process_group(0);
+    command
+}
+
+pub(super) fn run(run: &Run) -> Result<Stops, Fault> {
+    let mut child = traced(run)
         .stdout(evidence::create(&run.out.join("stdout"))?)
         .stderr(evidence::create(&run.out.join("stderr"))?)
-        .process_group(0)
         .spawn()?;
     observe(run, &mut child)
 }

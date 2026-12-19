@@ -19,6 +19,10 @@ const TESTS: &str = "_RNvNtNtCsftlCBzWs8ej_8kestrike5index5tests6probed";
 const GENERIC: &str = "_RINvNtCslpfLnFkgLmC_4core3ptr13drop_in_placeNtNtNtCsftlCBzWs8ej_8kestrike5index11write_tests5PlainEBM_";
 const LEGACY: &str = "_ZN8kestrike5index5tests6probed17h0123456789abcdefE";
 const FUZZER: &str = "_RNvCsabcdefghij_13libfuzzer_sys10initialize";
+const TRAIT_IMPL: &str =
+    "_RNvXs_NtCsftlCBzWs8ej_8kestrike5indexNtB4_5PlainNtNtB4_5tests5Probe5probe";
+const DYN_BOUND: &str = "_RINvNtCslpfLnFkgLmC_4core3ptr13drop_in_placeDNtNtNtCsftlCBzWs8ej_8kestrike5index5tests5ProbeEL_E";
+const VALUE: &str = "_RNvNtNtCsftlCBzWs8ej_8kestrike5index4warm9run_tests";
 
 fn image(entries: &[(&str, bool)]) -> Vec<u8> {
     let planted: Vec<Planted> = (entries.iter())
@@ -174,6 +178,11 @@ fn the_cell_the_cycle_module_and_a_product_function_pass_beside_main() {
         Vec::<String>::new(),
         "a generic function the crate instantiates"
     );
+    assert_eq!(
+        refused(&[("main", true), (VALUE, true)]),
+        Vec::<String>::new(),
+        "a function named as a test module is named, in the value namespace, is a function of the crate"
+    );
 }
 
 #[test]
@@ -184,6 +193,9 @@ fn each_test_or_fuzzer_function_the_table_defines_is_refused_by_name() {
         ("memcmp", "libFuzzer's interceptor"),
         ("__sanitizer_weak_hook_memcmp", "libFuzzer's interceptor"),
         ("LLVMFuzzerTestOneInput", "libFuzzer's interceptor"),
+        ("LLVMFuzzerInitialize", "libFuzzer's interceptor"),
+        ("LLVMFuzzerCustomMutator", "libFuzzer's interceptor"),
+        ("LLVMFuzzerRunDriver", "libFuzzer's interceptor"),
         ("_ZN6fuzzer6Fuzzer4LoopEv", "libFuzzer's namespace fuzzer"),
         ("_ZNK6fuzzer4Unit4sizeEv", "libFuzzer's namespace fuzzer"),
         (FUZZER, "the crate libfuzzer_sys"),
@@ -229,6 +241,18 @@ fn each_test_or_fuzzer_function_the_table_defines_is_refused_by_name() {
             "_ZTv0_n24_N6fuzzer4Unit4sizeEv",
             "libFuzzer's namespace fuzzer",
         ),
+        (
+            "_ZTchn8_h8_N6fuzzer4Unit5cloneEv",
+            "libFuzzer's namespace fuzzer",
+        ),
+        (
+            "_ZTcv0_n24_v0_n32_N6fuzzer4Unit5cloneEv",
+            "libFuzzer's namespace fuzzer",
+        ),
+        ("_ZNO6fuzzer4Unit4sizeEv", "libFuzzer's namespace fuzzer"),
+        ("_ZNKO6fuzzer4Unit4sizeEv", "libFuzzer's namespace fuzzer"),
+        (TRAIT_IMPL, "a path through a test module"),
+        (DYN_BOUND, "a path through a test module"),
         (
             "_RNvNtCsftlCBzWs8ej_8kestrike7stora",
             "a Rust name the check cannot read",
@@ -286,6 +310,16 @@ fn a_table_with_no_main_or_no_function_of_the_crate_is_refused() {
         refused(&[("main", true), (crate_only, true)]),
         Vec::<String>::new()
     );
+    let instantiated = "_RINvNtCseRusUqf3t16_3std3env10remove_varReECsftlCBzWs8ej_8kestrike";
+    let argument =
+        "_RINvNtCslpfLnFkgLmC_4core3ptr13drop_in_placeNtNtCsftlCBzWs8ej_8kestrike5index5PlainE";
+    for foreign in [instantiated, argument] {
+        assert_eq!(
+            refused(&[("main", true), (foreign, true)]),
+            ["kestrike: the table defines no function of the crate"],
+            "{foreign}: another crate's generic function that names the crate is no function of it"
+        );
+    }
     let hashed_suffix = "_ZN8kestrike4workEv.17h0123456789abcdefE.llvm.1";
     assert_eq!(
         refused(&[("main", true), (hashed_suffix, true)]),

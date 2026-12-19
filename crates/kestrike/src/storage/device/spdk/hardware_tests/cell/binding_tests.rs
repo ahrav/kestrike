@@ -15746,6 +15746,42 @@ fn a_later_build_counts_the_library_and_the_binary_at_one_unit_with_the_feature_
             Some(counts(2, 1, 2, 1)),
         ),
         (
+            "the library a second time at sixteen units",
+            format!("{lib}{library}{sixteen}{bin}"),
+            "rustc",
+            Some(counts(2, 1, 1, 1)),
+        ),
+        (
+            "the binary a second time at sixteen units",
+            format!("{lib}{bin}{binary}{sixteen}"),
+            "rustc",
+            Some(counts(1, 2, 1, 1)),
+        ),
+        (
+            "a joined unit option of sixteen behind the separate option of one",
+            format!(
+                "{}{bin}",
+                lib.replacen(" -C codegen-units=1", " -C codegen-units=1 -Ccodegen-units=16", 1)
+            ),
+            "rustc",
+            Some(counts(1, 1, 0, 1)),
+        ),
+        (
+            "the separate unit option twice on the binary's line",
+            format!(
+                "{lib}{}",
+                bin.replacen(" -C codegen-units=1", " -C codegen-units=1 -C codegen-units=1", 1)
+            ),
+            "rustc",
+            Some(counts(1, 1, 1, 0)),
+        ),
+        (
+            "a control byte in the library's running line",
+            format!("{}{bin}", lib.replacen(" -C opt-level=3", " -C opt-level=3\u{1b}", 1)),
+            "rustc",
+            Some("units: line 1 is a running line that holds a control byte\n".to_owned()),
+        ),
+        (
             "the library without the feature",
             format!("{library}{plain}{bin}"),
             "rustc",
@@ -16260,6 +16296,27 @@ fn a_later_build_publishes_its_copy_and_symbols_where_no_copy_stands_and_ends_na
             "{row}: {output}"
         );
     }
+    let trailed = format!(
+        "{}{}",
+        line("first", "passed"),
+        line("first", "refused x: libtest's crate test")
+    );
+    std::fs::write(kind.join(&checked), trailed).unwrap();
+    let (code, taken, output) = read(&receipt("first"));
+    assert!(
+        code == Some(1) && taken == 0 && output.contains(&verdict_said),
+        "a refusal line behind the passing line: {output}"
+    );
+    let aside = scratch.path().join("passed-aside");
+    std::fs::write(&aside, line("first", "passed")).unwrap();
+    std::fs::remove_file(kind.join(&checked)).unwrap();
+    std::os::unix::fs::symlink(&aside, kind.join(&checked)).unwrap();
+    let (code, taken, output) = read(&receipt("first"));
+    assert!(
+        code == Some(1) && taken == 0 && output.contains(&verdict_said),
+        "a link to a file that holds the passing line: {output}"
+    );
+    std::fs::remove_file(kind.join(&checked)).unwrap();
     std::fs::write(kind.join(&checked), line("first", "passed")).unwrap();
 
     let (code, output) = published("second", ":");

@@ -141,6 +141,8 @@ pub(crate) const fn started() -> Started {
     }
 }
 
+const _: () = assert!(matches!(started(), Started::Case) == cfg!(test));
+
 pub(crate) fn lane(case: &str, started: Started) -> Vec<String> {
     match started {
         Started::Binary => {
@@ -153,16 +155,22 @@ pub(crate) fn lane(case: &str, started: Started) -> Vec<String> {
     }
 }
 
+pub(crate) fn entered(
+    arguments: impl Iterator<Item = OsString>,
+) -> Result<Subcommand, (String, i32)> {
+    let words: Vec<OsString> = arguments.skip(1).collect();
+    chosen(&words).map_err(|list| (list, LISTED))
+}
+
 #[cfg(not(test))]
 pub fn main() -> ! {
-    let words: Vec<OsString> = std::env::args_os().skip(1).collect();
-    match chosen(&words) {
+    match entered(std::env::args_os()) {
         Ok(sub) => sub.run(),
-        Err(list) => {
+        Err((list, status)) => {
             let _ignored = super::tools::limits_as_errors();
             super::said::entered();
             super::said::written(&list);
-            std::process::exit(LISTED)
+            std::process::exit(status)
         }
     }
 }

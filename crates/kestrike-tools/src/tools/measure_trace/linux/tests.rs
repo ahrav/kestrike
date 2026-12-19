@@ -147,6 +147,35 @@ fn only_a_whole_record_of_the_expected_executables_credits_attach() {
     }
 }
 
+#[test]
+fn the_tracer_starts_the_measure_executable_with_the_one_word_measure() {
+    let run = super::Run {
+        checkout: "/checkout".into(),
+        top: "/top".into(),
+        exe: "/kind/measure-copy".into(),
+        tools: "/tools".into(),
+        out: "/out".into(),
+        seconds: 90,
+    };
+    let command = trace::traced(&run);
+    let words: Vec<&std::ffi::OsStr> = command.get_args().collect();
+    let ahead: Vec<&std::ffi::OsStr> = ["--kill-after=10s", "90s"]
+        .into_iter()
+        .chain(trace::TRACER)
+        .chain(["/out/trace", "--"])
+        .map(std::ffi::OsStr::new)
+        .collect();
+    assert_eq!(command.get_program(), "/usr/bin/timeout");
+    assert_eq!(words[..ahead.len()], ahead[..]);
+    assert_eq!(
+        words[ahead.len()..],
+        ["/kind/measure-copy", MEASURE].map(std::ffi::OsStr::new),
+        "the traced command is the executable and the one word that roots a trace"
+    );
+    assert_eq!(MEASURE, "measure");
+    assert_eq!(command.get_current_dir(), Some(Path::new("/checkout")));
+}
+
 fn handed(other: &Path, sudo_uid: &str) -> Vec<(OsString, OsString)> {
     vec![
         ("GIT_DIR".into(), other.join(".git").into()),
