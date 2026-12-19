@@ -1123,8 +1123,9 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 /// A bad configuration exits 2 before the owner lock is taken, for `init` and for `reset`: a configuration
 /// file that is absent, and one whose key file is named as a record's staging name, as an entry of the state
 /// directory, as a file of the store directory, which a reset empties, by a path that continues past its
-/// file's name, by one whose directory is a regular file, which the record writer refuses, or by one whose
-/// last component is a link, which no start follows. A command line of one of the two
+/// file's name, by one whose directory is a regular file, which the record writer refuses, by one whose
+/// last component is a link, which no start follows, or by a name whose staging name its directory cannot
+/// hold. A command line of one of the two
 /// words in another form than the usage's exits 2
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
 /// word is neither word, `run` among them, is left to the binary's refusal and prints nothing.
@@ -1177,6 +1178,9 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         std::os::unix::fs::symlink(&exposed, &link).expect("a link");
         link
     };
+    // A key file's name of 252 bytes, which the directory holds and whose staging name, four bytes longer,
+    // it does not: `init` could stage no file under it, and `reset` empties nothing for such a configuration.
+    let named: &dyn Fn(&Path) -> PathBuf = &|state| state.join("k".repeat(252));
     let rows = [
         ("staged", Some(staged), "staging name"),
         (
@@ -1192,6 +1196,11 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         // below it.
         ("under", Some(under), "/plain\n"),
         ("ended", Some(ended), "ends in a link at"),
+        (
+            "named",
+            Some(named),
+            "the staging name of the principal key file",
+        ),
     ];
     for (row, keys, refusal) in rows {
         let (files, state, config) = lab_host(row, keys);

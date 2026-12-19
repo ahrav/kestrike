@@ -71,7 +71,9 @@ directory that folds names could read it as one of the owner's),
 names a staging name anywhere, stands at or below the store directory, whose files `reset`
 removes, or reaches its file through a process's own view, a view mounted at the file's own name among
 them; a `keys` path that continues past its file's name, or whose directory is a file, is refused as well,
-and so is one whose last component is a link, whatever the link names, since no start follows a final link;
+and so is one whose last component is a link, whatever the link names, since no start follows a final link,
+and one whose file's name the directory cannot hold with the staging suffix `.tmp` behind it, whether a key
+file stands under the name or not, since `init` stages the key file under that longer name;
 `reset` refuses the same places ahead of the owner
 lock. Both refuse a path that runs through an entry of the state directory under such a name or under a
 staging name, the entries of a link's target among them, through the store directory, or through the entry

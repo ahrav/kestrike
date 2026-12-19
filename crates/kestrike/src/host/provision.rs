@@ -15,7 +15,8 @@
 //!   reset removes, and one that reaches either file through a directory another user can write
 //!   or through a path at or below a `proc` file system, where a link names a process's own view, or whose
 //!   last component is a link, which the loader does not follow and whose target's directory no walk
-//!   judged: the two
+//!   judged; and a key file's name that its directory cannot hold with the staging suffix behind it, looked
+//!   up through a descriptor of that directory as the key file's write stages it: the two
 //!   paths then name one file each for the writer and for every start, and a reset removes neither, while the
 //!   paths stay as they were admitted. The places are judged once, here: the admission holds the state
 //!   directory by a descriptor and the store directory by the identity it read of it, which a reset compares
@@ -176,6 +177,10 @@ enum Unplaced {
     /// The path's last component is a link, which the loader does not follow: the path names no file a start
     /// reads, whatever the link names.
     Link(Place, PathBuf),
+    /// The file's staging name, its name with the record writer's suffix, cannot be looked up in the file's
+    /// directory, with the look's error: a name the directory's file system cannot hold with the suffix
+    /// behind it is one no record write stages a file under.
+    Unstaged(Place, String),
     /// The file stands in the state directory under a name the owner uses there.
     Entry(Place),
     /// The file stands in the state directory under a name that is not plain ASCII or that ends in a period
@@ -215,6 +220,10 @@ impl fmt::Display for Unplaced {
                 f,
                 "the path of {place} ends in a link at {}, which no start follows",
                 link.display()
+            ),
+            Self::Unstaged(place, error) => write!(
+                f,
+                "the staging name of {place}, its name with {STAGING_SUFFIX:?} behind it, cannot be looked up in its directory ({error}), so no record write stages a file under it"
             ),
             Self::Entry(place) => {
                 write!(
@@ -661,7 +670,8 @@ impl Provision {
     /// In order: `Host`; `State`, for a state directory that fails the walk, for one whose identity, or
     /// whose store directory's, cannot be read, and for one whose path runs through an entry the commands
     /// remove; for the configuration and then for the key file, `Path`,
-    /// `Staging`, `Above`, `Spelling`, `Entry`, `Store`, `Through` and `Link`; then `Keys`.
+    /// `Staging`, `Above`, `Spelling`, `Entry`, `Store`, `Through` and `Link`; for the key file, `Unstaged`;
+    /// then `Keys`.
     fn admitted(path: &Path, config: &Config, host: &Host) -> Result<Self, Unplaced> {
         let user = user().map_err(|_| Unplaced::Host)?;
         let procs = host.proc_mounts().map_err(|_| Unplaced::Host)?;
@@ -700,6 +710,22 @@ impl Provision {
         }
         placed(Place::Configuration, path, &places, user, &procs)?;
         placed(Place::Keys, &config.keys, &places, user, &procs)?;
+        // The key file's write stages its bytes under the file's name with the staging suffix, an entry it
+        // creates through a descriptor of the file's directory. The admission looks that name up as the write
+        // does, by the held directory and the name, so the look fails where the write's would and nowhere
+        // else: a name that the directory's file system cannot hold with the suffix behind it is refused
+        // here, for both commands, and a path that passes a path's limit only with the suffix written behind
+        // it is admitted, since the write names no such path. The rule is the name's and not the file's: a
+        // key file that stands under such a name is one no write of the provision could have staged.
+        let unstaged = |error: io::Error| Unplaced::Unstaged(Place::Keys, error.to_string());
+        let (above, name) = HeldDirectory::containing(&config.keys).map_err(unstaged)?;
+        let mut staging = name.to_owned();
+        staging.push(STAGING_SUFFIX);
+        match above.link_metadata(&staging) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(unstaged(error)),
+        }
         let principals: Vec<u32> = (config.clients.iter())
             .map(|client| client.principal)
             .collect();
@@ -898,13 +924,15 @@ impl Provision {
         if host_key_absent && !unassigned {
             return Err(Unprovisioned::Orphaned);
         }
-        // A record write removes the entry under its file's staging name first. The look is the write's own:
-        // the key file's by its path, the two files of the state directory through the held descriptor.
+        // A record write removes the entry under its file's staging name first. The look is the write's own,
+        // by a held directory and the name: the key file's through a descriptor of its directory, as the
+        // write creates the staging file, and the two files of the state directory through the lock's.
         let staged = |file: File, name: &OsStr| -> Result<(), Unprovisioned> {
             let mut staging = name.to_owned();
             staging.push(STAGING_SUFFIX);
             let looked = match file {
-                File::Keys => std::fs::symlink_metadata(self.keys.with_file_name(&staging)),
+                File::Keys => HeldDirectory::containing(&self.keys)
+                    .and_then(|(above, _)| above.link_metadata(&staging)),
                 File::HostKey | File::Assignment => directory.link_metadata(&staging),
             };
             match looked {

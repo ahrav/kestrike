@@ -1359,6 +1359,99 @@ fn a_key_path_whose_last_component_is_a_link_is_refused_ahead_of_the_lock() {
     fs::remove_dir(&open).unwrap();
 }
 
+/// PLACES-BEFORE-LOCK: the admission both commands take holds the key file's name to the staging name the
+/// record writer stages the file under, looked up through a descriptor of the key file's directory as the
+/// write creates it. A name of 252 to 255 bytes, which the directory holds and whose staging name it does
+/// not, is refused with the look's error, whether a key file stands under it or not, with nothing written and
+/// no lock taken. A name of 251 bytes, whose staging name is the longest the directory holds, is admitted,
+/// and the provision publishes the key file under it. So is a key path that passes the limit of a path only
+/// with the suffix written behind it: the write names its staging file by the directory's descriptor and the
+/// name, the look ahead of the first write does the same, and the provision publishes that key file too.
+#[test]
+fn a_key_name_whose_staging_name_its_directory_cannot_hold_is_refused_ahead_of_the_lock() {
+    let rig = Rig::new();
+    let host = Host::system();
+    let (path, config) = rig.configured("owner.conf", &rig.files.path("principals.1"), &[]);
+    // The premise: the directory holds a name of 255 bytes and none of 256.
+    let longest = rig.files.path(&"n".repeat(255));
+    fs::write(&longest, b"").expect("a name of 255 bytes");
+    fs::remove_file(&longest).unwrap();
+    assert!(
+        fs::write(rig.files.path(&"n".repeat(256)), b"").is_err(),
+        "the case needs a directory whose names end at 255 bytes"
+    );
+    let with_keys = |keys: &Path| {
+        let config = Config {
+            keys: keys.to_path_buf(),
+            ..config.clone()
+        };
+        Provision::admitted(&path, &config, &host)
+    };
+    let too_long = io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string();
+    let refused = Unplaced::Unstaged(Place::Keys, too_long.clone());
+    let before = rig.entries();
+    for length in 252..=255 {
+        let keys = rig.files.path(&"k".repeat(length));
+        assert_eq!(
+            with_keys(&keys).err(),
+            Some(refused.clone()),
+            "{length} bytes"
+        );
+        fs::write(&keys, b"a key file").unwrap();
+        assert_eq!(
+            with_keys(&keys).err(),
+            Some(refused.clone()),
+            "{length} bytes, with a key file under the name"
+        );
+        fs::remove_file(&keys).unwrap();
+    }
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the staging name of the principal key file, its name with \".tmp\" behind it, cannot be looked \
+             up in its directory ({too_long}), so no record write stages a file under it"
+        )
+    );
+    assert_eq!(rig.entries(), before, "a refusal writes nothing");
+    let lock = rig.state.path("bind.lock");
+    assert!(!fs::exists(lock).unwrap(), "no lock");
+    let keys = rig.files.path(&"k".repeat(251));
+    let provision = with_keys(&keys).expect("a name of 251 bytes");
+    let lock = rig.lock();
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
+    assert!(fs::exists(&keys).unwrap(), "the key file of 251 bytes");
+    drop(lock);
+
+    // A key path of 4,093 bytes whose file's name is one byte: the path passes the limit of a path, 4,095
+    // bytes, and the path with the staging suffix behind it does not.
+    let rig = Rig::new();
+    let (path, config) = rig.configured("owner.conf", &rig.files.path("principals.1"), &[]);
+    let mut above = fs::canonicalize(rig.files.path("")).unwrap();
+    let target = 4_093 - "/k".len();
+    while above.as_os_str().len() < target {
+        // Each directory costs its name and one separator, and none is left a separator alone.
+        let left = target - above.as_os_str().len();
+        let name = match left - 1 {
+            256 => 254,
+            name => name.min(255),
+        };
+        above.push("d".repeat(name));
+    }
+    (fs::DirBuilder::new().recursive(true).mode(0o700))
+        .create(&above)
+        .unwrap();
+    let keys = above.join("k");
+    assert_eq!(keys.as_os_str().len(), 4_093);
+    let config = Config {
+        keys: keys.clone(),
+        ..config
+    };
+    let provision = Provision::admitted(&path, &config, &host).expect("a path of 4,093 bytes");
+    let lock = rig.lock();
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
+    assert!(fs::exists(&keys).unwrap(), "the key file of the long path");
+}
+
 /// The writer's rule for a later change, with the later writer played by the test: it writes a whole new key
 /// file under a new name and then replaces the configuration, whose `keys` line names the new file. A start
 /// that read the earlier configuration before the replacement still loads the key file that configuration
