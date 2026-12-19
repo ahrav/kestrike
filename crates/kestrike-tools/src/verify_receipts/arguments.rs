@@ -49,16 +49,19 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     plain /tmp among them, is exit 2. --mutant applies the row's one-line mutant in a scratch\n\
     copy, where an item of frozen_paths of the project file covers its target, and reruns the\n\
     selection's tests through reproduce-test, under the stable toolchain that HEAD's workflow\n\
-    states and the lane's dev profile. Exit 0 is credited, or a surviving mutant, 1 a\n\
-    mismatch, or a mutant the row's own check rejected, 3 an incomplete run and 2 a tool\n\
-    failure. Under --mutant a request that row refuses (a target no frozen path covers, an\n\
-    old text that does not stand once, a selection the reproducer cannot rerun) is exit 2\n\
-    ahead of the live judgment, also where the lane run is incomplete. A run that row refuses\n\
-    behind its reading of the receipt's place leaves no file there, and a place that row\n\
-    refuses is left as it stood. Words that the tool's reader refuses ahead of row (an option\n\
-    of another command, an unknown option, an ambiguous prefix) touch no file, so a receipt of\n\
-    an earlier run stays. A run removes its scratch copies; one that the system kills leaves\n\
-    verify-receipts-row-* under TMPDIR.\n";
+    states and the lane's dev profile. A rerun builds its target over the workspace's\n\
+    packages, as the lane's cargo test --locked --workspace does, so with the features that\n\
+    the workspace's members ask of each package, and runs the test executable of the test's\n\
+    own package and target; a build that names no one such executable is exit 2. Exit 0 is\n\
+    credited, or a surviving mutant, 1 a mismatch, or a mutant the row's own check rejected,\n\
+    3 an incomplete run and 2 a tool failure. Under --mutant a request that row refuses (a\n\
+    target no frozen path covers, an old text that does not stand once, a selection the\n\
+    reproducer cannot rerun) is exit 2 ahead of the live judgment, also where the lane run is\n\
+    incomplete. A run that row refuses behind its reading of the receipt's place leaves no\n\
+    file there, and a place that row refuses is left as it stood. Words that the tool's\n\
+    reader refuses ahead of row (an option of another command, an unknown option, an\n\
+    ambiguous prefix) touch no file, so a receipt of an earlier run stays. A run removes its\n\
+    scratch copies; one that the system kills leaves verify-receipts-row-* under TMPDIR.\n";
 
 pub(super) const COMMANDS: [&str; 6] = ["admit", "receipt", "credit", "aggregate", "gate", "row"];
 

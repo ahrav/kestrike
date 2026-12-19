@@ -12,7 +12,8 @@
 //! to the copy's own, and writes the recorded evidence. A stand-in Cargo on the search path
 //! answers the reproducer, and the test executable it names passes or fails each test by the
 //! text the mutant's target holds in the copy, so a mutant run is a function of the one line
-//! the command changed.
+//! the command changed. The cases of [`super::row_selection`] run on this fixture with a
+//! workspace of three packages in the checkout and the host's Cargo in the stand-in's place.
 //!
 //! Every case holds the run to its one write: the checkout's files, its index and the evidence
 //! stand as they stood, the temporary directory holds no scratch copy, the repository lists
@@ -32,7 +33,7 @@ use kestrike_tools::python::hexdigest;
 
 use super::json::{self, Object, Value};
 use super::runner::{Seam, beneath, document, git, plant, planted, snapshot};
-use super::{CREDIT, CommandLine};
+use super::{CREDIT, CommandLine, row_selection};
 use crate::pre_push_checks::push::BINARY;
 use crate::stand_in::executable;
 
@@ -221,8 +222,9 @@ const PROJECTS: [(&str, &str); 4] = [
 /// replacement character; one whose mutant expects the id of a test that the stand-in harness
 /// runs beside the selected one; one that selects a test of the package's binary; one that
 /// selects, in the package's integration test, a test that its library alone holds; one
-/// that names that integration test with a `-` where its name holds a `_`; and one that
-/// selects the integration test's own test in it.
+/// that names that integration test with a `-` where its name holds a `_`; one that
+/// selects the integration test's own test in it; and the two of [`row_selection`], whose
+/// mutant's target is the step's source, under a project file of their own.
 fn ledger(mutant: [&str; 2]) -> String {
     let record = |id: &str, record: &str| format!("--row {id} --job workspace --record {record}");
     let tests = |id: &str, tests: &str| {
@@ -276,6 +278,20 @@ fn ledger(mutant: [&str; 2]) -> String {
             .replace("--target lib", "--target replay-it"),
         plain(OF_MEMBER, tests(OF_MEMBER, "--test it::binds"))
             .replace("--target lib", "--target replay_it"),
+        plain(
+            row_selection::EXACT,
+            format!(
+                "--project {} {}",
+                row_selection::PROJECT.0,
+                tests(row_selection::EXACT, "--test unit::one")
+            ),
+        )
+        .replace(TARGET, row_selection::STEP),
+        plain(
+            row_selection::RECORD,
+            project(row_selection::RECORD, row_selection::PROJECT.0),
+        )
+        .replace(TARGET, row_selection::STEP),
     ];
     format!(r#"{{"schema": 1, "rows": [{}]}}"#, rows.join(",\n"))
 }
@@ -438,6 +454,13 @@ exec "$git" "$@"
 /// which the first package builds under a feature alone; under `second-member-apart` the
 /// second package's integration test bears a name of its own, `guest_it`, and the first
 /// package builds its own under no feature.
+/// A build is asked over the workspace's packages, with `--workspace` and no `-p`, and fails
+/// otherwise. It names two test executables of the target's kind and name, each by the
+/// identity of its package as the metadata states it: first that of a sibling package
+/// `replay-guest`, a program that fails every call, and then the package's own, so a rerun
+/// that took a test executable by its place, or by its target alone, ends with no verdict.
+/// Under `twice-built` the build names the package's own test executable twice, and under
+/// `unnamed-package` the metadata states no identity of the package.
 /// Started in a scratch copy
 /// with the name of a shell's start-up file in its environment, or with one of the five
 /// variables by which a caller points Git at another repository, it leaves a file in the
@@ -506,10 +529,14 @@ case "$1" in
         member="$guest, "'{"kind": ["test"], "name": "guest_it"}' ;;
       *) targets="$library, "'{"kind": ["bin"], "name": "replay-tool"}, {"kind": ["test"], "name": "replay_it"}' ;;
     esac
-    [ -z "$member" ] || member=$(printf ', {"name": "replay-guest", "version": "0.0.0", "manifest_path": "%s/crates/replay-guest/Cargo.toml", "source": null, "targets": [%s]}' "$PWD" "$member")
-    printf '{"packages": [{"name": "replay", "version": "0.0.0", "manifest_path": "%s/crates/replay/Cargo.toml", "source": null, "targets": [%s]}%s]}\n' "$PWD" "$targets" "$member" ;;
+    [ -z "$member" ] || member=$(printf ', {"name": "replay-guest", "version": "0.0.0", "id": "path+file://%s/crates/replay-guest#0.0.0", "manifest_path": "%s/crates/replay-guest/Cargo.toml", "source": null, "targets": [%s]}' "$PWD" "$PWD" "$member")
+    id=$(printf '"id": "path+file://%s/crates/replay#0.0.0", ' "$PWD")
+    [ "${ROW_STANDIN-}" != unnamed-package ] || id=
+    printf '{"packages": [{"name": "replay", "version": "0.0.0", %s"manifest_path": "%s/crates/replay/Cargo.toml", "source": null, "targets": [%s]}%s]}\n' "$id" "$PWD" "$targets" "$member" ;;
   test)
     [ "${ROW_STANDIN-}" != trace ] || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/a-rerun-built"
+    case " $* " in *" --workspace "*) ;; *) exit 9 ;; esac
+    case " $* " in *" -p "*) exit 9 ;; esac
     [ "${CARGO_TARGET_DIR-}" = "${PWD%/tree}/target" ] || exit 9
     [ "${CARGO_BUILD_BUILD_DIR-}" = "${PWD%/tree}/target" ] || exit 9
     [ "${RUSTUP_TOOLCHAIN-}" = 1.99.0 ] && [ "${CARGO_PROFILE_DEV_OPT_LEVEL-}" = 1 ] || exit 9
@@ -529,7 +556,12 @@ case "$1" in
     esac
     executable="$CARGO_TARGET_DIR/debug/deps/$(printf %s "$built" | tr - _)-0a1b2c3d4e5f6a7b"
     cp "${0%/*}/replay-tests" "$executable"
-    printf '{"reason": "compiler-artifact", "target": {"kind": ["%s"], "name": "%s"}, "profile": {"test": true}, "executable": "%s"}\n' "$kind" "$built" "$executable" ;;
+    guest="$CARGO_TARGET_DIR/debug/deps/replay_guest-0a1b2c3d4e5f6a7b"
+    printf '#!/bin/sh\nexit 9\n' > "$guest" && chmod +x "$guest"
+    printf '{"reason": "compiler-artifact", "package_id": "path+file://%s/crates/replay-guest#0.0.0", "target": {"kind": ["%s"], "name": "%s"}, "profile": {"test": true}, "executable": "%s"}\n' "$PWD" "$kind" "$built" "$guest"
+    own=$(printf '{"reason": "compiler-artifact", "package_id": "path+file://%s/crates/replay#0.0.0", "target": {"kind": ["%s"], "name": "%s"}, "profile": {"test": true}, "executable": "%s"}' "$PWD" "$kind" "$built" "$executable")
+    printf '%s\n' "$own"
+    [ "${ROW_STANDIN-}" != twice-built ] || printf '%s\n' "$own" ;;
 esac
 "#;
 
@@ -635,14 +667,14 @@ esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
 
-fn member<'a>(value: &'a Value, name: &str) -> &'a Value {
+pub(super) fn member<'a>(value: &'a Value, name: &str) -> &'a Value {
     match value {
         Value::Object(members) => members.get(name).unwrap_or(&Value::Null),
         _ => &Value::Null,
     }
 }
 
-fn text(value: &Value) -> String {
+pub(super) fn text(value: &Value) -> String {
     match value {
         Value::String(text) => text.to_str().unwrap_or_default().to_owned(),
         other => json::line(other),
@@ -674,23 +706,23 @@ fn edited(root: &Path, edits: &[Edit]) {
 
 /// One row of the table.
 #[derive(Clone, Copy)]
-struct Case {
-    name: &'static str,
+pub(super) struct Case {
+    pub(super) name: &'static str,
     /// The need the case shows or the falsifier it refutes.
-    shows: &'static str,
+    pub(super) shows: &'static str,
     /// Changes of the checkout ahead of its one commit.
-    committed: &'static [Edit],
+    pub(super) committed: &'static [Edit],
     /// A change of a tracked file that the working tree holds behind the commit.
-    change: &'static [Edit],
+    pub(super) change: &'static [Edit],
     /// Changes of the lane's evidence ahead of the lane's receipt step.
-    evidence: &'static [Edit],
+    pub(super) evidence: &'static [Edit],
     /// Whether the fixture judges the selection again behind those changes, as the lane judges
     /// the suite's output: its report then states what the changed output holds.
-    judged: bool,
+    pub(super) judged: bool,
     /// The revision the lane's receipt step is given, and `None` for the checkout's head.
-    revision: Option<&'static str>,
+    pub(super) revision: Option<&'static str>,
     /// Whether `EVIDENCE` names the evidence directory; without it the command runs the lane.
-    stored: bool,
+    pub(super) stored: bool,
     /// The variable `ROW_STANDIN` of the run, which the stand-ins of the lane and of Git read,
     /// where not empty; `empty-evidence` sets no such variable and an empty `EVIDENCE`. Six
     /// values change the fixture ahead of the run: `shared-tmp` lets every user write the
@@ -705,37 +737,39 @@ struct Case {
     /// Cargo home, and `ancestor-lock` one in a directory above the temporary directory. Three change
     /// the judged commit, by [`built`]: `untracked-catalog`, `linked-lane` and `linked-lock`; `submodule` adds a submodule's entry to it. Under
     /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. A value that
-    /// [`CALLER`] lists adds its variables to the run's environment.
-    standin: &'static str,
+    /// [`CALLER`] lists adds its variables to the run's environment. Under a value that
+    /// [`row_selection::shared`] takes, the checkout holds the workspace of
+    /// [`row_selection::workspace`] and the run starts the host's Cargo and compiler.
+    pub(super) standin: &'static str,
     /// The row the command names.
-    row: &'static str,
+    pub(super) row: &'static str,
     /// The words behind `row` where they are not the row's own judge, with `{judge}` for it.
-    words: &'static [&'static str],
+    pub(super) words: &'static [&'static str],
     /// The old and the new text of each row's mutant, and whether the run is asked for it.
-    mutant: [&'static str; 2],
-    mutated: bool,
+    pub(super) mutant: [&'static str; 2],
+    pub(super) mutated: bool,
     /// The receipt's place: `{out}`, `{top}`, `{git}` and `{work}` name the receipts'
     /// directory, the checkout, its repository's Git directory and the directory that holds
     /// the evidence directory `e`.
-    receipt: &'static str,
-    exit: u8,
+    pub(super) receipt: &'static str,
+    pub(super) exit: u8,
     /// A part of the detail line, of the detail line with what the run says beside it, the
     /// two parted by `: ` as on standard error, or of the crash where the run refuses its
     /// request; `{head}` names the checkout's head.
-    said: &'static str,
+    pub(super) said: &'static str,
     /// The outcome of the receipt the run leaves, and empty for a run that leaves none.
-    leaves: &'static str,
+    pub(super) leaves: &'static str,
 }
 
 /// What a run of the tool left: its exit status, its report, its standard error, the checkout's
 /// head, and the text of the receipt where one stands at the case's place.
 #[derive(Debug)]
-struct Ran {
-    code: u8,
-    stdout: String,
-    stderr: String,
-    head: String,
-    receipt: Option<String>,
+pub(super) struct Ran {
+    pub(super) code: u8,
+    pub(super) stdout: String,
+    pub(super) stderr: String,
+    pub(super) head: String,
+    pub(super) receipt: Option<String>,
 }
 
 fn tool(top: &Path, words: &[&str]) -> std::process::Output {
@@ -813,6 +847,9 @@ fn built(
     );
     for (path, text) in PROJECTS {
         write(path, text);
+    }
+    if let Some(shared) = row_selection::shared(case.standin) {
+        row_selection::workspace(top, shared);
     }
     if ODD.contains(&case.standin) {
         let odd = beneath(top, ODD_DIRECTORY, true);
@@ -906,7 +943,7 @@ fn masked(
 /// directory, which no run writes, and a workflow run's id that names a place in the receipts'
 /// directory, where no rerun may make its run directory, and the variables that [`CALLER`]
 /// lists for the case's stand-in value.
-fn ran(case: &Case) -> Ran {
+pub(super) fn ran(case: &Case) -> Ran {
     let (scratch, _removed) = CommandLine.scratch();
     let [top, work, out, tmp, home] =
         ["checkout", "work", "out", "tmp", "home"].map(|name| scratch.join(name));
@@ -1088,13 +1125,20 @@ fn ran(case: &Case) -> Ran {
         }
         _ => {}
     }
+    // Under a value of `row_selection` the host's Cargo and its compiler stand in the places
+    // of their stand-ins, and the run holds the homes that such a Cargo reads.
+    let hosted = row_selection::shared(case.standin).is_some();
     for (name, text) in [
         ("bin/git", GIT),
         ("bin/cargo", CARGO),
         ("bin/replay-tests", TESTS),
         ("bin/rustc", "#!/bin/sh\necho 'rustc 1.99.0 (stand-in)'\n"),
     ] {
-        executable(&beneath(&work, name, true), text);
+        let place = beneath(&work, name, true);
+        match hosted && ["bin/cargo", "bin/rustc"].contains(&name) {
+            true => row_selection::linked(&place),
+            false => executable(&place, text),
+        }
     }
     let placed = |text: &str| {
         text.replace("{out}", &path(&out))
@@ -1138,6 +1182,10 @@ fn ran(case: &Case) -> Ran {
     ];
     if case.stored {
         environ.push(("EVIDENCE".into(), directory.clone().into()));
+    }
+    if hosted {
+        let host = row_selection::host().into_iter();
+        environ.extend(host.map(|(name, value)| (name.into(), value.into())));
     }
     let held = CALLER
         .iter()
@@ -1305,7 +1353,7 @@ fn difference(case: &Case, run: &Ran) -> Option<String> {
 /// The credited run of the fixture's first row on the stored lane run, which each row of the
 /// table starts from.
 #[rustfmt::skip]
-const GOOD: Case = Case {
+pub(super) const GOOD: Case = Case {
     name: "", shows: "", committed: &[], change: &[], evidence: &[], judged: false, revision: None, stored: true,
     standin: "", row: ONE, words: &[], mutant: [OLD, NEW], mutated: false, receipt: RECEIPT, exit: 0, said: "",
     leaves: "credited",
@@ -1317,7 +1365,7 @@ const REFUSED: Case = Case {
     ..GOOD
 };
 /// A mutant run whose row's own check rejects the mutant, and one that leaves no receipt.
-const REJECTED: Case = Case {
+pub(super) const REJECTED: Case = Case {
     mutated: true,
     exit: 1,
     leaves: "mismatch",
@@ -2116,6 +2164,12 @@ const SCRATCH: &[Case] = &[
         shows: "the mutant: where a harness that ran a second test captures no output, the failed test's own line on the standard error is its rejection as before",
         mutant: [OLD, "fetch_add(19, Ordering::Relaxed)"],
         said: "unit::one FAILED: the counter moved by 2", ..REJECTED },
+    Case { name: "a build of the workspace's packages that names the package's test executable twice",
+        shows: "the rejection is the row's own check's: a rejection from a test executable that is not the one of the row's package and target: the rerun takes the executable that the build names for the package's identity and the target, and a build that names two of them leaves no verdict on either; exit 2 with no receipt",
+        standin: "twice-built", said: "the build named 2 executables for lib", ..UNJUDGED },
+    Case { name: "a package whose identity Cargo's metadata does not state",
+        shows: "the rejection is the row's own check's: a rejection from a test executable taken by its place among those a build of the workspace's packages names: with no identity of the row's package, none of them is shown to be the package's own; exit 2 with no receipt",
+        standin: "unnamed-package", said: "cargo metadata states no id of the package 'replay'", ..UNJUDGED },
 ];
 
 fn differing(cases: &[Case]) -> Vec<String> {
