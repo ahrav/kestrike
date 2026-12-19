@@ -1139,7 +1139,7 @@ fn a_lost_volume_fails_its_open_runs_behind_a_taken_terminal() {
     written_behind_the_loss(&storage, &volume, &sets[0], "the terminal behind the loss");
 }
 
-/// What a member reads once its joined command's `Written` terminal applied behind the recorded loss. The terminal completes the member's units, releases its count and its set's right and records no device failure, as a single command's `Written` terminal does on a lost volume; publication's loss check keeps the ready fill unpublished.
+/// What a member reads once its joined command's `Written` terminal applied behind the recorded loss. On a lost device the terminal completes no unit: the member ends as a device failure, its count and its set's right are released, and the command counts failed.
 fn written_behind_the_loss(
     storage: &Storage<TestPlatform>,
     volume: &TestVolume<'_, '_>,
@@ -1158,15 +1158,15 @@ fn written_behind_the_loss(
             progress.outstanding_units,
             progress.failed
         ),
-        (1, 0, 0, false),
+        (0, 0, 0, true),
         "{step}: {progress:?}"
     );
-    assert_eq!(volume.write_terminal_failed(*set), Some(false), "{step}");
+    assert_eq!(volume.write_terminal_failed(*set), Some(true), "{step}");
     assert_eq!(slot_refs(storage, reservation), 0, "{step}");
-    assert_eq!(volume.report().writes_done, 1, "{step}");
+    let report = volume.report();
+    assert_eq!((report.writes_done, report.writes_failed), (0, 1), "{step}");
     held_matches_census(volume, step);
 }
-
 /// A segment longer than `write_join` triggers a flush that submits open runs before the segment.
 #[test]
 fn a_segment_longer_than_the_join_goes_out_behind_the_runs_already_waiting() {
@@ -3037,5 +3037,104 @@ fn a_saved_refusal_s_code_reads_back_its_refusal_and_a_full_queue_as_the_loss() 
             Some(Refusal::DeviceLost),
             "{full:?}"
         );
+    }
+}
+
+/// At the deadline sample between the pick that takes a joined command's `Written` terminal and the terminal's apply, the driver latches the device's loss, with the members' token admitted at that sample and with its window ended there, or the driver's loss query unwinds.
+/// On the lost device every member completes no unit and its set fails as a device failure, whatever its token reads. Behind the unwound query the run stays charged, and the proven stop ends every member.
+#[test]
+fn a_loss_latched_between_the_pick_and_the_apply_fails_every_member_of_a_written_command() {
+    use super::super::device::sim::AtSample;
+    for (act, expired) in [
+        (AtSample::Gone, false),
+        (AtSample::Gone, true),
+        (AtSample::UnwindLossQuery, false),
+    ] {
+        let storage = joined_storage(JOIN);
+        let arena = arena_with(4, 8);
+        let (mut volume, control, sets) = joined_pair(&storage, &arena);
+        let time = Rc::new(Cell::new(0));
+        volume.authority.clock = Box::new(Clock(Rc::clone(&time)));
+        let end = volume
+            .authority
+            .machine
+            .window_end()
+            .expect("premise: the serving window has an end");
+        time.set(end - 1);
+        let mut out = Vec::with_capacity(8);
+        poll(&mut volume, &mut out);
+        assert_eq!(
+            accepted_writes(&control).len(),
+            1,
+            "premise: the joined command is at the device, {act:?}, expired {expired}"
+        );
+        let clock = std::mem::replace(
+            &mut volume.authority.clock,
+            Box::new(super::gate_fixture::ZeroClock),
+        );
+        volume.set_serving_clock(Box::new(control.sampled(clock)));
+        control.at_sample(act);
+        if expired {
+            time.set(end);
+        }
+        control.tick(64);
+        let unwound = catch_unwind(AssertUnwindSafe(|| poll(&mut volume, &mut out))).is_err();
+        let unwinds = act == AtSample::UnwindLossQuery;
+        assert_eq!(
+            (unwound, control.gone()),
+            (unwinds, !unwinds),
+            "premise: the act landed at the sample behind the pick, {act:?}, expired {expired}"
+        );
+        if unwinds {
+            assert_eq!(
+                (volume.write_held, volume.unwound_writes),
+                (1, 1),
+                "the run stays charged behind the unwound query"
+            );
+            held_matches_census(&volume, "the unwound query");
+            for (index, (reservation, set)) in sets.iter().enumerate() {
+                assert_eq!(
+                    (
+                        volume.write_outstanding(*set),
+                        slot_refs(&storage, reservation)
+                    ),
+                    (Some(1), 1),
+                    "set {index} keeps its count and its right"
+                );
+            }
+            control.set_quiesce(super::super::device::sim::QuiesceMode::Reset);
+            let mut progress = volume.close();
+            for _ in 0..4 {
+                poll(&mut volume, &mut out);
+                held_matches_census(&volume, "a poll behind the close");
+                progress = volume.close();
+            }
+            assert!(
+                matches!(progress, super::super::device::QuiesceProgress::Quiesced(_)),
+                "{progress:?}"
+            );
+            poll(&mut volume, &mut out);
+        }
+        every_member_failed(&storage, &volume, &sets, "the terminal on the lost device");
+        for (index, (_, set)) in sets.iter().enumerate() {
+            assert_eq!(
+                volume.write_terminal_failed(*set),
+                Some(true),
+                "set {index} fails as a device failure, {act:?}, expired {expired}"
+            );
+        }
+        if unwinds {
+            assert!(
+                volume.release_driver().is_ok(),
+                "release finds no write set outstanding"
+            );
+        } else {
+            let report = volume.report();
+            assert_eq!(
+                (report.writes_done, report.writes_failed),
+                (0, 1),
+                "{act:?}, expired {expired}"
+            );
+        }
     }
 }

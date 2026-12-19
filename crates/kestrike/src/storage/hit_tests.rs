@@ -1943,7 +1943,7 @@ fn a_lost_foreign_volume_refuses_publication_as_foreign() {
     conserved_after_service(&storage, slot, FREE);
 }
 
-/// A joined command is at the device when a later poll's flush records the device's loss behind a refused submit, and the same poll takes the command's `Written` terminal. The terminal completes the member's units, as a single command's does on a lost volume, so the fill reads ready. Publication's loss check refuses it: the shard's sequence and visible count stand, the key has no candidate, and a lookup of the key misses.
+/// A joined command is at the device when a later poll's flush records the device's loss behind a refused submit, and the same poll takes the command's `Written` terminal. On the lost device the terminal completes no unit, so the fill's set fails as a device failure. Publication refuses the fill `Lost`: the shard's sequence and visible count stand, the key has no candidate, and a lookup of the key misses.
 #[test]
 fn a_written_terminal_taken_behind_a_flush_that_recorded_the_loss_leaves_the_fill_unpublished() {
     let storage = super::owner_fixture::storage_joining(2 * IO_UNIT as u32);
@@ -1990,16 +1990,17 @@ fn a_written_terminal_taken_behind_a_flush_that_recorded_the_loss_leaves_the_fil
             polled.writes_done,
             polled.writes_failed
         ),
-        (1, 1, 0),
-        "premise: one poll refused the second run's submit and applied the joined command's Written terminal"
+        (1, 0, 1),
+        "premise: one poll refused the second run's submit and took the joined command's Written terminal, which the lost device fails"
     );
     assert!(
         dev.volume.is_lost(),
         "premise: the refused submit recorded the loss"
     );
+    let failed = fill.progress(&dev.volume);
     assert!(
-        fill.is_ready(&dev.volume),
-        "the terminal completed the member's units"
+        failed.failed && failed.completed_units == 0 && !fill.is_ready(&dev.volume),
+        "the terminal completed no unit on the lost device: {failed:?}"
     );
     let before = report(&storage, 0);
     assert_eq!(
