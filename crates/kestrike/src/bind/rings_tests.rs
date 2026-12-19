@@ -336,7 +336,10 @@ fn a_count_alone_on_a_release_with_more_than_digits_ahead_of_its_first_dot_is_li
 /// above zero behind which a registered buffer's slot line stands: the
 /// kernel prints both tables' slots under one hold of the ring's lock,
 /// and the reading hands over the buffer's length as a name. The count
-/// alone refuses there.
+/// alone refuses there, and so does a record whose count of registered
+/// buffers is above zero too with no slot line behind either count: the
+/// reading takes a slot line, and no count, as the sign of a whole
+/// listing.
 #[test]
 fn a_record_that_shows_its_listing_whole_is_read_whole_where_a_count_alone_is_not() {
     let fixture = Fixture::new(4096);
@@ -347,6 +350,8 @@ fn a_record_that_shows_its_listing_whole_is_read_whole_where_a_count_alone_is_no
         fixture.host.registered_through(|_| true, false)
     };
     assert_eq!(registered(COUNT_ALONE), Err(Unanswered::Reads));
+    let counts = "UserFiles:\t1\nUserBufs:\t1\nPollList:\n";
+    assert_eq!(registered(counts), Err(Unanswered::Reads));
     let none = "UserFiles:\t0\nUserBufs:\t0\nPollList:\n";
     assert_eq!(registered(none), Ok(Vec::new()));
     let buffer = "UserFiles:\t1\nUserBufs:\t1\n    0: 0x7f0000000000/4096\nPollList:\n";
