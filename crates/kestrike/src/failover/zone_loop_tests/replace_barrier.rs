@@ -1004,9 +1004,17 @@ fn barred_ahead_of_the_fence(ahead: Ahead) {
     parked_shard_write(cell.store().clone());
     let owner = instance(lost.owner.get());
     cell.fixture.world.attach(lost.active, owner);
+    let keys = [Key::Shard(shard(1)), Key::Replacement(shard(1))];
+    let commits = |cell: &Cell| keys.map(|key| cell.store().0.borrow().commit_count(&key));
+    let before = commits(&cell);
     let barred = turn(&mut cell);
     assert_eq!(verdict(&barred), wait, "{ahead:?}");
     assert_eq!(barred.detaches, [], "{ahead:?}");
+    assert_eq!(
+        commits(&cell),
+        before.map(|count| count + 1),
+        "{ahead:?}: the barrier writes the shard record and the receipt back once each, a spent tick included"
+    );
     assert_eq!(
         cell.store().release(),
         [Written::NotCommitted(Refusal::Condition)],
