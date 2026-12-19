@@ -26,6 +26,7 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read as _, Write};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -51,6 +52,8 @@ pub(crate) const STATE_ROOT: &str = "CAMPAIGN_PERF_STATE_ROOT";
 pub(crate) const SAMPLES: &str = "cell-samples";
 
 const FILE_LIMIT: u64 = 1 << 20;
+
+const NONBLOCK: i32 = 0o4000;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Ended {
@@ -105,13 +108,22 @@ fn main() -> ExitCode {
     }
 }
 
-fn text(path: &Path) -> Result<String, Ended> {
+fn opened(path: &Path) -> Result<fs::File, Ended> {
     let shown = path.display();
     let failed = |error: io::Error| Ended::Unknown(format!("{shown} cannot be read: {error}"));
-    let file = fs::File::open(path).map_err(failed)?;
+    let mut options = fs::OpenOptions::new();
+    let file = options.read(true).custom_flags(NONBLOCK).open(path);
+    let file = file.map_err(failed)?;
     if !file.metadata().map_err(failed)?.is_file() {
         return Err(Ended::Unknown(format!("{shown} is no regular file")));
     }
+    Ok(file)
+}
+
+fn text(path: &Path) -> Result<String, Ended> {
+    let shown = path.display();
+    let failed = |error: io::Error| Ended::Unknown(format!("{shown} cannot be read: {error}"));
+    let file = opened(path)?;
     let mut text = String::new();
     let read = file.take(FILE_LIMIT + 1).read_to_string(&mut text);
     match read.map_err(failed)? as u64 > FILE_LIMIT {
@@ -150,11 +162,7 @@ pub(crate) fn taken(seeds: &[u64], judge_seed: u64) -> Option<u64> {
 
 fn read(path: &Path) -> Result<samples::Samples, Ended> {
     let shown = path.display();
-    let failed = |error: io::Error| Ended::Unknown(format!("{shown} cannot be read: {error}"));
-    let file = fs::File::open(path).map_err(failed)?;
-    if !file.metadata().map_err(failed)?.is_file() {
-        return Err(Ended::Unknown(format!("{shown} is no regular file")));
-    }
+    let file = opened(path)?;
     samples::read(io::BufReader::new(file))
         .map_err(|fault| Ended::Unknown(format!("{shown}: {fault}")))
 }
@@ -223,7 +231,14 @@ pub(crate) fn driven(
     let seed = seed.ok_or_else(|| unknown(format!("{WORKLOAD} gives no seed")))?;
     let taking = format!("driver: CAMPAIGN_SEED {judge_seed} takes seed {seed} of {WORKLOAD}\n");
     written(out, &taking)?;
-    let ran = verify::ran(&call.top, options, seed, &call.vars, call.grace);
+    let ran = verify::ran(
+        &call.top,
+        options,
+        seed,
+        &call.vars,
+        call.grace,
+        verify::reading,
+    );
     let (status, lines) = ran.map_err(unknown)?;
     if !status.success() {
         return Err(match status.code().map(u8::try_from) {
@@ -231,6 +246,7 @@ pub(crate) fn driven(
             _ => unknown(format!("the check ended with {status}")),
         });
     }
+    let lines = lines.map_err(unknown)?;
     let said = verify::said(&lines).map_err(unknown)?;
     let samples = read(&root.join(&said.run).join(SAMPLES))?;
     agree(&said, &samples, seed).map_err(unknown)?;

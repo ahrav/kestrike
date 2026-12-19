@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::io::{self, BufRead as _, Read, Write};
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -16,6 +16,8 @@ pub(crate) const JUDGE_NAMES: [&str; 3] = ["CAMPAIGN_SEED", "CAMPAIGN_RUN", "CAM
 pub(crate) const LINE_LIMIT: usize = 1 << 20;
 
 pub(crate) const LINES_LIMIT: usize = 1 << 16;
+
+pub(crate) const KEPT_LIMIT: usize = 1 << 24;
 
 pub(crate) const GRACE: Duration = Duration::from_secs(30);
 
@@ -41,13 +43,24 @@ pub(crate) struct Said {
     pub(crate) fill_throughput: u64,
 }
 
+pub(crate) type Reading = mpsc::Receiver<Result<Vec<String>, String>>;
+
+pub(crate) fn reading(stdout: ChildStdout) -> io::Result<Reading> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::Builder::new().spawn(move || {
+        let _ = sender.send(collected(stdout, io::stderr()));
+    })?;
+    Ok(receiver)
+}
+
 pub(crate) fn ran(
     top: &Path,
     options: Options,
     seed: u64,
     vars: &[(OsString, OsString)],
     grace: Duration,
-) -> Result<(ExitStatus, Vec<String>), String> {
+    reading: impl FnOnce(ChildStdout) -> io::Result<Reading>,
+) -> Result<(ExitStatus, Result<Vec<String>, String>), String> {
     let check = top.join(CHECK);
     let shown = check.display().to_string();
     let passed = vars
@@ -65,29 +78,33 @@ pub(crate) fn ran(
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|error| format!("{shown} cannot start: {error}"))?;
-    let (sender, receiver) = mpsc::channel();
-    let stdout = child.stdout.take();
-    std::thread::spawn(move || {
-        let read = stdout.map(|stdout| collected(stdout, io::stderr()));
-        let _ = sender.send(read);
-    });
+    let reader = child.stdout.take().map(reading);
     let status = child
         .wait()
         .map_err(|error| format!("{shown} cannot be waited on: {error}"))?;
-    match receiver.recv_timeout(grace) {
-        Ok(Some(Ok(lines))) => Ok((status, lines)),
-        Ok(Some(Err(fault))) => Err(format!("{shown}: {fault}")),
-        Ok(None) => Err(format!("{shown}: no output pipe")),
+    let receiver = match reader {
+        Some(Ok(receiver)) => receiver,
+        Some(Err(error)) => {
+            return Err(format!(
+                "the reader of {shown} cannot start: {error}, and the check ended with {status}"
+            ));
+        }
+        None => return Err(format!("{shown}: no output pipe")),
+    };
+    let lines = match receiver.recv_timeout(grace) {
+        Ok(lines) => lines.map_err(|fault| format!("{shown}: {fault}")),
         Err(_) => Err(format!(
             "{shown} ended with {status}, and its standard output stayed open {} seconds behind it",
             grace.as_secs()
         )),
-    }
+    };
+    Ok((status, lines))
 }
 
 pub(crate) fn collected(source: impl Read, mut echo: impl Write) -> Result<Vec<String>, String> {
     let mut reader = io::BufReader::new(source);
     let (mut lines, mut fault, mut bytes) = (Vec::new(), None::<String>, Vec::new());
+    let mut kept = 0usize;
     let cap = u64::try_from(LINE_LIMIT + 1).unwrap_or(u64::MAX);
     loop {
         bytes.clear();
@@ -108,7 +125,14 @@ pub(crate) fn collected(source: impl Read, mut echo: impl Write) -> Result<Vec<S
             continue;
         }
         bytes.truncate(bytes.len() - usize::from(ended));
+        kept = kept.saturating_add(bytes.len());
         match std::str::from_utf8(&bytes) {
+            Ok(_) if kept > KEPT_LIMIT => {
+                lines = Vec::new();
+                fault = Some(format!(
+                    "its standard output passes {KEPT_LIMIT} bytes in its lines"
+                ));
+            }
             Ok(line) if lines.len() < LINES_LIMIT => lines.push(line.to_owned()),
             Ok(_) => fault = Some(format!("its standard output passes {LINES_LIMIT} lines")),
             Err(_) => fault = Some("a line of its standard output is not UTF-8".to_owned()),
@@ -233,15 +257,26 @@ fn busy(text: &str) -> Result<(u64, u64, Option<u64>), String> {
         Value::Null => Ok(None),
         value => whole(name, value).map(Some),
     };
-    whole("busy_turns", busy_turns)?;
+    let busy_turns = whole("busy_turns", busy_turns)?;
     whole("idle_turns", idle_turns)?;
-    whole("span_us", span_us)?;
+    let span_us = whole("span_us", span_us)?;
+    let busy_ns = whole("busy_ns", busy_ns)?;
+    if busy_ns % 1000 != 0 {
+        return Err(format!(
+            "{busy_ns} ns of busy turns, which is no whole count of microseconds"
+        ));
+    }
+    if busy_ns > 0 && busy_turns == 0 {
+        return Err(format!("{busy_ns} ns of busy turns in no busy turn"));
+    }
+    let inside = span_us.checked_mul(1000);
+    if inside.is_none_or(|span_ns| busy_ns > span_ns) {
+        return Err(format!(
+            "{busy_ns} ns of busy turns in a span of {span_us} microseconds"
+        ));
+    }
     read("owner_cpu_ns", owner_cpu_ns)?;
-    Ok((
-        whole("busy_ns", busy_ns)?,
-        whole("hits", hits)?,
-        read("cpu_ns", cpu_ns)?,
-    ))
+    Ok((busy_ns, whole("hits", hits)?, read("cpu_ns", cpu_ns)?))
 }
 
 fn measure(text: &str) -> Result<(String, Option<u64>), String> {

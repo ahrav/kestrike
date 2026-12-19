@@ -1,6 +1,6 @@
 use std::io::Cursor;
 
-use crate::verify::{LINE_LIMIT, LINES_LIMIT, Said, collected, said};
+use crate::verify::{KEPT_LIMIT, LINE_LIMIT, LINES_LIMIT, Said, collected, said};
 
 pub(crate) const RAN: &str = "verify: run check-7-8-000000009: KESTRIKE_CELL_COMMIT 0123456789abcdef0123456789abcdef01234567 is the Git tree id of the checkout's files\n\
 \n\
@@ -128,6 +128,21 @@ fn an_output_of_another_form_is_refused_with_its_fault() {
             "a phase other than saturation",
         ),
         (
+            "\"busy_ns\":54668971000".to_owned(),
+            "\"busy_ns\":60000651000".to_owned(),
+            "in a span of 60000650 microseconds",
+        ),
+        (
+            "\"busy_ns\":54668971000".to_owned(),
+            "\"busy_ns\":54668971001".to_owned(),
+            "no whole count of microseconds",
+        ),
+        (
+            "\"busy_turns\":228128".to_owned(),
+            "\"busy_turns\":0".to_owned(),
+            "in no busy turn",
+        ),
+        (
             ",\"span_us\":60000650".to_owned(),
             String::new(),
             "members are not exactly",
@@ -178,6 +193,21 @@ fn the_collector_gives_each_line_and_echoes_every_byte() {
     assert_eq!(found, ["one", "", "two"]);
     assert_eq!(echo, b"one\n\ntwo");
     assert_eq!(collected(Cursor::new(""), &mut echo), Ok(Vec::new()));
+}
+
+#[test]
+fn the_collector_refuses_lines_that_together_pass_the_kept_limit_and_reads_to_the_end() {
+    let count = KEPT_LIMIT / LINE_LIMIT;
+    let within = format!("{}\n", "x".repeat(LINE_LIMIT)).repeat(count);
+    assert_eq!(
+        collected(Cursor::new(&within), std::io::sink()).map(|lines| lines.len()),
+        Ok(count)
+    );
+    let past = format!("{within}y\ntail\n");
+    let mut echo = Vec::new();
+    let refusal = collected(Cursor::new(&past), &mut echo).expect_err("refused");
+    assert!(refusal.contains("passes 16777216 bytes"), "{refusal}");
+    assert_eq!(echo.len(), past.len());
 }
 
 #[test]

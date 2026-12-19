@@ -16,6 +16,8 @@ mkdir -p "$state" || exit 128
 printf '%s\n' "$@" > "$state/arguments"
 env > "$state/environment"
 echo "verify: run $run: KESTRIKE_CELL_COMMIT 0123456789abcdef0123456789abcdef01234567 is the Git tree id of the checkout's files"
+if [ -n "${STAND_IN_REPEAT-}" ]; then while echo "verify: run $run: the first line again"; do :; done; exit 141; fi
+if [ "${STAND_IN_SAMPLES-}" = fifo ]; then mkfifo "$state/cell-samples" || exit 128; STAND_IN_SAMPLES=none; fi
 if [ "${STAND_IN_SAMPLES-}" != none ]; then
 cat > "$state/cell-samples" <<EOF
 {"form":1,"kind":"ebs","seed":${STAND_IN_SEED-$5},"workload_sha256":"ab","run":"$run"}
@@ -28,18 +30,19 @@ cat > "$state/cell-samples" <<EOF
 [6,6,16,"get",$5,8192,"hit"]
 [6,7,10,"get",$5,8192,"hit"]
 [7,8,9,"get",$5,8192,"hit"]
-{"phase":"saturation","end_us":20}
-{"phase":"restart","begin_us":21,"command_us":22}
-{"phase":"restart","end_us":24}
-{"phase":"refill","begin_us":25,"command_us":26}
-[26,26,27,"fill",$5,8192,"acked"]
-{"phase":"refill","end_us":28}
+{"phase":"saturation","end_us":20006}
+{"phase":"restart","begin_us":20007,"command_us":20008}
+{"phase":"restart","end_us":20010}
+{"phase":"refill","begin_us":20011,"command_us":20012}
+[20012,20012,20013,"fill",$5,8192,"acked"]
+{"phase":"refill","end_us":20014}
 EOF
 fi
 echo
 echo 'MEASURE {"target": "ebs.hit-throughput", "value": 1052000849, "low": 1, "high": 2, "members": {"warm_install_run": 1048576}}'
 echo 'MEASURE {"target": "ebs.fill-throughput", "value": 880321041, "low": 1, "high": 2, "members": {"warm_install_run": 1048576}}'
-echo "BUSY {\"busy_ns\":20000000,\"busy_turns\":2,\"cpu_ns\":60000000,\"hits\":${STAND_IN_HITS-3},\"idle_turns\":5,\"owner_cpu_ns\":59000000,\"phase\":\"saturation\",\"span_us\":14}"
+echo "BUSY {\"busy_ns\":20000000,\"busy_turns\":2,\"cpu_ns\":60000000,\"hits\":${STAND_IN_HITS-3},\"idle_turns\":5,\"owner_cpu_ns\":59000000,\"phase\":\"saturation\",\"span_us\":20000}"
+if [ -n "${STAND_IN_BYTES-}" ]; then printf '\377\n'; fi
 if [ -n "${STAND_IN_HOLD-}" ]; then sleep "$STAND_IN_HOLD" & fi
 if [ "${STAND_IN_EXIT-0}" != 0 ]; then exit "$STAND_IN_EXIT"; fi
 echo "verify: run $run: the saturation's 3 get rows hold 3 hits and no error row"
@@ -273,6 +276,24 @@ fn the_check_s_status_other_than_0_ends_the_driver_with_that_status_and_no_metri
 }
 
 #[test]
+fn the_check_s_status_other_than_0_stands_where_its_output_has_a_fault_or_stays_open() {
+    let seed = ("CAMPAIGN_SEED", "7");
+    let refused = ("STAND_IN_EXIT", "101");
+    let bytes = ("STAND_IN_BYTES", "1");
+    let rig = Rig::new("status-bytes");
+    let (ended, out) = rig.driven(&[seed, refused, bytes]);
+    assert_eq!(ended, Err(Ended::Check(101)));
+    assert_eq!(out.lines().count(), 1, "{out}");
+    let rig = Rig::new("status-held");
+    let mut call = rig.call(&[seed, refused, ("STAND_IN_HOLD", "3")]);
+    call.grace = Duration::from_millis(200);
+    let (ended, out) = rig.run(&call);
+    assert_eq!(ended, Err(Ended::Check(101)));
+    assert_eq!(out.lines().count(), 1, "{out}");
+    unknown(Rig::new("bytes").driven(&[seed, bytes]), "not UTF-8");
+}
+
+#[test]
 fn a_run_the_driver_cannot_read_whole_ends_as_unknown_with_no_metric() {
     let seed = ("CAMPAIGN_SEED", "7");
     unknown(Rig::new("unset").driven(&[]), "CAMPAIGN_SEED is unset");
@@ -308,6 +329,52 @@ fn a_run_the_driver_cannot_read_whole_ends_as_unknown_with_no_metric() {
     let mut call = rig.call(&[seed, ("STAND_IN_HOLD", "3")]);
     call.grace = Duration::from_millis(200);
     unknown(rig.run(&call), "stayed open 0 seconds behind it");
+}
+
+#[test]
+fn a_fifo_in_the_place_of_an_input_ends_as_unknown_with_no_wait_for_a_writer() {
+    let seed = ("CAMPAIGN_SEED", "7");
+    let fifo = |path: &Path| {
+        let _ = fs::remove_file(path);
+        let made = Command::new("mkfifo").arg(path).status();
+        assert!(made.expect("mkfifo starts").success());
+    };
+    let rig = Rig::new("fifo-run-file");
+    fifo(&rig.top.join("run.json"));
+    unknown(rig.driven(&[seed]), "run.json is no regular file");
+    let rig = Rig::new("fifo-workload");
+    fifo(&rig.top.join(WORKLOAD));
+    unknown(rig.driven(&[seed]), "workload.json is no regular file");
+    let rig = Rig::new("fifo-samples");
+    let samples = ("STAND_IN_SAMPLES", "fifo");
+    unknown(
+        rig.driven(&[seed, samples]),
+        "cell-samples is no regular file",
+    );
+}
+
+#[test]
+fn a_reader_that_cannot_start_ends_as_unknown_and_the_check_ends_at_its_first_line() {
+    let rig = Rig::new("no-reader");
+    let call = rig.call(&[("CAMPAIGN_SEED", "7"), ("STAND_IN_REPEAT", "1")]);
+    let options = verify::Options {
+        bytes: 4096,
+        limit_s: 60,
+    };
+    let refusing = |stdout: std::process::ChildStdout| {
+        drop(stdout);
+        Err(std::io::Error::other("no thread"))
+    };
+    let ran = verify::ran(&call.top, options, 3, &call.vars, call.grace, refusing);
+    let refusal = ran.expect_err("a run with no reader");
+    assert!(refusal.contains("cannot start: no thread"), "{refusal}");
+    assert!(
+        rig.kept("environment")
+            .contains("CAMPAIGN_PERF_STATE_ROOT=")
+    );
+    let mut runs = fs::read_dir(&rig.root).expect("the state root lists");
+    let run = runs.next().expect("one run").expect("an entry").path();
+    assert!(!run.join("cell-samples").exists());
 }
 
 #[test]
