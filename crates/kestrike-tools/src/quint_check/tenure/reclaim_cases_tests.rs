@@ -96,7 +96,7 @@ fn the_reclaim_cases_equal_their_rows() {
     let grouped: Vec<String> = roots.chain(runs).chain(mutants).collect();
     assert_eq!(
         (grouped.len(), cases.len() - grouped.len()),
-        (8 + 108 + 65, 35)
+        (8 + 112 + 69, 35)
     );
     assert_eq!(names(&cases[..grouped.len()]), grouped);
     let init = |case: &Case| case.fields().extra.starts_with(RECLAIM_INIT);
@@ -225,9 +225,9 @@ fn each_builder_reads_the_tables_it_is_given() {
     let one = &RECLAIM_MUTANTS[..1];
     let fewer = without("fourthAttachTakesOver");
     let cases = reclaim_cases(&RECLAIM_ROOTS[..], &fewer, one).unwrap();
-    assert_eq!(cases.len(), 8 + 106 + 1 + 35);
+    assert_eq!(cases.len(), 8 + 110 + 1 + 35);
     assert_eq!(
-        cases[114].fields().name,
+        cases[118].fields().name,
         format!("tenure-mutant-{}", one[0].0)
     );
     assert!(
