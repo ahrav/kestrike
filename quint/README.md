@@ -5400,6 +5400,9 @@ incarnation `i` is production incarnation `base + i`. Each trace replays at
 `base = u64::MAX - 3`, which puts the model's last incarnation on
 `u64::MAX`, and every committed trace but `retire`, the one trace that
 retires a buffer, also replays at `base = 0` with the same outcomes. The
+test reads whether a trace retires a buffer from its states, a buffer of
+the class `Retired` in one of them: a trace that retires none and holds the word in its metadata alone,
+or in a further member of a buffer's record beside the buffer's class, reads as not retiring. The
 model's `lent` and `raw` counts stand for the replay's own holds and raw
 references, which the device reference count shows as their sum, and its
 `issued` and `reissued` history stays inside the model. Together the traces
@@ -5608,10 +5611,35 @@ one. `bash scripts/tool.sh grace_fixtures` writes the traces
 with `quint run --mbt`: seven directed recipes and six traces of sixteen
 steps of the model's own `step` under pinned seeds, which together reach
 `init` and every choice of `step` with each outcome; the test asserts that
-set. Each trace names the model's sha256. Controls: a driver that releases
+set, and it requires the model's text to hold the `step` line that list is
+written for, through a function of that text: the examples with one more
+choice are refused. Comments count in both checks: some line must match
+exactly, and the text without whitespace must contain `actionstep` exactly
+once. Each trace names the model's sha256. The replay
+refuses, before any state replays, a trace that holds no state or whose
+state count differs from its recorded steps plus one; recorded steps of
+-1, of null or of no member are refused there, with or without a state. It
+fails a trace whose first state is another action than `init`, and a state
+whose pin rows name other readers than 0 and then 1: a missing row, a
+prepended reader-0 row, two rows of one reader, the two reader IDs in the
+other order, a further row behind the two and the committed eras under IDs
+0 and 2 fail at their state. It fails as well a state whose pass records a
+negative smallest pin, in a pass or outside one: -9223372036854775806,
+whose production era is `u64::MAX`, does not read as the value that the
+cursor reports while its pass has seen no pin, for which the model records
+1000. It fails as well a release whose state records a negative stamp: the
+production era of -9223372036854775808 lies above every certified era, so
+the release would answer the recorded `Held`, which the model records for
+no stamp below the certified era.
+Controls: a driver that releases
 at a stamp equal to the certified era, one that skips the second visit and
 one that skips the unpin each fail at the step they change, and a trace
-with a raised certified era fails at its state. A state's label is its
+with a raised certified era fails at its state. A trace altered in one
+member of one recorded event (a pin's outcome, a retirement's value or its
+closing flag) fails at that step, through the comparison of the call's
+mapped return with the event, and a state altered in its era, in a pin,
+in the pass's flag or in an active pass's recorded start, low or next
+field fails at that state. A state's label is its
 event's action or the wrapper `step` gives that action, compared
 case-sensitively: a state relabelled `RETIRE`, `someRetire` or `somePIN`
 fails at that state. The replay is evidence for
@@ -5890,11 +5918,36 @@ whole calls, with the orderings inside a call left to the loom kernel
 `bash scripts/tool.sh reclaim_fixtures` writes the traces with
 `quint run --mbt`: five directed recipes and six traces of eighteen steps
 of the model's own `step` under pinned seeds, which together reach `init`
-and every choice of `step` with each outcome; the test asserts that set.
-Each trace names the model's sha256. Controls: a driver that keeps a guard
+and every choice of `step` with each outcome; the test asserts that set,
+and it requires the model's text to hold the `step` line that list is
+written for, through a function of that text: the examples with one more
+choice are refused. Comments count in both checks: some line must match
+exactly, and the text without whitespace must contain `actionstep` exactly
+once. Each trace names the model's sha256. The replay
+refuses, before any state replays, a trace that holds no state or whose
+state count differs from its recorded steps plus one; recorded steps of
+-1, of null or of no member are refused there, with or without a state. It
+fails a trace whose first state is another action than `init`, a state
+whose pin rows name other readers than 0 and then 1 (a missing row, a
+prepended reader-0 row, two rows of one reader, the two reader IDs in the
+other order, a further row behind the two and the committed eras under IDs
+0 and 2 fail at their state), and a state
+whose recorded incarnation lies outside `u32`: neither 2^32 + 1 nor
+1 - 2^32 reads as incarnation 1. It fails as well a state whose pass
+records a negative smallest pin, in a pass or outside one: -1 does not
+read as the `u64::MAX` that
+the cursor reports while its pass has seen no pin, for which the model
+records 1000. Controls: a driver that keeps a guard
 past its exit, one that keeps a dropped lease and one that skips the
 certification call that completes a pass each fail at the step they
 change, and a trace with a raised certified era fails at its state. A
+trace altered in one member of one recorded event (a certification's
+outcome or its value, a service's released or returned flag) fails at that
+step, through the comparison of the call's mapped return with the event,
+and a state altered in one member the replay compares (the era, either
+reader's pin, the slot's incarnation, its count, its stamp while retired,
+the pass's flag, an active pass's recorded start, low or next field, the
+leases outstanding) fails at that state. A
 state's label is its event's action or the wrapper `step` gives that
 action, compared case-sensitively: a state relabelled `RETIRE`,
 `someRetire` or `someENTER` fails at that state. The
@@ -5936,11 +5989,13 @@ Abstractions:
   length of a run of 2^24 - 1 units or more, a run reservation with its
   count and tail, `publish`, `retire` and the restoring constructors are
   omitted.
-- `held` holds the extents reserved and not returned. The caller returns
-  only an extent it holds or one the allocator refuses; a return that names
-  taken units of another extent is outside the model, as it is outside the
-  allocator's held check. `misplaced` is history the fit invariant reads.
-  The allocator keeps neither.
+- `held` holds the extents reserved and not returned. `held` names no
+  owner. A return of a range that equals a held extent is accepted, whoever
+  returns it; a return of a range that covers a free unit or passes the
+  volume's end runs and is refused `NotHeld`; and a return of any other
+  range, one inside the volume whose units are all taken and that equals no
+  held extent, is not enabled, so it is outside the model. `misplaced` is
+  history the fit invariant reads. The allocator keeps neither.
 
 | Property | Guarantee | Record clause |
 |---|---|---|
