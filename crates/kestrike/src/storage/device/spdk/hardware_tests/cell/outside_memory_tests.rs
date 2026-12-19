@@ -1018,13 +1018,13 @@ mod serving {
     /// The tables that hold a slot's full key and portable pair.
     const NAMING: [&str; 3] = ["keys", "deadlines", "lifetimes"];
 
-    /// Runs one population through the cell's serving paths on a span that holds part of it: a load of fills, then `requests` gets over twice the load's keys under maintenance, each miss filled, and one invalidation for each sixteen gets. With `watched`, the whole pages of the full keys and the portable pairs refuse every access from the open on, each engine call's first access to one of those pages is counted as a read or a write, and the pages close again behind the call. Returns the counts, the watch's counts and the watched tables' bytes.
+    /// Runs one population through the cell's serving paths on a span that holds part of it: a load of fills, then `requests` gets over twice the load's keys under maintenance, each miss filled, and one invalidation for each sixteen gets. With `watched`, the whole pages of the full keys and the portable pairs refuse every access from the open on, each engine call's first access to one of those pages is counted as a read or a write, and the pages close again behind the call. The clean stop behind them runs under a watch of its own. Returns the counts, the serving watch's counts with the stop's, and the watched tables' bytes.
     pub(super) fn served(
         name: &str,
         keys: u64,
         requests: u64,
         watched: bool,
-    ) -> (Served, Option<watch::Faults>, usize) {
+    ) -> (Served, Option<(watch::Faults, watch::Faults)>, usize) {
         let Sized {
             classes,
             keys,
@@ -1099,11 +1099,23 @@ mod serving {
         }
         served.reads = control.accepted(crate::storage::Operation::Read);
         served.writes = control.accepted(crate::storage::Operation::Write);
-        let faults = watch.map(|watch| watch.end(&naming));
+        let serving = watch.map(|watch| watch.end(&naming));
+        let watch = watched.then(|| watch::start(&naming));
+        let mut stepped = || {
+            watch::close();
+            Ok(())
+        };
+        super::super::owner::clean_stop(&mut rig, tenure, &mut stepped)
+            .unwrap_or_else(|cut| panic!("{}", cut.what));
+        let stopping = watch.map(|watch| watch.end(&naming));
         HEADROOM.with(|headroom| headroom.set(None));
         BUDGET.with(|budget| budget.set(None));
         GUARD.with(|guard| guard.set(None));
-        (served, faults, naming.iter().map(|table| table.len).sum())
+        (
+            served,
+            serving.zip(stopping),
+            naming.iter().map(|table| table.len).sum(),
+        )
     }
 
     /// A watch over a planted table counts a read of a closed page as a read, a write as a write, and nothing for a second access to a page the same call opened.
@@ -1128,18 +1140,19 @@ mod serving {
         assert_eq!((faults.reads, faults.writes, faults.unread), (2, 1, 0));
     }
 
-    /// Over a load, gets with each miss filled, evictions and invalidations, no engine call's first access to a page of the full keys or the portable pairs is a read, and the counts equal those of the same run with no watch.
+    /// Over a load, gets with each miss filled, evictions and invalidations, no engine call's first access to a page of the full keys or the portable pairs is a read, and the counts equal those of the same run with no watch. The clean stop behind them reads those pages.
     #[test]
     fn outside_probe_the_serving_paths_write_the_full_key_and_the_portable_pair_and_do_not_read_them()
      {
         let (open, ..) = served("one", 40_000, 60_000, false);
         let (watched, faults, bytes) = served("one", 40_000, 60_000, true);
-        let faults = faults.expect("a watch");
+        let (faults, stopping) = faults.expect("a watch");
         assert_eq!(open, watched);
         assert!(open.hits > 10_000 && open.evicted > 1_000, "{open:?}");
         assert!(bytes >= 44 * 40_000, "{bytes}");
         assert_eq!((faults.reads, faults.unread), (0, 0), "{faults:?}");
         assert!(faults.writes > open.fills, "{faults:?}");
+        assert!(stopping.reads > 0 && stopping.unread == 0, "{stopping:?}");
     }
 
     #[test]
