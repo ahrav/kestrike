@@ -10,7 +10,7 @@
 //! tape has not named before. Whether such a GET misses is the cache's to answer: the tape holds
 //! only that no row ahead of the GET names its key.
 
-use super::plan::Plan;
+use super::plan::{Plan, digest_formed};
 
 const KIND_MAX_BYTES: usize = 32;
 
@@ -42,7 +42,8 @@ impl Request {
 /// A tape read with a plan. `load` holds one fill for each key from 0 in the keys' order and at
 /// least one, `saturation` holds as many rows as `load` and every key of it is a key of `load`,
 /// request `i` of `steady` stands `floor(i * 1,000,000 / rate)` microseconds behind the phase's
-/// begin, and every request holds the sizes `plan` holds for its key's one class.
+/// begin, and every request holds the sizes `plan` holds for its key's one class. The tape's
+/// header names the workload digest of `plan`.
 ///
 /// The fields are private, so a `Tape` comes from [`Tape::read`] alone: no sibling file holds one
 /// whose sections break these rules or whose plan is another than the one it was read with.
@@ -51,7 +52,6 @@ pub struct Tape {
     plan: Plan,
     kind: String,
     seed: u64,
-    workload_sha256: String,
     load: Vec<Request>,
     /// The first `rate * steady_s` rows of the open section.
     steady: Vec<Request>,
@@ -98,9 +98,8 @@ fn header(line: &str) -> Option<(String, u64, String)> {
     let (seed, rest) = rest.split_once(",\"workload_sha256\":\"")?;
     let digest = rest.strip_suffix("\"}")?;
     let named = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
-    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
     let kind_formed = (1..=KIND_MAX_BYTES).contains(&kind.len()) && kind.bytes().all(named);
-    let formed = kind_formed && digest.len() == 64 && digest.bytes().all(hex);
+    let formed = kind_formed && digest_formed(digest);
     let seed = number(seed).filter(|_| formed)?;
     Some((kind.to_owned(), seed, digest.to_owned()))
 }
@@ -230,20 +229,25 @@ fn section(
 
 impl Tape {
     /// Reads `text` with the sizes and the steady span of `plan`, which the tape keeps. A refusal
-    /// names the first line that is out of the tape's form, a class the plan holds no size for,
+    /// names the first line that is out of the tape's form, a header that names another
+    /// workload digest than the plan's, a class the plan holds no size for,
     /// a key that names two classes, a new key out of its order, or an open section shorter than
     /// `rate * steady_s` rows.
     ///
-    /// The reader holds the plan to the tape by its classes and its steady span alone. That the
-    /// plan and the tape are made from the same bytes of one workload file is the caller's to see
-    /// to, and one path read at two times does not show it: the samples file names the digest of
-    /// the tape's workload, whatever plan the run took its concurrency and its spans from.
+    /// The reader holds the tape to the plan by the workload digest each names, ahead of the
+    /// sections, so a plan and a tape made from two workload files run no request: the samples
+    /// file names one digest, the workload's that gave the run its keys, its sizes, its
+    /// concurrency and its spans. The digests are the two files' words. That each was computed
+    /// from the bytes of the workload file is its maker's to see to.
     pub fn read(text: &str, plan: Plan) -> Result<Tape, String> {
         let ended = text.strip_suffix('\n');
         let ended = ended.ok_or("the tape ends with no line feed")?;
         let mut lines = ended.split('\n').enumerate();
         let first = lines.next().and_then(|(_, line)| header(line));
         let (kind, seed, workload_sha256) = first.ok_or("line 1: no header of a tape of form 1")?;
+        if workload_sha256 != plan.workload_sha256() {
+            return Err("line 1: the header names another workload digest than the plan's".into());
+        }
         let mut keys = Keys::default();
         let (load, _) = section(&mut lines, &plan, Section::Load, &mut keys)?;
         let (steady, rate) = section(&mut lines, &plan, Section::Open, &mut keys)?;
@@ -263,7 +267,6 @@ impl Tape {
             plan,
             kind,
             seed,
-            workload_sha256,
             load,
             steady,
             saturation,
@@ -283,7 +286,7 @@ impl Tape {
     }
 
     pub(super) fn workload_sha256(&self) -> &str {
-        &self.workload_sha256
+        self.plan.workload_sha256()
     }
 
     pub(super) fn load(&self) -> &[Request] {

@@ -1,6 +1,10 @@
 //! The two commands of `measure-drive`: `plan` prints the driver's plan of a workload file, and
 //! `dry` runs the driver on the stand-in client and creates the samples file of the run.
 //!
+//! This file states two facts for the driver, whose own files name neither the tools crate nor a
+//! build configuration: `plan` computes the SHA-256 of the workload file's bytes for the plan's
+//! last line, and `dry` reads this build's `cfg!(debug_assertions)` for the samples header.
+//!
 //! `run` returns the exit status: 0 where the plan is printed or the samples file closed, 1 where
 //! the driver stopped ahead of the closing line, the samples file did not take every byte or the
 //! plan is not printed whole, and 2 for a usage or input fault. A run that exits 2 prints nothing
@@ -25,14 +29,16 @@ const TAPE_MAX_BYTES: u64 = 1 << 32;
 
 const USAGE: &str = "usage: measure-drive plan --workload FILE --run RUN
        measure-drive dry --plan FILE --tape FILE --samples FILE
-plan prints the measuring driver's plan of a workload file: six lines, each a name, a space and its
-values, run, object_bytes and metadata_bytes (one number a class), concurrency, steady_s and
-saturation_s. RUN is the run's id, 1 to 64 bytes of lower-case letters, digits and hyphens; the
-tool takes no value that begins with two hyphens, so a RUN it takes begins otherwise.
+plan prints the measuring driver's plan of a workload file: seven lines, each a name, a space and
+its values, run, object_bytes and metadata_bytes (one number a class), concurrency, steady_s,
+saturation_s and workload_sha256, the SHA-256 of the workload file's bytes in 64 lowercase
+hexadecimal digits. RUN is the run's id, 1 to 64 bytes of lower-case letters, digits and hyphens;
+the tool takes no value that begins with two hyphens, so a RUN it takes begins otherwise.
 dry runs the driver on a stand-in client and creates the samples file of form 2 at the path of
 --samples, which must name no entry. The tape is the output of measure-tape tape for the plan's
-workload; that the plan and the tape are made from the same bytes of one workload file is the
-caller's to see to, and the samples file names the digest of the tape's workload alone. The
+workload: dry refuses a tape whose header names another workload digest than the plan's last
+line. The samples header's last member, debug_assertions, is true where this tool was built with
+debug assertions on; measure-pair prints no line of the kind from such a file. The
 stand-in is an in-memory store that admits every request, answers it at the next turn
 of 1,000 microseconds on its own clock, names the owner 0 and reads the wall clock as 0; it keeps
 every object of the run in memory. The driver writes the rows of a phase when the phase closes, so
@@ -84,7 +90,8 @@ fn arguments(args: &[OsString]) -> Result<Word, String> {
     }
 }
 
-/// The plan of the run `run` on the workload file at `workload`, read by the workload reader.
+/// The plan of the run `run` on the workload file at `workload`, read by the workload reader,
+/// with the SHA-256 of the file's bytes as that reader computes it.
 pub(super) fn plan(workload: &Path, run: &OsStr) -> Result<Plan, String> {
     let named = |reason: String| format!("{workload:?}: {reason}");
     let bytes = input::file(workload, FILE_MAX_BYTES).map_err(named)?;
@@ -96,6 +103,7 @@ pub(super) fn plan(workload: &Path, run: &OsStr) -> Result<Plan, String> {
         read.concurrency(),
         read.steady_s(),
         read.saturation_s(),
+        read.sha256(),
     )
 }
 
@@ -115,8 +123,13 @@ pub(super) fn dry(plan: &Path, tape: &Path, samples: &Path) -> Result<(), (u8, S
         .write(true)
         .create_new(true)
         .open(samples);
-    let out = created.map_err(|error| refused(samples, error.to_string()))?;
-    let driven = drive(&mut StandIn::default(), &tape_read, BufWriter::new(out));
+    let out = BufWriter::new(created.map_err(|error| refused(samples, error.to_string()))?);
+    let driven = drive(
+        &mut StandIn::default(),
+        &tape_read,
+        cfg!(debug_assertions),
+        out,
+    );
     driven.map_err(|stop| (1, stop.to_string()))
 }
 

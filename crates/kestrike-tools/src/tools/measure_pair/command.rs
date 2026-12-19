@@ -39,7 +39,13 @@ stands on the requests its phase started, counted by record size, the body size 
 the workload file: it gives a note with those counts and no line where a record size of positive
 weight has no request that the phase started, or where more than one in a thousand of the
 requests of one record size ended otherwise than as an acknowledged fill in the load phase or a
-hit in the saturation phase.
+hit in the saturation phase. It gives a note with the phase's mean count of requests in flight
+and no line where that mean, the sum of each row's end less its start over the phase's span, is
+under 0.95 of the workload file's concurrency; a mean at the bound gives the line.
+A driver's file whose header states debug_assertions as true gives no latency line and no
+throughput line, and one note: the driver ran with debug assertions, and its lines are no lines
+of the kind. The exit status is 0 and --record still states the file's counts. A driver's file
+whose header holds no member debug_assertions is refused, and the refusal names the member.
 A driver's file is refused where its header or its rows differ from the tape of the workload
 file and the header's seed, where it holds another count of load rows or of steady GETs than
 that tape gives or other counts in its closing line than its rows give, where a row of a
@@ -93,8 +99,9 @@ most 4,096, a line's bytes counted without its line feed.
 out. --member adds one member to every line printed for the hit gate's file and is refused beside a
 driver's file, whose header names the run's members. --record creates FILE new, ahead of the
 lines, with one JSON object of the run's counts, its table by object size, the two counts of
-each latency row and its closed-loop
-rates; an entry at FILE is refused. Where the write or its sync fails, the command removes the
+each latency row, its closed-loop
+rates and, for a driver's file, each closed-loop phase's mean count of requests in flight and
+the header's debug_assertions; an entry at FILE is refused. Where the write or its sync fails, the command removes the
 entry at FILE only where it is still the file it created; another file found there stays, and a
 removal that fails or an entry that cannot be read is named in the refusal. The comparison and
 the removal are two steps, so a file put at FILE between the two is removed in the created

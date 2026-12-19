@@ -373,6 +373,11 @@ impl<C: Client, W: Write> Run<'_, C, W> {
 /// header's members and wall clock are read once, in the calls directly behind the reading that
 /// is the sample clock's zero.
 ///
+/// `debug_assertions` is the header's word on the driver's build: whether the program that calls
+/// was built with debug assertions on. The caller reads it of its own build's configuration and
+/// states it at each call: the driver's files name no build configuration and hold no default
+/// for it.
+///
 /// The run takes a client of its own, one that holds no admitted request and no decision to hand
 /// over as the run starts: the run's tokens count from 0, so a decision of an earlier run would
 /// name a request of this one. A run that closes leaves the client with no request. A run that
@@ -382,12 +387,17 @@ impl<C: Client, W: Write> Run<'_, C, W> {
 /// # Errors
 ///
 /// Each [`Stop`] leaves `out` as the variant states, flushed where it takes the bytes.
-pub fn drive<C: Client, W: Write>(client: &mut C, tape: &Tape, out: W) -> Result<(), Stop> {
+pub fn drive<C: Client, W: Write>(
+    client: &mut C,
+    tape: &Tape,
+    debug_assertions: bool,
+    out: W,
+) -> Result<(), Stop> {
     let zero_us = client.now_us();
     let (zero_unix_us, members) = (client.unix_us(), client.members());
     let mut run = Run {
         client,
-        samples: Samples::new(out),
+        samples: Samples::new(out, debug_assertions),
         zero_us,
         tokens: 0,
         decided: Vec::new(),

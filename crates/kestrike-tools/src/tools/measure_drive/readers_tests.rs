@@ -1,5 +1,7 @@
 //! The plan's and the tape's readers refuse what the driver's loops cannot run: a plan outside its
-//! bounds or its one text, a class whose buffer one allocation of the target cannot take, a tape
+//! bounds or its one text, a plan that names no workload digest or one out of its form, a tape
+//! whose header names another workload digest than the plan's, a class whose buffer one allocation
+//! of the target cannot take, a tape
 //! with no fill, a tape whose sections do not fit each other, a key that names two classes, a new
 //! key out of its order, a line out of its written form and a row out of the form of its section.
 //! The driver takes a concurrency above 0, a saturation section with a row, one class a key and a
@@ -10,8 +12,12 @@ use std::cell::Cell;
 use super::support_tests::tape_text;
 use super::{Plan, Tape};
 
+/// The plan of the cases' workload: its last line holds the SHA-256 of `support_tests::WORKLOAD`,
+/// which the header of that workload's tape names.
 pub(super) const PLAN: &str = "run case\nobject_bytes 64 123 1883 63\nmetadata_bytes 48 48 48 0\n\
-                               concurrency 3\nsteady_s 2\nsaturation_s 1\n";
+                               concurrency 3\nsteady_s 2\nsaturation_s 1\n\
+                               workload_sha256 \
+                               082fe64b7cda4fa9d47114636d26eeeb3b52ddc9b2caed573eb4b52154ce8562\n";
 
 /// The keys of the load of the cases' workload, and the steady phase's requests at its rate.
 const LOADED: u64 = 12;
@@ -56,8 +62,18 @@ fn the_plan_s_reader_takes_the_one_text_of_a_plan_inside_its_bounds() {
         Ok(PLAN.to_owned())
     );
     let outside = |name: &str, bounds: &str| format!("{name} holds a value outside {bounds}");
-    let other = "the text is not the six lines of a plan as the tool writes them";
+    let other = "the text is not the seven lines of a plan as the tool writes them";
+    let digest = PLAN.trim_end().rsplit(' ').next().expect("a digest");
+    let line = format!("workload_sha256 {digest}\n");
+    let unformed = "workload_sha256 is not 64 lowercase hexadecimal digits";
     for (from, to, refusal) in [
+        (
+            line.as_str(),
+            "",
+            "the line workload_sha256 is absent or out of its place".to_owned(),
+        ),
+        (digest, &digest[..63], unformed.to_owned()),
+        (digest, &digest.to_uppercase(), unformed.to_owned()),
         (
             "concurrency 3",
             "concurrency 0",
@@ -119,7 +135,7 @@ fn the_plan_s_reader_takes_the_one_text_of_a_plan_inside_its_bounds() {
 #[test]
 fn a_plan_holds_no_class_whose_buffer_one_allocation_of_the_target_cannot_take() {
     let on = |pointer_bits: u32, metadata: u64, body: u64| {
-        Plan::with_pointer_bits(pointer_bits, "case", &[64, body], &[48, metadata], 3, 2, 1)
+        Plan::classes(pointer_bits, &[64, body], &[48, metadata])
     };
     let refused = Err(
         "a class's metadata and body are more bytes than one allocation of the target takes"
@@ -137,13 +153,11 @@ fn a_plan_holds_no_class_whose_buffer_one_allocation_of_the_target_cannot_take()
     // count above the build's own reads as the build's.
     #[cfg(target_pointer_width = "64")]
     {
-        let largest = |plan: Result<Plan, String>| plan.map(|plan| plan.sizes(1));
-        let both = Ok(Some((1 << 32, 1 << 32)));
-        assert_eq!(
-            largest(Plan::new("case", &[64, 1 << 32], &[48, 1 << 32], 3, 2, 1)),
-            both
-        );
-        assert_eq!(largest(on(u32::MAX, 1 << 32, 1 << 32)), both);
+        let digest = PLAN.trim_end().rsplit(' ').next().expect("a digest");
+        let plan = Plan::new("case", &[64, 1 << 32], &[48, 1 << 32], 3, 2, 1, digest);
+        assert_eq!(plan.map(|plan| plan.sizes(1)), Ok(Some((1 << 32, 1 << 32))));
+        let both = Ok((vec![64, 1 << 32], vec![48, 1 << 32]));
+        assert_eq!(on(u32::MAX, 1 << 32, 1 << 32), both);
     }
 }
 
@@ -252,7 +266,54 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
     let row = "a row outside the form of its section";
     let no_row = "no row of a tape";
     let no_header = "line 1: no header of a tape of form 1";
+    // Another digest of the header's form: the header's own with its first digit changed.
+    let first = if digest.starts_with('0') { "1" } else { "0" };
+    let another = format!("{first}{}", &digest[1..]);
+    let load = "{\"section\":\"load\",\"rows\":12}";
     for (what, text, refusal) in [
+        (
+            "another workload digest than the plan's",
+            written(digest, &another),
+            "line 1: the header names another workload digest than the plan's",
+        ),
+        (
+            "a row with a value behind its fifth",
+            written("[null,\"fill\",1,1,1]", "[null,\"fill\",1,1,1,1]"),
+            no_row,
+        ),
+        (
+            "a byte behind the header's close",
+            written(&format!("{digest}\"}}\n"), &format!("{digest}\"}} \n")),
+            no_header,
+        ),
+        (
+            "a load row with a number as its offset",
+            written("[null,\"fill\",1,", "[0,\"fill\",1,"),
+            row,
+        ),
+        (
+            "a kind with an upper-case letter",
+            written("\"kind\":\"io2\"", "\"kind\":\"Io2\""),
+            no_header,
+        ),
+        (
+            "a kind of 33 bytes",
+            written(
+                "\"kind\":\"io2\"",
+                &format!("\"kind\":\"{}\"", "k".repeat(33)),
+            ),
+            no_header,
+        ),
+        (
+            "a digest with an upper-case digit",
+            written(digest, &digest.to_uppercase()),
+            no_header,
+        ),
+        (
+            "a space behind a section's opening line",
+            written(&format!("{load}\n"), &format!("{load} \n")),
+            "no opening of section load",
+        ),
         (
             "an open row at another offset than its place gives",
             written("[33333,\"get\",", "[33334,\"get\","),

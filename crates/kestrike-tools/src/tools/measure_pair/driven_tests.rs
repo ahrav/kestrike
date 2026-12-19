@@ -3,7 +3,7 @@
 use super::*;
 
 /// The fixture lines of form 2, with `H` in the place of the workload file's digest.
-const FIXTURE: &str = r#"{"form":2,"kind":"io2","seed":1,"workload_sha256":"H","run":"fixture","members":{},"zero_unix_us":0}
+const FIXTURE: &str = r#"{"form":2,"kind":"io2","seed":1,"workload_sha256":"H","run":"fixture","members":{},"zero_unix_us":0,"debug_assertions":false}
 {"phase":"load","begin_us":0}
 [0,0,40,"fill",0,8192,"acked",null,0,0]
 {"phase":"load","end_us":50}
@@ -61,6 +61,7 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
         workload_sha256: "ab".repeat(32),
         members: Vec::new(),
         zero_unix_us: 0,
+        debug_assertions: false,
         spans: vec![
             span(2, 0, 50, vec![row([0, 0, 0, 40], true, 0, Outcome::Acked)]),
             span(5, 100, 2000, steady),
@@ -86,6 +87,9 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
     let wide = fixture().replace("\"members\":{}", &format!("\"members\":{{\"{long}\":7}}"));
     let wide = read(wide.as_bytes()).expect("a header past a row's bound and inside its own reads");
     assert_eq!(wide.members, [(long, 7)]);
+    let debug = fixture().replace("\"debug_assertions\":false}", "\"debug_assertions\":true}");
+    let debug = read(debug.as_bytes()).expect("a header of a driver with debug assertions reads");
+    assert!(debug.debug_assertions);
     let unowned = fixture().replace(",1800,0]", ",1800,null]");
     let unowned = read(unowned.as_bytes()).expect("a row with no owner reads");
     assert_eq!(unowned.spans[1].entries[2].owner, None);
@@ -113,7 +117,9 @@ const LOAD_ROW: &str = "[0,0,40,\"fill\",0,8192,\"acked\",null,0,0]";
 /// the form's in the header, in a phase line and in the closing line, a closing line ahead of
 /// the third phase's end, inside an open phase and behind two closed ones, a `failed` line
 /// whose phase or cause is outside the form's words or whose key or offset is no whole number,
-/// a header whose digest is no SHA-256 or whose `run` is no text, and a file with
+/// a header whose digest is no SHA-256 or whose `run` is no text, a header that holds no member
+/// `debug_assertions`, under that name, or holds it as another value than a boolean, and a file
+/// with
 /// no final line feed. A file that ends ahead of its closing line is refused with no line
 /// number.
 #[test]
@@ -186,13 +192,13 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
             "line 11: is no row of the phase saturation in form 2".to_owned(),
         ),
         (
-            "\"zero_unix_us\":0}",
-            "\"zero_unix_us\":0.5}",
+            "\"zero_unix_us\":0,",
+            "\"zero_unix_us\":0.5,",
             "line 1: is no header of form 2".to_owned(),
         ),
         (
-            "\"zero_unix_us\":0}",
-            "\"zero_unix_us\":null}",
+            "\"zero_unix_us\":0,",
+            "\"zero_unix_us\":null,",
             "line 1: is no header of form 2".to_owned(),
         ),
         (
@@ -211,8 +217,28 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
             format!("line 8: {steady}"),
         ),
         (
-            "\"zero_unix_us\":0}",
-            "\"zero_unix_us\":0,\"spare\":0}",
+            "\"debug_assertions\":false}",
+            "\"debug_assertions\":false,\"spare\":0}",
+            "line 1: is no header of form 2".to_owned(),
+        ),
+        (
+            ",\"debug_assertions\":false}",
+            "}",
+            "line 1: is a header that holds no member debug_assertions".to_owned(),
+        ),
+        (
+            "\"debug_assertions\":false}",
+            "\"debug_assertion\":false}",
+            "line 1: is a header that holds no member debug_assertions".to_owned(),
+        ),
+        (
+            "\"debug_assertions\":false}",
+            "\"debug_assertions\":0}",
+            "line 1: is no header of form 2".to_owned(),
+        ),
+        (
+            "\"debug_assertions\":false}",
+            "\"debug_assertions\":\"false\"}",
             "line 1: is no header of form 2".to_owned(),
         ),
         (

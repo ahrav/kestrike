@@ -41,15 +41,26 @@
 //! size are one record size, whose rows and weights are taken together. A rate part's row is intended at its
 //! start, so its start is its end less its latency.
 //!
+//! The bound by count does not hold the slot time a lost exchange takes. The raw wire case ends an exchange as
+//! lost [`LOST_US`] behind its send, and the exchange holds one of the part's `depth` slots for that time: a
+//! part can pass the bound by count with most of its slot time held by a few lost exchanges, and its rate is
+//! then the rate of the slots that were left. So a throughput row also prints no line where the lost exchanges
+//! of the wire's rate part at depth `concurrency` held more than [`LOST_SLOT_SHARE`] of the part's slot time:
+//! the slot time is the part's depth times its span, and each lost row holds [`LOST_US`] from its start, cut at
+//! the span's end. A part at the bound gives its line. The note names the slot time the lost exchanges held
+//! and the slot time allowed. The volume's parts hold no such bound: a failed device command ends as it
+//! completes and holds its queue entry for no set time.
+//!
 //! A latency runs from a row's intended send to its end. A row whose outcome is not `ok` counts for no line, and
 //! a note counts such rows. A line has no value, and a note names the cause in its place, where a class the line
 //! counts on the volume has no counting row on the wire, where more than one in a thousand of its operations
 //! on a side ended otherwise, where the volume's counting rows of the line are too
 //! few for a value with both ranks of the interval, where a rate part at depth `concurrency` does not hold the
-//! bound by record size, or where either file's part at depth `concurrency` holds no
+//! bound by record size, where the lost exchanges of the wire's rate part at that depth held more of its slot
+//! time than the bound allows, or where either file's part at depth `concurrency` holds no
 //! counting row that ends inside the span.
 
-use super::raw::{Part, Raw, Sample, Which, saturation_us};
+use super::raw::{LOST_US, Part, Raw, Sample, Which, saturation_us};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Unit, Verdict};
 use crate::measure::workload::Workload;
@@ -66,6 +77,10 @@ pub const ROWS: [&str; 7] = [
 ];
 
 const MICROS: u128 = 1_000_000;
+
+/// The most of a wire rate part's slot time that its lost exchanges hold under a throughput line, as a numerator
+/// and a denominator: 0.05. It is a working value of the kind's measurement.
+pub const LOST_SLOT_SHARE: (u128, u128) = (1, 20);
 
 /// The latencies, in ascending order, of the counting rows of `part` that `above` and `counts` select. `above`
 /// selects the operation: `true` the write or the fill, which the open part gives a key above the population,
@@ -248,6 +263,34 @@ pub fn stands(counts: &[[usize; 2]], weights: &[u64], bodies: &[u64]) -> bool {
     sized(counts, weights, bodies).iter().all(held)
 }
 
+/// The slot time of the wire's rate `part` over its first `window_us` microseconds, the span in which the raw
+/// wire case holds it at its depth, and ahead of it the slot time its lost exchanges held there, both in
+/// microseconds. The slot time is the part's depth times the window. A lost row holds [`LOST_US`] from its
+/// start, the time the case waits before it ends an exchange as lost, cut at the window's end: the row's own
+/// end stands at or behind that time, at the turn that found the loss, so the figure is the least slot time
+/// the lost exchanges held. A rate part's row is intended at its start, so a row started at its end less its
+/// latency.
+///
+/// # Panics
+///
+/// Where overflow checks are on, if a row is intended ahead of the part's begin; an accepted file holds none.
+pub fn lost_slots(part: &Part, window_us: u64) -> (u128, u128) {
+    let lost = part.samples().iter().filter(|sample| !sample.ok());
+    let held = lost.map(|sample| {
+        let offset_us = sample.end_us() - sample.latency_us() - part.begin_us();
+        u128::from(LOST_US.min(window_us.saturating_sub(offset_us)))
+    });
+    (held.sum(), u128::from(part.depth()) * u128::from(window_us))
+}
+
+/// Whether the lost exchanges of a wire rate part held more of its slot time than a throughput line allows:
+/// `lost` of `slots` microseconds, as [`lost_slots`] gives them, against [`LOST_SLOT_SHARE`]. Both products
+/// stand in 128 bits: a part holds at most `bounds::COUNT_MAX` rows of [`LOST_US`] each.
+pub fn lost_over(lost: u128, slots: u128) -> bool {
+    let (share, of) = LOST_SLOT_SHARE;
+    lost * of > slots.saturating_mul(share)
+}
+
 /// Holds the two files of a ceiling run to their places, ahead of any figure read from them.
 ///
 /// # Panics
@@ -379,6 +422,19 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
             })
         };
         let causes: Vec<String> = [volume, wire].into_iter().filter_map(broken).collect();
+        // The second bound, of the wire's part alone: the slot time its lost exchanges held.
+        let part = wire.rate(above);
+        let (lost, slots) = lost_slots(part, window_us);
+        let held = lost_over(lost, slots).then(|| {
+            let (share, of) = LOST_SLOT_SHARE;
+            format!(
+                "the lost exchanges of the wire's part {} held {lost} microseconds of its slot time inside \
+                 its saturation_s, above the {} allowed of {slots}",
+                part.name(),
+                slots * share / of
+            )
+        });
+        let causes: Vec<String> = causes.into_iter().chain(held).collect();
         if !causes.is_empty() {
             notes.push(format!("{name}: no line: {}", causes.join("; ")));
             continue;

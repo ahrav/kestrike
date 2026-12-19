@@ -30,12 +30,25 @@
 //! sample, with no rank on one side of the interval or, for a throughput row under its bound,
 //! over a phase that spans no time gives a note and no line. Through the command only the load
 //! phase reaches the note of a span of no time: `schedule::held` refuses a saturation phase
-//! that spans less than `saturation_s`. The hit gate's file, whose GETs all stand in one steady
+//! that spans less than `saturation_s`.
+//!
+//! A throughput row also stands on its phase's width. A closed loop holds the workload file's
+//! `concurrency` requests in flight, and a phase that ran under that width, as one whose
+//! client admitted one request at a time, gives the rate of a narrower run under the kind's
+//! name. The phase's mean count of requests in flight is the sum of each row's end less its
+//! start, over every row of the phase, divided by the phase's span, the span its rate divides
+//! by. Where that mean is under 0.95 of the `concurrency`, as [`WIDTH_HELD`] states it, the row gives a note
+//! with the mean and no line; a mean at the bound gives the line. The steady phase's count in
+//! flight follows from its offered rate, and no latency row reads it.
+//!
+//! A driver's file whose header states `debug_assertions` as `true` gives no line of either
+//! kind and one note: the driver ran with debug assertions, and its lines are no lines of the
+//! kind. The hit gate's file, whose GETs all stand in one steady
 //! phase, gives the four hit-latency rows alone.
 
 use std::collections::BTreeMap;
 
-use super::run::{Form, Request, Run, Stage};
+use super::run::{Form, Request, Run, Stage, mean};
 use crate::measure::bounds::{self, COUNT_MAX, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Unit, Verdict};
 use crate::measure::samples::Outcome;
@@ -54,6 +67,15 @@ pub(super) static ROWS: [&str; 7] = [
 ];
 
 const MICROS: u128 = 1_000_000;
+
+/// The least share of the workload file's `concurrency` that a closed phase's mean count of
+/// requests in flight holds for its throughput line, as a numerator and a denominator: 0.95.
+/// It is a working value of the kind's measurement.
+pub(super) const WIDTH_HELD: (u128, u128) = (19, 20);
+
+/// The one note of a driver's file whose header states `debug_assertions` as `true`.
+const REHEARSAL: &str = "the driver ran with debug assertions, and its lines are no lines of \
+                         the kind: the file gives no latency line and no throughput line";
 
 struct Figures {
     lines: Vec<Line>,
@@ -121,6 +143,13 @@ pub(super) fn tallies(workload: &Workload, run: &Run) -> [Tally; 3] {
 /// A latency row that counts more samples than [`COUNT_MAX`].
 pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
     let [p50, p90, p99, large_p99, fill_p99, hit_rate, fill_rate] = ROWS;
+    if let Form::Driven {
+        debug_assertions: true,
+    } = run.form
+    {
+        let note = vec![REHEARSAL.to_owned()];
+        return Ok(Verdict::new(workload.kind(), &ROWS, Vec::new(), note));
+    }
     let uncounted = run.requests.iter().filter(|request| !request.counts());
     let uncounted = uncounted.count();
     let mut figures = Figures {
@@ -134,7 +163,7 @@ pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
     figures.row(&[(large_p99, P99)], large)?;
     let rows: &'static [&'static str] = match run.form {
         Form::Gate { .. } => &ROWS[..4],
-        Form::Driven => {
+        Form::Driven { .. } => {
             figures.row(&[(fill_p99, P99)], fills)?;
             figures.throughput(hit_rate, workload, run, Stage::Saturation, Outcome::Hit);
             figures.throughput(fill_rate, workload, run, Stage::Load, Outcome::Acked);
@@ -222,9 +251,11 @@ impl Figures {
     }
 
     /// The line of `name` over the requests that the phase `stage` started, where each record
-    /// size of positive weight holds one or more and at most one in a thousand of each record
-    /// size's ended otherwise than as `outcome`; a note with the counts by record size past
-    /// that bound, and a note for a phase under it that spans no time.
+    /// size of positive weight holds one or more, at most one in a thousand of each record
+    /// size's ended otherwise than as `outcome`, and the phase's mean count of requests in
+    /// flight is at or above [`WIDTH_HELD`] of the workload file's `concurrency`; a note with
+    /// the counts by record size past the first bound, a note for a phase under it that spans
+    /// no time, and a note with the mean for a phase under its width.
     fn throughput(
         &mut self,
         name: &'static str,
@@ -269,6 +300,20 @@ impl Figures {
             self.notes.push(note);
             return;
         };
+        // The two sides of the bound in 128 bits: 20 times the microseconds in flight against
+        // 19 times the concurrency times the span. A product past the type reads as its top.
+        let (flown, width) = (run.flown_us(stage), u128::from(workload.concurrency()));
+        let (share, of) = WIDTH_HELD;
+        if flown.saturating_mul(of) < (share * width).saturating_mul(span) {
+            // The span is above 0 here, so both means have a text.
+            let [held, least] = [(flown, span), (share * width, of)]
+                .map(|(over, by)| mean(over, by).unwrap_or_default());
+            self.notes.push(format!(
+                "{name}: phase {word} held a mean of {held} requests in flight, under the \
+                 {least} that the workload file's concurrency of {width} asks"
+            ));
+            return;
+        }
         let mut parts = [0u128; 10];
         for request in counted {
             let offset = u128::from(request.end_us - begin_us);

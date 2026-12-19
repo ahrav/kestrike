@@ -94,7 +94,7 @@ fn a_fill_answered_busy_is_offered_again_with_the_request_and_the_content_of_its
     assert_ne!(first, second, "the selector's two answers name two keys");
     let mut client = Once::default();
     let mut out = Vec::new();
-    let ended = driver::drive(&mut client, &tape, &mut out);
+    let ended = driver::drive(&mut client, &tape, false, &mut out);
     assert!(ended.is_ok(), "{ended:?}");
     let [(busy, bytes), (admitted, again)] = client.offered.as_slice() else {
         panic!("{} PUTs behind the load", client.offered.len());

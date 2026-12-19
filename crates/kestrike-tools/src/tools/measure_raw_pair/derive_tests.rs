@@ -2,8 +2,8 @@
 //! from the fixture's own layout, with `low <= value <= high`.
 
 use super::{
-    ROWS, derive, large, latencies, over_bound, quantile, ranked, rate, sized, slower, stands,
-    started,
+    ROWS, derive, large, latencies, lost_slots, over_bound, quantile, ranked, rate, sized, slower,
+    stands, started,
 };
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Verdict};
@@ -168,6 +168,16 @@ fn unheld(file: &str, part: &str, counts: [[usize; 2]; 4]) -> String {
          otherwise, where a record size of positive weight holds no such row or more than one in a thousand \
          of a record size's ended otherwise",
         by_size.join(", ")
+    )
+}
+
+/// The words of a throughput line's note where the lost exchanges of the wire's part `part` held `held`
+/// microseconds of its `slots` of slot time, above the twentieth of them that a line allows.
+fn overheld(part: &str, held: u64, slots: u64) -> String {
+    format!(
+        "the lost exchanges of the wire's part {part} held {held} microseconds of its slot time inside its \
+         saturation_s, above the {} allowed of {slots}",
+        slots / 20
     )
 }
 
@@ -471,7 +481,7 @@ fn ended((failed, read): (u64, u64), (lost, sent): (u64, u64), ops: [&str; 2]) -
 /// hits is lost, stands. With the fills of class 0 lost, the fill line has no transport for that class and
 /// more than one in a thousand of its fills lost, and its note names both; with every row of the open part
 /// lost no latency line is left; and with the four rows of the part at depth 4 lost the hit throughput has no
-/// line, by the bound by class.
+/// line, by the bound by class and by the slot time the four held, all of the part's.
 #[test]
 fn a_lost_row_of_the_wire_counts_for_no_median_and_one_in_a_thousand_keeps_the_line() {
     let (volume, whole) = fixture();
@@ -555,8 +565,9 @@ fn a_lost_row_of_the_wire_counts_for_no_median_and_one_in_a_thousand_keeps_the_l
         verdict.notes()[..3],
         [
             format!(
-                "hit-throughput: no line: {}",
-                unheld("wire", "hit", [[1, 1], [1, 1], [0, 0], [2, 2]])
+                "hit-throughput: no line: {}; {}",
+                unheld("wire", "hit", [[1, 1], [1, 1], [0, 0], [2, 2]]),
+                overheld("hit", 4_000_000, 4_000_000)
             )
             .as_str(),
             "volume: rows that are error count for no measure: open 0, read-1 0, read 0, write-1 0, write 0",
@@ -880,7 +891,8 @@ fn the_bound_on_a_throughput_line_holds_class_by_class() {
 /// The bound on a throughput line holds by class for each rate part the line reads, the volume's and the
 /// wire's at depth 4. With the first read of the volume's part failed, one of its class's rows among the
 /// part's 1,000, `hit-throughput` has no line and a note with the part's counts by class; with the first hit
-/// of the wire's part lost it has none either; with both, the note names both parts, the volume's first. The
+/// of the wire's part lost it has none either, and the note names the slot time that hit held behind the
+/// counts; with both, the note names both parts, the volume's first. The
 /// other six lines stand as the fixture's. The first write and the first fill do the same to
 /// `fill-throughput`. Four hits alone that all ended well, of three of the four classes, leave
 /// `hit-throughput` out as well: a class of positive weight holds no row.
@@ -909,7 +921,10 @@ fn a_throughput_line_is_left_out_where_a_rate_part_breaks_the_bound_by_class() {
     ] {
         let others: Vec<_> = whole.iter().filter(|(name, _)| *name != row).collect();
         let on_volume = unheld("volume", device, first(section, reads));
+        // The wire's lost row holds one of the part's four slots through its one second, above the twentieth
+        // of the slot time a line allows, so its part breaks both bounds.
         let on_wire = unheld("wire", transport, first(section, hits));
+        let on_wire = format!("{on_wire}; {}", overheld(transport, 1_000_000, 4_000_000));
         let (device, transport) = (
             failed(Which::Volume, device),
             failed(Which::Wire, transport),
@@ -1018,6 +1033,103 @@ fn a_part_that_holds_the_bound_and_ends_no_row_inside_its_span_gives_no_line() {
         "hit-throughput: a part at depth concurrency holds no counting row that ends in its saturation_s"
     );
     assert_eq!(verdict.notes().len(), 3);
+}
+
+/// The wire's fixture file of seed 3 for the workload of depth 8 whose rate parts span six seconds, with
+/// other rows in its part `hit`: one lost exchange for each of `lost`, started that many microseconds behind
+/// the part's begin and ended a second later, and 63,000 quick ones, seven at a time for 100 microseconds
+/// each, through 900,000 microseconds from 8 microseconds behind the span's fifth second. The rows stand in
+/// the order of their starts and take the classes of the tape's section in that order. A lost row that ends
+/// behind the span closes the part at its end, and every part behind it stands that much later.
+pub(crate) fn lossy(lost: &[u64]) -> String {
+    let text = samples_at(Which::Wire, 3, (8, 6));
+    let place = |head: &str| text.lines().position(|line| line.starts_with(head));
+    let at = place("{\"part\":\"hit\",\"depth\":8,\"begin_us\":").expect("the part's opening line");
+    let closed = place("{\"part\":\"hit\",\"end_us\":").expect("the part's closing line");
+    let begin = text.lines().nth(at).and_then(|line| line.rsplit_once(':'));
+    let begin: u64 = begin.unwrap().1.trim_end_matches('}').parse().unwrap();
+    // The fixture's part cycles through the 64 rows of the tape's section, so its first 64 rows name them.
+    let named = text.lines().skip(at + 1).take(64);
+    let classes: Vec<&str> = named.filter_map(|line| line.split(',').nth(4)).collect();
+    assert_eq!(
+        classes.len(),
+        64,
+        "the part holds a row for each row of the section"
+    );
+    let lost = lost.iter().map(|start| (*start, start + LOST_US, "lost"));
+    let mut rows: Vec<(u64, u64, &str)> = lost.collect();
+    for turn in 0..9_000 {
+        let start = 5_000_008 + turn * 100;
+        rows.extend([(start, start + 100, "ok"); 7]);
+    }
+    rows.sort_by_key(|(start, ..)| *start);
+    let over = rows.iter().map(|(_, end, _)| end.saturating_sub(6_000_000));
+    let over = over.max().unwrap_or(0);
+    let kept = text.lines().take(at + 1);
+    let mut made: String = kept.map(|line| format!("{line}\n")).collect();
+    for (row, (start, end, outcome)) in rows.iter().enumerate() {
+        let (start, end, class) = (begin + start, begin + end, classes[row % 64]);
+        made.push_str(&format!(
+            "[{start},{start},{end},\"hit\",{class},\"{outcome}\"]\n"
+        ));
+    }
+    let behind = text.lines().skip(closed);
+    made.extend(behind.map(|line| later(line, over) + "\n"));
+    made
+}
+
+/// The bound by count does not hold the slot time of a lost exchange, which keeps one of the part's slots for
+/// the wire case's loss time of a second. At depth 8 over a span of six seconds the part's slot time is
+/// 48,000,000 microseconds, and a throughput line allows the lost exchanges a twentieth of it, 2,400,000.
+///
+/// Forty lost exchanges, eight at a time through the span's first five seconds, hold 40,000,000 microseconds.
+/// The 63,000 quick hits of the sixth second keep each record size's lost rows under one in a thousand, so
+/// the bound by count passes the part, and its rate would stand as the kind's ceiling: `hit-throughput`
+/// prints no line, its note names the lost and the allowed slot time, and `fill-throughput` stands. The
+/// lossless control prints both lines. So does a part at the bound: two lost exchanges inside the span and a
+/// third that starts 400,000 microseconds ahead of the span's end, which holds that much of it. With that
+/// third started a microsecond sooner the part holds 2,400,001 microseconds and prints no line.
+#[test]
+fn a_throughput_line_is_left_out_where_lost_exchanges_held_more_than_a_twentieth_of_the_slots() {
+    let workload = workload_at(8, 6);
+    let (window_us, slots) = (6_000_000, 48_000_000);
+    let volume = samples_at(Which::Volume, 3, (8, 6));
+    let volume = read_for(Which::Volume, &volume, &workload).expect("the volume's file reads");
+    let derived = |lost: &[u64]| {
+        let wire = read_for(Which::Wire, &lossy(lost), &workload).expect("the wire's file reads");
+        let part = wire.rate(false);
+        let counts = started(part, 4, window_us);
+        assert!(
+            stands(&counts, &[1; 4], &BODIES),
+            "the bound by count: {counts:?}"
+        );
+        let verdict = derive(&workload, &volume, &wire);
+        let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
+        (
+            lost_slots(part, window_us),
+            names,
+            verdict.notes()[0].clone(),
+        )
+    };
+    let left_out = |held: u64| {
+        format!(
+            "hit-throughput: no line: {}",
+            overheld("hit", held, 48_000_000)
+        )
+    };
+    let others = [&ROWS[..5], &ROWS[6..]].concat();
+    let rounds = (0..5).flat_map(|round| (0..8).map(move |slot| round * LOST_US + slot));
+    let forty: Vec<u64> = rounds.collect();
+    assert_eq!(
+        derived(&forty),
+        ((40_000_000, slots), others.clone(), left_out(40_000_000))
+    );
+    let (held, names, _) = derived(&[]);
+    assert_eq!((held, names), ((0, slots), ROWS.to_vec()));
+    let (held, names, _) = derived(&[0, 1, 5_600_000]);
+    assert_eq!((held, names), ((2_400_000, slots), ROWS.to_vec()));
+    let above = derived(&[0, 1, 5_599_999]);
+    assert_eq!(above, ((2_400_001, slots), others, left_out(2_400_001)));
 }
 
 /// The derivation takes the volume's file first and the wire's second. With the two exchanged it would print

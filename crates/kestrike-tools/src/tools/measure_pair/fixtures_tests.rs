@@ -261,10 +261,19 @@ pub(crate) fn driver() -> Vec<String> {
 }
 
 /// The lines of a driver's samples file for [`WORKLOAD`] and `seed`, made from the workload's
-/// tape: each load fill acknowledged, four in flight; each steady GET of a key of the population
+/// tape, as a driver built without debug assertions writes one: each load fill acknowledged,
+/// four in flight; each steady GET of a key of the population
 /// a hit and every other one a miss with its acknowledged fill behind it, no two steady GETs of
 /// one latency; and 392 saturation hits, four in flight, that end inside a phase of exactly
 /// `saturation_s`.
+///
+/// Both closed phases hold the workload's concurrency of 4 by their mean count in flight, at or
+/// above the 3.8 a throughput line asks. The load holds four fills in flight from its begin to
+/// its end: the first four start at the begin, each later fill starts 10 microseconds behind
+/// the fill before it, where the fourth ahead of it ends 40 microseconds behind its own start,
+/// and the last four end together, where the phase closes, a mean of 4. A saturation GET starts
+/// 2,500 microseconds behind the GET before it and lasts 9,900, 100 short of the start of the
+/// fourth behind it: 392 GETs of 9,900 microseconds over one second, a mean of 3.88.
 pub(crate) fn driver_of(seed: u64) -> Vec<String> {
     driver_for(&workload(), seed)
 }
@@ -302,15 +311,19 @@ pub(crate) fn driver_for(workload: &Workload, seed: u64) -> Vec<String> {
     let digest = workload.sha256();
     let mut lines = vec![format!(
         "{{\"form\":2,\"kind\":\"io2\",\"seed\":{seed},\"workload_sha256\":\"{digest}\",\
-         \"run\":\"fixture\",\"members\":{{}},\"zero_unix_us\":1700000000000000}}"
+         \"run\":\"fixture\",\"members\":{{}},\"zero_unix_us\":1700000000000000,\
+         \"debug_assertions\":false}}"
     )];
     let (mut hits, mut compared, mut fills, mut read_back) = (0u64, 0u64, 0u64, 0u64);
 
     lines.push(phase("load", "begin", 0));
+    let loaded = sections[0].len() as u64;
+    let closes = (loaded - 1) * 10 + 40;
     for (i, (_, key, class)) in (0u64..).zip(&sections[0]) {
-        let start = i * 10;
+        let start = if i < 4 { 0 } else { i * 10 };
+        let end = if i + 4 < loaded { i * 10 + 40 } else { closes };
         lines.push(row(
-            [start, start, start, start + 40],
+            [start, start, start, end],
             "fill",
             *key,
             *class,
@@ -318,7 +331,7 @@ pub(crate) fn driver_for(workload: &Workload, seed: u64) -> Vec<String> {
         ));
         fills += 1;
     }
-    lines.push(phase("load", "end", 1_000));
+    lines.push(phase("load", "end", closes));
 
     let begin = 10_000;
     lines.push(phase("steady", "begin", begin));
@@ -364,7 +377,7 @@ pub(crate) fn driver_for(workload: &Workload, seed: u64) -> Vec<String> {
     for (j, (_, key, class)) in (0u64..392).zip(sections[2].iter().cycle()) {
         let start = begin + j * 2_500;
         lines.push(row(
-            [start, start, start, start + 8_000],
+            [start, start, start, start + 9_900],
             "get",
             *key,
             *class,
