@@ -52,6 +52,8 @@ pub(crate) struct Ran {
     pub(crate) opens: Vec<OpenRecord>,
     /// `drained` records counts of gets reported from the draining state for each phase whose timed loop ran, in execution order.
     pub(crate) drained: Vec<(&'static str, Drained)>,
+    /// `restart_wait_us` is the restart gate's wait in microseconds on a gated run: from the wait's opening reading, which follows the clean stop and the release of its storages, to the restart's first reading. It is `None` on an ungated run and on a run cut ahead of that first reading.
+    pub(crate) restart_wait_us: Option<u64>,
     pub(crate) cut: Option<Cut>,
 }
 
@@ -131,6 +133,7 @@ pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     opens: Vec<OpenRecord>,
     step: Option<&'r mut Step>,
     drained: Vec<(&'static str, Drained)>,
+    restart_wait_us: Option<u64>,
 }
 
 /// `Place::Held` names a descriptor that the bench keeps open on the admitted directory. Zeroings and opens resolve names through that descriptor.
@@ -359,7 +362,7 @@ impl Drop for Step {
     }
 }
 
-/// The worker writes `word\n` to `ready` and matches that line across reads from `go`, retaining trailing bytes for the next phase. `released` returns `step` if a look is pending at entry. It calls `reading` before requesting the write and after each `looked` call. A missing clock value yields `clock`; a value at or above `limit_us` yields `limit`. Each new look has a [`WATCH`] reply timeout. After a timeout, `released` waits for the same reply in `POLL` intervals. Each wait also uses the greater of [`FLOOR`] and the remaining time as an upper bound. After a partial match, zero progress, or a timeout, `released` calls `turn` once before `reading`. `Interrupted` and `WouldBlock` reads are zero progress. A complete match yields `Ok(())`; other read errors, write errors, `readable` errors, EOF, and mismatches yield `step`. An error from the following `reading` takes precedence over either result.
+/// The worker writes `word\n` to `ready` and matches that line across reads from `go`, retaining trailing bytes for the next phase. `released` returns `step` if a look is pending at entry. It calls `reading` before requesting the write and after each `looked` call. A missing clock value yields `clock`; a value at or above `limit_us` yields `limit`. Each new look has a [`WATCH`] reply timeout. After a timeout, `released` waits for the same reply in `POLL` intervals. Each wait also uses the greater of [`FLOOR`] and the remaining time as an upper bound. After a partial match, zero progress, or a timeout, `released` calls `turn` once before `reading`. `Interrupted` and `WouldBlock` reads are zero progress. A complete match yields `Ok` of the reading taken before the write, the wait's opening reading; other read errors, write errors, `readable` errors, EOF, and mismatches yield `step`. An error from the following `reading` takes precedence over either result.
 ///
 /// When less than [`FLOOR`] remains, `released` can request a reply timeout longer than the remaining time. Repeated zero-progress replies, as on a named pipe that no writer has opened, yield `limit` when `clock` reaches `limit_us`. The starter may read `word\n` from `ready` even after `released` returns an error.
 pub(crate) fn released(
@@ -367,18 +370,19 @@ pub(crate) fn released(
     word: &str,
     (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
     turn: &mut dyn FnMut(),
-) -> Result<(), Cut> {
+) -> Result<u64, Cut> {
     let line = format!("{word}\n").into_bytes();
     let whole = line.len();
     if step.look == Look::Owed {
         return Err(Cut::new("step"));
     }
-    let mut at = reading(clock, limit_us)?;
+    let opened_us = reading(clock, limit_us)?;
+    let mut at = opened_us;
     step.ask(Ask::Say(line))?;
     let mut heard = 0;
     let ended = loop {
         match step.looked(heard, until(Some(at), limit_us).max(FLOOR)) {
-            Ok(Some(got)) if heard + got == whole => break Ok(()),
+            Ok(Some(got)) if heard + got == whole => break Ok(opened_us),
             Ok(Some(got)) => heard += got,
             Ok(None) => {}
             Err(cut) => break Err(cut),
@@ -485,12 +489,12 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         reading(&mut self.clock, self.plan.limit_us)
     }
 
-    /// `waited` returns at once on the ungated path. On the gated path it holds the run at `word` until the starter releases it, reading the clock each turn.
-    fn waited(&mut self, word: &str, turn: &mut dyn FnMut()) -> Result<(), Cut> {
+    /// `waited` returns `None` at once on the ungated path. On the gated path it holds the run at `word` until the starter releases it, reading the clock each turn, and returns the wait's opening reading.
+    fn waited(&mut self, word: &str, turn: &mut dyn FnMut()) -> Result<Option<u64>, Cut> {
         let Some(step) = self.step.as_deref_mut() else {
-            return Ok(());
+            return Ok(None);
         };
-        released(step, word, (&mut self.clock, self.plan.limit_us), turn)
+        released(step, word, (&mut self.clock, self.plan.limit_us), turn).map(Some)
     }
 
     /// `stepped` waits at `word` with `tenure` open and steps the rig between looks; a cut stops the tenure.
@@ -506,7 +510,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let mut out = Vec::with_capacity(EVENTS);
         let (volume, _) = tenure.parts();
         let waited = self.waited(word, &mut || idle(rig, volume, &mut out));
-        live(rig, tenure, waited).map(|(tenure, ())| tenure)
+        live(rig, tenure, waited).map(|(tenure, _)| tenure)
     }
 
     fn open<'s, 'a, R: CellRig<'a>>(
@@ -724,8 +728,12 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         clean_stop(rig, tenure, &mut admitting(&mut self.clock, plan.limit_us))?;
         drop(storages);
 
-        self.waited("restart", &mut || {})?;
+        let stopped_us = self.waited("restart", &mut || {})?;
         let begin_us = self.now()?;
+        self.restart_wait_us = match stopped_us {
+            Some(at) => Some(begin_us.checked_sub(at).ok_or_else(|| Cut::new("clock"))?),
+            None => None,
+        };
         after(begin_us, plan.restart_span_s)?;
         let storages = Storages::default();
         let restart = Some(("restart", begin_us));
@@ -835,6 +843,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
             samples,
             opens,
             drained: Vec::new(),
+            restart_wait_us: None,
             cut: Some(Cut::new("concurrency")),
         };
     };
@@ -848,6 +857,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         opens,
         step,
         drained: Vec::new(),
+        restart_wait_us: None,
     };
     let cut = (runner.samples.header(tape.header(), &plan.run))
         .and_then(|()| ordered(bench, &mut runner))
@@ -856,6 +866,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         samples: runner.samples,
         opens: runner.opens,
         drained: runner.drained,
+        restart_wait_us: runner.restart_wait_us,
         cut,
     }
 }

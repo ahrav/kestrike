@@ -699,6 +699,8 @@ struct Record {
     opens: Vec<Value>,
     gets_reported_from_draining: Keyed<Drained>,
     #[serde(deserialize_with = "stated")]
+    restart_wait_us: Option<u64>,
+    #[serde(deserialize_with = "stated")]
     cut: Option<String>,
     #[serde(deserialize_with = "stated")]
     teardown: Option<String>,
