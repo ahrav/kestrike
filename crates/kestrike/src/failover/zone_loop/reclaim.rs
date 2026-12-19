@@ -443,7 +443,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             None => requested,
         };
         let at = tick.surveyed_us;
-        if at < requested.saturating_add(settle_us) {
+        if at.saturating_sub(requested) < settle_us {
             return (Verdict::Wait(Reason::Settling), None);
         }
         if !tick.fresh.contains_key(&volume) {
@@ -589,7 +589,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(requested) = self.fence_requested(witness, floor) else {
             return Fenced::Stop(Verdict::Wait(Reason::Settling));
         };
-        if at < requested.saturating_add(settle_us) {
+        if at.saturating_sub(requested) < settle_us {
             return Fenced::Stop(Verdict::Wait(Reason::Settling));
         }
         let Some(fencing) = self.fences.get_mut(&shard) else {

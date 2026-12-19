@@ -864,7 +864,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         self.forget(view, now_us);
         let settle_us = self.bounds.config().detach_settle_us;
-        let settling = |returned: u64| surveyed_us < returned.saturating_add(settle_us);
+        let settling = |returned: u64| surveyed_us.saturating_sub(returned) < settle_us;
         (self.detached).retain(|_, sent| sent.returned_us.is_none_or(settling));
         let mut ordered: Vec<&ShardView> = view.shards.iter().collect();
         ordered.sort_by_key(|shard| shard.shard);
