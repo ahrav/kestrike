@@ -80,6 +80,8 @@ pub(crate) mod identify_fixture;
 #[cfg(test)]
 mod identify_tests;
 #[cfg(test)]
+pub(crate) mod loss_pairing;
+#[cfg(test)]
 mod nic_held_return_tests;
 #[cfg(test)]
 mod nic_tests;
@@ -210,7 +212,7 @@ pub use spdk::connect;
 pub(crate) use spdk::{
     Call, Live, Scripted, bind_driver, calls, cell_cpus_of, isolated, on_detach, recorded_attach,
     scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_reserving,
-    scripted_silent, scripted_silent_at, scripted_table, withdraw_with,
+    scripted_silent, scripted_silent_over, scripted_table, withdraw_with,
 };
 pub use spdk::{
     DeviceClaim, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram,
