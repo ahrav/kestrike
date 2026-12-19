@@ -31,8 +31,8 @@ use crate::storage::warm_sim::{
     suffix_block, tenure_replacing,
 };
 use crate::storage::{
-    BufferArena, CaptureEntry, EngineBudget, INLINE_RECOVERY, IO_UNIT, MetadataOutcome, Operation,
-    PoolKind, Readiness, Storage, WorkBudget,
+    BufferArena, CaptureEntry, EngineBudget, IO_UNIT, MetadataOutcome, Operation, PoolKind,
+    Readiness, Storage, WorkBudget,
 };
 
 /// The bytes of object `n`: four metadata bytes, then a body of `fill`.
@@ -245,13 +245,9 @@ pub(crate) fn turns(control: &SimControl) -> impl FnMut() -> u64 {
     }
 }
 
-/// Runs `body` with the recovery helpers inline, so the bootstrap's ticks do not depend on thread timing.
-pub(crate) fn inline<R>(body: impl FnOnce() -> R) -> R {
-    let was = INLINE_RECOVERY.with(|inline| inline.replace(true));
-    let result = body();
-    INLINE_RECOVERY.with(|inline| inline.set(was));
-    result
-}
+/// Runs `body` with the recovery helpers inline, so the bootstrap's ticks do not depend on thread timing. The
+/// storage fixture's helper restores the flag's prior value when `body` returns or unwinds.
+pub(crate) use crate::storage::warm_sim::inline;
 
 fn resident_units(storage: &Storage<TestPlatform>) -> Vec<u64> {
     let mut facts = Vec::new();
@@ -671,7 +667,27 @@ fn unbrought_reading(
     let Err(unbrought) = brought else {
         panic!("the bring-up reached Live");
     };
-    let Unbrought { exit, custody, .. } = *unbrought;
+    let Unbrought {
+        exit,
+        custody,
+        cause,
+        ..
+    } = *unbrought;
+    // CAUSE-KEPT: a bring-up returns a typed cause for a refused volume attach alone, and the cause holds the
+    // error its fault's text shows; every other end short of `Live` returns none.
+    let attach = match &cause {
+        Some(crate::host::cause::Cause::Open(crate::storage::OpenReason::Attach(error))) => {
+            Some(Exit::Fault(format!("volume attach: {error:?}")))
+        }
+        Some(other) => panic!("the bring-up returned the cause {other:?}"),
+        None => None,
+    };
+    let refused = matches!(&exit, Exit::Fault(text) if text.starts_with("volume attach:"));
+    assert_eq!(attach.is_some(), refused, "{exit:?} {cause:?}");
+    assert!(
+        attach.is_none_or(|fault| fault == exit),
+        "{exit:?} {cause:?}"
+    );
     let (kind, outcome) = custody_reading(&custody);
     if kind == "driver" {
         assert_eq!(budget.used(), 0, "a returned driver charged nothing");
@@ -930,7 +946,7 @@ pub(crate) const EARLIER_ROOT: &[u8] = include_bytes!("../sim/fixtures/root-empt
 /// Rewrites `media`, written under the warm fixtures' records layout, as a volume an earlier build formatted holds
 /// the same units: every unit from the activation unit to the prefix's end moves down to unit 0, so slot `k` starts at
 /// unit `1 + k·S`, the prefix's last units read zero, and root A's `0x8003` root takes unit 0.
-fn earlier_format(media: &Media) {
+pub(crate) fn earlier_format(media: &Media) {
     let from = crate::failover::records::ACTIVATION_UNIT as usize * IO_UNIT;
     let end = crate::storage::warm_sim::layout().units as usize * IO_UNIT;
     let mut bytes = media.borrow_mut();
