@@ -2440,7 +2440,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if let Some(last) = self.last_poll_us {
             let gap = now_us.saturating_sub(last);
             let bucket = (gap.max(1).ilog2() as usize).min(POLL_GAP_BUCKETS - 1);
-            let first = self.report.poll_gaps == [0; POLL_GAP_BUCKETS];
+            // A positive count in `poll_gaps[bucket]` proves an earlier gap and short-circuits the full histogram comparison.
+            let first = self.report.poll_gaps[bucket] == 0
+                && self.report.poll_gaps == [0; POLL_GAP_BUCKETS];
             self.report.poll_gaps[bucket] += 1;
             if first || gap > self.report.poll_gap_max_us {
                 self.report.poll_gap_max_us = gap;
