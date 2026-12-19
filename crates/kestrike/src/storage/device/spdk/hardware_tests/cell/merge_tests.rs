@@ -3190,6 +3190,36 @@ fn input_refusal_beside(shape: &Value, workload: Option<&str>) -> Option<String>
 }
 
 #[test]
+fn a_nonzero_write_join_is_admitted_by_the_head_form_and_refused_by_the_start_form_at_the_input_check_and_the_merge()
+ {
+    let head = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let mut joined = shape("a", 0);
+    assert_eq!(joined["buffer_bytes"], 16_384, "premise: the golden shape's buffer");
+    joined["write_join"] = 16_384.into();
+    let checked = input_refusal(&joined);
+    let planned = "write_join: the start form joins no checkpoint units";
+    let refused_at_plan = checked.as_ref().is_some_and(|why| why.contains(planned));
+    assert_eq!(
+        (checked.is_none(), refused_at_plan),
+        (head, !head),
+        "the input check: {checked:?}"
+    );
+    let mut pair = Pair::golden();
+    set(&mut pair, 0, "shape", joined.clone());
+    set(&mut pair, 1, "shape", joined.clone());
+    let (exit, record) = pair.merged(None);
+    let other = "cell-record is not of the form the measure command writes";
+    match head {
+        true => assert_eq!((exit, &record["shape"]), (0, &joined), "{record}"),
+        false => {
+            let refusal = refused(&pair, None);
+            let named = refusal.starts_with("unit 1 ") && refusal.ends_with(other);
+            assert!(exit != 0 && named, "the merge: {exit} {refusal}");
+        }
+    }
+}
+
+#[test]
 fn a_write_join_the_input_check_refuses_is_refused_by_the_merge_and_one_of_four_units_merges() {
     super::binding::head_form! {
         let other = "cell-record is not of the form the measure command writes";
