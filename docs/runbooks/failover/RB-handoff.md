@@ -363,15 +363,18 @@
   while the gate reads `Held` with `resumed`, the target proof reads `TBD - BLOCKS EXECUTION`.
   Step 2's decision reads `Admitted`, and no report of the owner shows an entry whose `entries.exit.operation`
   reads that action's id: this step's record reads "new admission, no matching owner receipt observed".
-  A report shows that id for this action only in the owner's entry for the shard whose `entries.tenure` stands
-  at the action's tenure, `(g, 2E)` for step 2's `(g, E)`: the same id on another shard's entry or at another
+  Here and in the wait on the retry above, a report shows the id of step 2's action, or of its retry, for this
+  action only in the owner's entry for the shard whose `entries.tenure` stands at the action's tenure,
+  `(g, 2E)` for step 2's `(g, E)`: the same id on another shard's entry or at another
   tenure is no receipt of it. `Admitted` alone does not show that this decision admitted the action: a
   `Handoff` under an id the gate holds for the same shard and `(g, E)` reads `Admitted` with the action that
   id's first submission admitted, a released or an abandoned one included, and admits nothing new (`Decision`
   in `failover/rollout/gate.rs`). So where step 2's Evidence holds an earlier submission under the id that
   read `Admitted`, or one whose decision was not read, this step's record reads no new admission: record the
   decision as the gate's receipt of that submission, or as one that can be, and count the bound below from
-  the earlier submission.
+  the earlier submission. A receipt admits and sends nothing of its own: where the records of that earlier
+  submission show its action released or abandoned, no copy is in transit under this decision and the wait
+  below does not start.
   The decision shows the admission and nothing of a delivery: the action's first copy leaves on a later tick than
   its admission (LOGGED-FIRST in `failover/zone_loop/deploy.rs`) and only while `Gate::deliverable` holds
   (`failover/rollout/gate.rs`), and no read of this step tells a copy not yet sent from one in transit or from
@@ -392,16 +395,21 @@
   halts `progress-unverified` ([RB-wave](RB-wave.md) step 5), which shows no delivery either: escalate to
   `{escalation_owner}` there, and keep reading.
   Where that bound has passed since the admission with none of these ends read and the published `gate` pair
-  reads no such halt, escalate to `{escalation_owner}` all the same, with the last report read, the
-  shard-record read and the pair as read, and keep reading: the gate latches that halt only on an observed
-  tick of a rebuilt gate that holds no other halt and read no resume of the action (`Gate::action_halt` and
-  `Gate::latch` in `failover/rollout/gate.rs`).
+  reads no such halt or was not read, escalate to `{escalation_owner}` all the same, with the last report read,
+  the shard-record read and the pair as read or that it was not read, and keep reading: the gate latches that
+  halt only on an observed tick of a rebuilt gate that holds no other halt and read no resume of the action
+  (`Gate::action_halt` and `Gate::latch` in `failover/rollout/gate.rs`).
 - **Retry or reconcile:** none for the operator; the gate retries a resumed handoff once.
 - **Rollback or roll-forward:** a resumed owner serves at its tenure; the gate's retry or an `Abandon` settles the
   action.
 - **Evidence:** the status sequence, each status with the operation id it was read under; where no report
   showed the id of step 2's action, "new admission, no matching owner receipt observed", with the last report
   read and the shard-record read.
+  A report counts for this record as the Deviation counts it, by the owner's entry for the shard at the
+  action's tenure. Where the Deviation records the gate's receipt in place of a new admission, this record reads
+  so. Where the wait ended, the record names its end: the report that named the action's id or its retry's,
+  or the shard-record read at the later tenure. Behind the escalation past the progress bound it holds the
+  `gate` pair as read, or that it was not read.
 
 ### Step 4: Verify the target serves
 
