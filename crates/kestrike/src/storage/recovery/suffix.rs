@@ -474,6 +474,39 @@ impl SuffixLog {
         self.exhausted(self.region.0)
     }
 
+    /// `end_refusal` checks `last`, a record's last block, against the log's ends in this order: the tenure's bound
+    /// over `j` blocks, the capacity, the reserved end, and `uncertified` blocks past the certified end. When `last`
+    /// reaches multiple ends, the first end in the listed order determines the refusal.
+    fn end_refusal(&self, last: u64, uncertified: u64, j: u64) -> Option<SuffixRefusal> {
+        if last >= self.exhausted(j) {
+            return Some(SuffixRefusal::Exhausted);
+        }
+        if last >= self.capacity {
+            return Some(SuffixRefusal::Capacity);
+        }
+        if last >= self.reserved {
+            return Some(SuffixRefusal::Reserved);
+        }
+        if last >= self.certified.saturating_add(uncertified) {
+            return Some(SuffixRefusal::Uncertified);
+        }
+        None
+    }
+
+    /// A standing refusal guarantees that [`record`](Self::record) rejects every record while the log state holds.
+    /// A required log whose admission is closed returns `Closed`. For an open, required log, `standing_refusal`
+    /// returns the result of the end checks at the head. A record's last block lies at or past the head, so if an
+    /// end check rejects the head, `record` rejects every record at that check or an earlier one.
+    pub fn standing_refusal(&self) -> Option<SuffixRefusal> {
+        if !self.required {
+            return None;
+        }
+        let Some((limits, j)) = self.open else {
+            return Some(SuffixRefusal::Closed);
+        };
+        self.end_refusal(self.head, limits.uncertified, j)
+    }
+
     /// Whether the tenure should record a higher reserved end: the head is within `margin` blocks of it and the
     /// capacity admits more.
     pub fn needs_extension(&self, margin: u64) -> bool {
@@ -519,17 +552,8 @@ impl SuffixLog {
         // When the head plus the offset exceeds `u64::MAX`, the saturated value reaches or exceeds the tenure's
         // bound, so the append returns `Exhausted` (LSN-WITHIN-LIMIT).
         let last = self.head.saturating_add(offset as u64);
-        if last >= self.exhausted(j) {
-            return Err(SuffixRefusal::Exhausted);
-        }
-        if last >= self.capacity {
-            return Err(SuffixRefusal::Capacity);
-        }
-        if last >= self.reserved {
-            return Err(SuffixRefusal::Reserved);
-        }
-        if last >= self.certified.saturating_add(limits.uncertified) {
-            return Err(SuffixRefusal::Uncertified);
+        if let Some(refusal) = self.end_refusal(last, limits.uncertified, j) {
+            return Err(refusal);
         }
         if self.sealed.len() + 1 + offset > limits.queue_blocks && !unbounded_queue() {
             return Err(SuffixRefusal::Queue);

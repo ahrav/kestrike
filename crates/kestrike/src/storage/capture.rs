@@ -685,6 +685,16 @@ impl<P: Platform> Storage<P> {
         Ok(result)
     }
 
+    /// `suffix_refusal` returns the suffix log's
+    /// [standing refusal](super::recovery::suffix::SuffixLog::standing_refusal). It takes the `capture` mutex with
+    /// one nonblocking try and returns `None` if `live_pool()` returns `None` or `capture_lock()` reports
+    /// `GateError::Contended` or `GateError::Poisoned`.
+    pub(crate) fn suffix_refusal(&self) -> Option<super::recovery::suffix::SuffixRefusal> {
+        let pool = self.live_pool()?;
+        let capture = pool.capture_lock().ok()?;
+        capture.suffix.standing_refusal()
+    }
+
     /// The tenure's suffix backlog under one try of the `capture` mutex, with the oldest pending block aged at a
     /// platform clock sample taken under that guard only while a block is pending; `None` during finalization, when
     /// the try finds the mutex held or poisoned, or while the suffix log's own admission is closed, before the log

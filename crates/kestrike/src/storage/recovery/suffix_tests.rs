@@ -1775,3 +1775,99 @@ fn a_log_whose_suffix_starts_below_its_floor_is_placed_with_admission_closed() {
         }
     }
 }
+
+/// Whether `log` refuses an insert of one extent and an insert that spans blocks with `refusal` or with one that
+/// `record` checks ahead of it, leaving the log unchanged.
+fn refuses_each(log: &mut SuffixLog, refusal: SuffixRefusal) -> bool {
+    let order = [
+        SuffixRefusal::Closed,
+        SuffixRefusal::Body,
+        SuffixRefusal::Exhausted,
+        SuffixRefusal::Capacity,
+        SuffixRefusal::Reserved,
+        SuffixRefusal::Uncertified,
+    ];
+    let place = |refusal: SuffixRefusal| order.iter().position(|next| *next == refusal);
+    let before = format!("{log:?}");
+    let spanning = Record::Insert(wide(9, 64, 700));
+    let refused = [insert(8, 56), spanning].iter().all(|record| {
+        (log.append(0, record).err()).is_some_and(|met| place(met) <= place(refusal))
+    });
+    refused && format!("{log:?}") == before
+}
+
+#[test]
+fn a_standing_refusal_stands_while_the_head_lies_at_an_end_and_the_log_then_refuses_every_record() {
+    // A log whose tenure publishes with no record holds none, and a required log that never opened holds `Closed`.
+    let mut unopened = SuffixLog::default();
+    assert_eq!(unopened.standing_refusal(), None);
+    unopened.require();
+    assert_eq!(unopened.standing_refusal(), Some(SuffixRefusal::Closed));
+    assert!(refuses_each(&mut unopened, SuffixRefusal::Closed));
+    // The reserved end, then the tenure's bound: start 2 and three blocks, reserved to 4.
+    let mut log = opened((LIMITS, 3), (2, 4), 2);
+    assert_eq!(log.standing_refusal(), None);
+    log.append(0, &insert(0, 0)).unwrap();
+    log.seal_cut();
+    log.append(0, &insert(1, 8)).unwrap();
+    assert_eq!(
+        (log.head(), log.standing_refusal()),
+        (3, None),
+        "the open block at the head takes a further record"
+    );
+    log.append(0, &insert(2, 16)).unwrap();
+    log.seal_cut();
+    assert_eq!(
+        (log.head(), log.standing_refusal()),
+        (4, Some(SuffixRefusal::Reserved))
+    );
+    assert!(refuses_each(&mut log, SuffixRefusal::Reserved));
+    log.extend(10);
+    assert_eq!(log.standing_refusal(), None, "an extension lifts it");
+    log.append(0, &insert(3, 24)).unwrap();
+    log.seal_cut();
+    assert_eq!(
+        (log.head(), log.standing_refusal()),
+        (5, Some(SuffixRefusal::Exhausted))
+    );
+    assert!(refuses_each(&mut log, SuffixRefusal::Exhausted));
+    // The capacity below the tenure's bound: min(floor 2, start 5) and eight blocks end at 10, the bound at 13.
+    let roomy = SuffixLimits {
+        queue_blocks: 16,
+        ..LIMITS
+    };
+    let mut log = opened((roomy, 8), (5, 6), 2);
+    log.extend(10);
+    for lsn in 5..10 {
+        assert_eq!(log.standing_refusal(), None, "head {lsn}");
+        log.append(0, &insert(0, lsn)).unwrap();
+        log.seal_cut();
+    }
+    assert_eq!(log.standing_refusal(), Some(SuffixRefusal::Capacity));
+    assert!(refuses_each(&mut log, SuffixRefusal::Capacity));
+    log.covered(5);
+    log.extend(13);
+    assert_eq!(log.standing_refusal(), None, "a settled floor lifts it");
+    // Two blocks past the certified end: certified 4, the head at 6.
+    let short = SuffixLimits {
+        uncertified: 2,
+        queue_blocks: 8,
+        ..LIMITS
+    };
+    let mut log = opened((short, 20), (4, 20), 4);
+    for lsn in 4..6 {
+        assert_eq!(log.standing_refusal(), None, "head {lsn}");
+        log.append(0, &insert(0, lsn)).unwrap();
+        log.seal_cut();
+    }
+    assert_eq!(log.standing_refusal(), Some(SuffixRefusal::Uncertified));
+    assert!(refuses_each(&mut log, SuffixRefusal::Uncertified));
+    let (lsn, _) = take(&mut log).unwrap();
+    log.written(lsn);
+    log.certified(5);
+    assert_eq!(log.standing_refusal(), None, "a certify lifts it");
+    // A close leaves the log required, so its refusal stands as `Closed`.
+    log.close();
+    assert_eq!(log.standing_refusal(), Some(SuffixRefusal::Closed));
+    assert!(refuses_each(&mut log, SuffixRefusal::Closed));
+}

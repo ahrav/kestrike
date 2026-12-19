@@ -249,6 +249,8 @@ mod observe;
 #[cfg(test)]
 mod orphan_lease_tests;
 #[cfg(test)]
+mod owner_put_begin_suffix_tests;
+#[cfg(test)]
 mod owner_put_begin_unavailable_tests;
 #[cfg(test)]
 mod owner_turn_write_commands_tests;

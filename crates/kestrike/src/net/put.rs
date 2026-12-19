@@ -1,6 +1,7 @@
 //! The owner's PUT core bounds concurrent uploads by a global PUT cap and a per-peer PUT cap.
 //!
 //! - Coverage: with a fencing installed, a BEGIN starts an attempt only while [`Fencing::admits`] its key and version, and a ready FILL reaches the index insert only when the same check passes again just before it.
+//! - Suffix log: BEGIN returns `ObjectPressure` when `Storage::suffix_refusal` reports a standing refusal.
 //! - Conservation: `live` and each peer's count equal the live PUT records in the request table, active and draining, because `release` lowers them only when `requests.release` frees the record.
 //! - GET backlog: the request table counts active and draining GETs. The backlog check rejects a BEGIN with `RequestPressure` when the total reaches [`PutConfig::get_backlog`] and `2 * peers` times the issuing peer's count of them reaches `get_backlog` too. Rejection precedes allocation of a request slot, lane, or fill record. Existing PUTs continue, and a peer whose own count falls short passes this check whatever GETs the other peers hold.
 //! - Reserves: [`OwnerConfig`](super::owner::OwnerConfig) bounds `puts` by `request_slots - get_reserve` and `peer_puts` by `peer_requests - peer_get_reserve`. These caps include draining PUTs to preserve GET headroom; each retired request slot reduces that headroom by one.
@@ -1362,6 +1363,9 @@ impl<'m> PutCore<'m> {
         let version = begin_version(header);
         if coverage.is_some_and(|fencing| !fencing.admits(&header.key, version)) {
             return Err(BeginRefusal::Admission(Status::Contended));
+        }
+        if volume.storage().suffix_refusal().is_some() {
+            return Err(BeginRefusal::Admission(Status::ObjectPressure));
         }
         let attempt = volume
             .storage()
@@ -2804,7 +2808,8 @@ enum BeginRefusal {
     Live(LiveCause),
     Namespace(Refusal),
     Fill(BeginError),
-    /// The owner is closed to PUTs or the peer lacks a PUT permit.
+    /// The owner is closed to PUTs, the peer lacks a PUT permit, the coverage excludes the key's version, or the
+    /// suffix log holds a standing refusal.
     Admission(Status),
 }
 
