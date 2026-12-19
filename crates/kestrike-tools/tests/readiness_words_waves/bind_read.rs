@@ -738,15 +738,16 @@ const UTF_8_LOCALES: [&str; 3] = ["C.UTF-8", "en_US.UTF-8", "de_DE.UTF-8"];
 const SKIPPED_WITHOUT_A_UTF_8_LOCALE: &str = "skipped: the read under a caller's UTF-8 locale needs a host that has one of the case's \
      locales, and this host has none";
 
-/// The script sets the C locale for its scans and for the stages behind them, so the read prints the
-/// same lines and exits the same way whatever locale its caller has. Under a UTF-8 locale `sed` takes
-/// the two bytes of a character outside ASCII as one character and prints one `?` for them, `stat`
-/// can name a device's type in that locale's language, which the scan by device number does not look
-/// for, and a program's error for a file that is gone can read otherwise than the filter's two texts.
-/// The case reads each row of [`HOLDERS`] with `LC_ALL` set to each of [`UTF_8_LOCALES`] that the host
-/// has: a locale counts where `sed` under it prints one `?` for a character of two bytes. Where the host
-/// has none, the case prints [`SKIPPED_WITHOUT_A_UTF_8_LOCALE`] and reads no tree. A locale's row shows
-/// `stat`'s words only on a host whose `stat` is translated for it.
+/// The script sets the C locale for its scans and for the stages behind them, so a scan's lines and the
+/// errors its filter drops do not follow the locale of the script's caller. Without that setting, under
+/// a UTF-8 locale, `sed` takes the two bytes of a character outside ASCII as one character and prints
+/// one `?` for them, `stat` can name a device's type in that locale's language, which the scan by
+/// device number does not look for, and a program's error for a file that is gone can read otherwise
+/// than the filter's two texts. The case reads each row of [`HOLDERS`] with `LC_ALL` set to each of
+/// [`UTF_8_LOCALES`] that the host has, and expects of each row what the table's case expects with no
+/// locale set. A locale counts where `sed` under it prints one `?` for a character of two bytes. Where
+/// the host has none, the case prints [`SKIPPED_WITHOUT_A_UTF_8_LOCALE`] and reads no tree. A locale's
+/// row shows `stat`'s words only on a host whose `stat` is translated for it.
 #[test]
 fn the_bind_read_prints_the_same_lines_under_a_caller_s_utf_8_locale() {
     let one_character = r"printf '\302\233\n' | sed 's/[^ -~]/?/g'";
