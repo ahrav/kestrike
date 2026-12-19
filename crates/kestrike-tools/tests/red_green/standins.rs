@@ -26,7 +26,8 @@ use kestrike_tools::json::{self, Integer, Object, Value};
 use kestrike_tools::python::truthy;
 use kestrike_tools::text::Text;
 use rustix::process::{
-    DumpableBehavior, dumpable_behavior, getppid, getsid, set_dumpable_behavior,
+    DumpableBehavior, Pid, Signal, dumpable_behavior, getppid, getsid, kill_process_group,
+    set_dumpable_behavior,
 };
 
 use super::support::{
@@ -34,6 +35,7 @@ use super::support::{
     private_dir, read, restored, text, write,
 };
 use crate::fis_support::role_aws::{object, string};
+use crate::process_support::Pinned;
 use crate::restart::{
     Start, TOKEN, bounded_started, role_needs_its_token, shell_token, shell_word, started_again,
     started_by_shell, waitable, without_token_with,
@@ -693,6 +695,24 @@ fn direct(fx: &Fixture, program: &str, words: &[impl AsRef<OsStr>], input: Stdio
     ended(command)
 }
 
+/// `recorder_shell` is a start of `/bin/sh` with `text`, one of the recorder's two shell texts, for
+/// the leg `leg`: the shell's `$0` is this test executable, it runs in the fixture's state directory
+/// with the fixture's environment, which names the fixture's directory of starts in
+/// [`STANDIN_STARTS`], and it leads a process group of its own.
+fn recorder_shell(fx: &Fixture, text: &str, leg: &OsStr) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", text])
+        .arg(std::env::current_exe().expect("the test executable is known"))
+        .arg(leg)
+        .current_dir(&fx.state)
+        .env_clear()
+        .envs(fx.env.iter().cloned())
+        .env(STANDIN_STARTS, &fx.starts)
+        .process_group(0);
+    command
+}
+
 /// A role that fails an expectation of its own, here a plan that is no object, ends with exit 1 and
 /// its words on standard error alone. A result line of libtest's on its standard output, with
 /// libtest's exit 101, would read to the runner as a test that failed.
@@ -960,7 +980,9 @@ fn a_plan_value_that_does_not_hold_is_read_as_none() {
 /// A word that is the name of a case of this executable reaches its stand-in as a word and starts no
 /// case: here the test executable's stand-in runs the attempt of a test named as the `cargo` role is.
 /// libtest takes each word behind `--` for a case to run as well, so the word as it stands would start
-/// that role first, which would claim the stand-in's token and act in its place.
+/// that role first, which would claim the stand-in's token and act in its place. The recorder's shell
+/// text marks its leg as well: started for a leg that has the `cargo` role's name, the shell becomes
+/// the recorder, which records its parent for that leg, and no build is logged.
 #[test]
 fn a_word_that_names_a_case_reaches_its_stand_in_as_a_word() {
     let fx = Fixture::new();
@@ -974,29 +996,63 @@ fn a_word_that_names_a_case_reaches_its_stand_in_as_a_word() {
         done.shown()
     );
     assert_eq!(done.stderr, "", "{}", done.shown());
+    let mut shell = recorder_shell(&fx, &recorder_exec(), OsStr::new(CARGO_ROLE))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the shell starts");
+    let _guard = Pinned::child(&shell);
+    let record = fx.state.join(format!("{CARGO_ROLE}.standin"));
+    let begun = Instant::now();
+    while !record.exists() {
+        if let Some(status) = shell.try_wait().expect("the shell is polled") {
+            panic!("the shell ended with no record: {status}");
+        }
+        assert!(begun.elapsed() < WAIT, "no record inside {WAIT:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fx.build_legs(), Vec::<String>::new());
+    // The shell is unreaped here, so its id names the group it leads.
+    kill_process_group(Pid::from_child(&shell), Signal::KILL).expect("the shell's group ends");
+    shell.wait().expect("the recorder is reaped");
 }
 
 /// A stand-in refuses a word that holds a byte outside printable ASCII, with a line of its own on
 /// standard error and [`REFUSED_WORDS`], ahead of its token: the directory of starts stays empty. A
 /// word outside UTF-8 is such a word; handed on, it would end the start inside libtest with exit 101
-/// and no line on either stream.
+/// and no line on either stream. Each of the recorder's two shell texts refuses such a leg likewise.
 #[test]
 fn a_stand_in_refuses_a_word_outside_printable_ascii() {
     let fx = Fixture::new();
+    let refused = |what: String, done: Done| {
+        let shown = format!("{what}: {}", done.shown());
+        assert_eq!(done.code, REFUSED_WORDS, "{shown}");
+        assert_eq!(done.stdout, "", "{shown}");
+        assert_eq!(
+            done.stderr, "a stand-in takes words of printable ASCII alone\n",
+            "{shown}"
+        );
+        let starts = fs::read_dir(&fx.starts).expect("the starts list");
+        assert_eq!(starts.count(), 0, "{shown}");
+    };
     for word in [&b"a\xffb"[..], "caf\u{e9}".as_bytes(), b"a\tb"] {
         for program in ["kestrike", "cargo"] {
             let words = [OsStr::new("--exact"), OsStr::from_bytes(word)];
             let done = direct(&fx, program, &words, Stdio::null());
-            let shown = format!("{program} {word:?}: {}", done.shown());
-            assert_eq!(done.code, REFUSED_WORDS, "{shown}");
-            assert_eq!(done.stdout, "", "{shown}");
-            assert_eq!(
-                done.stderr, "a stand-in takes words of printable ASCII alone\n",
-                "{shown}"
-            );
-            let starts = fs::read_dir(&fx.starts).expect("the starts list");
-            assert_eq!(starts.count(), 0, "{shown}");
+            refused(format!("{program} {word:?}"), done);
         }
+    }
+    for (name, text) in [
+        ("recorder_child", recorder_child()),
+        ("recorder_exec", recorder_exec()),
+    ] {
+        let mut shell = recorder_shell(&fx, &text, OsStr::from_bytes(b"a\xffb"));
+        shell
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        refused(name.to_owned(), ended(shell));
     }
 }
 
