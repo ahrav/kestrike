@@ -657,7 +657,10 @@ running job's group and starts no further job. The writer reads the record a las
 that the traces differ and ahead of its first install: a signal recorded by then publishes no trace and
 the writer exits with 128 plus the signal's number, and a run past that read publishes every trace or
 exits 1 by its own error. A start whose child the kernel holds past the SIGKILL is reported ten seconds
-later as a start that stayed out. With `--timeout 0` each job stays in
+later as a start that stayed out. Each start carries a permit that one read takes. The writer reads it
+as it cuts the start: where that read takes the permit, a child that the start forks later ends at its
+permit, ahead of its search, and the writer reports `its permit is taken, so it starts no Quint`.
+With `--timeout 0` each job stays in
 the writer's process group and the writer keeps the signals' dispositions, so the caller that owns the
 deadline stops the jobs with a signal to the writer's group.
 

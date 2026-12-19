@@ -20,7 +20,9 @@ use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(target_os = "linux")]
+use std::process::Command;
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
@@ -436,7 +438,7 @@ impl Job<'_> {
 
 #[cfg(target_os = "linux")]
 fn permit() -> io::Result<std::os::fd::OwnedFd> {
-    use std::os::fd::FromRawFd;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     // SAFETY: `eventfd` takes two integers and touches no memory of the caller.
     let made = unsafe { libc::eventfd(1, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
@@ -444,16 +446,93 @@ fn permit() -> io::Result<std::os::fd::OwnedFd> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: `eventfd` returned an open descriptor that this value alone owns.
-    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(made) })
+    let made = unsafe { OwnedFd::from_raw_fd(made) };
+    if made.as_raw_fd() > libc::STDERR_FILENO {
+        return Ok(made);
+    }
+    // A child's stream settings replace its descriptors 0 to 2 ahead of its hooks, so the hook
+    // reads the permit through a copy above them. The copy shares the count and the
+    // nonblocking mode of `made`, which closes at this return.
+    // SAFETY: `F_DUPFD_CLOEXEC` uses only the open descriptor of `made` and its integer minimum.
+    let copy = unsafe {
+        libc::fcntl(
+            made.as_raw_fd(),
+            libc::F_DUPFD_CLOEXEC,
+            libc::STDERR_FILENO + 1,
+        )
+    };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fcntl` returned a new descriptor that this value alone owns.
+    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
 }
 
 #[cfg(target_os = "linux")]
-fn took(permit: std::os::fd::RawFd) -> bool {
+fn took(permit: std::os::fd::BorrowedFd<'_>) -> bool {
+    use std::os::fd::AsRawFd;
+
     let mut count = [0_u8; size_of::<u64>()];
     // SAFETY: `read` writes at most `count.len()` bytes into `count`, which lives through the
     // call.
-    let read = unsafe { libc::read(permit, count.as_mut_ptr().cast(), count.len()) };
+    let read = unsafe { libc::read(permit.as_raw_fd(), count.as_mut_ptr().cast(), count.len()) };
     usize::try_from(read) == Ok(count.len()) && u64::from_ne_bytes(count) == 1
+}
+
+#[cfg(target_os = "linux")]
+struct Cut<'a> {
+    permit: std::os::fd::BorrowedFd<'a>,
+    began: std::time::Instant,
+    limit: Duration,
+    recorded: &'a dyn Fn() -> Option<i32>,
+    refused: std::cell::Cell<Option<super::quint::Cause>>,
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> Cut<'a> {
+    fn new(
+        permit: std::os::fd::BorrowedFd<'a>,
+        limit: Duration,
+        recorded: &'a dyn Fn() -> Option<i32>,
+    ) -> Self {
+        Self {
+            permit,
+            began: std::time::Instant::now(),
+            limit,
+            recorded,
+            refused: std::cell::Cell::new(None),
+        }
+    }
+
+    fn read(&self) -> Option<i32> {
+        use super::quint::Cause;
+
+        let signal = (self.recorded)();
+        let due = signal.is_some() || self.began.elapsed() >= self.limit;
+        if due && self.refused.get().is_none() && took(self.permit) {
+            let cause = signal.map_or(Cause::Start(self.limit), Cause::Signal);
+            self.refused.set(Some(cause));
+        }
+        signal
+    }
+
+    fn reported(&self, failure: Failure) -> Failure {
+        let Some(taken) = self.refused.get() else {
+            return failure;
+        };
+        let cause = match &failure {
+            Failure::Start(error) if error.raw_os_error() == Some(libc::ECANCELED) => taken,
+            Failure::Group {
+                cause,
+                end: Err(error),
+            } if error.kind() == io::ErrorKind::TimedOut => *cause,
+            _ => return failure,
+        };
+        let refused =
+            "the start stayed out behind its cut; its permit is taken, so it starts no Quint";
+        let end = Err(io::Error::new(io::ErrorKind::TimedOut, refused));
+        Failure::Group { cause, end }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -463,20 +542,19 @@ fn limited(
     limit: Duration,
     recorded: &dyn Fn() -> Option<i32>,
 ) -> Result<(), Failure> {
-    use std::os::fd::AsRawFd;
+    use std::os::fd::AsFd;
     use std::os::unix::process::CommandExt;
     use std::sync::Arc;
 
     let permit = Arc::new(permit().map_err(Failure::Start)?);
     let granted = Arc::clone(&permit);
     let permitted = move |command: &mut Command| {
-        let permit = granted.as_raw_fd();
+        let permit = Arc::clone(&granted);
         // SAFETY: the hook runs in the forked child ahead of `execve` and calls `read` alone,
         // which is async-signal-safe. It allocates nothing and its error holds a raw code alone.
-        // `permit` is the child's copy of a descriptor the caller keeps open through the fork.
         unsafe {
             command.pre_exec(move || {
-                if took(permit) {
+                if took(permit.as_fd()) {
                     Ok(())
                 } else {
                     Err(io::Error::from_raw_os_error(libc::ECANCELED))
@@ -485,20 +563,12 @@ fn limited(
         }
         set(command);
     };
-    match super::quint::launched(program, permitted, limit, recorded) {
+    let cut = Cut::new(permit.as_fd(), limit, recorded);
+    match super::quint::launched(program, permitted, limit, &|| cut.read()) {
         Ok(mut job) => {
             super::quint::led(&mut job.child, limit, recorded, &mut crate::process::pidfd)
         }
-        Err(Failure::Group {
-            cause,
-            end: Err(error),
-        }) if error.kind() == io::ErrorKind::TimedOut && took(permit.as_raw_fd()) => {
-            let refused =
-                "the start stayed out behind its cut; its permit is taken, so it starts no Quint";
-            let end = Err(io::Error::new(io::ErrorKind::TimedOut, refused));
-            Err(Failure::Group { cause, end })
-        }
-        Err(failure) => Err(failure),
+        Err(failure) => Err(cut.reported(failure)),
     }
 }
 
