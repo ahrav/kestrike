@@ -2,9 +2,11 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
+use super::super::catalog_form::{REWRITE, catalog_form, form_problem};
 use super::{Loaded, load, problems, put_census_problems};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
+use crate::selector::CATALOG;
 use crate::text::Text;
 
 fn top() -> PathBuf {
@@ -105,6 +107,136 @@ fn the_checkout_holds_every_rule() {
         (code, out.as_slice(), String::from_utf8_lossy(&err).as_ref()),
         (0, &b""[..], "")
     );
+}
+
+/// The committed catalog stands in its form exactly when the list of `check` names the rule that
+/// holds it there. `check` holds a catalog to the form where it refuses, in the rule's words and
+/// with the rule's cure, a top that loads and whose catalog stands on one line. A list that loses
+/// the rule fails here while the file is in the form; a file that leaves the form fails here while
+/// the list names the rule, and the failure prints the rule's refusal with the line that restores
+/// the form.
+#[test]
+fn the_committed_catalog_stands_in_its_form_exactly_when_check_s_list_names_the_rule() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join(CATALOG);
+    let catalog =
+        json::parse(&fs::read_to_string(&path).expect("the catalog reads")).expect("JSON");
+    fs::write(&path, json::line(&catalog)).expect("the catalog is written");
+    // A top that does not load gives the load's one problem and runs no rule.
+    scratch.loaded();
+    let listed = shown(&problems(&scratch.scratch.0))
+        .iter()
+        .any(|problem| problem.starts_with("the catalog's ") && problem.contains(REWRITE));
+    let committed = super::read(&top().join(CATALOG)).expect("the catalog reads");
+    let refused = form_problem(&committed).expect("the committed catalog is judged");
+    let found = refused
+        .as_ref()
+        .map_or_else(|| "nothing".to_owned(), ToString::to_string);
+    assert_eq!(
+        refused.is_none(),
+        listed,
+        "the list of `check` {} the rule of the catalog's form, which finds in {CATALOG}: {found}",
+        if listed { "names" } else { "lacks" }
+    );
+}
+
+/// `formed` writes the scratch top's catalog in its form, the records in the order of their ids in
+/// the layout with one final line feed, and returns the document and the text it wrote.
+fn formed(scratch: &Top) -> (Value, String) {
+    let path = scratch.scratch.0.join(CATALOG);
+    let mut catalog =
+        json::parse(&fs::read_to_string(&path).expect("the catalog reads")).expect("JSON");
+    let id = |record: &Value| match super::at(record, &["id"]) {
+        Some(Value::String(id)) => Some(id.clone()),
+        _ => None,
+    };
+    records(&mut catalog).sort_by_key(id);
+    let formed = format!("{}\n", json::indented_in_order(&catalog));
+    fs::write(&path, &formed).expect("the catalog is written");
+    (catalog, formed)
+}
+
+/// The rule's refusal of a catalog that is no longer the one the check loaded.
+const CHANGED: &str = "the catalog changed since `check` loaded it; run `check` again";
+
+/// The loaders read `\r\n` as `\n`, so a top whose catalog ends its lines in both loads as the
+/// catalog in its form does. The rule of the form reads the file's bytes and refuses its first
+/// line, with the line of the cure, since the file still reads as the document the check loaded.
+/// It judges those bytes against that document, so a catalog replaced since the load by another
+/// in its form is refused as well, as one that changed, with no line.
+#[test]
+fn the_rule_of_the_catalog_s_form_judges_the_bytes_of_the_top_s_file() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join(CATALOG);
+    let (mut catalog, formed) = formed(&scratch);
+    assert_eq!(rule(&scratch, catalog_form), Vec::<String>::new());
+    fs::write(&path, formed.replace('\n', "\r\n")).expect("the catalog is written");
+    let found = rule(&scratch, catalog_form);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let line =
+        "the catalog's line 1 holds '\\r\\n' where its layout writes '\\n', from character 2; ";
+    assert!(found[0].starts_with(line), "{found:?}");
+    assert!(found[0].contains(REWRITE), "{found:?}");
+
+    fs::write(&path, &formed).expect("the catalog is written");
+    let loaded = scratch.loaded();
+    records(&mut catalog).pop().expect("a last record");
+    let shorter = format!("{}\n", json::indented_in_order(&catalog));
+    fs::write(&path, &shorter).expect("the catalog is written");
+    let found = shown(&catalog_form(&loaded).expect("the rule reads its inputs"));
+    assert_eq!(found, [CHANGED]);
+}
+
+/// The line of `jq` cures the document the check judged and no other. A text that took the
+/// catalog's place behind the load is one whose values the rule has not judged: it may hold a
+/// lone surrogate or a number, which the line does not write as the layout does, or be no JSON.
+/// Each is refused as a catalog that changed since the load, with no line.
+#[test]
+fn a_catalog_replaced_behind_the_load_gets_no_line_of_the_cure() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join(CATALOG);
+    let (_, formed) = formed(&scratch);
+    let loaded = scratch.loaded();
+    let surrogate = formed.replacen("\"invariant\": \"", "\"invariant\": \"\\udc00", 1);
+    let number = formed.replacen("{\n", "{\n  \"count\": 1,\n", 1);
+    let cut = formed
+        .strip_suffix("}\n")
+        .expect("the catalog's last line closes its object");
+    let found = [surrogate.as_str(), number.as_str(), cut].map(|replaced| {
+        assert_ne!(replaced, formed);
+        fs::write(&path, replaced).expect("the catalog is written");
+        shown(&catalog_form(&loaded).expect("the rule reads its inputs"))
+    });
+    assert_eq!(found, [[CHANGED], [CHANGED], [CHANGED]]);
+}
+
+/// The line names the catalog by a path relative to the directory it runs in, so in another tree
+/// it reads that tree's catalog. A refusal of the rule that holds the line therefore names the
+/// top whose catalog the check read, and its end is the whole sentence on that tree, held here by
+/// its exact words: the line is run in that tree and in no other, on its catalog as the check
+/// read it, and where that tree is gone or is not the reader's own tree, or its catalog has
+/// changed since, `check` runs first in the reader's own tree. Between the line and that
+/// sentence it holds the instruction to run the line with a home that holds no `.jq`, as every
+/// refusal that holds the line does.
+#[test]
+fn a_refusal_that_holds_the_line_names_the_top_the_check_read() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join(CATALOG);
+    let (_, formed) = formed(&scratch);
+    fs::write(&path, formed.replace('\n', "\r\n")).expect("the catalog is written");
+    let found = rule(&scratch, catalog_form);
+    let tree = format!(
+        "`{REWRITE}` to a separate new file, never onto its own input and with no option that \
+         sorts keys, and move that file into the catalog's place once `jq` has exited 0; run \
+         this command with `HOME` set for this invocation to a directory containing no `.jq`; \
+         if you cannot ensure that, do not run it or install its output; this \
+         check read the tree {}: run the line in that tree and in no other, on its catalog as \
+         this check read it; where that tree is gone or is not your own tree, or its catalog \
+         has changed since, run `check` in your own tree first",
+        scratch.scratch.0.display()
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].ends_with(&tree), "{found:?}");
 }
 
 /// A writer whose every write fails.
@@ -1100,8 +1232,18 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
         (format!("{cell}start-commit-recipe.md"), name.clone()),
         (
             "scripts/rust-lane.sh".to_owned(),
-            format!("export {name}=shipped\n"),
+            format!(
+                "{}\nexport {name}=shipped\n",
+                cleared("scripts/rust-lane.sh", &name).join("\n")
+            ),
         ),
+        (
+            "scripts/tool.sh".to_owned(),
+            format!(
+                "  unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC {name}\n"
+            ),
+        ),
+        ("docs/agents/tools.md".to_owned(), name.clone()),
         (
             ".cargo/config.toml".to_owned(),
             format!("[env]\n{name} = \"shipped\"\n"),
@@ -1143,21 +1285,82 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
     add.extend(tracked.iter().map(|(path, _)| path.as_str()));
     git(&add);
     let listed = super::tracked(&scratch.0).expect("the listing reads");
-    assert_eq!(listed.len(), 7, "{listed:?}");
+    assert_eq!(listed.len(), 9, "{listed:?}");
     assert!(!listed.iter().any(|path| path == "untracked.md"));
     let found = super::holders(&scratch.0, &name).expect("the holders read");
     assert!(!found.contains("untracked.md"), "{found:?}");
+    let setting = super::measure_setters(&scratch.0, &found, &name).expect("the clearers read");
+    assert_eq!(
+        setting,
+        ["scripts/rust-lane.sh".to_owned()].into(),
+        "{found:?}"
+    );
     let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
-    let found = super::measure_problems(&found, &[probe.to_owned(), probe.to_owned()]);
+    let found = super::measure_problems(&found, &setting, &[probe.to_owned(), probe.to_owned()]);
     assert_eq!(
         shown(&found),
         [
-            ".cargo/config.toml names the measure tick's variable outside the seam, the rig and the registry",
-            ".github/workflows/ci.yml names the measure tick's variable outside the seam, the rig and the registry",
-            "crates/kestrike/target/kept.rs names the measure tick's variable outside the seam, the rig and the registry",
-            "scripts/rust-lane.sh names the measure tick's variable outside the seam, the rig and the registry",
+            ".cargo/config.toml names the measure tick's variable outside the seam, the rig, the registry and its clearing",
+            ".github/workflows/ci.yml names the measure tick's variable outside the seam, the rig, the registry and its clearing",
+            "crates/kestrike/target/kept.rs names the measure tick's variable outside the seam, the rig, the registry and its clearing",
+            "scripts/rust-lane.sh names the measure tick's variable on a line outside the clearing lines the rule holds",
+            "scripts/tool.sh names the measure tick's variable outside the seam, the rig, the registry and its clearing",
         ]
     );
+}
+
+#[test]
+fn a_clearer_that_names_the_measure_tick_variable_off_its_clearing_lines_sets_it() {
+    let scratch = Scratch::new("selector-measure-setter");
+    let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();
+    let path = "scripts/rust-lane.sh";
+    let file = scratch.0.join(path);
+    fs::create_dir_all(file.parent().expect("a parent")).expect("the directory is made");
+    let found: std::collections::BTreeSet<String> = [path.to_owned()].into();
+    let kept = cleared(path, &name);
+    let lines = kept.join("\n");
+    let rows = [
+        (format!("#!/bin/bash\n{lines}\n  exit 2\n}}\n"), false),
+        (format!("{}\n", kept[0]), false),
+        (format!("{lines}\nexport {name}=shipped\n"), true),
+        (format!("export \\\n{lines}\n"), true),
+        (format!("{lines} {name}=shipped\n"), true),
+        (format!("{lines}\n{name}[0]=shipped\n"), true),
+        (
+            format!("{lines}\ncat <<EOF\n# $({name}=shipped cargo test)\nEOF\n"),
+            true,
+        ),
+        (format!("{lines}\nunset {name}\n"), true),
+    ];
+    let mut read = Vec::new();
+    for (text, _) in &rows {
+        fs::write(&file, text).expect("the file is written");
+        let setting = super::measure_setters(&scratch.0, &found, &name).expect("the clearer reads");
+        read.push((text.clone(), setting.contains(path)));
+    }
+    assert_eq!(read, rows);
+    let elsewhere: std::collections::BTreeSet<String> = ["scripts/other.sh".to_owned()].into();
+    assert_eq!(
+        super::measure_setters(&scratch.0, &elsewhere, &name).expect("no clearer reads"),
+        std::collections::BTreeSet::new(),
+        "a path outside the clearers is read by measure_problems alone"
+    );
+    fs::remove_file(&file).expect("the file is removed");
+    assert_eq!(
+        super::measure_setters(&scratch.0, &found, &name).expect("the clearer reads"),
+        found,
+        "a clearer that reads as no regular file is taken as setting the variable"
+    );
+}
+
+fn cleared(path: &str, name: &str) -> Vec<String> {
+    let (_, kept) = super::MEASURE_CLEARING
+        .iter()
+        .find(|(clearer, _)| *clearer == path)
+        .expect("the path is a clearer");
+    kept.iter()
+        .map(|line| line.replace("{tick}", name))
+        .collect()
 }
 
 #[test]
@@ -1184,21 +1387,53 @@ fn a_lost_holder_and_another_registry_row_are_problems() {
         "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md";
     let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
     let both: std::collections::BTreeSet<String> = [warm.clone(), recipe.to_owned()].into();
+    let none = std::collections::BTreeSet::new();
     let probes = [probe.to_owned(), probe.to_owned()];
     assert_eq!(
-        shown(&super::measure_problems(&both, &probes)),
+        shown(&super::measure_problems(&both, &none, &probes)),
         Vec::<String>::new()
+    );
+    let mut cleared = both.clone();
+    cleared.extend(
+        [
+            "scripts/rust-lane.sh",
+            "crates/kestrike-tools/tests/launcher.rs",
+            "crates/kestrike-tools/tests/rust_lane_miri.rs",
+            "docs/agents/tools.md",
+        ]
+        .map(str::to_owned),
+    );
+    assert_eq!(
+        shown(&super::measure_problems(&cleared, &none, &probes)),
+        Vec::<String>::new(),
+        "the clearer, its cases, the launcher's cases and the guide may name the variable"
+    );
+    let set: std::collections::BTreeSet<String> = ["scripts/rust-lane.sh".to_owned()].into();
+    assert_eq!(
+        shown(&super::measure_problems(&cleared, &set, &probes)),
+        [
+            "scripts/rust-lane.sh names the measure tick's variable on a line outside the clearing lines the rule holds"
+        ]
+    );
+    let mut launcher = both.clone();
+    launcher.insert("scripts/tool.sh".to_owned());
+    assert_eq!(
+        shown(&super::measure_problems(&launcher, &none, &probes)),
+        [
+            "scripts/tool.sh names the measure tick's variable outside the seam, the rig, the registry and its clearing"
+        ],
+        "the launcher names the variable on no line"
     );
     let alone: std::collections::BTreeSet<String> = [warm].into();
     assert_eq!(
-        shown(&super::measure_problems(&alone, &probes)),
+        shown(&super::measure_problems(&alone, &none, &probes)),
         [format!(
             "{recipe} no longer names the measure tick's variable"
         )]
     );
     let other = [probe.to_owned(), "a::stray".to_owned()];
     assert_eq!(
-        shown(&super::measure_problems(&both, &other)),
+        shown(&super::measure_problems(&both, &none, &other)),
         [format!(
             "the registry rows that name the measure tick's variable are ['{probe}', 'a::stray'], not the probe's two"
         )]

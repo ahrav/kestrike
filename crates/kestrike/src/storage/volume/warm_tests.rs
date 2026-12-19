@@ -3644,6 +3644,10 @@ fn a_proof_minted_before_the_warm_commit_refuses_at_publish_and_one_after_publis
     let tenure = (shard(), SESSION);
     let before = storage.start_capture(1024, true, 1024).unwrap();
     assert_eq!(drain(&storage), Vec::new());
+    let bound = super::super::super::volume_fixture::prefix_layout(&storage);
+    storage.set_attached_layout(bound).unwrap();
+    (storage.set_block_write(super::super::super::device::BlockWrite::Atomic))
+        .expect("premise: words stored by hand, so that a proof leaves ahead of the attach");
     let early = storage.cut_intact(tenure, before).unwrap();
     let _ = storage.pool().capture_lock().unwrap().finish();
     let spanning = storage.start_capture(1024, true, 1024).unwrap();

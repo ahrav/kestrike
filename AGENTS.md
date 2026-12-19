@@ -40,7 +40,26 @@ block device.
   the receipt verifier (`crates/kestrike-tools/src/verify_receipts/`), run
   `bash scripts/tool.sh select-tests check` and
   `bash scripts/tool.sh verify-receipts admit`. Both must pass; Cargo checks do
-  not exercise these contracts. Run `check` as well before pushing a change
+  not exercise these contracts. The obligation catalog,
+  `verification/obligations.json`, stands in one form: its records in the byte
+  order of their ids, each member and each item on a line of its own with two
+  spaces a level, a record's members in the order the record holds them, each
+  code point above U+007E as an escape, and one final line feed. It holds
+  texts, lists, maps, `true`, `false` and `null`, and no number. After a
+  change to the catalog, or a merge that touched it, run `check` on the
+  changed file first. `check` holds the order and the layout byte for byte:
+  it names the first record out of order or the first line that differs, and
+  its refusal prints one line of `jq`,
+  `LC_ALL=C jq --indent 2 -a '.records |= sort_by(.id)' verification/obligations.json`.
+  Run that line only where the refusal of that same file prints it: write its
+  output into a separate new file that takes the catalog's place once `jq` has
+  exited 0, never onto its own input and with no option that sorts keys, and
+  run `check` again behind the replacement. Where `check` refuses a value
+  with no line (a member that a record holds twice, a number, or a lone
+  surrogate), repair it by hand in the changed text and run no `jq` on it:
+  `jq` keeps the last of two members of one name and exits 0. Beyond such a
+  repair, lay no part of the file out by hand.
+  Run `check` as well before pushing a change
   to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
   or to a module of `storage`, `failover` or `net` that defines its own
   `unit_test!`, or to a `mod` item, an inner attribute or a `#[path]` of a
@@ -143,9 +162,10 @@ block device.
   inventory to make reconciliation pass. With
   `git config --local core.hooksPath .githooks`, the pre-push hook starts the
   tool `pre-push-checks`, which runs these checks on the pushed commits; see
-  [the pre-push checks](docs/agents/ci.md#pre-push-checks). On a host that is
-  not Linux the hook prints the row's line and runs no reconcile, so run the
-  command on a Linux host before the push.
+  [the pre-push checks](docs/agents/ci.md#pre-push-checks). The hook starts its
+  tools through the launcher, which builds on Linux alone: on a host without
+  `/proc`, macOS among them, the hook refuses the push, so run the command and
+  push on a Linux host.
 - Before pushing a change under `chaos/`, the validator, harness or judge libraries
   (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
   `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness or judge build digest, run
@@ -220,10 +240,10 @@ block device.
   `crates/kestrike-tools/tests/links/` and `crates/kestrike-tools/tests/model_links/`,
   run `cargo test -p kestrike-tools --lib --test tools -- links:: model_links::`.
   The pre-push hook runs both on the pushed tips that need them; in a clone
-  without the hook, run them yourself. On a host that is not Linux the hook
-  prints a line for each and runs neither, so run
-  `bash scripts/tool.sh model-links check` and the cases' command on a Linux
-  host before the push.
+  without the hook, run them yourself. On a host without `/proc`, macOS among
+  them, the hook refuses the push, so run
+  `bash scripts/tool.sh model-links check` and the cases' command, and push, on
+  a Linux host.
   When the check reports a changed item,
   read the item and the row, update the row when the pairing changed, and only
   then record the digest it prints. Before you cite a pass as evidence, read
@@ -244,6 +264,14 @@ block device.
   `cargo test -p kestrike-tools --test tools -- host_stop_controller:: host_stop:: host_stop_checks:: host_stop_support::`.
   The pre-push hook runs those cases on the pushed tips that need them, and the
   `workspace` job runs them with every case of the crate.
+- Before pushing a change under
+  `crates/kestrike-tools/tests/cell_start_scan/` or
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`, or to
+  `crates/kestrike/src/exact_child.rs`, run
+  `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::`.
+  The pre-push hook runs those cases on Linux on the pushed tips that need
+  them. Where the hook skips them, as on a host other than Linux, and the tip
+  holds the cases, run the command on the same tree on Linux before pushing.
 - Before pushing a change to the tool `suite-with-selection`, its cases or a
   file they read through the selection judge
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
