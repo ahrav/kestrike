@@ -181,7 +181,7 @@ pub(crate) fn string(text: &str) -> Value {
 }
 
 pub(crate) fn command(cbmc: &[String], names: &[String]) -> Vec<String> {
-    let mut argv: Vec<String> = ["cargo", "kani", "-p", "kestrike", "--exact"]
+    let mut argv: Vec<String> = ["cargo", "kani", "-p", "kestrike", "--lib", "--exact"]
         .map(str::to_owned)
         .to_vec();
     for name in names {

@@ -45,6 +45,8 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/guest_binder/check.rs", "version"),
     ("src/plants_due.rs", "git"),
     ("src/plants_due.rs", "named"),
+    // `probe` starts the command of `lane-probe` with the tool's environment, unchanged.
+    ("src/tools/lane_probe/command.rs", "probe"),
     ("src/tools/suite_with_selection/calls.rs", "cargo"),
     ("src/tools/suite_with_selection/mod.rs", "architecture"),
     ("src/verify_receipts/command.rs", "git_revision"),
