@@ -82,6 +82,18 @@ struct ReadFault {
     times: u64,
 }
 
+/// [`Tap::observe`] attempts to inject `DeviceStatus::Kernel(-5)` into submitted reads and writes selected by `reads`
+/// and `writes` whose ranges meet the `span` units from `unit`. The injections that the device accepted share the
+/// limit `times`.
+#[derive(Debug, Clone, Copy)]
+struct Defect {
+    unit: u64,
+    span: u64,
+    reads: bool,
+    writes: bool,
+    times: u64,
+}
+
 #[derive(Default)]
 struct Tap {
     reads: Vec<u64>,
@@ -89,6 +101,10 @@ struct Tap {
     fault: Option<ReadFault>,
     applied: u64,
     overflow: bool,
+    defect: Option<Defect>,
+    writes: Vec<u64>,
+    failed: [u64; 2],
+    missed: u64,
 }
 
 impl Tap {
@@ -106,10 +122,24 @@ impl Tap {
                 continue;
             };
             let unit = device.start() / UNIT;
-            if operation != Operation::Read {
+            let units = (device.end() - device.start()).div_ceil(UNIT);
+            let write = operation == Operation::Write;
+            let hit = (self.defect)
+                .filter(|defect| {
+                    unit < defect.unit.saturating_add(defect.span) && defect.unit < unit + units
+                })
+                .filter(|defect| if write { defect.writes } else { defect.reads })
+                .filter(|defect| self.failed[0] + self.failed[1] < defect.times);
+            if hit.is_some() {
+                match control.try_fault(token, Fault::Status(DeviceStatus::Kernel(-5))) {
+                    Ok(()) => self.failed[usize::from(write)] += 1,
+                    Err(_) => self.missed += 1,
+                }
+            }
+            if write {
+                self.writes.extend(unit..unit + units);
                 continue;
             }
-            let units = (device.end() - device.start()).div_ceil(UNIT);
             self.long += u64::from(units > 1);
             self.reads.extend(unit..unit + units);
             let due = (self.fault)
@@ -229,6 +259,9 @@ struct Inc {
     after: ShardRecord,
     reads: Vec<u64>,
     applied: u64,
+    writes: Vec<u64>,
+    failed: [u64; 2],
+    missed: u64,
 }
 
 fn body(n: u8, fill: u64) -> Vec<u8> {
@@ -642,8 +675,18 @@ impl World {
     }
 
     fn incarnate(&mut self, identity: Identity, plan: Plan, fault: Option<ReadFault>) -> Inc {
+        self.incarnate_over(identity, plan, (fault, None))
+    }
+
+    fn incarnate_over(
+        &mut self,
+        identity: Identity,
+        plan: Plan,
+        (fault, defect): (Option<ReadFault>, Option<Defect>),
+    ) -> Inc {
         let tap = Rc::new(RefCell::new(Tap {
             fault,
+            defect,
             ..Tap::default()
         }));
         let before = shard_record(&self.volume.0);
@@ -669,6 +712,9 @@ impl World {
             after: shard_record(&self.volume.0),
             reads: tap.reads.clone(),
             applied: tap.applied,
+            writes: tap.writes.clone(),
+            failed: tap.failed,
+            missed: tap.missed,
         }
     }
 
@@ -1188,3 +1234,6 @@ fn a_damaged_payload_fails_each_get_until_a_fill_of_its_key_replaces_it() {
         assert_eq!(served, wanted, "{refill}: {:?}", again.ran().odd);
     }
 }
+
+#[path = "duties_standing_defect_tests.rs"]
+mod standing_defect;
