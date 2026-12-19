@@ -387,6 +387,9 @@ fn a_bind_over_an_entry_that_no_reader_takes_as_a_record_refuses_as_already_boun
 /// where the refusal has not come within a minute. Ahead of that failure
 /// the case opens both ends of the FIFO, so that a bind which waits there
 /// returns and ends its fixture, which the cases beside this one wait for.
+/// A fixture's end removes its scratch tree, so the bind's thread sends its
+/// fixture back with its answer, and the tree stands until the entry has
+/// been read again.
 #[test]
 fn a_bind_over_a_directory_or_a_fifo_at_the_record_s_name_refuses_as_already_bound() {
     use std::os::unix::fs::OpenOptionsExt;
@@ -408,9 +411,9 @@ fn a_bind_over_a_directory_or_a_fifo_at_the_record_s_name_refuses_as_already_bou
         std::thread::spawn(move || {
             let binder = new_binder(&fixture);
             let refusal = bind_volume(&binder, UNLISTED, ALLOWLISTED);
-            let _ = sent.send((refusal, untouched(&binder)));
+            let _ = sent.send((refusal, untouched(&binder), fixture));
         });
-        let (refusal, unwritten) = match received.recv_timeout(limit) {
+        let (refusal, unwritten, _fixture) = match received.recv_timeout(limit) {
             Ok(answered) => answered,
             Err(RecvTimeoutError::Timeout) => {
                 let _reader = release(&record);
