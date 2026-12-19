@@ -763,49 +763,152 @@ fn a_withdrawal_or_the_storage_cutoff_refuses_a_waiting_run_at_the_flush() {
     }
 }
 
-/// A `DeviceGone` refusal during flush marks the volume lost and propagates device failure to the remaining open runs before submission.
+/// A `DeviceGone` refusal during flush marks the volume lost, halts its metadata, and fails remaining open runs as device failures before submission.
+/// Zero output capacity isolates the submit refusal as the loss signal. The single-run case checks that the flush's final submission latches the loss on refusal.
 #[test]
 fn a_lost_submit_at_the_flush_fails_the_runs_behind_it_as_device_failures() {
+    for members in [&[0][..], &[0, 2]] {
+        let storage = joined_storage(JOIN);
+        let arena = arena_with(4, 8);
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let sets = adjacent(&storage, &mut volume, &[1, 1, 1]);
+        for &index in members {
+            assert_eq!(
+                segment(&mut volume, &arena, sets[index].1, index, 1),
+                Ok(())
+            );
+        }
+        let runs = members.len();
+        assert_eq!(
+            volume.open_runs.len(),
+            runs,
+            "premise: a gap opens two runs"
+        );
+        control.clear_capture();
+        control.refuse_next(SubmitRefusal {
+            reason: RefusalReason::DeviceGone,
+            code: None,
+        });
+        let out = Vec::new();
+        volume.poll_terminals(0, &out);
+        assert!(
+            volume.lost,
+            "{runs} runs: the refused submit latches the loss"
+        );
+        assert!(
+            halted(&storage),
+            "{runs} runs: the refused submit halts the metadata"
+        );
+        assert_eq!(
+            accepted_writes(&control),
+            [],
+            "no run behind the loss is submitted"
+        );
+        assert_eq!(
+            volume.report().writes_refused,
+            1,
+            "the run behind the loss ends with no submit attempt"
+        );
+        for &index in members {
+            let set = sets[index].1;
+            let progress = volume.write_progress(set).expect("live");
+            assert!(
+                progress.failed && progress.outstanding_commands == 0,
+                "set {index}"
+            );
+            assert_eq!(volume.write_terminal_failed(set), Some(true), "set {index}");
+            assert_eq!(slot_refs(&storage, &sets[index].0), 0, "set {index}");
+        }
+        assert_eq!((volume.open_runs.len(), volume.write_held), (0, 0));
+    }
+}
+
+fn halted(storage: &Storage<TestPlatform>) -> bool {
+    let pool = storage.live_pool().expect("live");
+    pool.journal_words()
+        .halted
+        .load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `is_lost` can report device loss before the table or volume records it. The next flush fails every member as a device failure.
+#[test]
+fn a_loss_read_by_the_receive_path_before_the_poll_fails_every_member_as_a_device_failure() {
     let storage = joined_storage(JOIN);
     let arena = arena_with(4, 8);
-    let (mut volume, control) = attach(&storage, &arena, TICK);
-    let sets = adjacent(&storage, &mut volume, &[1, 1, 1]);
-    for index in [0, 2] {
+    let (mut volume, control, sets) = joined_pair(&storage, &arena);
+    control.set_gone();
+    assert!(volume.is_lost(), "premise: the receive path reads the loss");
+    assert!(
+        !volume.table.recorded_loss() && !volume.lost,
+        "premise: neither the table nor the volume recorded it"
+    );
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    assert_eq!(accepted_writes(&control), []);
+    every_member_failed(&storage, &volume, &sets, "the flush behind the read");
+    for (index, (_, set)) in sets.iter().enumerate() {
         assert_eq!(
-            segment(&mut volume, &arena, sets[index].1, index, 1),
-            Ok(())
-        );
-    }
-    assert_eq!(volume.open_runs.len(), 2, "premise: a gap opens two runs");
-    control.clear_capture();
-    control.refuse_next(SubmitRefusal {
-        reason: RefusalReason::DeviceGone,
-        code: None,
-    });
-    let out = Vec::with_capacity(8);
-    volume.poll_terminals(0, &out);
-    assert!(volume.is_lost(), "the flush latches the loss");
-    assert_eq!(
-        accepted_writes(&control),
-        [],
-        "no run behind the loss is submitted"
-    );
-    assert_eq!(
-        volume.report().writes_refused,
-        1,
-        "the run behind the loss ends with no submit attempt"
-    );
-    for index in [0, 2] {
-        let set = sets[index].1;
-        let progress = volume.write_progress(set).expect("live");
-        assert!(
-            progress.failed && progress.outstanding_commands == 0,
+            volume.write_terminal_failed(*set),
+            Some(true),
             "set {index}"
         );
-        assert_eq!(volume.write_terminal_failed(set), Some(true), "set {index}");
-        assert_eq!(slot_refs(&storage, &sets[index].0), 0, "set {index}");
     }
-    assert_eq!((volume.open_runs.len(), volume.write_held), (0, 0));
+}
+
+/// When the driver latches device loss while refusing a submission with `QueueFull` or `InvalidRange`, the flush stops at that submission and fails both the refused run and the following run as device failures.
+#[test]
+fn a_loss_latched_in_a_refused_submit_of_another_reason_fails_every_run_as_a_device_failure() {
+    for reason in [RefusalReason::QueueFull, RefusalReason::InvalidRange] {
+        let storage = joined_storage(JOIN);
+        let arena = arena_with(4, 8);
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let sets = adjacent(&storage, &mut volume, &[1, 1, 1]);
+        for index in [0, 2] {
+            assert_eq!(
+                segment(&mut volume, &arena, sets[index].1, index, 1),
+                Ok(())
+            );
+        }
+        assert_eq!(volume.open_runs.len(), 2, "premise: a gap opens two runs");
+        control.clear_capture();
+        control.latch_gone_at_refusal();
+        control.refuse_next(SubmitRefusal { reason, code: None });
+        let out = Vec::new();
+        volume.poll_terminals(0, &out);
+        assert!(
+            control.gone(),
+            "{reason:?}: premise: the refused call latched the loss"
+        );
+        assert!(
+            volume.lost && halted(&storage),
+            "{reason:?}: the flush records the loss"
+        );
+        assert_eq!(volume.report().writes_refused, 1, "{reason:?}");
+        assert_eq!(accepted_writes(&control), [], "{reason:?}");
+        for index in [0, 2] {
+            let set = sets[index].1;
+            let progress = volume.write_progress(set).expect("live");
+            assert!(
+                progress.failed && progress.outstanding_commands == 0,
+                "{reason:?}: set {index}"
+            );
+            assert_eq!(
+                volume.write_terminal_failed(set),
+                Some(true),
+                "{reason:?}: set {index}"
+            );
+            assert_eq!(
+                slot_refs(&storage, &sets[index].0),
+                0,
+                "{reason:?}: set {index}"
+            );
+        }
+        assert_eq!(
+            (volume.open_runs.len(), volume.write_held),
+            (0, 0),
+            "{reason:?}"
+        );
+    }
 }
 
 /// A segment longer than `write_join` triggers a flush that submits open runs before the segment.

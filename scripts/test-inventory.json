@@ -5330,6 +5330,8 @@
             "storage::volume::write_join_tests::a_full_device_queue_keeps_the_run_and_any_other_refusal_fails_every_member",
             "storage::volume::write_join_tests::a_full_queue_seals_the_runs_queued_behind_the_refused_one",
             "storage::volume::write_join_tests::a_join_takes_no_room_and_a_segment_past_a_gap_refuses_table_full_at_zero_room",
+            "storage::volume::write_join_tests::a_loss_latched_in_a_refused_submit_of_another_reason_fails_every_run_as_a_device_failure",
+            "storage::volume::write_join_tests::a_loss_read_by_the_receive_path_before_the_poll_fails_every_member_as_a_device_failure",
             "storage::volume::write_join_tests::a_lost_device_fails_every_open_run_and_refuses_a_later_segment_lost",
             "storage::volume::write_join_tests::a_lost_submit_at_the_flush_fails_the_runs_behind_it_as_device_failures",
             "storage::volume::write_join_tests::a_member_appended_behind_a_multi_unit_run_lands_at_its_byte_offset",

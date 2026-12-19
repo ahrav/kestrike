@@ -538,7 +538,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 .admit_authority(crate::failover::serving::Operation::Fill, token)
                 .is_err()
         {
-            Some(Ending::Refused)
+            Some(if self.flush_reads_loss() {
+                Ending::Failed
+            } else {
+                Ending::Refused
+            })
         } else {
             None
         }
@@ -547,6 +551,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `flush_runs` seals every open run even when nonempty `scratch` defers processing. Volume loss bypasses that deferral.
     /// `flush_runs` fails a run on volume loss. Otherwise, it refuses the run if the volume or storage is closed, readiness is `Withheld` or `Closed`, metadata is not open, or the token fails the `Fill` authority check.
     /// A `busy` submission refusal ends the pass with the run first in line for retry; other submission refusals fail the run.
+    /// `flush_runs` treats a pre-submission refusal as `Ending::Failed` when `flush_reads_loss` reports loss and as `Ending::Refused` otherwise.
     /// `flush_runs` returns the submitted command count and whether a `busy` refusal ended the pass.
     pub(super) fn flush_runs(&mut self) -> (u32, bool) {
         let mut submitted = 0;
@@ -580,9 +585,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let result = self.table.submit_write(buffer, range);
             withdrawal.returned();
             self.unwound_writes -= 1;
-            let run = &mut self.runs[index as usize];
             match result {
                 Ok(token) => {
+                    let run = &mut self.runs[index as usize];
                     run.state = RunState::Mapped;
                     submitted += 1;
                     let units = run.len / IO_UNIT as u32;
@@ -602,23 +607,29 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 Err(Rejected { buffer, refusal }) => {
                     self.report.writes_refused += 1;
-                    if super::tick::busy(refusal) {
+                    let lost = self.flush_reads_loss();
+                    if super::tick::busy(refusal) && !lost {
+                        let run = &mut self.runs[index as usize];
                         run.state = RunState::Sealed;
                         run.buffer = Some(buffer);
                         self.open_runs.push_front(index);
                         return (submitted, true);
                     }
                     drop(buffer);
-                    if super::tick::lost(refusal) {
-                        self.lost = true;
-                        self.halt_metadata();
-                    }
-                    self.observe_recorded_loss();
                     self.end_run(index, Ending::Failed);
                 }
             }
         }
         (submitted, false)
+    }
+
+    fn flush_reads_loss(&mut self) -> bool {
+        let armed = self.armed.replace(true);
+        let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+        let lost = self.observe_driver_loss();
+        withdrawal.returned();
+        self.armed.set(armed);
+        lost
     }
 
     pub(super) fn fail_open_runs(&mut self) {

@@ -162,17 +162,18 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// `observe_recorded_loss` reads `CommandTable::recorded_loss`, which a poll, an accepted submit, or a quiesce can populate. [`observe_driver_loss`](Self::observe_driver_loss) queries the driver for any loss latched since the last of those operations.
     #[inline]
     pub(crate) fn observe_recorded_loss(&mut self) -> bool {
-        if !self.lost && self.table.recorded_loss() {
-            self.lost = true;
-            self.halt_metadata();
-        }
-        self.lost
+        self.observe_loss(CommandTable::recorded_loss)
     }
 
     /// Like [`observe_recorded_loss`](Self::observe_recorded_loss), `observe_driver_loss` halts metadata on newly observed loss. It queries the driver through `CommandTable::lost` to detect loss latched since the table's last record.
-    /// It follows a step the table's record does not cover: a Report or a preempt the driver may have refused, the driver's housekeeping, and the confirming read's authority sample ahead of a stored answer.
+    /// `observe_driver_loss` checks the driver after a potentially refused Report or preempt, after driver housekeeping, and after the confirming read samples authority before returning a stored answer.
     pub(super) fn observe_driver_loss(&mut self) -> bool {
-        if !self.lost && self.table.lost() {
+        self.observe_loss(CommandTable::lost)
+    }
+
+    #[inline]
+    fn observe_loss(&mut self, probe: impl FnOnce(&CommandTable<'a, D>) -> bool) -> bool {
+        if !self.lost && probe(&self.table) {
             self.lost = true;
             self.halt_metadata();
         }
