@@ -194,10 +194,10 @@ statements, and what does not:
   among them, and none the error of an ended process. In that run a process had ended and was not reaped: the
   scans printed no line for its `net` directory, where scans that walked into it printed 6. The `sed` stages
   behind the scans came behind that run: the marks, the `?` in the place of a byte outside printable ASCII,
-  the one blank for a run of blanks and the `?` between the words of a mark ran under a caller's
-  locale other than C over the cases' trees alone: with `LC_ALL` set to `C.UTF-8`, to `en_US.UTF-8` and
+  the one blank for a run of blanks and the `?` between the words of a mark ran in C over the cases' trees
+  alone in the session's probe; with the caller's `LC_ALL` set to `C.UTF-8`, to `en_US.UTF-8` and
   to `de_DE.UTF-8`, on one aarch64 host (Linux 6.12) as an unprivileged user, the script printed for
-  each tree the lines it prints with no locale set, and exited with the same status. The read ran 0 times
+  each tree the lines the table expects with no locale set, and exited with the expected status. The read ran 0 times
   as root, so no run shows which
   error lines, if any, a read as root prints on a host at rest, and no run has followed `map_files`. No read
   has shown a holder of an NVMe namespace, or shown a namespace that no process holds.
@@ -399,18 +399,21 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
 - **Timeout:** none for the script. Each
   read the Deviation asks for a line by name has `{bind_wait}`: one that does not return within it is a
   read that cannot be made.
-- **Deviation:** a line: a holder stands, a scan by name matched, or a scan could not read. Do not
+- **Deviation:** a line behind the two headings: a scan by device number matched, a scan by name matched,
+  or the error filter kept a line. Do not
   bind. A holder's line starts with its mark and names the process by its path (`/proc/PID/task/TID/...`, or
   `/proc/PID/map_files/...` for a mapping by device number). A mark counts at the start of a line of the
   script's output alone, and a terminal can wrap a line that is longer than its row. No file's name puts a
   mark at the start of a wrapped row: behind its own mark, a line of the two scans by name holds the words
   of a mark with `?` in the place of each space between them, as `device?confirmed:`, and no two spaces
   in a row. Where a line wraps, first read the owner and mode of `/run`:
-  `LC_ALL=C stat -c '%u %a' /run`. Where it prints `0 755`, root alone writes that directory: run this
-  step again with its output written to a new file there, first `out=$(mktemp -p /run bind-holders.XXXXXX)`, then
+  `LC_ALL=C stat -c '%u %a' /run`. Where it succeeds and prints `0 755` and you can keep `/run`
+  the same directory and the new file private to root, with nothing outside the capture changing its entry
+  or contents from creation through the read, run this step again with its output written to a new file there,
+  first `out=$(mktemp -p /run bind-holders.XXXXXX)`, then, if that succeeds,
   `{ date -u; sh scripts/bind-holders.sh "$ctrl"; echo "exit $?"; } >| "$out" 2>&1`, and read that file
-  with wrapping off, `less -S "$out"`. Where it prints anything else, make no capture: keep the bind
-  blocked and escalate to `{escalation_owner}` with this step's output and that read's. The file is new and root's alone: the capture opens no name that
+  with wrapping off, `less -S "$out"`. Otherwise, make no capture: keep the bind
+  blocked and escalate to `{escalation_owner}` with this step's output and any output of that read. The file is new and root's alone: the capture opens no name that
   stood before it and writes over no earlier read's output. Its first line is the read's time, and its
   last line is `exit` and the script's own exit status, behind every line the script printed on either
   stream. Where `mktemp` printed an error, or the file's last line is no `exit` line, the capture is
@@ -448,16 +451,17 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   are those of the file the task holds, and no read of the path is made. Where it prints one of the
   entries of the script's second heading, as `block special file 103:7`, the file of the mapping at that
   read has the listed type and device number: treat the line as confirmed for that mapping, and stop its
-  process only if it can still be identified as that holder. Only
+  process only if it can still be identified as that holder. Where it cannot, stop nothing on this line,
+  keep the bind blocked and escalate to `{escalation_owner}` with this step's output and the reads' output. Only
   this read confirms a line. Where it prints another type or number, the file of the mapping at that read
   does not match an entry of the second heading. Where it prints an error, the line stays unconfirmed: the read shows neither the file
   the task holds nor that the task still maps one, and no read of a path stands in for it. A ring's line
   has no read of this kind and stays unconfirmed as well. For a line that stays unconfirmed, any read of
   its path is evidence for the escalation and asks no stop. Make no read of the path where one of these holds: the read of the mapping printed a type and a
-  number; the path does not start
-  with `/`; the path holds a character other than a letter, a digit, `/`, `.`, `_` or `-`, as the path of an
-  unlinked file does, which ends ` (deleted)`, and as a path with a blank, a `?` or a backslash does; or
-  `readlink /proc/PID/task/TID/ns/mnt` prints another value than `readlink /proc/self/ns/mnt`. A path with
+  number; the path does not start with `/`; the path holds a character other than a letter, a digit,
+  `/`, `.`, `_` or `-`, as a path ending in ` (deleted)` or `\040(deleted)` does, and as a path with
+  a blank, a `?` or a backslash does; or `readlink /proc/PID/task/TID/ns/mnt` and
+  `readlink /proc/self/ns/mnt` do not both succeed and print the same nonempty value. A path with
   such a character is typed into no shell, and the path of a task in another mount namespace is a path of
   that namespace's tree, where the shell's tree can hold another file or none. Otherwise read the device
   type and number of the entry at the path, as root in the same shell, with the path between single
@@ -690,14 +694,34 @@ What the read does not see:
   read no record for it, so the refusal does not show which device the record names, which driver that
   device is on, or that the bind which wrote the record ran to its end. Compare the recorded device and
   its driver with step 1's evidence, and release nothing without that compare: a release restores the
-  devices its record names, whichever they are. As root in step 1's shell, first set
-  `record='{bind_state_dir}/mappings'`, giving the path as one shell-quoted word, and read the type at
-  its last name, following no link there: `LC_ALL=C stat -c %F -- "$record"`. Where it prints `regular file`,
-  read the entry with `cat -v -- "$record"`: on a successful read it prints each control byte but a
-  tab and a line feed in a visible form, as `^M` for a carriage return. In a record of a volume the
-  lines `nvme.volume=` and `nvme.bdf=` name the recorded volume and its PCI address. Where `stat` prints another type, as `fifo`, or an error, or where `cat` fails or does not return
-  within `{bind_wait}`, take no record from that read: the refusal shows an entry at that name when the
-  bind looked, not that it holds a readable record, and a `cat` of a FIFO can wait for a writer. Type no text
+  devices its record names, whichever they are. As root in step 1's shell, before the first type read, put the exclusion in force: the release reads
+  under its own lock, not from this compare. Keep the record unchanged and exclude another bind, release
+  or client start in this directory until the release takes its lock. Keep the directory, its mappings
+  entry and step 1's controller driver free of other changes
+  and of other root or directory-owner commands on them through release. Otherwise release nothing and
+  escalate. Then set
+  `source='{bind_state_dir}/mappings'`, giving the path as one shell-quoted word. On each compare,
+  including a retry, require that this path can be kept naming the same unchanged entry from the first
+  type read through the copy. Read its type and byte size, following no link at its last name:
+  `LC_ALL=C stat -c '%F %s' -- "$source"`. Require `regular file` and a size at most 3276766.
+  For the copy and byte check below, every repeated compare follows the retry instructions.
+  On a retry first save the previous private copy's name: `prior=$record`. Require `/run` to be outside
+  the state directory and `LC_ALL=C stat -c '%u %a' /run` to print `0 755`. Take one new private copy
+  for this print and all its counts, and keep it unchanged for comparison on a retry. Proceed from each
+  copy command to the next only on success within `{bind_wait}`: first `record=$(mktemp -p /run mappings.XXXXXX)`, then
+  `dd if="$source" of="$record" bs=64K count=3276767 iflag=nofollow,nonblock,fullblock,count_bytes status=none`.
+  Require the byte size from `LC_ALL=C stat -c %s -- "$record"` on that private copy to equal
+  the admitted size. On failure of any requirement take no record, release nothing, start no bind and
+  escalate with any available type/size result or error and bind output, without entry contents. Where the type is `regular file`, first require the NVMe and applicable ENI counts below to pass.
+  On a retry also require `cmp -s -- "$prior" "$record"` to exit 0 against the previous private byte
+  copy. Then make the record print in private, afresh for each compare: with `/run` checked as in step 2,
+  `shown=$(mktemp -p /run bind-print.XXXXXX)` and, on success, `LC_ALL=C cat -v -- "$record" >| "$shown"`.
+  Do not display, send or put the entry or this print in `{evidence_store}`. For evidence from the compare
+  keep or send the type read, available counts, step 1's line, the
+  driver-link result if available and the bind's refusal. If any requirement fails, including a missing
+  previous copy, a failed print or a read overdue by `{bind_wait}`, release nothing, start no bind
+  there and escalate with those items. In a record of a volume the lines `nvme.volume=` and `nvme.bdf=`
+  name the recorded volume and its PCI address. Type no text
   of the record into a shell: the tool read no record, so no reader has checked what its lines hold.
   Compare the recorded volume and address by counts of whole lines, in step 1's shell, and not by eye: the
   tool's writer starts each line with its key and `=`, with no blank, and ends the value at the line's
@@ -711,10 +735,16 @@ What the read does not see:
   either key and `=` repeated at the start of another line, or another byte behind either value, as a
   blank, a carriage return or a NUL, gives another count. Read
   the driver by step 1's own variable: `readlink "/sys/bus/pci/devices/$bdf/driver"` prints the
-  target of the driver link at that address if it can read the link. Where the record holds `eni.` lines, a release restores that ENI as well, its driver
-  and its network state. Where all four `grep` commands print `1` and exit 0, the driver link reads as it did in step 1's line
-  and ends in `/nvme`, and either the record holds no `eni.` line or its one `eni.id=` names the ENI
-  this command named, keep the record as printed, the four counts and the link's output in
+  target of the driver link at that address if it can read the link. A release that reaches restore with a recorded ENI attempts to restore its driver. If that succeeds
+  and the leader-network check passes, it attempts to restore the recorded network state.
+  For each ENI judgment below, count `LC_ALL=C grep -a -c -- '^eni\.' "$record"`. A `0` with exit 1
+  passes. For a positive count with exit 0, require the refused command's `--eni` argument;
+  set `eni` to that argument, not to text from the entry. This case passes if
+  `LC_ALL=C grep -a -c -- '^eni\.id=' "$record"` and `LC_ALL=C grep -a -c -x -F -- "eni.id=$eni" "$record"`
+  each print `1` and exit 0. On any other result or a required argument missing or unknown, take
+  the failed-compare stop below. Where the four NVMe counts each print `1` and exit 0, the ENI comparison
+  passes, and the driver link reads as it did in step 1's line and ends in `/nvme`, keep the type read,
+  the counts with their statuses and the link's output in
   `{evidence_store}`, run the release of this step's Rollback with the same `--other-state-dir`
   arguments as the bind, and behind a release that printed `released` and exited 0 start again at step 1.
   The compare stands for the record as it was printed and counted, and for no later one, if it stood
@@ -728,24 +758,26 @@ What the read does not see:
   command of root or of the directory's owner on one of the three from that first read through the
   release; otherwise release nothing and escalate. Ahead of each
   retry of it, the retries the Rollback states among them, and wherever another command touched one of
-  the three since the first type read of that compare, repeat the type read and, where that prints
-  `regular file`, print the record, make the four counts and read the driver link again. A record that then reads
-  otherwise, or a driver link that then does not end in `/nvme`, licenses no release: release nothing,
-  start no bind in that directory, and escalate to
-  `{escalation_owner}` with both prints of the record and the output. Where it cannot be told whether
+  the three since the first type read of that compare, start the same exclusion anew before the repeated type read. If it cannot be kept for both intervals
+  stated above, release nothing and escalate. Otherwise repeat the type read from the original name
+  and, where the fresh entry passes the same checks and a new private copy has been made as above, make the four NVMe counts, repeat the ENI comparison for the same refused command, make the fresh
+  private print after those checks and read the driver link again. A record that then cannot be read
+  or reads otherwise, or a driver link that then cannot be read, differs from the target in step 1's
+  line or does not end in `/nvme`, licenses no release: release nothing, start no bind in that
+  directory, and escalate to `{escalation_owner}` with the available type reads and counts, step 1's
+  line, the driver-link results if available and the bind's refusal. Where it cannot be told whether
   the record has stood unchanged since the first read of its type, with `{bind_state_dir}`, its entry
   `mappings` and the driver of the controller at step 1's address also unchanged, or whether another
   bind, release or start of a client of that directory ran in that time or another command touched one
   of the three in that time, release nothing and escalate the same way.
   A release that ends any other way, with another print or another exit status, follows the Rollback,
   and where the Rollback states no path for that result, or the result is not known, run no release
-  again, start no bind in that directory, and escalate to `{escalation_owner}` with the output. Where a count reports an error or prints no number, or one of the four counts is not `1`, as for a
-  record that names another volume or another address, that names one twice, or that holds no `nvme.`
-  line, as the record of an ENI alone does; where the record holds `eni.` lines but does not show a
-  single `eni.id=` naming the ENI this command named, or the record cannot be read; or where the
-  driver link cannot be read or reads otherwise than in step 1's line: release nothing, start no bind
-  in that directory, and escalate to `{escalation_owner}` with the record and counts that could be
-  read, step 1's line and the output.
+  again, start no bind in that directory, and escalate to `{escalation_owner}` with the output. Where a count reports an error, prints no number or does not return within `{bind_wait}`, or one of
+  the four NVMe counts is not `1`, as for a record that names another volume or another address, that
+  names one twice, or that holds no `nvme.` line; where the ENI comparison fails or the record cannot
+  be read; or where the driver link cannot be read or reads otherwise than in step 1's line: release
+  nothing, start no bind in that directory, and escalate to `{escalation_owner}` with the type read,
+  available counts, step 1's line, the driver-link result if available and the bind's refusal.
   Any other refusal, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
   Behind a bind that printed `bound`, an owner's attach that refuses with `ExtendedReportUnsupported`: the
