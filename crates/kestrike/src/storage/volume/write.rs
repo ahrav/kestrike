@@ -79,12 +79,13 @@ pub(super) struct WriteRecord<'s> {
 }
 
 /// One member of a joined write command: the set its segment belongs to, the allocation incarnation that set writes,
-/// and the number of units in its segment.
+/// the number of units in its segment and the segment's first device byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Member {
     pub(super) set: WriteSet,
     pub(super) incarnation: u32,
     pub(super) units: u32,
+    pub(super) start: u64,
 }
 
 /// Only `Open` runs accept new members.
@@ -286,16 +287,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// # Errors
     ///
     /// On table refusal, `Closed`, or an invalid command range (`OutOfCapacity`), the call returns the buffer and preserves the set, token map, and slot count.
+    /// A segment of a set whose run a flush ended unwritten returns the buffer with the refusal that flush saved on the set, ahead of a join, a flush or a submit.
     pub(crate) fn write_at(
         &mut self,
         set: WriteSet,
         buffer: Buffer<'a>,
         offset_units: u32,
     ) -> Result<(), (Buffer<'a>, Refusal)> {
-        let token = self
-            .writes
-            .get(set.slot, set.generation)
-            .and_then(|record| record.authority);
+        let (token, refused) = match self.writes.get(set.slot, set.generation) {
+            Some(record) => (record.authority, record.flush_refusal),
+            None => (None, None),
+        };
         if self.closed
             || self
                 .admit_authority(crate::failover::serving::Operation::Fill, token)
@@ -308,6 +310,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             self.metadata.is_open(),
             "a payload write submitted before both RESET roots persisted or the warm commit"
         );
+        // A set whose run a flush ended unwritten sends no later segment: the segment takes the saved refusal ahead of a join or a flush, whatever its length.
+        if let Some(refusal) = refused {
+            return Err((buffer, refusal));
+        }
         if self.write_join > 0
             && self
                 .writes
@@ -494,6 +500,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             set,
             incarnation: record.id.incarnation(),
             units,
+            start: range.start(),
         };
         if let Some(index) = joined {
             let run = &mut self.runs[index as usize];
@@ -563,6 +570,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `flush_runs` fails a run on volume loss. Otherwise, it refuses the run if the volume or storage is closed, readiness is `Withheld` or `Closed`, metadata is not open, or the token fails the `Fill` authority check.
     /// A `busy` submission refusal ends the pass with the run first in line for retry; other submission refusals fail the run.
     /// `flush_runs` treats a pre-submission refusal as `Ending::Failed` when `flush_reads_loss` reports loss and as `Ending::Refused` otherwise.
+    /// Ahead of each submit `flush_runs` cuts from the run's ends the members whose set holds a saved refusal ([`cut_refused`](Self::cut_refused)); a run of such members alone ends `Ending::Refused` with no submit attempt.
     /// `flush_runs` returns the submitted command count and whether a `busy` refusal ended the pass.
     pub(super) fn flush_runs(&mut self) -> (u32, bool) {
         let mut submitted = 0;
@@ -585,6 +593,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 };
                 self.refuse_members(index, refusal);
                 self.end_run(index, ending);
+                continue;
+            }
+            if !self.cut_refused(index) {
+                self.open_runs.pop_front();
+                self.end_run(index, Ending::Refused);
                 continue;
             }
             let run = &mut self.runs[index as usize];
@@ -639,6 +652,58 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         }
         (submitted, false)
+    }
+
+    /// Cuts from the ends of run `index` each member whose set holds a saved refusal, so the run's command starts and ends at a member of a live set.
+    /// A cut member ends unwritten under its set's saved refusal, and the run keeps the bytes and the range of the members between its first and last live member.
+    /// A member of such a set between two live members stays in the run: one command writes one unbroken range, so that member rides in it, counted until the terminal, and its set stays failed.
+    /// Returns `false`, with the run unchanged, when every member's set holds a saved refusal.
+    fn cut_refused(&mut self, index: u32) -> bool {
+        let writes = &self.writes;
+        let refused = |member: &Member| {
+            (writes.get(member.set.slot, member.set.generation)).is_some_and(|record| {
+                record.id.incarnation() == member.incarnation && record.flush_refusal.is_some()
+            })
+        };
+        let run = &self.runs[index as usize];
+        if !run.members.iter().any(refused) {
+            return true;
+        }
+        // The first byte of the first live member and the byte past the last.
+        let (mut first, mut end) = (u64::MAX, 0);
+        for member in run.members.iter().filter(|member| !refused(member)) {
+            first = first.min(member.start);
+            end = end.max(member.start + u64::from(member.units) * IO_UNIT as u64);
+        }
+        if first >= end {
+            return false;
+        }
+        let mut at = 0;
+        while let Some(&member) = self.runs[index as usize].members.get(at) {
+            if (first..end).contains(&member.start) {
+                at += 1;
+                continue;
+            }
+            self.runs[index as usize].members.swap_remove(at);
+            let identity = (member.set.generation, member.incarnation);
+            let ended = self.end_member(
+                member.set.slot,
+                Some(identity),
+                Ending::Refused,
+                member.units,
+            );
+            debug_assert!(ended.is_some(), "a cut member's set is live");
+        }
+        let run = &mut self.runs[index as usize];
+        let (skip, len) = ((first - run.start) as usize, (end - first) as u32);
+        if skip > 0 {
+            let Some(buffer) = run.buffer.as_mut() else {
+                unreachable!("an open run holds its members' bytes")
+            };
+            buffer.bytes_mut().copy_within(skip..skip + len as usize, 0);
+        }
+        (run.start, run.len) = (first, len);
+        true
     }
 
     fn refuse_members(&mut self, index: u32, refusal: Refusal) {

@@ -2249,3 +2249,264 @@ fn a_loss_query_that_unwinds_behind_a_refused_submit_leaves_the_run_for_close_to
         );
     }
 }
+
+const RANGE_REFUSED: SubmitRefusal = SubmitRefusal {
+    reason: RefusalReason::InvalidRange,
+    code: None,
+};
+
+/// A five-unit set at `write_join == write_max` of four units: its one-unit tail and its four-unit header wait in two runs.
+fn tail_and_header_at_the_join<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a crate::storage::BufferArena<TestPlatform>,
+    header: bool,
+) -> (
+    TestVolume<'s, 'a>,
+    SimControl,
+    (ExtentReservation<'s, TestPlatform>, WriteSet),
+) {
+    let (mut volume, control) = attach(storage, arena, TICK);
+    assert_eq!(
+        (volume.segment_len() as u32, volume.write_join),
+        (JOIN, JOIN),
+        "premise: write_join equals the bytes one command carries"
+    );
+    let (reservation, set) = write_set(storage, &mut volume, 5);
+    control.clear_capture();
+    assert_eq!(last_unit(&mut volume, arena, set, 0, 4), Ok(()));
+    if header {
+        assert_eq!(segment(&mut volume, arena, set, 0, 4), Ok(()));
+    }
+    assert_eq!(
+        volume.open_runs.len(),
+        1 + usize::from(header),
+        "premise: each segment waits in a run of its own"
+    );
+    (volume, control, (reservation, set))
+}
+
+fn refused_unwritten(
+    storage: &Storage<TestPlatform>,
+    volume: &TestVolume<'_, '_>,
+    control: &SimControl,
+    (reservation, set): &(ExtentReservation<'_, TestPlatform>, WriteSet),
+    step: &str,
+) {
+    assert_eq!(
+        accepted_writes(control),
+        [],
+        "{step}: the device takes no command of the set"
+    );
+    let report = volume.report();
+    assert_eq!(
+        (report.writes_submitted, report.writes_refused),
+        (0, 1),
+        "{step}: the tail's run alone takes a submit attempt"
+    );
+    let progress = volume.write_progress(*set).expect("live");
+    assert!(
+        progress.failed
+            && progress.outstanding_commands == 0
+            && progress.outstanding_units == 0
+            && progress.completed_units == 0,
+        "{step}: {progress:?}"
+    );
+    assert_eq!(slot_refs(storage, reservation), 0, "{step}");
+    assert_eq!(
+        (volume.open_runs.len(), volume.write_held),
+        (0, 0),
+        "{step}"
+    );
+    held_matches_census(volume, step);
+}
+
+/// At `write_join == write_max` the tail and the header of one set wait in two runs before one flush. The device refuses the tail's run for its range, and the flush ends the header's run with no submit attempt.
+#[test]
+fn a_header_of_the_join_s_size_waiting_in_its_own_run_ends_unwritten_behind_its_refused_tail() {
+    let storage = joined_storage(JOIN);
+    let arena = arena_with(4, 8);
+    let (mut volume, control, set) = tail_and_header_at_the_join(&storage, &arena, true);
+    control.refuse_next(RANGE_REFUSED);
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    refused_unwritten(&storage, &volume, &control, &set, "the flush");
+    assert_eq!(volume.write_ends(), 2, "one end a member");
+    poll(&mut volume, &mut out);
+    refused_unwritten(&storage, &volume, &control, &set, "the next flush");
+    assert_eq!(
+        segment(&mut volume, &arena, set.1, 0, 4),
+        Err(Refusal::Device(RANGE_REFUSED)),
+        "a header offered again takes the tail's refusal"
+    );
+    refused_unwritten(
+        &storage,
+        &volume,
+        &control,
+        &set,
+        "the header offered again",
+    );
+}
+
+/// At `write_join == write_max` the header is offered after the flush refused its tail's run: `write_at` returns the saved refusal and the header joins no run.
+#[test]
+fn a_header_of_the_join_s_size_offered_behind_its_refused_tail_takes_the_refusal_and_joins_no_run()
+{
+    let storage = joined_storage(JOIN);
+    let arena = arena_with(4, 8);
+    let (mut volume, control, set) = tail_and_header_at_the_join(&storage, &arena, false);
+    control.refuse_next(RANGE_REFUSED);
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    refused_unwritten(
+        &storage,
+        &volume,
+        &control,
+        &set,
+        "premise: the refused tail",
+    );
+    let free = arena.report(PoolKind::ReceiveWrite).free;
+    assert_eq!(
+        segment(&mut volume, &arena, set.1, 0, 4),
+        Err(Refusal::Device(RANGE_REFUSED)),
+        "the header takes its tail's refusal"
+    );
+    assert_eq!(
+        arena.report(PoolKind::ReceiveWrite).free,
+        free,
+        "the refused header's buffer returns"
+    );
+    refused_unwritten(&storage, &volume, &control, &set, "the refused header");
+    poll(&mut volume, &mut out);
+    refused_unwritten(&storage, &volume, &control, &set, "the flush behind it");
+}
+
+/// Set 0 writes two extents: unit 0, in the run the device refuses for its range, and a unit that shares the later run with a live member, ahead of it or behind it.
+/// The flush cuts set 0's member off the later run's end and submits the live member alone, at its own range and with its own bytes.
+#[test]
+fn a_member_of_a_refused_set_at_an_end_of_its_run_is_cut_and_the_live_member_is_written() {
+    for front in [false, true] {
+        let storage = joined_storage(JOIN);
+        let arena = arena_with(4, 8);
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let sets = adjacent(&storage, &mut volume, &[1, 1, 1, 1]);
+        let refused = sets[0].1;
+        let (cut, live) = if front { (2, 3) } else { (3, 2) };
+        assert_eq!(segment(&mut volume, &arena, refused, 0, 1), Ok(()));
+        volume.next_extent(refused, sets[cut].0.locator());
+        assert_eq!(segment(&mut volume, &arena, refused, cut, 1), Ok(()));
+        assert_eq!(segment(&mut volume, &arena, sets[live].1, live, 1), Ok(()));
+        assert_eq!(
+            (volume.open_runs.len(), volume.write_outstanding(refused)),
+            (2, Some(2)),
+            "premise: set 0 holds a member in each run, front {front}"
+        );
+        let byte = |index: usize| device_byte(&storage, sets[index].0.locator());
+        let untouched = control.device(byte(cut), IO_UNIT);
+        control.clear_capture();
+        control.refuse_next(RANGE_REFUSED);
+        let mut out = Vec::with_capacity(8);
+        poll(&mut volume, &mut out);
+        assert_eq!(
+            accepted_writes(&control),
+            [(byte(live) as u64, UNIT)],
+            "front {front}: the command carries the live member alone"
+        );
+        let progress = volume.write_progress(refused).expect("live");
+        assert!(
+            progress.failed
+                && progress.outstanding_commands == 0
+                && progress.outstanding_units == 0,
+            "front {front}: {progress:?}"
+        );
+        assert_eq!(slot_refs(&storage, &sets[0].0), 0, "front {front}");
+        assert_eq!(
+            volume.write_outstanding(sets[live].1),
+            Some(1),
+            "front {front}: the live member awaits its terminal"
+        );
+        let report = volume.report();
+        assert_eq!(
+            (
+                report.writes_submitted,
+                report.write_members,
+                report.writes_refused
+            ),
+            (1, 1, 1),
+            "front {front}"
+        );
+        held_matches_census(&volume, "the cut");
+        super::super::volume_fixture::settle(&mut volume, &control);
+        assert!(
+            volume
+                .write_progress(sets[live].1)
+                .expect("live")
+                .is_ready(),
+            "front {front}"
+        );
+        assert!(
+            (control.device(byte(live), IO_UNIT).iter()).all(|&read| read == paint(live)),
+            "front {front}: the live member's unit holds its own bytes"
+        );
+        assert_eq!(
+            control.device(byte(cut), IO_UNIT),
+            untouched,
+            "front {front}: the cut member's unit is as it was"
+        );
+        assert_eq!(volume.write_ends(), 3, "front {front}: one end a member");
+        assert_eq!(volume.idle_runs.len(), volume.runs.len(), "front {front}");
+        held_matches_census(&volume, "the terminal");
+    }
+}
+
+/// Set 0's second member stands between two live members of its run when the device refuses the run of its first for its range. One command writes one unbroken range, so the member stays in the run's command, counted until the terminal, and its set stays failed.
+#[test]
+fn a_member_of_a_refused_set_between_two_live_members_stays_in_their_command_and_its_set_stays_failed()
+ {
+    let storage = joined_storage(JOIN);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let sets = adjacent(&storage, &mut volume, &[1, 1, 1, 1, 1]);
+    let refused = sets[0].1;
+    assert_eq!(segment(&mut volume, &arena, refused, 0, 1), Ok(()));
+    volume.next_extent(refused, sets[3].0.locator());
+    assert_eq!(segment(&mut volume, &arena, sets[2].1, 2, 1), Ok(()));
+    assert_eq!(segment(&mut volume, &arena, refused, 3, 1), Ok(()));
+    assert_eq!(segment(&mut volume, &arena, sets[4].1, 4, 1), Ok(()));
+    assert_eq!(
+        volume.open_runs.len(),
+        2,
+        "premise: set 0's second member joins the later run"
+    );
+    control.clear_capture();
+    control.refuse_next(RANGE_REFUSED);
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    let start = device_byte(&storage, sets[2].0.locator()) as u64;
+    assert_eq!(accepted_writes(&control), [(start, 3 * UNIT)]);
+    assert_eq!(
+        (
+            volume.write_outstanding(refused),
+            slot_refs(&storage, &sets[0].0)
+        ),
+        (Some(1), 1),
+        "the enclosed member keeps its count and its set's right until the terminal"
+    );
+    held_matches_census(&volume, "the flush");
+    super::super::volume_fixture::settle(&mut volume, &control);
+    for index in [2, 4] {
+        assert!(
+            volume
+                .write_progress(sets[index].1)
+                .expect("live")
+                .is_ready(),
+            "set {index}"
+        );
+    }
+    let progress = volume.write_progress(refused).expect("live");
+    assert!(
+        progress.failed && !progress.is_ready() && progress.outstanding_commands == 0,
+        "{progress:?}"
+    );
+    assert_eq!(slot_refs(&storage, &sets[0].0), 0);
+    held_matches_census(&volume, "the terminal");
+}
