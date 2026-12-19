@@ -330,15 +330,18 @@ fn crash(flag: &Path) -> ! {
 
 /// `plant` puts an entry at the run's `receipt.json`, which the run then cannot write: a directory for
 /// `block-receipt`, a file for `file-receipt` and for any other outcome a link to the fixture's
-/// `planted.txt`. The run's directory stands two levels above the attempt's output, which is this
-/// process's standard output.
+/// `planted.txt`. Each needs the name vacant: where an entry stands there, the role fails and the
+/// entry stays as it was. The run's directory stands two levels above the attempt's output, which is
+/// this process's standard output.
 fn plant(state: &Path, outcome: &str) {
     let output = fs::read_link("/proc/self/fd/1").expect("standard output names a file");
     let run = output.parent().and_then(Path::parent);
     let receipt = run.expect("the output lies in a run").join("receipt.json");
     match outcome {
         "block-receipt" => fs::create_dir(&receipt),
-        "file-receipt" => fs::write(&receipt, "planted\n"),
+        "file-receipt" => {
+            File::create_new(&receipt).and_then(|mut file| file.write_all(b"planted\n"))
+        }
         _ => std::os::unix::fs::symlink(state.join("planted.txt"), &receipt),
     }
     .unwrap_or_else(|error| panic!("{}: {error}", receipt.display()));
@@ -799,6 +802,48 @@ fn a_stand_in_refuses_a_word_outside_printable_ascii() {
             );
             let starts = fs::read_dir(&fx.starts).expect("the starts list");
             assert_eq!(starts.count(), 0, "{shown}");
+        }
+    }
+}
+
+/// An attempt that plants a receipt replaces no entry: where a file or a link stands at the run's
+/// `receipt.json`, each of the three outcomes fails its role with exit 1 behind the attempt's first
+/// line, and the entry, and the file a link names, stay as they were. A file planted by a write that
+/// truncates would empty either.
+#[test]
+fn a_planted_receipt_replaces_no_entry_that_stands() {
+    let fx = Fixture::new();
+    let (run, kept) = (fx.root.join("run"), fx.root.join("kept.txt"));
+    let (leg, receipt) = (run.join("leg"), run.join("receipt.json"));
+    private_dir(&run);
+    private_dir(&leg);
+    write(&kept, "kept\n");
+    for linked in [false, true] {
+        if linked {
+            fs::remove_file(&receipt).expect("the standing file goes");
+            std::os::unix::fs::symlink(&kept, &receipt).expect("the link is made");
+        } else {
+            write(&receipt, "kept\n");
+        }
+        for outcome in ["block-receipt", "file-receipt", "link-receipt"] {
+            fx.plan(&format!(r#"{{"repo": {{"attempt": "{outcome}"}}}}"#));
+            let output = leg.join("attempt.stdout");
+            let mut command = standin(&fx, "kestrike", &["--exact", "a::test"]);
+            command
+                .stdin(Stdio::null())
+                .stdout(File::create(&output).expect("the attempt's output opens"))
+                .stderr(Stdio::piped());
+            let done = ended(command);
+            let shown = format!("{outcome}, linked {linked}: {}", done.shown());
+            assert_eq!(done.code, 1, "{shown}");
+            assert!(done.stderr.contains("receipt.json"), "{shown}");
+            assert_eq!(read(&output), "running 1 test\n", "{shown}");
+            assert_eq!(receipt.is_symlink(), linked, "{shown}");
+            assert_eq!(
+                [read(&receipt), read(&kept)],
+                ["kept\n", "kept\n"],
+                "{shown}"
+            );
         }
     }
 }
