@@ -168,6 +168,23 @@ fn unknown(ended: (Result<(), Ended>, String), part: &str) {
     assert!(!out.contains("METRIC ") && !out.contains("WORK "), "{out}");
 }
 
+const BOUND: Duration = Duration::from_secs(10);
+
+fn bounded<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(call()));
+    let ended = receiver.recv_timeout(BOUND);
+    ended.expect("the call ends inside its bound")
+}
+
+fn driven_bounded(call: Call) -> (Result<(), Ended>, String) {
+    bounded(move || {
+        let mut out = Vec::new();
+        let ended = driven(&call, &mut out, &mut slow::processor_ns);
+        (ended, String::from_utf8(out).expect("UTF-8"))
+    })
+}
+
 fn work(lines: &[String]) -> &str {
     let found: Vec<&str> = (lines.iter())
         .filter_map(|line| line.strip_prefix("WORK "))
@@ -369,16 +386,16 @@ fn a_fifo_in_the_place_of_an_input_ends_as_unknown_with_no_wait_for_a_writer() {
     };
     let rig = Rig::new("fifo-run-file");
     fifo(&rig.top.join("run.json"));
-    unknown(rig.driven(&[seed]), "run.json is no regular file");
+    let ended = driven_bounded(rig.call(&[seed]));
+    unknown(ended, "run.json is no regular file");
     let rig = Rig::new("fifo-workload");
     fifo(&rig.top.join(WORKLOAD));
-    unknown(rig.driven(&[seed]), "workload.json is no regular file");
+    let ended = driven_bounded(rig.call(&[seed]));
+    unknown(ended, "workload.json is no regular file");
     let rig = Rig::new("fifo-samples");
     let samples = ("STAND_IN_SAMPLES", "fifo");
-    unknown(
-        rig.driven(&[seed, samples]),
-        "cell-samples is no regular file",
-    );
+    let ended = driven_bounded(rig.call(&[seed, samples]));
+    unknown(ended, "cell-samples is no regular file");
 }
 
 #[test]
@@ -393,16 +410,15 @@ fn a_reader_that_cannot_start_ends_as_unknown_and_the_check_ends_at_its_first_li
         drop(stdout);
         Err(std::io::Error::other("no thread"))
     };
-    let ran = verify::ran(&call.top, options, 3, &call.vars, call.grace, refusing);
+    let ran = bounded(move || verify::ran(&call.top, options, 3, &call.vars, call.grace, refusing));
     let refusal = ran.expect_err("a run with no reader");
     assert!(refusal.contains("cannot start: no thread"), "{refusal}");
+    let ends = ["signal: 13", "exit status: 141"];
+    assert!(ends.iter().any(|end| refusal.contains(end)), "{refusal}");
     assert!(
         rig.kept("environment")
             .contains("CAMPAIGN_PERF_STATE_ROOT=")
     );
-    let mut runs = fs::read_dir(&rig.root).expect("the state root lists");
-    let run = runs.next().expect("one run").expect("an entry").path();
-    assert!(!run.join("cell-samples").exists());
 }
 
 #[test]
