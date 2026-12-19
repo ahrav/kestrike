@@ -404,6 +404,17 @@ fn ran<O: Ops>(
     (batches, ops.ops)
 }
 
+/// The cell's outcomes in the module's words, each batch's steps unchanged. The cell's `judge` ends `Mismatched` a get whose read handed off bytes other than the pattern's or more than its class holds, or completed with another key, version, split or length; the module's `judge` ends each of them `Error`.
+fn worded(batches: &mut [(Vec<Outcome>, usize)]) {
+    for (outcomes, _) in batches {
+        for outcome in outcomes {
+            if *outcome == Outcome::Mismatched {
+                *outcome = Outcome::Error;
+            }
+        }
+    }
+}
+
 /// Runs `sequence` through the cell's cold open and operations and through the module's, with no log open, over the plan of `shape` at the cell's thirty-two delta units, whose layout is the cell's, each on a device and in a state directory of its own; inside the batch that `fails` names, one read fails at each device. The two runs end each batch with the same outcomes in the same count of steps and report the same gets from their drains, and the two devices accept the same commands and deliver the same completions in the same order, from the attach to the driver's stop. Returns the outcomes of each batch and the gets reported from the drains.
 fn compared(
     shape: &Shape,
@@ -422,7 +433,8 @@ fn compared(
     let mut tenure = tenure.expect("the cell's tenure opened");
     let control = rig.control().expect("the cell's driver").clone();
     let ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
-    let (cell, ops) = ran(ops, &control, sequence, fails);
+    let (mut cell, ops) = ran(ops, &control, sequence, fails);
+    worded(&mut cell);
     let cell_drained = ops.drained();
     drop(ops);
     stop(&mut rig, tenure).unwrap();
@@ -668,12 +680,12 @@ pub(super) fn drain_under<const POLLS: usize>(
         }
         Ends::Closed => drop(tenure.volume.close()),
         Ends::Poisoned => {
-            let mut capture = storage.pool().capture_membership_lock().unwrap();
+            let mut capture = storage.pool().capture_membership_guard().unwrap();
             capture.poison();
         }
         _ => {}
     }
-    let taken = || storage.pool().capture_membership_lock().unwrap();
+    let taken = || storage.pool().capture_membership_guard().unwrap();
     let held = (ends == Ends::Held).then(taken);
     let mut freed = (ends == Ends::Freed).then(taken);
     let mut frees = |step: usize| {
@@ -777,7 +789,7 @@ fn the_frame_reads_the_volume_behind_the_end_of_the_last_block_write() {
                             control.fault(write, Fault::Status(DeviceStatus::Kernel(-5)));
                         }
                         if last {
-                            let capture = storage.pool().capture_membership_lock().unwrap();
+                            let capture = storage.pool().capture_membership_guard().unwrap();
                             for _ in 0..64 {
                                 rig.step(&mut tenure.volume, &mut out);
                                 out.clear();
@@ -872,7 +884,7 @@ fn a_log_that_closes_behind_a_fills_publication_ends_the_fill_and_the_frame() {
             let own = IDS.fetch_add(1, Ordering::Relaxed);
             let mut ended = published(&mut ops, own, fill(2, 1));
             assert_eq!(ops.logged(), Some(read(2, 0, 0)));
-            let mut capture = storage.pool().capture_membership_lock().unwrap();
+            let mut capture = storage.pool().capture_membership_guard().unwrap();
             ops.acknowledged(&mut ended);
             assert!(ended.is_empty(), "under a held capture mutex: {ended:?}");
             capture.poison();

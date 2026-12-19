@@ -236,7 +236,7 @@ fn fill_refuses_a_foreign_or_written_ledger_as_input() {
 /// `(Event::Plain, None)` even when the starter specifies `successor` and both peer paths.
 #[test]
 fn the_owner_unit_reads_the_starters_cycle_with_a_plain_event() {
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let mut starter = vars(scratch.path());
     for (name, value) in [
         ("KEYS", "12"),
@@ -286,7 +286,7 @@ fn the_owner_unit_reads_the_starters_cycle_with_a_plain_event() {
 #[test]
 fn an_event_variable_that_is_no_utf_8_text_is_refused_by_its_name_and_an_absent_one_is_plain() {
     use std::os::unix::ffi::OsStringExt;
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let vars = vars(scratch.path());
     let given = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let plain = Exercise::read(&given).unwrap();
@@ -4983,7 +4983,7 @@ fn fill_and_check_each_read_the_workload_once_for_the_requests_and_the_record_s_
 #[test]
 fn answering_reads_an_owner_only_where_one_listens_on_the_socket() {
     let _quiet = super::binding::spawn_quiet();
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let dir = scratch.path();
     assert_eq!(answering(dir), Ok(false), "no socket");
     let listener = std::os::unix::net::UnixListener::bind(dir.join(SOCKET)).unwrap();
@@ -4995,7 +4995,7 @@ fn answering_reads_an_owner_only_where_one_listens_on_the_socket() {
 #[test]
 fn answering_refuses_an_entry_at_the_socket_s_name_that_is_no_socket() {
     let _quiet = super::binding::spawn_quiet();
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let (dir, away) = (scratch.path().join("state"), scratch.path().join("away"));
     std::fs::create_dir(&dir).unwrap();
     std::fs::create_dir(&away).unwrap();
@@ -5170,7 +5170,7 @@ fn a_failed_start_releases_only_behind_a_unit_shown_ended_or_never_started() {
 fn answering_reads_a_listener_with_a_full_backlog_as_an_owner_while_its_queue_stays_full() {
     use std::os::fd::AsRawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
     // SAFETY: `listener` keeps the socket descriptor open throughout the `listen` call.
     assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
@@ -5870,7 +5870,7 @@ fn each_command_forwards_the_process_s_own_identity_to_its_guard() {
         return;
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
-    let scratch = Scratch::new();
+    let scratch = state_scratch();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
@@ -6049,15 +6049,15 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     assert!(!scratch.path().join("missing").exists());
     assert!(!scratch.path().join("state").exists());
 
-    let (scratch, mut vars) = launchable();
-    let state = scratch.path().join("missing/../fresh");
+    let (scratch, mut vars) = launchable_in(private_scratch());
+    let state = scratch.path().join("gone/../fresh");
     let named = state.to_str().unwrap().to_owned();
     vars.insert("KESTRIKE_CELL_STATE".to_owned(), named);
     let read = Exercise::read(&|name| vars.get(name).map(std::ffi::OsString::from)).unwrap();
     assert_eq!(read.base.state, state);
     let refused = ruled_by(&read.base, euid()).unwrap_err();
     assert_eq!(refused, "KESTRIKE_CELL_STATE: a path with no parent step");
-    assert!(!scratch.path().join("missing").exists());
+    assert!(!scratch.path().join("gone").exists());
     assert!(!scratch.path().join("fresh").exists());
 }
 
@@ -9255,9 +9255,13 @@ struct Cell {
 
 impl Cell {
     fn new(open: Opened) -> Self {
+        Self::under(Scratch::new(), open)
+    }
+
+    fn under(scratch: Scratch, open: Opened) -> Self {
         Self {
             _quiet: Some(super::binding::spawn_quiet()),
-            ..Self::beside(open)
+            ..Self::made(scratch, open, "vol0simulated")
         }
     }
 
@@ -9267,7 +9271,10 @@ impl Cell {
 
     /// `identified` is `beside` over a state directory whose identity record names `serial`.
     fn identified(open: Opened, serial: &str) -> Self {
-        let scratch = Scratch::new();
+        Self::made(Scratch::new(), open, serial)
+    }
+
+    fn made(scratch: Scratch, open: Opened, serial: &str) -> Self {
         let dir = scratch.path().join("state");
         std::fs::create_dir(&dir).unwrap();
         let mut base = base(&dir);
@@ -10187,7 +10194,7 @@ impl Ops for Missing {
 
 #[test]
 fn check_behind_a_refused_open_reads_an_answering_owner_of_the_session_it_names() {
-    let cell = Cell::new(Opened::Refused);
+    let cell = Cell::under(state_scratch(), Opened::Refused);
     let base = &cell.exercise.base;
     let desk = Desk::new(&base.run, base.cycle, OWN);
     let mut server = Server::bind(&base.state, desk).unwrap();
@@ -11016,7 +11023,7 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         (vec![pass(rename), fail(rename)], false, false),
         (vec![pass(sync), pass(sync), fail(sync)], true, head_form),
     ] {
-        let cell = Cell::new(Opened::Warm).unannounced();
+        let cell = Cell::under(private_scratch(), Opened::Warm).unannounced();
         let (base, dir) = (&cell.exercise.base, cell.dir());
         let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest()).is_ok();
         let (announced, reached) =
@@ -11091,7 +11098,7 @@ fn a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_t
         brief.collect()
     }
     for (what, plant, unread) in plants {
-        let cell = Cell::new(Opened::Warm).unannounced();
+        let cell = Cell::under(private_scratch(), Opened::Warm).unannounced();
         let (base, dir) = (&cell.exercise.base, cell.dir());
         let left = std::rc::Rc::new(std::cell::RefCell::new(None));
         let (taken, at, mut renames) =
@@ -13478,11 +13485,15 @@ fn state_socket_room(root: &Path) -> Result<(), String> {
 }
 
 fn scratch_admitted(root: &Path) -> Result<(), String> {
+    chained(root)?;
+    matrix_socket_room(root)
+}
+
+fn chained(root: &Path) -> Result<(), String> {
     if !root.is_absolute() {
         return Err(format!("state path {} must be absolute", root.display()));
     }
-    ruled_by(&base(root), euid())?;
-    matrix_socket_room(root)
+    ruled_by(&base(root), euid())
 }
 
 pub(super) fn private_scratch() -> Scratch {
@@ -13524,7 +13535,7 @@ fn home_base(home: Option<std::path::PathBuf>) -> Result<std::path::PathBuf, Str
     Ok(base)
 }
 
-fn state_scratch() -> Scratch {
+pub(super) fn state_scratch() -> Scratch {
     let scratch = Scratch::new();
     let text = scratch.path().to_str().is_some();
     match text && state_socket_room(scratch.path()).is_ok() {
@@ -13538,6 +13549,297 @@ fn admitted(candidate: Scratch) -> Result<Scratch, String> {
         Ok(()) => Ok(candidate),
         Err(why) => Err(format!("{}: {why}", candidate.path().display())),
     }
+}
+
+/// `NARROWEST` is the byte length of the shortest root name `Scratch::under` makes: `cell-`, a process ID of one
+/// digit, `-` and a suffix of 16 bytes.
+const NARROWEST: usize = "cell-".len() + 1 + 1 + 16;
+
+/// `WIDEST` is the byte length of the longest root name `Scratch::under` makes, with a process ID of seven digits.
+const WIDEST: usize = "cell-".len() + 7 + 1 + 16;
+
+/// Below a directory path of `DEEP` bytes that ends in a name, a root with a `NARROWEST`-byte name has a 108-byte
+/// state socket path, one byte over the 107 bytes `SocketAddr::from_pathname` takes.
+const DEEP: usize = 107 - (1 + NARROWEST) - "/state/".len() - SOCKET.len() + 1;
+
+/// Under a `ROOMLESS`-byte directory path ending in a name, a `NARROWEST`-byte root name leaves the root path at 106
+/// bytes, so an entry of one byte below the root has a 108-byte path.
+const ROOMLESS: usize = 107 - (1 + NARROWEST) - "/x".len() + 1;
+
+/// `rooted` stands for a root with a `width`-byte name below `base` where a check reads the path's length alone.
+fn rooted(base: &Path, width: usize) -> std::path::PathBuf {
+    base.join("r".repeat(width))
+}
+
+/// Every root name at least `NARROWEST` bytes long under `deep(base)` puts the state socket path over the 107-byte
+/// limit.
+fn deep(base: &Path) -> std::path::PathBuf {
+    padded(base, DEEP)
+}
+
+/// `padded` appends a nonempty name. The result is the longer of `length` bytes and the byte length of
+/// `base.join("t")`.
+fn padded(base: &Path, length: usize) -> std::path::PathBuf {
+    let joined = base.join("t").as_os_str().len();
+    base.join("t".repeat(1 + length.saturating_sub(joined)))
+}
+
+#[test]
+fn deep_adds_the_bytes_the_state_socket_s_limit_needs_and_one_at_least() {
+    let long = Path::new("/").join("b".repeat(4000));
+    for (base, added) in [
+        (Path::new("/"), DEEP - 1),
+        (Path::new("/a"), DEEP - 3),
+        (long.as_path(), 1),
+    ] {
+        let deep = deep(base);
+        assert_eq!(deep.parent(), Some(base), "{}", base.display());
+        let name = deep.file_name().unwrap().len();
+        assert_eq!(name, added, "{}", base.display());
+        let roomless = state_socket_room(&rooted(&deep, NARROWEST)).is_err();
+        assert!(roomless, "{}", base.display());
+    }
+}
+
+/// `root_widths` returns the shortest and the longest root name length that `Scratch::under` makes in this build.
+/// The head form pads the process ID to seven digits, so every name is `WIDEST` bytes long. The start form writes
+/// the ID unpadded, so a child's root name can be longer or shorter than the name of a root its parent made.
+fn root_widths() -> (usize, usize) {
+    match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => (NARROWEST, WIDEST),
+        false => (WIDEST, WIDEST),
+    }
+}
+
+/// `ByWidth` classifies a base by the child root widths it admits across the range from `root_widths`.
+#[derive(Debug, PartialEq, Eq)]
+enum ByWidth {
+    Every,
+    Refused(String),
+    Partial(String),
+}
+
+impl std::fmt::Display for ByWidth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Every => f.write_str("admits a root of every width"),
+            Self::Refused(why) => write!(f, "refuses a root of every width: {why}"),
+            Self::Partial(why) => write!(f, "admits the roots of some widths alone: {why}"),
+        }
+    }
+}
+
+/// `by_width` classifies a base from `chain`, the verdict of the path rule on a root made there, and from the matrix
+/// socket's room at the narrowest and the widest root. A refusal of the rule holds for every width. Where the rule
+/// passes, it returns `Every` when the socket fits at the widest root, `Refused` when it exceeds the room at the
+/// narrowest root, and `Partial` when the socket fits at the narrowest root and exceeds the room at the widest.
+fn by_width(base: &Path, chain: Result<(), String>, widths: (usize, usize)) -> ByWidth {
+    let (narrowest, widest) = widths;
+    let room = |width| matrix_socket_room(&rooted(base, width));
+    match (chain, room(narrowest), room(widest)) {
+        (Err(why), _, _) | (Ok(()), Err(why), _) => ByWidth::Refused(why),
+        (Ok(()), Ok(()), Ok(())) => ByWidth::Every,
+        (Ok(()), Ok(()), Err(over)) => ByWidth::Partial(format!(
+            "a root of {narrowest} bytes holds the socket and one of {widest} does not: {over}"
+        )),
+    }
+}
+
+fn probed(base: &Path) -> ByWidth {
+    let candidate = Scratch::under(base);
+    let root = candidate.path().to_owned();
+    let (narrowest, widest) = root_widths();
+    let width = root.file_name().map_or(0, |name| name.len());
+    let named = (narrowest..=widest).contains(&width);
+    assert!(
+        named,
+        "{}: a name outside {narrowest}..={widest}",
+        root.display()
+    );
+    let chain = chained(&root).map_err(|why| format!("{}: {why}", root.display()));
+    drop(candidate);
+    let read = by_width(base, chain, (narrowest, widest));
+    let left = root
+        .symlink_metadata()
+        .map(drop)
+        .map_err(|error| error.kind());
+    let gone = left == Err(std::io::ErrorKind::NotFound);
+    assert!(gone, "the probe root {} stands: {left:?}", root.display());
+    read
+}
+
+/// A 53-byte base holds the longest owner socket under a 27-byte root name and puts it one byte over the limit under
+/// a 28-byte one. When a start-form parent's probe root is 27 bytes wide, a child whose process ID has one more digit
+/// makes a 28-byte root, so the parent's probe holds for part of the start form's widths. In the head form every root
+/// name is 29 bytes long, so the parent's verdict holds for every child.
+#[test]
+fn a_probe_root_with_room_stands_for_every_width_only_where_the_widest_root_has_room() {
+    let edge = Path::new("/").join("b".repeat(52));
+    assert_eq!(matrix_socket_room(&rooted(&edge, 27)), Ok(()), "premise");
+    assert!(matrix_socket_room(&rooted(&edge, 28)).is_err(), "premise");
+    let refused = || Err::<(), _>("refused".to_owned());
+    let refusal = ByWidth::Refused("refused".to_owned());
+    let (start, head) = ((NARROWEST, WIDEST), (WIDEST, WIDEST));
+    let read = by_width(&edge, Ok(()), start);
+    assert!(matches!(read, ByWidth::Partial(_)), "{read:?}");
+    let read = by_width(&edge, Ok(()), head);
+    assert!(matches!(read, ByWidth::Refused(_)), "{read:?}");
+    let roomy = Path::new("/").join("b".repeat(50));
+    assert_eq!(
+        matrix_socket_room(&rooted(&roomy, WIDEST)),
+        Ok(()),
+        "premise"
+    );
+    let roomless = Path::new("/").join("b".repeat(57));
+    assert!(
+        matrix_socket_room(&rooted(&roomless, NARROWEST)).is_err(),
+        "premise"
+    );
+    for widths in [start, head] {
+        assert_eq!(
+            by_width(&roomy, Ok(()), widths),
+            ByWidth::Every,
+            "{widths:?}"
+        );
+        let read = by_width(&roomless, Ok(()), widths);
+        assert!(matches!(read, ByWidth::Refused(_)), "{widths:?}: {read:?}");
+        for base in [&edge, &roomy, &roomless] {
+            assert_eq!(by_width(base, refused(), widths), refusal, "{widths:?}");
+        }
+    }
+}
+
+/// `SOCKET_CASES` lists cases whose socket path or abstract socket name derives from a scratch root: a case binds or
+/// dials a socket below the root, reads a state path below it through `Exercise::read`, or derives an abstract
+/// socket name from it.
+const SOCKET_CASES: [&str; 75] = [
+    "channel_tests::a_client_of_another_session_starts_no_operation",
+    "channel_tests::a_client_thread_fills_reads_and_invalidates_over_the_socket",
+    "channel_tests::a_connect_dials_a_missing_or_stale_socket_again_until_its_limit",
+    "channel_tests::a_connect_requires_a_socket_at_the_owner_s_name_and_dials_no_link_or_other_entry",
+    "channel_tests::a_connect_to_a_full_backlog_ends_at_its_limit",
+    "channel_tests::a_failed_receive_ends_the_remote_and_a_later_operation_writes_nothing",
+    "channel_tests::a_fill_whose_owner_answers_another_identity_ends_with_the_identity_error_and_no_row",
+    "channel_tests::a_fill_whose_owner_repeats_the_acknowledgment_of_id_0_appends_no_row_behind_the_first_request",
+    "channel_tests::a_foreign_reply_is_an_identity_error_through_ops_and_call",
+    "channel_tests::a_get_the_owner_judged_mismatched_ends_mismatched_at_the_remote_with_or_without_its_bytes",
+    "channel_tests::a_largest_record_whose_reply_bound_overflows_is_refused_ahead_of_the_dial",
+    "channel_tests::a_line_past_its_bound_with_no_line_feed_is_refused_at_once_and_the_failed_remote_closes_its_stream",
+    "channel_tests::a_remote_read_the_owner_judged_no_hit_settles_mismatched_and_keeps_its_bytes_for_a_call",
+    "channel_tests::a_reply_for_a_client_that_left_reaches_only_that_client",
+    "channel_tests::a_reply_line_written_behind_an_answered_request_is_refused_ahead_of_the_next_send",
+    "channel_tests::a_reply_of_a_kind_the_request_cannot_take_reads_error_through_ops_and_raw_through_call",
+    "channel_tests::a_reply_of_its_own_id_past_the_limit_ends_the_remote",
+    "channel_tests::a_reply_past_its_bound_or_of_two_lines_is_refused_where_it_ends_in_a_line_feed",
+    "channel_tests::a_request_of_its_bound_is_served_and_one_past_it_ends_the_connection",
+    "channel_tests::a_second_reply_line_behind_a_line_feed_at_the_block_s_last_byte_is_refused",
+    "channel_tests::a_second_start_before_its_step_sends_nothing_and_a_later_call_reads_its_own_reply",
+    "channel_tests::a_send_that_ends_part_written_ends_the_remote",
+    "channel_tests::a_send_to_a_full_socket_completes_its_line_where_the_peer_drains_behind_a_timed_out_write",
+    "channel_tests::a_send_to_a_full_socket_writes_again_behind_a_timed_out_write_and_the_reading_at_its_end_ends_it",
+    "channel_tests::a_send_to_a_peer_that_left_ends_the_remote_with_the_channel_s_end_or_its_error",
+    "channel_tests::a_server_s_drop_leaves_an_entry_that_took_its_socket_s_name",
+    "channel_tests::a_socket_path_too_long_or_holding_a_nul_is_refused_before_a_dial",
+    "channel_tests::a_socket_s_removal_leaves_every_entry_that_takes_its_name_behind_the_first_check",
+    "channel_tests::a_step_past_its_limit_ends_the_remote_for_a_later_call",
+    "channel_tests::adopt_takes_the_owner_s_session_from_the_session_check_and_holds_later_replies_to_it",
+    "channel_tests::an_operation_on_a_silent_owner_ends_at_its_own_limit",
+    "channel_tests::an_ops_request_and_a_later_call_carry_two_wire_ids_and_settle_returns_the_caller_s_tag",
+    "channel_tests::an_owner_outside_the_host_s_time_namespace_answers_a_hit_whose_reading_the_client_drops",
+    "channel_tests::bind_replaces_a_stale_socket_and_keeps_any_other_entry",
+    "channel_tests::each_call_of_a_remote_carries_its_own_id_and_takes_the_reply_of_that_id_alone",
+    "channel_tests::each_operation_of_a_remote_waits_its_own_span_from_its_start",
+    "channel_tests::each_reply_to_a_get_and_to_a_write_ends_through_ops_by_its_outcome_version_and_bytes",
+    "channel_tests::each_wait_of_a_remote_ends_at_its_limit",
+    "channel_tests::socket_held_on_a_thread_with_a_descriptor_table_of_its_own_sets_the_mode_of_the_socket_it_opened",
+    "channel_tests::the_session_check_is_answered_ahead_of_the_op_table_and_starts_no_operation",
+    "channel_tests::the_session_check_s_request_and_answer_keep_their_bytes",
+    "channel_tests::the_socket_s_mode_is_set_on_the_bound_socket_and_a_link_at_its_name_is_refused_unfollowed",
+    "channel_tests::turn_returns_every_listener_error_but_an_empty_queue",
+    "commands_tests::a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock",
+    "commands_tests::a_prelaunch_bind_refusal_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnostic",
+    "commands_tests::a_ready_record_whose_confirmation_fails_ends_the_owner_unless_the_confirmed_text_may_stand",
+    "commands_tests::a_start_beside_a_held_lifecycle_lock_exits_2_ahead_of_its_listing_its_bind_and_any_record",
+    "commands_tests::a_start_refused_for_its_reserve_frees_the_lifecycle_lock_ahead_of_a_stalled_diagnostic",
+    "commands_tests::a_start_refused_under_the_lifecycle_lock_frees_it_ahead_of_a_stalled_diagnostic",
+    "commands_tests::a_state_path_with_a_parent_step_is_refused_with_nothing_created",
+    "commands_tests::an_event_variable_that_is_no_utf_8_text_is_refused_by_its_name_and_an_absent_one_is_plain",
+    "commands_tests::answering_reads_a_listener_with_a_full_backlog_as_an_owner_while_its_queue_stays_full",
+    "commands_tests::answering_reads_an_owner_only_where_one_listens_on_the_socket",
+    "commands_tests::answering_refuses_an_entry_at_the_socket_s_name_that_is_no_socket",
+    "commands_tests::check_behind_a_refused_open_reads_an_answering_owner_of_the_session_it_names",
+    "commands_tests::each_command_forwards_the_process_s_own_identity_to_its_guard",
+    "commands_tests::the_owner_unit_reads_the_starters_cycle_with_a_plain_event",
+    "exercise_tests::a_checkpoint_at_its_deadline_on_an_unreadable_clock_or_past_the_clock_s_range_is_refused",
+    "exercise_tests::a_class_the_storage_refuses_ends_serve_with_the_reader_cut",
+    "exercise_tests::a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unproven_stop",
+    "exercise_tests::a_fill_in_flight_under_an_unreadable_clock_or_a_deadline_past_the_clock_s_range_cuts_the_tenure",
+    "exercise_tests::a_listener_error_cuts_serve_behind_its_stop",
+    "exercise_tests::a_read_that_ends_in_the_drain_keeps_no_bytes_for_its_discarded_reply",
+    "exercise_tests::a_stop_with_a_fill_in_flight_drains_it_into_a_clean_stop",
+    "exercise_tests::a_turn_that_settles_the_last_operation_past_the_drain_s_deadline_ends_as_a_drain_cut",
+    "exercise_tests::an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists",
+    "exercise_tests::the_checkpoint_s_deadline_is_22_5_s_behind_the_stop_s_reading_under_a_limit_of_60_s",
+    "extend_tests::a_begin_with_no_socket_address_or_a_timeout_under_a_microsecond_starts_no_asks",
+    "extend_tests::a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stream",
+    "extend_tests::a_first_ask_that_fails_is_counted_and_the_asks_go_on",
+    "extend_tests::a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner",
+    "extend_tests::an_ask_reaches_an_abstract_socket_named_behind_an_at_sign",
+    "extend_tests::an_owner_held_behind_an_unwritten_mark_outlives_a_failed_start_s_unwind_and_keeps_its_device",
+    "extend_tests::an_owner_held_behind_an_unwritten_mark_outlives_the_stop_command_and_keeps_its_device",
+    "extend_tests::the_asks_begin_at_once_repeat_each_period_and_end_with_the_value",
+];
+
+/// `HEAD_SOCKET_CASES` lists cases of the head form alone that bind a socket under a scratch root.
+const HEAD_SOCKET_CASES: [&str; 3] = [
+    "owner_tests::reach::a_read_step_failure_under_a_fill_s_outstanding_writes_closes_admission_and_settles_nothing",
+    "owner_tests::reach::a_shard_record_that_does_not_decode_ends_the_exercise_loop_with_the_store_s_refusal",
+    "owner_tests::reach::a_store_unavailable_for_the_closed_read_bound_ends_the_owner_s_serving_loop",
+];
+
+#[test]
+fn each_case_that_binds_a_socket_below_its_scratch_passes_under_a_temporary_directory_without_room()
+{
+    const THREADS: usize = 1;
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let long = padded(scratch.path(), ROOMLESS);
+    super::owner_tests::private(&long);
+    let entry = rooted(&long, NARROWEST).join("x");
+    let premise = std::os::unix::net::SocketAddr::from_pathname(&entry).is_err();
+    assert!(premise, "premise: {} leaves room", long.display());
+    let executable = std::env::current_exe().unwrap();
+    let beside = probed(executable.parent().unwrap());
+    if beside != ByWidth::Every {
+        let home = home_base(std::env::var_os("HOME").map(std::path::PathBuf::from));
+        let home = home.map(|base| probed(&base));
+        if home != Ok(ByWidth::Every) {
+            let home = home.map_or_else(|why| why, |read| read.to_string());
+            eprintln!("skipped: the socket cases: beside executable {beside}; under home {home}");
+            return;
+        }
+    }
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let head = HEAD_SOCKET_CASES.into_iter().filter(|_| head_form);
+    let cases: Vec<String> = (SOCKET_CASES.into_iter().chain(head))
+        .map(|case| format!("storage::device::spdk::hardware_tests::cell::{case}"))
+        .collect();
+    let said = scratch.path().join("stderr");
+    let mut child = super::tools_tests::fresh(&said);
+    child.arg("--exact").args(&cases);
+    child.arg(format!("--test-threads={THREADS}"));
+    child.env("TMPDIR", &long).env_remove("RUST_TEST_NOCAPTURE");
+    let rounds = u64::try_from(cases.len().div_ceil(THREADS)).unwrap();
+    let limit = std::time::Duration::from_secs(rounds * CHILD_LIMIT_S + 30);
+    let ran = super::units_tests::ran_within("the socket cases", child, true, limit);
+    let said = super::tools_tests::error_stream(&said);
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
+    let passed = format!(
+        "test result: ok. {} passed; 0 failed; 0 ignored;",
+        cases.len()
+    );
+    let passed = status.success() && printed.contains(&passed);
+    assert!(passed, "{status:?}\n{printed}\n{said}");
 }
 
 #[test]
@@ -13661,7 +13963,7 @@ fn private_scratch_applies_state_path_admission_to_its_candidate() {
 }
 
 fn launchable() -> (Scratch, HashMap<String, String>) {
-    launchable_in(Scratch::new())
+    launchable_in(state_scratch())
 }
 
 fn launchable_in(scratch: Scratch) -> (Scratch, HashMap<String, String>) {
@@ -15833,9 +16135,6 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
     const THIS: &str =
         "each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root_under_home";
     const STOP_SKIPPED: &str = "skipped: stop's release needs a caller the guard admits";
-    const NARROWEST: usize = "cell-".len() + 1 + 1 + 16;
-    const WIDEST: usize = "cell-".len() + 7 + 1 + 16;
-    const LONG: usize = 107 - (1 + NARROWEST) - "/state/".len() - SOCKET.len();
     if std::env::var_os(PANICKED).is_some() {
         let scratch = private_scratch();
         let root = scratch.path().to_str().unwrap();
@@ -15849,10 +16148,8 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
         Unset,
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
-    let rooted = |base: &Path, width: usize| base.join("r".repeat(width));
     let roomless = |base: &Path| matrix_socket_room(&rooted(base, NARROWEST)).is_err();
     let stateless = |base: &Path| state_socket_room(&rooted(base, NARROWEST)).is_err();
-    let deep = |base: &Path| base.join("t".repeat(LONG));
     let shortest = deep(Path::new("/"));
     assert!(
         roomless(&shortest) && stateless(&shortest),
@@ -15873,20 +16170,26 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
     let executable = std::env::current_exe().unwrap();
     let beside = executable.parent().unwrap();
     let real = home_base(std::env::var_os("HOME").map(std::path::PathBuf::from));
-    let probed = |base: &Path| admitted(Scratch::under(base)).map(drop);
-    let real = real.and_then(|base| probed(&base).map(|()| base));
-    let first = match (probed(beside), &real) {
-        (Ok(()), _) => Some(beside.to_owned()),
-        (Err(_), Ok(base)) => Some(base.clone()),
-        (Err(why), Err(home)) => {
-            eprintln!("skipped: the long TMPDIR row: beside executable {why}; under home {home}");
-            None
-        }
+    let real = real.map(|base| {
+        let read = probed(&base);
+        (base, read)
+    });
+    let home = match &real {
+        Ok((base, ByWidth::Every)) => Ok(base),
+        Ok((_, read)) => Err(read.to_string()),
+        Err(why) => Err(why.clone()),
     };
     let mut rows = Vec::new();
-    if let Some(first) = first {
-        let row = ("the executable", executable.as_path(), long.as_path());
-        rows.push((row, Home::Inherited, first));
+    let row = ("the executable", executable.as_path(), long.as_path());
+    match (probed(beside), &home) {
+        (ByWidth::Every, _) => rows.push((row, Home::Inherited, beside.to_owned())),
+        (ByWidth::Refused(_), Ok(base)) => rows.push((row, Home::Inherited, base.to_path_buf())),
+        (read, home) => {
+            let home = home
+                .as_ref()
+                .map_or_else(Clone::clone, |_| ByWidth::Every.to_string());
+            eprintln!("skipped: the long TMPDIR row: beside executable {read}; under home {home}");
+        }
     }
     let staged = Scratch::under(beside);
     let staging = deep(staged.path());
@@ -15894,24 +16197,21 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
     assert!(roomless(&staging), "premise: {}", staging.display());
     let linked = staging.join("kestrike");
     let linked = std::fs::hard_link(&executable, &linked).map(|()| linked);
-    let own = match (&linked, &real) {
-        (Ok(_), Ok(base)) => Some(super::device_tests::BuildScratch::made(base, "h")),
-        _ => None,
-    };
-    match (&linked, &real, &own) {
-        (Err(why), _, _) => eprintln!("skipped: the rows of a linked executable: {why}"),
-        (Ok(_), Err(why), _) => eprintln!("skipped: the rows under HOME: {why}"),
-        (Ok(linked), Ok(base), Some(own)) => {
+    let own;
+    match (&linked, &home) {
+        (Err(why), _) => eprintln!("skipped: the rows of a linked executable: {why}"),
+        (Ok(_), Err(why)) => eprintln!("skipped: the rows under HOME: {why}"),
+        (Ok(linked), Ok(base)) => {
             let row = (
                 "a linked executable, the caller's HOME",
                 linked.as_path(),
                 long.as_path(),
             );
-            rows.push((row, Home::Inherited, base.clone()));
+            rows.push((row, Home::Inherited, base.to_path_buf()));
+            own = super::device_tests::BuildScratch::made(base, "h");
             let probe = home_base(Some(own.path().to_owned()));
-            match probe.and_then(|base| probed(&base)) {
-                Err(why) => eprintln!("skipped: the row under the case's own HOME: {why}"),
-                Ok(()) => {
+            match probe.map(|base| probed(&base)) {
+                Ok(ByWidth::Every) => {
                     let row = (
                         "a linked executable, the case's HOME",
                         linked.as_path(),
@@ -15919,16 +16219,16 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
                     );
                     rows.push((row, Home::Set(own.path()), own.path().join(".tmp")));
                 }
+                Ok(read) => eprintln!("skipped: the row under the case's own HOME: {read}"),
+                Err(why) => eprintln!("skipped: the row under the case's own HOME: {why}"),
             }
         }
-        (Ok(_), Ok(_), None) => unreachable!("own stands wherever the link and the base do"),
     }
     if let Ok(linked) = &linked {
         let one = scratch.path();
         let two = rooted(one, NARROWEST);
-        let fits = matrix_socket_room(&rooted(one, WIDEST)).is_ok();
-        match (fits, roomless(&two), probed(one)) {
-            (true, true, Ok(())) => {
+        match (roomless(&two), probed(one)) {
+            (true, ByWidth::Every) => {
                 let row = (
                     "a linked executable, TMPDIR one level",
                     linked.as_path(),
@@ -15936,8 +16236,8 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
                 );
                 rows.push((row, Home::Set(&away), one.to_owned()));
             }
-            (fits, nested, probe) => eprintln!(
-                "skipped: the row one level under TMPDIR: room {fits}, none two levels down {nested}: {probe:?}"
+            (nested, read) => eprintln!(
+                "skipped: the row one level under TMPDIR: none two levels down {nested}: {read}"
             ),
         }
     }
@@ -16025,7 +16325,9 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
                 let held = scratch.held_at(&shared);
                 super::owner_tests::private(&held);
                 std::fs::set_permissions(&held, Permissions::from_mode(0o1777)).unwrap();
-                let refused = probed(&shared).is_err();
+                let refused = probed(&shared);
+                let shared_by = format!("{} is writable by another user", shared.display());
+                let refused = matches!(&refused, ByWidth::Refused(why) if why.contains(&shared_by));
                 let state = state_socket_room(&rooted(&shared, WIDEST)).is_ok();
                 let matrix = matrix_socket_room(&rooted(&shared, NARROWEST)).is_err();
                 let premise = format!("premise: {refused} {state} {matrix}");
@@ -17335,7 +17637,7 @@ fn a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock() 
     use std::os::unix::fs::MetadataExt;
     let _quiet = super::binding::spawn_quiet();
     for (opens, exit) in [(true, 0), (false, 1)] {
-        let bound = Bound::on("vfio-pci");
+        let bound = Bound::under(state_scratch(), "vfio-pci");
         let state = bound.state.as_path();
         std::fs::set_permissions(state, Permissions::from_mode(0o700)).unwrap();
         let mut vars = vars(state);
