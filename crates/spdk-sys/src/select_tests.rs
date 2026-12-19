@@ -1511,7 +1511,8 @@ fn measure_reads_the_build_inputs_of_a_part_0xd84_build_as_current() {
 /// `--prefix` or `--libdir` among the configure options would move the installation away from the PREFIX
 /// the build then measures; and `measure` hashes every archive under `PREFIX/lib`, so an occupied PREFIX
 /// would lend an earlier install's archives to this build's lineage. The script refuses each before it
-/// clones, measures or writes anything.
+/// clones, measures or writes anything. `build` checks `--prefix` and `--libdir` before validating
+/// `PREFIX`, so a relative PREFIX with either option gets the option's refusal.
 #[test]
 fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_before_any_work() {
     let tree = Tree::new("install-refusals");
@@ -1539,6 +1540,19 @@ fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_befor
         ),
         (
             &["build", "/opt/spdk", "--libdir=/elsewhere/lib"],
+            "the configure option --libdir=/elsewhere/lib moves the installation away from PREFIX",
+        ),
+        (
+            &["build", "opt/spdk", "--prefix=/elsewhere"],
+            "the configure option --prefix=/elsewhere moves the installation away from PREFIX",
+        ),
+        (
+            &[
+                "build",
+                "opt/spdk",
+                "--enable-asan",
+                "--libdir=/elsewhere/lib",
+            ],
             "the configure option --libdir=/elsewhere/lib moves the installation away from PREFIX",
         ),
     ] {
@@ -1708,6 +1722,17 @@ fn the_build_reaches_git_clone_for_an_absent_or_empty_prefix_and_refuses_every_o
     );
 }
 
+/// `/proc/self/mem` opens as a regular file, and a read at its start fails with `EIO` in a process
+/// with no page mapped at address 0. `unreadable_file` returns `None` where this process cannot
+/// open that file or reads a byte of it.
+fn unreadable_file() -> Option<&'static Path> {
+    use std::io::Read;
+    let memory = Path::new("/proc/self/mem");
+    let mut opened = std::fs::File::open(memory).ok()?;
+    let regular = opened.metadata().is_ok_and(|found| found.is_file());
+    (regular && opened.read(&mut [0]).is_err()).then_some(memory)
+}
+
 #[test]
 fn the_build_stops_before_git_clone_when_the_read_of_midr_el1_fails() {
     use std::os::unix::fs::symlink;
@@ -1719,8 +1744,17 @@ fn the_build_stops_before_git_clone_when_the_read_of_midr_el1_fails() {
     symlink("link-to-itself", root.join("link-to-itself")).unwrap();
     symlink("nowhere", root.join("link-to-nothing")).unwrap();
     let prefix = root.join("prefix");
-    for name in ["link-to-itself", "link-to-nothing"] {
-        let register = root.join(name);
+    let mut registers = std::vec![root.join("link-to-itself"), root.join("link-to-nothing")];
+    match unreadable_file() {
+        Some(file) => registers.push(file.to_path_buf()),
+        None => std::eprintln!(
+            "the_build_stops_before_git_clone_when_the_read_of_midr_el1_fails: this process \
+             opens no regular file whose read fails, so the row of a read that fails behind \
+             its open is skipped"
+        ),
+    }
+    for register in registers {
+        let name = register.display();
         let output = bash(&stub)
             .args([
                 "-c",
@@ -2581,6 +2615,56 @@ fn the_build_refuses_an_answer_of_another_form_than_the_tool_prints_before_it_cl
     }
 }
 
+/// Tests that rebind `MIDR_EL1` source the script and call `build` directly. `install.sh build`
+/// starts `prefix` with PREFIX, then `arm-part` with cpu0's register file, and reaches `git clone`
+/// after both answers.
+#[test]
+fn the_build_word_judges_its_prefix_and_the_register_of_cpu0_ahead_of_its_clone() {
+    let tree = Tree::new("install-build-word");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    let called = recording_git(&stub);
+    let copy = under_a_stand_in_launcher(root);
+    executable(
+        &root.join("checkout/scripts"),
+        "tool.sh",
+        "printf '%s\\n' \"$*\" >> \"$REPLIES/started\"\ncat \"$REPLIES/$2\"\n",
+    );
+    let replies = root.join("replies");
+    std::fs::create_dir(&replies).unwrap();
+    let prefix = "/kestrike-stand-in/prefix";
+    for (word, answer) in [
+        ("prefix", std::format!("{prefix}\nparent 2049 131\n")),
+        ("arm-part", String::new()),
+        ("cleared", "stand-in cc 1.0\n".to_string()),
+        ("scratch", String::new()),
+    ] {
+        std::fs::write(replies.join(word), answer).unwrap();
+    }
+    let output = bash(&stub)
+        .arg(&copy)
+        .args(["build", prefix, "--enable-asan"])
+        .env("REPLIES", &replies)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // The stub's `git clone` fails, so `build` exits nonzero.
+    assert!(!output.status.success(), "{stderr}");
+    let started = read_if_present(&replies.join("started")).unwrap_or_default();
+    let started: Vec<&str> = started.lines().collect();
+    let judged = [
+        "native-install prefix /kestrike-stand-in/prefix",
+        "native-install arm-part /sys/devices/system/cpu/cpu0/regs/identification/midr_el1",
+    ];
+    assert_eq!(started.get(..2), Some(&judged[..]), "{stderr}");
+    let words = read_if_present(&called).unwrap_or_default();
+    assert!(
+        words.starts_with("clone ") && words.lines().count() == 1,
+        "git was called with {words:?}: {stderr}"
+    );
+}
+
 /// The installed headers hold the prefix `configure` gets, and a record's header digest follows
 /// it. A PREFIX of plain names reaches `configure` as spelled, through a link at its last name or
 /// at its parent, and a spelling with an empty component, `.` or `..` reaches it as the tool
@@ -3030,6 +3114,56 @@ fn record_checks_the_build_s_source_line_and_the_include_root_before_measuring()
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// `native/install.sh record` names the install record by the host's target, the first `-mcpu` or
+/// `-march` value of the install's flags and `-asan` for an install that links `-lasan`. For a
+/// core with no install record it exits 1 and names the missing record and `regenerate.sh`.
+#[test]
+fn record_refuses_an_install_whose_core_no_install_record_holds() {
+    let tree = Tree::new("install-record-core");
+    let root = &tree.0;
+    let (pc, share) = (root.join("lib/pkgconfig"), root.join("share/spdk-sys"));
+    for directory in [&pc, &share, &root.join("include")] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
+    std::fs::write(
+        share.join("build.txt"),
+        std::format!("Source: SPDK {spdk} DPDK {dpdk}\n"),
+    )
+    .unwrap();
+    let installs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated/installs");
+    for (libs, core) in [("", "kestrike-stub"), (" -lasan", "kestrike-stub-asan")] {
+        let record = std::format!("{}-unknown-linux-gnu-{core}", std::env::consts::ARCH);
+        assert!(!installs.join(&record).exists(), "{record}");
+        for name in ["libdpdk", "spdk_nvme", "spdk_env_dpdk"] {
+            std::fs::write(
+                pc.join(std::format!("{name}.pc")),
+                std::format!(
+                    "prefix={}\nincludedir=${{prefix}}/include\nlibdir=${{prefix}}/lib\n\
+                     Name: {name}\nDescription: {name}\nVersion: 1\n\
+                     Cflags: -I${{includedir}} -mcpu=kestrike-stub -march=native\n\
+                     Libs: -L${{libdir}}{libs}\n",
+                    root.display()
+                ),
+            )
+            .unwrap();
+        }
+        let refused = Command::new("bash")
+            .arg(script())
+            .arg("record")
+            .arg(root)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(refused.status.code(), Some(1), "{record}: {stderr}");
+        let line = std::format!(
+            "install.sh: no install record src/generated/installs/{record}; run regenerate.sh \
+             against this install first\n"
+        );
+        assert!(stderr.contains(&line), "{record}: {stderr}");
+    }
+}
+
 #[test]
 fn the_openssl_patch_removes_each_standard_error_write_of_both_failure_branches_and_adds_none() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3464,6 +3598,34 @@ fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_rer
         refused.stderr
     );
     assert!(refused.stderr.contains(ONE_PATCH), "{}", refused.stderr);
+}
+
+/// The build script rejects an install when its header digest differs from the digest in its
+/// record.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() {
+    use std::io::Write;
+    let warm = Warm::new("warm-headers");
+    warm.built();
+    let header = warm.tree.0.join("prefix/include/rte_build_config.h");
+    let mut opened = std::fs::File::options().append(true).open(&header).unwrap();
+    opened
+        .write_all(b"#define KESTRIKE_STAND_IN_DEFINE 1\n")
+        .unwrap();
+    drop(opened);
+    let refused = warm.cargo(&["build"], "measured-again", None);
+    assert!(
+        !refused.passed,
+        "a header with a further define builds:\n{}",
+        refused.stderr
+    );
+    assert!(
+        refused.stderr.contains("the installed headers (digest ")
+            && refused.stderr.contains(") differ from the ones "),
+        "{}",
+        refused.stderr
+    );
 }
 
 #[cfg(not(spdk_sys_asan))]
