@@ -3034,7 +3034,7 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             "exec 4< /dev/fd/4",
             IGNORED,
             REFUSE,
-            r#"mv -n -T -- "$staged" "$copy""#,
+            r#"mv -n -T -- "$staged" "$copy" || test -e "$copy" || test -L "$copy""#,
             r#"owned "$copy" "$made" || { printf '%s stands, and this block publishes no copy over it\n' "$copy" >&2; false; }"#,
             "staged=",
             r#"mv -f -T "$paired" "$kept"; paired="#,
@@ -3734,8 +3734,13 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (CHECKED[2], "test -n \"$symbols\"", key),
         (REFUSE, ":", key),
         (
-            "mv -n -T -- \"$staged\" \"$copy\"\n",
+            "mv -n -T -- \"$staged\" \"$copy\" || test -e \"$copy\" || test -L \"$copy\"\n",
             "mv -f -T -- \"$staged\" \"$copy\"\n",
+            key,
+        ),
+        (
+            "mv -n -T -- \"$staged\" \"$copy\" || test -e \"$copy\" || test -L \"$copy\"\n",
+            "mv -n -T -- \"$staged\" \"$copy\" || :\n",
             key,
         ),
         ("mv -f -T \"$vetted\" \"$copy.symbols\"; vetted=\n", "", key),
@@ -14114,10 +14119,14 @@ fn a_file_put_at_a_staging_name_behind_its_rename_stands_at_the_shell_s_end() {
             &renames.concat(),
         ]
         .concat();
-        let left = [("measure-t-h.units", "count"), ("units.held", "other")];
+        // Block 1's trap removes the count file because block 1 staged it.
+        let left = match at {
+            0 => vec![("measure-t-h.units", "count"), ("units.held", "other")],
+            _ => vec![("units.held", "other")],
+        };
         let made = [("units.held", "count"), ("pair.held", "pair")];
         let how = format!("block {at}, the count file's staging name");
-        rows.push((how, script, made.to_vec(), left.to_vec()));
+        rows.push((how, script, made.to_vec(), left));
     }
     let options = between(first, "set -e -o pipefail\n", "shopt -u nocasematch\n");
     let seeding = [
@@ -16091,6 +16100,10 @@ fn a_later_build_counts_the_library_and_the_binary_at_one_unit_with_the_feature_
 #[test]
 fn a_later_build_s_units_lists_the_manifest_s_product_dependencies_and_the_measure_feature_s_entries()
  {
+    // Only a later build's manifest declares the `measure` feature.
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
     let [_, later] = blocks();
     let units = function(later, "units");
     let listed = |array: &str| -> Vec<String> {
@@ -16125,6 +16138,44 @@ fn a_later_build_s_units_lists_the_manifest_s_product_dependencies_and_the_measu
     assert!(
         entries.iter().all(|name| normal.contains(name)),
         "each entry of the feature is a dependency of the manifest: {normal:?}"
+    );
+}
+
+/// Start-tree tests read the start commit's `Cargo.toml`. In that tree `binding.rs` holds the text of
+/// `binding_start.rs` and is a leaf module, so the scan skips `binding/`.
+#[test]
+fn each_case_the_start_form_compiles_reads_the_crate_s_manifest_behind_the_start_form_s_return() {
+    let manifest = concat!("\"Cargo", ".toml\"");
+    let returned = r#"if include_str!("binding.rs") == include_str!("binding_start.rs") {"#;
+    let declares = |line: &str| {
+        let line = line.trim_start();
+        let private = line.strip_prefix("pub(crate) ");
+        let line = private.or(line.strip_prefix("pub(super) ")).unwrap_or(line);
+        line.starts_with("mod ")
+    };
+    assert!(
+        !include_str!("binding_start.rs").lines().any(declares),
+        "premise: the start form's binding file is a leaf module"
+    );
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    let mut reads = 0;
+    for (path, text) in &tree {
+        if path.starts_with("binding/") {
+            continue;
+        }
+        for (at, _) in text.match_indices(manifest) {
+            let opened = text[..at].rfind("\nfn ").map_or(0, |from| from + 1);
+            let case = text[opened..at].lines().next().unwrap_or_default();
+            assert!(text[opened..at].contains(returned), "{path}: {case}");
+            reads += 1;
+        }
+    }
+    assert_ne!(
+        reads, 0,
+        "premise: a case of binding_tests.rs reads the manifest"
     );
 }
 
@@ -16367,34 +16418,65 @@ fn a_later_build_publishes_its_copy_and_symbols_where_no_copy_stands_and_ends_na
     );
     let copy = held.iter().find(|(name, _)| *name == measure);
     assert_eq!(copy.map(|(_, text)| text.as_str()), Some("no regular file"));
-    fresh();
     let raced = concat!(
         "mv() { if test \"${!#}\" = \"$copy\"; then echo arrived > \"$copy\"; fi; ",
         "command mv \"$@\"; }"
     );
-    let (code, output) = published("raced", raced);
-    let row = "a copy that arrives behind the check and ahead of the rename";
+    let skipped = concat!(
+        "mv() { if test \"${!#}\" = \"$copy\"; then echo arrived > \"$copy\"; ",
+        "echo \"mv: not replacing '$copy'\" >&2; return 1; fi; command mv \"$@\"; }"
+    );
+    for (build, setup, row) in [
+        (
+            "raced",
+            raced,
+            "a copy that arrives behind the check and ahead of the rename",
+        ),
+        (
+            "skipped",
+            skipped,
+            "an mv that gives a failing status for the rename it skips",
+        ),
+    ] {
+        fresh();
+        let (code, output) = published(build, setup);
+        assert!(
+            code == Some(1) && output.contains(&refusal),
+            "{row}: the rename replaces nothing and the block ends: {output}"
+        );
+        let held = held_by(&kind);
+        let copy = held.iter().find(|(name, _)| *name == measure);
+        assert_eq!(
+            copy.map(|(_, text)| text.as_str()),
+            Some("arrived"),
+            "{row}"
+        );
+        let staged = |(name, _): &&(String, String)| name.contains('.') && !name.contains('-');
+        let left: Vec<&str> = held
+            .iter()
+            .filter(staged)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(
+            left,
+            [".publish.lock", "closure.txt"],
+            "{row}: no staged file stays"
+        );
+    }
+
+    fresh();
+    let unmoved = "mv() { if test \"${!#}\" = \"$copy\"; then return 1; fi; command mv \"$@\"; }";
+    let (code, output) = published("unmoved", unmoved);
+    let row = "a copy's rename that fails with no entry at the copy's name";
     assert!(
-        code == Some(1) && output.contains(&refusal),
-        "{row}: the rename replaces nothing and the block ends: {output}"
+        code == Some(1) && !output.contains(&refusal),
+        "{row}: the block ends and names no standing copy: {output}"
     );
-    let held = held_by(&kind);
-    let copy = held.iter().find(|(name, _)| *name == measure);
+    let names: Vec<String> = held_by(&kind).into_iter().map(|(name, _)| name).collect();
     assert_eq!(
-        copy.map(|(_, text)| text.as_str()),
-        Some("arrived"),
-        "{row}"
-    );
-    let staged = |(name, _): &&(String, String)| name.contains('.') && !name.contains('-');
-    let left: Vec<&str> = held
-        .iter()
-        .filter(staged)
-        .map(|(name, _)| name.as_str())
-        .collect();
-    assert_eq!(
-        left,
-        [".publish.lock", "closure.txt"],
-        "{row}: no staged file stays"
+        names,
+        [".publish.lock", "closure.txt", "start-form.lock"],
+        "{row}: the trap removes every staged file"
     );
 
     fresh();
@@ -16434,4 +16516,46 @@ fn a_later_build_publishes_its_copy_and_symbols_where_no_copy_stands_and_ends_na
         [".publish.lock", "closure.txt", "start-form.lock"],
         "{row}: the trap removes the copy it renamed and every staged file"
     );
+
+    let fails = |staging: &str| {
+        format!(
+            "mv() {{ case \"${{3##*/}}\" in {staging}.*) return 1 ;; *) command mv \"$@\" ;; esac; }}"
+        )
+    };
+    let landed =
+        "mv() { command mv \"$@\" || return; case \"${3##*/}\" in pair.*) return 1 ;; esac; }";
+    for (setup, row) in [
+        (
+            fails("units"),
+            "a count file's rename that fails behind the binder's rename",
+        ),
+        (
+            fails("symbols"),
+            "a symbols file's rename that fails behind the count file's rename",
+        ),
+        (
+            fails("pair"),
+            "a pair file's rename that fails behind the symbols file's rename",
+        ),
+        (
+            landed.to_owned(),
+            "a pair file's rename that takes effect and then reports a failure",
+        ),
+    ] {
+        fresh();
+        let (code, output) = published("unfinished", &setup);
+        assert_eq!(code, Some(1), "{row}: {output}");
+        let names: Vec<String> = held_by(&kind).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(
+            names,
+            [".publish.lock", "closure.txt", "start-form.lock"],
+            "{row}: the trap removes each final name the block renamed and every staged file"
+        );
+        let (code, output) = published("again", ":");
+        assert!(
+            code == Some(0) && output.ends_with(&receipt("again")),
+            "{row}: a second run of the block publishes its pair: {output}"
+        );
+        assert_eq!(held_by(&kind), installed("again"), "{row}");
+    }
 }

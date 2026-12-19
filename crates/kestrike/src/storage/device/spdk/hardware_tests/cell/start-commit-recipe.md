@@ -351,8 +351,8 @@ takes them from the C library. It reads Rust's v0 mangling, the paths of a name'
 bounds and instantiating crate included, and the legacy one behind a suffix that opens with `.`. It refuses as a
 Rust name it cannot read a legacy name that holds `$LT$`, the form in which that mangling writes an impl type or
 a generic argument, a v0 name with a Punycode identifier, and a v0 name that nests its path, type and constant
-entries past 500 deep, enters them more than 65,536 times or copies more than 1 MiB of identifiers, its backrefs'
-reads included. On a pass it prints one line, the
+entries past 500 deep, enters them more than 65,536 times or reads more than 1 MiB of identifiers and of
+constants' digits, its backrefs' reads included. On a pass it prints one line, the
 SHA-256 of the bytes it read, two spaces and `passed`, and exits 0; it prints one line a refusal behind the same
 digest and exits 1, and it writes one line on standard error and exits 2 where it reads no symbol table, where
 the table's names hold more bytes than the file or where its refusal lines would. The block
@@ -998,16 +998,17 @@ owned() {
   return 1
 }
 undo() {
-  local copy_read=0 kept_read=0
-  owned "$copy" "$made" || copy_read=$?
-  owned "$kept" "$mated" || kept_read=$?
-  if test "$copy_read:$kept_read" = 0:1; then rm -f -- "$copy" || :; fi
   owned "$staged" "$made" || staged=
   owned "$paired" "$mated" || paired=
   owned "$summed" "$filed" || summed=
   owned "$counted" "$tallied" || counted=
   owned "$vetted" "$sealed" || vetted=
   rm -f -- ${staged:+"$staged"} ${paired:+"$paired"} ${summed:+"$summed"} ${counted:+"$counted"} ${vetted:+"$vetted"}
+  if owned "$copy" "$made"; then rm -f -- "$copy" || :; fi
+  if owned "$kept" "$mated"; then rm -f -- "$kept" || :; fi
+  if owned "$copy.units" "$tallied"; then rm -f -- "$copy.units" || :; fi
+  if owned "$copy.symbols" "$sealed"; then rm -f -- "$copy.symbols" || :; fi
+  if owned "$pair" "$filed"; then rm -f -- "$pair" || :; fi
 }
 emitted() {
   awk '/^\{"reason":"compiler-artifact",/ && /"target":\{"kind":\["bin"\],[^}]*"name":"kestrike-measure",/ &&
@@ -1155,7 +1156,7 @@ chmod 0644 /dev/fd/4
 exec 4< /dev/fd/4
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 test ! -e "$copy" && test ! -L "$copy" || { printf '%s stands, and this block publishes no copy over it\n' "$copy" >&2; false; }
-mv -n -T -- "$staged" "$copy"
+mv -n -T -- "$staged" "$copy" || test -e "$copy" || test -L "$copy"
 owned "$copy" "$made" || { printf '%s stands, and this block publishes no copy over it\n' "$copy" >&2; false; }
 staged=
 mv -f -T "$paired" "$kept"; paired=
@@ -2007,15 +2008,22 @@ as no pair.
   with a line that names the final name, where an entry stands there, a link included: it keeps no earlier copy
   aside and puts none back. It then renames the staging name to the final name with `mv -n -T`, which GNU
   coreutils 8.32 makes one `renameat2` call with `RENAME_NOREPLACE`: the rename replaces no entry that has come to
-  stand at the final name behind the check, and it leaves no staging name to remove behind a publish. It ends
+  stand at the final name behind the check, and it leaves no staging name to remove behind a publish. An `mv`
+  that skips the rename for an entry at the final name exits 0 in coreutils 8.32 and again in 9.5, and gives a
+  failing status in the releases 9.2 to 9.4, as the NEWS file of coreutils states. The block goes on behind a
+  failed `mv` only where an entry stands at the final name, and ends at every other failed `mv`. It ends
   the block, with the same line, where the final name then holds another entry than the file it staged, by the
   device and inode it recorded, or where that read fails; the trap then removes the staging name where it still
   holds that file. Behind the rename it clears the staging name's variable, so the trap removes no entry that
   another party puts at that name. The rename replaces nothing on a file system whose rename takes that flag, as
   Linux's ext4 and XFS do.
-  Where the block ends with the copy's final name holding the file it wrote, by the device and inode it recorded,
-  and the binder's final name holding another entry or none, the `EXIT` trap removes the copy, so the two final
-  names hold the copies of one build or the entries that stood; a copy that stood ahead of the block stands as it
+  Where the block ends ahead of the trap's disarm, which follows the pair file's rename, the `EXIT` trap removes
+  each of the five final names that holds the file the block staged for it, by the device and inode it
+  recorded, the copy first. A rename of the binder, the count file, the symbols file or the pair file that
+  fails, one that took effect and then reported a failure included, therefore leaves no copy of this run under
+  its final name, and a second run of the block for that commit publishes its pair. The trap leaves a final name
+  that holds another entry or whose read fails, and a name whose removal fails stands; a copy that stood ahead
+  of the block stands as it
   stood, since the block moves no entry at that name. Behind the count file it renames the symbols file
   `$kind/measure-<T>-<H>.symbols`, staged under a fresh name, and then the pair file; the trap removes the
   symbols file's staging name as it removes the others'.
@@ -2044,7 +2052,10 @@ as no pair.
   child as well can end that child or fail its command. A loss
   of power can do the same and can lose a rename that had returned: the block syncs neither the files nor
   `$kind`. The block's commands promise no state of `$kind` behind such an end; a reader relies on the
-  check of the section "Reading a pair" alone.
+  check of the section "Reading a pair" alone. Behind such an end of a later build its copy can stand under
+  its final name beside no pair that the reader passes. Each run of the block for that commit then ends at the
+  standing copy, until the five names of that pair are removed by hand: `measure-<H>-<H>` with its `.units`
+  and `.symbols` files, `bind-<H>-<H>` and `pair-<H>-<H>.sha256`.
 - The first block's copy is the test executable a measured run of the start form starts, by its ignored case
   `storage::device::spdk::hardware_tests::cell::measure::measure`. A later build's copy is the binary, which a
   measured run starts as `<copy> measure`, with the variables that the usage text of `measure` names. A run counts where its record's
