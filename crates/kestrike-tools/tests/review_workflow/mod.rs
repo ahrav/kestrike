@@ -1028,16 +1028,18 @@ fn left(body: &str) -> End {
     }
 }
 
-/// A failed read of the tip, a failed compare and a failed fetch each end the step with the failed
-/// call's status, before a review is posted. Each row has a stand-in fail one call of the committed
-/// body behind its answer or its record, so that call's status alone ends the body: the code host gets
-/// no further request, `git` starts no further call, and the body's line for the log stands only where
-/// both ids were read. In the last run the tip's read passes over its status with `|| true`; that body
-/// goes on to both diffs and exits 0, so the first row's expectations fail on a body that swallows the
-/// status of the read.
+/// A failed read of the tip, a failed compare, a failed fetch and a failed lookup of git's info
+/// directory each end the step with the failed call's status, before a review is posted. Each row
+/// has a stand-in fail one call of the committed body behind its answer or its record, so that
+/// call's status alone ends the body: the code host gets no further request, `git` starts no
+/// further call, and the body's line for the log stands only where both ids were read. The lookup
+/// prints its path ahead of its failure, so the row of the lookup holds only where the body ends on
+/// the lookup's status and not on a missing path: no `diff` call follows it. In the last run the
+/// tip's read passes over its status with `|| true`; that body goes on to every diff and exits 0,
+/// so the first row's expectations fail on a body that swallows the status of the read.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_failed_read_of_the_tip_a_failed_compare_or_a_failed_fetch_ends_the_diff_step() {
+fn a_failed_read_of_the_tip_a_failed_compare_fetch_or_lookup_ends_the_diff_step() {
     use children::{BASE_TIP, MERGE_BASE};
     let body = diff_body(&Workflow::read());
     let [tip, compare] = diff_requests();
@@ -1051,6 +1053,12 @@ fn a_failed_read_of_the_tip_a_failed_compare_or_a_failed_fetch_ends_the_diff_ste
             "export GIT_FAILS=fetch",
             both.clone(),
             calls[..1].to_vec(),
+            logged.clone(),
+        ),
+        (
+            "export GIT_FAILS=rev-parse",
+            both.clone(),
+            calls[..2].to_vec(),
             logged.clone(),
         ),
     ];
@@ -1075,7 +1083,7 @@ fn a_failed_read_of_the_tip_a_failed_compare_or_a_failed_fetch_ends_the_diff_ste
     assert_eq!(
         ended("export GH_FAILS=1", &swallowed),
         ran_on,
-        "a body that passes over the status of the tip's read runs on to both diffs"
+        "a body that passes over the status of the tip's read runs on to every diff"
     );
 }
 

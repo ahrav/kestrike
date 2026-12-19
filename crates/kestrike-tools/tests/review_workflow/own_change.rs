@@ -1,13 +1,14 @@
 //! The diff step's body on real git. A scratch history holds the commit the base branch held at a pull
-//! request's last event, a commit that branch took in behind it and two heads above the event's
-//! commit: one that merged the landed commit and one that merged nothing. Each arm of the case runs the
-//! committed body of the step `Diff of the reviewed commits` in a checkout of one head, one commit
+//! request's last event, a commit that branch took in behind it and four heads above the event's
+//! commit: one that merged the landed commit, one that merged nothing, one that moves a gitlink under
+//! a `.gitmodules` that hides it, and one that adds a file at a path the stat shortens. Each case runs
+//! the committed body of the step `Diff of the reviewed commits` in a checkout of one head, one commit
 //! deep as `actions/checkout` leaves it, with a stand-in for the code host that asks git in the
 //! scratch history. The child carries the event's base commit and the base ref's name, as an event
 //! does, so a body that reads either gets the event's value.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use crate::pre_push_checks::repository::Repository;
 use crate::restart::{bounded, executable};
@@ -37,7 +38,30 @@ case \"$2\" in\n\
   *) refused \"$@\" ;;\n\
 esac\n";
 
-/// A scratch history and the commits a review of it names.
+/// The path of the history's gitlink.
+const MODULE: &str = "module";
+
+/// The commit the gitlink names in every commit of the history but the head that moves it. git takes
+/// a gitlink by its mode and its id and reads no commit behind it, so the id names no object.
+const OLD_LINK: &str = "1111111111111111111111111111111111111111";
+
+/// The commit the gitlink names at the head that moves it.
+const NEW_LINK: &str = "2222222222222222222222222222222222222222";
+
+/// The `.gitmodules` of the head that moves the gitlink: under `ignore = all` for a path, git's diff
+/// leaves that path's gitlink out unless the command line overrides the setting.
+const GITMODULES: &str =
+    "[submodule \"module\"]\n  path = module\n  url = ./module\n  ignore = all\n";
+
+/// A path longer than the columns git gives a name in a stat of 80 columns.
+const LONG: &str = "a-directory-with-a-long-name/a-directory-with-a-long-name/\
+                    a-directory-with-a-long-name/a-file-with-a-long-name.txt";
+
+/// The names of the diff's three files in the review directory.
+const DIFFS: [&str; 3] = ["pr.diffstat", "pr.files", "pr.diff"];
+
+/// A scratch history and the commits a review of it names. Every commit holds the gitlink
+/// [`MODULE`], and every commit but `linked` holds it at [`OLD_LINK`].
 struct History {
     repository: Repository,
     /// The commit the base branch held at the pull request's last event.
@@ -50,12 +74,20 @@ struct History {
     alone: String,
     /// A head above `alone` that merged `landed`.
     merged: String,
+    /// A head above `event_base` that adds [`GITMODULES`] as `.gitmodules` and moves the gitlink to
+    /// [`NEW_LINK`].
+    linked: String,
+    /// A head above `event_base` that adds the one file [`LONG`].
+    long: String,
 }
 
-/// `history` builds the scratch history under `root` as [`super::checked`] returns it.
+/// `history` builds the scratch history under `root` as [`super::checked`] returns it, and leaves
+/// its work tree on the base branch.
 fn history(root: &Path) -> History {
     let root = super::checked(root);
     let repository = Repository::under(&root, "review-own-change");
+    let link = |id: &str| format!("160000,{id},{MODULE}");
+    repository.git(&["update-index", "--add", "--cacheinfo", &link(OLD_LINK)]);
     let event_base = repository.commit(&[("base.txt", "base\n")]);
     repository.git(&["checkout", "-q", "-b", "landed"]);
     let landed = repository.commit(&[("landed.txt", "landed\n")]);
@@ -68,6 +100,12 @@ fn history(root: &Path) -> History {
     repository.git(&["checkout", "-q", BASE_REF]);
     repository.git(&["merge", "-q", "--no-ff", "-m", "merge", &landed]);
     let tip = repository.git(&["rev-parse", "HEAD"]);
+    repository.git(&["checkout", "-q", "-b", "linked", &event_base]);
+    repository.git(&["update-index", "--cacheinfo", &link(NEW_LINK)]);
+    let linked = repository.commit(&[(".gitmodules", GITMODULES)]);
+    repository.git(&["checkout", "-q", "-b", "long", &event_base]);
+    let long = repository.commit(&[(LONG, "long\n")]);
+    repository.git(&["checkout", "-q", BASE_REF]);
     History {
         repository,
         event_base,
@@ -75,6 +113,8 @@ fn history(root: &Path) -> History {
         tip,
         alone,
         merged,
+        linked,
+        long,
     }
 }
 
@@ -86,9 +126,19 @@ impl Review {
     /// changed: the format step's read of `merge-base` drops the line feeds at its end and passes the
     /// rest on to git, a carriage return among it.
     fn held(&self, name: &str) -> String {
-        let path = self.0.path().join("review").join(name);
+        let path = self.path(name);
         let text = std::fs::read_to_string(&path);
         text.unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    }
+
+    /// The path of the file `name` of the review directory.
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().join("review").join(name)
+    }
+
+    /// The checkout of the head that the body ran in.
+    fn checkout(&self) -> PathBuf {
+        self.0.path().join("checkout")
     }
 
     /// `files` returns the paths that the stat names and the paths that the patch names, each in the
@@ -134,7 +184,7 @@ fn git_in(repository: &Repository, directory: &Path, args: &[&str], paths: &[&Pa
     assert!(output.status.success(), "git {args:?} {paths:?}: {failure}");
 }
 
-/// `reviewed` checks `head` out one commit deep from the history, as the workflow's checkout step
+/// `stepped` checks `head` out one commit deep from the history, as the workflow's checkout step
 /// does, in a scratch directory under `root`, and writes an empty file named with the landed
 /// commit's id at the checkout's top, as a head
 /// that holds a path of that name leaves one: git refuses a revision that is also a file's name
@@ -144,14 +194,13 @@ fn git_in(repository: &Repository, directory: &Path, args: &[&str], paths: &[&Pa
 /// `bash --noprofile --norc -eo pipefail -c <body>`, with the `gh` stand-in first on `PATH` and the
 /// step's variables set for an event whose base commit is `event_base` and whose base ref is
 /// `BASE_REF`. The child gets `PATH`, the Git variables of the history's repository, the step's
-/// variables and `HISTORY` for the stand-in, and no other variable of the test process. Git's fetch
-/// names its origin on standard error, so the child's standard error is read as text only for the
-/// message of a failed run, a byte outside UTF-8 as U+FFFD.
+/// variables and `HISTORY` for the stand-in, and no other variable of the test process. It returns
+/// the review directory with what the child left: its status and both its streams.
 ///
 /// # Panics
 ///
-/// `reviewed` panics where the checkout cannot be made or the body exits with another status than 0.
-fn reviewed(root: &Path, history: &History, head: &str) -> Review {
+/// `stepped` panics where the checkout cannot be made.
+fn stepped(root: &Path, history: &History, head: &str) -> (Review, Output) {
     let scratch = Scratch::under(root);
     let root = scratch.path();
     let binaries = root.join("bin");
@@ -193,19 +242,32 @@ fn reviewed(root: &Path, history: &History, head: &str) -> Review {
         .env("RUNNER_TEMP", root)
         .env("HISTORY", &repository.top);
     let run = bounded(command, LIMIT);
-    let failure = String::from_utf8_lossy(&run.stderr);
-    assert_eq!(run.status.code(), Some(0), "{failure}");
-    Review(scratch)
+    (Review(scratch), run)
 }
 
-/// `written` returns the standard output of `git args` in the history as git wrote it, with nothing
-/// trimmed.
+/// `reviewed` is [`stepped`] for a run that passes. Git's fetch names its origin on standard error,
+/// so the child's standard error is read as text only for the message of a failed run, a byte
+/// outside UTF-8 as U+FFFD.
+///
+/// # Panics
+///
+/// `reviewed` panics where [`stepped`] panics or the body exits with another status than 0.
+fn reviewed(root: &Path, history: &History, head: &str) -> Review {
+    let (review, run) = stepped(root, history, head);
+    let failure = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(0), "{failure}");
+    review
+}
+
+/// `written` returns the standard output of `git args` in `directory`, with the history's
+/// environment, as git wrote it, with nothing trimmed.
 ///
 /// # Panics
 ///
 /// git does not start, fails, or writes bytes outside UTF-8.
-fn written(repository: &Repository, args: &[&str]) -> String {
-    let output = repository.command("git").args(args).output();
+fn written(repository: &Repository, directory: &Path, args: &[&str]) -> String {
+    let mut command = repository.command("git");
+    let output = command.current_dir(directory).args(args).output();
     let output = output.expect("git starts");
     let failure = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "git {args:?}: {failure}");
@@ -264,7 +326,7 @@ pub fn own_change_under(root: &Path) -> Vec<PathBuf> {
             let diff = [options, &[base.as_str(), head.as_str()]].concat();
             assert_eq!(
                 review.held(file),
-                written(repository, &diff),
+                written(repository, &repository.top, &diff),
                 "{file} for {arm}, against git's diff from the merge base {base}"
             );
         }
@@ -275,4 +337,97 @@ pub fn own_change_under(root: &Path) -> Vec<PathBuf> {
         );
     }
     made
+}
+
+/// The head's `.gitmodules` sets `ignore = all` for the gitlink's path and the head moves the
+/// gitlink, so a diff that follows the head's settings holds `.gitmodules` alone. The stat, the
+/// patch and the list each name the gitlink beside it, and the patch holds the commit the gitlink
+/// left and the commit it moved to. The case states the names itself: git's diff of the two commits
+/// in the history's work tree, which stands on the base branch, reads no `.gitmodules` of the head.
+/// Its last run is that diff in the head's checkout with no option for submodules, which leaves the
+/// gitlink out: the head's setting hides the gitlink there, so the step's files hold it by the
+/// step's own option.
+#[test]
+fn a_moved_gitlink_stands_in_the_stat_the_patch_and_the_list_whatever_the_heads_settings_say() {
+    let root = scratch_root();
+    let history = history(root);
+    let review = reviewed(root, &history, &history.linked);
+    let changed = || vec![".gitmodules".to_owned(), MODULE.to_owned()];
+    assert_eq!(
+        review.files(),
+        [changed(), changed()],
+        "the files of the stat and of the patch for the head that moves a gitlink"
+    );
+    assert_eq!(
+        review.held("pr.files"),
+        format!(".gitmodules\n{MODULE}\n"),
+        "the list of the changed files for the head that moves a gitlink"
+    );
+    let moved = format!("-Subproject commit {OLD_LINK}\n+Subproject commit {NEW_LINK}\n");
+    let patch = review.held("pr.diff");
+    assert!(
+        patch.contains(&moved),
+        "the patch names the commit the gitlink left and the commit it moved to: {patch}"
+    );
+    let unset = ["diff", "--name-only", &history.event_base, &history.linked];
+    assert_eq!(
+        written(&history.repository, &review.checkout(), &unset),
+        ".gitmodules\n",
+        "git's diff in the head's checkout with no option for submodules leaves the gitlink out"
+    );
+}
+
+/// git shortens a path in the stat to the columns it gives a name, so the stat names no file whole
+/// that it shortened. The list holds one name a line, each whole: the case reads the name from the
+/// list file, holds the stat's path to be `...` and a proper end of that name, and then holds the
+/// name and the patch's name to the committed path.
+#[test]
+fn a_path_that_the_stat_shortens_stands_whole_in_the_list() {
+    let root = scratch_root();
+    let history = history(root);
+    let review = reviewed(root, &history, &history.long);
+    let listed = review.held("pr.files");
+    let name = listed.strip_suffix('\n');
+    let name = name.unwrap_or_else(|| panic!("the list ends with a line feed: {listed:?}"));
+    let [stat, patch] = review.files();
+    let [shortened] = &stat[..] else {
+        panic!("the stat names one file: {stat:?}")
+    };
+    let kept = shortened.strip_prefix("...");
+    let kept = kept.unwrap_or_else(|| panic!("git shortens the stat's path: {shortened:?}"));
+    assert!(
+        kept.len() < name.len() && name.ends_with(kept),
+        "the stat's path {shortened:?} is the end of the list's name {name:?} and no more"
+    );
+    assert_eq!(name, LONG, "the list's name is the committed path, whole");
+    assert_eq!(patch, [LONG], "the patch names the committed path");
+}
+
+/// Behind a pull request's merge the base branch's tip holds the head, so the merge base is the
+/// head and a diff from it is empty for a change that the run did not read. The head here is the
+/// landed commit, which the tip holds. The body ends with the status 1 behind its line for the
+/// job's log, names the contained head on standard error and writes none of the diff's three
+/// files. Standard error holds that sentence alone, so the body ended ahead of its fetch, which
+/// names its origin there.
+#[test]
+fn a_head_that_the_base_branchs_tip_holds_ends_the_step_with_no_diff() {
+    let root = scratch_root();
+    let history = history(root);
+    let (review, run) = stepped(root, &history, &history.landed);
+    let streams =
+        [run.stdout, run.stderr].map(|stream| String::from_utf8_lossy(&stream).into_owned());
+    assert_eq!(run.status.code(), Some(1), "{streams:?}");
+    let logged = format!("base tip {}, merge base {}\n", history.tip, history.landed);
+    let said = "the base branch's tip holds the head, so the merge base is the head and the run has \
+                no change to review\n";
+    assert_eq!(
+        streams,
+        [logged, said.to_owned()],
+        "the body logs both ids and then names the contained head, and git's fetch writes nothing"
+    );
+    let written: Vec<&str> = DIFFS
+        .into_iter()
+        .filter(|file| review.path(file).exists())
+        .collect();
+    assert!(written.is_empty(), "the body wrote {written:?}");
 }
