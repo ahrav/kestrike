@@ -1869,8 +1869,26 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
             "each budget's highest value stands in a record of its own"
         );
     }
-    let forms: [(&str, Edit<'_>); 13] = [
+    let forms: [(&str, Edit<'_>); 17] = [
         ("an initial shard", &|s, _| s.state = ShardState::Initial),
+        ("an enrolling shard", &|s, _| {
+            s.state = ShardState::Enrolling {
+                need: Need::Standby,
+                phase: EnrollPhase::Reserved,
+                host: host(12),
+            }
+        }),
+        ("an unknown owner", &|s, _| {
+            s.state = ShardState::OwnerUnknown
+        }),
+        ("a replacement in flight", &|s, _| {
+            s.state = ShardState::Replacing {
+                phase: crate::failover::loss::Phase::Open,
+            }
+        }),
+        ("a held replacement", &|s, _| {
+            s.state = ShardState::ReplacementHeld
+        }),
         ("a shard with no candidate", &|s, _| {
             s.state = ShardState::NoCandidate
         }),
