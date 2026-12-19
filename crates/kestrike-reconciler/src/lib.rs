@@ -34,3 +34,6 @@ pub mod status;
 
 #[cfg(test)]
 mod fixture;
+
+#[cfg(test)]
+mod aliased_inputs_tests;
