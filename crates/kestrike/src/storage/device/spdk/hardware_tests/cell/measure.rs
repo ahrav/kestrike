@@ -2163,6 +2163,7 @@ pub(crate) fn sealed_by(
     };
     ended.exit = 1;
     ended.measures.clear();
+    ended.busy = None;
     ended.record["exit"] = 1.into();
     ended.record["measures"] = 0.into();
     ended.record["verdict"] = serde_json::Value::Null;
@@ -2204,6 +2205,12 @@ pub(crate) fn finished(inputs: &Inputs, ended: Ended, locked: bool, out: &mut im
         .try_for_each(|measure| {
             let (tag, text) = measure.split_once(' ').unwrap_or((measure, ""));
             tagged(out, tag, text)
+        })
+        .and_then(|()| {
+            ended
+                .busy
+                .iter()
+                .try_for_each(|busy| tagged(out, "BUSY", busy))
         })
         .and_then(|()| tagged(out, "RECORD", &ended.record.to_string()));
     match printed {

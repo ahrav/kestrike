@@ -1,0 +1,1164 @@
+use std::ffi::OsString;
+use std::fs;
+use std::io::{BufRead as _, BufReader, BufWriter};
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+use std::os::unix::process::ExitStatusExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::Duration;
+
+use crate::custody::Lock;
+use crate::custody_tests::{Scratch, repository, script, stranger};
+use crate::measuring::{
+    BASE, GATE, Gate, Host, Inputs, MAX_LIMIT_S, Named, Options, RECORD, ROOM, SHAPE, UNSTOPPED,
+    WORKLOAD, admitted, cell, contract, hold, judged, made, measure_command, node, pinned, placed,
+    private_dir, recorded, room, status, verified,
+};
+use crate::samples::Saturation;
+use crate::tree::tree_id;
+
+const BOOT: &str = "0123abcd-0123-4567-89ab-0123456789ab";
+
+const OTHER_BOOT: &str = "fedcba98-0123-4567-89ab-0123456789ab";
+
+fn user() -> u32 {
+    crate::custody::user().expect("this process's user reads")
+}
+
+fn quarantined(root: &Path, boot: &str) -> Result<(), String> {
+    crate::measuring::quarantined(root, boot, user())
+}
+
+fn run_dir(root: &Path, run: &str) -> PathBuf {
+    let state = root.join(run);
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&state)
+        .expect("made");
+    state
+}
+
+fn marked(root: &Path, run: &str, mark: &[u8]) {
+    let state = run_dir(root, run);
+    fs::write(state.join(UNSTOPPED), mark).expect("written");
+}
+
+#[test]
+fn a_stop_mark_of_this_boot_or_of_no_boot_holds_the_next_run_and_a_stale_one_passes() {
+    let scratch = Scratch::new("marks");
+    fs::write(scratch.0.join("device.lock"), b"").expect("written");
+    run_dir(&scratch.0, "clean");
+    assert_eq!(quarantined(&scratch.0, BOOT), Ok(()));
+    marked(&scratch.0, "stale", OTHER_BOOT.as_bytes());
+    assert_eq!(quarantined(&scratch.0, BOOT), Ok(()));
+    marked(&scratch.0, "current", BOOT.as_bytes());
+    assert!(quarantined(&scratch.0, BOOT).is_err_and(|refusal| refusal.contains("reboot")));
+    let scratch = Scratch::new("malformed");
+    marked(&scratch.0, "malformed", b"no boot");
+    assert!(quarantined(&scratch.0, BOOT).is_err());
+    let scratch = Scratch::new("unread-boot");
+    marked(&scratch.0, "stale", OTHER_BOOT.as_bytes());
+    assert!(quarantined(&scratch.0, "").is_err());
+    let scratch = Scratch::new("upper-boot");
+    marked(&scratch.0, "upper", OTHER_BOOT.to_uppercase().as_bytes());
+    assert!(quarantined(&scratch.0, BOOT).is_err());
+    let scratch = Scratch::new("mark-kind");
+    let state = run_dir(&scratch.0, "odd");
+    fs::create_dir(state.join(UNSTOPPED)).expect("a directory stands at the mark's name");
+    assert!(quarantined(&scratch.0, BOOT).is_err());
+}
+
+#[test]
+fn the_device_s_serial_must_equal_the_named_volume() {
+    let scratch = Scratch::new("serial");
+    let controller = scratch.0.join("nvme1n1/device");
+    fs::create_dir_all(&controller).expect("made");
+    fs::write(controller.join("serial"), "vol0123456789abcdef0  \n").expect("written");
+    assert_eq!(
+        pinned(&scratch.0, "/dev/nvme1n1", "vol0123456789abcdef0"),
+        Ok(())
+    );
+    assert!(pinned(&scratch.0, "/dev/nvme1n1", "vol0fedcba9876543210").is_err());
+    assert!(pinned(&scratch.0, "/dev/nvme1n1", "").is_err());
+    assert!(pinned(&scratch.0, "/dev/nvme1n1", "vol0123456789abcdef").is_err());
+    assert!(pinned(&scratch.0, "/dev/nvme2n1", "vol0123456789abcdef0").is_err());
+    let blank = scratch.0.join("nvme3n1/device");
+    fs::create_dir_all(&blank).expect("made");
+    fs::write(blank.join("serial"), "  \n").expect("written");
+    assert!(pinned(&scratch.0, "/dev/nvme3n1", "").is_err());
+    let inner = scratch.0.join("inner");
+    fs::create_dir(&inner).expect("made");
+    assert!(inner.join("../nvme1n1/device/serial").is_file());
+    assert!(pinned(&inner, "/dev/../nvme1n1", "vol0123456789abcdef0").is_err());
+    assert_eq!(node("/dev/nvme1n1"), Ok("nvme1n1"));
+    for device in [
+        "/dev/",
+        "/dev/nvme1n1/",
+        "/dev/nvme1.n1",
+        "/dev/../nvme1n1",
+        "/sys/nvme1n1",
+        "nvme1n1",
+    ] {
+        assert!(node(device).is_err(), "{device}");
+    }
+}
+
+const CLEAN: &str = "{\"form\":1,\"run\":\"r\"}\n\
+{\"phase\":\"load\",\"begin_us\":1}\n{\"phase\":\"load\",\"end_us\":2}\n\
+{\"phase\":\"steady\",\"begin_us\":3}\n{\"phase\":\"steady\",\"end_us\":4}\n\
+{\"phase\":\"saturation\",\"begin_us\":5}\n[5,5,6,\"get\",1,8192,\"hit\"]\n{\"phase\":\"saturation\",\"end_us\":7}\n\
+{\"phase\":\"restart\",\"begin_us\":8}\n{\"phase\":\"restart\",\"end_us\":9}\n\
+{\"phase\":\"refill\",\"begin_us\":10}\n{\"phase\":\"refill\",\"end_us\":11}\n";
+
+#[test]
+fn an_exit_0_with_a_clean_samples_file_passes_and_one_with_none_is_unknown() {
+    let scratch = Scratch::new("judged");
+    let passed = ExitStatus::from_raw(0);
+    assert!(judged("r", &scratch.0, passed).is_err_and(|reason| reason.contains("unknown")));
+    fs::write(scratch.0.join("cell-samples"), CLEAN).expect("written");
+    let counted = judged("r", &scratch.0, passed).expect("the run passes");
+    assert_eq!((counted.gets, counted.hits), (1, 1));
+}
+
+#[test]
+#[should_panic(expected = "the measure run r exited")]
+fn a_measure_exit_other_than_0_fails_by_an_assertion_over_a_clean_file() {
+    let scratch = Scratch::new("exited");
+    fs::write(scratch.0.join("cell-samples"), CLEAN).expect("written");
+    let _ = judged("r", &scratch.0, ExitStatus::from_raw(1 << 8));
+}
+
+#[test]
+#[should_panic(expected = "get rows read error")]
+fn an_exit_0_with_a_saturation_error_row_fails_by_an_assertion() {
+    let scratch = Scratch::new("error-row");
+    let text = CLEAN.replace("8192,\"hit\"", "8192,\"error\"");
+    fs::write(scratch.0.join("cell-samples"), text).expect("written");
+    let _ = judged("r", &scratch.0, ExitStatus::from_raw(0));
+}
+
+#[test]
+fn the_cell_table_holds_the_fourteen_names_of_one_characterization_run() {
+    let path = |text: &str| PathBuf::from(text);
+    let (state, workload, tools, top, shape) = (
+        path("/s/r"),
+        path("/t/w.json"),
+        path("/t/tools"),
+        path("/t"),
+        path("/t/s.json"),
+    );
+    let inputs = Inputs {
+        name: "r",
+        device: "/dev/nvme1n1",
+        manifest: "/m",
+        commit: "c",
+        state: &state,
+        workload: &workload,
+        tools: &tools,
+        top: &top,
+        shape: &shape,
+    };
+    let options = Options {
+        bytes: 4096,
+        seed: 2,
+        limit_s: 60,
+    };
+    let found = cell(&inputs, &options).expect("the table is made");
+    let wanted = [
+        ("RUN", "r"),
+        ("CYCLE", "1"),
+        ("DEVICE", "/dev/nvme1n1"),
+        ("BYTES", "4096"),
+        ("STATE", "/s/r"),
+        ("LIMIT_S", "60"),
+        ("WC_MANIFEST", "/m"),
+        ("WORKLOAD", "/t/w.json"),
+        ("SEED", "2"),
+        ("COMMIT", "c"),
+        ("TOOLS", "/t/tools"),
+        ("TOP", "/t"),
+        ("CLASS", "characterization"),
+        ("SHAPE", "/t/s.json"),
+    ]
+    .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value.to_owned()));
+    assert_eq!(found, wanted);
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_owned).collect()
+}
+
+#[test]
+fn the_three_options_read_in_any_order() {
+    let options = Options::parse(&words("--seed 2 --limit-s 1800 --bytes 68719476736"));
+    let read = Options {
+        bytes: 68_719_476_736,
+        seed: 2,
+        limit_s: 1800,
+    };
+    assert_eq!(options, Ok(read));
+}
+
+#[test]
+fn a_missing_repeated_unknown_or_malformed_option_is_refused() {
+    for text in [
+        "--bytes 1 --seed 1",
+        "--bytes 1 --seed 1 --limit-s 1 --seed 2",
+        "--bytes 1 --seed 1 --limit-s 1 --cycle 1",
+        "--bytes 1 --seed 1 --limit-s",
+        "--bytes +1 --seed 1 --limit-s 1",
+        "--bytes 1 --seed -1 --limit-s 1",
+        "--bytes 1 --seed 1 --limit-s 18446744073709551616",
+        "--bytes 1 --seed 1 --limit-s 0",
+        "--bytes 1 --seed 1 --limit-s 604801",
+        "--bytes 1 --seed 1 --limit-s 18446744073709551615",
+    ] {
+        assert!(Options::parse(&words(text)).is_err(), "{text}");
+    }
+    let longest = format!("--bytes 1 --seed 1 --limit-s {MAX_LIMIT_S}");
+    assert!(Options::parse(&words(&longest)).is_ok());
+}
+
+#[test]
+fn a_saturation_with_hits_and_no_error_row_holds() {
+    let counted = Saturation {
+        gets: 5,
+        hits: 4,
+        errors: 0,
+        first_error: None,
+    };
+    hold("run", &counted);
+}
+
+#[test]
+#[should_panic(expected = "1 of the saturation's 5 get rows read error, the first at line 9")]
+fn an_error_get_row_of_the_saturation_fails_the_assertion() {
+    let counted = Saturation {
+        gets: 5,
+        hits: 4,
+        errors: 1,
+        first_error: Some(9),
+    };
+    hold("run", &counted);
+}
+
+#[test]
+#[should_panic(expected = "the saturation's 3 get rows hold no hit")]
+fn a_saturation_with_no_hit_fails_the_assertion() {
+    let counted = Saturation {
+        gets: 3,
+        hits: 0,
+        errors: 0,
+        first_error: None,
+    };
+    hold("run", &counted);
+}
+
+#[test]
+fn the_measure_command_sets_the_cell_s_names_and_removes_every_inherited_one() {
+    let cell = vec![
+        ("KESTRIKE_CELL_RUN".to_owned(), "run".to_owned()),
+        (
+            "KESTRIKE_CELL_CLASS".to_owned(),
+            "characterization".to_owned(),
+        ),
+    ];
+    let inherited = ["KESTRIKE_CELL_TARGETS", "KESTRIKE_CELL_RUN", "PATH"].map(OsString::from);
+    let command = measure_command(
+        Path::new("/measure"),
+        &cell,
+        &[],
+        inherited.into_iter(),
+        Stdio::null(),
+    );
+    let envs: Vec<(String, Option<String>)> = command
+        .get_envs()
+        .map(|(name, value)| {
+            let text = |text: &std::ffi::OsStr| text.to_string_lossy().into_owned();
+            (text(name), value.map(text))
+        })
+        .collect();
+    let wanted = [
+        (
+            "KESTRIKE_CELL_CLASS".to_owned(),
+            Some("characterization".to_owned()),
+        ),
+        ("KESTRIKE_CELL_RUN".to_owned(), Some("run".to_owned())),
+        ("KESTRIKE_CELL_TARGETS".to_owned(), None),
+    ];
+    assert_eq!(envs, wanted);
+    let arguments: Vec<_> = command.get_args().collect();
+    let case = "storage::device::spdk::hardware_tests::cell::measure::measure";
+    assert_eq!(arguments, ["--ignored", "--exact", case, "--nocapture"]);
+}
+
+#[test]
+fn the_measure_command_passes_the_caller_s_no_iommu_allowance_and_sets_none_unasked() {
+    let name = "KESTRIKE_ALLOW_NO_IOMMU";
+    let envs =
+        |allowed: &[(String, OsString)], inherited: &[&str]| -> Vec<(String, Option<String>)> {
+            let inherited = inherited.iter().map(OsString::from);
+            let command = measure_command(
+                Path::new("/measure"),
+                &[],
+                allowed,
+                inherited,
+                Stdio::null(),
+            );
+            command
+                .get_envs()
+                .map(|(name, value)| {
+                    let text = |text: &std::ffi::OsStr| text.to_string_lossy().into_owned();
+                    (text(name), value.map(text))
+                })
+                .collect()
+        };
+    let allowed = [(name.to_owned(), OsString::from("1"))];
+    assert_eq!(
+        envs(&allowed, &[name]),
+        [(name.to_owned(), Some("1".to_owned()))]
+    );
+    assert_eq!(
+        envs(&allowed, &[]),
+        [(name.to_owned(), Some("1".to_owned()))]
+    );
+    assert!(envs(&[], &[]).is_empty());
+}
+
+#[test]
+fn a_state_root_at_a_place_the_cell_reserves_is_refused() {
+    for root in [
+        "/run/campaign",
+        "/var/run/campaign",
+        "/var/lib/kestrike-cell",
+        "/var/lib/kestrike-cell/state",
+        "/var/lib/.kestrike-cell.staging.42",
+        "/var/lib/.kestrike-cell.staging.42/state",
+        "/var/lib",
+        "/var",
+        "/",
+    ] {
+        assert!(placed(Path::new(root)).is_err(), "{root}");
+    }
+    for root in [
+        "/srv/campaign-perf",
+        "/var/lib/campaign-perf",
+        "/var/lib/kestrike-cells",
+    ] {
+        assert_eq!(placed(Path::new(root)), Ok(()), "{root}");
+    }
+}
+
+fn sys_with(scratch: &Scratch, serial: &str) -> PathBuf {
+    let sys = scratch.0.join("sys");
+    fs::create_dir_all(sys.join("nvme1n1/device")).expect("made");
+    fs::write(sys.join("nvme1n1/device/serial"), format!("{serial}\n")).expect("written");
+    sys
+}
+
+fn gate<'a>(root: &'a Path, sys: &'a Path, wait: Duration) -> Gate<'a> {
+    Gate {
+        root,
+        sys,
+        device: "/dev/nvme1n1",
+        volume: "vol0123456789abcdef0",
+        wait,
+        boot: BOOT,
+        room: 1,
+        user: user(),
+    }
+}
+
+#[test]
+fn the_gate_waits_on_the_lock_before_it_reads_the_device_s_serial() {
+    let scratch = Scratch::new("gate-order");
+    let root = run_dir(&scratch.0, "root");
+    let sys = sys_with(&scratch, "vol0fedcba9876543210");
+    let held = Lock::take(&root.join(GATE), Duration::ZERO).expect("taken");
+    let waited = admitted(&gate(&root, &sys, Duration::from_millis(300)))
+        .err()
+        .expect("the lock is held");
+    assert!(waited.contains("another holder held"), "{waited}");
+    drop(held);
+    let pinned = admitted(&gate(&root, &sys, Duration::from_secs(30)))
+        .err()
+        .expect("the serial names another volume");
+    assert!(pinned.contains("names otherwise"), "{pinned}");
+    let full = Gate {
+        room: u64::MAX,
+        ..gate(&root, &sys, Duration::from_secs(30))
+    };
+    let pinned = admitted(&full).err().expect("the serial is read first");
+    assert!(pinned.contains("names otherwise"), "{pinned}");
+    marked(&root, "current", BOOT.as_bytes());
+    let marked = admitted(&gate(&root, &sys, Duration::from_secs(30)))
+        .err()
+        .expect("the mark is read ahead of the serial");
+    assert!(marked.contains("reboot"), "{marked}");
+    let serial = Scratch::new("gate-serial");
+    let sys = sys_with(&serial, "vol0123456789abcdef0");
+    let marked = admitted(&gate(&root, &sys, Duration::from_secs(30)))
+        .err()
+        .expect("the mark holds the run");
+    assert!(marked.contains("reboot"), "{marked}");
+    fs::remove_file(root.join("current").join(UNSTOPPED)).expect("removed");
+    let full = Gate {
+        room: u64::MAX,
+        ..gate(&root, &sys, Duration::from_secs(30))
+    };
+    let refusal = admitted(&full).err().expect("the root holds too few bytes");
+    assert!(refusal.contains("archive and remove"), "{refusal}");
+    assert!(admitted(&gate(&root, &sys, Duration::from_secs(30))).is_ok());
+}
+
+#[test]
+fn the_gate_waits_at_most_two_minutes_inside_the_run_s_limit() {
+    assert_eq!(crate::measuring::gate_wait(5400), Duration::from_secs(120));
+    assert_eq!(crate::measuring::gate_wait(30), Duration::from_secs(30));
+}
+
+#[test]
+fn the_gate_verify_enters_holds_the_host_s_facts_and_a_wait_of_two_minutes_at_most() {
+    let host = Host {
+        vars: Vec::new(),
+        sys: PathBuf::from("/sys-of-the-host"),
+        boot: BOOT.to_owned(),
+        room: 7,
+    };
+    let limit = |limit_s| Options {
+        bytes: 4096,
+        seed: 1,
+        limit_s,
+    };
+    let root = Path::new("/state-root");
+    let gate = host.gate(
+        root,
+        "/dev/nvme1n1",
+        "vol0123456789abcdef0",
+        &limit(5400),
+        3,
+    );
+    assert_eq!(gate.wait, Duration::from_secs(120));
+    assert_eq!((gate.root, gate.sys), (root, Path::new("/sys-of-the-host")));
+    assert_eq!(
+        (gate.device, gate.volume),
+        ("/dev/nvme1n1", "vol0123456789abcdef0")
+    );
+    assert_eq!((gate.boot, gate.room, gate.user), (BOOT, 7, 3));
+    let short = host.gate(root, "/dev/nvme1n1", "vol0123456789abcdef0", &limit(30), 3);
+    assert_eq!(short.wait, Duration::from_secs(30));
+}
+
+#[test]
+fn a_root_with_too_few_free_bytes_is_refused() {
+    let scratch = Scratch::new("room");
+    assert_eq!(room(&scratch.0, 1), Ok(()));
+    let refusal = room(&scratch.0, u64::MAX).expect_err("too few bytes");
+    assert!(refusal.contains("archive and remove"), "{refusal}");
+}
+
+#[test]
+fn the_host_verify_reads_is_this_machine_s_with_room_for_nine_gib() {
+    let host = Host::read().expect("the host reads");
+    assert_eq!(host.sys, Path::new("/sys/block"));
+    assert_eq!(ROOM, 9 << 30);
+    assert_eq!(host.room, ROOM);
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").expect("the boot id reads");
+    assert_eq!(host.boot, boot.trim_end());
+    assert_eq!(host.boot.len(), 36);
+    assert_eq!(host.vars, std::env::vars_os().collect::<Vec<_>>());
+}
+
+#[test]
+fn a_link_at_an_input_s_name_is_refused() {
+    let scratch = Scratch::new("linked-input");
+    laid_contract(&scratch.0);
+    assert!(contract(&scratch.0, None).is_ok());
+    let kept = scratch.0.join("kept.json");
+    fs::rename(scratch.0.join(SHAPE), &kept).expect("moved");
+    std::os::unix::fs::symlink(&kept, scratch.0.join(SHAPE)).expect("linked");
+    let refusal = contract(&scratch.0, None).err().expect("refused");
+    assert!(
+        refusal.contains("shape.json is no regular file"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn a_link_or_a_stray_file_in_the_state_root_is_refused() {
+    let scratch = Scratch::new("stray");
+    let root = run_dir(&scratch.0, "root");
+    let outside = run_dir(&scratch.0, "outside");
+    marked(&outside, "current", BOOT.as_bytes());
+    std::os::unix::fs::symlink(outside.join("current"), root.join("linked")).expect("linked");
+    let refusal = quarantined(&root, BOOT).expect_err("the link is refused");
+    assert!(refusal.contains("no run directory"), "{refusal}");
+    fs::remove_file(root.join("linked")).expect("removed");
+    fs::write(root.join(GATE), b"").expect("written");
+    assert_eq!(quarantined(&root, BOOT), Ok(()));
+    fs::write(root.join("archive.tar"), b"").expect("written");
+    assert!(quarantined(&root, BOOT).is_err());
+    fs::remove_file(root.join("archive.tar")).expect("removed");
+}
+
+#[test]
+fn a_run_directory_others_may_write_is_refused_whatever_its_mark() {
+    let scratch = Scratch::new("shared-run");
+    let root = run_dir(&scratch.0, "root");
+    marked(&root, "stale", OTHER_BOOT.as_bytes());
+    assert_eq!(quarantined(&root, BOOT), Ok(()));
+    fs::set_permissions(root.join("stale"), fs::Permissions::from_mode(0o777)).expect("mode");
+    let refusal = quarantined(&root, BOOT).expect_err("refused");
+    assert!(refusal.contains("root or this user alone"), "{refusal}");
+    fs::set_permissions(root.join("stale"), fs::Permissions::from_mode(0o755)).expect("mode");
+    assert_eq!(quarantined(&root, BOOT), Ok(()));
+    fs::set_permissions(root.join("stale"), fs::Permissions::from_mode(0o770)).expect("mode");
+    let refusal = quarantined(&root, BOOT).expect_err("its group may write it");
+    assert!(refusal.contains("root or this user alone"), "{refusal}");
+    fs::set_permissions(root.join("stale"), fs::Permissions::from_mode(0o755)).expect("mode");
+    let stranger = stranger(&root.join("stale"));
+    let refusal = crate::measuring::quarantined(&root, BOOT, stranger).expect_err("refused");
+    assert!(refusal.contains("root or this user alone"), "{refusal}");
+}
+
+#[test]
+fn a_mark_read_through_another_file_than_the_one_typed_is_refused() {
+    let scratch = Scratch::new("swapped");
+    let (first, second) = (scratch.0.join("first"), scratch.0.join("second"));
+    fs::write(&first, OTHER_BOOT).expect("written");
+    fs::write(&second, OTHER_BOOT).expect("written");
+    let typed = fs::symlink_metadata(&first).expect("read");
+    let refusal = crate::custody::read_held(&second, &typed, 256).expect_err("refused");
+    assert!(refusal.contains("changed while it was read"), "{refusal}");
+    assert_eq!(
+        crate::custody::read_held(&first, &typed, 256),
+        Ok(OTHER_BOOT.as_bytes().to_vec())
+    );
+}
+
+fn mapped(dir: &Path, boot: &str) {
+    let record = format!("format=4\ninstance=i-0123456789abcdef0\nboot={boot}\nwc.kernel=6.12\n");
+    fs::write(dir.join("mappings"), record).expect("written");
+}
+
+#[test]
+fn a_bind_record_of_this_boot_or_of_no_boot_holds_the_next_run() {
+    let scratch = Scratch::new("bound");
+    let root = run_dir(&scratch.0, "root");
+    let run = run_dir(&root, "killed");
+    mapped(&run, OTHER_BOOT);
+    assert_eq!(quarantined(&root, BOOT), Ok(()));
+    mapped(&run, BOOT);
+    let refusal = quarantined(&root, BOOT).expect_err("refused");
+    assert!(refusal.contains("release is unproven"), "{refusal}");
+    fs::write(run.join("mappings"), b"format=4\n").expect("written");
+    assert!(quarantined(&root, BOOT).is_err());
+    fs::remove_file(run.join("mappings")).expect("removed");
+    assert_eq!(quarantined(&root, BOOT), Ok(()));
+    let handoff = run.join("cell-release");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&handoff)
+        .expect("made");
+    assert_eq!(quarantined(&root, BOOT), Ok(()));
+    mapped(&handoff, BOOT);
+    assert!(quarantined(&root, BOOT).is_err_and(|refusal| refusal.contains("cell-release")));
+    fs::remove_file(handoff.join("mappings")).expect("removed");
+    fs::remove_dir(&handoff).expect("removed");
+    fs::write(&handoff, b"").expect("a file at the handoff's name");
+    assert!(quarantined(&root, BOOT).is_err());
+}
+
+#[test]
+fn the_run_directory_takes_mode_0700_through_its_descriptor_and_a_swapped_name_is_refused() {
+    let scratch = Scratch::new("made");
+    let root = run_dir(&scratch.0, "root");
+    let state = root.join("run");
+    let held = made(&root, &state).expect("made");
+    let mode = fs::symlink_metadata(&state)
+        .expect("read")
+        .permissions()
+        .mode()
+        & 0o7777;
+    assert_eq!(mode, 0o700);
+    assert!(made(&root, &state).is_err());
+    let other = scratch.0.join("other");
+    fs::create_dir(&other).expect("made");
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).expect("mode");
+    fs::rename(&state, root.join("moved")).expect("moved");
+    std::os::unix::fs::symlink(&other, &state).expect("linked");
+    let refusal = private_dir(&state, &held).expect_err("the name was swapped");
+    assert!(refusal.contains("another entry"), "{refusal}");
+    let mode = fs::symlink_metadata(&other)
+        .expect("read")
+        .permissions()
+        .mode()
+        & 0o7777;
+    assert_eq!(mode, 0o755);
+    fs::remove_file(&state).expect("removed");
+    fs::create_dir(&state).expect("another directory stands at the name");
+    let refusal = private_dir(&state, &held).expect_err("the name names another directory");
+    assert!(refusal.contains("another entry"), "{refusal}");
+    let linked = scratch.0.join("linked-root");
+    std::os::unix::fs::symlink(&root, &linked).expect("linked");
+    let refusal = made(&linked, &linked.join("late")).expect_err("a linked root is refused");
+    assert!(refusal.contains("another entry"), "{refusal}");
+}
+
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn laid_contract(top: &Path) {
+    let bench = top.join("campaign-perf/bench");
+    fs::create_dir_all(&bench).expect("made");
+    fs::write(top.join(WORKLOAD), b"{}\n").expect("written");
+    fs::write(top.join(SHAPE), b"{}\n").expect("written");
+}
+
+#[test]
+fn the_commit_is_the_base_commit_the_caller_names_where_it_names_one() {
+    let scratch = Scratch::new("named-base");
+    laid_contract(&scratch.0);
+    let named = Named::of(&scratch.0, Some(OsString::from(COMMIT))).expect("named");
+    assert_eq!(named, Named::Base(COMMIT.to_owned()));
+    assert_eq!(
+        named.record(),
+        format!("commit {COMMIT}\nsource base-commit\n")
+    );
+    assert!(named.said().contains(BASE));
+    for refused in [
+        "",
+        "HEAD",
+        &COMMIT[..39],
+        &COMMIT.to_uppercase(),
+        &format!("{COMMIT}0"),
+    ] {
+        assert!(
+            Named::of(&scratch.0, Some(OsString::from(refused))).is_err(),
+            "{refused:?}"
+        );
+    }
+}
+
+fn git(dir: &Path, arguments: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(arguments)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "check")
+        .env("GIT_AUTHOR_EMAIL", "check@example.invalid")
+        .env("GIT_COMMITTER_NAME", "check")
+        .env("GIT_COMMITTER_EMAIL", "check@example.invalid")
+        .output()
+        .expect("git starts");
+    assert!(output.status.success(), "git {arguments:?}: {output:?}");
+    String::from_utf8(output.stdout)
+        .expect("UTF-8")
+        .trim()
+        .to_owned()
+}
+
+#[test]
+fn with_no_base_commit_the_commit_is_the_copy_s_tree_and_never_an_enclosing_head() {
+    let scratch = Scratch::new("named-tree");
+    git(&scratch.0, &["init", "--quiet"]);
+    fs::write(
+        scratch.0.join("outer"),
+        b"the enclosing repository's own file\n",
+    )
+    .expect("written");
+    git(&scratch.0, &["add", "--all"]);
+    git(&scratch.0, &["commit", "--quiet", "-m", "outer"]);
+    let head = git(&scratch.0, &["rev-parse", "HEAD"]);
+    let outer_tree = git(&scratch.0, &["rev-parse", "HEAD^{tree}"]);
+    let copy = scratch.0.join("sessions/a");
+    laid_contract(&copy);
+    fs::create_dir_all(copy.join("target/campaign-perf")).expect("made");
+    fs::write(copy.join("target/campaign-perf/measure"), b"built").expect("written");
+    let named = Named::of(&copy, None).expect("named");
+    let tree = tree_id(&copy).expect("the copy's tree");
+    assert_eq!(named, Named::Tree(tree.clone()));
+    assert_ne!(named.id(), head);
+    assert_ne!(named.id(), outer_tree);
+    assert_eq!(named.record(), format!("commit {tree}\nsource tree\n"));
+    let alone = Scratch::new("named-alone");
+    laid_contract(&alone.0);
+    assert_eq!(Named::of(&alone.0, None), Ok(Named::Tree(tree)));
+}
+
+#[test]
+fn the_run_directory_records_the_commit_and_its_source() {
+    let scratch = Scratch::new("recorded");
+    let root = run_dir(&scratch.0, "root");
+    let state = root.join("run");
+    let held = made(&root, &state).expect("made");
+    let named = Named::Base(COMMIT.to_owned());
+    recorded(&state, &held, &named).expect("recorded");
+    let record = state.join(RECORD);
+    assert_eq!(fs::read_to_string(&record).expect("read"), named.record());
+    let mode = fs::symlink_metadata(&record)
+        .expect("read")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+    assert!(recorded(&state, &held, &named).is_err());
+}
+
+#[test]
+fn the_measure_s_environment_names_the_contract_s_shape_record() {
+    let top = repository();
+    let found = contract(&top, Some(OsString::from(COMMIT))).expect("the contract's inputs");
+    assert_eq!(found.shape, top.join("campaign-perf/bench/shape.json"));
+    assert_eq!(
+        found.workload,
+        top.join("campaign-perf/bench/workload.json")
+    );
+    let text = fs::read_to_string(&found.shape).expect("the shape record reads");
+    assert!(text.contains("\"buffer_bytes\": 262144"), "{text}");
+    let (state, tools) = (PathBuf::from("/s/r"), PathBuf::from("/t/tools"));
+    let inputs = Inputs {
+        name: "r",
+        device: "/dev/nvme1n1",
+        manifest: "/m",
+        commit: found.named.id(),
+        state: &state,
+        workload: &found.workload,
+        tools: &tools,
+        top: &top,
+        shape: &found.shape,
+    };
+    let options = Options {
+        bytes: 4096,
+        seed: 1,
+        limit_s: 60,
+    };
+    let table = cell(&inputs, &options).expect("the table is made");
+    let command = measure_command(
+        Path::new("/measure"),
+        &table,
+        &[],
+        std::iter::empty(),
+        Stdio::null(),
+    );
+    let shape = command
+        .get_envs()
+        .find(|(name, _)| *name == "KESTRIKE_CELL_SHAPE")
+        .and_then(|(_, value)| value);
+    assert_eq!(shape, Some(found.shape.as_os_str()));
+    let commit = command
+        .get_envs()
+        .find(|(name, _)| *name == "KESTRIKE_CELL_COMMIT")
+        .and_then(|(_, value)| value);
+    assert_eq!(commit, Some(std::ffi::OsStr::new(COMMIT)));
+}
+
+const STAND_IN: &str = r#"#!/bin/sh
+state="$KESTRIKE_CELL_STATE"
+plan="$KESTRIKE_CELL_TOP/plan"
+printf '%s\n' "$@" > "$state/arguments"
+env | grep -E '^KESTRIKE_(CELL_|ALLOW_NO_IOMMU=)' | LC_ALL=C sort > "$state/environment"
+readlink "/proc/$$/fd/0" > "$state/input"
+if [ -e "$plan/samples" ]; then cp "$plan/samples" "$state/cell-samples"; fi
+if [ -e "$plan/hold" ]; then
+  n=0; while [ ! -e "$plan/go" ] && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
+fi
+if [ -e "$plan/linger" ]; then
+  exec 3<&0
+  ( n=0; while [ ! -e "$plan/release" ] && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done ) > /dev/null 2>&1 &
+fi
+exit "$(cat "$plan/exit")"
+"#;
+
+const ROOT: &str = "CAMPAIGN_PERF_STATE_ROOT";
+
+const OPTIONS: Options = Options {
+    bytes: 8192,
+    seed: 3,
+    limit_s: 60,
+};
+
+struct Cell {
+    scratch: Scratch,
+    top: PathBuf,
+    root: PathBuf,
+    host: Host,
+}
+
+impl Cell {
+    fn new(case: &str) -> Self {
+        let scratch = Scratch::private(case);
+        let top = scratch.0.join("top");
+        laid_contract(&top);
+        let out = top.join("target/campaign-perf");
+        fs::create_dir_all(&out).expect("made");
+        script(&out.join("measure"), STAND_IN);
+        fs::write(out.join("kestrike-tools"), b"tools").expect("written");
+        fs::create_dir(top.join("plan")).expect("made");
+        let root = run_dir(&scratch.0, "root");
+        let sys = sys_with(&scratch, "vol0123456789abcdef0");
+        let vars = std::env::vars_os()
+            .filter(|(name, _)| {
+                let name = name.to_string_lossy();
+                !name.starts_with("CAMPAIGN_PERF_") && name != "KESTRIKE_ALLOW_NO_IOMMU"
+            })
+            .collect();
+        let host = Host {
+            vars,
+            sys,
+            boot: BOOT.to_owned(),
+            room: 1,
+        };
+        let mut cell = Self {
+            scratch,
+            top,
+            root,
+            host,
+        };
+        for (name, value) in [
+            (
+                "CAMPAIGN_PERF_VOLUME_OF_ANOTHER_CELL",
+                "vol0fedcba9876543210",
+            ),
+            ("CAMPAIGN_PERF_DEVICE", "/dev/nvme1n1"),
+            ("CAMPAIGN_PERF_VOLUME", "vol0123456789abcdef0"),
+            ("CAMPAIGN_PERF_WC_MANIFEST", "/m/wc.json"),
+            ("KESTRIKE_ALLOW_NO_IOMMU", "1"),
+            (BASE, COMMIT),
+        ] {
+            cell.set(name, Some(value));
+        }
+        let root = cell.root.to_str().expect("UTF-8").to_owned();
+        cell.set(ROOT, Some(&root));
+        cell
+    }
+
+    fn set(&mut self, name: &str, value: Option<&str>) {
+        self.host.vars.retain(|(known, _)| known != name);
+        if let Some(value) = value {
+            self.host.vars.push((name.into(), value.into()));
+        }
+    }
+
+    fn plan(&self, exit: u8, samples: Option<&str>) {
+        let plan = self.top.join("plan");
+        fs::write(plan.join("exit"), exit.to_string()).expect("written");
+        match samples {
+            Some(samples) => fs::write(plan.join("samples"), samples).expect("written"),
+            None => drop(fs::remove_file(plan.join("samples"))),
+        }
+    }
+
+    fn run(&self) -> Result<Saturation, String> {
+        verified(&self.top, &OPTIONS, &self.host, &mut std::io::sink())
+    }
+
+    fn status(&self, out: &mut impl std::io::Write, err: &mut impl std::io::Write) -> u8 {
+        status(&self.top, &OPTIONS, &self.host, out, err)
+    }
+
+    fn first_line(&self, state: &Path) -> String {
+        let name = state.file_name().and_then(|name| name.to_str());
+        format!(
+            "verify: run {}: KESTRIKE_CELL_COMMIT {COMMIT} is the base commit {BASE} names\n",
+            name.expect("UTF-8")
+        )
+    }
+
+    fn runs(&self) -> Vec<PathBuf> {
+        let entries = fs::read_dir(&self.root).expect("the state root lists");
+        let mut runs: Vec<PathBuf> = entries
+            .map(|entry| entry.expect("an entry").path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("check-"))
+            })
+            .collect();
+        runs.sort();
+        runs
+    }
+}
+
+fn text(path: PathBuf) -> String {
+    fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// Writes to the returned pipe fail with `ErrorKind::BrokenPipe`.
+fn closed() -> std::io::PipeWriter {
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    drop(reader);
+    writer
+}
+
+fn shown(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).expect("UTF-8")
+}
+
+#[test]
+fn verify_writes_its_two_lines_and_exits_0_and_an_unknown_outcome_exits_128_with_its_reason() {
+    let cell = Cell::new("lines");
+    cell.plan(0, Some(CLEAN));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(cell.status(&mut out, &mut err), 0);
+    let runs = cell.runs();
+    let [state] = runs.as_slice() else {
+        panic!("the state root holds {runs:?}, not one run directory");
+    };
+    let first = cell.first_line(state);
+    let last = first.replace(
+        &format!("KESTRIKE_CELL_COMMIT {COMMIT} is the base commit {BASE} names"),
+        "the saturation's 1 get rows hold 1 hits and no error row",
+    );
+    assert_eq!(shown(out), format!("{first}{last}"));
+    assert_eq!(shown(err), "");
+    fs::remove_dir_all(state).expect("removed");
+    cell.plan(0, None);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(cell.status(&mut out, &mut err), 128);
+    let runs = cell.runs();
+    let [state] = runs.as_slice() else {
+        panic!("the state root holds {runs:?}, not one run directory");
+    };
+    assert_eq!(shown(out), cell.first_line(state));
+    let reason = shown(err);
+    assert!(
+        reason.starts_with("check verify: the measure run "),
+        "{reason}"
+    );
+    assert!(
+        reason.ends_with("No such file or directory (os error 2)\n"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_standard_output_whose_reader_has_ended_exits_128_before_any_measure_and_never_101() {
+    let cell = Cell::new("closed-output");
+    cell.plan(0, Some(CLEAN));
+    let mut err = Vec::new();
+    assert_eq!(cell.status(&mut closed(), &mut err), 128);
+    let reason = shown(err);
+    let wanted = "check verify: standard output cannot be written: Broken pipe (os error 32)\n";
+    assert_eq!(reason, wanted);
+    let mut buffered = BufWriter::new(closed());
+    assert_eq!(cell.status(&mut buffered, &mut closed()), 128);
+    let runs = cell.runs();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    for state in runs {
+        assert!(state.join(RECORD).is_file(), "{}", state.display());
+        let started = state.join("arguments");
+        assert!(
+            !started.exists(),
+            "a measure started: {}",
+            started.display()
+        );
+    }
+}
+
+#[test]
+fn a_reader_that_ends_behind_the_first_line_leaves_a_verified_run_at_128_and_never_101() {
+    let cell = Cell::new("closed-behind");
+    cell.plan(0, Some(CLEAN));
+    fs::write(cell.top.join("plan/hold"), b"").expect("written");
+    let (reader, mut writer) = std::io::pipe().expect("a pipe");
+    let go = cell.top.join("plan/go");
+    let read = std::thread::spawn(move || {
+        let mut line = String::new();
+        let read = BufReader::new(reader).read_line(&mut line);
+        fs::write(go, b"").expect("written");
+        read.map(|_| line)
+    });
+    let mut err = Vec::new();
+    let status = cell.status(&mut writer, &mut err);
+    drop(writer);
+    let first = read.join().expect("the reader's thread ends");
+    assert_eq!(status, 128);
+    let runs = cell.runs();
+    let [state] = runs.as_slice() else {
+        panic!("the state root holds {runs:?}, not one run directory");
+    };
+    assert_eq!(first.expect("the first line reads"), cell.first_line(state));
+    assert!(state.join("arguments").is_file(), "the measure ran");
+    assert_eq!(text(state.join("cell-samples")), CLEAN);
+    let reason = shown(err);
+    let wanted = "check verify: standard output cannot be written: Broken pipe (os error 32)\n";
+    assert_eq!(reason, wanted);
+}
+
+#[test]
+fn a_verified_run_hands_the_measure_the_caller_s_cell_and_holds_the_lock_until_the_measure_ends() {
+    let inherited = "KESTRIKE_CELL_TARGETS";
+    if std::env::var_os(inherited).is_none() {
+        let again = Command::new(std::env::current_exe().expect("the test executable"))
+            .args([
+                "measuring_tests::a_verified_run_hands_the_measure_the_caller_s_cell_and_holds_the_lock_until_the_measure_ends",
+                "--exact",
+                "--test-threads=1",
+            ])
+            .env(inherited, "/an/inherited/targets/file")
+            .output()
+            .expect("the child starts");
+        assert!(again.status.success(), "{again:?}");
+        let said = String::from_utf8_lossy(&again.stdout);
+        assert!(said.contains("test result: ok. 1 passed"), "{said}");
+        return;
+    }
+    let cell = Cell::new("verified");
+    run_dir(&cell.root, "earlier");
+    cell.plan(0, Some(CLEAN));
+    fs::write(cell.top.join("plan/linger"), b"").expect("written");
+    let counted = cell.run().expect("the run is verified");
+    assert_eq!((counted.gets, counted.hits, counted.errors), (1, 1, 0));
+    let gate = cell.root.join(GATE);
+    let held = Lock::take(&gate, Duration::ZERO).err();
+    let held = held.expect("a process of the measure holds the lock behind verify's return");
+    assert!(held.contains("another holder held"), "{held}");
+    fs::write(cell.top.join("plan/release"), b"").expect("written");
+    Lock::take(&gate, Duration::from_secs(60)).expect("the lock is free once the measure ends");
+    let runs = cell.runs();
+    let [state] = runs.as_slice() else {
+        panic!("the state root holds {runs:?}, not one run directory");
+    };
+    let name = state
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("UTF-8");
+    let mode = fs::symlink_metadata(state)
+        .expect("read")
+        .permissions()
+        .mode()
+        & 0o7777;
+    assert_eq!(mode, 0o700);
+    let record = format!("commit {COMMIT}\nsource base-commit\n");
+    assert_eq!(text(state.join(RECORD)), record);
+    assert_eq!(text(state.join("input")), format!("{}\n", gate.display()));
+    let case = "storage::device::spdk::hardware_tests::cell::measure::measure";
+    let arguments = format!("--ignored\n--exact\n{case}\n--nocapture\n");
+    assert_eq!(text(state.join("arguments")), arguments);
+    let shown = |path: PathBuf| path.to_str().expect("UTF-8").to_owned();
+    let wanted = [
+        ("BYTES", "8192".to_owned()),
+        ("CLASS", "characterization".to_owned()),
+        ("COMMIT", COMMIT.to_owned()),
+        ("CYCLE", "1".to_owned()),
+        ("DEVICE", "/dev/nvme1n1".to_owned()),
+        ("LIMIT_S", "60".to_owned()),
+        ("RUN", name.to_owned()),
+        ("SEED", "3".to_owned()),
+        ("SHAPE", shown(cell.top.join(SHAPE))),
+        ("STATE", shown(state.clone())),
+        (
+            "TOOLS",
+            shown(cell.top.join("target/campaign-perf/kestrike-tools")),
+        ),
+        ("TOP", shown(cell.top.clone())),
+        ("WC_MANIFEST", "/m/wc.json".to_owned()),
+        ("WORKLOAD", shown(cell.top.join(WORKLOAD))),
+    ];
+    let mut environment = "KESTRIKE_ALLOW_NO_IOMMU=1\n".to_owned();
+    for (name, value) in wanted {
+        environment.push_str(&format!("KESTRIKE_CELL_{name}={value}\n"));
+    }
+    assert_eq!(text(state.join("environment")), environment);
+}
+
+#[test]
+fn with_no_base_commit_the_run_s_record_and_the_measure_name_the_copy_s_tree() {
+    let mut cell = Cell::new("tree-run");
+    cell.set(BASE, None);
+    cell.plan(0, Some(CLEAN));
+    let tree = tree_id(&cell.top).expect("the copy's tree");
+    cell.run().expect("the run is verified");
+    let runs = cell.runs();
+    let [state] = runs.as_slice() else {
+        panic!("the state root holds {runs:?}, not one run directory");
+    };
+    let record = format!("commit {tree}\nsource tree\n");
+    assert_eq!(text(state.join(RECORD)), record);
+    let commit = format!("KESTRIKE_CELL_COMMIT={tree}\n");
+    assert!(text(state.join("environment")).contains(&commit));
+}
+
+#[test]
+fn a_run_whose_samples_are_absent_or_cut_is_unknown() {
+    let cell = Cell::new("unknown");
+    cell.plan(0, None);
+    let reason = cell.run().expect_err("no samples file stands");
+    assert!(reason.contains("its outcome is unknown"), "{reason}");
+    let restart = CLEAN
+        .find("{\"phase\":\"restart\"")
+        .expect("the restart opens");
+    cell.plan(0, Some(&CLEAN[..restart]));
+    let reason = cell
+        .run()
+        .expect_err("the samples end behind the saturation");
+    assert!(reason.contains("ends after 3 of its 5 phases"), "{reason}");
+    assert_eq!(cell.runs().len(), 2);
+}
+
+#[test]
+#[should_panic(expected = "get rows read error")]
+fn a_run_with_a_saturation_error_row_fails_verify_by_an_assertion() {
+    let cell = Cell::new("refused-row");
+    cell.plan(0, Some(&CLEAN.replace("8192,\"hit\"", "8192,\"error\"")));
+    let _ = cell.run();
+}
+
+#[test]
+#[should_panic(expected = "exited exit status: 3")]
+fn a_measure_that_exits_3_over_clean_samples_fails_verify_by_an_assertion() {
+    let cell = Cell::new("refused-exit");
+    cell.plan(3, Some(CLEAN));
+    let _ = cell.run();
+}
+
+fn refused(cell: &Cell, wanted: &str) {
+    let reason = cell.run().expect_err(wanted);
+    assert!(reason.contains(wanted), "{wanted}: {reason}");
+    let runs = cell.runs();
+    assert!(runs.is_empty(), "{wanted}: a run started in {runs:?}");
+}
+
+#[test]
+fn verify_starts_no_measure_behind_a_refused_root_device_input_or_executable() {
+    let mut cell = Cell::new("refusals");
+    cell.plan(0, Some(CLEAN));
+    let root = cell.root.to_str().expect("UTF-8").to_owned();
+    cell.set(ROOT, Some("/run/check-absent-root"));
+    refused(&cell, "stands at or under /run");
+    cell.set(ROOT, Some(&root));
+    fs::set_permissions(&cell.root, fs::Permissions::from_mode(0o770)).expect("mode");
+    refused(
+        &cell,
+        "is no directory that root or this user alone may change",
+    );
+    fs::set_permissions(&cell.root, fs::Permissions::from_mode(0o700)).expect("mode");
+    cell.set("CAMPAIGN_PERF_VOLUME", Some("vol0fedcba9876543210"));
+    refused(&cell, "names otherwise");
+    cell.set("CAMPAIGN_PERF_VOLUME", None);
+    refused(&cell, "CAMPAIGN_PERF_VOLUME is unset");
+    cell.set("CAMPAIGN_PERF_VOLUME", Some("vol0123456789abcdef0"));
+    cell.set("CAMPAIGN_PERF_DEVICE", Some("/dev/nvme1.n1"));
+    refused(&cell, "is no /dev/<letters and digits>");
+    cell.set("CAMPAIGN_PERF_DEVICE", Some("/dev/nvme1n1"));
+    cell.set(BASE, Some("HEAD"));
+    refused(&cell, "is no commit id");
+    cell.set(BASE, Some(COMMIT));
+    cell.host.room = u64::MAX;
+    refused(&cell, "archive and remove");
+    cell.host.room = 1;
+    let measure = cell.top.join("target/campaign-perf/measure");
+    let kept = cell.scratch.0.join("kept");
+    fs::rename(&measure, &kept).expect("moved");
+    std::os::unix::fs::symlink(&kept, &measure).expect("linked");
+    refused(&cell, "measure is no regular file");
+    fs::remove_file(&measure).expect("removed");
+    fs::rename(&kept, &measure).expect("moved back");
+    marked(&cell.root, "killed", BOOT.as_bytes());
+    refused(&cell, "reboot the host before the next bind");
+    fs::remove_file(cell.root.join("killed").join(UNSTOPPED)).expect("removed");
+    cell.run()
+        .expect("the run is verified once each refusal's cause is gone");
+    assert_eq!(cell.runs().len(), 1);
+}

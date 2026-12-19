@@ -19766,6 +19766,7 @@ fn a_measure_command_s_failed_print_waits_behind_the_stop_mark_s_hold() {
         let ended = super::record::Ended {
             exit: 0,
             measures: vec!["MEASURE one".to_owned()],
+            busy: None,
             record: serde_json::json!({ "exit": 0 }),
         };
         let (reader, mut out) = std::io::pipe().unwrap();
@@ -19939,6 +19940,7 @@ fn a_measure_command_s_tenure_lines_wait_behind_the_stop_mark_s_first_write() {
             let ended = super::record::Ended {
                 exit: 0,
                 measures: vec!["MEASURE one".to_owned()],
+                busy: None,
                 record: serde_json::json!({ "exit": 0 }),
             };
             let (reader, mut out) = std::io::pipe().unwrap();

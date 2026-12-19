@@ -23,6 +23,7 @@ use super::super::cell::tape::Tape;
 use super::super::cell::timed::Sample;
 use super::super::cell::tools::{Pinned, Tools, sha256_of};
 use super::admission::Io2;
+use super::cell_form::ended_of;
 use super::measure::{
     AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN, IDENTITY_ELSEWHERE,
     Judging, Metered, TARGETS_BYTES, admitted_held, class_admitted, colliding_input, entered,
@@ -1159,11 +1160,11 @@ fn an_earlier_run_s_capture_samples_go_only_behind_the_cell_s_retirement() {
 fn the_final_seal_leaves_an_entry_at_the_record_s_name_that_the_retirement_refused() {
     use super::super::cell::record::RECORD;
     const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
-    let failed = Ended {
-        exit: 1,
-        measures: Vec::new(),
-        record: json!({"cut": format!("{RECORD}: no regular file"), "exit": 1}),
-    };
+    let failed = ended_of(
+        1,
+        Vec::new(),
+        json!({"cut": format!("{RECORD}: no regular file"), "exit": 1}),
+    );
     let sealed = |state: &Dir| {
         let lock = OwnerLock::acquire(state.path()).unwrap();
         let sealed_in = sealing_inputs(&inputs(state.path(), false), Some(&lock));
@@ -1872,11 +1873,11 @@ fn the_final_seal_takes_a_record_name_it_cannot_read_as_standing() {
     };
     let lookup = std::fs::symlink_metadata(file.join("cell-record")).unwrap_err();
     assert_ne!(lookup.kind(), std::io::ErrorKind::NotFound, "premise");
-    let failed = Ended {
-        exit: 1,
-        measures: Vec::new(),
-        record: json!({"cut": "a run that ended early", "exit": 1}),
-    };
+    let failed = ended_of(
+        1,
+        Vec::new(),
+        json!({"cut": "a run that ended early", "exit": 1}),
+    );
     let mut out = Vec::new();
     let exit = finished_sealed(&unread, failed, true, &mut out, || ());
     let printed = String::from_utf8(out).unwrap();
@@ -1915,11 +1916,11 @@ fn the_final_seal_leaves_a_link_at_a_record_name_it_cannot_read() {
         state: spelled,
         ..sealed_in
     };
-    let failed = Ended {
-        exit: 1,
-        measures: Vec::new(),
-        record: json!({"cut": "a run that ended early", "exit": 1}),
-    };
+    let failed = ended_of(
+        1,
+        Vec::new(),
+        json!({"cut": "a run that ended early", "exit": 1}),
+    );
     let mut out = Vec::new();
     let exit = finished_sealed(&unread, failed, true, &mut out, || ());
     let printed = String::from_utf8(out).unwrap();
@@ -1988,11 +1989,7 @@ fn a_writer_under_the_owner_lock_alone_in_the_gap_keeps_the_record_and_samples_i
     assert!(whole.samples.whole(), "premise: capture samples to publish");
     let captured = shed_capture(publishing, &mut whole, &Pinned::of);
     let sealed_in = sealing_inputs(&inputs(state.path(), false), custody.as_ref());
-    let ended = Ended {
-        exit: 1,
-        measures: Vec::new(),
-        record: json!({"exit": 1}),
-    };
+    let ended = ended_of(1, Vec::new(), json!({"exit": 1}));
     let mut out = Vec::new();
     let exit = finished_sealed(&sealed_in, ended, publishing.is_some(), &mut out, || ());
     assert!(custody.is_none(), "no lock to seal under");
@@ -2344,11 +2341,7 @@ fn saturation(begin_us: u64, end_us: u64, rows: &[(Op, Outcome)]) -> Samples {
 
 /// The member `saturation` of a run's record for `span`.
 fn recorded(span: Option<Saturated>) -> Value {
-    let ended = Ended {
-        exit: 0,
-        measures: Vec::new(),
-        record: json!({"kind": "made"}),
-    };
+    let ended = ended_of(0, Vec::new(), json!({"kind": "made"}));
     amended(ended, None, None, (span, 3, 16)).record["saturation"].clone()
 }
 

@@ -2438,13 +2438,17 @@ fn the_end_prints_the_relayed_lines_in_order_then_the_record_and_the_record_alon
     ];
     let judge = || Ok::<_, Unjudged>(lines.map(str::to_owned).to_vec());
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    let busy = end.busy.clone().expect("the saturation's busy line");
     let mut printed = Vec::new();
     assert_eq!(finished(&inputs, end.clone(), true, &mut printed), 0);
     let [first, second] = [
         r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3, "members": {"warm_install_run": 1048576}}"#,
         r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1, "members": {"warm_install_run": 1048576}}"#,
     ];
-    let expected = format!("\n{first}\n\n{second}\n\nRECORD {}\n", end.record);
+    let expected = format!(
+        "\n{first}\n\n{second}\n\nBUSY {busy}\n\nRECORD {}\n",
+        end.record
+    );
     assert_eq!(String::from_utf8(printed).unwrap(), expected);
 
     state::remove(scratch.path(), "cell-record").unwrap();
@@ -2453,7 +2457,7 @@ fn the_end_prints_the_relayed_lines_in_order_then_the_record_and_the_record_alon
     assert_eq!(finished(&inputs, end, true, &mut printed), 1);
     let printed = String::from_utf8(printed).unwrap();
     let record = printed.strip_prefix("\nRECORD ").unwrap();
-    assert!(!record.contains("MEASURE") && record.ends_with('\n'));
+    assert!(!record.contains("MEASURE") && !record.contains("BUSY") && record.ends_with('\n'));
     let record: serde_json::Value = serde_json::from_str(record).unwrap();
     assert_eq!(
         (&record["exit"], &record["measures"]),
@@ -2905,10 +2909,12 @@ fn each_measure_line_carries_the_install_tick_that_the_record_states() {
             end.record["warm"],
             serde_json::json!({"install_run": install_run})
         );
+        let busy = end.busy.clone().expect("the saturation's busy line");
         let mut out = Vec::new();
         assert_eq!(finished(&inputs, end, true, &mut out), 0);
         let out = String::from_utf8(out).unwrap();
-        assert!(out.starts_with(&format!("\n{printed}\n\nRECORD ")), "{out}");
+        let lead = format!("\n{printed}\n\nBUSY {busy}\n\nRECORD ");
+        assert!(out.starts_with(&lead), "{out}");
         state::remove(scratch.path(), "cell-record").unwrap();
     }
 }
@@ -3878,11 +3884,12 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
         (&record["exit"], &record["measures"]),
         (&0.into(), &1.into())
     );
+    let busy = end.busy.clone().expect("the saturation's busy line");
     let mut printed = Vec::new();
     assert_eq!(finished(&inputs, end, true, &mut printed), 0);
     let printed = String::from_utf8(printed).unwrap();
     let (relayed, last) = printed.split_once("\nRECORD ").unwrap();
-    assert_eq!(relayed, format!("\n{carried}\n"));
+    assert_eq!(relayed, format!("\n{carried}\n\nBUSY {busy}\n"));
     let saved = state::read(scratch.path(), "cell-record").unwrap().unwrap();
     assert_eq!(saved, last);
     let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
@@ -3995,4 +4002,96 @@ line as `{form}`: exit 1 and no MEASURE line. A get
 that ended in error or mismatched that way counts under other and cuts nothing.\n"
     );
     assert_eq!(USAGE.matches(&sentence).count(), 1, "{sentence}");
+}
+
+#[test]
+fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_none() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let phases: Vec<&str> = ran.busy.iter().map(|&(phase, _)| phase).collect();
+    assert_eq!(phases, super::phases::PHASES);
+
+    let lines: Vec<serde_json::Value> = (ran.samples.text().lines())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let edge = |name: &str| {
+        let edge = |line: &serde_json::Value| line["phase"] == "saturation" && line[name].is_u64();
+        let at = lines.iter().position(edge).unwrap();
+        (at, lines[at][name].as_u64().unwrap())
+    };
+    let ((first, begin_us), (last, end_us)) = (edge("begin_us"), edge("end_us"));
+    let hit = |row: &&serde_json::Value| row[3] == "get" && row[6] == "hit";
+    let hits = lines[first + 1..last].iter().filter(hit).count() as u64;
+    assert!(hits > 0 && end_us > begin_us);
+
+    let judge = || Ok::<_, Unjudged>(vec!["MEASURE {}".to_owned()]);
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    let busy = end.busy.as_deref().expect("the saturation's busy line");
+    let busy: serde_json::Value = serde_json::from_str(busy).unwrap();
+    let count = |name: &str| {
+        busy[name]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{name}: {busy}"))
+    };
+    assert_eq!((end.exit, &busy["phase"]), (0, &"saturation".into()));
+    assert_eq!((count("hits"), count("span_us")), (hits, end_us - begin_us));
+    let busy_ns = count("busy_ns");
+    assert!(busy_ns.is_multiple_of(1_000) && busy_ns <= count("span_us") * 1_000);
+    assert!(count("busy_turns") >= 1 && busy_ns > 0, "{busy}");
+    assert!(count("cpu_ns") > 0 && count("owner_cpu_ns") > 0, "{busy}");
+    assert_eq!(busy.as_object().unwrap().len(), 8, "{busy}");
+    for name in busy.as_object().unwrap().keys() {
+        assert!(USAGE.contains(name.as_str()), "the usage names {name}");
+    }
+    let _ = count("idle_turns");
+
+    let refused = || Err::<Vec<String>, _>(unjudged("the judge failed".to_owned()));
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&ran),
+        released(),
+        refused,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.busy), (1, None));
+}
+
+#[test]
+fn a_busy_time_past_the_nanosecond_count_and_a_failed_processor_reading_read_null() {
+    use super::phases::Busy;
+    use super::timed::Turns;
+    let turns = Turns {
+        busy_us: u64::MAX / 1_000 + 1,
+        busy: 2,
+        idle: 3,
+        hits: 4,
+    };
+    let busy = Busy {
+        turns,
+        span_us: 5,
+        cpu_ns: None,
+        owner_cpu_ns: Some(6),
+    };
+    let text: serde_json::Value = serde_json::from_str(&super::record::busy_text(&busy)).unwrap();
+    let stated = serde_json::json!({
+        "phase": "saturation",
+        "busy_ns": null,
+        "busy_turns": 2,
+        "idle_turns": 3,
+        "hits": 4,
+        "span_us": 5,
+        "cpu_ns": null,
+        "owner_cpu_ns": 6,
+    });
+    assert_eq!(text, stated);
+    let most = Turns {
+        busy_us: u64::MAX / 1_000,
+        ..turns
+    };
+    let text = super::record::busy_text(&Busy {
+        turns: most,
+        ..busy
+    });
+    assert!(text.contains("\"busy_ns\":18446744073709551000,"), "{text}");
 }

@@ -11414,3 +11414,40 @@ fn quiet() -> std::sync::MutexGuard<'static, u32> {
 }
 
 mod reach;
+
+fn turned<'a>(ops: &mut Local<'_, '_, 'a, Sim<'a>>) -> (Outcome, Vec<bool>) {
+    let (mut ended, mut found) = (Vec::new(), Vec::new());
+    while ended.is_empty() && found.len() < 65536 {
+        ops.poll();
+        found.push(ops.found());
+        ops.settle(&mut ended);
+    }
+    assert_eq!((ended.len(), ops.in_flight()), (1, 0), "{ended:?}");
+    (ended[0].1, found)
+}
+
+#[test]
+fn a_poll_finds_work_in_the_turns_that_hand_the_seam_a_read_event() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+
+    ops.poll();
+    assert!(!ops.found(), "an empty volume hands over no event");
+    assert_eq!(ops.start(0, request(Op::Fill, 0)), None);
+    let (acked, found) = turned(&mut ops);
+    assert_eq!(acked, Outcome::Acked);
+    assert!(found.iter().all(|found| !found), "a fill reads nothing");
+    assert_eq!(ops.start(1, request(Op::Get, 0)), None);
+    let (hit, found) = turned(&mut ops);
+    assert_eq!(hit, Outcome::Hit);
+    assert_eq!(found.last(), Some(&true), "the read's end is an event");
+    ops.poll();
+    assert!(!ops.found(), "the settle took the events");
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}

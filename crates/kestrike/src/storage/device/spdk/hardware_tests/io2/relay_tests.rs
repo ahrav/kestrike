@@ -7,6 +7,7 @@ use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::owner::Cut;
 use super::super::cell::record::Ended;
 use super::super::cell::samples::{FILE_LIMIT, Samples};
+use super::cell_form::ended_of;
 use super::pass::{Flight, GAP_S};
 use super::relay::{
     CAPTURED, Copied, Copies, NONE, REPEATED, RETIRED, SUFFIX, Saturated, Windowed, amended,
@@ -457,11 +458,10 @@ fn held() -> Captured {
 
 fn ended(exit: i32, measures: &[&str]) -> Ended {
     let verdict = (exit == 0 && measures.is_empty()).then_some("none");
-    Ended {
-        exit,
-        measures: measures.iter().map(|line| (*line).to_owned()).collect(),
-        record: json!({"exit": exit, "measures": measures.len(), "verdict": verdict, "kind": "io2"}),
-    }
+    let record =
+        json!({"exit": exit, "measures": measures.len(), "verdict": verdict, "kind": "io2"});
+    let measures = measures.iter().map(|line| (*line).to_owned()).collect();
+    ended_of(exit, measures, record)
 }
 
 /// The capture arm's record states the samples digest, the open, each span's length with the microseconds in flight and released, the rows it sampled with the gets among them answered with a hit, refused and failed, and the serving thread's processor microseconds, the pass's units, pace and the microseconds of the poll that encoded its cut, the working values and what kept the lines back.
