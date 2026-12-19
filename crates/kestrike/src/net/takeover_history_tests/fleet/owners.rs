@@ -1113,6 +1113,61 @@ impl<S: Store> Store for Returning<S> {
     }
 }
 
+/// A standby period's store. The first read of `fence`'s shard record that returns an item consumes `fence`; where the
+/// item decodes to a record of `fence`'s target, `fence_ahead` runs over the shared store before the read returns, and
+/// `commits` counts the volume-record commits `fence_ahead` makes.
+pub(crate) struct Fencing<S> {
+    pub(crate) inner: S,
+    pub(crate) fence: Option<(
+        crate::storage::store::sim::Shared,
+        crate::net::ownership::Shard,
+        Host,
+        Target,
+    )>,
+    pub(crate) commits: Rc<Slot<usize>>,
+}
+
+impl<S: Store> Store for Fencing<S> {
+    fn read(
+        &mut self,
+        key: &crate::storage::store::Key,
+    ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
+        use crate::storage::store::Key;
+        let read = self.inner.read(key);
+        let due = self
+            .fence
+            .as_ref()
+            .filter(|fence| *key == Key::Shard(fence.1));
+        if let (Ok(Some(item)), Some((store, shard, standby, target))) = (&read, due) {
+            let record = ShardRecord::decode(&item.value);
+            if record.is_ok_and(|record| Target::of(&record) == *target) {
+                let volumes = || {
+                    let store = store.0.borrow();
+                    let keys = store.keys().filter(|key| matches!(key, Key::Volume(_)));
+                    keys.map(|key| store.commit_count(key)).sum::<usize>()
+                };
+                let before = volumes();
+                super::super::fence_ahead(store, *shard, *standby);
+                self.commits.set(self.commits.get() + volumes() - before);
+            }
+            self.fence = None;
+        }
+        read
+    }
+
+    fn write(
+        &mut self,
+        key: &crate::storage::store::Key,
+        write: &crate::storage::store::Write,
+    ) -> crate::storage::store::Outcome {
+        self.inner.write(key, write)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+}
+
 /// A store that lists the key of each read whose returned value fails the rule `Client::fetch` applies to a volume
 /// record, a shard record or a coverage page: `Tracked::decoded`, the record's own decode, and then `Tracked::names`,
 /// whether the decoded record names the key it was read under. A read of a census or receipt key that returns a value
@@ -1265,6 +1320,39 @@ thread_local! {
 }
 
 impl Fleet<'_> {
+    pub(super) fn retry_at_mark(
+        &self,
+        at: usize,
+        member: usize,
+    ) -> Option<crate::failover::detect::host::Revalidated> {
+        use crate::failover::report::{RecoveryCheck, RecoveryOutcome};
+        let record = self.record_now(at);
+        let host = self.topology.members[member].host;
+        if record.standby != Some(host) {
+            return None;
+        }
+        let status = self.cells[at].marked(host);
+        let (part, target) = status.takeover(self.round * ROUND_US)?;
+
+        let unfenced = (part.outcome, part.check)
+            == (
+                Some(RecoveryOutcome::Refused),
+                Some(RecoveryCheck::Unfenced),
+            );
+        if !unfenced || target != Target::of(&record) {
+            return None;
+        }
+        let store = self.store.0.borrow();
+        let volume = store.current(&crate::storage::store::Key::Volume(record.active));
+        let volume = volume.and_then(|item| VolumeRecord::decode(&item.value).ok())?;
+        volume.deposed(target.owner)?;
+        Some(crate::failover::detect::host::Revalidated {
+            shard: record.shard,
+            target,
+            until_us: 0,
+        })
+    }
+
     /// One view period of every standby wait: each running host the shard record names standby of a shard it does
     /// not hold, and whose nomination queue holds no witness for the shard's active volume, runs `host::stand_by`
     /// for one period with no witness, over its own store client, whose requests the
@@ -1335,6 +1423,12 @@ impl Fleet<'_> {
                 continue;
             };
             let of = self.topology.members[member];
+            if let Some(witness) = self.retry_at_mark(at, member) {
+                self.retries.insert((member, at));
+                let received = self.detector_now();
+                (self.nominated).push_back((member, record.active, witness, received));
+                continue;
+            }
             let counts = WaitCounts::default();
             let mut client = self.standby_client(member, &counts);
             // A read cell outside the layout names no record, and the control plants nothing.

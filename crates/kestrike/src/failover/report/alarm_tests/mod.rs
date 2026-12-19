@@ -1709,6 +1709,7 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
             "unresolved-page",
             "release",
             "retention",
+            "unfenced",
         ],
     ),
     ("report", "entries.recovery.store", &[]),

@@ -120,7 +120,7 @@ fn read_corpus(document: &str) -> Object {
         word(blobs, "quint/tenure.qnt"),
         kestrike_tools::red_green::tree::blob_id::<sha1::Sha1>(&model)
     );
-    assert_eq!(array(field(&data, "rows")).len(), 22);
+    assert_eq!(array(field(&data, "rows")).len(), 23);
     assert_eq!(array(field(&data, "refusals")).len(), 6);
     data
 }
@@ -205,7 +205,7 @@ fn replay(data: &Object, scratch: &Path, synthetic: bool) -> Result<(), String> 
         fs::create_dir(&output).unwrap();
     }
     let args = ["--jobs", "1", "--timeout", "0"];
-    assert!(fs::read_dir(&replies).unwrap().count() == 3 * 22);
+    assert!(fs::read_dir(&replies).unwrap().count() == 3 * 23);
     let result = run(&quint, &output, &args);
     let exits = object(field(data, "exits"));
     check_exit(exits, "run", &result)?;
@@ -216,7 +216,7 @@ fn replay(data: &Object, scratch: &Path, synthetic: bool) -> Result<(), String> 
         .map(|row| word(object(row), "name"))
         .collect();
     assert_eq!(called.lines().collect::<Vec<_>>(), expected_order);
-    assert_eq!(fs::read_dir(&output).unwrap().count(), 44);
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 46);
     let model = fs::read(Path::new(TOP).join("quint/tenure.qnt")).unwrap();
     for (name, row) in traces {
         let leaf = format!("{name}.itf.json");

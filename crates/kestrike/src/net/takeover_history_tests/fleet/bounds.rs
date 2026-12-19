@@ -26,7 +26,7 @@ pub(crate) const LIMITS: Limits = Limits {
     partitions: 7,
     hosts: 16,
     shards: 32,
-    tenures: 128,
+    tenures: 144,
     objects: 50,
     reconcilers: 2,
     requests: OWNER.peer_requests,

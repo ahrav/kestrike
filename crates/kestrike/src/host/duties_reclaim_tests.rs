@@ -870,7 +870,9 @@ fn end_named_c(store: &Shared) {
     let mut next = read.value().clone();
     let seq = next.live(c_host()).expect("C's live attach");
     let entry = next.events.iter_mut().find(|event| event.seq == seq);
-    entry.expect("the live entry").kind = EventKind::Ended;
+    let entry = entry.expect("the live entry");
+    entry.kind = EventKind::Ended;
+    entry.instance = entry.instance.or(Some(instance_of(c_host())));
     writer.replace(&read, next).unwrap();
 }
 
@@ -1016,9 +1018,12 @@ enum Stranded {
 /// C's tenure owns the shard with no host serving it. A fresh host D is then designated over C's tenure and takes
 /// over, which its Predecessor check admits only while the volume record holds a pair of C.
 fn end_race(cas: Cas) -> EndRace {
-    use crate::failover::takeover::tests::{takeover_of, try_designate_fresh_host};
+    use crate::failover::takeover::tests::{fence_owner, takeover_of, try_designate_fresh_host};
     staged(|mut stage| {
         let store = stage.store.clone();
+        if crate::failover::takeover::tests::unfenced().is_none() {
+            fence_owner(&store);
+        }
         let key = Key::Volume(volume_id());
         let earlier = store.0.borrow().current(&key).cloned().unwrap();
         end_named_c(&store);
@@ -1033,9 +1038,10 @@ fn end_race(cas: Cas) -> EndRace {
             Cas::AtShardRead(n) => n,
         };
         let writes = Rc::new(Cell::new((0, 0)));
+        let reads = Rc::new(Cell::new(0));
         let racing = AtShardRead {
             inner: store.clone(),
-            reads: Rc::default(),
+            reads: Rc::clone(&reads),
             writes: Rc::clone(&writes),
             at,
             hook: Rc::clone(&hook),
@@ -1051,10 +1057,11 @@ fn end_race(cas: Cas) -> EndRace {
         );
         drop(duties.end());
         if let Some(hook) = hook.borrow_mut().take() {
-            assert!(
-                matches!(cas, Cas::AfterServing),
-                "{cas:?} ran after A's views"
-            );
+            let late = match cas {
+                Cas::AfterServing => true,
+                Cas::AtShardRead(n) => reads.get() < n,
+            };
+            assert!(late, "{cas:?} ran after A's views");
             hook();
         }
         let record = volume_now(&store);
@@ -1065,6 +1072,9 @@ fn end_race(cas: Cas) -> EndRace {
         let d = try_designate_fresh_host(&store)
             .map_err(Stranded::Reconciler)
             .and_then(|d_record| {
+                if crate::failover::takeover::tests::unfenced().is_none() {
+                    fence_owner(&store);
+                }
                 let reservation = crate::failover::takeover::tests::a_holds_c_registered();
                 let mut card =
                     crate::failover::takeover::tests::Card::new(d_record.pair(), &reservation);
@@ -1106,6 +1116,7 @@ fn a_standbys_takeover_cas_that_commits_after_its_end_leaves_the_shard_recoverab
 #[test]
 fn negative_control_a_drop_of_a_named_standbys_pair_strands_the_shard() {
     let _planted = Unguarded::set();
+    let _unfenced = crate::failover::takeover::tests::Unfenced::set();
     let refused = Err(Stranded::Reconciler(
         crate::failover::reconcile::ReconcileError::Conflict,
     ));
@@ -1180,7 +1191,7 @@ struct OpenOrder {
 fn open_order() -> OpenOrder {
     use crate::failover::restart::tests::{Stored, shard_now};
     use crate::failover::takeover::tests::{
-        Card, d_host, designate, holds_registered, successor_record, takeover_of,
+        Card, d_host, designate, fence_owner, holds_registered, successor_record, takeover_of,
         try_designate_fresh_host,
     };
     staged_keyed(|mut stage| {
@@ -1227,6 +1238,9 @@ fn open_order() -> OpenOrder {
         let d = try_designate_fresh_host(&store)
             .map_err(Stranded::Reconciler)
             .and_then(|d_record| {
+                if crate::failover::takeover::tests::unfenced().is_none() {
+                    fence_owner(&store);
+                }
                 let reservation = holds_registered(fresh_own(), &[keyed_c()]);
                 let mut card = Card::new(d_record.pair(), &reservation);
                 takeover_of(&store, d_host())
@@ -1272,6 +1286,7 @@ fn the_open_end_race_order_refuses_the_takeover_before_its_cas_and_a_fresh_host_
 #[test]
 fn negative_control_a_volume_first_takeover_strands_the_shard_in_the_open_order() {
     let _planted = crate::failover::takeover::tests::VolumeFirst::set();
+    let _unfenced = crate::failover::takeover::tests::Unfenced::set();
     let order = open_order();
     assert_eq!(order.shard_first, Some(false), "{order:?}");
     assert!(order.dropped, "the drop removed C's pair: {order:?}");

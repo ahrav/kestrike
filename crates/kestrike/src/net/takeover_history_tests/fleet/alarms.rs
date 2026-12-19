@@ -299,8 +299,14 @@ pub(crate) fn fleet_verdict(verdicts: &[Verdict]) -> Verdict {
     }
 }
 
-const SILENT: &[&str] = &["host-silent", "shard-silent"];
-const FRESH: &[&str] = &["host-silent", "need-fresh", "shard-silent"];
+const FENCED_SILENT: &[&str] = &["host-silent", "owner-attach-ended", "shard-silent"];
+const FENCED_FRESH: &[&str] = &[
+    "host-silent",
+    "need-fresh",
+    "owner-attach-ended",
+    "shard-silent",
+];
+const LOST: &[&str] = &["hold-device", "owner-attach-ended", "volume-lost"];
 const ZONE_LOST: &[&str] = &[
     "fresh-held-zone-host",
     "host-silent",
@@ -330,8 +336,8 @@ const ZONE_LOST: &[&str] = &[
 /// A shard that the full census leaves with no standby serves past the zone's standby target in the standby-target
 /// scenario, which raises `no-standby-past-target` beside its census rows.
 /// A standby-enrollment crash cell loses a standby's host alone (`host-silent`); a fresh-host cell loses owner and
-/// standby, and where the crash cuts a designation whose write landed the restarted loop reads the volume's attach
-/// slots closed on one status before the enrollment settles (`attach-closed`), as the slot-moved case does while the
+/// standby. The slot-moved case reports `attach-closed`.
+/// There the
 /// slot's host and the named standby both hold an attach. The foreign registrant withdraws s0's owner, whose entry
 /// reads the foreign registrant and the retirement request, and the status rows its shard blocked; a zone loss under
 /// impaired evidence rows its shards blocked the same way. The regressed shard-record read puts the store
@@ -363,13 +369,6 @@ const ZONE_LOST: &[&str] = &[
 /// it owner, so its reports list no entry for those roles until the zone's hosts reread the shard records after each
 /// load ends (`producer-missing`, which rests on that reread, the harness's stand-in for the agents' record sync).
 ///
-/// In the full-census case the standbys' takeover loads, each of which reads the root pair before its slot, run past
-/// three of their hosts' reports while those reports list no entry for the role (`producer-missing`).
-///
-/// Where a lost host's takeovers or a returning zone's restarts load at once, no shard stays without a live owner and
-/// no returning host lists an owned role with no entry for the rows' windows: the reenroll, partition-repair, racing
-/// and slot-moved cases fire no `shard-silent`, and the zone cases no `producer-missing`.
-///
 /// The scripted handoff ([`Scenario::Handoff`]) to a live, attached standby fires nothing. Its form whose target's
 /// attach ended ([`Scenario::HandoffEnded`]) parks the
 /// target, which publishes no status while it parks, so its host's reports list no entry for that process
@@ -392,7 +391,7 @@ const ZONE_LOST: &[&str] = &[
 /// three of its reports with no entry (`producer-missing`).
 pub(crate) fn expected(config: &super::Config) -> Expected {
     use super::hosts::WaveCase;
-    use super::reconcile::{Call, Ending};
+    use super::reconcile::Ending;
     use super::volumes::Boundary;
     use Scenario::*;
     let (root, cap) = (config.root, config.shape.cap);
@@ -410,33 +409,57 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         return Expected::NotJudged;
     }
     let rows: &'static [&'static str] = match config.scenario {
-        Impaired => &["hold-device", "shard-blocked"],
+        Impaired => &["hold-device", "owner-attach-ended", "shard-blocked"],
         ImpairedBrief => &["shard-blocked"],
-        Stall | SharedStall => &["hold-device", "shard-silent"],
-        LostAlone => &["hold-device", "shard-silent", "volume-lost"],
-        Correlated => &[
+        Stall => &["hold-device", "owner-attach-ended", "shard-silent"],
+        SharedStall => &[
             "hold-device",
+            "owner-attach-ended",
+            "producer-missing",
+            "shard-silent",
+        ],
+        LostAlone => LOST,
+        Replace(cell)
+            if matches!(
+                cell.boundary,
+                Boundary::CreateOpen | Boundary::CreateIssued | Boundary::CreateCreated
+            ) =>
+        {
+            LOST
+        }
+        Correlated | CorrelatedLate => &[
+            "hold-device",
+            "owner-attach-ended",
             "replacement-held",
             "shard-blocked",
             "shard-silent",
             "volume-lost",
         ],
-        CorrelatedLate => &[
+        Replace(cell) if cell.boundary == Boundary::Flip && cell.ending != Ending::Lost => &[
             "hold-device",
-            "replacement-held",
-            "shard-blocked",
+            "owner-attach-ended",
+            "volume-lost",
+            "volume-unnamed",
+        ],
+        Replace(_) => &[
+            "hold-device",
+            "owner-attach-ended",
+            "shard-silent",
             "volume-lost",
         ],
-        Replace(cell) if cell.boundary == Boundary::Flip && cell.ending != Ending::Lost => {
-            &["hold-device", "volume-lost", "volume-unnamed"]
-        }
-        Replace(_) => &["hold-device", "shard-silent", "volume-lost"],
-        DeposedCandidate => &["attach-closed", "host-silent"],
+        DeposedCandidate => &[
+            "attach-closed",
+            "host-silent",
+            "owner-attach-ended",
+            "producer-missing",
+            "shard-silent",
+        ],
         Wave { .. } | WaveCase(WaveCase::Apart | WaveCase::Unenrolled | WaveCase::Retried) => {
             &["producer-missing", "shard-silent"]
         }
         WaveCase(WaveCase::Refused) => &[
             "hold-device",
+            "owner-attach-ended",
             "producer-missing",
             "shard-silent",
             "wave-halted",
@@ -475,11 +498,17 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         Settle if cap_below => &["census-cap-below-shards", "census-near-cap"],
         Settle => &[],
         StandbyLoss | StandbySilent => &["host-silent"],
-        Reenroll => &["host-silent"],
-        PartitionRepair | Racing => &["host-silent"],
-        AttachSurvivor => SILENT,
-        DoubleLoss => FRESH,
-        QuorumLoss => &["host-silent", "quorum-unreachable", "shard-silent"],
+        Reenroll => FENCED_SILENT,
+        PartitionRepair => FENCED_SILENT,
+        Racing => FENCED_SILENT,
+        AttachSurvivor => FENCED_SILENT,
+        DoubleLoss => FENCED_FRESH,
+        QuorumLoss => &[
+            "host-silent",
+            "owner-attach-ended",
+            "quorum-unreachable",
+            "shard-silent",
+        ],
         UnknownBump => &["unknown-recovery-write"],
         Forged => &["report-forged"],
         ReconcilerNamespace => &["store-instance-change-reconciler"],
@@ -490,12 +519,10 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "shard-blocked",
         ],
         Crash(cell) if !cell.fresh => &["host-silent"],
-        Crash(cell) if cell.call == Call::Designate && cell.ending != Ending::Lost => {
-            &["attach-closed", "host-silent", "need-fresh", "shard-silent"]
-        }
-        Crash(_) => FRESH,
+        Crash(_) => FENCED_FRESH,
         PartitionRepairAt => &[
             "host-silent",
+            "owner-attach-ended",
             "self-suspect-host",
             "self-suspect-zone",
             "shard-silent",
@@ -506,7 +533,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "census-refused-full",
             "host-silent",
             "need-fresh",
-            "producer-missing",
+            "owner-attach-ended",
             "shard-silent",
         ],
         AttachClosed => &[
@@ -514,6 +541,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "fresh-held-zone-host",
             "host-silent",
             "need-fresh",
+            "owner-attach-ended",
             "self-suspect-host",
             "self-suspect-zone",
             "shard-silent",
@@ -523,7 +551,12 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "retirement-requested",
             "shard-blocked",
         ],
-        SlotMoved => &["attach-closed", "host-silent"],
+        SlotMoved => &[
+            "attach-closed",
+            "host-silent",
+            "owner-attach-ended",
+            "shard-silent",
+        ],
         Handoff => &[],
         PastTarget => &[
             "census-cap-below-shards",
@@ -537,7 +570,14 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "producer-missing",
             "shard-silent",
         ],
-        ZoneLoss | ZoneDeposed => ZONE_LOST,
+        ZoneLoss => ZONE_LOST,
+        ZoneDeposed => &[
+            "fresh-held-zone-host",
+            "host-silent",
+            "need-fresh",
+            "owner-attach-ended",
+            "shard-silent",
+        ],
         ZoneImpaired => &[
             "fresh-held-zone-host",
             "host-silent",
@@ -565,11 +605,20 @@ fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&
     match fault {
         HandoffFault::Refused => &["wave-halted"],
         fault if fault.before() => &[],
-        HandoffFault::TargetDies => &["host-silent", "shard-silent", "wave-halted"],
+        HandoffFault::TargetDies => &[
+            "host-silent",
+            "owner-attach-ended",
+            "shard-silent",
+            "wave-halted",
+        ],
         HandoffFault::TransferUnknown => &["shard-silent"],
-        HandoffFault::UnreadTakeover => {
-            &["host-silent", "shard-silent", "store-unread", "wave-halted"]
-        }
+        HandoffFault::UnreadTakeover => &[
+            "host-silent",
+            "owner-attach-ended",
+            "shard-silent",
+            "store-unread",
+            "wave-halted",
+        ],
         _ => &["shard-silent", "wave-halted"],
     }
 }

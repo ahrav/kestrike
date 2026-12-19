@@ -592,6 +592,22 @@ the two family CLI recordings, `over.properties` names the models whose property
 `registry_recorded.json` took again. `over.registry` of `judge_quint_replay_recorded.json` names the
 registry that recording laid over the tree beside the paths.
 
+A recording whose header holds `again` took the rows it names over a later tree: each path of
+`again.paths` taken from the commit `again.commit`, at the blob that `again.blobs` names, or the
+head's `blobs` where `again` holds none, and each path of `again.changed` written from the
+document that holds its text. The fenced tenure model and its
+23 replay traces were laid this way under the 482 tenure rows of `sweep_listing_recorded.json` and
+of `sweep_recorded.json`, the tenure rows of `traces_recorded.json`, `run_recorded.json` and
+`judge_quint/view_recorded.json`,
+every row of `tests/quint_tenure_replay_recorded.json`, the two tenure rows of
+`tests/quint_check_command_recorded.json` and every row of
+`tests/judge_quint_replay_recorded.json`. Each but the last states in `again.command` how the tool
+or the frozen script gave the rows. The judge's `again` names the paths its base lacks under
+`again.added`, and its `command` lays the overlay as steps: the frozen tree's `tenure_fixtures.py` is the
+frozen writer with the recipes of the 23 traces, whose lines
+`tests/tenure_fixtures_program_recorded.json` holds, and the registry is the commit's without
+`capture-replay`, the case the frozen runner never listed.
+
 A header that holds a `note` on the loss family beside `over` was taken with that family's files
 laid over the same tree, as the note states them: `quint/loss.qnt` and the traces of
 `crates/kestrike/src/failover/loss_replay_fixtures` as the commit that holds the recording holds
@@ -608,14 +624,15 @@ that lays `over` into the head the recorder printed, which `over.step` names. Th
 starts on a commit of the overlay tree, where its own check of a clean checkout passes, and the last
 step sets `commit` back to the base. The judge's program starts on the overlay as changes in the
 base's worktree, with its one assertion of a clean worktree replaced by `pass`: the step before it
-checks that `git status` lists the overlay's paths, the registry and the loss family's files alone,
+checks that `git status` lists the overlay's paths, the registry, the tenure paths of `again` and
+the loss family's files alone,
 each path's blob and the registry's SHA-256. The loss family's files stand in that tree beside the
 overlay, as the header's `note` states them: `quint/loss.qnt` and its 118 traces as the commit that
 holds the rows holds them, and the loss check program as the base's text with the declarations of
 `crates/kestrike-tools/src/quint_check/loss.rs` entered by hand. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_refused` of
-`tests/judge_quint_replay.rs` builds its `command` from the header's own commit, `over`, registry
-path and registry digest, and from `LOSS_MODEL`, `LOSS_CHECK` and `LOSS_TRACES` of its module, which
+`tests/judge_quint_replay.rs` builds its `command` from the header's own commit, `over`, `again`,
+registry path and registry digest, and from `LOSS_MODEL`, `LOSS_CHECK` and `LOSS_TRACES` of its module, which
 name those files with the blob of the model and of the check program. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_or_blobs_is_refused` of
 `tests/quint_replay_report/controls.rs` builds its `command` from the header's own commit and

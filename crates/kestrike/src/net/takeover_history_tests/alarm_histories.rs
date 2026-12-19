@@ -153,6 +153,7 @@ fn take_over(
     let (mut card, local) = world.host(host);
     card.stop_at = stop_at;
     driver.recovery.start(RecoveryKind::Takeover, 0);
+    super::fence_ahead(&world.records, world.shard, host);
     let path = takeover_of(&world.records, host);
     for &arm in arms {
         world.records.schedule(arm);

@@ -562,10 +562,11 @@ pub(crate) struct Settled {
 }
 
 impl Settled {
-    /// A served shard carries no blocker or `VolumeImpaired`, and an unserved shard carries a blocker.
     pub(crate) fn settled(&self) -> bool {
+        use crate::failover::zone_loop::status::Blocker;
+        let unlisted = |blocker| blocker == Blocker::LossUnconfirmed;
         match self.served {
-            true => self.blocker.is_none_or(serves_on),
+            true => self.blocker.is_none_or(|b| serves_on(b) || unlisted(b)),
             false => self.blocker.is_some(),
         }
     }
@@ -594,6 +595,7 @@ pub(crate) struct EndFaults {
     /// The shards whose replacement receipt reads held and unreleased when the run ends, and whose hold the script
     /// never releases: a correlated hold stands from the latch of its receipt to the operator's release.
     pub(crate) held: BTreeSet<u32>,
+    pub(crate) plane_down: BTreeSet<u32>,
 }
 
 impl EndFaults {
@@ -614,12 +616,19 @@ impl EndFaults {
         let script = episodes(&report.config);
         let triggers: Vec<_> = script.iter().map(|episode| episode.trigger).collect();
         let mut impairments: Vec<(usize, Option<u64>, Option<u64>)> = Vec::new();
+        let mut outages: Vec<(usize, Option<u64>, Option<u64>)> = Vec::new();
+        let unhealed = report.config.planted(super::Plant::Unhealed);
         let mut released = BTreeSet::new();
         for (at, episode) in script.iter().enumerate() {
             match episode.action {
                 Action::Impair(cell) => {
                     let fired = bound_firing(report, &triggers, at);
                     impairments.push((cell, fired, episode.heal));
+                }
+                Action::PlaneOutage(zone) => {
+                    let fired = bound_firing(report, &triggers, at);
+                    let heal = episode.heal.filter(|_| !unhealed);
+                    outages.push((usize::from(zone), fired, heal));
                 }
                 Action::Release(cell) => drop(released.insert(cell)),
                 _ => {}
@@ -638,9 +647,18 @@ impl EndFaults {
             let held = own && receipt.held && !receipt.released;
             (held && !released.contains(&cell)).then_some(shard)
         });
+        let scripted = impaired_at(&outages);
+        let logged = |zone: u16| {
+            let mut planes = report.degraded.planes.iter();
+            planes.any(|plane| plane.zone == zone && plane.healed.is_none())
+        };
+        let down = |zone: u16| scripted.contains(&usize::from(zone)) && logged(zone);
+        let cells = report.shards.iter().enumerate();
+        let plane_down = cells.filter(|(_, row)| down(row.placement.zone.0));
         Self {
             impaired: impaired.filter_map(shard).collect(),
             held: held.collect(),
+            plane_down: plane_down.filter_map(|(cell, _)| shard(cell)).collect(),
         }
     }
 }
@@ -745,7 +763,8 @@ pub(crate) const UNEXCUSED: &str =
     "a shard ended unserved under a volume blocker whose fault was not in force at the run's end";
 
 /// Fleet oracle F5. Every shard ends served with a standby or carrying a blocker, never both except a served
-/// shard's `VolumeImpaired`, and the last time every shard did so came within
+/// shard's `VolumeImpaired`, or its `LossUnconfirmed` while `faults` names it in [`EndFaults::plane_down`], and
+/// the last round in which every shard met that end state came within
 /// [`REPAIR_SETTLE_ROUNDS`](super::reconcile::REPAIR_SETTLE_ROUNDS) of the settle phase's start, a bound that is a
 /// hypothesis. Every blocker the log entered follows a refusal of its shard that `reconcile::backs` matches. An
 /// unserved shard's final blocker is the last one its log entered, or, for `VolumeImpaired` and `CorrelatedHold`,
@@ -762,12 +781,17 @@ pub(crate) fn settled(
     log: &super::reconcile::ReconLog,
     faults: (&super::volumes::VolumeLog, &EndFaults),
 ) -> Verdict {
+    use crate::failover::zone_loop::status::Blocker;
     let bound = super::reconcile::REPAIR_SETTLE_ROUNDS;
     let Some(phase) = log.settle else {
         return Verdict::Unrun(NO_SETTLE);
     };
+    let unlisted = |s: &Settled, b| {
+        b == Blocker::LossUnconfirmed && faults.1.plane_down.contains(&s.shard.get())
+    };
+    let carried = |s: &Settled, b| serves_on(b) || unlisted(s, b);
     if let Some(stale) =
-        (shards.iter()).find(|s| s.served && s.blocker.is_some_and(|b| !serves_on(b)))
+        (shards.iter()).find(|s| s.served && s.blocker.is_some_and(|b| !carried(s, b)))
     {
         let at = format!("shard {} {:?}", stale.shard.get(), stale.blocker);
         return fail(STALE_BLOCKER, at);
@@ -994,7 +1018,7 @@ pub(crate) fn ended_pair_dropped(versions: &[(u64, VolumeRecord)], host: Host) -
     use crate::failover::records::EventKind;
     versions.windows(2).any(|pair| {
         let (before, after) = (&pair[0].1, &pair[1].1);
-        let Some((seq, entry)) = before.latest(host) else {
+        let Some((seq, entry)) = before.latest_entry(host) else {
             return false;
         };
         let pinned = entry.kind == EventKind::Ended && before.pinned(host, seq).is_some();
@@ -1011,7 +1035,7 @@ pub(crate) fn ended_entry_gone(versions: &[(u64, VolumeRecord)], host: Host) -> 
     use crate::failover::records::EventKind;
     versions.windows(2).any(|pair| {
         let (before, after) = (&pair[0].1, &pair[1].1);
-        let Some((seq, entry)) = before.latest(host) else {
+        let Some((seq, entry)) = before.latest_entry(host) else {
             return false;
         };
         let unpinned = entry.kind == EventKind::Ended && before.pinned(host, seq).is_none();
@@ -2753,12 +2777,8 @@ fn repaired(report: &super::Report) -> bool {
     last.is_some_and(|last| designated(report, Some(&lost), last))
 }
 
-/// The witnesses of the control-plane outage scenario: every fault healed and its first recovery window closed; a
-/// tick of the zone's loop inside each outage; takeovers that returned their sessions inside each outage, as many
-/// as the zone's shards whose owner changed between the outage's two readings, each change in the shard's record
-/// history; and, for
-/// each outage, a shard its zone places whose status row named `LossUnconfirmed` on a tick inside it and that the
-/// loop designated a host for at or after its heal.
+/// The control-plane outage scenario requires a zone-loop tick during each outage.
+/// For each healed plane, the takeover count uses `at_close` as its baseline.
 pub(crate) fn plane_witnesses(report: &super::Report) -> Vec<(bool, &'static str)> {
     use crate::failover::zone_loop::status::Blocker;
     let planes = &report.degraded.planes;
@@ -2769,8 +2789,6 @@ pub(crate) fn plane_witnesses(report: &super::Report) -> Vec<(bool, &'static str
         let mut ticks = report.degraded.ticks.iter();
         ticks.any(|tick| of_loop(&roster, tick, plane.zone) && outage.contains(&tick.round))
     });
-    // A takeover inside the outage moves a shard of the zone to another owner between the outage's two readings,
-    // and the shard's record history holds that owner after the one it had at the firing.
     let moved = |shard: u32, from: u64, to: u64| {
         let mut histories = report.evidence.histories.iter();
         let history = histories.find(|(of, _)| of.get() == shard);
@@ -2781,19 +2799,22 @@ pub(crate) fn plane_witnesses(report: &super::Report) -> Vec<(bool, &'static str
     };
     let took = planes.iter().all(|plane| {
         let close = plane.at_close.as_ref().filter(|_| plane.healed.is_some());
-        close.is_some_and(|close| {
-            let owners = plane.at_fire.owners.iter();
-            let changed: Vec<_> = owners
-                .filter_map(|(shard, from)| {
-                    let mut later = close.owners.iter();
-                    let (_, to) = later.find(|(of, to)| of == shard && to != from)?;
-                    Some((*shard, *from, *to))
-                })
-                .collect();
-            let taken = close.taken.checked_sub(plane.at_fire.taken);
-            let counted = taken.is_some_and(|taken| taken >= 1 && taken as usize == changed.len());
-            counted && (changed.iter()).all(|(shard, from, to)| moved(*shard, *from, *to))
-        })
+        close
+            .zip(plane.at_end.as_ref())
+            .is_some_and(|(close, end)| {
+                let owners = close.owners.iter();
+                let changed: Vec<_> = owners
+                    .filter_map(|(shard, from)| {
+                        let mut later = end.owners.iter();
+                        let (_, to) = later.find(|(of, to)| of == shard && to != from)?;
+                        Some((*shard, *from, *to))
+                    })
+                    .collect();
+                let taken = end.taken.checked_sub(close.taken);
+                let counted =
+                    taken.is_some_and(|taken| taken >= 1 && taken as usize == changed.len());
+                counted && (changed.iter()).all(|(shard, from, to)| moved(*shard, *from, *to))
+            })
     });
     let deferred = planes.iter().all(|plane| {
         plane.healed.is_some_and(|healed| {

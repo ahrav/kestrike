@@ -479,12 +479,13 @@ fn a_warm_slot_read(arrival: Arrival, admitted: Admitted) {
     use super::helpers::PARK;
     use super::warm::sim_tests::{attach_successor, shard_store, storage, tenure_a_with};
     use crate::failover::takeover::tests::{
-        Card, a_holds_c_registered, c_host, c_pair, stored_c, takeover_of,
+        Card, a_holds_c_registered, c_host, c_pair, fence_owner, stored_c, takeover_of,
     };
 
     let predecessor = tenure_a_with(50, |n| [&key(n)[..4], &[n; 40][..]].concat());
     let records = shard_store(predecessor.named, false);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    fence_owner(&records);
     let taken = takeover_of(&records, c_host())
         .run(&mut client(&records), &stored_c(), &mut card)
         .expect("the takeover");

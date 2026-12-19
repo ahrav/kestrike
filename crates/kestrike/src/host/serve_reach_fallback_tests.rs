@@ -834,6 +834,7 @@ fn a_takeover_returns_the_read_of_its_last_tenure_check() {
     use crate::storage::store::sim::MemLog;
     let run = |at: usize| {
         let store = restart_tests::store(takeover_tests::shard_record(), takeover_tests::with_c());
+        takeover_tests::fence_owner(&store);
         let reads = Rc::new(std::cell::Cell::new(0));
         let moving = Moving {
             inner: store.clone(),

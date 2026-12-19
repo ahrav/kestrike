@@ -61,6 +61,7 @@ use kestrike_tools::judge_quint::{model_digests, model_files, with_judge};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::quint_check::DISPATCH;
 use kestrike_tools::quint_check::{Case, Expected, LoadedCases};
+use kestrike_tools::red_green::tree::blob_id;
 
 use crate::paths::tests::Scratch;
 use crate::quint_replay_report::swept;
@@ -160,7 +161,9 @@ const APART: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_APART";
 const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
-const REGISTRY_SHA256: &str = "695eeefea877c8e0bc675a8a9e42ae6ee71e41f761b6c58d5accf46bb0ec1855";
+const REGISTRY_SHA256: &str = "5a9d9ac9e052b04d3485fb4f094beb7d37428fee8c76b5764ed370e8903d5716";
+const AGAIN_PROGRAM: &str = include_str!("tenure_fixtures_program_recorded.json");
+const AGAIN_PROGRAM_PATH: &str = "quint/tenure_fixtures.py";
 /// `LOSS_MODEL` is the loss model's path and the blob it held in the tree the rows were recorded
 /// from, where it stood beside the paths of `over`.
 const LOSS_MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb0665177218468ee5906710bfe");
@@ -168,7 +171,7 @@ const LOSS_MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb066517721846
 /// text with the declarations of `crates/kestrike-tools/src/quint_check/loss.rs` entered by hand.
 const LOSS_CHECK: (&str, &str) = (
     "quint/loss_check.py",
-    "98a5219eb045480bd68a43bd3d16eaefdd9c9cc9",
+    "b30974d0008761135bb06b9846a52cfd06d1fbcc",
 );
 /// `LOSS_TRACES` is the directory of the loss model's traces and their count in that tree.
 const LOSS_TRACES: (&str, usize) = ("crates/kestrike/src/failover/loss_replay_fixtures", 118);
@@ -508,11 +511,23 @@ fn invocation(
     base: &str,
     over: &str,
     blobs: &[(String, String)],
+    again: &Again,
     registry: &str,
     sha256: &str,
 ) -> String {
     let paths: Vec<&str> = blobs.iter().map(|(path, _)| path.as_str()).collect();
     let pinned: Vec<String> = blobs
+        .iter()
+        .map(|(path, blob)| format!("{path} {blob}"))
+        .collect();
+    let restored: Vec<&str> = again
+        .blobs
+        .iter()
+        .map(|(path, _)| path.as_str())
+        .filter(|path| !again.changed.iter().any(|changed| changed == path))
+        .collect();
+    let again_pinned: Vec<String> = again
+        .blobs
         .iter()
         .map(|(path, blob)| format!("{path} {blob}"))
         .collect();
@@ -522,33 +537,122 @@ fn invocation(
     format!(
         "1. A new checkout TREE at the base {base}. \
          2. In TREE, `git restore --source {over} --worktree -- {paths}`, then, for each path of \
-         over.changed, the text of its blob of over.blobs written at that path, and the registry \
-         of SHA-256 {sha256} written at {registry}: the model's text is `model` of the head of \
+         over.changed, the text of its blob of over.blobs written at that path: the model's text \
+         is `model` of the head of \
          crates/kestrike-tools/tests/quint_replay_report/watermark_run_recorded.json, the check \
          program's is the lines of \
          crates/kestrike-tools/src/quint_check/watermark_check_recorded.json, each with a line \
-         feed behind it, and the registry is the one of the commit that holds these rows. Then \
-         the loss family's files, which the head's note states: {model} and each of the {count} \
-         traces of {traces} written as the commit that holds these rows holds them, and at \
-         {check} the base's text with the declarations of \
-         crates/kestrike-tools/src/quint_check/loss.rs entered by hand. \
+         feed behind it. Then `git restore --source {second} --worktree -- {restored}` for the \
+         paths of again.paths outside again.changed, `git add --intent-to-add -- {added}` for the \
+         paths of again.added, and the text of the blob again.blobs names for {program} written \
+         at that path from the lines of \
+         crates/kestrike-tools/tests/tenure_fixtures_program_recorded.json, each with a line feed \
+         behind it. Then the loss family's files, which the head's note states: {model} and each \
+         of the {count} traces of {traces} written as the commit that holds these rows holds \
+         them, and at {check} the base's text with the declarations of \
+         crates/kestrike-tools/src/quint_check/loss.rs entered by hand. Then the registry of \
+         SHA-256 {sha256} written at {registry}: the registry of the commit that holds these rows \
+         without the name and the entry of capture-replay. \
          3. The check of the tree the rows come from, in TREE: `git rev-parse HEAD` prints the \
          base; `git status --porcelain --untracked-files=all` prints the line ` M PATH` for \
-         {registry}, for each path of over.paths, for {model}, for {check} and for each of the \
-         {count} traces of {traces}, and no other line; `git hash-object PATH` gives the blob \
-         over.blobs names for each path: {pinned}, and for the loss family's two: {model} \
+         {registry}, for each path of over.paths, for each path of again.paths outside \
+         again.added, for {model}, for {check} and for each of the {count} traces of {traces}, \
+         the line ` A PATH` for each path of again.added, and no other line; `git hash-object \
+         PATH` gives the blob over.blobs names for each path: {pinned}, the blob again.blobs \
+         names for each path: {again_pinned}, and for the loss family's two: {model} \
          {model_blob}, {check} {check_blob}; `sha256sum {registry}` gives {sha256}. \
          4. At the top of TREE, `LC_ALL=C.UTF-8 python3 -I -B -c \"$LIFTED\" \"$PROGRAM\" {base}`, \
          its standard output written to a new file outside TREE, with PROGRAM the text under \
          program and LIFTED that text with its one line `{CLEAN}` replaced by the line `pass`: \
          the program's assertion of a clean worktree is lifted for the overlay, and the check \
          of step 3 stands in its place. \
-         5. The head the program prints holds no over, and its normalization ends ahead of the \
-         two entries on incidental data: this step lays over behind commit, sets command to \
-         this text and appends those two entries to normalization.",
+         5. The head the program prints holds neither over, again nor note, and its \
+         normalization ends ahead of the two entries on incidental data: this step lays over and \
+         again behind commit and the note behind python, sets command to this text and appends \
+         those two entries to normalization.",
         paths = paths.join(" "),
         pinned = pinned.join(", "),
+        second = again.commit,
+        restored = restored.join(" "),
+        added = again.added.join(" "),
+        program = AGAIN_PROGRAM_PATH,
+        again_pinned = again_pinned.join(", "),
     )
+}
+
+struct Again {
+    commit: String,
+    blobs: Vec<(String, String)>,
+    changed: Vec<String>,
+    added: Vec<String>,
+}
+
+fn program_blob() -> Result<String, String> {
+    let of = "the document of quint/tenure_fixtures.py";
+    let parsed = json::parse_unique(AGAIN_PROGRAM).map_err(|error| format!("{of}: {error:?}"))?;
+    let whole = object_of(&parsed, of)?;
+    let head = object_of(member(whole, "recorded", of)?, of)?;
+    if text_of(member(head, "path", of)?, of)? != AGAIN_PROGRAM_PATH {
+        return Err(format!("{of} names another path"));
+    }
+    let mut text = String::new();
+    for line in texts_of(member(whole, "lines", of)?, of)? {
+        if line.contains(['\n', '\r']) {
+            return Err(format!("{of} holds a line with a line end"));
+        }
+        text.push_str(&line);
+        text.push('\n');
+    }
+    let blob = blob_id::<sha1::Sha1>(text.as_bytes());
+    if text_of(member(head, "blob", of)?, of)? != blob {
+        return Err(format!("{of} names another blob than its lines"));
+    }
+    Ok(blob)
+}
+
+fn again_of(head: &Object) -> Result<Again, String> {
+    let of = "the head's again";
+    let again = object_of(member(head, "again", "the head")?, of)?;
+    if again.len() != 5 {
+        return Err("the head's again holds other members than its five".into());
+    }
+    let commit = text_of(member(again, "commit", of)?, "again.commit")?;
+    let paths = texts_of(member(again, "paths", of)?, "again.paths")?;
+    let blobs = pairs_of(member(again, "blobs", of)?, "again.blobs")?;
+    if !blobs.iter().map(|(path, _)| path).eq(&paths) {
+        return Err("again.blobs names other paths than again.paths".into());
+    }
+    let changed = texts_of(member(again, "changed", of)?, "again.changed")?;
+    let added = texts_of(member(again, "added", of)?, "again.added")?;
+    if let Some(path) = changed
+        .iter()
+        .chain(&added)
+        .find(|path| !paths.contains(path))
+    {
+        return Err(format!(
+            "again names {path}, which again.paths does not list"
+        ));
+    }
+    if changed != [AGAIN_PROGRAM_PATH] {
+        return Err(format!(
+            "again.changed names other paths than {AGAIN_PROGRAM_PATH}"
+        ));
+    }
+    let named = blobs
+        .iter()
+        .find(|(path, _)| path == AGAIN_PROGRAM_PATH)
+        .map(|(_, blob)| blob.clone());
+    if named != Some(program_blob()?) {
+        return Err(format!(
+            "again.blobs names another blob of {AGAIN_PROGRAM_PATH} than its document's lines"
+        ));
+    }
+    Ok(Again {
+        commit,
+        blobs,
+        changed,
+        added,
+    })
 }
 
 /// `overlay` validates the head's `over` and `command` against its commit, program, registry,
@@ -613,11 +717,15 @@ fn overlay(head: &Object, sweep: &Object) -> Result<(), String> {
     if program.contains("\"over\"") {
         return Err("the program writes a member over".into());
     }
+    if program.contains("\"again\"") {
+        return Err("the program writes a member again".into());
+    }
+    let again = again_of(head)?;
     if hexdigest(program.as_bytes()) != PROGRAM {
         return Err("the program is another text than the one the command starts".into());
     }
     let command = text_of(member(head, "command", "the head")?, "the command")?;
-    if command != invocation(&base, &second, &blobs, &path, &sha256) {
+    if command != invocation(&base, &second, &blobs, &again, &path, &sha256) {
         return Err(
             "the head's command is not the invocation its commit, over and registry give".into(),
         );
@@ -2857,6 +2965,17 @@ fn a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_ref
         refused(sweep, &|head| nested(head, "over")
             .insert("commit", word(&other))),
         invoked
+    );
+    assert_eq!(
+        refused(sweep, &|head| nested(head, "again")
+            .insert("commit", word(&other))),
+        invoked
+    );
+    let program = "quint/tenure_fixtures.py";
+    assert_eq!(
+        refused(sweep, &|head| nested(nested(head, "again"), "blobs")
+            .insert(program, word(&other))),
+        format!("again.blobs names another blob of {program} than its document's lines")
     );
     let stated = text_of(head.get("command").expect("a command"), "the command").unwrap();
     let program = text_of(head.get("program").expect("a program"), "the program").unwrap();

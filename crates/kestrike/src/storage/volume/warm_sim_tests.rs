@@ -50,8 +50,8 @@ use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord};
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::takeover::tests::{
-    Card, a_holds_c_registered, b_host, b_pair, c_host, c_pair, designate, stored_b, stored_c,
-    takeover_of, with_c, with_c_and_b,
+    Card, a_holds_c_registered, b_host, b_pair, c_host, c_pair, designate, fence_owner, stored_b,
+    stored_c, takeover_of, with_c, with_c_and_b,
 };
 use crate::storage::budget::WorkBudget;
 use crate::storage::store::sim::Shared;
@@ -1141,7 +1141,8 @@ pub(crate) fn manifest(store: &Shared) -> Manifest {
 pub(crate) type Successor<'s, 'a> = Volume<'s, 'a, TestPlatform, Reserving>;
 
 /// The successor `host` takes the volume over through the store and `card`, and attaches a fresh storage over
-/// `store`'s media with the capability, running `body` under parked helpers.
+/// `store`'s media with the capability, running `body` under parked helpers. `takeover` fences the record's owner
+/// before `host` takes over.
 pub(super) fn takeover<R>(
     records: &Shared,
     store: &Media,
@@ -1166,6 +1167,7 @@ pub(crate) fn takeover_with<R>(
     ),
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
 ) -> R {
+    fence_owner(records);
     let path = takeover_of(records, host);
     let taken = path
         .run(&mut client(records), local, card)
@@ -1743,6 +1745,7 @@ fn owner_and_standby_loss_and_a_successor_crash_before_preempt_keep_the_volume_a
         ));
     let mut card_c = Card::new(c_pair(), &reservation);
     card_c.stop_at = Some(3);
+    fence_owner(&records);
     let refused = takeover_of(&records, c_host())
         .run(&mut client(&records), &stored_c(), &mut card_c)
         .unwrap_err();
@@ -2498,6 +2501,7 @@ fn a_warm_bootstrap_behind_a_reserving_driver_issues_one_reservation_report_and_
     let (store, _, named, _) = tenure_a(50);
     let records = shard_store(named, false);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    fence_owner(&records);
     let taken = takeover_of(&records, c_host())
         .run(&mut client(&records), &stored_c(), &mut card)
         .expect("the takeover");

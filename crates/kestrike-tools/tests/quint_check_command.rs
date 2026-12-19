@@ -75,8 +75,8 @@ const SCRIPT: &str = "quint/check.py";
 const START: [&str; 4] = ["python3", "-I", "-B", SCRIPT];
 const ROWS: usize = 66;
 const MACHINE: &str = "aarch64";
-/// The members of the document's head, in the recorder's order, and the note behind them.
-const HEAD: [&str; 11] = [
+/// `HEAD` preserves the recorder's field order and appends `again` and the note.
+const HEAD: [&str; 12] = [
     "commit",
     "blob",
     "python",
@@ -87,6 +87,7 @@ const HEAD: [&str; 11] = [
     "start",
     "environment",
     "models",
+    "again",
     "note",
 ];
 /// The environment of each recorded start, to which a row's `environment` is added.

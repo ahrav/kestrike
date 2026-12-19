@@ -268,7 +268,7 @@
       "inputs": [
         [
           "tenure.qnt",
-          "80ae0d840dbad32a111b6222f3e99327140426974316dffda888f89e8f55e501"
+          "e4943ad30db15883ca82cb53cddda1e1fc5ec4785f53d8d7c4cc7ede02dc66e1"
         ],
         [
           "case.qnt",
@@ -840,7 +840,7 @@
     },
     "tenure.qnt": {
       "properties": [],
-      "sha256": "80ae0d840dbad32a111b6222f3e99327140426974316dffda888f89e8f55e501"
+      "sha256": "e4943ad30db15883ca82cb53cddda1e1fc5ec4785f53d8d7c4cc7ede02dc66e1"
     },
     "visit.qnt": {
       "properties": [
@@ -892,6 +892,25 @@
     }
   },
   "recorded": {
+    "again": {
+      "blobs": {
+        "quint/tenure.qnt": "03150927314b8aeb8b6de2b88f12c8c063c784e4"
+      },
+      "changed": [
+        "quint/tenure_fixtures.py"
+      ],
+      "command": "the frozen runner and verifier of the head's commit over quint/tenure.qnt and the 23 traces of commit, with quint/tenure_fixtures.py written from the lines of crates/kestrike-tools/tests/tenure_fixtures_program_recorded.json: the runner's input texts of tenure-replay and the verifier's properties of tenure.qnt",
+      "commit": "7ab655522c7e7a3160f81f484bc114a6ea113647",
+      "paths": [
+        "crates/kestrike/src/failover/tenure_replay_fixtures",
+        "quint/tenure.qnt",
+        "quint/tenure_fixtures.py"
+      ],
+      "rows": [
+        "the inputs of the case tenure-replay",
+        "the properties of tenure.qnt"
+      ]
+    },
     "command": "python3 -I -B $VIEW $RUNNER",
     "commit": "89124748728a9a149164b043544583082d89f2f3",
     "note": "The rows are the record of this commit, or of the overlay for the models over.properties names. The model of the loss family changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe. Its row holds the SHA-256 of that file, taken at the merge of f19551dc1f21f01738683026905e0693253f25dc into 24adaa552169760ebffdb1fc588f206ff592b971, and its properties as this commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the new model as well.",

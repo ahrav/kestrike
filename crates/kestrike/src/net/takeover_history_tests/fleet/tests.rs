@@ -373,7 +373,7 @@ fn a_topology_past_a_limit_is_refused_before_any_draw_or_allocation() {
         partitions: 7,
         hosts: 16,
         shards: 32,
-        tenures: 128,
+        tenures: 144,
         objects: 50,
         reconcilers: 2,
         requests: 2,
@@ -4475,7 +4475,7 @@ fn a_first_fresh_activation_ends_each_recovery_status_of_the_displaced_volume() 
     let at = hosts::FAULTED;
     let ran = at_the_due_fresh_activation(&config, |fleet, live, slots| {
         let owner = fleet.record_now(at).owner;
-        let waiter = fleet.topology.members[1].host;
+        let waiter = fleet.topology.members[2].host;
         assert_ne!(owner, waiter);
         let mut aged = RecoveryStatus::NO_ATTEMPT;
         for _ in 0..3 {
@@ -4542,7 +4542,11 @@ fn a_reclaim_is_due_by_the_ended_entries_of_the_volume_the_shard_record_names_ac
         let (_, attach) = old
             .latest(other)
             .expect("H3's attach of the displaced volume");
-        assert_eq!(attach.kind, EventKind::Attach);
+        assert_eq!(
+            attach.kind,
+            EventKind::Detach,
+            "the fence's End and Detach of H3, the holding owner, at H0's nomination"
+        );
         assert_eq!(
             new.latest(other),
             None,
@@ -4604,7 +4608,11 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
         let (_, attach) = old
             .latest(other)
             .expect("H3's attach of the displaced volume");
-        assert_eq!(attach.kind, EventKind::Attach);
+        assert_eq!(
+            attach.kind,
+            EventKind::Detach,
+            "the fence's End and Detach of H3, the holding owner, at H0's nomination"
+        );
         assert_eq!(fleet.hosts[member].up, hosts::Up::Running);
         let holding = |kind| {
             let mut held = new.clone();

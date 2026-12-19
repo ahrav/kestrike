@@ -91,6 +91,12 @@
 /// `takeoverPreempt` names that key whichever owner the record names by then, and `restartReport2` is its Report #2
 /// and FB. A successor that stops after its CAS leaves the record naming it with no standby, and the next designated
 /// host's takeover preempts the holder that successor left, the fresh-host recovery.
+/// TAKEOVER-FENCE: the named standby starts its takeover only once the zone loop's fence stands on the record-named
+/// owner: `fenceEnd` ends the owner's live newest entry and keeps its pair (END-RECORDED-FIRST), and `fenceMark`
+/// detaches its instance, which the listing then omits, and appends the mark behind the ended entry (`deposed`),
+/// both while the record names a standby whose newest attach is live and enrolled. `TakeoverBehindFence`: every
+/// outstanding takeover CAS stands behind its predecessor's mark. An owner the fence ended starts no restart, and a
+/// restart under way refuses at the volume read after its Report #1 or #2.
 /// `NamedStandbyTakesOver`: every committed takeover's and planned transfer's successor is the standby the record
 /// named at the commit.
 /// `TakeoverCasBeforeDevice`: every takeover process that issued a device command activated through its own
@@ -157,7 +163,7 @@ module tenure {
   /// An attach entry of the active volume's record: its host, the reservation key that belongs to that attach alone,
   /// its state (`live`, `ended`, then `gone`), whether the record holds its enrolled pair, and its attach request
   /// (`recorded` before the request, then `landed` or `failed`, `detaching` once its detach is requested, and
-  /// `detached`).
+  /// `detached`; `deposed` once the takeover fence detached it and wrote its mark, until its pair drops).
   type Attach = { host: str, key: str, state: str, pair: bool, req: str }
   /// The reclaim state: the attach entries by sequence number and the next number, the keys registered at the device,
   /// the listing an owner poll read before its record read (empty while none is open) and the owner and `E` of the
@@ -587,14 +593,16 @@ module tenure {
   /// The record-named owner, serving past its FB, active or draining, drops the pair of ended entry `i` after a
   /// Report of its own tenure showed the entry's key absent with no Register of that key since. `rc.drops` records the drop with whether
   /// that absence is the current tenure's, the entry ended, the owner serving and the key unregistered. The step
-  /// stands for the decision at the owner's poll and for the record write that decision queues, as one step.
+  /// stands for the decision at the owner's poll and for the record write that decision queues, as one step. An entry
+  /// behind the takeover fence's mark reads `detached` once its pair drops.
   action dropPair(i: int): bool = {
     val a = rc.attaches.get(i)
     val reported = rc.absent.contains((i, rec.owner, rec.g, rec.e))
     all {
       rc.attaches.keys().contains(i), a.state == "ended", a.pair, servingPastFb(rec.owner), reported,
       advance("dropPair", i), unchangedRestart, unchangedShard,
-      rc' = { ...withEntry(i, { ...a, pair: false }), drops: rc.drops.union(Set((i,
+      rc' = { ...withEntry(i, { ...a, pair: false, req: if (a.req == "deposed") "detached" else a.req }),
+        drops: rc.drops.union(Set((i,
         rc.absent.contains((i, rec.owner, rec.g, rec.e)) and a.state == "ended" and servingPastFb(rec.owner)
         and not(rc.regs.contains(a.key))))) },
       unchangedAttachments,
@@ -633,6 +641,43 @@ module tenure {
     all {
       rc.attaches.keys().contains(i), a.state == "ended", clean, advance("markGone", i), unchangedRestart,
       unchangedShard, rc' = withEntry(i, { ...a, state: "gone" }), unchangedAttachments,
+    }
+  }
+  /// Whether the zone loop may fence the record-named owner for a takeover (`Zone::fences`, `Reconciler::deposition`):
+  /// the record holds `E > 0` and names a standby whose newest attach is live and enrolled, on an unretired active
+  /// volume.
+  def fenceable: bool = rec.e > 0 and rec.standby != "" and live(rec.standby) and paired(attachKey(rec.standby))
+    and not(retired.contains(rec.active))
+  /// TAKEOVER-FENCE: the fence's mark stands behind host `h`'s newest entry, which is ended, keeps its pair and whose
+  /// attach request reads `deposed` (`VolumeRecord::deposed`).
+  def deposed(h: str): bool = newest(h) > 0 and rc.attaches.get(newest(h)).state == "ended"
+    and rc.attaches.get(newest(h)).pair and rc.attaches.get(newest(h)).req == "deposed"
+  /// The takeover fence's end (`Reconciler::end_deposed`): while the record is fenceable, the reconciler ends the
+  /// record-named owner's live newest entry by one write that keeps its pair (END-RECORDED-FIRST). The judgment that
+  /// the owner reads lost and the standby does not is the scheduler's choice. The step's id is the entry's number.
+  action fenceEnd = {
+    val i = newest(rec.owner)
+    val a = rc.attaches.get(i)
+    all {
+      fenceable, rc.attaches.keys().contains(i), a.state == "live", advance("fenceEnd", i), unchangedRestart, unchangedShard,
+      rc' = withEntry(i, { ...a, state: "ended" }), unchangedAttachments,
+    }
+  }
+  /// The takeover fence's detach and mark (`Zone::fences`, `Reconciler::mark_deposed`): while the record is
+  /// fenceable and names an owner whose newest entry is ended and keeps its pair, the reconciler detaches that
+  /// entry's instance at the control plane and, once two settled listings omit the instance, appends the mark behind
+  /// the entry. The model's listing is consistent, so the detach, its completion, the two listings and the mark are
+  /// one step: the listing drops the host's instance and the entry's attach request reads `deposed`, the detach
+  /// completed with the mark behind the entry. The step's id is the entry's number.
+  action fenceMark = {
+    val i = newest(rec.owner)
+    val a = rc.attaches.get(i)
+    all {
+      fenceable, rc.attaches.keys().contains(i), a.state == "ended", a.pair, a.req != "deposed",
+      advance("fenceMark", i), unchangedRestart, unchangedShard, rc' = withEntry(i, { ...a, req: "deposed" }),
+      listed' = listed.set(rec.active, listed.get(rec.active).exclude(Set(a.host))),
+      attaching' = attaching.exclude(Set((rec.active, a.host))), bound' = bound,
+      events' = events, foreignWritten' = foreignWritten, foreign' = foreign, retired' = retired, unchangedChecks,
     }
   }
   /// The owner's poll under the reclaim schedule reads the listing first.
@@ -1204,11 +1249,14 @@ module tenure {
   /// (no-holder-hold-retains-volume). `shown` records the holder and whether its key is the key of a recorded pair of
   /// another host at this Report, the fact a lineage preempt's key evidence reads. A restart that takes the arm also
   /// keeps whether this Report listed a registration of its own key (`registered`), which decides its Register after
-  /// the bump; the registrations may change between the two steps, and the restart reads this Report alone.
+  /// the bump; the registrations may change between the two steps, and the restart reads this Report alone. The
+  /// volume record read after the Report refuses with no flip when it shows the restart's own entry ended
+  /// (`Local::Ended`), as at the takeover fence's end.
   action restartReport1(p: int): bool = {
     val q = procs.get(p)
     val lineageHolder = holding and holder != q.key and paired(holder) and keyHost(holder) != q.host
-    val dest = if (holding and holder == q.key) "reported" else if (not(holding)) "refusedUnheld"
+    val dest = if (not(liveKey(q.key))) "refused" else if (holding and holder == q.key) "reported"
+      else if (not(holding)) "refusedUnheld"
       else if (lineageHolder) "reportedHolder" else if (recordedKey(holder)) "refusedRecorded" else "refusedForeign"
     all {
       tick("restartReport1", p), procs.keys().contains(p), q.phase == "ready",
@@ -1370,15 +1418,19 @@ module tenure {
   /// `refusedUnheld`. That takeover is an abstract witness: Rust enrolls a standby only after the owner's fresh
   /// Report fenced page 0 (OWNER-FENCED-BEFORE-STANDBY), so no Rust takeover commits before that Report. A serving
   /// Report with nobody holding is a Rust test boundary (no-holder-hold-retains-volume). The takeover schedules keep a registration once it holds: their mid-tenure event is an Abort
-  /// that keeps it and their self preempt keeps a caller that holds, and they end no attach, so every holder is a host's
-  /// live attach; the reclaim schedule ends attaches. A standby whose newest attach entry is ended refuses with no
-  /// request (`EndedGrantsNothing`).
+  /// that keeps it and their self preempt keeps a caller that holds, and the one attach they end is the deposed
+  /// owner's, whose pair stays recorded, so every holder is a host's recorded attach; the reclaim schedule ends other
+  /// attaches too. A standby whose newest attach entry is ended refuses with no
+  /// request (`EndedGrantsNothing`). TAKEOVER-FENCE: a named standby whose newest attach is live and enrolled starts
+  /// only once the fence's mark stands behind the record-named owner's newest entry (`deposed`), so its CAS follows
+  /// the owner's end, its detach and the two settled listings (`TakeoverBehindFence`). The code's `Unfenced`
+  /// refusal before that mark, which writes nothing and issues no device command, has no step of its own.
   action takeoverStart(h: str): bool = {
     val named = rec.standby == h and live(h) and paired(attachKey(h))
     val request = { id: nextId, kind: "takeover", g: rec.g, active: rec.active, owner: rec.owner, e: rec.e, spare: "", spareHost: "", to: h }
     all {
       nextId <= REQUESTS, rec.owner != h, rec.e > 0, rec.e < EMAX, not(retired.contains(rec.active)),
-      advance("takeoverStart", nextId),
+      not(named) or deposed(rec.owner), advance("takeoverStart", nextId),
       rc' = if (named) { ...rc, grants: rc.grants.union(Set(("cas", nextId, not(live(h) and paired(attachKey(h)))))) } else rc,
       pending' = if (named) pending.union(Set(request)) else pending,
       procs' = procs.put(nextId, { host: h, phase: if (named) "sent" else "refused", g: rec.g, n: rec.e, vol: rec.active, restart: false, takeover: true, prkey: rec.owner, key: attachKey(h), registered: false }),
@@ -1407,7 +1459,9 @@ module tenure {
   /// precedes the preempt, as one step. Register relies on the takeover's record read and adds the process's key;
   /// only Reports read the registrations, and they judge each key by its own entry, so a Report that runs between
   /// Register and Report #1 judges the registration as it does after them. The tenure check rereads the entry under
-  /// the process's key and refuses when it is no longer live. Report #1 admits the holder only when it is a recorded
+  /// the process's key and refuses when it is no longer live; that reread, Rust's volume read after Report #1,
+  /// precedes the Register, so a process whose own entry ended registers nothing and issues no fencing command.
+  /// Report #1 admits the holder only when it is a recorded
   /// pair of another host and the record still
   /// names the issuer's tenure, and captures its key; an unrecorded holder, the own host, nobody holding and a
   /// superseded issuer refuse with no preempt. One step stands for Rust's Report #1 and its later shard read: the
@@ -1421,9 +1475,10 @@ module tenure {
     val admitted = recordedHolder and current
     all {
       procs.keys().contains(p), q.takeover, q.phase == "bumped", advance("takeoverReport1", p),
-      rc' = withRegister(q.key),
+      rc' = if (liveKey(q.key)) withRegister(q.key) else rc,
       procs' = procs.set(p, { ...q, phase: if (admitted) "reported" else "refused", prkey: holder }),
-      deviceActs' = deviceActs.union(Set(p)), fencing' = fencing.union(Set(p)), writes' = writes,
+      deviceActs' = deviceActs.union(Set(p)), fencing' = if (liveKey(q.key)) fencing.union(Set(p)) else fencing,
+      writes' = writes,
       holding' = holding, holder' = holder, preempts' = preempts, held' = held, queued' = queued, landed' = landed, fb' = fb, recordsRead' = recordsRead,
       unchangedRecords, unchangedAttachments,
     }
@@ -1548,7 +1603,8 @@ module tenure {
 
   /// The takeover schedules: the owner's fresh activation at `E = 0`, a mid-tenure Abort that keeps the registration
   /// and the owner's restart sequence, whose self preempt keeps a caller that holds, racing the standby's takeover on one record, standby designations, takeovers by named and unnamed
-  /// hosts with their Reports and preempts, with the store deciding requests in any order.
+  /// hosts with their Reports and preempts, the takeover fence's end and mark, with the store deciding requests in
+  /// any order.
   action takeoverStep = any {
     all { rec.e == 0, start("h1") },
     nondet r = pending.union(Set({ id: 0, kind: "none", g: 0, active: "", owner: "", e: 0, spare: "", spareHost: "", to: "" })).oneOf()
@@ -1570,13 +1626,15 @@ module tenure {
     reportPoll,
     nondet unrecorded = Set(false, true).oneOf()
     statusDeposition(unrecorded),
+    fenceEnd,
+    fenceMark,
   }
 
   /// The reclaim schedule over `reclaimInit`, whose owner serves past its FB: attach entries recorded,
   /// requested, landing, failing or landing late, enrolled, ended, dropped, detached and marked gone, standby
   /// designations and takeovers with their Register, Reports and preempts, a record-named owner's restart with its
-  /// lineage arm, ended-key preempts landing late or with no effect, and the owner's listing-first poll and its
-  /// Report, with the store deciding requests in any order.
+  /// lineage arm, ended-key preempts landing late or with no effect, the owner's listing-first poll and its
+  /// Report, and the takeover fence's end and mark, with the store deciding requests in any order.
   action reclaimStep = any {
     nondet r = pending.union(Set({ id: 0, kind: "none", g: 0, active: "", owner: "", e: 0, spare: "", spareHost: "", to: "" })).oneOf()
     decide(r),
@@ -1597,12 +1655,15 @@ module tenure {
     pollEntries,
     pollSuperseded,
     reportPoll,
+    fenceEnd,
+    fenceMark,
   }
 
   /// The handoff schedule over `reclaimInit`, whose owner serves past its FB with a named standby: the owner's
   /// planned exit, which drains, resumes, restarts or withdraws and transfers, the transfer's outcomes, the
   /// record-named owner's restart with its lineage arm, standby designations and takeovers racing the transfer,
-  /// command actions and the serving owner's Report, with the store deciding requests in any order.
+  /// command actions, the serving owner's Report and the takeover fence's end and mark, with the store deciding
+  /// requests in any order.
   action handoffStep = any {
     nondet r = pending.union(Set({ id: 0, kind: "none", g: 0, active: "", owner: "", e: 0, spare: "", spareHost: "", to: "" })).oneOf()
     decide(r),
@@ -1615,6 +1676,8 @@ module tenure {
     nondet h = HOSTS.oneOf()
     any { restartRecords(h), takeoverStart(h), nameStandby(h) },
     reportPoll,
+    fenceEnd,
+    fenceMark,
   }
 
   /// Each generation names one active volume, and a volume active in one generation is active in no other.
@@ -1681,6 +1744,10 @@ module tenure {
   /// Every committed takeover's and planned transfer's successor is the standby the record named when its write
   /// committed.
   val NamedStandbyTakesOver = lineage.forall(l => l._1 == l._3)
+  /// TAKEOVER-FENCE: every outstanding takeover CAS stands behind the fence's mark on its predecessor's newest entry,
+  /// so no takeover CAS, and no device step or preempt of the takeover, which follows its own acknowledged CAS,
+  /// precedes the predecessor's end, its detach and the two settled listings.
+  val TakeoverBehindFence = pending.forall(r => r.kind != "takeover" or deposed(r.owner))
   /// Every takeover process that issued a device command activated through its own acknowledged CAS.
   val TakeoverCasBeforeDevice = deviceActs.forall(p => not(procs.get(p).takeover) or activations.exists(a => a._3 == p))
   /// Every outstanding bump of `E` is a fresh attempt's or a restart's: a takeover's one store write is its CAS.
@@ -1833,6 +1900,7 @@ module tenure {
     and DetectedLossWithdraws and RecordsBeforeDevice and BumpAtOwnGeneration and NoPredecessorEffectAfterFB
     and NoWriteBeforeFB and OwnBumpBeforeFB and OwnBumpBeforePreempt and ArmFbConfirmed and InterruptedTakeoverRetainsVolume and StalePreemptRetainsVolume
     and NamedStandbyTakesOver and TakeoverCasBeforeDevice and TakeoverIssuesNoBump and RestartRetiresOnlyOnObservation
+    and TakeoverBehindFence
     and DeviceFailureRetainsVolume and TransferNamesStandby and NoEmissionAfterTransfer and TransferRetainsVolume
     and TransferByOwnTenure and TransferLeavesBump and TransferAckMatchesCommit
 

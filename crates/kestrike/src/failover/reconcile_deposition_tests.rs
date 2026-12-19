@@ -488,6 +488,18 @@ fn a_mark_behind_an_entry_that_binds_another_instance_answers_no_retry() {
     );
 }
 
+/// A takeover-fence mark requires a `Detach` with `instance == None` after the owner's ended entry.
+#[test]
+fn a_detach_that_binds_an_instance_is_no_fence_mark() {
+    let (store, _steps, read) = ended();
+    let owner = read.owner();
+    let mut volume = volume_now(&store);
+    let seq = volume.push(EventKind::Detach, owner, ERA).unwrap();
+    let detach = volume.events.iter_mut().find(|event| event.seq == seq);
+    detach.unwrap().instance = Some(owner_instance(&store));
+    assert_eq!(volume.deposed(owner), None);
+}
+
 /// A record of single reach refuses as every reconciler step refuses it. The planted defect `deposition-shared`
 /// drops that check, and the record, which names no standby, then refuses `Conflict`.
 #[test]

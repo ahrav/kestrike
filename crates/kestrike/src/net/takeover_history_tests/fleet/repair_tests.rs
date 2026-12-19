@@ -649,8 +649,14 @@ fn two_reconcilers_statuses_stand_apart_in_the_cap_warning_and_the_hold_count() 
 /// case on root 1, below the host loop's horizon. It is above the round at which the operator retires the lost hosts
 /// with reconciler 1 ticking alone. It is also above the round in which the last recovery's sweep of that run ends:
 /// a sweep's turns run inside one pass of the host loop, which reads its horizon once a pass, so the stall comes in
-/// the first round past this bound.
-const ALONE_HORIZON: u64 = 200;
+/// the first round past this bound. In that run the last sweep ends at round 224.
+const ALONE_HORIZON: u64 = 200 + FENCE_ROUNDS;
+
+/// The fence's bound in rounds on the fleet loop's clock: two detach settles (`detach_settle_us`, the settle floor
+/// plus one round) and one tick.
+const FENCE_ROUNDS: u64 = 2 * (reconcile::SETTLE_FLOOR_US + super::super::ROUND_US)
+    / super::super::ROUND_US
+    + reconcile::TICK_ROUNDS;
 
 /// `config` on two reconcilers of its zone with reconciler 0 down from the hosts' start, so that every tick of the
 /// run is reconciler 1's. The settle phase waits for every reconciler to run, so the run never settles: it stops
@@ -674,7 +680,12 @@ fn stalled_on_reconciler_1(mut config: Config) -> Report {
         }
     });
     let past = ("the host scenario's settle", ALONE_HORIZON + 1);
-    assert_eq!(stalled, Some(past), "the stall and its round");
+    assert_eq!(
+        stalled,
+        Some(past),
+        "the stall and its round: each of the three takeovers waits for the fence's mark of its shard, so the \
+         last sweep ends at round 224"
+    );
     report.expect("the stalled fleet's report")
 }
 
@@ -3499,7 +3510,14 @@ fn a_deposed_owner_that_is_its_shards_one_candidate_is_named_standby_once_its_en
             .next()
     };
     let end = first_at(0, Step::End { shard, host: h0 }).expect("the loop ends H0's attach");
-    let gone = first_at(end, Step::ReleaseAttach { shard, host: h0 }).expect("the gone mark");
+    let marked = first_at(end, Step::ReleaseAttach { shard, host: h0 }).expect("the fence's mark");
+    let gone =
+        first_at(marked + 1, Step::ReleaseAttach { shard, host: h0 }).expect("the gone mark");
+    assert!(
+        end < marked && marked < gone,
+        "the fence's End of H0's attach at round {end} opens the hold, the fence's mark at round {marked} lets \
+         H1's takeover commit, and the second ReleaseAttach of H0 at round {gone} marks its ended entry gone"
+    );
     let of_s0 = |row: &&reconcile::Stepped| {
         standby_step(&row.step).is_some_and(|(of, _)| of == shard.get())
     };

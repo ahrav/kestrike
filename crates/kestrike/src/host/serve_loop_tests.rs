@@ -12,7 +12,9 @@ use crate::failover::records::{ShardRecord, VolumeRecord};
 use crate::failover::restart::tests::{own, shard_now, volume_id};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Deposing, Event, State};
-use crate::failover::takeover::tests::{c_host, c_pair, rewrite, stored_c, takeover_of};
+use crate::failover::takeover::tests::{
+    c_host, c_pair, fence_owner, rewrite, stored_c, takeover_of,
+};
 use crate::host::fencer_tests::{Driving, commands, fencer_of, shared_table};
 use crate::host::recover::{Recovery, Role};
 use crate::host::recover_tests::{own_holds, recovered, recovered_on, tenure};
@@ -625,6 +627,7 @@ pub(crate) fn take_over(registry: &Control, media: &Media, store: &Shared) {
     let arena = arena_with(16, 9);
     let clock = Ticking::default();
     let mut fencer = fencer_of(disk, c_pair(), &arena, &clock);
+    fence_owner(store);
     takeover_of(store, c_host())
         .run(&mut store_client(store), &stored_c(), &mut fencer)
         .expect("C's takeover");

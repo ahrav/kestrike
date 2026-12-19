@@ -1290,6 +1290,12 @@ fn a_takeover_that_unwinds_inside_the_standbys_view_period_fails_the_period() {
     let mut client =
         crate::storage::store::Client::open(store, log).expect("a host's store client");
     let persist = |_| Ok(local.0.clone().expect("the standby's local record"));
+    let standby = fleet.topology.members[member].host;
+    assert!(super::super::fence_ahead(
+        &fleet.store,
+        cell.placement.shard,
+        standby
+    ));
     let _ = owners::stand_by(
         (cell, fleet.topology.members[member], pair),
         (fleet.round, &fleet.store),
@@ -1910,7 +1916,7 @@ fn printed(log: &hosts::HostLog) -> Vec<(String, String)> {
 fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dropped_targets() {
     let report = passing(&Config::host_loss(1));
     type Edit = fn(&mut hosts::HostLog);
-    let edits: [(&str, Edit); 45] = [
+    let edits: [(&str, Edit); 46] = [
         ("nominations", |log| log.nominations += 1),
         ("addressed", |log| log.addressed += 1),
         ("unmatched probes", |log| log.unmatched_probes += 1),
@@ -1924,6 +1930,7 @@ fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dro
         ("unslotted", |log| log.unslotted += 1),
         ("rerun dropped", |log| log.rerun_dropped += 1),
         ("refused reruns", |log| log.refused_reruns += 1),
+        ("rerun shards", |log| log.rerun_shards.push(1)),
         ("gray readings", |log| log.gray_readings += 1),
         ("a gray pair", |log| {
             log.gray.insert((1001, 1002));
@@ -3410,7 +3417,22 @@ fn a_volume_fault_closes_a_tenure_awaiting_its_teardown_uncounted() {
         assert_eq!(fleet.cells[at].withdrawals, 0, "the faulted tenure's close");
         fleet.run_hosts(live, slots)
     });
-    ran.expect("a run inside the limits");
+    let report = ran.expect("a run inside the limits");
+    let volume = report.shards[at].placement.volume;
+    let versions = super::oracles::versions_of(&report.evidence.volume_histories, volume);
+    let (_, last) = versions.last().expect("s3's volume record");
+    let record = report.evidence.histories[at].1.last().expect("s3's record");
+    let owner = record.owner.get();
+    let pinned: Vec<u64> = last.ended_pairs().map(|pair| pair.host.get()).collect();
+    let holds =
+        (report.hosts.held.iter()).any(|&(_, host, shard)| (host, shard) == (owner, at as u32 + 1));
+    assert!(
+        !pinned.is_empty() && !pinned.contains(&owner) && holds,
+        "the run ends with the deposed predecessor's ended entry and its pair recorded while the record's owner \
+         {owner} holds at its first Report on the stalled device: that owner drops the pair once a Report of its \
+         own shows the key absent, and its held process takes no Report until its next incarnation, so the settle \
+         defers that reclaim: pinned {pinned:?}"
+    );
 }
 
 /// A replacement's first activation tears down an ended tenure of the displaced volume only while that tenure's
@@ -4850,17 +4872,17 @@ fn a_lost_host_that_returns_as_owner_after_an_uncommitted_takeover_restarts_on_a
         [(1, H3, Some("TakeOver")), (2, H3, Some("TakeOver"))],
         "{attempts:?}"
     );
-    assert_eq!(taken(&report), [(3, H5)]);
+    assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
     for at in [0, 1] {
         let restarted = report.shards[at]
             .recoveries
             .last()
-            .expect("the returning owner's restart");
-        assert_eq!(
-            (restarted.host.get(), restarted.tenure.a),
-            (H0, 12),
-            "s{at}"
-        );
+            .expect("the standby's retaken recovery");
+        assert_eq!(restarted.host.get(), H3, "s{at}");
+        let hosts: Vec<u64> = (report.shards[at].recoveries.iter())
+            .map(|recovered| recovered.host.get())
+            .collect();
+        assert_eq!(hosts, [H0, H3], "s{at}: the fenced H0 restarts nothing");
         assert!(
             restarted
                 .sweep
@@ -4986,7 +5008,7 @@ fn a_fresh_activation_whose_confirm_reply_is_unknown_after_its_bump_runs_again_a
     let writes = [Arm::Pass, Arm::Pass, Arm::Timeout { commit: false }];
     script.extend(writes.map(|arm| Episode {
         trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
-        scope: vec![0],
+        scope: vec![1],
         action: Action::StoreWrite(arm),
         heal: None,
     }));
@@ -5000,7 +5022,7 @@ fn a_fresh_activation_whose_confirm_reply_is_unknown_after_its_bump_runs_again_a
         (&vec![shard], &vec![])
     );
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H0, 2));
+    assert_eq!((last.owner.get(), last.attempts), (H1, 2));
     let cold = s3.recoveries.last().expect("the replacement's recovery");
     assert_eq!((cold.host, cold.sweep), (last.owner, Some((0, 0))));
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
@@ -5019,7 +5041,7 @@ fn a_crash_of_a_fresh_activation_s_host_before_the_retry_leaves_the_retry_to_res
     let writes = [Arm::Pass, Arm::Pass, Arm::Timeout { commit: false }];
     script.extend(writes.map(|arm| Episode {
         trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
-        scope: vec![0],
+        scope: vec![1],
         action: Action::StoreWrite(arm),
         heal: None,
     }));
@@ -5028,13 +5050,13 @@ fn a_crash_of_a_fresh_activation_s_host_before_the_retry_leaves_the_retry_to_res
             let cell = &fleet.cells[hosts::FAULTED];
             cell.fresh_unread.is_some() && cell.held.is_empty()
         }),
-        scope: vec![0],
+        scope: vec![1],
         action: Action::Crash,
         heal: Some(2),
     });
     let crash = script.len() - 1;
     let report = scripted(&Config::lost_alone(1), script);
-    assert!(report.hosts.fired[crash].is_some(), "H0's crash fired");
+    assert!(report.hosts.fired[crash].is_some(), "H1's crash fired");
     let s3 = &report.shards[hosts::FAULTED];
     assert_eq!(s3.blockers.last().map(String::as_str), Some("Confirm"));
     let shard = hosts::FAULTED as u32 + 1;
@@ -5042,23 +5064,19 @@ fn a_crash_of_a_fresh_activation_s_host_before_the_retry_leaves_the_retry_to_res
         .map(|&(shard, host, ..)| (shard, host))
         .collect();
     restarted.sort_unstable();
-    assert_eq!(
-        restarted,
-        [(1, H0), (2, H0), (3, H0)],
-        "the return restarts the shards H0 held beside s3"
-    );
+    assert_eq!(restarted, [], "the return restarts no shard");
     let volumes = &report.volumes;
     assert_eq!(
         (&volumes.cold, &volumes.fresh_refused),
         (&vec![shard], &vec![])
     );
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H0, 2));
+    assert_eq!((last.owner.get(), last.attempts), (H1, 2));
     let served: Vec<_> = (s3.recoveries.iter())
         .filter(|recovery| recovery.host == last.owner)
         .map(|recovery| recovery.sweep)
         .collect();
-    assert_eq!(served, [Some((0, 0))], "H0's one recovery of s3, cold");
+    assert_eq!(served, [Some((0, 0))], "H1's one recovery of s3, cold");
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
@@ -5121,9 +5139,17 @@ fn running(kind: crate::failover::report::RecoveryKind) -> hosts::HeldRecovery {
 /// The hold is an activation's by its mark (`Held::activation`), whichever kind it reports, and it is member 0's
 /// own: another member's activation hold of s3 does not count.
 fn s3_fresh_held_by_h0(fleet: &Fleet<'_>) -> bool {
-    let fresh = |(of, held): &(usize, super::volumes::Held)| *of == 0 && held.activation;
+    s3_fresh_held_by(fleet, 0)
+}
+
+fn s3_fresh_held_by_h1(fleet: &Fleet<'_>) -> bool {
+    s3_fresh_held_by(fleet, 1)
+}
+
+fn s3_fresh_held_by(fleet: &Fleet<'_>, member: usize) -> bool {
+    let fresh = |(of, held): &(usize, super::volumes::Held)| *of == member && held.activation;
     let active = fleet.record_now(hosts::FAULTED).active;
-    let reported = fleet.hosts[0].held_volumes.contains(&(4, active));
+    let reported = fleet.hosts[member].held_volumes.contains(&(4, active));
     fleet.cells[hosts::FAULTED].held.iter().any(fresh) && reported
 }
 
@@ -5271,15 +5297,15 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
         heal: None,
     });
     script.push(Episode {
-        trigger: Trigger::When(s3_fresh_held_by_h0),
+        trigger: Trigger::When(s3_fresh_held_by_h1),
         scope: Vec::new(),
         action: Action::Rerun(hosts::FAULTED),
         heal: None,
     });
     let report = scripted(&Config::lost_alone(1), script);
-    let held = replacement_held(&report, H0, 4);
+    let held = replacement_held(&report, H1, 4);
     let [(_, recovery, slot)] = held[..] else {
-        panic!("one start of H0's held entry for s3: {held:?}")
+        panic!("one start of H1's held entry for s3: {held:?}")
     };
     assert_eq!(recovery, running(RecoveryKind::Fresh));
     assert_eq!(
@@ -5296,7 +5322,7 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
     let held: Vec<(u64, u32)> = (report.hosts.held.iter())
         .map(|&(_, host, shard)| (host, shard))
         .collect();
-    assert!(held.contains(&(H0, 4)), "{held:?}");
+    assert!(held.contains(&(H1, 4)), "{held:?}");
     let shard = hosts::FAULTED as u32 + 1;
     let volumes = &report.volumes;
     assert_eq!(
@@ -5304,7 +5330,7 @@ fn a_fresh_activation_that_succeeds_with_a_kept_command_holds_and_its_rerun_serv
         (&vec![shard], &vec![])
     );
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H0, 2));
+    assert_eq!((last.owner.get(), last.attempts), (H1, 2));
     let served = s3.recoveries.last().expect("the replacement's recovery");
     assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
@@ -5321,8 +5347,8 @@ fn fresh_hold_then_crash() -> Vec<Episode> {
         heal: None,
     });
     script.push(Episode {
-        trigger: Trigger::When(s3_fresh_held_by_h0),
-        scope: vec![0],
+        trigger: Trigger::When(s3_fresh_held_by_h1),
+        scope: vec![1],
         action: Action::Crash,
         heal: Some(2),
     });
@@ -5331,7 +5357,7 @@ fn fresh_hold_then_crash() -> Vec<Episode> {
 
 /// The recovery kind of each start of H0's held entry for s3, in order.
 fn h0_held_kinds(report: &Report) -> Vec<Option<crate::failover::report::RecoveryKind>> {
-    (replacement_held(report, H0, 4).iter())
+    (replacement_held(report, H1, 4).iter())
         .map(|(_, (kind, ..), _)| *kind)
         .collect()
 }
@@ -5353,7 +5379,7 @@ fn a_held_fresh_activation_whose_host_crashes_retries_on_the_host_s_return_and_s
         (&vec![shard], &vec![])
     );
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H0, 2));
+    assert_eq!((last.owner.get(), last.attempts), (H1, 2));
     let s3 = &report.shards[hosts::FAULTED];
     let served = s3.recoveries.last().expect("the replacement's recovery");
     assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
@@ -5367,8 +5393,8 @@ fn a_held_fresh_activation_whose_host_crashes_retries_on_the_host_s_return_and_s
 /// in phase `Held`.
 fn s3_fresh_held_by_the_returned_h0(fleet: &Fleet<'_>) -> bool {
     fleet.log.host_losses > 0
-        && fleet.hosts[0].up == hosts::Up::Running
-        && s3_fresh_held_by_h0(fleet)
+        && fleet.hosts[1].up == hosts::Up::Running
+        && s3_fresh_held_by_h1(fleet)
 }
 
 /// A hold after the crash of a held fresh activation's host carries the kind of the sequence its own incarnation
@@ -5382,7 +5408,7 @@ fn a_held_fresh_activation_that_holds_again_after_its_host_s_return_reruns_as_th
     use crate::failover::report::RecoveryKind;
     let mut script = fresh_hold_then_crash();
     script.push(Episode {
-        trigger: Trigger::When(|fleet| fleet.hosts[0].up == hosts::Up::Down),
+        trigger: Trigger::When(|fleet| fleet.hosts[1].up == hosts::Up::Down),
         scope: Vec::new(),
         action: Action::KeepCommand(hosts::FAULTED),
         heal: None,
@@ -5401,7 +5427,7 @@ fn a_held_fresh_activation_that_holds_again_after_its_host_s_return_reruns_as_th
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.volumes.cold, [shard]);
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H0, 3));
+    assert_eq!((last.owner.get(), last.attempts), (H1, 3));
     let s3 = &report.shards[hosts::FAULTED];
     let served = s3.recoveries.last().expect("the replacement's recovery");
     assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
@@ -5424,7 +5450,7 @@ fn a_held_retry_whose_host_crashes_retries_again_on_the_host_s_return_and_serves
     let writes = [Arm::Pass, Arm::Pass, Arm::Timeout { commit: false }];
     script.extend(writes.map(|arm| Episode {
         trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
-        scope: vec![0],
+        scope: vec![1],
         action: Action::StoreWrite(arm),
         heal: None,
     }));
@@ -5435,8 +5461,8 @@ fn a_held_retry_whose_host_crashes_retries_again_on_the_host_s_return_and_serves
         heal: None,
     });
     script.push(Episode {
-        trigger: Trigger::When(s3_fresh_held_by_h0),
-        scope: vec![0],
+        trigger: Trigger::When(s3_fresh_held_by_h1),
+        scope: vec![1],
         action: Action::Crash,
         heal: Some(2),
     });
@@ -5451,7 +5477,7 @@ fn a_held_retry_whose_host_crashes_retries_again_on_the_host_s_return_and_serves
         (&vec![shard], &vec![])
     );
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H0, 3));
+    assert_eq!((last.owner.get(), last.attempts), (H1, 3));
     let s3 = &report.shards[hosts::FAULTED];
     let served = s3.recoveries.last().expect("the replacement's recovery");
     assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
@@ -5483,20 +5509,20 @@ fn a_retry_whose_restart_bump_is_unknown_holds_as_a_restart_and_its_rerun_serves
     ];
     script.extend(writes.map(|arm| Episode {
         trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
-        scope: vec![0],
+        scope: vec![1],
         action: Action::StoreWrite(arm),
         heal: None,
     }));
     script.push(Episode {
-        trigger: Trigger::When(s3_fresh_held_by_h0),
+        trigger: Trigger::When(s3_fresh_held_by_h1),
         scope: Vec::new(),
         action: Action::Rerun(hosts::FAULTED),
         heal: None,
     });
     let report = scripted(&Config::lost_alone(1), script);
-    let held = replacement_held(&report, H0, 4);
+    let held = replacement_held(&report, H1, 4);
     let [(_, recovery, slot)] = held[..] else {
-        panic!("one start of H0's held entry for s3: {held:?}")
+        panic!("one start of H1's held entry for s3: {held:?}")
     };
     assert_eq!(
         recovery,
@@ -5520,20 +5546,32 @@ fn a_retry_whose_restart_bump_is_unknown_holds_as_a_restart_and_its_rerun_serves
         (&vec![shard], &vec![])
     );
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H0, 2));
+    assert_eq!((last.owner.get(), last.attempts), (H1, 2));
     let s3 = &report.shards[hosts::FAULTED];
     let served = s3.recoveries.last().expect("the replacement's recovery");
     assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
-/// The lost-alone script in which H0, the owner the flip names for s3's replacement, crashes once `trigger` holds
-/// and returns after `heal` rounds, or stays down with none.
+/// H1 crashes when `trigger` holds. If `heal` is `Some(n)`, H1 returns after `n` rounds; if `heal` is `None`, H1
+/// stays down.
+fn lost_alone_then_h1_crashes(trigger: fn(&Fleet<'_>) -> bool, heal: Option<u64>) -> Vec<Episode> {
+    lost_alone_then_crashes(1, trigger, heal)
+}
+
 fn lost_alone_then_h0_crashes(trigger: fn(&Fleet<'_>) -> bool, heal: Option<u64>) -> Vec<Episode> {
+    lost_alone_then_crashes(0, trigger, heal)
+}
+
+fn lost_alone_then_crashes(
+    member: usize,
+    trigger: fn(&Fleet<'_>) -> bool,
+    heal: Option<u64>,
+) -> Vec<Episode> {
     let mut script = Scenario::LostAlone.episodes(false);
     script.push(Episode {
         trigger: Trigger::When(trigger),
-        scope: vec![0],
+        scope: vec![member],
         action: Action::Crash,
         heal,
     });
@@ -5584,7 +5622,7 @@ fn returning_restarts_of_s3(report: &Report) -> Vec<(u32, u64, Tenure, u32)> {
 /// tenure, and the lone loss earns its credit.
 #[test]
 fn a_restart_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earns_credit() {
-    let script = lost_alone_then_h0_crashes(a_cold_start_served, Some(2));
+    let script = lost_alone_then_h1_crashes(a_cold_start_served, Some(2));
     let report = scripted_plain(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.duties.plain, [shard]);
@@ -5596,14 +5634,14 @@ fn a_restart_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earns
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
     assert_eq!(
         (last.owner.get(), last.attempts, last.checkpoint),
-        (H0, 2, None)
+        (H1, 2, None)
     );
     let (fresh, restart) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
     assert_eq!(
         recoveries_on_the_replacement(&report),
-        [(fresh, H0, Some((0, 0))), (restart, H0, Some((0, 0)))]
+        [(fresh, H1, Some((0, 0))), (restart, H1, Some((0, 0)))]
     );
-    assert_eq!(returning_restarts_of_s3(&report), [(shard, H0, restart, 1)]);
+    assert_eq!(returning_restarts_of_s3(&report), [(shard, H1, restart, 1)]);
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
@@ -5614,20 +5652,23 @@ fn a_restart_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earns
 /// counted once, the zone log holds no restart of s3, and the lone loss earns its credit.
 #[test]
 fn a_takeover_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earns_credit() {
-    let script = lost_alone_then_h0_crashes(a_cold_start_served_under_a_standby, None);
+    let script = lost_alone_then_h1_crashes(a_cold_start_served_under_a_standby, None);
     let report = scripted_plain(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.volumes.cold, [shard]);
     const H2: u64 = 1003;
+    let retry = "H2, the replacement's named standby, retries its takeover refused Unfenced at the role read that finds the fence's mark of H1, and takes s3 at E = 2";
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
     assert_eq!(
         (last.owner.get(), last.attempts, last.checkpoint),
-        (H2, 2, None)
+        (H2, 2, None),
+        "{retry}"
     );
     let (fresh, taken) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
     assert_eq!(
         recoveries_on_the_replacement(&report),
-        [(fresh, H0, Some((0, 0))), (taken, H2, Some((0, 0)))]
+        [(fresh, H1, Some((0, 0))), (taken, H2, Some((0, 0)))],
+        "{retry}"
     );
     assert_eq!(returning_restarts_of_s3(&report), []);
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
@@ -5645,7 +5686,7 @@ fn a_takeover_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earn
 /// reads the retained-set check, and so the credit, `Unrun`.
 #[test]
 fn a_crash_that_drops_a_fresh_activation_s_rising_tenure_leaves_its_cold_start_to_the_restart() {
-    let script = lost_alone_then_h0_crashes(a_fresh_tenure_rises, Some(2));
+    let script = lost_alone_then_h1_crashes(a_fresh_tenure_rises, Some(2));
     let report = scripted_plain(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     let volumes = &report.volumes;
@@ -5656,19 +5697,19 @@ fn a_crash_that_drops_a_fresh_activation_s_rising_tenure_leaves_its_cold_start_t
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
     assert_eq!(
         (last.owner.get(), last.attempts, last.checkpoint),
-        (H0, 2, None)
+        (H1, 2, None)
     );
     let (dropped, restart) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
     let activated: Vec<(Tenure, u64)> = (report.shards[hosts::FAULTED].activated.iter())
         .filter(|(tenure, _)| tenure.g == 4)
         .map(|&(tenure, host)| (tenure, host.get()))
         .collect();
-    assert_eq!(activated, [(dropped, H0), (restart, H0)]);
+    assert_eq!(activated, [(dropped, H1), (restart, H1)]);
     assert_eq!(
         recoveries_on_the_replacement(&report),
-        [(restart, H0, Some((0, 0)))]
+        [(restart, H1, Some((0, 0)))]
     );
-    assert_eq!(returning_restarts_of_s3(&report), [(shard, H0, restart, 1)]);
+    assert_eq!(returning_restarts_of_s3(&report), [(shard, H1, restart, 1)]);
     assert_eq!(
         hosts::expected(&report),
         Verdict::Pass,
@@ -5701,12 +5742,12 @@ fn a_crash_that_drops_a_fresh_activation_s_rising_tenure_leaves_its_cold_start_t
 /// policy.
 #[test]
 fn control_a_returning_restart_over_a_replacement_fails_the_zone_rule_when_it_owes_an_object() {
-    let script = lost_alone_then_h0_crashes(a_cold_start_served, Some(2));
+    let script = lost_alone_then_h1_crashes(a_cold_start_served, Some(2));
     let legal = scripted_plain(&Config::lost_alone(1), script, hosts::FAULTED);
     assert_eq!(hosts::expected(&legal), Verdict::Pass);
     let shard = hosts::FAULTED as u32 + 1;
     let restart = Tenure { g: 4, a: 4 };
-    assert_eq!(returning_restarts_of_s3(&legal), [(shard, H0, restart, 1)]);
+    assert_eq!(returning_restarts_of_s3(&legal), [(shard, H1, restart, 1)]);
     let judged = |edit: fn(&mut Report)| {
         let mut report = legal.clone();
         edit(&mut report);
@@ -5744,7 +5785,7 @@ fn control_a_returning_restart_over_a_replacement_fails_the_zone_rule_when_it_ow
     };
     let no_bump = "a returning owner restarted without an attempt bump";
     assert_eq!(hosts::NO_BUMP, no_bump);
-    let failed = Verdict::Fail(no_bump, format!("shard {shard} host {H0}"));
+    let failed = Verdict::Fail(no_bump, format!("shard {shard} host {H1}"));
     assert_eq!(judged(unbumped), (Some(failed), Some(no_bump)));
     // The bump is read from the history row that names the shard: with that row in another place the copy passes
     // as the run does. The bump names no checkpoint, so no capture row is read.
@@ -5822,7 +5863,7 @@ fn checkpoints_on_the_replacement(report: &Report) -> Vec<(u32, Option<(Tenure, 
 /// rows left in place, passes as the run does.
 #[test]
 fn a_restart_over_a_replacement_whose_tenure_published_loads_that_checkpoint_warm() {
-    let script = lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint, Some(2));
+    let script = lost_alone_then_h1_crashes(the_replacement_names_a_checkpoint, Some(2));
     let (report, restored) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.duties.plain, [0u32; 0]);
@@ -5842,13 +5883,13 @@ fn a_restart_over_a_replacement_whose_tenure_published_loads_that_checkpoint_war
         ]
     );
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!(last.owner.get(), H0);
+    assert_eq!(last.owner.get(), H1);
     assert_eq!(restored, last.checkpoint, "the restart's warm source");
     assert_eq!(
         recoveries_on_the_replacement(&report),
-        [(fresh, H0, Some((0, 0))), (restart, H0, Some((0, 0)))]
+        [(fresh, H1, Some((0, 0))), (restart, H1, Some((0, 0)))]
     );
-    assert_eq!(returning_restarts_of_s3(&report), [(shard, H0, restart, 1)]);
+    assert_eq!(returning_restarts_of_s3(&report), [(shard, H1, restart, 1)]);
     for (name, verdict) in report.verdicts.named() {
         assert_eq!(verdict, &Verdict::Pass, "{name}");
     }
@@ -5917,7 +5958,7 @@ fn a_restart_over_a_replacement_whose_tenure_published_loads_that_checkpoint_war
     short.evidence.histories.truncate(hosts::FAULTED);
     let no_bump = "a returning owner restarted without an attempt bump";
     assert_eq!(hosts::NO_BUMP, no_bump);
-    let unbumped = Verdict::Fail(no_bump, format!("shard {shard} host {H0}"));
+    let unbumped = Verdict::Fail(no_bump, format!("shard {shard} host {H1}"));
     assert_eq!(
         hosts::zone_outcome(&short),
         Some(unbumped.clone()),
@@ -5958,7 +5999,7 @@ fn a_restart_over_a_replacement_whose_tenure_published_loads_that_checkpoint_war
     for stray in [0, report.shards.len() as u32 + 1] {
         let mut unplaced = report.clone();
         unplaced.zones.restarts[0].0 = stray;
-        let at = format!("a zone restart of shard {stray} host {H0}");
+        let at = format!("a zone restart of shard {stray} host {H1}");
         let unrowed = Verdict::Fail(hosts::UNROWED, at);
         assert_eq!(hosts::zone_outcome(&unplaced), Some(unrowed));
     }
@@ -5976,11 +6017,11 @@ fn a_restart_over_a_replacement_whose_tenure_published_loads_that_checkpoint_war
 /// recovery under another tenure.
 #[test]
 fn a_returning_restart_is_judged_by_the_rows_of_its_shard_and_the_bump_of_its_generation() {
-    let script = lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint, Some(2));
+    let script = lost_alone_then_h1_crashes(the_replacement_names_a_checkpoint, Some(2));
     let (report, _) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     let restart = Tenure { g: 4, a: 4 };
-    assert_eq!(returning_restarts_of_s3(&report), [(shard, H0, restart, 1)]);
+    assert_eq!(returning_restarts_of_s3(&report), [(shard, H1, restart, 1)]);
     assert_eq!(hosts::zone_outcome(&report), None);
     let mut exchanged = report.clone();
     exchanged.shards.swap(0, hosts::FAULTED);
@@ -6023,7 +6064,7 @@ fn a_returning_restart_is_judged_by_the_rows_of_its_shard_and_the_bump_of_its_ge
     // so the recovery alone decides.
     let no_bump = "a returning owner restarted without an attempt bump";
     assert_eq!(hosts::NO_BUMP, no_bump);
-    let unbumped = Some(Verdict::Fail(no_bump, format!("shard {shard} host {H0}")));
+    let unbumped = Some(Verdict::Fail(no_bump, format!("shard {shard} host {H1}")));
     let mut unrecovered = report.clone();
     unrecovered.shards[hosts::FAULTED].recoveries.clear();
     assert_eq!(
@@ -6044,11 +6085,11 @@ fn a_returning_restart_is_judged_by_the_rows_of_its_shard_and_the_bump_of_its_ge
 #[test]
 fn a_returning_restart_whose_bump_or_recovery_names_another_host_fails_the_zone_rule_with_no_bump()
 {
-    let script = lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint, Some(2));
+    let script = lost_alone_then_h1_crashes(the_replacement_names_a_checkpoint, Some(2));
     let (report, _) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     let restart = Tenure { g: 4, a: 4 };
-    assert_eq!(returning_restarts_of_s3(&report), [(shard, H0, restart, 1)]);
+    assert_eq!(returning_restarts_of_s3(&report), [(shard, H1, restart, 1)]);
     assert_eq!(hosts::zone_outcome(&report), None);
     let mut elsewhere = report.clone();
     let versions = elsewhere.evidence.histories[hosts::FAULTED].1.iter_mut();
@@ -6056,16 +6097,16 @@ fn a_returning_restart_whose_bump_or_recovery_names_another_host_fails_the_zone_
         (version.generation.get(), u64::from(version.attempts) * 2) == (restart.g, restart.a)
     });
     let bump = bump.expect("the restart's bump");
-    assert_eq!(bump.owner.get(), H0);
-    bump.owner = Host::new(H1).unwrap();
-    let unbumped = Verdict::Fail(hosts::NO_BUMP, format!("shard {shard} host {H0}"));
+    assert_eq!(bump.owner.get(), H1);
+    bump.owner = Host::new(H0).unwrap();
+    let unbumped = Verdict::Fail(hosts::NO_BUMP, format!("shard {shard} host {H1}"));
     assert_eq!(hosts::zone_outcome(&elsewhere), Some(unbumped.clone()));
     let mut rehosted = report.clone();
     let recoveries = rehosted.shards[hosts::FAULTED].recoveries.iter_mut();
     let recovered = recoveries.rev().find(|r| r.tenure == restart);
     let recovered = recovered.expect("the restart's recovery");
-    assert_eq!(recovered.host.get(), H0);
-    recovered.host = Host::new(H1).unwrap();
+    assert_eq!(recovered.host.get(), H1);
+    recovered.host = Host::new(H0).unwrap();
     assert_eq!(hosts::zone_outcome(&rehosted), Some(unbumped));
 }
 
@@ -6083,14 +6124,15 @@ fn a_returning_restart_whose_bump_or_recovery_names_another_host_fails_the_zone_
 #[test]
 fn a_takeover_over_a_replacement_whose_tenure_published_loads_that_checkpoint_warm() {
     let script =
-        lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
+        lost_alone_then_h1_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
     let (report, restored) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.volumes.cold, [shard]);
-    const H2: u64 = 1003;
     let (fresh, taken) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
+    const H2: u64 = 1003;
+    let retry = "H2, the replacement's named standby, retries its takeover refused Unfenced at the role read that finds the fence's mark of H1, and takes s3 at E = 2";
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H2, 2));
+    assert_eq!((last.owner.get(), last.attempts), (H2, 2), "{retry}");
     assert_eq!(
         last.checkpoint
             .map(|named| (tenure_of(named.session), named.capture)),
@@ -6099,15 +6141,16 @@ fn a_takeover_over_a_replacement_whose_tenure_published_loads_that_checkpoint_wa
     assert_eq!(restored, last.checkpoint, "the takeover's warm source");
     assert_eq!(
         recoveries_on_the_replacement(&report),
-        [(fresh, H0, Some((0, 0))), (taken, H2, Some((0, 0)))]
+        [(fresh, H1, Some((0, 0))), (taken, H2, Some((0, 0)))],
+        "{retry}"
     );
     assert_eq!(returning_restarts_of_s3(&report), []);
     for (name, verdict) in report.verdicts.named() {
         assert_eq!(verdict, &Verdict::Pass, "{name}");
     }
-    assert_eq!(reclaims_of_h0(&report), [4, 4, 4]);
-    let (settled, ended) = settled_and_first_end_of_h0(&report);
-    assert!(settled < ended, "settled at {settled}, ended at {ended}");
+    assert_eq!(reclaims_of(&report, H1), [2, 2, 2]);
+    let (settled, ended) = settled_and_first_end_of(&report, H1);
+    assert!(ended < settled, "settled at {settled}, ended at {ended}");
     assert_eq!(report.recon.after_settle, Some((0, 0)));
     assert!(report.recon.fixpoint_ticks >= super::reconcile::FIXPOINT_TICKS);
     assert_eq!(hosts::expected(&report), Verdict::Pass);
@@ -6116,25 +6159,36 @@ fn a_takeover_over_a_replacement_whose_tenure_published_loads_that_checkpoint_wa
 
 /// The zone loop's `End`, `Detach` and `ReleaseAttach` steps of H0's attaches that the run logged, by count.
 fn reclaims_of_h0(report: &Report) -> [usize; 3] {
+    reclaims_of(report, H0)
+}
+
+fn reclaims_of(report: &Report, lost: u64) -> [usize; 3] {
     use super::reconcile::Reclaim;
     let reclaims = &report.recon.reclaims;
     [Reclaim::End, Reclaim::Detach, Reclaim::Release].map(|phase| {
-        let of_h0 = |(_, of, host): &&(u32, Reclaim, u64)| *of == phase && *host == H0;
-        reclaims.iter().filter(of_h0).count()
+        let of_lost = |(_, of, host): &&(u32, Reclaim, u64)| *of == phase && *host == lost;
+        reclaims.iter().filter(of_lost).count()
     })
 }
 
 /// The round on which every shard first read settled, and the round of the tick whose actuation first ended an
 /// attach of H0, both since the hosts started.
 fn settled_and_first_end_of_h0(report: &Report) -> (u64, u64) {
+    settled_and_first_end_of(report, H0)
+}
+
+fn settled_and_first_end_of(report: &Report, lost: u64) -> (u64, u64) {
     use crate::failover::zone_loop::plan::Step;
     let phase = report.recon.settle.expect("the settle phase");
     let settled = phase.started + phase.turns.expect("every shard settled");
     let mut outcomes = report.recon.outcomes.iter();
     let ended = outcomes.find(|stepped| {
-        matches!(stepped.step, Step::End { host, .. } if host.get() == H0) && stepped.advanced()
+        matches!(stepped.step, Step::End { host, .. } if host.get() == lost) && stepped.advanced()
     });
-    (settled, ended.expect("an end of H0's attach").round)
+    (
+        settled,
+        ended.expect("an end of the lost host's attach").round,
+    )
 }
 
 /// Control: a loop that works behind its fixpoint in that run fails LOOP-FIXPOINT. Under `Plant::SettledWrite` loop
@@ -6148,9 +6202,16 @@ fn control_a_store_write_behind_the_reclaim_of_the_lost_host_s_attaches_fails_th
     let config = Config::lost_alone(1).hostile(Plant::SettledWrite, 0);
     let (report, _) = scripted_restoring(&config, script, hosts::FAULTED);
     assert!(report.planted, "the plant's write committed");
-    assert_eq!(reclaims_of_h0(&report), [4, 4, 4]);
+    assert_eq!(
+        reclaims_of_h0(&report),
+        [3, 3, 3],
+        "the fence's End, Detach and mark of H0's attaches on its three owned shards; H0 holds no attach on s3's replacement"
+    );
     let (settled, ended) = settled_and_first_end_of_h0(&report);
-    assert!(settled < ended, "settled at {settled}, ended at {ended}");
+    assert!(
+        ended < settled,
+        "the fence's End of H0's attaches at its standbys' nominations, ahead of the takeovers that wait for the mark: settled at {settled}, ended at {ended}"
+    );
     let fixpoint = "a settled zone's loop made a store write or a mutating call";
     let failed = Verdict::Fail(fixpoint, "1 writes, 0 calls".into());
     assert_eq!(hosts::expected(&report), failed, "{}", report.summary());
@@ -6163,7 +6224,7 @@ fn control_a_store_write_behind_the_reclaim_of_the_lost_host_s_attaches_fails_th
 /// reads unknown and never lost (LOST-NEEDS-TWO-CLASSES in `failover::zone_loop::evidence`), so the loop plans no
 /// end of H0's leftover attaches for the rest of the run. Up to that round the host loop stops a round at a time,
 /// at a horizon of the round it stands in.
-fn played_with_h0_listed_running(config: &Config, script: Vec<Episode>) -> Report {
+fn played_with_h0_listed_running(config: &Config, script: Vec<Episode>, lost: u64) -> Report {
     use crate::failover::zone_loop::evidence::InstanceState;
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
@@ -6172,12 +6233,12 @@ fn played_with_h0_listed_running(config: &Config, script: Vec<Episode>) -> Repor
     fleet.alarms.scripted = true;
     let _guards = super::guards(config);
     let played = fleet.play_script_with(draws, |fleet, live, slots| {
-        let h0 = fleet.hosts.iter().position(|host| host.host.get() == H0);
+        let h0 = fleet.hosts.iter().position(|host| host.host.get() == lost);
         let h0 = h0.expect("H0's member");
         let moved = |fleet: &Fleet<'_>| {
             (0..fleet.cells.len()).all(|at| {
                 let record = fleet.record_now(at);
-                record.owner.get() != H0 && record.standby.is_some_and(|host| host.get() != H0)
+                record.owner.get() != lost && record.standby.is_some_and(|host| host.get() != lost)
             })
         };
         let horizon = fleet.horizon;
@@ -6205,10 +6266,14 @@ fn played_with_h0_listed_running(config: &Config, script: Vec<Episode>) -> Repor
 fn a_store_write_behind_an_attach_of_a_down_host_that_the_loop_never_ends_fails_the_fixpoint_rule()
 {
     let script =
-        lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
+        lost_alone_then_crashes(5, the_replacement_names_a_checkpoint_under_a_standby, None);
     let config = Config::lost_alone(1).hostile(Plant::SettledWrite, 0);
-    let report = played_with_h0_listed_running(&config, script);
-    assert_eq!(reclaims_of_h0(&report), [0, 0, 0]);
+    let report = played_with_h0_listed_running(&config, script, H5);
+    assert_eq!(
+        reclaims_of(&report, H5),
+        [0, 0, 0],
+        "H5, the standby of s2 and s4, owns no shard: its loss brings no nomination and no fence, and the loop, which reads H5's listed instance running, never ends its leftover attaches"
+    );
     let fixpoint = "a settled zone's loop made a store write or a mutating call";
     let failed = Verdict::Fail(fixpoint, "1 writes, 0 calls".into());
     assert_eq!(hosts::expected(&report), failed, "{}", report.summary());
@@ -6223,10 +6288,14 @@ fn a_store_write_behind_an_attach_of_a_down_host_that_the_loop_never_ends_fails_
 fn control_a_loop_that_never_ends_a_down_host_s_attach_and_writes_nothing_meets_the_fixpoint_rule()
 {
     let script =
-        lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
-    let report = played_with_h0_listed_running(&Config::lost_alone(1), script);
+        lost_alone_then_crashes(5, the_replacement_names_a_checkpoint_under_a_standby, None);
+    let report = played_with_h0_listed_running(&Config::lost_alone(1), script, H5);
     assert!(!report.planted);
-    assert_eq!(reclaims_of_h0(&report), [0, 0, 0]);
+    assert_eq!(
+        reclaims_of(&report, H5),
+        [0, 0, 0],
+        "H5, the standby of s2 and s4, owns no shard: its loss brings no nomination and no fence, and the loop, which reads H5's listed instance running, never ends its leftover attaches"
+    );
     for (name, verdict) in report.verdicts.named() {
         assert_eq!(verdict, &Verdict::Pass, "{name}");
     }
@@ -6418,7 +6487,7 @@ fn a_replacement_s_first_tenure_rolls_at_its_fourth_capture_start_and_restarts_w
     );
     assert_eq!(
         recoveries_on_the_replacement(&report),
-        [(fresh, H0, Some((0, 0))), (restart, H0, Some((0, 0)))]
+        [(fresh, H1, Some((0, 0))), (restart, H1, Some((0, 0)))]
     );
     assert_eq!(report.volumes.cold, [shard]);
     assert_eq!(hosts::unscripted_exit(&report), None);
@@ -11065,7 +11134,7 @@ fn a_fresh_activation_refused_in_a_settled_round_runs_its_retry_once_before_the_
         let mut script = Scenario::LostAlone.episodes(false);
         script.push(Episode {
             trigger: Trigger::When(|fleet| !fleet.store.0.borrow().flips.is_empty()),
-            scope: vec![0],
+            scope: vec![1],
             action: Action::Pause,
             heal: None,
         });
@@ -11080,10 +11149,10 @@ fn a_fresh_activation_refused_in_a_settled_round_runs_its_retry_once_before_the_
         let ran = fleet.play_script_with(draws, |fleet, live, slots| {
             fleet.run_hosts(live, slots)?;
             assert!(fleet.recon.settled && fleet.faults.settled());
-            assert_eq!(fleet.fresh_due(), None, "H0 is paused");
-            fleet.hosts[0].up = hosts::Up::Running;
+            assert_eq!(fleet.fresh_due(), None, "H1 is paused");
+            fleet.hosts[1].up = hosts::Up::Running;
             for _ in 0..timeouts {
-                (fleet.faults.store.borrow_mut()).arm_write(0, Arm::Timeout { commit: false });
+                (fleet.faults.store.borrow_mut()).arm_write(1, Arm::Timeout { commit: false });
             }
             assert_eq!(fleet.fresh_due(), Some(hosts::FAULTED));
             let from = fleet.round;
@@ -12597,7 +12666,7 @@ pub(super) fn two_held_hosts_and_a_silent_one_at_a_threshold_of_three_nominate_t
     assert!(s3.refused.is_some(), "H0's takeover holds: {s3:?}");
     let s3_last = report.evidence.histories[3].1.last().unwrap();
     assert_eq!(s3_last.owner.get(), H0, "H0's compare-and-swap committed");
-    held_once_by(report, 4, [H0, H3]);
+    held_once_by(report, 4, (H3, H0));
     let s5 = report.shards[5].recoveries.last().expect("H1's recovery");
     assert_eq!(s5.host.get(), H1);
     assert!(s5.sweep.is_some_and(|(of, served)| of > 0 && of == served));
@@ -12612,17 +12681,14 @@ fn held_starts(report: &Report, shard: u32) -> Vec<(u64, u64)> {
     held.map(|(round, host, _)| (*round, *host)).collect()
 }
 
-/// Asserts that `shard`'s entry in phase `Held` starts exactly once in the sealed reports of each host of `holders`,
-/// both in one report round. `holders` is in member order, the order in which the fleet receives a round's reports:
-/// the owner's restart and the standby's takeover both hold before the first report round after the stall, so the
-/// reports order the two starts by member alone.
-fn held_once_by(report: &Report, shard: u32, holders: [u64; 2]) {
+fn held_once_by(report: &Report, shard: u32, (owner, successor): (u64, u64)) {
     let starts = held_starts(report, shard);
-    let round = starts.first().map_or(0, |(round, _)| *round);
-    assert_eq!(
-        starts,
-        holders.map(|host| (round, host)),
-        "the starts of shard {shard}'s Held entry"
+    let ordered = matches!(starts[..], [(first, by), (then, after)]
+        if (by, after) == (owner, successor) && first < then);
+    assert!(
+        ordered,
+        "the starts of shard {shard}'s Held entry: once in the owner's reports, then once in the successor's in a \
+         later round, behind the takeover fence's End, Detach and mark of the owner: {starts:?}"
     );
 }
 
@@ -12723,7 +12789,7 @@ pub(super) fn the_three_declarations_case_fails_without_the_brake_on(
     assert!(run.nominated.is_some_and(|round| round < run.healed));
     assert_eq!(shard_owner_changes(&run.report), [0, 0, 0, 1, 1, 1]);
     assert!(taken(&run.report).is_empty(), "every takeover holds");
-    for (shard, holders) in [(4, [H0, H3]), (5, [1003, H5]), (6, [H1, 1005])] {
+    for (shard, holders) in [(4, (H3, H0)), (5, (1003, H5)), (6, (1005, H1))] {
         held_once_by(&run.report, shard, holders);
     }
 }

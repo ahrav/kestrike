@@ -58,6 +58,7 @@ fn a_takeover_write_with_a_lost_reply_shows_unknown_and_restart() {
     for fault in faults.into_iter().chain([None]) {
         let lost = fault.is_some();
         let store = restart_tests::store(takeover_tests::shard_record(), with_c());
+        takeover_tests::fence_owner(&store);
         let path = takeover_of(&store, c_host());
         if let Some(fault) = fault {
             for arm in [Arm::Pass, Arm::Pass, fault] {
@@ -666,6 +667,7 @@ fn takeover_checks(
         ),
         (takeover::Check::Volume(Trigger::Activation), None),
         (takeover::Check::Predecessor, None),
+        (takeover::Check::Unfenced, None),
         (takeover::Check::Local(Local::Absent), None),
         (takeover::Check::TakeOver(store), Some(class)),
         (takeover::Check::Driver(Driver::LiveQueues), None),

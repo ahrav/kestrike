@@ -1111,11 +1111,12 @@ fn a_drop_queued_before_a_takeover_runs_after_it_and_leaves_the_shard_recoverabl
     use crate::failover::restart::tests::{Stored, shard_now, store as records_of};
     use crate::failover::takeover::tests::{
         Card, a_holds_c_registered, b_host, b_pair, c_host, c_pair, d_host, designate_fresh_host,
-        fence_page_zero, shard_record, stored_c, taken, takeover_of, with_c_and_b,
+        fence_owner, fence_page_zero, shard_record, stored_c, taken, takeover_of, with_c_and_b,
     };
     use crate::storage::store::{Outcome, Store, Write};
     let shared = records_of(shard_record(), with_c_and_b());
     fence_page_zero(&shared);
+    fence_owner(&shared);
     // The reconciler ends B's attach, which keeps B's pair recorded.
     let key = Key::Volume(volume_id());
     let item = shared.0.borrow().current(&key).cloned().unwrap();
@@ -1174,6 +1175,7 @@ fn a_drop_queued_before_a_takeover_runs_after_it_and_leaves_the_shard_recoverabl
     assert_eq!(after.fence, ended.fence);
     // The shard stays recoverable: after A and C are lost, a fresh host takes it over from C's tenure.
     let d_record = designate_fresh_host(&shared);
+    fence_owner(&shared);
     let mut d_card = Card::new(d_record.pair(), &reservation);
     takeover_of(&shared, d_host())
         .run(&mut client(&shared), &Stored(Ok(d_record)), &mut d_card)

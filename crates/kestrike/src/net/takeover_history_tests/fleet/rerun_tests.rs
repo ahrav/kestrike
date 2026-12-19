@@ -29,6 +29,25 @@ fn tenures(report: &Report, shard: u32) -> Vec<(u64, u64)> {
         .collect()
 }
 
+fn mark_then_takeover(report: &Report, shard: u32) -> Option<(u64, u64)> {
+    use crate::failover::zone_loop::actuate::Verdict as Acted;
+    use crate::failover::zone_loop::plan::Step;
+    let mut marks = (report.recon.outcomes.iter()).filter_map(|row| match row.step {
+        Step::ReleaseAttach { shard: of, .. }
+            if of.get() == shard && row.verdict == Acted::Advance =>
+        {
+            Some(row.round)
+        }
+        _ => None,
+    });
+    let marked = marks.next()?;
+    let acquired = (report.hosts.takeovers.iter())
+        .filter(|attempt| attempt.shard == shard && attempt.refused.is_none())
+        .map(|attempt| attempt.round)
+        .find(|&round| round >= marked)?;
+    Some((marked, acquired))
+}
+
 fn last_host(report: &Report, shard: u32) -> u64 {
     let activated = self::shard(report, shard).activated.last();
     activated.expect("an activated tenure").1.get()
@@ -67,6 +86,13 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
     assert_eq!(tenures(&report, 2), [(10, 1001), (14, 1006)]);
     let taken: Vec<(u32, u64)> = (1..=4).map(|of| (of, last_host(&report, of))).collect();
     assert_eq!(taken, [(1, 1004), (2, 1006), (3, 1004), (4, 1006)]);
+    for of in 1..=4 {
+        let (marked, taken) = mark_then_takeover(&report, of).expect("a fenced takeover");
+        assert!(
+            taken - marked <= super::reconcile::REPAIR_SETTLE_ROUNDS,
+            "s{of}: the mark at round {marked}, the takeover at {taken}"
+        );
+    }
 
     let planted =
         run(&unknown_restarts(9).hostile(Plant::UnreadBump, 0)).expect("a run inside the limits");
@@ -89,7 +115,12 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
             (_, false) => assert_eq!(verdict.rule(), None, "{name}"),
         }
     }
-    assert_eq!(planted.hosts.refused_reruns, 0);
+    assert_eq!(
+        planted.hosts.rerun_shards,
+        [1, 3, 4],
+        "the fence's End of H1001's attaches of s1, s3 and s4 withdraws those tenures, whose processes rerun once \
+         the takeovers behind the mark commit; the held restart of s2 reruns none"
+    );
     // The boot tenure alone, on a record that stays at the bumped attempt 6.
     assert_eq!(tenures(&planted, 2), [(10, 1001)]);
     let s2 = shard(&planted, 2);
@@ -135,4 +166,41 @@ fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take
     assert_eq!(taken, [(7, 1002), (8, 1004)]);
     // The boot tenure at attempt 5, the tenure of H1005's restart at attempt 6 and H1004's takeover at attempt 7.
     assert_eq!(tenures(&report, 8), [(10, 1005), (12, 1005), (14, 1004)]);
+}
+
+fn takes_over_behind_its_mark(config: &Config, shard: u32) {
+    let report = run_shared(config).expect("a run inside the limits");
+    let (marked, taken) = mark_then_takeover(&report, shard).unwrap_or_else(|| {
+        panic!(
+            "s{shard}: no takeover follows the fence's mark: {:?}",
+            (report.hosts.takeovers.iter())
+                .filter(|attempt| attempt.shard == shard)
+                .map(|attempt| (attempt.round, attempt.host, attempt.refused.clone()))
+                .collect::<Vec<_>>()
+        )
+    });
+    assert!(
+        taken - marked <= super::reconcile::REPAIR_SETTLE_ROUNDS,
+        "s{shard}: the mark at round {marked}, the takeover at {taken}"
+    );
+}
+
+#[test]
+fn the_shared_stall_s_third_shard_is_taken_over_behind_its_fence_s_mark() {
+    takes_over_behind_its_mark(&Config::shared_stall(1), 3);
+}
+
+#[test]
+fn the_quorum_loss_s_sixth_shard_is_taken_over_behind_its_fence_s_mark() {
+    takes_over_behind_its_mark(&Config::quorum_loss(1), 6);
+}
+
+#[test]
+fn a_drawn_cycles_shard_on_root_2_is_taken_over_behind_its_fence_s_mark() {
+    takes_over_behind_its_mark(&Config::large(2), 6);
+}
+
+#[test]
+fn a_drawn_cycles_shard_under_dropped_heals_is_taken_over_behind_its_fence_s_mark() {
+    takes_over_behind_its_mark(&Config::large(6).hostile(Plant::Unhealed, 0), 14);
 }
