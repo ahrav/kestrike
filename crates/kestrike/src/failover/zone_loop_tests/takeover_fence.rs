@@ -585,3 +585,172 @@ fn a_nomination_whose_takeover_fails_leaves_the_shard_at_a_named_blocker_then_a_
     );
     cell.clean();
 }
+
+fn ticks_to(
+    cell: &mut Cell,
+    standby: Host,
+    entry: impl Fn(&Cell) -> VolumeEntry,
+    ticks: usize,
+) -> Vec<Outcome> {
+    let mut all = Vec::new();
+    for _ in 0..ticks {
+        let entry = entry(cell);
+        let survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        all.extend(cell.actuate(&survey));
+        cell.after_actuate();
+    }
+    all
+}
+
+#[test]
+fn a_listing_row_that_is_no_instance_id_holds_the_owners_mark_back() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    cell.lose(owner.get());
+    run(&mut cell, Some(standby), TICKS, |cell| {
+        detach_calls(cell, owner) > 0
+    });
+    assert!(
+        detach_calls(&cell, owner) > 0,
+        "no detach within {TICKS} ticks"
+    );
+    assert!(!listed(&cell, owner));
+    let volume = cell.shard(1).active;
+    let row = |cell: &mut Cell, edit: &dyn Fn(&mut Vec<String>)| {
+        let rows = cell.fixture.world.volumes.iter_mut();
+        rows.filter(|row| row.volume == volume)
+            .for_each(|row| edit(&mut row.attachments));
+    };
+    row(&mut cell, &|attachments| attachments.push(String::new()));
+    run(&mut cell, Some(standby), 120, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    assert!(
+        !marked(&cell.volume(1), owner),
+        "a mark under a listing that holds a row with no instance ID"
+    );
+    row(&mut cell, &|attachments| {
+        attachments.retain(|id| !id.is_empty())
+    });
+    run(&mut cell, Some(standby), TICKS, |cell| {
+        marked(&cell.volume(1), owner)
+    });
+    assert!(
+        marked(&cell.volume(1), owner),
+        "no mark once the row is gone"
+    );
+}
+
+#[test]
+fn an_end_planned_over_a_record_that_moved_since_the_survey_ends_nothing() {
+    use crate::failover::records::Record;
+    use crate::storage::store::{Store, Write};
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    cell.lose(owner.get());
+    let ends = |survey: &Survey| {
+        let steps = survey.plan().steps.iter();
+        steps
+            .clone()
+            .any(|step| matches!(step, Step::End { host, .. } if *host == owner))
+    };
+    let mut planned = None;
+    for _ in 0..TICKS {
+        let entry = nomination(&cell, FRESH_US);
+        let survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        if ends(&survey) {
+            planned = Some(survey);
+            break;
+        }
+        cell.actuate(&survey);
+        cell.after_actuate();
+    }
+    let survey = planned.expect("an end of the owner within the ticks");
+    let key = Key::Shard(cell.shard(1).shard);
+    let item = cell.store().0.borrow().current(&key).cloned().unwrap();
+    let mut record = ShardRecord::decode(&item.value).unwrap();
+    record.attempts += 1;
+    let write = Write::Exact {
+        expect: item.version,
+        value: record.encode(),
+    };
+    let mut raw = cell.store().clone();
+    let wrote = Store::write(&mut raw, &key, &write);
+    assert!(matches!(
+        wrote,
+        crate::storage::store::Outcome::Committed(_)
+    ));
+    let outcomes = cell.actuate(&survey);
+    assert!(
+        cell.volume(1).live(owner).is_some(),
+        "the owner's attach ended under a record that moved: {outcomes:?}"
+    );
+}
+
+#[test]
+fn a_named_standby_with_no_enrolled_pair_starts_no_fence_of_its_owner() {
+    use crate::failover::records::Record;
+    use crate::storage::store::{Store, Write};
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    cell.unenrolled = (1..=6).collect();
+    let key = Key::Volume(cell.shard(1).active);
+    let item = cell.store().0.borrow().current(&key).cloned().unwrap();
+    let mut held = VolumeRecord::decode(&item.value).unwrap();
+    held.pairs.retain(|pair| pair.host != standby);
+    let write = Write::Exact {
+        expect: item.version,
+        value: held.encode(),
+    };
+    let mut raw = cell.store().clone();
+    let wrote = Store::write(&mut raw, &key, &write);
+    assert!(matches!(
+        wrote,
+        crate::storage::store::Outcome::Committed(_)
+    ));
+    assert!(!enrolled(&cell));
+    cell.lose(owner.get());
+    let outcomes = ticks_to(&mut cell, standby, |cell| nomination(cell, FRESH_US), 60);
+    assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");
+    assert!(cell.volume(1).live(owner).is_some());
+}
+
+fn no_fence_on(change: impl Fn(&mut VolumeEntry)) {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    cell.lose(owner.get());
+    let entry = |cell: &Cell| {
+        let mut entry = nomination(cell, FRESH_US);
+        change(&mut entry);
+        entry
+    };
+    let outcomes = ticks_to(&mut cell, standby, entry, 60);
+    assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");
+    assert!(cell.volume(1).live(owner).is_some());
+}
+
+#[test]
+fn a_refused_restart_in_the_standbys_report_starts_no_fence() {
+    no_fence_on(|entry| entry.recovery.kind = Some(RecoveryKind::Restart));
+}
+
+#[test]
+fn a_completed_takeover_in_the_standbys_report_starts_no_fence() {
+    no_fence_on(|entry| entry.recovery.outcome = Some(RecoveryOutcome::Completed));
+}
+
+#[test]
+fn an_attempt_of_unknown_outcome_in_the_standbys_report_starts_no_fence() {
+    no_fence_on(|entry| entry.recovery.outcome = None);
+}
+
+#[test]
+fn an_unrecorded_entry_in_the_standbys_report_starts_no_fence() {
+    no_fence_on(|entry| entry.role = Some(RecordedRole::Unrecorded));
+}
