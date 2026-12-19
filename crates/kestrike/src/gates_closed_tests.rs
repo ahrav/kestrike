@@ -1567,8 +1567,11 @@ fn without(source: &str, strips: fn(&[&str]) -> bool) -> Vec<&str> {
 /// of its body, so a stripped function, `impl` or type with a `where` clause is left out whole. The clause is
 /// read by its keyword alone: the tokens drop the `r#` of a raw identifier, so the source text directly ahead
 /// of a `where` token says whether it is the keyword, and a field or a binding named `r#where` ends at its own
-/// comma. Three ranges have no end and are kept: one that reader flags, which reaches its block's end past an
-/// open `<`; an item whose `where` clause holds a comma and whose body does not follow inside the list or
+/// comma. Four ranges have no end and are kept: one that reader flags, which reaches its block's end past an
+/// open `<`; one that meets its first braced group outside brackets while a `<` that reader counts as the
+/// opener of a generic list stands open, since that reader ends the range behind the group whatever it
+/// counted, and such a `<` can be a comparison ahead of a later field's or element's block, which every build
+/// compiles; an item whose `where` clause holds a comma and whose body does not follow inside the list or
 /// block that holds the attribute, where the search for it meets a `;` or a closing bracket of that list or
 /// block first; and one that passes a `|` outside its own brackets. Such a `|` can close a closure's
 /// parameter list, and the range of a closure's last parameter would then hold the closure's body, which
@@ -1592,6 +1595,27 @@ fn stripped_end(source: &str, tokens: &[&str], from: usize) -> Option<usize> {
         .collect();
     if outer.contains(&"|") {
         return None;
+    }
+    // The count of open generic lists as that reader keeps it, up to the range's first braced group outside
+    // brackets: a `<` against a name or `::` opens one ahead of an arm's `=>`, and a `>` that is no part of
+    // `->` closes one.
+    let glued = |token: &str| {
+        let at = token.as_ptr() as usize - source.as_ptr() as usize;
+        let before = source[..at].chars().next_back();
+        before.is_some_and(|before| before.is_alphanumeric() || matches!(before, '_' | ':'))
+    };
+    let (mut nested, mut angle, mut arm) = (0usize, 0usize, false);
+    for at in from..end {
+        match tokens[at] {
+            "{" if nested == 0 && angle > 0 => return None,
+            "{" if nested == 0 => break,
+            "(" | "[" | "{" => nested += 1,
+            ")" | "]" | "}" => nested = nested.saturating_sub(1),
+            "<" if nested == 0 && !arm && glued(tokens[at]) => angle += 1,
+            ">" if nested == 0 && tokens[at - 1] == "=" => (angle, arm) = (0, true),
+            ">" if nested == 0 && tokens[at - 1] != "-" => angle = angle.saturating_sub(1),
+            _ => {}
+        }
     }
     // A `where` token is a slice of `source`, where a raw identifier's `r#` stands directly ahead of it.
     let keyword = |token: &&str| {
@@ -2000,7 +2024,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const CONSTRUCTOR: &str = "#[cfg(kestrike_lab)]\npub fn lab_clock()";
     const MODULE_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles a module or an include of the fixture's file";
     const CONSTRUCTOR_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles another constructor of the lab clock than lab_clock";
-    let plants: [(&str, &str, &str, &str); 141] = [
+    let plants: [(&str, &str, &str, &str); 143] = [
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
@@ -2349,6 +2373,18 @@ fn each_planted_opening_fails_its_own_clause() {
             "#[cfg(kestrike_lab)]\npub fn lab_clock() -> Box<dyn PhysicalClock> {\n    Box::new(LabClock)\n}",
             "forward! {\n    #[cfg(kestrike_lab)]\n    pub fn lab_clock() -> Box<dyn PhysicalClock> {\n        Box::new(LabClock)\n    }\n}",
             "clause 6: crates/kestrike/src/storage/portable/scripted.rs: fn lab_clock stands inside a macro's input, where no attribute is read as applied",
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_MADE,
+            "    #[rustfmt::skip]\n    let _spare = Above {\n        #[cfg(test)]\n        a: x<y,\n        b: {\n            mod second {}\n            0\n        },\n    };\n    Box::new(LabClock)\n}",
+            MODULE_FINDING,
+        ),
+        (
+            CONFIG,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
+            "#[rustfmt::skip]\nconst ABOVE: Above = Above {\n    #[cfg(kestrike_lab)]\n    a: x<y,\n    b: {\n        LabListing::clone;\n        0\n    },\n};\n\n#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
+            "clause 6: crates/kestrike/src/host/config.rs: a build without kestrike_lab compiles LabListing",
         ),
         (
             GATE,
