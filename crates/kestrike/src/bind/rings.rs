@@ -37,10 +37,11 @@
 //! neither does `/\040(deleted)`, as a kernel that prints paths prints a
 //! root whose opened name is gone and a file named ` (deleted)` under a
 //! root. Through Linux 6.13 the kernel prints `/` for the root directory
-//! of a file system and for a file whose directory entry has no name, as a
-//! pidfd from Linux 6.9 and a namespace's file have. By the kernel's
-//! source a file opened by handle has such an entry while no path connects
-//! it, and that file can be a device's node; and a kernel that prints
+//! of a file system, for a namespace's file and, from Linux 6.9, for a
+//! pidfd. An unnamed pipe prints an empty text there, which the pass reads
+//! as an empty name and does not refuse. By the kernel's source a file
+//! opened by handle prints `/` there too while no path connects it, and
+//! that file can be a device's node; and a kernel that prints
 //! paths prints `/` for the reader's own root directory and for what
 //! stands at the root of a mount with no parent, as a device's node bound
 //! over a file and opened there does once that mount is detached, whatever

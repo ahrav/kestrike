@@ -555,9 +555,10 @@ fn table(record: &str, release: &str) -> (Table, Vec<String>) {
 
 /// A slot whose text is `/` and no more shows no last component to match,
 /// and neither does `/\040(deleted)`. Through Linux 6.13 the kernel prints
-/// `/` for a file system's root directory and for a file whose directory
-/// entry has no name, as [`PRINTED`] holds; a kernel that prints paths
-/// prints it for what stands at the root of a mount with no parent, as a
+/// `/` for a file system's root directory, for a namespace's file and,
+/// from Linux 6.9, for a pidfd, and an empty text, which does not refuse,
+/// for an unnamed pipe, as [`PRINTED`] holds; a kernel that prints paths
+/// prints `/` for what stands at the root of a mount with no parent, as a
 /// device's node bound over a file and opened there does once that mount
 /// is detached. A table with such a slot may hold the namespace's node, so
 /// one read of its record answers unread, and never a whole table that
