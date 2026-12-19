@@ -3254,6 +3254,7 @@
             "net::takeover_history_tests::report_match::a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names_it",
             "net::takeover_history_tests::report_match::the_installed_leg_of_every_load_is_judged_ahead_of_a_stop_of_the_failed_units_leg",
             "net::takeover_history_tests::report_match::the_judge_names_the_first_failing_load_by_its_activation_row",
+            "net::takeover_history_tests::second_load::a_second_load_installs_a_lost_entry_over_a_unit_another_tenure_wrote_and_its_get_hands_out_no_byte",
             "net::takeover_history_tests::stale_owner::control_a_flip_target_c_never_held_fails_the_refusal_check",
             "net::takeover_history_tests::stale_owner::control_a_frame_counted_after_the_observation_fails_the_quiet_check",
             "net::takeover_history_tests::stale_owner::control_a_get_that_sends_only_its_cancel_fails_the_delivery_premise",
