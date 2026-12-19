@@ -27,13 +27,13 @@ use kestrike_tools::python::truthy;
 use kestrike_tools::text::Text;
 
 use super::support::{
-    BINARY, EXPECT, FAILED, Fixture, PASSED, append, chmod, executable, members, private_dir, read,
-    restored, write,
+    BINARY, Done, EXPECT, FAILED, Fixture, PASSED, append, chmod, code_of, executable, members,
+    private_dir, read, restored, write,
 };
 use crate::fis_support::role_aws::{object, string};
 use crate::restart::{
-    Start, TOKEN, role_needs_its_token, shell_token, shell_word, started_again, started_by_shell,
-    without_token_with,
+    Start, TOKEN, bounded_started, role_needs_its_token, shell_token, shell_word, started_again,
+    started_by_shell, waitable, without_token_with,
 };
 
 /// The variable that names the directory of the starts' tokens to the role of each stand-in a fixture
@@ -645,25 +645,43 @@ fn guarded(case: &str) {
     assert!(held() == before, "the role acted on a state with no token");
 }
 
-/// `direct` starts the fixture's stand-in `program` with `words` in the fixture's repository, with
-/// the fixture's environment and `input` as its standard input, and returns its exit code, its
-/// standard output and its standard error.
-fn direct(
-    fx: &Fixture,
-    program: &str,
-    words: &[impl AsRef<OsStr>],
-    input: Stdio,
-) -> (Option<i32>, String, String) {
-    let ran = Command::new(fx.state.join(program))
+/// `standin` is a start of the fixture's stand-in `program` with `words`: in the fixture's repository,
+/// with the fixture's environment, as the leader of a process group of its own.
+fn standin(fx: &Fixture, program: &str, words: &[impl AsRef<OsStr>]) -> Command {
+    let mut command = Command::new(fx.state.join(program));
+    command
         .args(words)
         .current_dir(&fx.repo)
         .env_clear()
         .envs(fx.env.iter().cloned())
-        .stdin(input)
-        .output()
-        .expect("the stand-in runs");
+        .process_group(0);
+    command
+}
+
+/// `ended` starts `command`, the leader of a group of its own, and returns its end with what it wrote
+/// to the standard output and standard error it has as pipes. A start that has not ended and closed
+/// both inside [`WAIT`] is killed with its group and fails the case.
+fn ended(mut command: Command) -> Done {
+    waitable().unwrap_or_else(|reason| panic!("the stand-in is not started: {reason}"));
+    let child = command.spawn().expect("the stand-in starts");
+    let output = bounded_started(child, WAIT);
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-    (ran.status.code(), text(&ran.stdout), text(&ran.stderr))
+    Done {
+        code: code_of(output.status),
+        stdout: text(&output.stdout),
+        stderr: text(&output.stderr),
+    }
+}
+
+/// `direct` starts the fixture's stand-in `program` with `words` as [`standin`] does, with `input` as
+/// its standard input, and returns its end as [`ended`] does.
+fn direct(fx: &Fixture, program: &str, words: &[impl AsRef<OsStr>], input: Stdio) -> Done {
+    let mut command = standin(fx, program, words);
+    command
+        .stdin(input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    ended(command)
 }
 
 /// A role that fails an expectation of its own, here a plan that is no object, ends with exit 1 and
@@ -673,11 +691,14 @@ fn direct(
 fn a_role_that_fails_an_expectation_of_its_own_exits_1_and_prints_no_result_line() {
     let fx = Fixture::new();
     fx.plan("[]");
-    let (code, stdout, stderr) = direct(&fx, "kestrike", &["--exact", "a::test"], Stdio::null());
-    let shown = format!("exit {code:?}\n{stdout}{stderr}");
-    assert_eq!(code, Some(1), "{shown}");
-    assert_eq!(stdout, "", "{shown}");
-    assert!(stderr.contains("the plan is no JSON object"), "{shown}");
+    let done = direct(&fx, "kestrike", &["--exact", "a::test"], Stdio::null());
+    assert_eq!(done.code, 1, "{}", done.shown());
+    assert_eq!(done.stdout, "", "{}", done.shown());
+    assert!(
+        done.stderr.contains("the plan is no JSON object"),
+        "{}",
+        done.shown()
+    );
 }
 
 /// A plan's `attempt` or `link_temp` that holds and is no string fails its role with exit 1: the
@@ -688,29 +709,30 @@ fn a_role_that_fails_an_expectation_of_its_own_exits_1_and_prints_no_result_line
 fn a_plan_value_that_holds_and_is_no_string_fails_its_role() {
     let mut fx = Fixture::new();
     fx.plan(r#"{"repo": {"attempt": true, "link_temp": 1}}"#);
-    let (code, stdout, stderr) = direct(&fx, "kestrike", &["--exact", "a::test"], Stdio::null());
-    let shown = format!("exit {code:?}\n{stdout}{stderr}");
-    assert_eq!(code, Some(1), "{shown}");
-    assert_eq!(stdout, "running 1 test\n", "{shown}");
+    let done = direct(&fx, "kestrike", &["--exact", "a::test"], Stdio::null());
+    assert_eq!(done.code, 1, "{}", done.shown());
+    assert_eq!(done.stdout, "running 1 test\n", "{}", done.shown());
     assert!(
-        stderr.contains("the plan's attempt is no string"),
-        "{shown}"
+        done.stderr.contains("the plan's attempt is no string"),
+        "{}",
+        done.shown()
     );
     let build_directory = fx.root.clone().into_os_string();
     fx.env.push(("CARGO_TARGET_DIR".into(), build_directory));
-    let (code, stdout, stderr) = direct(&fx, "cargo", &["test", "--no-run"], Stdio::null());
-    let shown = format!("exit {code:?}\n{stdout}{stderr}");
-    assert_eq!(code, Some(1), "{shown}");
-    assert_eq!(stdout, "", "{shown}");
+    let done = direct(&fx, "cargo", &["test", "--no-run"], Stdio::null());
+    assert_eq!(done.code, 1, "{}", done.shown());
+    assert_eq!(done.stdout, "", "{}", done.shown());
     assert!(
-        stderr.contains("the plan's link_temp is no string"),
-        "{shown}"
+        done.stderr.contains("the plan's link_temp is no string"),
+        "{}",
+        done.shown()
     );
     let mut moved = fx.root.clone().into_os_string();
     moved.push(".moved");
     assert!(
         fx.repo.is_dir() && !Path::new(&moved).exists(),
-        "the fixture's root stands where it stood: {shown}"
+        "the fixture's root stands where it stood: {}",
+        done.shown()
     );
 }
 
@@ -727,15 +749,15 @@ fn a_build_whose_standard_input_cannot_be_read_fails() {
         .expect("the file opens for writing alone");
     let build_directory = fx.root.clone().into_os_string();
     fx.env.push(("CARGO_TARGET_DIR".into(), build_directory));
-    let (code, stdout, stderr) = direct(&fx, "cargo", &["test", "--no-run"], unreadable.into());
-    let shown = format!("exit {code:?}\n{stdout}{stderr}");
-    assert_eq!(code, Some(1), "{shown}");
-    assert_eq!(stdout, "", "{shown}");
+    let done = direct(&fx, "cargo", &["test", "--no-run"], unreadable.into());
+    assert_eq!(done.code, 1, "{}", done.shown());
+    assert_eq!(done.stdout, "", "{}", done.shown());
     assert!(
-        stderr.contains("the build's standard input reads"),
-        "{shown}"
+        done.stderr.contains("the build's standard input reads"),
+        "{}",
+        done.shown()
     );
-    assert!(fx.builds().is_empty(), "{shown}");
+    assert!(fx.builds().is_empty(), "{}", done.shown());
 }
 
 /// A word that is the name of a case of this executable reaches its stand-in as a word and starts no
@@ -746,15 +768,15 @@ fn a_build_whose_standard_input_cannot_be_read_fails() {
 fn a_word_that_names_a_case_reaches_its_stand_in_as_a_word() {
     let fx = Fixture::new();
     fx.plan(r#"{"repo": {"attempt": "pass"}}"#);
-    let (code, stdout, stderr) = direct(&fx, "kestrike", &["--exact", CARGO_ROLE], Stdio::null());
-    let shown = format!("exit {code:?}\n{stdout}{stderr}");
-    assert_eq!(code, Some(0), "{shown}");
+    let done = direct(&fx, "kestrike", &["--exact", CARGO_ROLE], Stdio::null());
+    assert_eq!(done.code, 0, "{}", done.shown());
     assert_eq!(
-        stdout,
+        done.stdout,
         format!("running 1 test\ntest {CARGO_ROLE} ... ok\n\n{PASSED}\n"),
-        "{shown}"
+        "{}",
+        done.shown()
     );
-    assert_eq!(stderr, "", "{shown}");
+    assert_eq!(done.stderr, "", "{}", done.shown());
 }
 
 /// A stand-in refuses a word that holds a byte outside printable ASCII, with a line of its own on
@@ -767,12 +789,12 @@ fn a_stand_in_refuses_a_word_outside_printable_ascii() {
     for word in [&b"a\xffb"[..], "caf\u{e9}".as_bytes(), b"a\tb"] {
         for program in ["kestrike", "cargo"] {
             let words = [OsStr::new("--exact"), OsStr::from_bytes(word)];
-            let (code, stdout, stderr) = direct(&fx, program, &words, Stdio::null());
-            let shown = format!("{program} {word:?}: exit {code:?}\n{stdout}{stderr}");
-            assert_eq!(code, Some(REFUSED_WORDS), "{shown}");
-            assert_eq!(stdout, "", "{shown}");
+            let done = direct(&fx, program, &words, Stdio::null());
+            let shown = format!("{program} {word:?}: {}", done.shown());
+            assert_eq!(done.code, REFUSED_WORDS, "{shown}");
+            assert_eq!(done.stdout, "", "{shown}");
             assert_eq!(
-                stderr, "a stand-in takes words of printable ASCII alone\n",
+                done.stderr, "a stand-in takes words of printable ASCII alone\n",
                 "{shown}"
             );
             let starts = fs::read_dir(&fx.starts).expect("the starts list");
@@ -816,7 +838,7 @@ const STUB_STARTS: &str = "RED_GREEN_STUB_STARTS";
 const STUB_ROLE: &str = "red_green::standins::stub";
 const FEEDER_STARTED: &str = "RED_GREEN_FEEDER_STARTED";
 const FEEDER_ROLE: &str = "red_green::standins::feeder";
-/// `WAIT` bounds each stub or feeder wait.
+/// `WAIT` bounds each stub or feeder wait and each direct start of a stand-in.
 const WAIT: Duration = Duration::from_secs(60);
 
 /// `stub_runner` writes at `path` the POSIX `sh` stub runner: it starts this test executable in the

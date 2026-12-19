@@ -1045,7 +1045,7 @@ pub fn tree_keys(value: &Value) -> Vec<kestrike_tools::text::Text> {
 }
 
 /// `code_of` is the exit code of `status`, or the negated signal that ended it.
-fn code_of(status: std::process::ExitStatus) -> i32 {
+pub fn code_of(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     status
         .code()
