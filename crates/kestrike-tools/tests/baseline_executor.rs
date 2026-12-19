@@ -50,8 +50,12 @@ fn refused(line: &str) -> (Option<i32>, String, String) {
     )
 }
 
-/// `git` runs Git in `top` with an identity for a commit and no configuration of the host's.
+/// `git` runs Git in `top` with an identity for a commit, in an environment cleared as [`ran`]
+/// clears its own: the test process's `PATH`, `top` as `HOME`, `GIT_CONFIG_NOSYSTEM=1` and no other
+/// variable. A variable of the test process that names an index, a work tree or a repository
+/// therefore reaches no Git of the fixture, and that Git reads no configuration of the host's.
 fn git(top: &Path, args: &[&str]) {
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
     let ran = Command::new("git")
         .arg("-C")
         .arg(top)
@@ -62,12 +66,31 @@ fn git(top: &Path, args: &[&str]) {
             "user.email=case@example.invalid",
         ])
         .args(args)
+        .env_clear()
+        .env("PATH", path)
         .env("HOME", top)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .expect("git starts");
     let said = String::from_utf8_lossy(&ran.stderr);
     assert!(ran.status.success(), "git {args:?}: {said}");
+}
+
+/// `initialized` makes `top` a checkout with no commit: the first of the fixture's three Git
+/// commands.
+fn initialized(top: &Path) {
+    git(top, &["init", "--quiet", "--template="]);
+}
+
+/// `committed` gives the checkout at `top` one commit that holds the file `tracked`: the second
+/// and the third of the fixture's three Git commands, `add` and `commit`.
+fn committed(top: &Path) {
+    fs::write(top.join("tracked"), "a file of the checkout\n").unwrap();
+    git(top, &["add", "tracked"]);
+    git(
+        top,
+        &["commit", "--quiet", "--message", "a commit of the case"],
+    );
 }
 
 #[test]
@@ -137,7 +160,7 @@ fn each_refusal_ahead_of_the_start_tree_is_one_line_behind_exit_1_and_writes_not
     let rootless = refused(&format!("{} is no checkout's root", top.display()));
     assert_eq!(run([tree, into], &[]), rootless);
 
-    git(&top, &["init", "--quiet", "--template="]);
+    initialized(&top);
     let unborn = run([tree, into], &[]);
     assert_eq!(
         (unborn.0, unborn.1.as_str()),
@@ -149,12 +172,7 @@ fn each_refusal_ahead_of_the_start_tree_is_one_line_behind_exit_1_and_writes_not
         "{}",
         unborn.2
     );
-    fs::write(top.join("tracked"), "a file of the checkout\n").unwrap();
-    git(&top, &["add", "tracked"]);
-    git(
-        &top,
-        &["commit", "--quiet", "--message", "a commit of the case"],
-    );
+    committed(&top);
     fs::write(top.join("untracked"), "a file Git does not track\n").unwrap();
     let unclean = run([tree, into], &[]);
     assert_eq!((unclean.0, unclean.1.as_str()), (Some(1), ""));
@@ -193,4 +211,71 @@ fn each_refusal_ahead_of_the_start_tree_is_one_line_behind_exit_1_and_writes_not
     );
     symlink("nowhere", tree).unwrap();
     assert_eq!(run([tree, into], &[]), refused(&format!("{tree} stands")));
+}
+
+/// The variable under which the case below starts this test executable again: it names the
+/// directory in which the started process runs the fixture's three Git commands.
+const FIXTURE: &str = "KESTRIKE_TOOLS_BASELINE_EXECUTOR_FIXTURE";
+
+const INHERITED: &str =
+    "the_fixture_s_git_leaves_an_index_that_the_test_process_inherits_byte_for_byte_as_it_stood";
+
+/// The fixture's Git starts from a cleared environment, so a `GIT_INDEX_FILE` that the test process
+/// inherits reaches none of its three commands. The sentinel is the index of a second scratch
+/// repository, which names the one file of that repository's commit. A process that holds
+/// `GIT_INDEX_FILE` at the sentinel runs the fixture's `init`, `add` and `commit` in another
+/// directory; the sentinel then reads byte for byte as before, and the fixture's checkout holds an
+/// index of its own. A Git that inherited the variable would write the entry of the fixture's file
+/// into the sentinel. The cases of this crate are modules of one test executable, so the variable is
+/// set for a child alone, this executable started again for this one case: set in this process,
+/// the Git child of every other case would inherit it.
+#[test]
+fn the_fixture_s_git_leaves_an_index_that_the_test_process_inherits_byte_for_byte_as_it_stood() {
+    if let Some(top) = std::env::var_os(FIXTURE) {
+        let top = Path::new(&top);
+        initialized(top);
+        committed(top);
+        return;
+    }
+    let scratch = made();
+    let root = fs::canonicalize(&scratch.0).unwrap();
+    let [top, other] = ["top", "other"].map(|name| {
+        let made = root.join(name);
+        fs::create_dir(&made).unwrap();
+        made
+    });
+    initialized(&other);
+    fs::write(other.join("kept"), "a file of the second repository\n").unwrap();
+    git(&other, &["add", "kept"]);
+    git(
+        &other,
+        &["commit", "--quiet", "--message", "the sentinel's commit"],
+    );
+    let sentinel = other.join(".git/index");
+    let before = fs::read(&sentinel).expect("the second repository holds an index");
+
+    let case = crate::case_id(module_path!(), INHERITED);
+    let ran = Command::new(std::env::current_exe().expect("the test executable is known"))
+        .args(["--exact", &case, "--test-threads", "1"])
+        .env(FIXTURE, &top)
+        .env("GIT_INDEX_FILE", &sentinel)
+        .output()
+        .expect("the test executable starts");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&ran.stdout),
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert!(
+        fs::read(&sentinel).unwrap() == before,
+        "the fixture's Git wrote the inherited index:\n{said}"
+    );
+    assert!(
+        ran.status.success() && said.contains("test result: ok. 1 passed;"),
+        "the started process ran the fixture's three commands:\n{said}"
+    );
+    assert!(
+        top.join(".git/index").is_file(),
+        "the fixture's checkout holds its own index"
+    );
 }
