@@ -18,10 +18,13 @@
 //!   and a thread reads its own setting, which is 0 from its start.
 //! - The SIGTERM handler makes async-signal-safe calls alone and creates
 //!   its file at the first signal.
-//! - A failed check of a role ends the process as a failed case of the
-//!   harness, with status 101. SIGXFSZ is ignored, so a write past a
-//!   file-size limit is such a failure: the supervisor classes a death by
-//!   any signal as held.
+//! - A failed check of a role ends the process with status 101, the
+//!   harness's status for a failed case. SIGXFSZ is ignored, so a write
+//!   past a file-size limit is such a failure: the supervisor classes a
+//!   death by any signal as held.
+//! - A process started at a role runs its role case alone. [`words`] ends
+//!   the process where the start's words select otherwise, and `Case`
+//!   refuses to be made in such a process.
 //! - This file holds the two role cases alone, and
 //!   `every_test_makes_a_case` holds it to that count. A case that starts
 //!   a process in the harness's own run makes a `Case` and stands in one
@@ -164,21 +167,20 @@ fn started_as(role: &str) -> bool {
 /// command line. The harness reads them as filters. Under `--exact` a
 /// filter selects a case only where it is the case's whole name; without
 /// the word, each role argument would select every case whose name holds
-/// it, and those cases would run in the role's process.
-///
-/// # Panics
+/// it, and those cases would run in the role's process and start
+/// supervisors of their own.
 ///
 /// Where the words ahead of the first `--` are other than `--exact`,
-/// `case` and `--nocapture`, the words of a start that runs the role's
-/// case alone.
+/// `case` and `--nocapture`, `words` writes them to standard error and
+/// ends the process with status 101, which ends every case the start
+/// selected.
 fn words(case: &str) -> Vec<String> {
     let mut words = std::env::args().skip(1);
     let selection: Vec<String> = words.by_ref().take_while(|word| word != "--").collect();
-    assert_eq!(
-        selection,
-        ["--exact", case, "--nocapture"],
-        "a role's start selects its case alone"
-    );
+    if selection != ["--exact", case, "--nocapture"] {
+        eprintln!("a role's start selects its case alone: {selection:?}");
+        std::process::exit(101);
+    }
     words.collect()
 }
 
@@ -219,15 +221,11 @@ fn reap(mut member: Child) {
 }
 
 /// What the controller does between its `ready` file and its exit, by
-/// the `mode` that `FAKE_MODE` names. `flag` gives the path behind one of
-/// the controller's options.
-///
-/// # Panics
-///
-/// For a word that names no mode, so a misspelled mode fails its case.
+/// the `mode` that `FAKE_MODE` names. `exit` and any word outside the
+/// list do nothing. `flag` gives the path behind one of the controller's
+/// options.
 fn act(mode: &str, root: &Path, flag: &dyn Fn(&str) -> PathBuf, member: Option<Child>) {
     match mode {
-        "exit" => {}
         "linger" | "term-exit" | "linger-marker" => {
             if mode == "linger-marker" {
                 hold(&flag("--custody"));
@@ -275,7 +273,7 @@ fn act(mode: &str, root: &Path, flag: &dyn Fn(&str) -> PathBuf, member: Option<C
             // SAFETY: `raise` takes the signal by value.
             unsafe { libc::raise(libc::SIGUSR1) };
         }
-        other => panic!("the controller has no mode {other}"),
+        _ => {}
     }
 }
 

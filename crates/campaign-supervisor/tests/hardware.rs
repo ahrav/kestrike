@@ -98,7 +98,18 @@ impl Case {
     }
 
     /// A case whose thread takes `hold` when it holds no case yet.
+    ///
+    /// # Panics
+    ///
+    /// In a process started at a role of the fake controller. Such a
+    /// process runs its role case alone; a start whose words select a
+    /// further case fails that case here, ahead of its first directory
+    /// and its first child process.
     fn held(label: &str, hold: impl FnOnce() -> Hold) -> Self {
+        assert!(
+            std::env::var_os(controller::ROLE).is_none(),
+            "a process started at a role makes no case"
+        );
         HELD.with_borrow_mut(|(live, held)| {
             if *live == 0 {
                 *held = Some(hold());
@@ -359,61 +370,95 @@ fn the_controllers_role_case_acts_under_a_lanes_start_alone() {
     assert!(run.join("ready").exists());
 }
 
-/// The role's checks of its own start are oracles of every case that
-/// reaches a lane. Each row starts a lane's text with one check broken,
-/// and the role ends as a failed case of the harness, with the check's
-/// words on standard error and ahead of its `ready` file. The row
-/// `parent-death` sets the signal on the thread that becomes the role's
-/// first thread; a read on the thread the harness starts for the role
-/// case would find 0. The row `file-size` holds that a write past the
-/// limit fails the role where SIGXFSZ would end it by a signal, which the
-/// supervisor classes as held.
-#[test]
-fn the_controllers_role_fails_as_a_case_where_a_check_of_its_start_fails() {
+/// Gives `command` a hook that asks, in the forked child and ahead of the
+/// exec, for SIGTERM at the death of the thread that starts it. The
+/// setting stays with the child's one thread across each exec in place.
+fn request_parent_death(command: &mut Command) {
     use std::os::unix::process::CommandExt;
-    for (row, told) in [
-        ("unstarted", "the record started is unread"),
-        ("mislabelled", "the record started holds its phase"),
-        ("finished", "the run is unfinished"),
-        ("parent-death", "no parent-death signal"),
-        ("file-size", "File too large"),
+    // SAFETY: the hook runs in the forked child ahead of its exec. It
+    // calls `prctl` with each argument by value; the C library makes one
+    // system call for it, takes no lock and allocates nothing. On failure
+    // the hook builds its `io::Error` from `errno`, which stores the
+    // number inline.
+    unsafe {
+        command.pre_exec(|| {
+            let none: libc::c_ulong = 0;
+            let term = libc::SIGTERM as libc::c_ulong;
+            if libc::prctl(libc::PR_SET_PDEATHSIG, term, none, none, none) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+/// The stand-in's checks of a start are oracles of every case that
+/// reaches a lane. Each row is a start with one check broken, and it ends
+/// with the check's status and words and ahead of the controller's
+/// `ready` file.
+///
+/// - Six rows break a check of the role's own start, behind a lane's
+///   text. `parent-death` sets the signal on the thread that becomes the
+///   role's first thread; a read on the thread the harness starts for
+///   the role case would find 0. `file-size` holds that a write past the
+///   limit fails the role where SIGXFSZ would end it by a signal, which
+///   the supervisor classes as held.
+/// - `selection` starts the role with its words in another order, and
+///   `case` starts an ordinary case in a role's process. A role's process
+///   that ran further cases would start their supervisors, whose lanes
+///   start such a process again.
+/// - `first-word` starts a lane's text with another first word.
+#[test]
+fn a_start_that_breaks_a_check_of_the_stand_in_ends_ahead_of_the_controllers_work() {
+    for (row, status, told) in [
+        ("unrecorded", 101, "the record intent is unread"),
+        ("unstarted", 101, "the record started is unread"),
+        ("mislabelled", 101, "the record started holds its phase"),
+        ("finished", 101, "the run is unfinished"),
+        ("parent-death", 101, "no parent-death signal"),
+        ("file-size", 101, "File too large"),
+        ("selection", 101, "a role's start selects its case alone"),
+        ("case", 101, "a process started at a role makes no case"),
+        ("first-word", 97, ""),
     ] {
-        let case = Case::new(&format!("role-fails-{row}"));
+        let case = Case::new(&format!("stand-in-refuses-{row}"));
         let run = started_run(&case);
-        let mut lane = Command::new("bash");
-        lane.arg(&case.lane)
-            .args(["hardware-lane", "sweep", "--artifacts"])
-            .arg(run.join("artifacts"));
+        let role = |selection: [&str; 4]| {
+            let mut role = Command::new(std::env::current_exe().unwrap());
+            role.args(selection).env(controller::ROLE, "controller");
+            role
+        };
+        let mut start = Command::new("bash");
+        start.arg(&case.lane).arg("hardware-lane");
         match row {
+            "unrecorded" => fs::remove_file(run.join("intent")).unwrap(),
             "unstarted" => fs::remove_file(run.join("started")).unwrap(),
             "mislabelled" => {
                 let record = json!({"record": {"phase": "intent"}});
                 fs::write(run.join("started"), record.to_string()).unwrap();
             }
             "finished" => fs::write(run.join("finished"), "").unwrap(),
-            "parent-death" => {
-                // SAFETY: the hook runs in the forked child ahead of its
-                // exec. It calls `prctl` with each argument by value; the
-                // C library makes one system call for it, takes no lock
-                // and allocates nothing. On failure the hook builds its
-                // `io::Error` from `errno`, which stores the number
-                // inline.
-                unsafe {
-                    lane.pre_exec(|| {
-                        let none: libc::c_ulong = 0;
-                        let term = libc::SIGTERM as libc::c_ulong;
-                        if libc::prctl(libc::PR_SET_PDEATHSIG, term, none, none, none) != 0 {
-                            return Err(std::io::Error::last_os_error());
-                        }
-                        Ok(())
-                    });
-                }
+            "parent-death" => request_parent_death(&mut start),
+            "file-size" => review::limit_file_size(&mut start, 1, 65_536),
+            "selection" => {
+                start = role(["--nocapture", "--exact", controller::CONTROLLER, "--"]);
             }
-            _ => review::limit_file_size(&mut lane, 1, 65_536),
+            "case" => {
+                let ordinary = "additional::sweep_argv_and_environment_are_exact";
+                start = role(["--exact", ordinary, "--nocapture", "--"]);
+            }
+            "first-word" => {
+                start = Command::new("bash");
+                start.arg(&case.lane);
+            }
+            other => panic!("the row {other} breaks no check"),
         }
-        let output = lane.output().unwrap();
+        start
+            .args(["sweep", "--artifacts"])
+            .arg(run.join("artifacts"));
+        let output = start.output().unwrap();
         let errors = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(101), "{row}: {errors}");
+        assert_eq!(output.status.code(), Some(status), "{row}: {errors}");
         assert!(errors.contains(told), "{row}: {errors}");
         assert!(!run.join("ready").exists(), "{row}");
     }
