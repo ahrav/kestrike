@@ -1728,23 +1728,9 @@ fn s3_nominated(fleet: &Fleet<'_>) -> bool {
     (fleet.nominated.iter()).any(|(_, _, witness, _)| witness.shard == shard)
 }
 
-/// The race of the held process's own rerun against the standby's takeover: s3's volume stalls with the control plane
-/// reporting it healthy, H3's restart ends `Exit::Held`, and H0 is nominated. In the round the witness reaches H0's
-/// queue the stall clears and H3's held process runs its next incarnation. The race ends with one winner in either
-/// order. Takeover first: H0's compare-and-swap commits at the record version the witness names, H0 serves s3, and H3's
-/// rerun finds the record naming another owner and runs no restart. Rerun first: H3's restart bumps `E` and serves s3,
-/// and H0's takeover finds the record past the witness's target and writes nothing. Each order commits exactly one
-/// owner change or bump over the version both read, and the winner's tenure, which serves over the cleared volume,
-/// closes the stall's window. In either order every exit the serving duties name is one the
-/// scenario scripts, and every verdict the stall scenario judges passes. The stall clears in the round of the race,
-/// so each order stops short of the stall scenario's credit, and its credit names the first situation it lacks: the
-/// device-failure hold with the takeover first, where H0 takes s3 over on a device that completes its commands, and
-/// the stalled shard's takeover with the rerun first, where H3 keeps s3. Each order runs its control: the loser's
-/// write committed beside the winner's at the version both read, one more owner at the winner's attempt, fails the
-/// one-owner rule by name. The fast tier runs the takeover-first order; the scheduled case runs the rerun-first
-/// order.
 #[test]
-fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_to_one_winner_in_either_order() {
+fn a_held_owner_s_rerun_wins_the_race_against_its_standby_s_takeover_in_either_order_while_no_fence_marks_the_owner()
+ {
     let two = "two hosts own one attempt of a shard";
     assert_eq!(two, oracles::TWO_OWNERS);
     a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(false);
@@ -1768,6 +1754,9 @@ fn loser_beside_winner(report: &Report, loser: u64) -> Verdict {
 /// The checks of the test above with the held process's rerun ordered first (`rerun_first`) or second, and the
 /// order's control.
 pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_first: bool) {
+    let race = "H0's takeover acquires a tenure only once the fence's mark of H3's entry stands; no committed version \
+                of s3's volume record holds that mark, so each period of H0 ends Stopped with no device command and \
+                H3's rerun bumps E over the version the witness names and serves s3, in either order";
     let mut script = Scenario::Stall.episodes(false);
     script.push(super::faults::Episode {
         trigger: super::faults::Trigger::When(s3_nominated),
@@ -1779,14 +1768,14 @@ pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_firs
         let report = super::host_tests::scripted_with(&Config::stall(1), script, rerun_first);
         let versions = history(&report, S3);
         let last = versions.last().unwrap();
-        let (winner, loser) = match rerun_first {
-            false => (H0, H3),
-            true => (H3, H0),
-        };
-        assert_eq!(last.owner.get(), winner, "rerun first {rerun_first}");
+        assert_eq!(last.owner.get(), H3, "{race}: rerun first {rerun_first}");
+        assert!(
+            versions.iter().all(|version| version.owner.get() == H3),
+            "{race}: rerun first {rerun_first}: {versions:?}"
+        );
         let recoveries = &report.shards[FAULTED].recoveries;
         let served = recoveries.last().unwrap();
-        assert_eq!(served.host.get(), winner, "rerun first {rerun_first}");
+        assert_eq!(served.host.get(), H3, "{race}: rerun first {rerun_first}");
         assert!(
             served
                 .sweep
@@ -1798,10 +1787,33 @@ pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_firs
         assert!(
             after_hold
                 .into_iter()
-                .all(|recovery| recovery.host.get() != loser),
+                .all(|recovery| recovery.host.get() != H0),
             "rerun first {rerun_first}: {recoveries:?}"
         );
-        assert_eq!(moves(&report, S3), usize::from(!rerun_first));
+        assert_eq!(moves(&report, S3), 0, "{race}: rerun first {rerun_first}");
+        let fence: Vec<_> = (report.recon.outcomes.iter())
+            .filter(|row| row.step.shard().get() == S3)
+            .filter(|row| {
+                matches!(
+                    row.step,
+                    Step::End { .. } | Step::Detach { .. } | Step::ReleaseAttach { .. }
+                )
+            })
+            .collect();
+        assert!(
+            fence.is_empty(),
+            "{race}: rerun first {rerun_first}: the loop's fence rows of s3 {fence:?}"
+        );
+        let volume = report.shards[FAULTED].placement.volume;
+        let (_, kept) = (report.evidence.volume_histories.iter())
+            .find(|(of, _)| *of == volume)
+            .expect("s3's volume record");
+        let h3 = crate::failover::records::Host::new(H3).unwrap();
+        assert!(
+            (kept.iter())
+                .all(|(_, record)| record.live(h3).is_some() && record.deposed(h3).is_none()),
+            "{race}: rerun first {rerun_first}: s3's volume record keeps H3's attach live and unmarked: {kept:?}"
+        );
         let attempts: Vec<_> = (report.hosts.takeovers.iter())
             .map(|attempt| (attempt.shard, attempt.host, attempt.refused.as_deref()))
             .collect();
@@ -1812,25 +1824,16 @@ pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_firs
             (1, 0),
             "rerun first {rerun_first}"
         );
-        match rerun_first {
-            // H3's rerun read the record naming H0 and waited.
-            false => assert_eq!(attempts, [(S3, H0, None)]),
-            // H0's period found the record past its witness's target and started no takeover, at each witness
-            // that reached it while H3's load ran, and issued no reservation command.
-            true => {
-                assert!(
-                    !attempts.is_empty()
-                        && attempts.iter().all(|a| *a == (S3, H0, Some("Stopped"))),
-                    "{attempts:?}"
-                );
-                for attempt in &report.hosts.takeovers {
-                    let commands = &attempt.commands;
-                    assert!(
-                        commands.is_empty(),
-                        "H0's reservation commands: {commands:?}"
-                    );
-                }
-            }
+        assert!(
+            !attempts.is_empty() && attempts.iter().all(|a| *a == (S3, H0, Some("Stopped"))),
+            "{race}: rerun first {rerun_first}: {attempts:?}"
+        );
+        for attempt in &report.hosts.takeovers {
+            let commands = &attempt.commands;
+            assert!(
+                commands.is_empty(),
+                "{race}: rerun first {rerun_first}: H0's reservation commands: {commands:?}"
+            );
         }
         // One write commits over the version both read, and none after it: the winner's swap or bump, and no second
         // restart over the winner's serving tenure once the stall's own heal falls due.
@@ -1840,18 +1843,24 @@ pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_firs
             .map(|pair| (pair[1].owner.get(), pair[1].attempts))
             .collect();
         let booted = first.attempts + 1;
+        let named: Vec<(u64, u32)> = (report.hosts.addressed_witnesses.iter())
+            .filter(|(_, _, shard, _)| *shard == S3)
+            .map(|(_, _, _, target)| (target.owner.get(), target.attempts))
+            .collect();
+        assert!(
+            !named.is_empty() && named.iter().all(|target| *target == (H3, booted)),
+            "{race}: rerun first {rerun_first}: every witness names the version H3's rerun bumps: {named:?}"
+        );
         assert_eq!(
             changes,
-            [(H3, booted), (winner, booted + 1)],
-            "rerun first {rerun_first}: H3's boot bump, then the winner's write"
+            [(H3, booted), (H3, booted + 1)],
+            "{race}: rerun first {rerun_first}: H3's boot bump, then its rerun's bump"
         );
         assert_eq!(
             recoveries.len(),
             2,
             "rerun first {rerun_first}: {recoveries:?}"
         );
-        // The winner's tenure serves over the cleared volume and closes the stall's window, H0's takeover as H3's
-        // restart does.
         let windows = &report.volumes.stall_versions;
         assert!(
             matches!(windows[..], [(S3, _, Some(_))]),
@@ -1876,18 +1885,14 @@ pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_firs
                 false => assert_eq!(verdict.rule(), None, "rerun first {rerun_first}: {name}"),
             }
         }
-        let missing = match rerun_first {
-            false => hosts::DEVICE_HOLD,
-            true => hosts::STALLED_TAKEOVER,
-        };
         assert_eq!(
             report.credit(),
-            Verdict::Unrun(missing),
+            Verdict::Unrun(hosts::STALLED_TAKEOVER),
             "rerun first {rerun_first}: {}",
             report.summary()
         );
         assert_eq!(
-            loser_beside_winner(&report, loser).rule(),
+            loser_beside_winner(&report, H0).rule(),
             Some(oracles::TWO_OWNERS),
             "rerun first {rerun_first}"
         );

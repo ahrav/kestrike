@@ -261,8 +261,7 @@ fn impaired_evidence_for_a_down_zone_retains_every_volume_and_provisions_nothing
 
 /// One owner per tenure: H3 crashes and H0 takes s3 over before the zone stops. On return H3's role read of s3 names
 /// it unnamed under a record that names H0, so its incarnation waits and serves nothing, and H0 restarts s3 at the
-/// next attempt. While the zone is down its records take three commits, the loop's `ReleaseAttach` of H3's ended
-/// attach on each of its three shards.
+/// next attempt.
 #[test]
 fn a_returning_host_whose_record_names_another_owner_waits_unnamed_and_serves_nothing() {
     let report = passing(&Config::zone_deposed(1));
@@ -291,8 +290,35 @@ fn a_returning_host_whose_record_names_another_owner_waits_unnamed_and_serves_no
     assert_eq!(hosts, [H3, H0, H0]);
     assert_eq!((zones.down_writes, zones.down_calls), (0, 0));
     assert!(zones.down_ends.is_empty(), "{:?}", zones.down_ends);
-    // The loop releases H3's ended attaches on its three shards while the zone is down.
-    assert_eq!(zones.down_releases, 3);
+    let [Some(crashed), Some(stopped)] = report.hosts.fired[..] else {
+        panic!("H3's crash and the zone's stop: {:?}", report.hosts.fired);
+    };
+    let released: Vec<(u32, u64)> = (report.recon.outcomes.iter())
+        .filter_map(|row| {
+            use crate::failover::zone_loop::plan::Step;
+            match row.step {
+                Step::ReleaseAttach { shard, host } if host.get() == H3 && row.advanced() => {
+                    Some((shard.get(), row.round))
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    let shards: BTreeSet<u32> = released.iter().map(|(shard, _)| *shard).collect();
+    assert!(
+        zones.down_releases == 0
+            && shards == BTreeSet::from([1, 2, 4])
+            && released.iter().all(|(_, round)| *round < stopped),
+        "the loop releases H3's ended attaches on its three shards before the zone stops at round {stopped}: H0's \
+         takeover of s3 waits for the fence's mark of H3's entry, and the zone stops once H0 recovered s3: \
+         {released:?}"
+    );
+    let healed = crashed + super::zones::DEPOSED_DOWN_ROUNDS;
+    assert!(
+        stopped < healed && healed < stopped + super::zones::ZONE_DOWN_ROUNDS,
+        "H3's crash at round {crashed} heals at round {healed}, inside the outage that opens at round {stopped} behind \
+         H0's takeover of s3 and its wait for the fence's mark, so H3 returns with its zone"
+    );
     provisions_nothing(&report);
     other_zone_untouched(&report, 4..=8);
     six_owners_returned_warm(&report);
@@ -959,11 +985,14 @@ fn a_first_admission_is_stamped_with_the_page_counts_at_its_submission() {
     assert_eq!(fleet.admissions, [earlier]);
 }
 
-/// The preflight checks the tenure slots a run allocates: 32 on `az`, 48 on `small` with a reconciler, and a host
-/// scenario with reconcilers on 32 hosts plans 208 and is refused before any draw.
+/// `LIMITS.tenures` caps the run's planned tenure slots.
 #[test]
 fn a_run_is_refused_before_any_draw_when_its_planned_slots_pass_the_limit() {
-    assert_eq!(Config::zone_loss(1).slots(), 32);
+    assert_eq!(
+        Config::zone_loss(1).slots(),
+        42,
+        "az: one slot per owner and standby role, two more per owned shard and one more per member"
+    );
     assert_eq!(Config::settle(1).slots(), 48);
     assert_eq!(Config::host_loss(1).slots(), 12);
     assert_eq!(Config::six(1).slots(), 12);
@@ -1697,10 +1726,70 @@ fn control_a_pair_gone_before_the_owners_poll_fails_the_pair_drop_witness() {
     );
 }
 
-/// The rounds since the hosts started within which the unplanted zone-paused run on root 1 returns its zone and
-/// drops, detaches and marks gone H0's three leftover entries, as
-/// [`a_leftover_entry_deleted_from_its_record_counts_no_reclaim`] asserts.
 const RETURN_HORIZON: u64 = 700;
+
+/// H5 of `az`, which serves as the standby of s3 and s5 alone: its loss leaves every shard's owner in place.
+const H5: u64 = 1006;
+const STANDBY_ONLY: usize = 5;
+const STANDBY_DOWN_ROUNDS: u64 = 80;
+
+/// H5 has restarted, at least `STANDBY_DOWN_ROUNDS + hosts::RESUMED_ROUNDS` rounds have elapsed since its stop, and
+/// every open loss has sent its drawn GETs.
+fn h5_returned(fleet: &Fleet<'_>) -> bool {
+    let sent = fleet.losses.iter().all(|loss| loss.episode.due.is_empty());
+    let h5 = &fleet.hosts[STANDBY_ONLY];
+    let since = h5.stopped + STANDBY_DOWN_ROUNDS + hosts::RESUMED_ROUNDS;
+    sent && h5.up == hosts::Up::Running && h5.boot > 1 && fleet.round >= since
+}
+
+fn standby_lost(fleet: &mut Fleet<'_>) {
+    use super::faults::{Action, Episode, Faults, Trigger};
+    let zone: Vec<usize> = (0..super::topology::Placing::SMALL_PARTITIONS.len()).collect();
+    let script = vec![
+        Episode {
+            trigger: Trigger::When(hosts::booted),
+            scope: vec![STANDBY_ONLY],
+            action: Action::Crash,
+            heal: Some(STANDBY_DOWN_ROUNDS),
+        },
+        Episode {
+            trigger: Trigger::When(h5_returned),
+            scope: zone,
+            action: Action::Crash,
+            heal: Some(zones::ZONE_DOWN_ROUNDS),
+        },
+    ];
+    fleet.faults = Faults::new(script, fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+}
+
+fn list_h5_running<'w>(fleet: &mut Fleet<'_>, live: &mut Live<'w>, slots: &mut Slots<'w>) {
+    use crate::failover::zone_loop::evidence::InstanceState;
+    let moved = |fleet: &Fleet<'_>| {
+        (0..fleet.cells.len()).all(|at| {
+            let record = fleet.record_now(at);
+            record.owner.get() != H5 && record.standby.is_some_and(|host| host.get() != H5)
+        })
+    };
+    let horizon = fleet.horizon;
+    while fleet.hosts[STANDBY_ONLY].up != hosts::Up::Down || !moved(fleet) {
+        fleet.horizon = fleet.round - fleet.host_start;
+        let stopped = fleet.run_hosts(live, slots);
+        assert!(matches!(stopped, Err(Stopped::Stalled(_))), "{stopped:?}");
+    }
+    assert!(
+        fleet.end_due(),
+        "the end of H5's attaches is due; listed running from here, H5's silence reads unknown and never lost (LOST-NEEDS-TWO-CLASSES in failover::zone_loop::evidence), so its attaches stay live outside every role until zone 1 stops and the listing shows H5 stopped"
+    );
+    fleet.list_instance(STANDBY_ONLY, InstanceState::Running);
+    fleet.horizon = horizon;
+}
+
+#[derive(Clone, Copy)]
+enum Script {
+    Scenario,
+    StandbyLost,
+}
 
 /// What a serving duty's store writes to a leftover entry's active volume record before another writer's rewrite.
 #[derive(Clone, Copy)]
@@ -1720,6 +1809,7 @@ enum DutyWrite {
 /// store, a writer that is no serving duty.
 fn rewritten_after_the_host_loop(
     plant: Option<Plant>,
+    script: Script,
     duty: DutyWrite,
     rewrite: fn(&mut crate::failover::records::VolumeRecord, crate::failover::records::Host),
 ) -> Report {
@@ -1732,9 +1822,15 @@ fn rewritten_after_the_host_loop(
         None => Config::zone_paused(1),
     };
     let mut draws = Draws::record(config.root);
-    let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    if let Script::StandbyLost = script {
+        standby_lost(&mut fleet);
+    }
     let _inline = Inline::set();
     let report = fleet.play_script_with(draws, |fleet, live, slots| {
+        if let Script::StandbyLost = script {
+            list_h5_running(fleet, live, slots);
+        }
         fleet.horizon = RETURN_HORIZON;
         match fleet.run_hosts(live, slots) {
             Ok(()) | Err(Stopped::Stalled(_)) => {}
@@ -1821,6 +1917,7 @@ fn rewritten_after_the_host_loop(
 fn control_pairs_a_writer_other_than_the_duties_removes_fail_the_pair_drop_witness() {
     let report = rewritten_after_the_host_loop(
         Some(Plant::ListingWithheld),
+        Script::Scenario,
         DutyWrite::None,
         |volume, host| {
             volume.pairs.retain(|pair| pair.host != host);
@@ -1846,6 +1943,7 @@ fn control_pairs_a_writer_other_than_the_duties_removes_fail_the_pair_drop_witne
 fn control_pairs_a_writer_removes_after_a_duties_refused_drop_fail_the_pair_drop_witness() {
     let report = rewritten_after_the_host_loop(
         Some(Plant::ListingWithheld),
+        Script::Scenario,
         DutyWrite::RefusedDrop,
         |volume, host| {
             volume.pairs.retain(|pair| pair.host != host);
@@ -1873,6 +1971,7 @@ fn control_pairs_a_writer_removes_beside_a_duties_drop_of_another_pair_fail_the_
 {
     let report = rewritten_after_the_host_loop(
         Some(Plant::ListingWithheld),
+        Script::Scenario,
         DutyWrite::DropOfASecondPair,
         |volume, host| volume.pairs.retain(|pair| pair.host != host),
     );
@@ -1888,20 +1987,81 @@ fn control_pairs_a_writer_removes_beside_a_duties_drop_of_another_pair_fail_the_
     );
 }
 
-/// A leftover entry is reclaimed when its record's latest entry of its host is a `Gone` event. After the unplanted
-/// run's reclaims a writer deletes every entry of H0 from each of the three records, so no record holds a `Gone`
-/// event of H0 and no entry counts reclaimed, while the pairs stay dropped and the instances detached.
+/// [`Fleet::reclaims`] requires a `Gone` event for the leftover host in the shard's volume record to credit a reclaim.
 #[test]
 fn a_leftover_entry_deleted_from_its_record_counts_no_reclaim() {
-    let report = rewritten_after_the_host_loop(None, DutyWrite::None, |volume, host| {
-        volume.events.retain(|event| event.host != host);
-    });
+    let report = rewritten_after_the_host_loop(
+        None,
+        Script::StandbyLost,
+        DutyWrite::None,
+        |volume, host| volume.events.retain(|event| event.host != host),
+    );
     let zones = &report.zones;
     assert_eq!(
-        (zones.leftover.len(), zones.dropped, zones.detached),
-        (3, 3, 3)
+        (report.hosts.nominations, report.takeovers),
+        (0, 0),
+        "H5, the standby of s3 and s5, owns no shard: its loss brings no nomination and so no takeover fence"
     );
-    assert_eq!(zones.reclaimed, 0, "{}", report.summary());
+    assert_eq!(
+        zones.leftover,
+        [(3, H5), (5, H5)],
+        "H5's attaches of s3 and s5 stand as leftover entries when zone 1 stops, and the standby-loss run returns zone 1 and drops, detaches and marks them gone inside RETURN_HORIZON"
+    );
+    assert_eq!((zones.dropped, zones.detached), (2, 2));
+    assert_eq!(
+        zones.reclaimed,
+        0,
+        "after the reclaims a writer deletes every entry of H5 from both records, so no record holds a Gone event of H5 and no entry counts reclaimed, while the pairs stay dropped and the instances detached: {}",
+        report.summary()
+    );
+}
+
+/// The standby's first nomination sets the earliest round for the fence's `End` of H0's attach.
+#[test]
+fn the_fence_ends_a_paused_owners_attach_at_its_standbys_nomination_before_any_leftover_end() {
+    use crate::failover::zone_loop::plan::Step;
+    let report = run_shared(&Config::zone_paused(1)).expect("a run inside the limits");
+    let stopped = report.hosts.fired[1].expect("zone 1's stop");
+    let advanced = |shard: u32, mark: bool| -> Vec<u64> {
+        let rows = report.recon.outcomes.iter().filter(|row| row.advanced());
+        let of_h0 = rows.filter(|row| match row.step {
+            Step::End { shard: of, host } => !mark && (of.get(), host.get()) == (shard, H0),
+            Step::ReleaseAttach { shard: of, host } => {
+                mark && (of.get(), host.get()) == (shard, H0)
+            }
+            _ => false,
+        });
+        of_h0.map(|row| row.round).collect()
+    };
+    for shard in [1, 2, 3] {
+        let witnesses = report.hosts.addressed_witnesses.iter();
+        let mut of_h0 =
+            witnesses.filter(|witness| witness.2 == shard && witness.3.owner.get() == H0);
+        let nominated = of_h0.next().map(|witness| witness.0);
+        let ended = advanced(shard, false);
+        let marked = advanced(shard, true).first().copied();
+        let mut acquired = (report.hosts.takeovers.iter())
+            .filter(|attempt| attempt.shard == shard && attempt.refused.is_none());
+        let acquired = acquired.next().map(|attempt| attempt.round);
+        let order = (nominated, ended.as_slice(), marked, acquired);
+        assert!(
+            matches!(order, (Some(nominated), &[ended], Some(marked), Some(acquired))
+                if nominated <= ended && ended < marked && marked < acquired && acquired < stopped),
+            "shard {shard}: H0 pauses and the standby nominates; the first nomination of H0's tenure, the fence's one End of H0's attach, its ReleaseAttach mark and the successor's acquired takeover stand in that order, ahead of zone 1's stop at round {stopped}: {order:?}"
+        );
+    }
+    let zones = &report.zones;
+    assert_eq!(
+        (
+            zones.leftover.len(),
+            zones.down_ends.len(),
+            zones.end_ticks.len(),
+            zones.reclaimed
+        ),
+        (0, 0, 0, 0),
+        "the fence ended and marked H0's attaches before zone 1 stopped, so the outage holds no leftover entry, no end and no reclaim of them: {:?}",
+        zones.leftover
+    );
 }
 
 /// The restart queue of root 15's drawn zone loss: H0, H2 and H4 of zone 1 stop and return, five of
