@@ -2419,7 +2419,7 @@ impl Host {
     /// entry's lookups are walked from it, while the read starts at `base`
     /// as spelled. Either judgment therefore answers only where `base` as
     /// spelled and that name are one directory when the entry is judged:
-    /// [one `statx`](Self::base_mount) on each gives the same [`Place`],
+    /// [one `statx`](Self::base_place) on each gives the same [`Place`],
     /// whose mount ID and inode the kernel must report. A base that names
     /// another directory, as a link does once it leads elsewhere, and a
     /// directory whose mount ID or inode the kernel does not report count
@@ -2484,7 +2484,7 @@ impl Host {
         // judgment answers for the read only where the two are one
         // directory now. A base that names another directory, and an
         // identity the kernel does not report, count as covered.
-        let Some((spelled, rooted)) = self.base_mount(base) else {
+        let Some((spelled, rooted)) = self.base_place(base) else {
             return true;
         };
         if place_of(&real) != Some(spelled) {
@@ -2630,8 +2630,8 @@ impl Host {
     /// reads. The comparison therefore assumes that no mount was released
     /// and another placed at its ID in between.
     fn mounted_at(&self, mounts: &Mounts<'_>, base: &Path, own: &str) -> Option<PathBuf> {
-        let (_, rooted) = self.base_mount(base)?;
-        Self::mounted_from(mounts, rooted?, own)
+        let id = self.base_mount(base)?;
+        Self::mounted_from(mounts, id, own)
     }
 
     /// [`mounted_at`](Self::mounted_at) for the mount whose ID is `id`: the
@@ -2646,25 +2646,41 @@ impl Host {
         Some(at.strip_prefix("/").unwrap_or(&at).to_owned())
     }
 
-    /// What one `statx` on `base` as spelled tells of the directory a read
-    /// through `base` starts at: its [`Place`], and the ID of the mount
-    /// whose root it is, the mount ID [`stands_on`](Self::stands_on) holds
-    /// a record's ID against, by the [mount-root attribute](mount_root).
-    /// Both come from one record, so the mount is the one the directory of
-    /// that place is the root of. `None` where the call fails or reports no
-    /// mount ID or no inode. The ID is `None` where the call does not
-    /// report the attribute, and where `base` is a plain directory inside
-    /// its mount.
-    fn base_mount(&self, base: &Path) -> Option<(Place, Option<u64>)> {
-        let spelled = CString::new(base.as_os_str().as_bytes()).ok()?;
-        let found = mount_id(libc::AT_FDCWD, &spelled, 0)?;
-        let place = Place::read(&found).ok()?;
+    /// The ID of the mount whose root `base` as spelled is, the mount a
+    /// read through `base` starts on: one `statx` on that spelling, which
+    /// gives the mount ID [`stands_on`](Self::stands_on) holds a record's
+    /// ID against and the [mount-root attribute](mount_root). `None` where
+    /// the call fails or reports no mount ID, where it does not report the
+    /// attribute, and where `base` is a plain directory inside its mount.
+    fn base_mount(&self, base: &Path) -> Option<u64> {
         // A fixture makes no mount, so a case's plant at a base states
         // both: the ID of a mount, and that the base is its root.
         #[cfg(test)]
         if self.file_nodes || self.root != Path::new("/") {
-            let planted = fs::read_to_string(base.join(PLANTED_BASE)).ok();
-            return Some((place, planted.and_then(|id| id.trim_end().parse().ok())));
+            let planted = fs::read_to_string(base.join(PLANTED_BASE)).ok()?;
+            return planted.trim_end().parse().ok();
+        }
+        let spelled = CString::new(base.as_os_str().as_bytes()).ok()?;
+        mount_id(libc::AT_FDCWD, &spelled, 0).and_then(|found| mount_root(&found))
+    }
+
+    /// What one `statx` on `base` as spelled tells [`covered`](Self::covered)
+    /// of the directory a read through `base` starts at: its [`Place`], and
+    /// the ID of the mount whose root it is, as
+    /// [`base_mount`](Self::base_mount) reads it. Both come from one record,
+    /// so the mount is the one the directory of that place is the root of.
+    /// `None` where the call fails or reports no mount ID or no inode: the
+    /// directory judgment needs the whole place, where the mount's ID alone
+    /// serves `base_mount`.
+    fn base_place(&self, base: &Path) -> Option<(Place, Option<u64>)> {
+        let spelled = CString::new(base.as_os_str().as_bytes()).ok()?;
+        let found = mount_id(libc::AT_FDCWD, &spelled, 0)?;
+        let place = Place::read(&found).ok()?;
+        // A fixture makes no mount: the place is its directory's own, and
+        // the mount is the one a case plants at the base.
+        #[cfg(test)]
+        if self.file_nodes || self.root != Path::new("/") {
+            return Some((place, self.base_mount(base)));
         }
         Some((place, mount_root(&found)))
     }
@@ -3342,7 +3358,9 @@ fn beneath(root: &File, at: &Path) -> io::Result<File> {
 
 /// The `statx` record of `path`, taken from `at`, where the kernel reports
 /// the file's mount ID. The call asks for the inode beside it, which a
-/// [`Place`] read from the record needs.
+/// [`Place`] read from the record needs. In a unit-test build the record
+/// loses the mask bits a case withholds on its own thread, as a held
+/// directory's does, and stands for a kernel that does not report them.
 fn mount_id(at: RawFd, path: &CStr, flags: libc::c_int) -> Option<libc::statx> {
     let mut found = MaybeUninit::<libc::statx>::zeroed();
     // SAFETY: `path` is NUL-terminated and `found` is writable for one
@@ -3362,6 +3380,12 @@ fn mount_id(at: RawFd, path: &CStr, flags: libc::c_int) -> Option<libc::statx> {
     // SAFETY: the record is plain integers and every byte of it is
     // initialized to zero ahead of the call.
     let found = unsafe { found.assume_init() };
+    #[cfg(test)]
+    let found = {
+        let mut found = found;
+        found.stx_mask &= !super::held_directory::UNREPORTED.get();
+        found
+    };
     (found.stx_mask & libc::STATX_MNT_ID != 0).then_some(found)
 }
 

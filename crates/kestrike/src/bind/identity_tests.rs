@@ -9546,6 +9546,50 @@ fn a_mount_in_a_process_directory_covers_from_the_place_the_table_names_the_proc
     }
 }
 
+/// A `statx` record that reports the mount ID and the root attribute and no inode still names the mount whose root
+/// a base is, and gives no place for the base's directory. The scan of the process directories takes its second
+/// place from that mount alone, so under such a record it still sees a mount in a process's directory that the
+/// table names from the mount's place. The cover rule holds the directory it walks from to the base as spelled by
+/// mount ID and inode, so under the same record it counts an entry as covered. The case withholds the inode on its
+/// own thread; with every field reported the entry reads and the scan answers the same.
+#[test]
+fn a_record_with_no_inode_keeps_the_mount_s_place_for_the_process_scan_and_covers_an_entry() {
+    let fixture = respelled();
+    let host = &fixture.host;
+    let planted = super::identity::PLANTED_BASE;
+    fs::write(host.sys.join(planted), "21\n").unwrap();
+    fs::write(host.proc.join(planted), "22\n").unwrap();
+    let boot = host.proc.join("sys/kernel/random/boot_id");
+    let read = |rows: &str| {
+        fixture.table(&format!(
+            "{RESPELLED_ROOT}{RESPELLED_SYS}{RESPELLED_PROC}{rows}"
+        ));
+        let text = host.mount_table().unwrap();
+        let mounts = super::identity::Mounts::of(&text, host);
+        let mounts = mounts.expect("premise: the table's check passes");
+        let shown = host.shown(&mounts, &boot).map(drop);
+        (
+            host.process_covered(&mounts),
+            shown.map_err(|error| error.kind()),
+        )
+    };
+    let inside = "24 22 0:40 / /host/proc/4242/fd rw - tmpfs tmpfs rw\n";
+    assert_eq!(
+        (read(""), read(inside)),
+        ((false, Ok(())), (true, Ok(()))),
+        "control: every field reported, no mount below proc and a mount at a descriptor table"
+    );
+    super::held_directory::UNREPORTED.set(libc::STATX_INO);
+    let unreported = (read(""), read(inside));
+    super::held_directory::UNREPORTED.set(0);
+    let covered = Err(io::ErrorKind::Other);
+    assert_eq!(
+        unreported,
+        ((false, covered), (true, covered)),
+        "the inode not reported, no mount below proc and a mount at a descriptor table"
+    );
+}
+
 /// The in-use check refuses a controller where a mount covers a process's directory below a `proc` mount the table
 /// names under another spelling than the base's canonical name: the cover test refuses it under its own label,
 /// ahead of the process readings. The control row is the same table without that mount, which the check passes.
