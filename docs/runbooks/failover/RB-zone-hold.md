@@ -54,15 +54,9 @@ hold.
   `failover/zone_loop/directory.rs`; [the reconciler guide](../../agents/reconciler.md#directory-file) lists the
   file's fields), so the reason of a hold stands in the Evidence of the run that set the hold: read the reason
   there, and where no evidence names one, record that. A run is one execution of this runbook by itself, or of
-  the runbook that sets or clears the hold through this step. The run that set a hold is the run whose Evidence
-  records the latest change of the flag, by the directory `version` that each change raised, where that record
-  reads the hold's value as read `false` and its `version` stands at or below the `version` that the file
-  reads under the lock. A rollback's write is such a change; an edit that the loop refused
-  and that was restored is none. Where the latest recorded change is a clear, where a recorded change stands
-  above the file's current `version`, where the locked file is not shown to follow that change in the same
-  directory history, where any later `version` through the file's current `version` stands in no Evidence as
-  an edit that left `zone_hold` as it was, where no Evidence records a change, or where the search of the
-  earlier runs' Evidence fails, no evidence names the reason of the hold now read: record that. A run changes the flag only
+  the runbook that sets or clears the hold through this step. For a hold read under the lock, name a run as setter
+  only if the runs' Evidence links its admitted set from `false` to this file without a later admitted clear
+  and records no flag change above this `version`; otherwise record the reason as unknown. A run changes the flag only
   where the value read is the opposite of the value it sets, and writes nothing otherwise. A hold that already
   reads `true` when the run begins is an inherited hold: another run set it, for that run's reason. A hold that
   this run itself set, at its start or behind another run's clear, is its own and not inherited, while this run
@@ -86,7 +80,14 @@ hold.
   restored leaves nothing to return. A run
   that found the hold inherited and wrote nothing returns nothing: the hold stays set, and so does a hold that
   another run set since.
-- **Evidence:** both versions, and the three things the Action records. A run that sets the hold records its
+- **Evidence:** both versions, and the three things the Action records. For each write through this step, including
+  a rollback, keep the compared versions and what the comparison showed, without key material. Record the document
+  showing the written `directory_version` and `holds.operator` if seen, and any refusal; mark an unproved outcome
+  unknown. On refusal record the attempted version and the refusal tick and journal check as available. If the
+  previous content was not restored, record that. For a restore, link those records to its recorded new version.
+  Keep the document showing the restored version and flag, or record whether the reads exclude its admission
+  or leave it unknown. Record whether the reads from the attempt through the restore rule out admission of the
+  attempted edit. A run that sets the hold records its
   own reason here, where a later run reads it as the hold's reason. A run that clears an inherited hold records
   what showed that the reason's event had ended.
 
@@ -99,8 +100,9 @@ hold.
   at each review, whoever set the hold (step 1): the run that set an inherited hold can clear it, and a hold
   that another run changed since is inherited, whatever this run recorded. Where it
   reads false while this run still needs the hold, run step 1 again: where its read under the lock still shows
-  `false`, it sets the hold as this run's own, and where another run set the hold meanwhile, it writes nothing
-  and the hold is inherited again. A row prints `need` only in state `Enrolling`, and
+  `false`, it sets the hold as this run's own once that set is admitted. Where the locked read is `true`,
+  it writes nothing, and the hold is inherited unless step 1 still finds
+  this run as the run that set it. A row prints `need` only in state `Enrolling`, and
   the hold adds no blocker to a row it stops. `fresh-held-operator` counts a fresh need whatever the state of its
   row (`need_of` in `failover/zone_loop/plan.rs`), so read each of these rows:
   - `Enrolling` rows print the need (`Standby` or `Fresh`). The hold stops a row in phase `Unreserved` whose

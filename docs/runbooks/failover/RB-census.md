@@ -5,7 +5,7 @@
 | Owner | `{runbook_owner}` |
 | Revision | 23 |
 | Status | DRAFT |
-| Outcome | A shard that needs only a standby keeps serving without one, in a named state. A shard with a fresh need, whose owner was lost, has no serving owner until the census admits a fresh host for it: that outage is the expected reading and no part of a met outcome. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
+| Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would remove a census entry by hand or edit the census record. |
@@ -102,7 +102,27 @@
   So take the entry from a report observed to advance when the step decides: read the host's report twice then, two
   sealing periods apart (`report_period_us` in the reconciler's configuration), and take the entry from the
   later read where it shows the same `writer.boot` as the earlier one and a `sequence` higher than any already
-  read for that host and boot in this pass. This orders the seals; it does not date them to the read interval. A read that
+  read for that host and boot in this pass. This orders the seals; it does not date them to the read interval.
+  For the first round and the pending round, qualify the spaced pair once per owner host and use the later read
+  for that host's shards in that round. Keep the high-water per host and boot; do not reuse an earlier round's pair.
+  Share the extra first-round read where due.
+  After the deciding report read, on the first pair as on a retry, refresh each shard separately: reread the
+  shard record and the record of the active volume it names, both strongly consistent, and reread the row as below.
+  Match the writer host, shard, active volume and `(g, 2E)` against the reread shard record. If the writer is
+  not the owner now named, regroup under that owner: use its qualified report for this round followed by the
+  refresh. Without such a report a required check stays pending within the same per-shard bound.
+  Before judging service or nonservice, identify the deciding report by writer host, boot and sequence. For its
+  host verdict on a nonretired host with usable instance evidence and a stamped advance, the loop compares time
+  since the last such stamp at intake with its fresh window (`report_period_us` times `fresh_periods`).
+  That window is not a census limit on time since seal or sampling.
+  A trusted elapsed-time bound would have to cover the time from seal or sampling to decision, including delay
+  before intake. The writer's wall stamp, a recent poll or a recent receipt alone does not give that bound.
+  This check's maximum age and the viewer read that bounds the age are unspecified: the shared stops for an
+  unknown threshold and viewer apply. Record what was read. With those prerequisites supplied, if recency is
+  unverified for that report or any entry judged, keep a required check pending. If still pending at the bound,
+  it closes as pending without a pass or RB-blocker. A pass is a matched snapshot, not a guarantee that ownership
+  or read admission stays as read.
+  A read that
   shows another `writer.boot` is no advance by itself: a boot is a nonce with no order, and `sequence` starts
   again with each boot. Begin the comparison again from that read, and take no entry from a boot that an
   earlier read of this pass showed before another boot. Where the first pair of reads shows no advance, read the
@@ -114,8 +134,10 @@
   tenure of the shard beside it, on another volume, and that entry can still read `serving` (the `stale-serving`
   row of [RB-route-ownership](RB-route-ownership.md)); it does not show that the record's owner serves. A
   report from the recorded owner whose entry for the shard and active volume stands above the tenure read
-  before it does not show a missing entry: read the shard record again, and take the entry at the owner and
-  active volume it now names. Judge it only at the tenure it now names; an entry still above that tenure
+  before it does not show a missing entry: read the shard record again, the record of the active
+  volume it now names even if the volume is unchanged, and the row. Apply the target rule below and take
+  the need again for a shard still in scope. Use the reread owner's report and take the entry at the active volume
+  the shard record now names. Judge it only at the tenure it now names; an entry still above that tenure
   leaves the serving check undecided.
   An entry below the record's tenure is of an earlier tenure: read a later report, and where the entry of
   the then-named owner and active volume stays below, that report holds no entry at that volume and tenure. Where the
@@ -123,9 +145,18 @@
   not serving. Where that entry reads `serving` with `entries.withheld` true, or with a label in
   `entries.refusal`, it has not passed the check: whether the owner serves stays pending until a later report
   reads `entries.withheld` false and `entries.refusal` null. With each later report read the shard record
-  again, and the record of the active volume that it names then. Read the row again: where it still reads
+  again, and the record of the active volume that it names then. Read the row again.
+  Even on an unreadable or nonadvancing report, refresh those records and the row before using the need to close
+  a check.
+  Where a usable row no longer reads `CensusFull`, record the reads, state and blocker. End this shard's census
+  check without a pass and follow the route for its state and blocker where one is named. A missing or `Unobserved`
+  row does not show that exit. If the row or a required record is unusable, leave the check unverified; do not
+  substitute an earlier need or record. The decoder stop still applies. With usable reads, where the row still reads
   `CensusFull`, take its printed need for `Enrolling`, or a `NoCandidate` row's need as far as the two
-  records give it. Take the entry at the owner, active volume and tenure that the record names then,
+  records give it. Use this need for the fresh exception and the Deviation; record it as undecided if the
+  current reads leave it so. For a required check, an entry still above the reread tenure is pending. If the
+  check is still pending at the bound, it closes as pending, without a pass or RB-blocker.
+  Take the entry at the owner, active volume and tenure that the record names then,
   by the rule above for an entry above or below that tenure, and judge all three fields of the check on that
   entry. The wait ends as a pass only on an entry that passes the whole check. An entry that then reads
   another state, or a report that then holds no entry at that volume and tenure, reads the owner as not
@@ -149,9 +180,9 @@
   entry: record it apart from the check, which it neither passes nor fails.
 - **Expected invariant:** a full census changes no owner. A shard that needs only a standby runs without one and
   its exposure clock runs (`no-standby-past-target` after `standby_target_us`, 600 s); a shard with a fresh need has
-  a lost owner and no serving owner until a fresh host takes over.
-- **Timeout:** none for the first reads. The later reads of a pending owner entry end by the bound that the
-  Action states; if the shard is still pending, the pass closes for it as pending.
+  an owner the loop counts as lost. That need does not show whether an owner serves the shard.
+- **Timeout:** none for the first reads. The Action bounds the number of later reads of a pending owner entry,
+  not the time they take; if the shard is still pending after those reads, the pass closes for it as pending.
 - **Deviation:** an owner does not serve and the shard's need is not fresh: open [RB-blocker](RB-blocker.md). A
   row the records leave undecided between the two needs is recorded undecided, as that guide's row states; it
   shows no fresh need, so where its owner does not serve, open [RB-blocker](RB-blocker.md) for it as well. An
