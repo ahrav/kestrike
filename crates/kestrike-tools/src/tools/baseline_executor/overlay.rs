@@ -4,8 +4,9 @@
 //! module. It then holds the tree to four checks: the tree's commit, the one changed file with its one
 //! added line, the tree's status with its ignored entries, and each file of the module as `head`'s
 //! blob. A tree that passes is the start commit with the overlay and nothing else, as the checkout's
-//! own Git reads it. Each Git of these reads starts with the hooks' path at `/dev/null` and with no
-//! optional lock (`environment::children`), so a read that refreshes the tree's index runs no hook of
+//! own Git reads it. Each Git of these reads starts with the hooks' path at `/dev/null`, as a
+//! configuration value of its environment, and with no optional lock (`environment::children`), so
+//! under a Git that reads such a value a read that refreshes the tree's index runs no hook of
 //! the checkout's hooks' directory in the tree behind the entries it has collected. Two things inside
 //! the checkout stay the operator's: a checkout filter that the
 //! checkout's configuration and attributes name converts tracked files at the worktree's making, and
@@ -163,9 +164,9 @@ pub(super) fn checked(
 /// `laid` makes `tree` as a worktree of the checkout at `top`, at the kind's start commit, lays the
 /// overlay of `head` over it and holds the tree to the four checks of [`checked`]. `tree` names no
 /// entry, which the caller has read. The worktree is made with the hooks' path at `/dev/null` on
-/// Git's command line, beside the same value in the environment of every child, so no hook of the
-/// checkout or of the caller runs at its checkout and writes into the tree, also under a Git that
-/// reads no configuration value from its environment.
+/// Git's command line, beside the same value in the environment of every child, so no hook of a
+/// hooks' directory, the checkout's or the caller's, runs at its checkout and writes into the tree,
+/// also under a Git that reads no configuration value from its environment.
 ///
 /// # Errors
 ///
