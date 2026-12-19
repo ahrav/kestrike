@@ -48,7 +48,11 @@
 //!   the range is still with a driver the arming ends ahead of the read, since that write may land behind
 //!   it, and while a landed write's completion is outstanding a later write over its range is refused as
 //!   behind a full queue, ahead of the driver and of any line, so the two images the trip record states
-//!   are the range's content ahead of the held write and that write's own bytes.
+//!   are the range's content ahead of the held write and that write's own bytes. For a landed hold the
+//!   trip record states as well, from that same read at the hold, the digest of each shorter length of
+//!   each piece of the range, at every multiple of a sector below the piece's length
+//!   ([`Trip::prefixes`]): a completed write shorter than the held piece is so held to what the range
+//!   held at the hold, at its own length.
 //! - TRIP-BEHIND-HOLD: Once the hold stands the wrapper appends the hold's line, publishes `cell-trip`
 //!   as a record whose publish is confirmed, and calls the hold's park, in that order. The publish makes
 //!   the entry `cell-trip-pending` durable, its file and its directory's entry, replaces `cell-trip` in
@@ -672,7 +676,18 @@ struct Probe {
 /// The name of the trip record in the state directory.
 pub(crate) const TRIP: &str = "cell-trip";
 /// The form of the trip record.
-const TRIP_FORM: u64 = 1;
+const TRIP_FORM: u64 = 2;
+/// Device commands address whole sectors ([`DeviceRange::new`]).
+pub(crate) const SHORTEST_PIECE: usize = crate::storage::SECTOR;
+
+/// For a landed hold, `sha256` covers the first `len` bytes read at the hold from the piece that begins
+/// `offset` bytes into the held range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Prefix {
+    pub(crate) offset: u64,
+    pub(crate) len: u32,
+    pub(crate) sha256: String,
+}
 
 /// The trip record: the one line that states a hold that stands. It names the tenure as the header of that
 /// tenure's writes record does, so a reader holds the two records to each other by their members.
@@ -688,12 +703,20 @@ pub(crate) struct Trip {
     /// driver gave them, and one for each piece of the write's own bytes.
     pub(crate) old: Vec<String>,
     pub(crate) new: Vec<String>,
+    /// For a landed hold, `prefixes` stores a digest for each shorter prefix of each piece read at the
+    /// hold. For a kept hold, `prefixes` stays empty because the medium retains the range's contents.
+    pub(crate) prefixes: Vec<Prefix>,
 }
 
 impl Trip {
     pub(crate) fn line(&self) -> String {
         let (authority, coverage) = Composition::Cache { named: None }.words();
         let of = &self.of;
+        let prefix = |prefix: &Prefix| {
+            let (offset, len) = (prefix.offset, prefix.len);
+            json!({ "offset": offset, "len": len, "sha256": prefix.sha256 })
+        };
+        let prefixes: Vec<Value> = self.prefixes.iter().map(prefix).collect();
         let value = json!({
             "record": TRIP,
             "form": TRIP_FORM,
@@ -709,8 +732,31 @@ impl Trip {
             "len": self.len,
             "old": self.old,
             "new": self.new,
+            "prefixes": prefixes,
         });
         format!("{value}\n")
+    }
+
+    /// Each `(offset, len)` identifies a piece prefix recorded for a landed hold of `held` bytes. Each
+    /// piece contributes one prefix for each positive multiple of [`SHORTEST_PIECE`] strictly below its
+    /// length. `places` orders prefixes by increasing `offset`, then by increasing `len`.
+    fn places(held: usize) -> impl Iterator<Item = (usize, usize)> {
+        (0..held).step_by(PIECE).flat_map(move |offset| {
+            let piece = (held - offset).min(PIECE);
+            let shorter = (SHORTEST_PIECE..piece).step_by(SHORTEST_PIECE);
+            shorter.map(move |len| (offset, len))
+        })
+    }
+
+    /// `bytes` must contain the held range as read at the hold. `prefixes` returns one [`Prefix`] for each
+    /// place of [`Trip::places`], in that order.
+    pub(crate) fn prefixes(bytes: &[u8]) -> Vec<Prefix> {
+        let digest = |(offset, len): (usize, usize)| Prefix {
+            offset: offset as u64,
+            len: len as u32,
+            sha256: sha256_of(&bytes[offset..offset + len]),
+        };
+        Self::places(bytes.len()).map(digest).collect()
     }
 
     /// `parse` reads a trip record's line, with its line feed: `None` for a line that is not, byte for byte,
@@ -719,6 +765,9 @@ impl Trip {
     /// sector, a length of no byte, an end past the last byte a start can state), a range that is not
     /// the shape of its state's write ([`shaped`]), lists that are not one digest for each piece of the
     /// range, and a `kept` that is not its instant's.
+    /// A landed hold's `prefixes` must match [`Trip::places`] for the range's length, entry for entry,
+    /// each with a formed digest. A kept hold requires an empty `prefixes` list. The line's `form` must
+    /// match the value emitted by [`Trip::line`] because `parse` requires a byte-for-byte round trip.
     pub(crate) fn parse(line: &str) -> Option<Self> {
         let value: Value = serde_json::from_str(line.strip_suffix('\n')?).ok()?;
         let digests = |member: &Value| -> Option<Vec<String>> {
@@ -726,6 +775,16 @@ impl Trip {
             let text = |digest: &Value| Some(digest.as_str().filter(formed)?.to_owned());
             member.as_array()?.iter().map(text).collect()
         };
+        let prefix = |entry: &Value| -> Option<Prefix> {
+            let entry = entry.as_object().filter(|entry| entry.len() == 3)?;
+            let sha256 = entry.get("sha256")?.as_str()?;
+            Some(Prefix {
+                offset: entry.get("offset")?.as_u64()?,
+                len: u32::try_from(entry.get("len")?.as_u64()?).ok()?,
+                sha256: digest_formed(sha256).then(|| sha256.to_owned())?,
+            })
+        };
+        let prefixes = value["prefixes"].as_array()?.iter().map(prefix);
         let trip = Self {
             of: Header::stated(&value)?,
             kept: value["kept"].as_bool()?,
@@ -733,6 +792,7 @@ impl Trip {
             len: u32::try_from(value["len"].as_u64()?).ok()?,
             old: digests(&value["old"])?,
             new: digests(&value["new"])?,
+            prefixes: prefixes.collect::<Option<_>>()?,
         };
         let pieces = (trip.len as usize).div_ceil(PIECE);
         let whole = trip.len > 0 && (trip.old.len(), trip.new.len()) == (pieces, pieces);
@@ -741,6 +801,12 @@ impl Trip {
         let whole = whole && ranged && shaped(trip.of.instant, (trip.start, trip.len));
         // Whether a write is kept is its instant's: a record that states the other is none of the wrapper's.
         let whole = whole && trip.kept == trip.of.instant.keeps();
+        // The wrapper records the prefixes of a landed hold's whole range, in the order of
+        // `Trip::places`, and records an empty `prefixes` list for a kept hold.
+        let due = Self::places(if trip.kept { 0 } else { trip.len as usize });
+        let due = due.map(|(offset, len)| (offset as u64, len as u32));
+        let stated = (trip.prefixes.iter()).map(|prefix| (prefix.offset, prefix.len));
+        let whole = whole && stated.eq(due);
         (whole && trip.line() == line).then_some(trip)
     }
 
@@ -1459,16 +1525,17 @@ impl<D: Disk> HoldAt<D> {
             memory,
             saved,
         });
+        let kept = hold.of.instant.keeps();
         // SAFETY: The caller's preconditions for `token`, `device` and `memory` are those of the read.
-        let stood = unsafe { self.stood(token, device, memory, &*hold.turn) };
+        let stood = unsafe { self.stood(token, device, memory, kept, &*hold.turn) };
         self.writes.borrow_mut().latched = false;
         // SAFETY: The read above has ended, by its refusal or its picked completion, so no driver holds
         // the buffer, whose bytes are mapped and the caller's alone for this call. The write's bytes
         // stand in its buffer again whatever the read left there.
         unsafe { self.restored() };
         let instant = hold.of.instant;
-        let old = match stood {
-            Ok(old) => old,
+        let (old, prefixes) = match stood {
+            Ok(read) => read,
             Err(why) => {
                 self.unheld(instant, (device.start(), device.byte_len()), &why);
                 return false;
@@ -1481,6 +1548,7 @@ impl<D: Disk> HoldAt<D> {
             len: device.byte_len(),
             old,
             new,
+            prefixes,
         };
         // The trip record's readers take a record's text of the state directory, and no line of the
         // tenure's records passes the record's own bound: a hold whose trip record no reader could read
@@ -1526,6 +1594,9 @@ impl<D: Disk> HoldAt<D> {
     /// It waits on the driver alone and under no bound: a read whose completion never comes keeps the
     /// owner inside this call, with no line of a hold, until the cell ends the owner's unit.
     ///
+    /// With `kept` unset the hold is a landed one, and `stood` also returns [`Trip::prefixes`] of the
+    /// bytes read. `stood` derives both lists from the buffer before `held` restores the write's bytes.
+    ///
     /// # Errors
     ///
     /// The reason, for a read the driver refuses and for one whose completion states no whole transfer.
@@ -1538,8 +1609,9 @@ impl<D: Disk> HoldAt<D> {
         token: CommandToken,
         device: DeviceRange,
         memory: DmaRange,
+        kept: bool,
         turn: &dyn Fn(),
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<(Vec<String>, Vec<Prefix>), String> {
         // SAFETY: The caller holds the inner driver's `submit_read` preconditions for `token`, `device` and
         // `memory`, and the buffer stays the caller's, unreferenced, until the loop below has picked the
         // read's completion.
@@ -1564,7 +1636,12 @@ impl<D: Disk> HoldAt<D> {
         let bytes = unsafe {
             std::slice::from_raw_parts(memory.addr().as_ptr(), memory.byte_len() as usize)
         };
-        Ok(bytes.chunks(PIECE).map(sha256_of).collect())
+        let prefixes = if kept {
+            Vec::new()
+        } else {
+            Trip::prefixes(bytes)
+        };
+        Ok((bytes.chunks(PIECE).map(sha256_of).collect(), prefixes))
     }
 
     /// `tripped` makes the hold of `trip` stand: it appends the hold's line, with the status of a landed

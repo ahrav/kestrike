@@ -351,7 +351,9 @@ start and the case that runs the fill beside the trip record come with the chang
 
 With the named write in hand the wrapper reads the write's range through the driver into the write's own
 buffer, digests what stood there, one SHA-256 for each piece of 4096 bytes, and puts the write's bytes back:
-zero is never assumed, and a unit of the payload has a known old content. A `-write` state then keeps the
+zero is never assumed, and a unit of the payload has a known old content. For a `-landed` state it also
+digests, from that same read, the first bytes of each piece at each whole number of 512-byte sectors below
+the piece's length. A `-write` state then keeps the
 write from the device. A `-landed` state passes it on behind its `write` line, picks its completion and
 withholds it from the cache where it states a whole transfer. Once the hold stands the wrapper appends the
 `held` line, publishes `cell-trip` as a record whose publish is confirmed, and parks: the owner's
@@ -373,8 +375,9 @@ line on, so no later command reaches the device and no write's completion reache
 its write's range: while a landed write's completion is outstanding, a later write over that range is
 refused as behind a full queue, ahead of the device and with no line, and the cache submits it again. Where
 the read at the hold is refused or fails, where an earlier write over the held range is still with the
-driver at the hold, where the hold's trip record would pass the bytes its readers take, which a write of
-more than about thirty mebibytes gives, where the driver refuses a landed write, where a landed write's completion
+driver at the hold, where the hold's trip record would pass the bytes its readers take, which a kept write of
+more than about thirty mebibytes gives and a landed write of more than about 4.7 mebibytes, whose record
+states seven more digests for each piece of 4096 bytes, where the driver refuses a landed write, where a landed write's completion
 states no whole transfer, and where the driver stops ahead of that completion or its token is submitted
 again behind a submit that unwound, the arming ends behind its `unheld` line with no trip record. Behind
 each but the token's reuse the tenure runs on as one that holds nothing; at the first five the write or its
@@ -418,10 +421,15 @@ reader, and the mark is what holds the record out. Where the mark's own removal 
 publish that returned, the owner does not park either, ends 1, and says in such a line that `cell-trip`
 and `cell-trip-pending` must both be removed.
 
-`cell-trip` is one line, a JSON object: `record` (`cell-trip`), `form` (1), `run`, `cycle`, `ordinal` and
+`cell-trip` is one line, a JSON object: `record` (`cell-trip`), `form` (2), `run`, `cycle`, `ordinal` and
 `started` as the header of `cell-writes` states them, `authority` (`gated`), `coverage` (`store`), `instant`,
-`kept`, `start` and `len` of the held write, and `old` and `new`, one SHA-256 for each piece of what the
-range held at the hold and of the write's own bytes. A park is called only behind this record, so a command
+`kept`, `start` and `len` of the held write, `old` and `new`, one SHA-256 for each piece of what the
+range held at the hold and of the write's own bytes, and `prefixes`. For a landed hold `prefixes` holds, for
+each piece of the range in the device's order, one entry for each positive multiple of 512 bytes below the
+piece's length, in rising length: `offset` (the piece's first byte, counted from the range's start), `len`
+and `sha256` (the SHA-256 of the first `len` bytes of the piece, as the read at the hold gave them). A piece
+of 4096 bytes has seven entries, and a last piece of 512 bytes has none. For a kept hold `prefixes` is
+empty: the medium still holds what the range held. A park is called only behind this record, so a command
 that prints a line for the hold prints it behind the record.
 
 A cycle arms once. A tenure arms only as the cycle's first, beside no `cell-writes`, and ahead of its first
@@ -437,7 +445,11 @@ where its range is one a device command names, in the shape of its state's write
 (one unit at unit 8 for the activation record; one block of at most 16,384 bytes at byte 0 or at the byte
 of its own length for a root slot; a start at or past unit 9 for the six states of a fill, and one unit for
 a suffix block), with one digest for each
-piece of the range in `old` and in `new`, and with the `kept` of its instant.
+piece of the range in `old` and in `new`, with the `kept` of its instant, and with `prefixes` as its hold
+gives them: for a landed hold exactly the entries stated above for its `len`, in their order, each with a
+SHA-256 of 64 lowercase hexadecimal digits, and for a kept hold none. A line that lacks an entry, states
+one twice or out of order, or states one at another offset or length is no trip record, and neither is a
+line of form 1.
 
 Two states stand in the cycle's first `start`, whose owner issues their write ahead of its open:
 `activation-write` and `root-slot-write` (with `root-slot-landed`, which this kind refuses). Over the
@@ -996,7 +1008,7 @@ the case prints `ok` false with that fact as `reason_code`:
 | Code | The fact that fails |
 | --- | --- |
 | `check:reading` | the state directory is not one the cell's rule admits; the cell's own invocation was not seen, by the note of its seams, to judge the held directory and its last start; the cell's check left no report of the held directory's last start with its printed result since the case opened the directory, as a check that judged another directory or another start does not, or a later start stands there; no report stands; the entry is no report's line; the report is of another run, cycle or start, or does not state the digest of the start record that stands for its start, as a report that another start of the same ordinal left does not; the record did not replay for the reading, or does not replay for the check, or is not, byte for byte, the record the report states the reading replayed, or states another start or count of pieces than the report, or does not replay to the count of the pieces due, the count of pieces under two unresolved writes, the lists of the writes compared whole, of those among them over one image and of those compared by piece, and the profiles the report states, or to its count of unjudged pieces less the pieces it read as neither image, of which it states more than the pieces it read hold under a write the profile does not qualify, or states as failed a piece that is none of the pieces of the replay's plan that it counts read (a report cut to its readers' bound is held to none of these lists and counts, and instead to its failed piece being one the replay has the reading read), or another instant than the check's words name, or a writer that left no start record or no tenure record, or whose start record is not the one the record's header states; the report's file holds no line of kept reads, or the report keeps fewer reads than the pieces the replay has the reading read, or reads that are not of the replay's pieces in their order; its line's counts of the pieces read or its failed piece are not what the comparison of the kept reads with the replay gives, a failed piece that the trip record shows as a completed write lost ahead of a landed hold apart, which reads `check:completed-write`; a kept read is not what a read of its piece leaves, by its digests; a `held` line of the record stands beside no trip record; the report's unit keeps fewer reads than the unit has pieces, or a read that is not what a read of its piece leaves; the kept reads and the unit's reads state other reads of one piece; or neither road gave a read of a piece the reading must read, at the most bytes a write of the record named there |
-| `check:completed-write` | by the reads the report keeps, compared with the check's own replay, whatever the report's line states: a piece the reading reads, a settled one or one of a judged unit that no completed write stands under, read short of the longest image the record admits for it; a settled piece read with other bytes than the record admits for it; or a judged unit read as a mix of its two writes' pieces; also where the report passed its readers' bound and was published cut to it with that piece. A piece read whole as neither image under a write with no recorded terminal that the profile does not qualify is no such piece: it is unjudged. And by the trip record the check finds, held to its own replay, whatever the report states: the old image of a piece of a landed unit is not the digest of the one completed write that the record states under that piece ahead of the held write |
+| `check:completed-write` | by the reads the report keeps, compared with the check's own replay, whatever the report's line states: a piece the reading reads, a settled one or one of a judged unit that no completed write stands under, read short of the longest image the record admits for it; a settled piece read with other bytes than the record admits for it; or a judged unit read as a mix of its two writes' pieces; also where the report passed its readers' bound and was published cut to it with that piece. A piece read whole as neither image under a write with no recorded terminal that the profile does not qualify is no such piece: it is unjudged. And by the trip record the check finds, held to its own replay, whatever the report states: what the read at the hold gave of a piece of a landed unit, at the length of the one completed write that the record states under that piece ahead of the held write, is not that write's digest |
 | `check:held-unit` | no `cell-trip` stands, the record states no hold and the report states no unit: the cycle held none, as where the instant's state was not reached or its arming ended; a kept unit did not read whole as it stood at the hold; a landed unit did not read whole as the held write's; or the unit's two images are one in every piece, as where the write's range already held the write's bytes, and so can show neither a kept write nor a landed one: a cycle whose pattern repeats an earlier cycle's bytes over a device that was not cleared between them reads so. The classes are derived again from the reads the report keeps of the unit and the digests of the trip record the check finds, and the report's `pieces` and `whole` are held to them |
 
 The facts are judged in that order, except that a completed write that the read at a landed hold found lost
@@ -1016,15 +1028,18 @@ unit's end each keep `check:completed-write`. A kept unit shows such a loss by t
 holds what the range held at the hold. A landed write lands over it, so the medium shows nothing of the
 loss, and the trip record's old image, which the wrapper read at the hold, is what keeps it. The reading
 and the check hold that image to the writes the record states ahead of the held write: where they state
-one completed write under a piece of the unit, of that piece's length and under no later write but a
-qualified one that states that write's image again, by its length and its digest, the old image of the
-piece is that write's digest: a qualified write lands whole or not at all, so such a rewrite that failed
-or has no recorded terminal leaves that image either way. Where
-it is another, the write was lost ahead of the hold: the reading states the piece as `failed`, and the
+one completed write under a piece of the unit, of at most that piece's length and under no later write but a
+qualified one that states that write's image again, by its length and its digest, the read at the hold
+gave that write's digest over that write's length: a qualified write lands whole or not at all, so such a
+rewrite that failed or has no recorded terminal leaves that image either way. A completed write of the
+piece's length is held to the piece's digest in `old`, and a shorter completed write is held to the read
+at the hold at its own length, the entry of `prefixes` at the piece's offset and the write's length. Where
+the digest is another, the write was lost ahead of the hold: the reading states the write's piece as
+`failed`, at the write's own length, and the
 check reads `check:completed-write`, also where the unit reads whole as the held write's. A piece under
 which the record states no such one image, fresh space, a piece under an unresolved write that is not
 qualified or that states another image, and a piece
-whose completed write is of another length, is held to no old image. Each piece's old image is told by
+whose completed write is longer than the unit's piece, is held to no old image. Each piece's old image is told by
 what the writes ahead of the held write left at that piece alone: what they left at another piece says
 nothing of it, so a fault elsewhere that a write behind the held write's line repairs, as a whole write
 over a unit that a shorter write left in part, takes no held piece's image away. The check reads `check:reading` as well where the trip record is none the reading takes, as

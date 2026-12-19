@@ -8827,6 +8827,7 @@ fn held_beside(dir: &Path, kept: bool, (start, len): (u64, u32)) -> Trip {
         len,
         old,
         new,
+        prefixes: Vec::new(),
     }
 }
 
@@ -8883,8 +8884,17 @@ fn a_unit_of_two_pieces_passes_only_where_each_piece_reads_as_its_hold_requires(
         };
         let judged = |[old, new, unit]: [&[u8]; 3], last: u8| {
             let hold = laid(new);
+            let prefixes = match kept {
+                true => Vec::new(),
+                false => Trip::prefixes(old),
+            };
             let (old, new) = (digests(old), digests(new));
-            let trip = Trip { old, new, ..hold };
+            let trip = Trip {
+                old,
+                new,
+                prefixes,
+                ..hold
+            };
             state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
             let medium = medium_with(&[], at, &[unit, &piece(last)[..]].concat());
             let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
@@ -9555,6 +9565,7 @@ fn a_landed_hold_is_bound_to_the_write_of_its_range_that_the_record_states_last(
         let trip = Trip {
             old: vec![sha256_of(&piece(0xee)); lent.len().div_ceil(PIECE)],
             new: lent.chunks(PIECE).map(sha256_of).collect(),
+            prefixes: Trip::prefixes(&vec![0xee; lent.len()]),
             ..held_beside(dir, false, (at, lent.len() as u32))
         };
         state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
@@ -10044,6 +10055,8 @@ struct LandedTenure {
     /// The check's `ok` and reason code, and the verdict of the report over the check's own replay.
     printed: (bool, String),
     fact: Option<&'static str>,
+    /// `scratch` holds state records for the tenure, the second start, and the check.
+    scratch: Scratch,
 }
 
 /// The layout of the cases that drive a tenure under a suffix's state: the delta region begins at unit 21
@@ -10141,6 +10154,7 @@ fn landed_behind(
         printed: (ok, code.to_owned()),
         report,
         medium,
+        scratch,
     }
 }
 
@@ -10193,6 +10207,92 @@ fn a_completed_write_lost_ahead_of_a_landed_hold_reads_check_completed_write_beh
             given: PIECE as u32,
         });
         assert_eq!(report.observed.failed, failed, "lost: {lost}");
+    }
+}
+
+/// A completed write shorter than the held piece is held to the read at the hold at its own length. A
+/// tenure under `suffix-landed` completes a write of 512 bytes at the delta region's first unit and a
+/// payload write, and then a write of the whole unit there is held and lands. The trip record states,
+/// beside the unit's old image, the digest of the unit's first bytes at each multiple of 512 below its
+/// length, as the read at the hold gave them. Where the medium lost the first sector between the first
+/// write's completion and the hold, the reading states that write's piece of 512 bytes as failed and
+/// the check reads `check:completed-write`, though the unit reads whole as the held write's; where the
+/// medium held it, the check passes. The same hold stated as a line of form 1, which holds no such
+/// digests, is no trip record: its parse, a start, the reading and the check refuse it.
+#[test]
+fn a_shorter_completed_write_lost_ahead_of_a_landed_hold_reads_check_completed_write_at_its_length()
+{
+    let (suffix, fill) = (21 * UNIT, 32 * UNIT);
+    let (sector, other) = (piece(0xa1)[..512].to_vec(), piece(0xc3)[..512].to_vec());
+    let (payload, last) = (piece(0xf1), piece(0xb2));
+    let script = [
+        Lent::at(suffix, &sector),
+        Lent::at(fill, &payload),
+        Lent::at(suffix, &last),
+    ];
+    for lost in [true, false] {
+        let lose = lost.then_some((2, suffix, &other[..]));
+        let tenure = landed_behind(Instant::SuffixLanded, &script, lose);
+        assert_eq!(tenure.handed, [1, 1, 0, 0], "lost: {lost}");
+        let new = [sha256_of(&last)];
+        assert_eq!(tenure.trip.new, new, "the held write's bytes");
+        let stood = if lost { &other } else { &sector };
+        let shortest = hold::Prefix {
+            offset: 0,
+            len: 512,
+            sha256: sha256_of(stood),
+        };
+        let prefixes = &tenure.trip.prefixes;
+        assert_eq!(prefixes.len(), 7, "one piece of 4,096 bytes");
+        assert_eq!(prefixes[0], shortest, "the read at the hold, at 512 bytes");
+        let place = suffix as usize..suffix as usize + PIECE;
+        assert_eq!(tenure.medium[place], last[..], "the held write landed");
+        let report = &tenure.report;
+        let unit = report.held.clone().expect("the held unit");
+        assert_eq!((unit.whole, unit.same), ("new", false), "lost: {lost}");
+        let read = (report.observed.read, report.observed.unread.clone());
+        assert_eq!(read, (report.settled, None), "each piece of the plan read");
+        let (ok, code) = &tenure.printed;
+        let gave = (
+            report.observed.failed.clone(),
+            (*ok, code.as_str()),
+            tenure.fact,
+        );
+        let failed = Failed {
+            write: 0,
+            start: suffix,
+            len: 512,
+            given: 512,
+        };
+        let due = if lost {
+            (Some(failed), (false, UNSTORED), Some(UNSTORED))
+        } else {
+            (None, (true, "Warm"), None)
+        };
+        assert_eq!(gave, due, "lost: {lost}");
+        if lost {
+            continue;
+        }
+        let (dir, landed) = (tenure.scratch.path(), Instant::SuffixLanded);
+        let mut stated: Value = serde_json::from_str(tenure.trip.line().trim_end()).unwrap();
+        let members = stated.as_object_mut().expect("the trip record's members");
+        assert!(members.remove("prefixes").is_some(), "premise");
+        members.insert("form".to_owned(), json!(1));
+        let first = format!("{stated}\n");
+        assert_eq!(Trip::parse(&first), None, "a line of form 1");
+        std::fs::write(dir.join(TRIP), &first).unwrap();
+        assert_eq!(fact_of(dir, report), Some(UNREAD), "form 1");
+        let (result, _) = checked_at(dir, landed, &passing_cell());
+        assert_eq!(verdict(&result), (false, UNREAD), "form 1: the check");
+        let armed = hold::armed(Some(landed), dir, (RUN, CYCLE));
+        assert!(armed.is_err(), "form 1: a start: {armed:?}");
+        let stored = |settled: &[Judged]| observed(&mut Stored::of(&tenure.medium), settled);
+        let unmade = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+        let why = unmade.observed.unread.clone().unwrap_or_default();
+        let refused = why.contains("is no record of a hold");
+        assert!(unmade.held.is_none() && refused, "form 1: a reading: {why}");
+        let (result, _) = checked_at(dir, landed, &passing_cell());
+        assert_eq!(verdict(&result), (false, UNREAD), "form 1: its check");
     }
 }
 
@@ -10512,9 +10612,14 @@ fn held_under(
     let digests = |image: &[u8]| -> Vec<String> { image.chunks(PIECE).map(sha256_of).collect() };
     let text = String::from_utf8(record(lines)).unwrap();
     std::fs::write(dir.join(WRITES), text.replace(HELD.name(), instant.name())).unwrap();
+    let prefixes = match instant.keeps() {
+        true => Vec::new(),
+        false => Trip::prefixes(old),
+    };
     let trip = Trip {
         old: digests(old),
         new: digests(new),
+        prefixes,
         ..held_beside(dir, instant.keeps(), (start, new.len() as u32))
     };
     state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();

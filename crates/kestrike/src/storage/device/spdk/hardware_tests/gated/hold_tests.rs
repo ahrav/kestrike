@@ -3076,6 +3076,7 @@ fn a_stored_layout_whose_regions_are_no_bytes_of_a_device_voids_the_arming_and_a
 #[test]
 fn a_trip_record_of_no_device_range_or_of_another_shape_than_its_state_s_is_none() {
     let digest = sha256_of(b"a piece");
+    let held = |len: u64| vec![0x5a_u8; len as usize];
     let stated = |instant: Instant, start: u64, len: u64| Trip {
         of: Header {
             instant,
@@ -3084,8 +3085,12 @@ fn a_trip_record_of_no_device_range_or_of_another_shape_than_its_state_s_is_none
         kept: instant.keeps(),
         start,
         len: len as u32,
-        old: vec![digest.clone(); (len as usize).div_ceil(PIECE)],
+        old: held(len).chunks(PIECE).map(sha256_of).collect(),
         new: vec![digest.clone(); (len as usize).div_ceil(PIECE)],
+        prefixes: match instant.keeps() {
+            true => Vec::new(),
+            false => Trip::prefixes(&held(len)),
+        },
     };
     let whole = stated(Instant::ActivationWrite, 8 * UNIT, UNIT);
     assert_eq!(Trip::parse(&whole.line()), Some(whole.clone()));
@@ -3116,6 +3121,7 @@ fn a_trip_record_of_no_device_range_or_of_another_shape_than_its_state_s_is_none
             "a landed write under a state that keeps its write",
             Trip {
                 kept: false,
+                prefixes: Trip::prefixes(&held(UNIT)),
                 ..whole.clone()
             },
         ),
@@ -3206,6 +3212,116 @@ fn a_trip_record_of_no_device_range_or_of_another_shape_than_its_state_s_is_none
     let later = super::hold::armed(Some(whole.of.instant), scratch.path(), tenure);
     let first = super::hold::Armed::Later(whole.of.instant, whole.of.ordinal);
     assert_eq!(later, Ok(first));
+}
+
+/// A landed hold's trip record states, for each piece of its range in the device's order, the digest of
+/// the piece's first bytes at each multiple of 512 below the piece's length, in rising length, and its
+/// reader takes exactly that list: a piece of 4,096 bytes has seven entries, and a last piece of 512
+/// bytes has none. A list with an entry missing, one twice, two swapped, a length of the whole piece
+/// or of no whole sector, an offset past the range or a digest of another form is no trip record's,
+/// and neither is a kept hold's that states an entry.
+#[test]
+fn a_trip_record_s_prefixes_are_exactly_the_shorter_lengths_of_a_landed_hold_s_pieces() {
+    use super::hold::Prefix;
+    let bytes: Vec<u8> = (0..PIECE).map(|at| (at / 512) as u8).collect();
+    let landed = Trip {
+        of: Header {
+            instant: Instant::SuffixLanded,
+            ..header()
+        },
+        kept: false,
+        start: 22 * UNIT,
+        len: UNIT as u32,
+        old: vec![sha256_of(&bytes)],
+        new: vec![sha256_of(b"the held write's bytes")],
+        prefixes: Trip::prefixes(&bytes),
+    };
+    let entries = &landed.prefixes;
+    let places: Vec<(u64, u32)> = (entries.iter())
+        .map(|entry| (entry.offset, entry.len))
+        .collect();
+    let seven: Vec<(u64, u32)> = (1..8).map(|sectors| (0, sectors * 512)).collect();
+    assert_eq!(places, seven);
+    let digests: Vec<String> = (1..8).map(|at| sha256_of(&bytes[..at * 512])).collect();
+    let stated: Vec<&String> = entries.iter().map(|entry| &entry.sha256).collect();
+    assert_eq!(stated, digests.iter().collect::<Vec<_>>());
+    assert_eq!(Trip::parse(&landed.line()), Some(landed.clone()));
+    let entry = |offset: u64, len: u32| Prefix {
+        offset,
+        len,
+        sha256: sha256_of(&bytes[..len as usize]),
+    };
+    let and = |entry: Prefix| [&entries[..], &[entry]].concat();
+    let first = |entry: Prefix| [&[entry], &entries[1..]].concat();
+    let mut swapped = entries.clone();
+    swapped.swap(2, 3);
+    let unformed = Prefix {
+        sha256: "A".repeat(64),
+        ..entries[0].clone()
+    };
+    let rows = [
+        ("no entry", Vec::new()),
+        ("one entry missing", [&entries[..3], &entries[4..]].concat()),
+        ("one entry twice", [&entries[..4], &entries[3..]].concat()),
+        ("two entries swapped", swapped),
+        ("a length of the whole piece", and(entry(0, 4096))),
+        ("a length of 600 bytes", first(entry(0, 600))),
+        ("an offset of 4,096 bytes", and(entry(4096, 512))),
+        ("a digest of another form", first(unformed)),
+    ];
+    for (what, prefixes) in rows {
+        let trip = Trip {
+            prefixes,
+            ..landed.clone()
+        };
+        assert_eq!(Trip::parse(&trip.line()), None, "{what}");
+    }
+    let line = landed.line();
+    let fourth = line.replacen("\"len\":512,", "\"len\":512,\"more\":0,", 1);
+    let two = line.replacen("\"len\":512,", "", 1);
+    assert!(fourth != line && two != line, "premise: {line}");
+    assert_eq!(Trip::parse(&fourth), None, "an entry of four members");
+    assert_eq!(Trip::parse(&two), None, "an entry of two members");
+    let kept = Trip {
+        of: Header {
+            instant: Instant::SuffixWrite,
+            ..header()
+        },
+        kept: true,
+        prefixes: Vec::new(),
+        ..landed.clone()
+    };
+    assert_eq!(Trip::parse(&kept.line()), Some(kept.clone()));
+    let stating = Trip {
+        prefixes: vec![entries[0].clone()],
+        ..kept.clone()
+    };
+    assert_eq!(Trip::parse(&stating.line()), None, "a kept hold's entry");
+    let long = [&bytes[..], &[0x77; 512][..]].concat();
+    let tail = Trip {
+        of: Header {
+            instant: Instant::SegmentLanded,
+            ..header()
+        },
+        start: 40 * UNIT,
+        len: long.len() as u32,
+        old: long.chunks(PIECE).map(sha256_of).collect(),
+        new: vec![sha256_of(b"the held write's bytes"); 2],
+        prefixes: Trip::prefixes(&long),
+        ..landed.clone()
+    };
+    assert_eq!(tail.prefixes, landed.prefixes, "a last piece of 512 bytes");
+    assert_eq!(Trip::parse(&tail.line()), Some(tail.clone()));
+    let whole = Prefix {
+        offset: UNIT,
+        len: 512,
+        sha256: sha256_of(&long[PIECE..]),
+    };
+    let stating = Trip {
+        prefixes: [&tail.prefixes[..], &[whole]].concat(),
+        ..tail.clone()
+    };
+    assert_eq!(Trip::parse(&stating.line()), None, "the last piece's entry");
 }
 
 /// The hold takes a write only in the shape of its state's. Under `activation-write` a write of two units
