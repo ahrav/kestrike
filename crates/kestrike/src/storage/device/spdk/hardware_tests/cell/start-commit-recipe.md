@@ -165,7 +165,14 @@ run's `Written` result with its count, so a clean stop writes its units in runs 
 of its one unit, and the result is the start commit's `Written`, so a clean stop writes one unit a command, as the
 start commit's stop does. A shape with no `write_join` member reads 0 in both forms, so a baseline on the start
 form and a run on the head form under such a shape each write one unit a command; under a nonzero join the head
-form writes runs and the start form refuses the shape at its plan.
+form writes runs and the start form refuses the shape at its plan. The start form is no base of the
+measure of a clean stop in runs: the start commit predates the merges of `main` that this tree holds, so a run on
+the start form against a run on the head form would measure those merges beside the join. That measure's base
+is the commit of `main` that `git merge-base HEAD origin/main` names at the head, built from its own tree, and
+its stop time is the saturation's `end_us` to the restart's `begin_us` of the run's samples file, less
+RECORD's `restart_wait_us`, the restart gate's wait on a gated run (null on an ungated run, which makes no
+wait). A tree that holds no `restart_wait_us` member records no such wait, so a base run of the measure runs
+ungated.
 
 The binding file also holds the function `detached`, the forward of the driver's detach that `cell/device.rs`
 calls at the driver's teardown, which returns whether the controller detached: in `cell/binding.rs` the detach
