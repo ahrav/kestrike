@@ -827,6 +827,136 @@ fn a_stand_in_ends_with_the_exit_code_its_outcome_names() {
     );
 }
 
+/// A listing names the test where its tree holds `table_tests.rs` and its words hold no `--ignored`,
+/// and prints one empty line otherwise, each with exit 0 and nothing on standard error, and each
+/// writes the snapshot of its tree. The runner takes a test that the listing under `--ignored` names
+/// for an ignored one, and a test that no listing names for absent.
+#[test]
+fn a_listing_names_the_test_in_a_tree_that_holds_it_and_none_under_ignored() {
+    let fx = Fixture::new();
+    let bare = fx.root.join("bare");
+    private_dir(&bare);
+    write(&bare.join("notes.txt"), "notes\n");
+    for (tree, words, listed) in [
+        (
+            &fx.repo,
+            &["--list", "--exact", "a::test"][..],
+            "a::test: test\n",
+        ),
+        (
+            &fx.repo,
+            &["--list", "--exact", "--ignored", "a::test"][..],
+            "\n",
+        ),
+        (&bare, &["--list", "--exact", "a::test"][..], "\n"),
+    ] {
+        let mut command = standin(&fx, "kestrike", words);
+        command
+            .current_dir(tree)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let done = ended(command);
+        let shown = format!("{words:?} in {}: {}", tree.display(), done.shown());
+        assert_eq!(done.code, 0, "{shown}");
+        assert_eq!(
+            [done.stdout.as_str(), done.stderr.as_str()],
+            [listed, ""],
+            "{shown}"
+        );
+    }
+    let notes = BTreeMap::from([("notes.txt".to_owned(), "notes\n".to_owned())]);
+    assert_eq!(members(&fx.tree_of("bare")), notes);
+    assert!(members(&fx.tree_of("repo")).contains_key("table_tests.rs"));
+}
+
+/// The `cargo` answers `-V` with its version line and `metadata` with the packages `kestrike` and
+/// `fixture-pkg` at the manifest of the tree it runs in, each as one line on standard output with
+/// exit 0 and nothing on standard error. Neither is a build: neither adds a line to `builds.txt` or
+/// records a parent.
+#[test]
+fn the_cargo_prints_its_version_line_and_the_two_packages_at_the_tree_s_manifest() {
+    let fx = Fixture::new();
+    let manifest = json::line(&path_text(&fx.repo.join("Cargo.toml")));
+    let package = |name: &str| {
+        format!(r#"{{"name": "{name}", "version": "0.1.0", "manifest_path": {manifest}}}"#)
+    };
+    let packages = format!(
+        "{{\"packages\": [{}, {}]}}\n",
+        package("kestrike"),
+        package("fixture-pkg")
+    );
+    for (words, printed) in [
+        (&["-V"][..], "cargo 1.99.0 (5f94df478 2026-08-27)\n"),
+        (
+            &["metadata", "--format-version", "1"][..],
+            packages.as_str(),
+        ),
+    ] {
+        let done = direct(&fx, "cargo", words, Stdio::null());
+        assert_eq!(done.code, 0, "{words:?}: {}", done.shown());
+        assert_eq!(
+            [done.stdout.as_str(), done.stderr.as_str()],
+            [printed, ""],
+            "{words:?}"
+        );
+    }
+    assert!(fx.builds().is_empty(), "neither start is a build");
+    assert!(
+        !fx.state.join("repo.standin").exists(),
+        "neither start records a parent"
+    );
+}
+
+/// A plan value that does not hold, as [`truthy`] reads it, is read as none. An `attempt` that is
+/// empty, null, zero or false leaves the outcome to the tree, which here holds `fix.marker`, so the
+/// attempt passes. A build whose `link_temp`, `unlock`, `build_hang` and `build_exit` do not hold
+/// moves no directory, unlocks nothing and ends with its artifact and exit 0. A role that took a
+/// value's presence for its holding would fail such an attempt and end such a build without its
+/// artifact.
+#[test]
+fn a_plan_value_that_does_not_hold_is_read_as_none() {
+    let mut fx = Fixture::new();
+    for attempt in [r#""""#, "null", "0", "false"] {
+        fx.plan(&format!(r#"{{"repo": {{"attempt": {attempt}}}}}"#));
+        let done = direct(&fx, "kestrike", &["--exact", "a::test"], Stdio::null());
+        assert_eq!(done.code, 0, "{attempt}: {}", done.shown());
+        assert_eq!(
+            [done.stdout.as_str(), done.stderr.as_str()],
+            [
+                format!("running 1 test\ntest a::test ... ok\n\n{PASSED}\n").as_str(),
+                ""
+            ],
+            "{attempt}"
+        );
+    }
+    fx.plan(r#"{"repo": {"link_temp": "", "unlock": 0, "build_hang": false, "build_exit": null}}"#);
+    let build_directory = fx.root.clone().into_os_string();
+    fx.env.push(("CARGO_TARGET_DIR".into(), build_directory));
+    let done = direct(&fx, "cargo", &["test", "--no-run"], Stdio::null());
+    assert_eq!(done.code, 0, "{}", done.shown());
+    assert!(
+        done.stdout
+            .starts_with(r#"{"reason": "compiler-artifact", "#)
+            && done.stdout.ends_with("}\n"),
+        "{}",
+        done.shown()
+    );
+    assert_eq!(done.stderr, "", "{}", done.shown());
+    let mut moved = fx.root.clone().into_os_string();
+    moved.push(".moved");
+    assert!(
+        fx.repo.is_dir() && !Path::new(&moved).exists(),
+        "the fixture's root stands where it stood: {}",
+        done.shown()
+    );
+    assert!(
+        !fx.state.join("unlocked-held").exists(),
+        "the build unlocked nothing: {}",
+        done.shown()
+    );
+}
+
 /// A word that is the name of a case of this executable reaches its stand-in as a word and starts no
 /// case: here the test executable's stand-in runs the attempt of a test named as the `cargo` role is.
 /// libtest takes each word behind `--` for a case to run as well, so the word as it stands would start
