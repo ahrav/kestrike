@@ -224,7 +224,7 @@ pub(super) fn object(members: impl IntoIterator<Item = (String, String)>) -> Str
 
 /// The JSON object of `members`, each a name and its whole number, in the order given, as a
 /// line and a driver's record carry them.
-pub(super) fn named(members: &[(String, u64)]) -> String {
+pub(super) fn numbered(members: &[(String, u64)]) -> String {
     let members = members.iter();
     object(members.map(|(name, number)| (name.clone(), number.to_string())))
 }

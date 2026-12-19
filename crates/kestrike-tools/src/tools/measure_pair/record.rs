@@ -52,7 +52,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::rows::{ROWS, tallies};
-use super::run::{Form, Order, Run, Stage, in_flight, in_flight_most, named, object};
+use super::run::{Form, Order, Run, Stage, in_flight, in_flight_most, numbered, object};
 use crate::hit_gate::{QUANTILES, quantile};
 use crate::measure::samples::Outcome;
 use crate::measure::tape::quoted;
@@ -185,7 +185,7 @@ pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> Stri
     ];
     if let Form::Driven { name } = &run.form {
         members.push(("run".to_owned(), quoted(name)));
-        members.push(("members".to_owned(), named(&run.members)));
+        members.push(("members".to_owned(), numbered(&run.members)));
     }
     members.extend([
         ("seed".to_owned(), run.seed.to_string()),

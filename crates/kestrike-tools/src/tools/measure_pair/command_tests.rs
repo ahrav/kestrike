@@ -1026,7 +1026,10 @@ fn the_record_names_the_sha_256_of_the_samples_file_s_bytes_for_both_forms() {
             "{{\"form\": {form}, \"workload_sha256\": \"{workload}\", \
              \"samples_sha256\": \"{digest}\", {stated}\"seed\": 1, "
         );
-        assert!(record.starts_with(&opening), "file {at}: {record}");
+        assert!(
+            record.starts_with(&opening),
+            "file {at}: {record} opens otherwise than {opening}"
+        );
         digests.push(digest);
     }
     digests.sort_unstable();
@@ -1191,23 +1194,19 @@ fn driver_s_files_that_differ_in_run_or_in_their_start_alone_give_records_that_d
     let mut first = driver();
     first[0] = first[0].replace(r#""members":{}"#, r#""members":{"warm":1,"depth":8}"#);
     let (mut renamed, mut later) = (first.clone(), first.clone());
-    let quoted = r#""run":"a \"second\" \\ run""#;
-    renamed[0] = renamed[0].replace(r#""run":"fixture""#, quoted);
+    let another = r#""a \"second\" \\ run""#;
+    renamed[0] = renamed[0].replace(r#""run":"fixture""#, &format!("\"run\":{another}"));
     later[0] = counted(&later[0], "zero_unix_us", |start| start + 1);
     let (ended, record) = recorded(&desk, &first, "first.json");
     let fixture = [r#""fixture""#, "1700000000000000"];
     for (lines, name, [run, start]) in [
         (&first, "again.json", fixture),
-        (
-            &renamed,
-            "renamed.json",
-            [r#""a \"second\" \\ run""#, fixture[1]],
-        ),
+        (&renamed, "renamed.json", [another, fixture[1]]),
         (&later, "later.json", [fixture[0], "1700000000000001"]),
     ] {
         let (again, other) = recorded(&desk, lines, name);
         assert_eq!(again, ended, "{name}: no line and no note reads the member");
-        assert_eq!(other == record, name == "again.json", "{name}");
+        assert_eq!(other == record, *lines == first, "{name}");
         assert_eq!(held(&other, &["run"]), run, "{name}");
         assert_eq!(held(&other, &["zero_unix_us"]), start, "{name}");
         let digest = format!("\"{}\"", sha256(&text(lines)));
@@ -1317,8 +1316,8 @@ fn a_failed_record_write_whose_entry_is_unread_says_that_the_entry_may_stay() {
 
 /// A command line outside the usage exits 2 with the usage and prints no line. A value of
 /// `--samples-sha256` is outside it unless it is 64 lowercase hexadecimal digits: an empty
-/// value, 63 digits, 65 digits, upper case, a letter past `f`, the digits behind `0x` or ahead
-/// of a line feed, and bytes that are no UTF-8.
+/// value, 63 digits, 65 digits, upper case, a letter past `f`, the digits behind `0x`, ahead of
+/// a line feed or behind a blank, and bytes that are no UTF-8.
 #[test]
 fn a_command_line_outside_the_usage_exits_2() {
     fn stated(value: &str) -> Vec<&str> {
@@ -1374,6 +1373,7 @@ fn a_command_line_outside_the_usage_exits_2() {
         (&stated(&digest.replace('f', "g")), outside),
         (&stated(&format!("0x{digest}")), outside),
         (&stated(&format!("{digest}\n")), outside),
+        (&stated(&format!(" {digest}")), outside),
     ] {
         let args: Vec<OsString> = words.iter().map(OsString::from).collect();
         let ended = ended(&args);

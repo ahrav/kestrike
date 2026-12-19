@@ -12,7 +12,7 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::run::named;
+use super::run::numbered;
 use super::{NAME, digest, driven, gate, record, rows, schedule};
 use crate::measure::input;
 use crate::measure::reader::{self, Value};
@@ -385,7 +385,7 @@ fn membered(text: &str, members: &[(String, u64)]) -> String {
     if members.is_empty() {
         return text.to_owned();
     }
-    let members = named(members);
+    let members = numbered(members);
     let lines = text.lines().map(|line| {
         let body = line.strip_suffix('}').unwrap_or(line);
         format!("{body}, \"members\": {members}}}\n")
