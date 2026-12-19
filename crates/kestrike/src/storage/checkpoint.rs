@@ -892,9 +892,11 @@ fn inherited(record: &ShardRecord, session: u64) -> bool {
 }
 
 /// Whether a read of `record` under the set `possible` may return the units the tenure's warm load omitted to zero
-/// (`SuffixLog::inherits`): `record` names a checkpoint and `possible` no longer holds the slot named at the
-/// tenure's start. That slot leaves the set only where the acknowledged success of an own write that does not name
-/// it settles the set, as a Publish of the tenure does. While the set holds it, the checkpoint the load read, whose
+/// (`SuffixLog::inherits`): `record` names a checkpoint and `possible` holds no starting fence. The set fences the
+/// slot named at the tenure's start until that slot first leaves it, which it does only where the acknowledged
+/// success of an own write that does not name it settles the set, as a Publish of the tenure does; the set takes no
+/// fence again, also where a later reservation names that slot, and a set whose tenure started over no named
+/// checkpoint fences none. While the fence stands, the checkpoint the load read, whose
 /// replay rebuilds the omitted entries, may be the one a later load reads, so a read returns no unit, whatever
 /// session its record's checkpoint carries.
 fn replaced(possible: &PossiblyNamed, record: &ShardRecord) -> bool {
@@ -1040,7 +1042,7 @@ pub struct SuffixBounds {
 /// It then returns `WriteRefused::Layout` before any store request and any change of the log if `storage.admits_layout(possible.layout())` is `false` or `possible.layout().check_floor()` fails, so the log maps its blocks only by a layout the attached volume admits and that passes its floor.
 /// It then returns `WriteRefused::Manifest` before any store request and any change of the log if the checkpoint `read` names has a slot or a unit count that does not fit `possible.layout()`, so this call reserves and opens a suffix only over a checkpoint whose coordinates fit the layout.
 /// It returns `WriteRefused::Manifest` at the same point if the record's last suffix is of the tenure's session and ends past its start plus the `J` blocks of the layout's delta region: a replay counts such a suffix overlong and a warm load refuses it, so this call reuses a recorded suffix only within the region. A suffix that ends at its start plus `J` is reused.
-/// Over a settled set and a log that never opened, it returns `WriteRefused::Manifest` with the log unplaced, after any certification committed, if the tenure's own last suffix in the record starts below that record's floor, the lowest LSN its replay reads: the log opens at its suffix's start, and a replay reads no record the log takes below the floor. A suffix this call reserves starts at [`suffix_start`], at or above the floor. Over a settled set, a record whose last suffix is of the tenure's session and a log the tenure already opened, this call sets the log's inheritance flag from the record through `SuffixLog::inherits`, its one call that changes that log, and returns `false`, also where the tenure's own Publish raised the floor past its suffix's start. Where the record names a checkpoint and suffixes of this tenure alone and the set no longer holds the slot named at the tenure's start (`replaced`), that call of `SuffixLog::inherits` also returns the units the tenure's warm load omitted to zero; while the set holds that slot the call returns none. Over a record that holds no suffix of the tenure's session and a log the tenure already opened, this call returns `false` at the placement and preserves that log's state, its inheritance flag included; a later [`suffix_step`] sets the flag when its set holds its read, it acquires the capture mutex, and the storage's attached pair and the log's pair equal the set's tenure.
+/// Over a settled set and a log that never opened, it returns `WriteRefused::Manifest` with the log unplaced, after any certification committed, if the tenure's own last suffix in the record starts below that record's floor, the lowest LSN its replay reads: the log opens at its suffix's start, and a replay reads no record the log takes below the floor. A suffix this call reserves starts at [`suffix_start`], at or above the floor. Over a settled set, a record whose last suffix is of the tenure's session and a log the tenure already opened, this call sets the log's inheritance flag from the record through `SuffixLog::inherits`, its one call that changes that log, and returns `false`, also where the tenure's own Publish raised the floor past its suffix's start. Where the record names a checkpoint and suffixes of this tenure alone and the set holds no starting fence (`replaced`), that call of `SuffixLog::inherits` also returns the units the tenure's warm load omitted to zero; while the set fences the slot named at the tenure's start the call returns none. Over a record that holds no suffix of the tenure's session and a log the tenure already opened, this call returns `false` at the placement and preserves that log's state, its inheritance flag included; a later [`suffix_step`] sets the flag when its set holds its read, it acquires the capture mutex, and the storage's attached pair and the log's pair equal the set's tenure.
 pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
@@ -1142,7 +1144,7 @@ struct Sampled {
 /// One store step of an open suffix, run off the publication path: tells the log whether `read` still names a
 /// checkpoint or a suffix of another tenure and whether it may return the units the tenure's warm load omitted
 /// (`SuffixLog::inherits`, `replaced`), so a read that names a checkpoint and suffixes of this tenure alone, under a
-/// set that no longer holds the slot named at the tenure's start, returns those units to zero,
+/// set that holds no starting fence, returns those units to zero,
 /// raises the log's capacity to the floor `read`
 /// settles, records a continuation of the tenure's suffix from the cut when a Publish whose cut reached the reserved
 /// end dropped it and the cut lies below the tenure's bound of `J` blocks from its start, certifies the durable prefix once it passed the certified end, then records a reserved end
