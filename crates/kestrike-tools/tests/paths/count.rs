@@ -19,6 +19,7 @@ use std::path::Path;
 use kestrike_tools::chaos_contract::{under, yaml_list};
 use kestrike_tools::json::Text;
 
+use crate::paths::tests::Scratch;
 use crate::pre_push_checks::push::top;
 
 /// The file of the checked helper, below the repository's top.
@@ -283,6 +284,16 @@ fn source(top: &Path, path: &str, limit: u64) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// `fixture` makes the scratch directory of one case in the build tree's temporary directory and
+/// not in the one that `TMPDIR` names. The count's case walks `crates/` of the checkout while
+/// these cases run, and their fixtures hold what fails it: a definition and a Rust file whose
+/// name is no text. A `TMPDIR` below `crates/` would put them into that walk.
+fn fixture(label: &str) -> Scratch {
+    let parent = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    fs::create_dir_all(parent).expect("the build tree's temporary directory is made");
+    Scratch::within(parent, label)
+}
+
 /// The text of the tag that Cargo writes into a build directory, whole.
 const CARGO_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n\
     # This file is a cache directory tag created by cargo.\n\
@@ -297,7 +308,7 @@ const CARGO_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n\
 #[test]
 fn the_walk_passes_over_a_name_that_is_no_text_unless_it_is_a_rust_file() {
     use std::os::unix::ffi::OsStrExt as _;
-    let scratch = crate::paths::tests::Scratch::new("paths-count-walk");
+    let scratch = fixture("paths-count-walk");
     let top = scratch.0.as_path();
     fs::create_dir_all(top.join("crates/plain")).expect("the directories are made");
     fs::write(top.join("crates/plain/one.rs"), "").expect("the file is written");
@@ -330,7 +341,7 @@ fn the_walk_passes_over_a_name_that_is_no_text_unless_it_is_a_rust_file() {
 fn the_walk_passes_over_a_directory_for_cargo_s_tag_alone() {
     use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::symlink;
-    let scratch = crate::paths::tests::Scratch::new("paths-count-tag");
+    let scratch = fixture("paths-count-tag");
     let top = scratch.0.clone();
     let tag = |name: &str| {
         let directory = top.join("crates").join(name);
@@ -387,7 +398,7 @@ fn the_walk_passes_over_a_directory_for_cargo_s_tag_alone() {
 #[test]
 fn the_read_of_a_listed_file_refuses_a_link_a_fifo_and_a_file_past_the_bound() {
     use std::os::unix::ffi::OsStrExt as _;
-    let scratch = crate::paths::tests::Scratch::new("paths-count-read");
+    let scratch = fixture("paths-count-read");
     let top = scratch.0.clone();
     fs::write(top.join("plain.rs"), "four").expect("the file is written");
     std::os::unix::fs::symlink("plain.rs", top.join("link.rs")).expect("the link is made");
