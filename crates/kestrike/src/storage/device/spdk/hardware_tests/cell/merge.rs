@@ -157,7 +157,8 @@ above its free count, or, beside a shape, an arena other than the pages of 2 MiB
 rounded up; an identity whose serial the build's rule refuses or whose namespace is not letters and
 digits alone. The serial's rule in a build of the commit that holds this file: 1 to 20 printable ASCII
 characters with no space and no =, or a volume ID (vol or vol- and hexadecimal digits). In a build of the start
-commit, whose measure command has the EBS kind alone: a volume ID. Each bound and rule above is the one of the
+commit, whose measure command has the EBS kind alone: a volume ID. A build of the start commit refuses any
+stated write_join. Each bound and rule above is the one of the
 build that runs the merge, the bytes of the read records, the read_ahead limit and the serial's rule among
 them, and the merge takes a unit of that executable alone: a run's units are merged by the executable that
 measured them. It also refuses:

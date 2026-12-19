@@ -3,10 +3,11 @@
 use super::super::cap::Capped;
 use super::super::ops::{Op, Outcome};
 use super::super::owner::{Opened, Shape, Storages, open, stop};
-use super::super::owner_tests::{KEYS, Scratch, all, clean_stop, drive, shape};
+use super::super::owner_tests::{KEYS, Scratch, all, clean_stop, drive, scripted, shape};
 use super::super::shape::Record;
 use super::super::sim::Sim;
 use super::super::state;
+use super::{RecordStep, Scripted};
 use crate::storage::device::sim::Captured;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::{arena, attached, config_for};
@@ -143,34 +144,67 @@ fn a_clean_stop_whose_last_run_lands_in_the_pick_that_latches_the_loss_leaves_no
     let filled = drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
     assert_eq!(filled, vec![Outcome::Acked; KEYS as usize]);
     let run = tenure.volume().checkpoint_run() * IO_UNIT as u32;
+    assert_eq!(run, 16384, "premise: the run of the record's join");
     let control = rig.control().unwrap().clone();
     control.clear_capture();
     control.latch_gone_at_pick();
-    let stopped = clean_stop(&mut rig, tenure);
+    let renames = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (seen, fresh) = (renames.clone(), dir.to_path_buf());
+    let observe = move |step| {
+        if step == RecordStep::Rename {
+            let staged = [state::OWNER, state::SCOPE].map(|name| state::staged(&fresh, name));
+            seen.borrow_mut().push(staged);
+        }
+    };
+    let refused = vec![(RecordStep::Rename, Scripted::Errno(libc::EACCES)); 4];
+    let (stopped, _) = scripted(refused, Box::new(observe), || clean_stop(&mut rig, tenure));
+    assert_eq!(
+        renames.take(),
+        Vec::<[bool; 2]>::new(),
+        "a rename of the stop, with the staging files of the owner file and its scope in the fresh directory"
+    );
     let prefix = shape.layout().unwrap().units * IO_UNIT as u64;
     let capture = control.capture();
-    let mut writes = capture.events.iter().filter_map(|event| match event {
-        Captured::Submitted {
-            token,
-            operation: Operation::Write,
-            device,
-            ..
-        } if device.start() < prefix => Some((*token, device.byte_len())),
-        _ => None,
-    });
-    let (token, len) = writes.next().expect("the stop's checkpoint-unit write");
+    let mut writes = capture
+        .events
+        .iter()
+        .enumerate()
+        .filter_map(|(at, event)| match event {
+            Captured::Submitted {
+                token,
+                operation: Operation::Write,
+                device,
+                ..
+            } if device.start() < prefix => Some((at, *token, device.byte_len())),
+            _ => None,
+        });
+    let (submitted, token, len) = writes.next().expect("the stop's checkpoint-unit write");
     assert_eq!(writes.next(), None, "premise: the stop submits one write");
-    assert!(len < run, "premise: the stage's units end the run: {len}");
-    let delivered = capture.events.iter().find_map(|event| match event {
-        Captured::Delivered { token: at, status } if *at == token => Some(*status),
-        _ => None,
-    });
     assert_eq!(
-        delivered.map(|status| status.classify(len)),
-        Some(Classification::Success),
+        len,
+        2 * IO_UNIT as u32,
+        "the stage's count unit and its one data unit, below the run of {run} bytes"
+    );
+    let delivered = capture
+        .events
+        .iter()
+        .enumerate()
+        .find_map(|(at, event)| match event {
+            Captured::Delivered { token: of, status } if *of == token => Some((at, *status)),
+            _ => None,
+        });
+    let (delivered, status) = delivered.expect("premise: the device delivers the write");
+    assert_eq!(
+        status.classify(len),
+        Classification::Success,
         "premise: the device delivers the write's success"
     );
     assert!(control.gone(), "premise: that pick latches the loss");
+    assert_eq!(
+        (submitted < delivered, control.lost_at()),
+        (true, Some(delivered + 1)),
+        "the device was present behind the write's submit and latched its loss in the pick that delivered it"
+    );
     assert_eq!(
         state::read(dir, state::OWNER).unwrap(),
         None,
