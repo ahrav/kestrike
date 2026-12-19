@@ -11,8 +11,8 @@
 //! figure reads it, and the reader holds it to a whole number alone. `RUN` is the name of the run,
 //! a text, which no figure reads either: the record of `--record` names it and the members as
 //! the header states them. `debug_assertions` is
-//! `true` where the driver was built with debug assertions on and `false` where it was not, as
-//! the program that started the driver stated of its own build. A header that holds no such
+//! `true` where the crate that compiles the driver was built with debug assertions on and
+//! `false` where it was not, as the caller of the driver stated it. A header that holds no such
 //! member is refused with the member's name: a file that does not state its driver's build
 //! gives no line. From a file whose member is `true` the command prints no line, as `rows`
 //! states.
