@@ -1,6 +1,27 @@
 use super::*;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::process::CommandExt;
+
+/// Gives `command` a hook that sets its file-size limit to `soft` and
+/// `hard` bytes in the forked child, ahead of the exec.
+fn limit_file_size(command: &mut Command, soft: libc::rlim_t, hard: libc::rlim_t) {
+    let limit = libc::rlimit {
+        rlim_cur: soft,
+        rlim_max: hard,
+    };
+    // SAFETY: the hook runs in the forked child ahead of its exec and
+    // calls `setrlimit` alone, which is async-signal-safe and reads
+    // `limit`, a value the closure owns.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
 
 #[test]
 fn non_utf8_roles_refuse_before_run_allocation() {
@@ -233,17 +254,16 @@ fn dispose_refuses_zero_completed_and_absent_runs() {
 #[test]
 fn hardware_controller_inherits_the_launchers_umask() {
     let case = Case::new("inherited-umask");
-    let base = case.command();
-    let output = Command::new("python3")
-        .args([
-            "-c",
-            "import os, sys; os.umask(0o027); os.execv(sys.argv[1], sys.argv[1:])",
-        ])
-        .arg(base.get_program())
-        .args(base.get_args())
-        .env_remove("KESTRIKE_HARDWARE_ROLES")
-        .output()
-        .unwrap();
+    let mut command = case.command();
+    // SAFETY: the hook runs in the forked child ahead of its exec and
+    // calls `umask` alone, which takes a mode by value and always succeeds.
+    unsafe {
+        command.pre_exec(|| {
+            libc::umask(0o027);
+            Ok(())
+        });
+    }
+    let output = command.output().unwrap();
     result(&output, 0);
     assert_eq!(
         fs::metadata(case.dir(1).join("cwd")).unwrap().mode() & 0o777,
@@ -363,10 +383,24 @@ fn relative_state_is_accepted_and_noncanonical_components_are_refused() {
 #[test]
 fn a_pre_go_stop_with_zero_grace_is_interrupted_without_controller_execution() {
     let case = Case::new("pre-go-stop");
-    let base = case.options(&[("--grace", Some("0"))]);
-    let output = Command::new("python3")
-        .args(["-c", "import os, signal, sys; signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM]); os.kill(os.getpid(), signal.SIGTERM); os.execv(sys.argv[1], sys.argv[1:])"])
-        .arg(base.get_program()).args(base.get_args()).env_remove("KESTRIKE_HARDWARE_ROLES").output().unwrap();
+    let mut command = case.options(&[("--grace", Some("0"))]);
+    // SAFETY: the hook runs in the forked child ahead of its exec. It
+    // calls `sigemptyset`, `sigaddset` and `sigprocmask` on a signal set
+    // it owns, then `getpid` and `kill`, and each is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            let mut term: libc::sigset_t = std::mem::zeroed();
+            let failed = libc::sigemptyset(&raw mut term) != 0
+                || libc::sigaddset(&raw mut term, libc::SIGTERM) != 0
+                || libc::sigprocmask(libc::SIG_BLOCK, &raw const term, std::ptr::null_mut()) != 0
+                || libc::kill(libc::getpid(), libc::SIGTERM) != 0;
+            if failed {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let output = command.output().unwrap();
     let row = result(&output, 0);
     assert_eq!(row["class"], "interrupted");
     assert_eq!(row["exit"], 125);
@@ -379,26 +413,17 @@ fn a_pre_go_stop_with_zero_grace_is_interrupted_without_controller_execution() {
 #[test]
 fn hardware_state_initialization_and_dispose_raise_small_soft_limits() {
     let case = Case::new("early-file-limit");
-    let base = case.command();
-    let script = "import os, resource, sys; resource.setrlimit(resource.RLIMIT_FSIZE, (1, 65536)); os.execv(sys.argv[1], sys.argv[1:])";
-    let output = Command::new("python3")
-        .args(["-c", script])
-        .arg(base.get_program())
-        .args(base.get_args())
-        .env_remove("KESTRIKE_HARDWARE_ROLES")
-        .env("FAKE_MODE", "marker")
-        .output()
-        .unwrap();
-    assert_eq!(result(&output, 4)["class"], "held");
-    let output = Command::new("python3")
-        .args(["-c", script])
-        .arg(env!("CARGO_BIN_EXE_campaign"))
+    let mut run = case.command();
+    run.env("FAKE_MODE", "marker");
+    limit_file_size(&mut run, 1, 65_536);
+    assert_eq!(result(&run.output().unwrap(), 4)["class"], "held");
+    let mut dispose = Command::new(env!("CARGO_BIN_EXE_campaign"));
+    dispose
         .args(["hardware", "dispose", "--state"])
         .arg(&case.state)
-        .args(["--run", "1", "--evidence", "receipt"])
-        .output()
-        .unwrap();
-    assert_eq!(result(&output, 0)["recorded"], true);
+        .args(["--run", "1", "--evidence", "receipt"]);
+    limit_file_size(&mut dispose, 1, 65_536);
+    assert_eq!(result(&dispose.output().unwrap(), 0)["recorded"], true);
 }
 
 #[test]
@@ -434,10 +459,9 @@ fn hardware_report_requires_its_marker_and_retains_rows_beside_foreign_names() {
 fn startup_refuses_a_hard_limit_smaller_than_the_state_marker() {
     let case = Case::new("tiny-hard-limit");
     fs::remove_dir(&case.state).unwrap();
-    let base = case.command();
-    let output = Command::new("python3")
-        .args(["-c", "import os, resource, sys; resource.setrlimit(resource.RLIMIT_FSIZE, (1, 1)); os.execv(sys.argv[1], sys.argv[1:])"])
-        .arg(base.get_program()).args(base.get_args()).env_remove("KESTRIKE_HARDWARE_ROLES").output().unwrap();
+    let mut command = case.command();
+    limit_file_size(&mut command, 1, 1);
+    let output = command.output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("file-size hard limit"));
     assert!(!case.state.exists());

@@ -347,11 +347,8 @@ fn a_fleet_target_is_refused_before_it_stages_or_launches() {
         if written {
             create(&manifest, document);
         }
-        let lane = case.root.join("lane.py");
-        create(
-            &lane,
-            "import pathlib, sys\npathlib.Path(sys.argv[0]).with_name('launched').write_text('')\n",
-        );
+        let lane = case.root.join("lane.sh");
+        create(&lane, ": > \"${0%/*}/launched\"\n");
         let mut command = if alone {
             case.options(&every_option)
         } else {

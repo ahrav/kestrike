@@ -15,77 +15,11 @@ use std::time::{Duration, Instant};
 #[path = "hardware/additional.rs"]
 mod additional;
 
+#[path = "hardware/controller.rs"]
+mod controller;
+
 #[path = "hardware/review.rs"]
 mod review;
-
-const FAKE: &str = r#"import ctypes, json, os, pathlib, signal, subprocess, sys, time
-def flag(name): return sys.argv[sys.argv.index(name) + 1]
-root = pathlib.Path(flag('--artifacts')).parent
-assert json.loads((root / 'intent').read_text())['record']['phase'] == 'intent'
-assert json.loads((root / 'started').read_text())['record']['phase'] == 'started'
-assert not (root / 'finished').exists()
-(root / 'cwd').write_text(os.getcwd())
-(root / 'platform').write_text(os.environ.get('KESTRIKE_HARDWARE_PLATFORM', ''))
-def term(sig, frame):
-    with (root / 'signals').open('a') as out: out.write(str(sig) + '\n')
-    if os.environ.get('FAKE_MODE') == 'term-exit': sys.exit(3)
-signal.signal(signal.SIGTERM, term)
-pdeath = ctypes.c_int(-1)
-assert ctypes.CDLL(None).prctl(2, ctypes.byref(pdeath), 0, 0, 0) == 0
-assert pdeath.value == 0
-member = None
-if os.environ.get('FAKE_MEMBER'):
-    member = subprocess.Popen(['python3', '-c', '''import pathlib, signal, sys, time
-root = pathlib.Path(sys.argv[1])
-def received(sig, frame):
-    with (root / 'member-signals').open('a') as out: out.write(str(sig) + '\\n')
-signal.signal(signal.SIGTERM, received)
-(root / 'member-ready').write_text('ready')
-while not (root / 'release').exists(): time.sleep(.01)
-(root / 'member-exit').write_text('ended')
-''', str(root)])
-    while not (root / 'member-ready').exists(): time.sleep(.01)
-(root / 'argv.json').write_text(json.dumps(sys.argv[1:]))
-(root / 'roles').write_text(os.environ.get('KESTRIKE_HARDWARE_ROLES', ''))
-(root / 'ready').write_text(str(os.getpid()))
-mode = os.environ.get('FAKE_MODE', 'exit')
-if mode in ('linger', 'term-exit', 'linger-marker'):
-    if mode == 'linger-marker':
-        custody = pathlib.Path(flag('--custody'))
-        custody.mkdir(parents=True, exist_ok=True)
-        (custody / 'held.json').write_text('custody remains')
-    while not (root / 'release').exists():
-        (root / 'alive').write_text(str(time.monotonic()))
-        time.sleep(.01)
-    if member is not None: member.wait(timeout=5)
-    (root / 'exit-marker').write_text('controller released itself')
-elif mode in ('marker', 'transient'):
-    custody = pathlib.Path(flag('--custody'))
-    custody.mkdir(parents=True, exist_ok=True)
-    marker = custody / 'held.json'
-    marker.write_text('custody remains')
-    if mode == 'transient':
-        time.sleep(.15)
-        marker.unlink()
-elif mode == 'change-mode':
-    custody = pathlib.Path(flag('--custody'))
-    custody.mkdir(parents=True, exist_ok=True)
-    custody.chmod(int(os.environ.get('FAKE_CUSTODY_MODE', '777'), 8))
-elif mode == 'replace-custody':
-    custody = pathlib.Path(flag('--custody'))
-    custody.rename(custody.with_name('custody-old'))
-    custody.mkdir(mode=0o700)
-elif mode == 'remove-custody':
-    pathlib.Path(flag('--custody')).rmdir()
-elif mode == 'controller-records':
-    artifacts = pathlib.Path(flag('--artifacts'))
-    artifacts.mkdir()
-    os.mkfifo(artifacts / 'close.pipe')
-    (artifacts / 'receipt.json').write_bytes(b'{"controller":"authoritative"}\n')
-elif mode == 'signal':
-    os.kill(os.getpid(), signal.SIGUSR1)
-sys.exit(int(os.environ.get('FAKE_EXIT', '0')))
-"#;
 
 const FAKE_FIS: &str = r#"set -eu
 artifacts= previous=
@@ -180,12 +114,8 @@ impl Case {
         let state = root.join("state");
         fs::create_dir(&state).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
-        create(&root.join("fake controller.py"), FAKE);
         let lane = root.join("fake launcher.sh");
-        create(
-            &lane,
-            "shift\nexec python3 \"${0%/*}/fake controller.py\" \"$@\"\n",
-        );
+        create(&lane, &controller::lane());
         let fis = root.join("fake fis controller.sh");
         create(&fis, FAKE_FIS);
         let manifest = root.join("hardware.json");
@@ -368,6 +298,51 @@ fn every_test_makes_a_case() {
         bare, [""; 0],
         "an `alone` case does not hold off the child processes of a test that makes no case"
     );
+}
+
+/// Every run of the target runs the controller's role case, which is one
+/// of the harness's cases. Started as the harness starts it, with a
+/// controller's arguments behind `--` and no marker, it leaves the run's
+/// directory as it found it. Started by a lane's text, it does the
+/// controller's work and ends with the status `FAKE_EXIT` names, and the
+/// harness's lines reach no standard output.
+#[test]
+fn the_controllers_role_case_acts_under_a_lanes_start_alone() {
+    let case = Case::new("role-guard");
+    let run = case.root.join("run");
+    fs::create_dir(&run).unwrap();
+    for phase in ["intent", "started"] {
+        let record = json!({"record": {"phase": phase}});
+        create(&run.join(phase), &record.to_string());
+    }
+    let artifacts = run.join("artifacts");
+    let outside = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            controller::CONTROLLER,
+            "--",
+            "sweep",
+            "--artifacts",
+        ])
+        .arg(&artifacts)
+        .env_remove(controller::ROLE)
+        .output()
+        .unwrap();
+    let lines = String::from_utf8_lossy(&outside.stdout);
+    assert!(outside.status.success(), "{lines}");
+    assert!(lines.contains("1 passed"), "{lines}");
+    assert_eq!(fs::read_dir(&run).unwrap().count(), 2);
+    let started = Command::new("bash")
+        .arg(&case.lane)
+        .args(["hardware-lane", "sweep", "--artifacts"])
+        .arg(&artifacts)
+        .env("FAKE_EXIT", "7")
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&started.stderr);
+    assert_eq!(started.status.code(), Some(7), "{errors}");
+    assert!(started.stdout.is_empty());
+    assert!(run.join("ready").exists());
 }
 
 #[test]

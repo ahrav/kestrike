@@ -1,0 +1,319 @@
+//! The controller's stand-in: two role cases that this test executable
+//! takes when it is started again. A case's lane, whose text [`lane`]
+//! gives, starts the executable at
+//! [`a_lane_starts_this_case_as_the_controller`] with
+//! `FAKE_ROLE=controller` in its environment, and the controller starts
+//! its group member at [`the_controller_starts_this_case_as_its_member`]
+//! with `FAKE_ROLE=member`. Under any other start, the harness's own run
+//! among them, each role case returns at once.
+//!
+//! The controller stands for a hardware lane's sweep and opens no device.
+//! It checks the run's records, leaves the files the cases read, and ends
+//! as `FAKE_MODE` and `FAKE_EXIT` say.
+//!
+//! Invariants:
+//!
+//! - The parent-death signal is read once, on the process's first thread
+//!   and ahead of `main`. A role case runs on a thread the harness starts,
+//!   and a thread reads its own setting, which is 0 from its start.
+//! - The SIGTERM handler makes async-signal-safe calls alone and creates
+//!   its file at the first signal.
+//! - This file holds the role cases alone. They make no `Case`, and
+//!   `every_test_makes_a_case` reads the target's other three sources:
+//!   a case that starts a process in the harness's own run stands in one
+//!   of those.
+
+use std::ffi::CString;
+use std::fs;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+/// The variable that names the role of a process started again. A lane's
+/// text sets it to `controller`, the controller sets it to `member` for
+/// its member, and the harness's own run holds neither value.
+pub(super) const ROLE: &str = "FAKE_ROLE";
+
+/// The controller's role case, by the name the harness lists it under.
+pub(super) const CONTROLLER: &str = "controller::a_lane_starts_this_case_as_the_controller";
+
+/// The member's role case, by the name the harness lists it under.
+const MEMBER: &str = "controller::the_controller_starts_this_case_as_its_member";
+
+/// The pause between two looks at a file that a role waits on.
+const PAUSE: Duration = Duration::from_millis(10);
+
+/// The parent-death signal of the process's first thread as
+/// [`read_parent_death`] found it, or -1 where the read failed. The
+/// supervisor's gate clears the signal on that thread and execs the lane
+/// in place, so a controller behind the gate holds 0 here.
+static PARENT_DEATH: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn read_parent_death() {
+    let mut signal: libc::c_int = -1;
+    let none: libc::c_ulong = 0;
+    // SAFETY: `PR_GET_PDEATHSIG` writes one `c_int` through the pointer to
+    // `signal`, which outlives the call.
+    let read = unsafe { libc::prctl(libc::PR_GET_PDEATHSIG, &raw mut signal, none, none, none) };
+    if read == 0 {
+        PARENT_DEATH.store(signal, Ordering::SeqCst);
+    }
+}
+
+// SAFETY: the C library calls each function of `.init_array` once, on the
+// process's first thread, before `main`. `read_parent_death` ignores the
+// arguments the C library passes, makes one `prctl` call and stores one
+// atomic.
+#[used]
+#[unsafe(link_section = ".init_array")]
+static READ_PARENT_DEATH: extern "C" fn() = read_parent_death;
+
+/// The NUL-terminated path of the file the SIGTERM handler appends to:
+/// null until [`record_sigterm`] sets it, and never freed.
+static RECORD: AtomicPtr<libc::c_char> = AtomicPtr::new(std::ptr::null_mut());
+
+/// Whether the SIGTERM handler ends the process with status 3 behind its
+/// line.
+static EXITS: AtomicBool = AtomicBool::new(false);
+
+/// SIGTERM's number as the line the handler appends.
+const LINE: &[u8] = b"15\n";
+const _: () = assert!(libc::SIGTERM == 15);
+
+extern "C" fn on_sigterm(_signal: libc::c_int) {
+    let mode: libc::c_uint = 0o666;
+    // SAFETY: `__errno_location`, `open`, `write`, `close` and `_exit` are
+    // async-signal-safe. `RECORD` holds a NUL-terminated string that
+    // `record_sigterm` leaked before it installed this handler, and `LINE`
+    // is a constant. The handler restores the error number of the thread
+    // it interrupts.
+    unsafe {
+        let error = *libc::__errno_location();
+        let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT | libc::O_CLOEXEC;
+        let file = libc::open(RECORD.load(Ordering::SeqCst), flags, mode);
+        if file >= 0 {
+            libc::write(file, LINE.as_ptr().cast(), LINE.len());
+            libc::close(file);
+        }
+        if EXITS.load(Ordering::SeqCst) {
+            libc::_exit(3);
+        }
+        *libc::__errno_location() = error;
+    }
+}
+
+/// Installs a SIGTERM handler that appends the signal's number as one
+/// line to `path`, a file the first signal creates. Where `exits`, the
+/// handler ends the process with status 3 behind the line.
+fn record_sigterm(path: &Path, exits: bool) {
+    let path = CString::new(path.as_os_str().as_bytes()).unwrap();
+    RECORD.store(path.into_raw(), Ordering::SeqCst);
+    EXITS.store(exits, Ordering::SeqCst);
+    // SAFETY: all-zero bytes are a value of `sigaction`, with an empty
+    // mask and no flags.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = on_sigterm as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    action.sa_flags = libc::SA_RESTART;
+    // SAFETY: `sigaction` reads `action`, which lives through the call.
+    // The handler reads the two statics set above.
+    let handled =
+        unsafe { libc::sigaction(libc::SIGTERM, &raw const action, std::ptr::null_mut()) };
+    assert_eq!(handled, 0, "the role installs its SIGTERM handler");
+}
+
+/// The shell text of a case's lane. It drops the word `hardware-lane` and
+/// starts this test executable again at the controller's role case, with
+/// the controller's arguments behind `--` and the role's marker in the
+/// environment. The harness's own lines go to the null device, so the
+/// run's `stdout` record holds what the controller writes: nothing.
+pub(super) fn lane() -> String {
+    let executable = std::env::current_exe().unwrap();
+    let executable = executable
+        .to_str()
+        .expect("the test executable's path is UTF-8")
+        .replace('\'', "'\\''");
+    format!(
+        "shift\n{ROLE}=controller exec '{executable}' --exact {CONTROLLER} --nocapture -- \"$@\" \
+         > /dev/null\n"
+    )
+}
+
+/// Whether this process was started again at `role`.
+fn started_as(role: &str) -> bool {
+    std::env::var_os(ROLE).is_some_and(|marker| marker == role)
+}
+
+/// This process's role arguments: the words behind the first `--` of its
+/// command line. The harness reads them as filters, and under `--exact` a
+/// filter selects a case only where it is the case's whole name.
+fn words() -> Vec<String> {
+    std::env::args()
+        .skip_while(|word| word != "--")
+        .skip(1)
+        .collect()
+}
+
+/// The variable `name` of this process, or `default` where it is unset.
+fn variable(name: &str, default: &str) -> String {
+    std::env::var_os(name).map_or_else(
+        || default.to_owned(),
+        |value| value.into_string().expect("a role's variable is UTF-8"),
+    )
+}
+
+/// Waits, with no bound, until `path` exists.
+fn until(path: &Path) {
+    while !path.exists() {
+        std::thread::sleep(PAUSE);
+    }
+}
+
+/// Leaves a custody marker in the directory `custody`, which it creates
+/// with its parents where absent, and returns the marker's path.
+fn hold(custody: &Path) -> PathBuf {
+    fs::create_dir_all(custody).unwrap();
+    let marker = custody.join("held.json");
+    fs::write(&marker, "custody remains").unwrap();
+    marker
+}
+
+/// Waits five seconds at the most for the member's exit.
+fn reap(mut member: Child) {
+    let began = Instant::now();
+    while member.try_wait().unwrap().is_none() {
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "the member outlives its release by five seconds"
+        );
+        std::thread::sleep(PAUSE);
+    }
+}
+
+/// What the controller does between its `ready` file and its exit, by
+/// the `mode` that `FAKE_MODE` names. `exit` and any word outside the
+/// list do nothing. `flag` gives the path behind one of the controller's
+/// options.
+fn act(mode: &str, root: &Path, flag: &dyn Fn(&str) -> PathBuf, member: Option<Child>) {
+    match mode {
+        "linger" | "term-exit" | "linger-marker" => {
+            if mode == "linger-marker" {
+                hold(&flag("--custody"));
+            }
+            let began = Instant::now();
+            while !root.join("release").exists() {
+                fs::write(root.join("alive"), began.elapsed().as_nanos().to_string()).unwrap();
+                std::thread::sleep(PAUSE);
+            }
+            if let Some(member) = member {
+                reap(member);
+            }
+            fs::write(root.join("exit-marker"), "controller released itself").unwrap();
+        }
+        "marker" | "transient" => {
+            let marker = hold(&flag("--custody"));
+            if mode == "transient" {
+                std::thread::sleep(Duration::from_millis(150));
+                fs::remove_file(marker).unwrap();
+            }
+        }
+        "change-mode" => {
+            let custody = flag("--custody");
+            fs::create_dir_all(&custody).unwrap();
+            let bits = u32::from_str_radix(&variable("FAKE_CUSTODY_MODE", "777"), 8).unwrap();
+            fs::set_permissions(&custody, fs::Permissions::from_mode(bits)).unwrap();
+        }
+        "replace-custody" => {
+            let custody = flag("--custody");
+            fs::rename(&custody, custody.with_file_name("custody-old")).unwrap();
+            fs::DirBuilder::new().mode(0o700).create(&custody).unwrap();
+        }
+        "remove-custody" => fs::remove_dir(flag("--custody")).unwrap(),
+        "controller-records" => {
+            let artifacts = flag("--artifacts");
+            fs::create_dir(&artifacts).unwrap();
+            let pipe = artifacts.join("close.pipe").into_os_string().into_vec();
+            let pipe = CString::new(pipe).unwrap();
+            // SAFETY: `mkfifo` reads the NUL-terminated path `pipe`, which
+            // outlives the call.
+            assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o666) }, 0);
+            let receipt = b"{\"controller\":\"authoritative\"}\n";
+            fs::write(artifacts.join("receipt.json"), receipt).unwrap();
+        }
+        "signal" => {
+            // SAFETY: `raise` takes the signal by value.
+            unsafe { libc::raise(libc::SIGUSR1) };
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn a_lane_starts_this_case_as_the_controller() {
+    if !started_as("controller") {
+        return;
+    }
+    let words = words();
+    let flag = |name: &str| {
+        let at = words.iter().position(|word| word == name);
+        let at = at.unwrap_or_else(|| panic!("the controller's arguments hold {name}"));
+        PathBuf::from(&words[at + 1])
+    };
+    let artifacts = flag("--artifacts");
+    let root = artifacts.parent().unwrap();
+    for phase in ["intent", "started"] {
+        let record: Value = serde_json::from_slice(&fs::read(root.join(phase)).unwrap()).unwrap();
+        assert_eq!(record["record"]["phase"], phase);
+    }
+    assert!(!root.join("finished").exists());
+    // `fs::write` creates a file with mode 0o666 less the umask, and a
+    // case reads the launcher's umask from the mode of `cwd`.
+    let directory = std::env::current_dir().unwrap();
+    fs::write(root.join("cwd"), directory.as_os_str().as_bytes()).unwrap();
+    let platform = variable("KESTRIKE_HARDWARE_PLATFORM", "");
+    fs::write(root.join("platform"), platform).unwrap();
+    let mode = variable("FAKE_MODE", "exit");
+    record_sigterm(&root.join("signals"), mode == "term-exit");
+    assert_eq!(
+        PARENT_DEATH.load(Ordering::SeqCst),
+        0,
+        "the controller starts with no parent-death signal"
+    );
+    let member = (!variable("FAKE_MEMBER", "").is_empty()).then(|| {
+        let member = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", MEMBER, "--nocapture", "--"])
+            .arg(root)
+            .env(ROLE, "member")
+            .spawn()
+            .unwrap();
+        until(&root.join("member-ready"));
+        member
+    });
+    fs::write(
+        root.join("argv.json"),
+        serde_json::to_string(&words).unwrap(),
+    )
+    .unwrap();
+    let roles = variable("KESTRIKE_HARDWARE_ROLES", "");
+    fs::write(root.join("roles"), roles).unwrap();
+    fs::write(root.join("ready"), std::process::id().to_string()).unwrap();
+    act(&mode, root, &flag, member);
+    std::process::exit(variable("FAKE_EXIT", "0").parse().unwrap());
+}
+
+#[test]
+fn the_controller_starts_this_case_as_its_member() {
+    if !started_as("member") {
+        return;
+    }
+    let root = PathBuf::from(&words()[0]);
+    record_sigterm(&root.join("member-signals"), false);
+    fs::write(root.join("member-ready"), "ready").unwrap();
+    until(&root.join("release"));
+    fs::write(root.join("member-exit"), "ended").unwrap();
+    std::process::exit(0);
+}
