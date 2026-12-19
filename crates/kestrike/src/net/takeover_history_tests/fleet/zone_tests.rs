@@ -1390,7 +1390,7 @@ const RECLAIM_HORIZON: u64 = 2_400;
 /// due: the run stalls at the host scenario's settle under [`RECLAIM_HORIZON`] with a reclaim due, and the report is
 /// the stalled fleet's.
 fn stalled_with_a_reclaim_due(plant: Plant) -> Report {
-    let unplanted = passing(&Config::zone_paused(1));
+    let unplanted = standby_lost_run(None);
     assert!(
         unplanted.rounds < RECLAIM_HORIZON,
         "{} rounds",
@@ -1398,10 +1398,12 @@ fn stalled_with_a_reclaim_due(plant: Plant) -> Report {
     );
     let config = Config::zone_paused(1).hostile(plant, 0);
     let mut draws = Draws::record(config.root);
-    let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    standby_lost(&mut fleet);
     let _inline = Inline::set();
     let mut stalled = None;
     let report = fleet.play_script_with(draws, |fleet, live, slots| {
+        list_h5_running(fleet, live, slots);
         fleet.horizon = RECLAIM_HORIZON;
         match fleet.run_hosts(live, slots) {
             Err(Stopped::Stalled(stall)) => {
@@ -1423,8 +1425,13 @@ fn stalled_with_a_reclaim_due(plant: Plant) -> Report {
 fn control_duties_with_no_listing_fail_the_pair_drop_witness() {
     let report = stalled_with_a_reclaim_due(Plant::ListingWithheld);
     assert!(report.planted);
+    unfenced(&report);
     let zones = &report.zones;
-    assert_eq!((zones.dropped, zones.detached, zones.reclaimed), (0, 0, 0));
+    assert_eq!(
+        (zones.dropped, zones.detached, zones.reclaimed),
+        (0, 0, 0),
+        "on the standby-loss run with the listing withheld no duty drops either of H5's ended pairs, so the loop sends no detach and both reclaims stay due"
+    );
     assert_eq!(
         hosts::expected(&report),
         Verdict::Unrun("witness leftover-pairs-dropped missing"),
@@ -1442,8 +1449,13 @@ fn control_duties_with_no_listing_fail_the_pair_drop_witness() {
 fn control_a_loop_that_withholds_its_detaches_fails_the_detach_witness() {
     let report = stalled_with_a_reclaim_due(Plant::DetachWithheld);
     assert!(report.planted);
+    unfenced(&report);
     let zones = &report.zones;
-    assert_eq!((zones.dropped, zones.detached, zones.reclaimed), (3, 0, 0));
+    assert_eq!(
+        (zones.dropped, zones.detached, zones.reclaimed),
+        (2, 0, 0),
+        "on the standby-loss run the owners' polls drop both of H5's ended pairs, and the loop withholds its detaches, so H5's instances stay attached and both reclaims stay due"
+    );
     assert_eq!(
         hosts::expected(&report),
         Verdict::Unrun("witness leftover-instances-detached missing"),
