@@ -73,17 +73,24 @@
 //!   only where its name links nothing, and the directory synced behind the rename. The principal key file
 //!   is written first.
 //! - WHAT-STANDS: a write that failed is reported by what its name links behind it. A name that links nothing is
-//!   a file not written. A name that links a file is a publication that is unconfirmed: the file stands and is
-//!   not reported as absent. A name whose look fails otherwise than by finding nothing is reported as unread,
+//!   a file not written. A name that links a file is a file that stands behind a failed write, and whose it is
+//!   the provision does not know: the write may have failed behind its rename, at the directory's sync, with
+//!   its own file under the name and that publication unproven, or ahead of its rename, with a file another
+//!   writer placed under the name meanwhile and nothing of this run's published. The record writer's
+//!   create-only forms return one error for both and no word on whether their rename completed, so the line
+//!   says what holds for both: a file stands, this run's write failed and may have published nothing, and
+//!   the file is compared before any removal. It is reported neither as absent nor as this run's
+//!   publication. A name whose look fails otherwise than by finding nothing is reported as unread,
 //!   and not as absent either. A run that keeps a file syncs that file's
 //!   directory, which covers a sync that an earlier run did not reach. It proves no publication whose own sync
-//!   reported a failure, since what that write-back lost may be gone from the cache: such a file is proven by
-//!   removing it, with an assignment signed under an unconfirmed host key, and running the provision again.
-//!   That advice is for a file the failed run itself wrote. A file that a run only kept, and whose directory's
+//!   reported a failure, since what that write-back lost may be gone from the cache: a file of a failed run's
+//!   own is proven only by a new write behind its removal, with an assignment signed under such a host key,
+//!   and a removal is for a file its operator has compared and knows to be that run's.
+//!   A file that a run only kept, and whose directory's
 //!   sync failed in that run, is reported apart (`Unsynced`): it stands as it stood, and that failure is no
 //!   ground to remove it, since the provision writes no kept file again as it was: a kept key file may hold
-//!   other keys than the lab's, and a new host key is another identity. Where an earlier run reported the
-//!   same file's own publication as unconfirmed, that run's line stands beside it.
+//!   other keys than the lab's, and a new host key is another identity. Where an earlier run reported a
+//!   failed write under the same file's name, that run's line stands beside it.
 //! - PROVISION-LOADS: the key file's bytes are ones the key source's rules accepted for the configuration's
 //!   clients and its PUT grant, ahead of the lock; the assignment's bytes are the signer's, which verifies what
 //!   it signed.
@@ -514,8 +521,9 @@ enum Unprovisioned {
     Taken(File),
     /// WHAT-STANDS: the write failed and the file's name links nothing.
     Unwritten(File, String),
-    /// WHAT-STANDS: the write or the sync failed and the file's name links a file, whose publication is
-    /// unconfirmed.
+    /// WHAT-STANDS: the write or the sync failed and the file's name links a file: this run's own, published
+    /// and unproven, where the failure stood behind the write's rename, and another writer's where it stood
+    /// ahead of it. The error does not say which.
     Unconfirmed(File, String),
     /// WHAT-STANDS: the run kept the file, which stands, and the sync of its directory failed in this run.
     Unsynced(File, String),
@@ -564,11 +572,11 @@ impl fmt::Display for Unprovisioned {
             Self::Unwritten(file, error) => write!(f, "{file} is not written: {error}"),
             Self::Unconfirmed(file, error) => write!(
                 f,
-                "{file} stands in its place and its publication is unconfirmed: {error}; it is not reported as absent, and a later run's sync of its directory does not prove it: to have it proven, remove it, with an assignment signed under an unconfirmed host key, and run init again"
+                "{file} stands under its name behind a write of this run that failed: {error}; the write may have published nothing, so the file may be another writer's: it is reported neither as absent nor as this run's publication, a later run's sync of its directory does not prove it, and it is compared with what its writer holds before any removal"
             ),
             Self::Unsynced(file, error) => write!(
                 f,
-                "{file} stands and is kept as it stood, and this run's sync of its directory failed: {error}; this failure is no ground to remove it, since init writes no kept file again as it was, and where an earlier run reported this file's own publication as unconfirmed, that run's line stands; the next run syncs its directory again, and nothing is written behind it in this run"
+                "{file} stands and is kept as it stood, and this run's sync of its directory failed: {error}; this failure is no ground to remove it, since init writes no kept file again as it was, and where an earlier run reported a failed write under this file's name, that run's line stands; the next run syncs its directory again, and nothing is written behind it in this run"
             ),
             Self::Unread(file, error, look) => write!(
                 f,
@@ -591,7 +599,9 @@ fn linked(look: io::Result<std::fs::Metadata>) -> Option<bool> {
 /// ONE-WRITER and WHAT-STANDS for one file: `write` where the file is `absent`, and otherwise `sync`, the sync
 /// of the kept file's directory. A write that found the file's name taken is reported as `Taken`
 /// (ONLY-WHEN-ABSENT); every other error is reported by what `look`, the look at the file's name, finds
-/// behind it, a kept file that stands apart from one the run wrote. Returns whether the file was written.
+/// behind it, a kept file that stands apart from one the run tried to write: the write's error does not say
+/// whether its rename completed, so a file under the name behind a failed write is reported as standing and
+/// as no publication of this run's. Returns whether the file was written.
 fn settled(
     file: File,
     absent: bool,

@@ -844,10 +844,64 @@ fn a_file_that_takes_the_host_key_s_name_behind_the_look_is_kept_and_ends_the_pr
     taken_in_the_window(File::HostKey, 2, stand, standing);
 }
 
+/// WHAT-STANDS for a write that failed ahead of its rename over another writer's file: that writer's file
+/// takes the key file's name as this run's file sync is reached, and the sync fails, so the run reaches no
+/// rename and publishes nothing. The file under the name is the other writer's, byte for byte, and the line
+/// says that a file stands behind a failed write of this run, that the write may have published nothing and
+/// that the file is compared before any removal: it names the file neither as this run's publication nor as
+/// one to remove, and nothing is written behind it.
+#[test]
+fn a_failed_write_over_another_writer_s_file_is_not_reported_as_this_run_s_publication() {
+    const OTHER: &[u8] = b"another writer's file";
+    let rig = Rig::new();
+    let (provision, config) = rig.provision();
+    let lock = rig.lock();
+    let plant = config.keys.clone();
+    // Another writer's write, by the name alone: it takes no lock and runs no step of the record writer.
+    let observe = move |step| {
+        if step == RecordStep::FileSync {
+            fs::write(&plant, OTHER).unwrap();
+        }
+    };
+    let outcomes = [(RecordStep::FileSync, Scripted::Errno(libc::EIO))];
+    let written = || provision.written(&lock, HOST, draws());
+    let (ended, reached) = scripted_run(&outcomes, observe, written);
+    let eio = io::Error::from_raw_os_error(libc::EIO).to_string();
+    assert_eq!(
+        ended,
+        Err(Unprovisioned::Unconfirmed(File::Keys, eio.clone()))
+    );
+    assert!(
+        !reached.iter().any(|(step, _)| *step == RecordStep::Rename),
+        "the failed write reached no rename: {reached:?}"
+    );
+    assert_eq!(fs::read(&config.keys).unwrap(), OTHER, "byte for byte");
+    assert_eq!(
+        provision.stand(&lock),
+        [Some(true), Some(false), Some(false)],
+        "nothing is written behind the failed write"
+    );
+    let text = line(ended, || provision.stand(&lock)).unwrap_err();
+    assert_eq!(
+        text,
+        format!(
+            "the principal key file stands under its name behind a write of this run that failed: {eio}; \
+             the write may have published nothing, so the file may be another writer's: it is reported \
+             neither as absent nor as this run's publication, a later run's sync of its directory does \
+             not prove it, and it is compared with what its writer holds before any removal; of the \
+             three files these stand: the principal key file"
+        )
+    );
+    for advice in ["remove it", "run init again", "publication is unconfirmed"] {
+        assert!(!text.contains(advice), "{advice:?} in: {text}");
+    }
+}
+
 /// WHAT-STANDS: a staging file that cannot be created, a file sync that fails and a rename that fails each
 /// leave the key file's name linking nothing and are reported as not written. A directory sync that fails
-/// behind the key file's rename leaves the file standing and is reported as unconfirmed, with nothing written
-/// behind it; a run whose sync of the kept file's directory fails reports the same; the next run keeps the
+/// behind the key file's rename leaves the file standing and is reported as a file that stands behind a
+/// failed write, with nothing written
+/// behind it; a run whose sync of the kept file's directory fails reports the file as kept; the next run keeps the
 /// file, syncs its directory first and writes the two files behind it. On a second host, a failure at the
 /// host key and at the assignment, of its staging file and of the sync behind its rename, stops the provision
 /// with the files ahead of it standing, and the run behind the last of them writes nothing and leaves an
@@ -887,18 +941,20 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
         inode: files.ino(),
     };
     // The sync behind the rename fails, and then the sync of the kept file's directory: each is the sync of
-    // the key file's own directory and not of the state directory. The first is a publication of this run,
-    // which is unconfirmed; the second is a file this run only kept, and its line tells no one to remove it.
+    // the key file's own directory and not of the state directory. The first is a file under the name behind
+    // a failed write, whose line tells no one to remove it, since the write's error does not say that its
+    // rename completed; the second is a file this run only kept, and its line tells no one to remove it.
     let (ended, _) = run(&[(RecordStep::DirectorySync, on_files)]);
     assert_eq!(ended, Err(unconfirmed.clone()), "written");
     assert_eq!(provision.stand(&lock), stands, "written");
     assert_eq!(
         line(ended, || provision.stand(&lock)),
         Err(format!(
-            "the principal key file stands in its place and its publication is unconfirmed: {eio}; it \
-             is not reported as absent, and a later run's sync of its directory does not prove it: to \
-             have it proven, remove it, with an assignment signed under an unconfirmed host key, and \
-             run init again; of the three files these stand: the principal key file"
+            "the principal key file stands under its name behind a write of this run that failed: {eio}; \
+             the write may have published nothing, so the file may be another writer's: it is reported \
+             neither as absent nor as this run's publication, a later run's sync of its directory does \
+             not prove it, and it is compared with what its writer holds before any removal; of the \
+             three files these stand: the principal key file"
         )),
         "written"
     );
@@ -911,7 +967,7 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
         Err(format!(
             "the principal key file stands and is kept as it stood, and this run's sync of its directory \
              failed: {eio}; this failure is no ground to remove it, since init writes no kept file again as \
-             it was, and where an earlier run reported this file's own publication as unconfirmed, that \
+             it was, and where an earlier run reported a failed write under this file's name, that \
              run's line stands; the next run syncs its directory again, and nothing is written behind it \
              in this run; of the three files these stand: the principal key file"
         )),
@@ -995,10 +1051,11 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
             || two
         ),
         Err(format!(
-            "the host key stands in its place and its publication is unconfirmed: {eio}; it is not \
-             reported as absent, and a later run's sync of its directory does not prove it: to have it \
-             proven, remove it, with an assignment signed under an unconfirmed host key, and run init \
-             again; of the three files these stand: the principal key file, the host key"
+            "the host key stands under its name behind a write of this run that failed: {eio}; the write \
+             may have published nothing, so the file may be another writer's: it is reported neither as \
+             absent nor as this run's publication, a later run's sync of its directory does not prove \
+             it, and it is compared with what its writer holds before any removal; of the three files \
+             these stand: the principal key file, the host key"
         ))
     );
     assert_eq!(provision.written(&lock, HOST, no_draw), Ok([false; 3]));

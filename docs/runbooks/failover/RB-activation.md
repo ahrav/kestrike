@@ -84,15 +84,19 @@ a file it is about to write, and `reset` over one under a local record's name, e
 that zone cannot be read it ends with status 1 and writes nothing, and an assignment that stands for another
 zone is refused as one no start accepts, as is one whose deletion observation the admission of a start
 refuses for the volume of the mappings: `init` holds an assignment that stands to that admission. Where a write or a sync fails and the file's name links a file,
-`init` stops and reports the file as
-standing with its publication unconfirmed; where the name cannot be read behind the failure it says so; it
+`init` stops and says that a file stands under the name behind a write of this run that failed, that the
+write may have published nothing, and that the file is compared before any removal: the write may have
+failed ahead of its rename with another writer's file under the name, or behind it with its own file
+published and unproven, and `init` does not report which step failed. It names the file neither as absent
+nor as this run's publication. Where the name cannot be read behind the failure it says so; it
 reports no earlier state as kept, and the next `init` syncs the directory of each file it keeps. That later
-sync covers a sync an earlier run did not reach; it proves no publication whose own sync failed, and such a
-file is proven by removing it, with an assignment signed under an unconfirmed host key, and running `init`
-again. That advice is for a file the failed run itself wrote: a file that `init` only kept, and whose
+sync covers a sync an earlier run did not reach; it proves no publication whose own sync failed. A file of
+the failed run's own is proven only by a new write behind its removal, with an assignment signed under such
+a host key, and that removal is for a file its operator has compared and knows to be that run's. A file
+that `init` only kept, and whose
 directory's sync failed in that run, is reported as kept with that sync failed, which is no ground to remove
-it, since `init` writes no kept file again as it was; where an earlier run reported the same file's own
-publication as unconfirmed, that run's advice stands. A file that
+it, since `init` writes no kept file again as it was; where an earlier run reported a failed write under
+the same file's name, that run's line stands. A file that
 stands is kept only where a start accepts it: `init` loads a key file that stands and verifies an assignment
 that stands, and where either refuses it ends with status 1, names the file and writes nothing. A later change
 of the keys is no `init`'s. Its writer writes the whole new key file under a name no configuration has named,
