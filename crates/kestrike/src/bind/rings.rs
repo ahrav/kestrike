@@ -27,8 +27,9 @@
 //! opened there prints the node's name through Linux 6.13, where that
 //! name fits the buffer, and is reported.
 //! A kernel that prints paths prints that file's path while the mount
-//! stays attached, and the pass does not report the node. Beside the pass,
-//! the count of the namespace's open files
+//! stays attached, and the pass does not report the node where the last
+//! component it reads of that path is not the device's name. Beside the
+//! pass, the count of the namespace's open files
 //! ([`recount`](super::count::recount)) stands behind its block node, and
 //! no count stands behind its two character nodes.
 //!
@@ -46,8 +47,11 @@
 //! the file's name. The pass reads no name from such a slot and cannot
 //! tell a device's node from another file there, so it refuses the slot's
 //! table as unread: it neither reports the slot's file nor answers without
-//! it, whichever device it reads for. The refusal covers the detached form
-//! alone: the attached one stays the limit stated above.
+//! it, whichever device it reads for. The refusal goes by the bytes a slot
+//! prints, not by the state of a mount: a node whose mount stays attached
+//! is refused as well where its path prints as `/\040(deleted)`, and stays
+//! the limit stated above where its path prints otherwise and its last
+//! component reads as another name than the device's.
 //!
 //! The pass finds a ring through a descriptor open on it, so it reports
 //! the files of rings some task holds as a descriptor. A ring whose every
