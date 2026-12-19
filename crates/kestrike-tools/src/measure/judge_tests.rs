@@ -305,12 +305,20 @@ fn made_with_refill_keys(keys: &[u64]) -> Made {
 }
 
 /// `made_with_refill_keys(first)` with one more acknowledged fill of each key of `second` on a
-/// later clock, so a key of both lists holds two rows that differ in every time.
+/// later clock that starts behind the last fill of `first`, so a key of both lists holds two
+/// rows that differ in every time and do not overlap.
 fn made_with_refills_of_two_units(first: &[u64], second: &[u64]) -> Made {
     let mut made = made_with_refill_keys(first);
-    let later = |&key: &u64| row(12_000_600, 12_200_000 + key, "fill", key, LARGE, "acked");
+    let later = |&key: &u64| row(12_150_000, 12_200_000 + key, "fill", key, LARGE, "acked");
     made.rows(4).extend(second.iter().map(later));
     made
+}
+
+/// The rendered lines of `verdict` other than its `refill-time` line.
+fn other_lines(verdict: &Verdict) -> Vec<String> {
+    let mut lines = rendered(verdict);
+    lines.retain(|line| !line.contains(".refill-time\""));
+    lines
 }
 
 /// The rendered `refill-time` lines of `verdict` and its notes that open `refill-time:`.
@@ -382,6 +390,9 @@ fn refill_time_is_printed_only_where_each_key_below_the_population_is_acknowledg
     let mut disjoint = made_with_refills_of_two_units(&[0, 2, 4, 6], &[1, 3, 5, 7]);
     let load = disjoint.rows(0).clone();
     disjoint.rows(0).extend(load);
+    let mut another_size = made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6, 7]);
+    let small = row(12_150_000, 12_200_003, "fill", 3, 4096, "acked");
+    another_size.rows(4).push(small);
     let cases = [
         (
             "one complete unit whose greatest key ends first",
@@ -401,6 +412,11 @@ fn refill_time_is_printed_only_where_each_key_below_the_population_is_acknowledg
         (
             "one key twice, the second fill at other times",
             made_with_refills_of_two_units(&[0, 1, 2, 3, 4, 5, 6, 7], &[3]),
+            (vec![], vec![several(1)]),
+        ),
+        (
+            "one key twice, the second fill of another byte count",
+            another_size,
             (vec![], vec![several(1)]),
         ),
         (
@@ -429,8 +445,14 @@ fn refill_time_is_printed_only_where_each_key_below_the_population_is_acknowledg
             (vec![], vec![NO_KEY.to_owned()]),
         ),
     ];
+    let others = other_lines(&made().verdict().expect("judged"));
+    assert_eq!(others.len(), 9);
     for (name, made, expected) in cases {
         let verdict = made.verdict().expect("judged");
+        // A note in the place of the `refill-time` line leaves the nine other lines as they are.
+        if expected.0.is_empty() {
+            assert_eq!(other_lines(&verdict), others, "{name}");
+        }
         assert_eq!(refill_time(&verdict), expected, "{name}");
     }
 }
@@ -459,12 +481,13 @@ fn the_row_limit_of_refill_time_refuses_ahead_of_the_note_of_a_key_acknowledged_
     assert_eq!(refill_time(&admitted), (vec![], vec![several(1)]));
 }
 
-/// The note of a refill of the made workload that takes `seconds`, its cap of 60 s or longer.
-fn capped(seconds: &str) -> String {
+/// The note of a refill of the made workload's keys that takes `seconds`, the cap of `cap_s`
+/// seconds or longer.
+fn capped(seconds: &str, cap_s: u64) -> String {
     format!(
         "refill-time: the last acknowledged fill of a key below population_objects ends \
-         {seconds} s behind command_us, at or above refill_cap_s of 60 s; a refill that takes the \
-         cap or longer prints no line"
+         {seconds} s behind command_us, at or above refill_cap_s of {cap_s} s; a refill that \
+         takes the cap or longer prints no line"
     )
 }
 
@@ -472,21 +495,80 @@ fn capped(seconds: &str) -> String {
 fn a_refill_that_takes_refill_cap_s_or_longer_prints_no_refill_line_and_one_note() {
     let cap_us = 12_000_040 + 60_000_000;
     let judged = |end: u64| {
-        let mut made = made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6]);
+        let mut made = made_with_refill_keys(&[0, 1, 2, 4, 5, 6, 7]);
         made.phases[4].2 = r#"{"phase":"refill","end_us":80000000}"#.to_owned();
-        made.rows(4)
-            .push(row(12_000_100, end, "fill", 7, LARGE, "acked"));
-        let outside = row(12_000_100, cap_us + 5, "fill", 8, LARGE, "acked");
-        made.rows(4).push(outside);
-        refill_time(&made.verdict().expect("judged"))
+        // The fill that decides is of a key between the others and stands among their rows. An
+        // acknowledged fill of a key outside the population and two fills of population keys
+        // that were not acknowledged end later and move nothing.
+        let deciding = row(12_000_100, end, "fill", 3, LARGE, "acked");
+        made.rows(4).insert(3, deciding);
+        made.rows(4).extend([
+            row(12_000_100, cap_us + 5, "fill", 8, LARGE, "acked"),
+            row(12_000_100, cap_us + 6, "fill", 5, LARGE, "refused"),
+            row(12_000_100, cap_us + 7, "fill", 6, LARGE, "error"),
+        ]);
+        made.verdict().expect("judged")
     };
     let found = [judged(cap_us - 1), judged(cap_us), judged(cap_us + 1)];
     let expected = [
         (vec![refill_line("59.999999")], vec![]),
-        (vec![], vec![capped("60.000000")]),
-        (vec![], vec![capped("60.000001")]),
+        (vec![], vec![capped("60.000000", 60)]),
+        (vec![], vec![capped("60.000001", 60)]),
+    ];
+    assert_eq!(found.each_ref().map(refill_time), expected);
+    let others = found.each_ref().map(other_lines);
+    assert_eq!(others[0].len(), 9);
+    assert_eq!(others[1], others[0]);
+    assert_eq!(others[2], others[0]);
+}
+
+#[test]
+fn the_cap_of_refill_time_follows_the_refill_cap_s_of_the_workload() {
+    let cap = (r#""refill_cap_s": 60"#, r#""refill_cap_s": 7200"#);
+    let (long, mut made) = rewritten(&[cap]);
+    made.phases[4].2 = r#"{"phase":"refill","end_us":8000000000}"#.to_owned();
+    let mut judged = |time_us: u64| {
+        let keys = (0..7).map(|key| row(12_000_100, 12_100_000 + key, "fill", key, LARGE, "acked"));
+        *made.rows(4) = keys.collect();
+        let last = row(12_000_100, 12_000_040 + time_us, "fill", 7, LARGE, "acked");
+        made.rows(4).push(last);
+        let samples = Samples::read(made.text().as_bytes()).expect("the made samples read");
+        refill_time(&judge(&long, &samples).expect("judged"))
+    };
+    let found = [
+        judged(60_000_000),
+        judged(7_199_999_999),
+        judged(7_200_000_000),
+    ];
+    let expected = [
+        (vec![refill_line("60.000000")], vec![]),
+        (vec![refill_line("7199.999999")], vec![]),
+        (vec![], vec![capped("7200.000000", 7200)]),
     ];
     assert_eq!(found, expected);
+}
+
+#[test]
+fn a_refill_past_refill_cap_s_keeps_the_row_limit_and_the_notes_of_a_missing_and_a_repeated_key() {
+    let past_the_cap = 12_000_040 + 60_000_001;
+    let late = |keys: &[u64], key: u64| {
+        let mut made = made_with_refill_keys(keys);
+        for phase in 0..4 {
+            made.rows(phase).clear();
+        }
+        made.phases[4].2 = r#"{"phase":"refill","end_us":80000000}"#.to_owned();
+        let last = row(12_000_100, past_the_cap, "fill", key, LARGE, "acked");
+        made.rows(4).push(last);
+        made
+    };
+    let short = late(&[0, 1, 2, 3, 4, 5], 6).verdict().expect("judged");
+    let missing = SHORT_OF_A_KEY.to_owned();
+    assert_eq!(refill_time(&short), (vec![], vec![missing]));
+    let twice = late(&[0, 1, 2, 3, 4, 5, 6, 7], 3);
+    let admitted = twice.within(9).expect("judged");
+    assert_eq!(refill_time(&admitted), (vec![], vec![several(1)]));
+    let (measure, count) = ("refill-time", 9);
+    assert_eq!(twice.within(8), Err(Refusal::Rows { measure, count }));
 }
 
 #[test]
