@@ -78,6 +78,8 @@ pub(super) enum Plant {
     CancelledPutNotStarted,
     /// The step keeps an entry in the active set once its operation is at rest or the entry is free.
     RestingStepped,
+    /// The offers count no refusal for the gets behind the first get the engine refused for room.
+    WaitingUncounted,
 }
 
 thread_local! {
@@ -2573,7 +2575,7 @@ fn steps_follow_the_active_set() {
         );
         rest(&mut scene);
 
-        // The offers end this get behind the turn's step, and the take frees its entry with its bit set.
+        // The step leaves this get waiting and clears its bit, the offers end it, and the take frees its entry.
         let unserved = scene.submit(key(2), Request::Get, &[], 40_000);
         scene.round();
         let Taken::Done(terminal) = scene.take(unserved) else {
@@ -2601,7 +2603,7 @@ fn steps_follow_the_active_set() {
     });
 }
 
-/// A turn steps the operations of the active set alone. Behind six gets of which five terminals are taken, a turn steps no operation while one terminal stays in its entry and five entries are free below the high-water mark; a further get is stepped alone and leaves the set once it is at rest; an entry that a take freed behind the offers is stepped by no turn and takes the next operation; and the terminal that stayed carries its object.
+/// A turn steps the operations of the active set alone. Behind six gets of which five terminals are taken, a turn steps no operation while one terminal stays in its entry and five entries are free below the high-water mark; a further get is stepped alone and leaves the set once it is at rest; an entry whose get the offers ended and a take freed is stepped by no turn and takes the next operation; and the terminal that stayed carries its object.
 #[test]
 fn a_turn_steps_the_operations_of_the_active_set_alone() {
     steps_follow_the_active_set();
@@ -2613,4 +2615,92 @@ fn a_turn_steps_the_operations_of_the_active_set_alone() {
 fn negative_control_a_resting_operation_kept_in_the_active_set_is_stepped_every_turn() {
     let _planted = plant(Plant::RestingStepped);
     steps_follow_the_active_set();
+}
+
+/// The body of the waiting gets' case: six gets on an engine of four request slots under a silent owner, of which the fifth has a deadline twenty rounds out and the sixth is cancelled.
+fn waiting_gets_stand_outside_the_step() {
+    scene(0xB10C, |mut scene| {
+        scene.open(1);
+        scene.silent = true;
+        let refused = |scene: &Scene<'_, '_>| {
+            let refusals = scene.driver.counters().refusals;
+            refusals.request_pressure + refusals.receive_pressure
+        };
+        let before = refused(&scene);
+        let deadline_us = scene.now() + 20 * ROUND_US;
+        let ids: Vec<_> = (0..ENTRIES)
+            .map(|at| {
+                let wait_us = if at == 4 { 20 * ROUND_US } else { 400_000 };
+                scene.submit(key(1), Request::Get, &[], wait_us)
+            })
+            .collect();
+        scene.round();
+        assert_eq!(
+            (scene.driver.stepped(), refused(&scene) - before),
+            (ENTRIES as u64, 2),
+            "the first turn steps each new get once, admits four and counts the two the engine has no room for"
+        );
+        for turn in 2..=4 {
+            scene.round();
+            assert_eq!(
+                (scene.driver.stepped(), refused(&scene) - before),
+                (4, 2 * turn),
+                "a turn steps the four gets the engine holds and counts each waiting get once"
+            );
+        }
+        assert!(scene.cancel(ids[5]), "a waiting get takes its cancel");
+        let now = scene.now();
+        scene.round();
+        assert_eq!(
+            scene.driver.stepped(),
+            5,
+            "the cancel brings the waiting get into the step"
+        );
+        let Taken::Done(terminal) = scene.take(ids[5]) else {
+            panic!("the turn behind the cancel ends the get");
+        };
+        assert_eq!(
+            (terminal.outcome, terminal.admitted_us, terminal.decided_us),
+            (Outcome::Cancelled, None, now)
+        );
+        while scene.now() < deadline_us {
+            scene.round();
+            assert_eq!(scene.driver.stepped(), 4, "the waiting get is not stepped");
+            assert_eq!(scene.take(ids[4]), Taken::Pending, "no engine room");
+        }
+        scene.round();
+        assert_eq!(
+            scene.driver.stepped(),
+            5,
+            "the deadline brings the waiting get into the step"
+        );
+        let Taken::Done(terminal) = scene.take(ids[4]) else {
+            panic!("the deadline's turn ends the waiting get");
+        };
+        assert_eq!(
+            (terminal.outcome, terminal.admitted_us, terminal.decided_us),
+            (Outcome::Expired, None, deadline_us)
+        );
+        for id in &ids[..4] {
+            assert!(scene.cancel(*id), "a pending get takes its cancel");
+            assert_eq!(scene.end(*id, 1).outcome, Outcome::Cancelled);
+        }
+        scene.drain();
+    });
+}
+
+/// A get that waits for engine room is stepped in the turn behind its submit and then stands outside the step until the offers admit it, a cancel marks it or its deadline comes, and each turn counts its refusal once. Six gets meet an engine of four request slots under a silent owner: the first turn steps the six and its offers admit four; each later turn steps the four the engine holds and adds two refusals, one from the engine's own call and one for the get behind it; the cancelled get ends `Cancelled` in the next turn and the fifth ends `Expired` in its deadline's turn, neither admitted, and each is stepped in that turn.
+#[test]
+fn a_waiting_get_is_stepped_only_by_its_cancel_or_its_deadline_and_counted_once_a_turn() {
+    waiting_gets_stand_outside_the_step();
+}
+
+/// The control of the waiting gets' case: with no refusal counted for the get behind the first refused one, the first offers count one refusal where the case holds two.
+#[test]
+#[should_panic(
+    expected = "the first turn steps each new get once, admits four and counts the two the engine has no room for"
+)]
+fn negative_control_a_get_behind_the_first_refused_get_is_not_counted() {
+    let _planted = plant(Plant::WaitingUncounted);
+    waiting_gets_stand_outside_the_step();
 }

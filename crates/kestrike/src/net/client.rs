@@ -1206,6 +1206,16 @@ impl<D> Client<'_, D> {
         self.refused
     }
 
+    pub(crate) fn count_refused(&mut self, cause: GetRefused, count: u64) {
+        let refused = match cause {
+            GetRefused::NoSession => &mut self.refused.no_session,
+            GetRefused::ReceivePressure => &mut self.refused.receive_pressure,
+            GetRefused::RequestPressure => &mut self.refused.request_pressure,
+            GetRefused::Unrouted => &mut self.refused.unrouted,
+        };
+        *refused = refused.saturating_add(count);
+    }
+
     /// The earliest time the client has timer work: 0 while a frame is due and the transport takes sends, one retry interval after a refused send, or `None` when only arriving datagrams can give it work.
     /// Read it after releasing leases, since a release can make a grant due.
     pub fn next_deadline_us(&self) -> Option<u64> {

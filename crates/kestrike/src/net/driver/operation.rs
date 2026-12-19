@@ -360,13 +360,18 @@ impl Operation {
     }
 
     /// Whether the operation still waits for the engine to admit it.
-    fn waiting(&self) -> bool {
+    pub(super) fn waiting(&self) -> bool {
         self.pending() && self.admitted_us.is_none()
     }
 
-    /// Whether the operation is at rest: its terminal is written and the engine holds no request of it, so every later turn leaves it as it stands.
-    pub(super) fn rests(&self) -> bool {
-        !self.pending() && matches!(self.engine, Engine::Idle)
+    /// Whether the engine holds the operation's request or the operation has a pending sent INVALIDATE.
+    pub(super) fn held(&self) -> bool {
+        !matches!(self.engine, Engine::Idle)
+    }
+
+    /// Whether the operation is a get of a slot the driver serves.
+    pub(super) fn plain_get(&self) -> bool {
+        matches!(self.request, Request::Get) && self.slot < SLOTS
     }
 
     /// Whether the entry's record may be removed: the terminal was taken and the engine's request retired.
@@ -380,6 +385,11 @@ impl Operation {
             return (!matches!(self.engine, Engine::Idle)).then_some(now_us);
         }
         Some(self.deadline_us)
+    }
+
+    /// The time at or after which a turn ends a pending operation `Expired`.
+    pub(super) fn deadline_us(&self) -> u64 {
+        self.deadline_us
     }
 
     /// Whether the operation is an invalidate whose INVALIDATE no engine call has sent.
@@ -647,19 +657,20 @@ impl Operation {
         }
     }
 
-    /// Offers an operation the engine has not admitted to the engine at `now_us`, with the engine's wait ending at the operation's deadline, and returns whether it still waits; any other operation is left alone. The engine's pressure leaves it waiting; a refusal for no session or no route, and a slot the driver does not serve, end it `OwnerUnavailable`, with no send call that reported a frame of it taken.
+    /// Offers a waiting operation at `now_us` with the time remaining to its deadline. Engine pressure returns [`Offer::Waits`]. `NoSession`, `Unrouted`, and `slot >= SLOTS` end the operation as `OwnerUnavailable` before transmission. All other results return [`Offer::Settled`], including calls on an already admitted or ended operation.
     pub(super) fn offer<'m, D: Datagrams<'m>>(
         &mut self,
         client: &mut Client<'m, D>,
         limits: Limits,
         now_us: u64,
-    ) -> bool {
+    ) -> Offer {
         if !self.waiting() {
-            return false;
+            return Offer::Settled;
         }
         // The turn's deadline step ran first, so the wait is above zero; the engine bounds what its frames carry of it.
         let wait_us = self.deadline_us.saturating_sub(now_us);
         let unavailable = |refused| matches!(refused, PutRefused::NoSession | PutRefused::Unrouted);
+        let mut room = None;
         // An error says whether the owner is unavailable, which ends the operation, or the engine has no room yet.
         let offered = match self.request {
             _ if self.slot >= SLOTS => Err(true),
@@ -673,7 +684,10 @@ impl Operation {
                     wait_us,
                 )
                 .map(|id| Engine::Get { id, manifest: None })
-                .map_err(|refused| matches!(refused, GetRefused::NoSession | GetRefused::Unrouted)),
+                .map_err(|refused| {
+                    room = Some(refused);
+                    matches!(refused, GetRefused::NoSession | GetRefused::Unrouted)
+                }),
             Request::Put { version, .. } => client
                 .put(self.key, version, now_us, wait_us)
                 .map(|id| Engine::Put { id, supplied: 0 })
@@ -691,6 +705,18 @@ impl Operation {
             Err(true) => self.end(Ending::local(Outcome::OwnerUnavailable), now_us),
             Err(false) => {}
         }
-        self.waiting()
+        if self.waiting() {
+            Offer::Waits(room)
+        } else {
+            Offer::Settled
+        }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Offer {
+    /// The operation is admitted or ended, either before or during the offer.
+    Settled,
+    /// The operation still waits for engine room. A get carries the refusal the engine counted.
+    Waits(Option<GetRefused>),
 }
