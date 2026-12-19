@@ -1237,6 +1237,15 @@ impl Config {
         }
     }
 
+    pub(crate) fn deposed_candidate(root: u64) -> Self {
+        let mut config = Self {
+            scenario: Scenario::DeposedCandidate,
+            ..Self::tiny(root)
+        };
+        config.shape.roles_max = 1;
+        config
+    }
+
     /// H0's loss on `small`, with the store timeout of `cell` on one write of s4's boot tenure's serving duties.
     pub(crate) fn store_unknown(root: u64, cell: hosts::Unknown) -> Self {
         Self {
