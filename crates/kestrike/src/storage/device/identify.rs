@@ -71,6 +71,34 @@ impl IdentifyRaw {
         })
     }
 
+    /// Whether the live Identify structures of namespace `nsid` hold the bytes this capture holds, compared in
+    /// place with no copy. It answers what a comparison of this value with a fresh
+    /// [`capture`](Self::capture) of the same structures answers, so the namespace check behind a statistics
+    /// poll answers for the same bytes the attach captured.
+    ///
+    /// # Safety
+    ///
+    /// `namespace` is null or points at a readable structure, and nothing writes that structure or
+    /// `controller` for the duration of the call.
+    pub(crate) unsafe fn holds(
+        &self,
+        controller: &sys::spdk_nvme_ctrlr_data,
+        namespace: *const sys::spdk_nvme_ns_data,
+        nsid: u32,
+    ) -> bool {
+        if namespace.is_null() || nsid != self.nsid {
+            return false;
+        }
+        // SAFETY: both structures are `IDENTIFY_LEN` bytes of plain data with no padding, as `capture` states, so each is readable as that many bytes at alignment 1. The caller's contract keeps `namespace` readable and both structures unwritten through the call, and both references end before it returns.
+        let (controller, namespace) = unsafe {
+            (
+                &*std::ptr::from_ref(controller).cast::<[u8; IDENTIFY_LEN]>(),
+                &*namespace.cast::<[u8; IDENTIFY_LEN]>(),
+            )
+        };
+        *controller == *self.controller && *namespace == *self.namespace
+    }
+
     /// Owned copies of `record`'s structures, when both are present and whole.
     pub fn from_record(record: IdentifyRecord<'_>) -> Option<Self> {
         let whole = |bytes: Option<&[u8]>| bytes?.try_into().ok().map(Box::new);

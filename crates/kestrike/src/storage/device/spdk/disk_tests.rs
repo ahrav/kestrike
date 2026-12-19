@@ -1117,6 +1117,46 @@ pub(super) fn script_accepted() {
     });
 }
 
+/// The namespace check behind a statistics admin poll compares SPDK's cached Identify pages with the attach's
+/// capture in place: a service call that polls an outstanding statistics command allocates nothing. The
+/// fixture's call log can grow under a measured call, so the case holds the least of eight calls to zero.
+#[test]
+fn a_service_call_that_polls_an_outstanding_statistics_command_allocates_nothing() {
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:statistics-heap", limits(2));
+    script_accepted();
+    SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
+    let handle = disk.statistics();
+    handle.request();
+    disk.service();
+    for _ in 0..40 {
+        disk.service();
+    }
+    let mut least = (usize::MAX, usize::MAX);
+    for _ in 0..8 {
+        let logged = calls().len();
+        let before = (
+            crate::instrument::allocations(),
+            crate::instrument::allocated_bytes(),
+        );
+        disk.service();
+        let made = (
+            crate::instrument::allocations() - before.0,
+            crate::instrument::allocated_bytes().wrapping_sub(before.1),
+        );
+        assert!(
+            calls()[logged..].contains(&Call::NamespaceFacts),
+            "premise: the call polled the outstanding command and read the cached namespace"
+        );
+        least = least.min(made);
+    }
+    assert!(
+        !disk.lost() && handle.latest().is_none(),
+        "premise: the command stayed outstanding on a running driver"
+    );
+    assert_eq!(least, (0, 0), "allocations and bytes of one polling call");
+}
+
 /// A 1 GiB namespace of 512-byte sectors with a 128 KiB transfer limit.
 pub(super) fn facts() -> NamespaceFacts {
     NamespaceFacts {

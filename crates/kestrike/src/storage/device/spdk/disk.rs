@@ -1974,7 +1974,7 @@ impl<N: Native> SpdkDisk<'_, N> {
     }
 
     /// Whether SPDK's cache still holds the namespace the attach accepted: the recorded namespace on the active
-    /// list, its Identify capture, its sector size and capacity, and its largest transfer and boundary. An admin
+    /// list, its Identify capture, compared in place, its sector size and capacity, and its largest transfer and boundary. An admin
     /// poll can serve a Namespace Attribute Changed notice, behind which SPDK reads the namespace again in
     /// place; the driver's commands are sized from the geometry the attach accepted, so a driver whose
     /// namespace changed must submit nothing more. Every read is of SPDK's cache and issues no device command,
@@ -1991,8 +1991,8 @@ impl<N: Native> SpdkDisk<'_, N> {
             let Some(ns) = active_namespace_handle::<N>(ctrlr, nsid) else {
                 return false;
             };
-            let raw = IdentifyRaw::capture(identity, N::namespace_data(ns.as_ptr()), nsid);
-            if raw.as_ref() != Some(self.facts.identify.raw()) {
+            let namespace = N::namespace_data(ns.as_ptr());
+            if !self.facts.identify.raw().holds(identity, namespace, nsid) {
                 return false;
             }
             let mut opts = sys::spdk_nvme_io_qpair_opts::default();

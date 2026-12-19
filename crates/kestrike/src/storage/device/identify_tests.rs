@@ -160,6 +160,57 @@ fn a_null_namespace_structure_captures_nothing() {
     assert!(unsafe { IdentifyRaw::capture(&c, std::ptr::null(), 1) }.is_none());
 }
 
+/// Flips every bit of the byte at `at` of an Identify structure, in place.
+fn flip<T>(page: &mut T, at: usize) {
+    assert!(at < size_of::<T>());
+    // SAFETY: both Identify bindings are plain data whose fields tile their bytes, and `at` lies inside the
+    // structure the exclusive reference names.
+    unsafe { *std::ptr::from_mut(page).cast::<u8>().add(at) ^= 0xFF };
+}
+
+/// `holds` compares the live structures with a capture in place and answers as a comparison of a fresh capture
+/// answers: true over equal pages, and false over a controller page that differs in its first or in its last
+/// byte, over a namespace page that differs alone, over a null namespace and under another namespace ID.
+#[test]
+fn holds_answers_for_the_live_pages_as_a_comparison_of_a_fresh_capture_answers() {
+    let (c, n) = (controller(SERIAL), namespace(1 << 21, 9));
+    let kept = captured(&c, &n);
+    let agrees = |c: &sys::spdk_nvme_ctrlr_data, n: &sys::spdk_nvme_ns_data| {
+        // SAFETY: both references are readable structures that nothing writes during the two calls.
+        let (held, fresh) = unsafe { (kept.holds(c, n, 1), IdentifyRaw::capture(c, n, 1)) };
+        assert_eq!(
+            held,
+            fresh.as_ref() == Some(&kept),
+            "the comparison in place and a fresh capture's answer differ"
+        );
+        held
+    };
+    assert!(agrees(&c, &n), "equal pages");
+    let rows = [
+        ("the controller page's first byte", true, 0),
+        ("the controller page's last byte", true, IDENTIFY_LEN - 1),
+        ("the namespace page's first byte alone", false, 0),
+        (
+            "the namespace page's last byte alone",
+            false,
+            IDENTIFY_LEN - 1,
+        ),
+    ];
+    for (name, of_controller, at) in rows {
+        let (mut c, mut n) = (controller(SERIAL), namespace(1 << 21, 9));
+        if of_controller {
+            flip(&mut *c, at);
+        } else {
+            flip(&mut *n, at);
+        }
+        assert!(!agrees(&c, &n), "{name}");
+    }
+    // SAFETY: a null namespace pointer is never read, and the second call reads two readable structures.
+    let (null, other) = unsafe { (kept.holds(&c, std::ptr::null(), 1), kept.holds(&c, &*n, 2)) };
+    assert!(!null, "a null namespace structure");
+    assert!(!other, "another namespace ID");
+}
+
 #[test]
 fn decode_reads_each_cache_and_applicability_bit_on_its_own() {
     let mut c = controller(SERIAL);
