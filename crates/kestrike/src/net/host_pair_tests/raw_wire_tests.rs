@@ -897,7 +897,8 @@ fn a_part_is_written_in_the_raw_samples_form_byte_for_byte() {
 /// failing every send (`2`) until its next reclaim. `marked` makes the transport's next receive hand its
 /// datagrams over marked as cut (`1`) or as another peer's (`2`). `paced` makes each receive leave the
 /// transport one datagram to take at its next send and none at the three sends behind that one; a rate
-/// part's turn makes no more, since a request the transport does not take ends the turn's starts.
+/// part's turn makes no more, since a request the transport does not take ends the turn's starts. `returned`,
+/// where a case sets it, takes the header of each datagram the transport returned to its end.
 #[derive(Clone, Default)]
 struct Probe {
     sent: Rc<RefCell<Vec<usize>>>,
@@ -908,6 +909,7 @@ struct Probe {
     uncertain: Rc<Cell<u8>>,
     marked: Rc<Cell<u8>>,
     paced: Rc<Cell<bool>>,
+    returned: Rc<RefCell<Option<Vec<Stamped>>>>,
 }
 
 /// A transport that keeps a [`Probe`] of the transport under it.
@@ -925,6 +927,10 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Counted<D> {
     ) -> Result<usize, DatagramError> {
         let got = self.under.receive(pool, into, meta)?;
         self.probe.received.set(self.probe.received.get() + got);
+        if let Some(returned) = self.probe.returned.borrow_mut().as_mut() {
+            let leases = into[..got].iter().flatten();
+            returned.extend(leases.filter_map(|lease| stamped(lease.bytes())));
+        }
         if self.probe.paced.get() {
             let mut caps = self.probe.caps.borrow_mut();
             caps.clear();
@@ -4555,7 +4561,10 @@ fn a_lost_receipt_is_covered_by_the_exchange_s_next_one() {
 /// another order and an earlier datagram again. Over each seed a rate part of held hits, of the 30-datagram
 /// object and of one datagram by turns, ends within its duration, a second and the turns of its last starts
 /// and of the loss scan, and a row is complete only where the link carried each DATA place of its exchange
-/// toward the pinger: a copy counts for no place the link lost. The sweep holds complete rows and lost ones.
+/// toward the pinger: a copy counts for no place the link lost. A row is complete exactly where the pinger's
+/// receives returned every place of its exchange below the second behind its send, and it ends at the
+/// clock's read behind the receive that returned the last of them, so a copy counts for no place that is
+/// still on the way either. The sweep holds complete rows and lost ones.
 #[test]
 fn a_held_part_ends_and_counts_each_place_once_over_the_link_s_seeded_faults() {
     let faults = Faults {
@@ -4567,12 +4576,21 @@ fn a_held_part_ends_and_counts_each_place_once_over_the_link_s_seeded_faults() {
     };
     let (mut whole, mut lost) = (0, 0);
     for (depth, seed) in (1..=16).map(|seed| (2, seed)).chain([(32, 17), (32, 18)]) {
-        let ((mut near, far), _probes, net) = seeded(1024, seed, faults);
+        let ((mut near, far), probes, net) = seeded(1024, seed, faults);
+        *probes[0].returned.borrow_mut() = Some(Vec::new());
         let far = RefCell::new(far);
-        // The DATA places the link carried toward the pinger, a bit each, by their exchange's sequence.
+        // The DATA places the link carried toward the pinger, a bit each, by their exchange's sequence; and
+        // the places the pinger's receives returned, with the clock's read behind the last new one.
         let carried = RefCell::new(vec![0_u64; 4097]);
+        let returned = RefCell::new(vec![(0_u64, 0); 4097]);
         let clock = stepped(|now_us| {
             assert!(now_us < 200_000 + LOST_US + 64_000, "seed {seed}: {now_us}");
+            for read in probes[0].returned.borrow_mut().as_mut().unwrap().drain(..) {
+                let had = &mut returned.borrow_mut()[read.sequence as usize];
+                if had.0 & (1 << read.place) == 0 {
+                    *had = (had.0 | 1 << read.place, now_us);
+                }
+            }
             far.borrow_mut().answer();
             net.borrow_mut().retain(0, |datagram| {
                 let read = stamped(datagram).expect("a raw header");
@@ -4586,8 +4604,13 @@ fn a_held_part_ends_and_counts_each_place_once_over_the_link_s_seeded_faults() {
         for (at, row) in pinger.rows.iter().enumerate() {
             let places = [(1 << 30) - 1, 1][usize::from(row.class)];
             let all = carried.borrow()[at + 1] == places;
+            // A row is complete exactly where every place was returned below the second behind its send, and
+            // it then ends at the read behind the last of them.
+            let (got, by) = returned.borrow()[at + 1];
+            let in_time = got == places && by < row.start_us + LOST_US;
+            let ended = by == row.start_us + u64::from(row.span_us);
             assert!(
-                row.lost || all,
+                row.lost != in_time && (row.lost || (all && ended)),
                 "seed {seed}, depth {depth}, row {at}: {row:?}"
             );
             (whole, lost) = (whole + u32::from(!row.lost), lost + u32::from(row.lost));
