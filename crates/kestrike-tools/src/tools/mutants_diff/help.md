@@ -45,16 +45,16 @@ The run judges the head commit, in this order:
 4. It runs `cargo mutants --in-place -p kestrike --in-diff DIFF` in the
    worktree, in its own process group, with `--lib --test net_unit --test
    failover_unit --test storage_unit --test cell_unit -- --skip bind:: --skip
-   native:: --skip soak` after the tool's first `--`, the five targets that
-   hold the crate's unit tests, or the shell-split
+   native:: --skip soak:: --skip soak_tests::` after the tool's first `--`,
+   the five targets that hold the crate's unit tests, or the shell-split
    words of `--tests=ARGS` in their place. On a head whose `kestrike`
    package lacks the `net_unit`, the `failover_unit`, the `storage_unit` or
    the `cell_unit` test target the default fails the baseline;
    for such a head keep `--lib` and the `--test NAME` of each of those
-   targets its manifest holds, with the three skips, as
-   `--tests='--lib --test net_unit --test failover_unit --test storage_unit -- --skip bind:: --skip native:: --skip soak'`
+   targets its manifest holds, with the four skips, as
+   `--tests='--lib --test net_unit --test failover_unit --test storage_unit -- --skip bind:: --skip native:: --skip soak:: --skip soak_tests::'`
    for a head that lacks only `cell_unit`, and pass
-   `--tests='--lib -- --skip bind:: --skip native:: --skip soak'` for a head
+   `--tests='--lib -- --skip bind:: --skip native:: --skip soak:: --skip soak_tests::'` for a head
    that holds none of them. It sets
    `CARGO_PROFILE_DEV_OPT_LEVEL=1`, `CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
    `RUSTUP_TOOLCHAIN` to the `STABLE` pin of
