@@ -40,6 +40,7 @@ pub(super) fn paths(symbol: &str) -> Option<Vec<Path>> {
             let instantiating = walk.path()?;
             walk.paths.push(instantiating);
         }
+        // The name ends behind its paths, or a vendor suffix opens there with `.` or `$`.
         if !matches!(walk.peek(), None | Some(b'.' | b'$')) {
             return None;
         }

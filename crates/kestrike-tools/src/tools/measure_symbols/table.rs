@@ -1,7 +1,4 @@
-//! `defined` reads each defined `STT_FUNC` and `STT_GNU_IFUNC` row of an image's sole `SHT_SYMTAB`.
-//! A row's name borrows valid UTF-8 from the image and holds an owned copy with U+FFFD replacements
-//! for invalid UTF-8. The name scans of one image read at most as many bytes as the image holds, so a
-//! table whose rows repeat one long name costs no more than the file's length.
+//! `defined` includes untyped labels among the defined symbols it returns.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -30,8 +27,7 @@ impl Row<'_> {
     }
 }
 
-/// `defined` returns each defined `STT_FUNC` and `STT_GNU_IFUNC` row of the sole `SHT_SYMTAB` among
-/// `headers`, in table order, and ignores trailing bytes that form a partial row.
+/// `defined` includes untyped labels among the defined symbols it returns.
 ///
 /// # Errors
 ///
