@@ -12,7 +12,13 @@
 //! a second test, inside the one block that the header of the selected test's captured output
 //! opens.
 //!
-//! Limits: the image that runs `row` derives the workspace lane's receipt from the run's
+//! Limits: the arm gives its Cargo the workflow's toolchain as `RUSTUP_TOOLCHAIN`, by
+//! [`built`], which a Cargo that rustup starts reads and no other. For a caller whose `cargo`
+//! on the search path is no rustup proxy, a rerun builds with that Cargo, and the reading of
+//! the judged commit's targets for a selection of exact tests asks it, whatever the workflow
+//! pins: the arm binds no executable.
+//!
+//! The image that runs `row` derives the workspace lane's receipt from the run's
 //! evidence by the code compiled into it, the verifier's derivation and the selection judge,
 //! over the judged commit's inventory, registry and catalog. A row is judged at a commit
 //! whose sources of that derivation are the image's: the tools crate's sources under
@@ -750,7 +756,9 @@ fn children(caller: &Environ, workflow: &str, copy: &Scratch<'_>) -> Result<Envi
 
 /// `listing` asks Cargo, in the worktree of `copy`, for the packages of the judged commit
 /// with their targets, and returns Cargo's metadata of them, or how a signal interrupted the
-/// reading.
+/// reading. The Cargo is the one on the caller's search path, under the environment of
+/// [`children`]: the workflow's toolchain binds it only where rustup starts it, as [`built`]
+/// states.
 ///
 /// # Errors
 ///

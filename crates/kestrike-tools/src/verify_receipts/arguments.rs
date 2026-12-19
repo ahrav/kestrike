@@ -46,7 +46,10 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     plain /tmp among them, is exit 2. --mutant applies the row's one-line mutant in a scratch\n\
     copy, where an item of frozen_paths of the project file covers its target, and reruns the\n\
     selection's tests through reproduce-test, under the stable toolchain that HEAD's workflow\n\
-    states and the lane's dev profile. Exit 0 is credited, or a surviving mutant, 1 a\n\
+    states and the lane's dev profile. The toolchain is set as RUSTUP_TOOLCHAIN, which binds\n\
+    a cargo that rustup starts: for a caller whose cargo on the search path is no rustup\n\
+    proxy, the rerun builds with that Cargo, whatever the workflow pins, and a run of exact\n\
+    tests reads HEAD's targets with it. Exit 0 is credited, or a surviving mutant, 1 a\n\
     mismatch, or a mutant the row's own check rejected, 3 an incomplete run and 2 a tool\n\
     failure. Under --mutant a request that row refuses (a target no frozen path covers, an\n\
     old text that does not stand once, a selection the reproducer cannot rerun) is exit 2\n\
