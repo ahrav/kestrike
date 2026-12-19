@@ -1567,16 +1567,19 @@ fn without(source: &str, strips: fn(&[&str]) -> bool) -> Vec<&str> {
 /// of its body, so a stripped function, `impl` or type with a `where` clause is left out whole. The clause is
 /// read by its keyword alone: the tokens drop the `r#` of a raw identifier, so the source text directly ahead
 /// of a `where` token says whether it is the keyword, and a field or a binding named `r#where` ends at its own
-/// comma. Four ranges have no end and are kept: one that reader flags, which reaches its block's end past an
+/// comma. Five ranges have no end and are kept: one that reader flags, which reaches its block's end past an
 /// open `<`; one that meets its first braced group outside brackets while a `<` that reader counts as the
 /// opener of a generic list stands open, since that reader ends the range behind the group whatever it
 /// counted, and such a `<` can be a comparison ahead of a later field's or element's block, which every build
-/// compiles; an item whose `where` clause holds a comma and whose body does not follow inside the list or
+/// compiles; one whose tokens outside its own brackets hold a `>` that closes no `<` of the range and is no
+/// part of `->` or `=>`, since that reader passes such a `>` behind a blank as a comparison, and it can
+/// close the generic list that holds the attribute, behind which stands the type's field list; an item
+/// whose `where` clause holds a comma and whose body does not follow inside the list or
 /// block that holds the attribute, where the search for it meets a `;` or a closing bracket of that list or
 /// block first; and one that passes a `|` outside its own brackets. Such a `|` can close a closure's
 /// parameter list, and the range of a closure's last parameter would then hold the closure's body, which
-/// every build compiles. A stripped statement or constant that holds a closure, an alternative of a pattern
-/// or a bitwise or outside brackets is kept by the same reading.
+/// every build compiles. A stripped statement or constant that holds a closure, an alternative of a pattern,
+/// a bitwise or, a greater-than comparison or a right shift outside brackets is kept by the same reading.
 fn stripped_end(source: &str, tokens: &[&str], from: usize) -> Option<usize> {
     let (end, false) = item_end(source, tokens, from) else {
         return None;
@@ -1616,6 +1619,23 @@ fn stripped_end(source: &str, tokens: &[&str], from: usize) -> Option<usize> {
             ">" if nested == 0 && tokens[at - 1] != "-" => angle = angle.saturating_sub(1),
             _ => {}
         }
+    }
+    let mut open = 0usize;
+    let stray = outer.iter().enumerate().any(|(at, token)| match *token {
+        "<" => {
+            open += 1;
+            false
+        }
+        ">" if at > 0 && matches!(outer[at - 1], "-" | "=") => false,
+        ">" if open > 0 => {
+            open -= 1;
+            false
+        }
+        ">" => true,
+        _ => false,
+    });
+    if stray {
+        return None;
     }
     // A `where` token is a slice of `source`, where a raw identifier's `r#` stands directly ahead of it.
     let keyword = |token: &&str| {
@@ -2024,7 +2044,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const CONSTRUCTOR: &str = "#[cfg(kestrike_lab)]\npub fn lab_clock()";
     const MODULE_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles a module or an include of the fixture's file";
     const CONSTRUCTOR_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles another constructor of the lab clock than lab_clock";
-    let plants: [(&str, &str, &str, &str); 143] = [
+    let plants: [(&str, &str, &str, &str); 145] = [
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
@@ -2385,6 +2405,18 @@ fn each_planted_opening_fails_its_own_clause() {
             "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
             "#[rustfmt::skip]\nconst ABOVE: Above = Above {\n    #[cfg(kestrike_lab)]\n    a: x<y,\n    b: {\n        LabListing::clone;\n        0\n    },\n};\n\n#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
             "clause 6: crates/kestrike/src/host/config.rs: a build without kestrike_lab compiles LabListing",
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[rustfmt::skip]\nstruct Probe<#[cfg(test)] const N: usize > {\n    bytes: [u8; { mod second {} 0 }],\n}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            MODULE_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[rustfmt::skip]\nstruct Probe<#[cfg(test)] const N: usize >([u8; { mod second {} 0 }]);\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            MODULE_FINDING,
         ),
         (
             GATE,
