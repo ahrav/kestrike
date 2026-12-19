@@ -470,13 +470,22 @@ impl World {
                 .any(|entry| entry.instance == Some(instance));
             record.state >= VolumeState::Retired && bound
         });
-        let named = retired.and_then(|record| record.shard).is_none_or(|shard| {
+        let names = |shard| {
             let current = current(&Key::Shard(shard)).and_then(|v| ShardRecord::decode(&v).ok());
             current.is_none_or(|record| {
                 let spare = record.spare.is_some_and(|(spare, _)| spare == volume);
                 record.active == volume || spare
             })
-        });
+        };
+        let shards: Vec<_> = (held.keys())
+            .filter_map(|key| match key {
+                Key::Shard(shard) => Some(*shard),
+                _ => None,
+            })
+            .collect();
+        let named = retired
+            .and_then(|record| record.shard)
+            .is_none_or(|shard| names(shard) || shards.iter().any(|&other| names(other)));
         drop(held);
         if named {
             self.breaks.push(format!(

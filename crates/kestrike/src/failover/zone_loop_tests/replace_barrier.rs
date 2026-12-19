@@ -1088,6 +1088,36 @@ fn a_restarted_loop_detaches_an_owner_relisted_on_the_retired_volume() {
     a_relisting_behind_a_committed_flip_is_detached(true);
 }
 
+#[test]
+fn the_leftover_check_reads_every_shard_record_that_can_name_the_retired_volume() {
+    let (mut cell, lost) = flip_tick();
+    turn(&mut cell);
+    assert!(flipped(&cell, &lost));
+    turn(&mut cell);
+    assert_eq!(record_of(&cell, lost.active).state, VolumeState::Retired);
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.breaks.clear();
+    cell.fixture.world.check_leftover(lost.active, owner);
+    assert_eq!(
+        cell.fixture.world.breaks,
+        Vec::<String>::new(),
+        "no shard names the retired volume"
+    );
+    let other = ShardRecord {
+        shard: shard(9),
+        active: lost.active,
+        ..cell.shard(1)
+    };
+    let mut client = super::super::actuate::owner(cell.store());
+    client.create(Key::Shard(shard(9)), other).unwrap();
+    cell.fixture.world.check_leftover(lost.active, owner);
+    assert_eq!(
+        cell.fixture.world.breaks.len(),
+        1,
+        "a second shard that names the retired volume active breaks the leftover detach"
+    );
+}
+
 fn flip_tick_beside(third: Host) -> (Cell, Lost) {
     use crate::failover::records::ERA;
     let (mut cell, lost) = lost_zone();
