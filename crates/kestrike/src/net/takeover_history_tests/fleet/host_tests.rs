@@ -12651,7 +12651,7 @@ pub(super) fn two_held_hosts_and_a_silent_one_at_a_threshold_of_three_nominate_t
     assert!(s3.refused.is_some(), "H0's takeover holds: {s3:?}");
     let s3_last = report.evidence.histories[3].1.last().unwrap();
     assert_eq!(s3_last.owner.get(), H0, "H0's compare-and-swap committed");
-    held_once_by(report, 4, [H0, H3]);
+    held_once_by(report, 4, (H3, H0));
     let s5 = report.shards[5].recoveries.last().expect("H1's recovery");
     assert_eq!(s5.host.get(), H1);
     assert!(s5.sweep.is_some_and(|(of, served)| of > 0 && of == served));
@@ -12666,17 +12666,14 @@ fn held_starts(report: &Report, shard: u32) -> Vec<(u64, u64)> {
     held.map(|(round, host, _)| (*round, *host)).collect()
 }
 
-/// Asserts that `shard`'s entry in phase `Held` starts exactly once in the sealed reports of each host of `holders`,
-/// both in one report round. `holders` is in member order, the order in which the fleet receives a round's reports:
-/// the owner's restart and the standby's takeover both hold before the first report round after the stall, so the
-/// reports order the two starts by member alone.
-fn held_once_by(report: &Report, shard: u32, holders: [u64; 2]) {
+fn held_once_by(report: &Report, shard: u32, (owner, successor): (u64, u64)) {
     let starts = held_starts(report, shard);
-    let round = starts.first().map_or(0, |(round, _)| *round);
-    assert_eq!(
-        starts,
-        holders.map(|host| (round, host)),
-        "the starts of shard {shard}'s Held entry"
+    let ordered = matches!(starts[..], [(first, by), (then, after)]
+        if (by, after) == (owner, successor) && first < then);
+    assert!(
+        ordered,
+        "the starts of shard {shard}'s Held entry: once in the owner's reports, then once in the successor's in a \
+         later round, behind the takeover fence's End, Detach and mark of the owner: {starts:?}"
     );
 }
 
@@ -12777,7 +12774,7 @@ pub(super) fn the_three_declarations_case_fails_without_the_brake_on(
     assert!(run.nominated.is_some_and(|round| round < run.healed));
     assert_eq!(shard_owner_changes(&run.report), [0, 0, 0, 1, 1, 1]);
     assert!(taken(&run.report).is_empty(), "every takeover holds");
-    for (shard, holders) in [(4, [H0, H3]), (5, [1003, H5]), (6, [H1, 1005])] {
+    for (shard, holders) in [(4, (H3, H0)), (5, (1003, H5)), (6, (1005, H1))] {
         held_once_by(&run.report, shard, holders);
     }
 }
