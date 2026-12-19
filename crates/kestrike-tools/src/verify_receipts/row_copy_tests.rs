@@ -158,6 +158,29 @@ fn a_link_s_target_is_taken_only_as_a_file_or_a_directory_of_the_commit() {
     }
 }
 
+/// A set and empty `TMPDIR` names one directory on both sides, the shared root: the
+/// environment's empty value reads as `/tmp`, and so does the empty path that the standard
+/// library gives a process whose `TMPDIR` is set and empty. The two readings are held to
+/// agree, so the check goes on to the directory itself: it returns the resolved `/tmp`, or
+/// the reader's own refusal of that directory on a host whose `/tmp` it does not admit, and
+/// in no case the refusal of two directories that differ. The case holds the guard of the
+/// pre-push cases that store a signal in the record the reader reads.
+#[test]
+fn an_empty_temporary_directory_is_the_shared_root_on_both_sides() {
+    let _unsignalled = crate::tools::pre_push_checks::unsignalled();
+    let mut environ = Environ::new();
+    crate::environ::set(&mut environ, "TMPDIR", std::ffi::OsString::new());
+    let shared = crate::paths::realpath(Path::new("/tmp")).expect("the shared root resolves");
+    match temporary(&environ, Path::new(""), &[]) {
+        Ok(root) => assert_eq!(root, shared),
+        Err(fault) => {
+            let reason = fault.reason().to_string();
+            let reader = "the temporary directory /tmp: the scratch directory ";
+            assert!(reason.starts_with(reader), "{reason}");
+        }
+    }
+}
+
 /// The receipt is the one write: a run's own files stand under one temporary directory, which
 /// the command checks ahead of its first file. The directory is the one that the command's
 /// environment and its process both name, by its resolved path; two that differ are refused,

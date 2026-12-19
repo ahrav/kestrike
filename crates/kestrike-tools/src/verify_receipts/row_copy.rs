@@ -292,7 +292,10 @@ fn named_root(environ: &Environ) -> &Path {
 /// other root stages. The tool's executable takes the command's environment from its
 /// process, so the two are one directory there; a caller of the library gives the command an
 /// environment of its own. The command hands the directory returned here to both writers,
-/// so neither makes a file under a directory that this function did not check.
+/// so neither makes a file under a directory that this function did not check. An empty
+/// `process`, which the standard library gives a process whose `TMPDIR` is set and empty,
+/// is read as [`SHARED_ROOT`], as [`named_root`] reads an empty `TMPDIR`, so the two sides
+/// of such a caller name one directory.
 ///
 /// The directory's name is one that no other user can replace, by [`scratch_refusal`], the
 /// reader to which the pre-push checks hold the parent of their worktrees and the controlled
@@ -325,6 +328,10 @@ pub(super) fn temporary(
     closed: &[PathBuf],
 ) -> Result<PathBuf, Fault> {
     let named = named_root(environ);
+    let process = match process.as_os_str().is_empty() {
+        true => Path::new(SHARED_ROOT),
+        false => process,
+    };
     let resolved = |path: &Path| realpath(path).map_err(|error| Fault::system(path, &error));
     let root = resolved(named)?;
     if resolved(process)? != root {
