@@ -1026,7 +1026,7 @@ fn the_record_names_the_sha_256_of_the_samples_file_s_bytes_for_both_forms() {
         let name = format!("record-{at}.json");
         recorded(&desk, lines, &name);
         let record = fs::read_to_string(desk.path(&name)).expect("the record stands");
-        let digest = sha256(&text(lines));
+        let digest = sha256(text(lines));
         let opening = format!(
             "{{\"form\": {form}, \"workload_sha256\": \"{workload}\", \
              \"samples_sha256\": \"{digest}\", {stated}\"seed\": 1, "
@@ -1274,7 +1274,7 @@ fn driver_s_files_that_differ_in_run_or_in_their_start_alone_give_records_that_d
         assert_eq!(other == record, *lines == first, "{name}");
         assert_eq!(held(&other, &["run"]), run, "{name}");
         assert_eq!(held(&other, &["zero_unix_us"]), start, "{name}");
-        let digest = format!("\"{}\"", sha256(&text(lines)));
+        let digest = format!("\"{}\"", sha256(text(lines)));
         assert_eq!(held(&other, &["samples_sha256"]), digest, "{name}");
         let members = r#"{"warm": 1, "depth": 8}"#;
         assert_eq!(held(&other, &["members"]), members, "{name}");
