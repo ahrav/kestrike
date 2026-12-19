@@ -1,17 +1,19 @@
 //! The nearest-rank property of the latency lines, with its control, the throughput lines with
-//! their bound by record size, and each line against the line the first form's judge gives the
+//! their bound by record size and their phase's width, and each line against the line the first
+//! form's judge gives the
 //! same rows.
 
 use std::collections::BTreeMap;
 
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, counted, driver, driver_for, errored, gate, latencies, member, number,
-    rows, text, with, workload,
+    Desk, SEED, WORKLOAD, counted, driver, driver_for, errored, gate, held, latencies, member,
+    number, recorded, rows, text, with, workload,
 };
-use super::{Figures, ROWS, Tally};
+use super::super::run::{Form, Request, Run, Stage};
+use super::{Figures, REHEARSAL, ROWS, Tally, lines_within};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{self, Line, Unit, Verdict};
-use crate::measure::samples::Samples;
+use crate::measure::samples::{Outcome, Samples};
 use crate::measure::workload::Workload;
 
 /// A latency row: its name, its quantile, the quantile's fraction and its ascending samples.
@@ -222,6 +224,73 @@ fn a_tally_past_the_sample_limit_is_refused_where_the_bound_would_leave_its_rows
     );
 }
 
+/// A rehearsal is held to the limit of a latency row's samples as any file is, though it gives
+/// no figure. A driver's run of six steady hits whose header states `debug_assertions` as
+/// `true` is refused under a limit of five samples, by its first row's name, and at a limit of
+/// six it gives its one note and no line, where the same hits under `false` print a line. A
+/// rehearsal of four hits and five fills behind their misses is refused under a limit of four
+/// by the fills' row, the last of the three tallies.
+#[test]
+fn a_rehearsal_past_the_sample_limit_is_refused_and_at_the_limit_gives_its_one_note() {
+    let row = |at: u64, fill: bool, outcome: Outcome| Request {
+        stage: Stage::Steady,
+        fill,
+        absent: outcome != Outcome::Hit,
+        outcome,
+        owner: Some(0),
+        bytes: 8192,
+        latency_us: 100 + at,
+        lag_us: 0,
+        start_us: 1_000 * at,
+        end_us: 1_000 * at + 100 + at,
+    };
+    let driven = |debug_assertions: bool, requests: Vec<Request>| Run {
+        form: Form::Driven {
+            name: String::new(),
+            debug_assertions,
+        },
+        seed: SEED,
+        zero_unix_us: 0,
+        members: Vec::new(),
+        spans: vec![
+            (Stage::Load, 0, 0),
+            (Stage::Steady, 0, 100_000),
+            (Stage::Saturation, 100_000, 100_000),
+        ],
+        requests,
+    };
+    let hits = |count: u64| -> Vec<Request> {
+        let hits = (0..count).map(|at| row(at, false, Outcome::Hit));
+        hits.collect()
+    };
+    let refused = |row: &str, count: u64| {
+        Err(format!(
+            "{row} counts {count} samples, above the limit of one measure"
+        ))
+    };
+    let run = driven(true, hits(6));
+    assert_eq!(
+        lines_within(&workload(), &run, 5),
+        refused("hit-latency-p50", 6)
+    );
+    let verdict = lines_within(&workload(), &run, 6).expect("a rehearsal at the limit");
+    assert!(verdict.lines().is_empty(), "{}", verdict.text());
+    assert_eq!(verdict.notes(), [REHEARSAL.to_owned()]);
+    let other = lines_within(&workload(), &driven(false, hits(6)), 6).expect("six hits");
+    assert!(other.text().contains("hit-latency-p50"), "{}", other.text());
+
+    let mut filled = hits(4);
+    for at in (4..14).step_by(2) {
+        filled.push(row(at, false, Outcome::Miss));
+        filled.push(row(at + 1, true, Outcome::Acked));
+    }
+    let run = driven(true, filled);
+    assert_eq!(
+        lines_within(&workload(), &run, 4),
+        refused("fill-latency-p99", 5)
+    );
+}
+
 /// The planted mutation: the nearest rank's ceiling division replaced by a floor division. The
 /// fixture's 2,401 steady hits, no two of one latency, put p50 at rank 1,201, and the floor gives
 /// rank 1,200, so the value assertion of [`nearest_rank_held`] fails on the planted lines.
@@ -251,18 +320,21 @@ fn negative_control_a_floor_rank_stands_at_another_value() {
 
 /// `lines` with a saturation phase of `count` hits in place of the fixture's: row `j` is the
 /// fixture's row `j % 64` again, the tape's section from its start again where it ends,
-/// started 200 microseconds behind the row before it and ended 600 microseconds later, so
-/// three are in flight, and the closing line holds the counts of the rows. `count` is at most
-/// 4,997, so every row ends inside the fixture's phase of one second.
-fn saturated(lines: &[String], count: usize) -> Vec<String> {
+/// started `spans(j).0` microseconds behind the phase's begin and ended `spans(j).1` behind it.
+/// The closing line holds the counts of the rows.
+fn resaturated(lines: &[String], count: usize, spans: impl Fn(u64) -> (u64, u64)) -> Vec<String> {
     let place = rows(lines, "saturation");
     let cycle = workload().population_objects() as usize;
-    let begin = number(&lines[place.start], 1);
+    // The phase's begin, the stamp of its opening line.
+    let opening = lines[place.start - 1].rsplit(':').next();
+    let opening = opening.map(|stamp| stamp.trim_end_matches('}'));
+    let begin: u64 = opening.expect("a stamp").parse().expect("a number");
     let compared = |rows: &[String]| rows.iter().map(|line| number(line, 7)).sum::<u64>();
     let made: Vec<String> = (0..count)
         .map(|j| {
-            let start = begin + j as u64 * 200;
-            let stamps = [(0, start), (1, start), (8, start), (2, start + 600)].into_iter();
+            let (start, end) = spans(j as u64);
+            let (start, end) = (begin + start, begin + end);
+            let stamps = [(0, start), (1, start), (8, start), (2, end)].into_iter();
             let row = lines[place.start + j % cycle].clone();
             stamps.fold(row, |row, (at, stamp)| with(&row, at, stamp))
         })
@@ -276,6 +348,155 @@ fn saturated(lines: &[String], count: usize) -> Vec<String> {
     let closing = counted(&turned[last], "hits", hits);
     turned[last] = counted(&closing, "compared_bytes", |bytes| bytes - old + new);
     turned
+}
+
+/// [`resaturated`] with the rows at equal gaps, each lasting four gaps, so each starts where
+/// the fourth ahead of it ends and four are in flight: the phase holds the workload's
+/// concurrency by its mean for every `count` of 60 or more. A gap is one second over
+/// `count + 3`, and each stamp is its count of gaps rounded down by itself, so the last row
+/// ends at the end of the fixture's phase of one second and no rounding adds up.
+fn saturated(lines: &[String], count: usize) -> Vec<String> {
+    let at = |gaps: u64| gaps * 1_000_000 / (count as u64 + 3);
+    resaturated(lines, count, |j| (at(j), at(j + 4)))
+}
+
+/// Whether `out` holds `line` as one of its lines.
+fn printed(out: &str, line: &str) -> bool {
+    out.lines().any(|found| found == line)
+}
+
+/// A throughput row stands on its phase's width: the phase's mean count of requests in flight,
+/// the sum of each row's end less its start over the phase's span, against 0.95 of the
+/// workload's concurrency of 4, a mean of 3.8.
+///
+/// A serial saturation, 125 GETs of 8,000 microseconds that follow each other through the
+/// phase's one second, holds a mean of 1: `hit-throughput` gives its note with the mean and no
+/// line, the six other lines stand, and the record states the mean 1 beside the least count in
+/// flight, 1, and the most, 2, since each GET starts at the stamp at which the one before it
+/// ends. The rows hold every record size and each ended as a hit, so the bound by record size
+/// passes the phase and its width alone withholds the line. The mean counts a row of every
+/// outcome: with one of the 125 GETs ended in an error the record still states 1.
+///
+/// A saturation of 95 turns of four GETs of 10,000 microseconds holds 3,800,000 microseconds
+/// in flight over the second, a mean at the bound: its line stands. With one GET ended a
+/// microsecond sooner the mean stands under the bound, and the row gives its note.
+///
+/// The load is held the same way. The fixture's fills hold 2,680 microseconds in flight; closed
+/// at 1,000 microseconds in place of its last fill's end, the phase holds a mean of 2.68, and
+/// `fill-throughput` gives its note where `hit-throughput` stands.
+///
+/// A phase can hold its width and end no request in a tenth of its span. Sixteen turns of four
+/// GETs, fifteen of 50,000 microseconds and the last through the 250,000 that are left, hold a
+/// mean of 4 and end no GET in the ninth tenth: the line stands with a `low` of 0.
+///
+/// The mean stands over the phase's whole span, its drain included. A hundred turns of four
+/// GETs of 10,000 microseconds hold four in flight through the second in which the loop
+/// admits; with one GET of the last turn ended 300,000 microseconds behind the others the
+/// phase closes there, and its 4,300,000 microseconds in flight over 1,300,000 are a mean of
+/// 3.307: the row gives its note, where a mean over the admitting second alone would read 4.
+///
+/// The bound follows the workload file's concurrency. Under a workload of concurrency 5 the
+/// fixture's rows, whose phases hold means of 3.88 and 4, stand under 4.75, and both
+/// throughput rows give their notes.
+#[test]
+fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bound() {
+    let desk = Desk::new();
+    let base = driver();
+    let (hits, fills) = (
+        ("hit-throughput", "saturation"),
+        ("fill-throughput", "load"),
+    );
+    let under_of = |(row, phase): (&str, &str), mean: &str| {
+        format!(
+            "measure-pair: {row}: phase {phase} held a mean of {mean} requests in flight, under \
+             the 3.8 that the workload file's concurrency of 4 asks"
+        )
+    };
+    let under = |mean: &str| under_of(hits, mean);
+
+    let serial = resaturated(&base, 125, |j| (j * 8_000, (j + 1) * 8_000));
+    let (ended, record) = recorded(&desk, &serial, "serial.json");
+    assert_eq!(ended.err, [uncounted(&serial), under("1.0")]);
+    assert!(!ended.out.contains(hits.0), "{}", ended.out);
+    assert_eq!(ended.out.lines().count(), ROWS.len() - 1, "{}", ended.out);
+    let line = rate_line(&serial, fills.0, fills.1);
+    assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
+    for (name, expected) in [
+        ("in_flight_mean", "1.0"),
+        ("in_flight", "1"),
+        ("in_flight_most", "2"),
+    ] {
+        assert_eq!(held(&record, &[name, hits.1]), expected, "{name}");
+    }
+    let failed = errored(&serial, rows(&serial, hits.1).start + 5);
+    let (_, record) = recorded(&desk, &failed, "failed.json");
+    assert_eq!(held(&record, &["in_flight_mean", hits.1]), "1.0");
+
+    let bound = resaturated(&base, 380, |j| (j / 4 * 10_000, (j / 4 + 1) * 10_000));
+    let ended = desk.lines(&bound, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    assert_eq!(ended.err, [uncounted(&bound)]);
+    let line = rate_line(&bound, hits.0, hits.1);
+    assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
+    let last = rows(&bound, "saturation").end - 1;
+    let mut short = bound.clone();
+    short[last] = with(&bound[last], 2, number(&bound[last], 2) - 1);
+    let ended = desk.lines(&short, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    assert_eq!(ended.err, [uncounted(&short), under("3.799")]);
+    assert!(!ended.out.contains(hits.0), "{}", ended.out);
+
+    let closing = rows(&base, "load").end;
+    let mut idle = base.clone();
+    idle[closing] = counted(&base[closing], "end_us", |_| 1_000);
+    let ended = desk.lines(&idle, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    assert_eq!(ended.err, [uncounted(&idle), under_of(fills, "2.68")]);
+    assert!(!ended.out.contains(fills.0), "{}", ended.out);
+    let line = rate_line(&idle, hits.0, hits.1);
+    assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
+
+    let turn = |j: u64| match j / 4 {
+        15 => (750_000, 1_000_000),
+        turn => (turn * 50_000, (turn + 1) * 50_000),
+    };
+    let gapped = resaturated(&base, 64, turn);
+    let ended = desk.lines(&gapped, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    assert_eq!(ended.err, [uncounted(&gapped)]);
+    let line = rate_line(&gapped, hits.0, hits.1);
+    assert!(line.contains("\"low\": 0,"), "{line}");
+    assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
+
+    let turn = |j: u64| match j {
+        396 => (990_000, 1_300_000),
+        j => (j / 4 * 10_000, (j / 4 + 1) * 10_000),
+    };
+    let mut drained = resaturated(&base, 400, turn);
+    let closing = rows(&drained, hits.1).end;
+    drained[closing] = counted(&drained[closing], "end_us", |end| end + 300_000);
+    let (ended, record) = recorded(&desk, &drained, "drained.json");
+    assert_eq!(ended.err, [uncounted(&drained), under("3.307")]);
+    assert!(!ended.out.contains(hits.0), "{}", ended.out);
+    let line = rate_line(&drained, fills.0, fills.1);
+    assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
+    assert_eq!(held(&record, &["in_flight_mean", hits.1]), "3.307");
+
+    let wider = WORKLOAD.replace("\"concurrency\": 4", "\"concurrency\": 5");
+    desk.put("workload.json", &wider);
+    let wider = Workload::read(wider.as_bytes()).expect("the workload reads");
+    assert_eq!(wider.concurrency(), 5);
+    let five = driver_for(&wider, SEED);
+    let ended = desk.lines(&five, &[]);
+    assert_eq!((ended.code, ended.out.lines().count()), (0, 5), "{ended:?}");
+    let under = |(row, phase): (&str, &str), mean: &str| {
+        format!(
+            "measure-pair: {row}: phase {phase} held a mean of {mean} requests in flight, under \
+             the 4.75 that the workload file's concurrency of 5 asks"
+        )
+    };
+    let notes = [uncounted(&five), under(hits, "3.88"), under(fills, "4.0")];
+    assert_eq!(ended.err, notes);
 }
 
 /// The line of the throughput row `name` over the rows of `phase` in `lines`: the body bytes
@@ -408,7 +629,6 @@ fn each_throughput_line_holds_its_phase_s_body_bytes_over_its_span() {
 #[test]
 fn a_throughput_row_gives_a_note_past_its_bound_by_record_size() {
     let desk = Desk::new();
-    let held = |out: &str, line: &str| out.lines().any(|found| found == line);
     let named = |out: &str, name: &str| out.contains(&format!("\"io2.{name}\""));
     let (hits, fills) = (
         ("hit-throughput", "saturation"),
@@ -431,10 +651,10 @@ fn a_throughput_row_gives_a_note_past_its_bound_by_record_size() {
         assert!(note.contains(&others), "{note}");
         assert_eq!(ended.err.contains(&note), noted, "{count}: {:?}", ended.err);
         let line = rate_line(&lines, hits.0, hits.1);
-        assert_eq!(held(&ended.out, &line), !noted, "{count}: {}", ended.out);
+        assert_eq!(printed(&ended.out, &line), !noted, "{count}: {}", ended.out);
         assert_eq!(named(&ended.out, hits.0), !noted, "{count}");
         let line = rate_line(&lines, fills.0, fills.1);
-        assert!(held(&ended.out, &line), "{count}: {}", ended.out);
+        assert!(printed(&ended.out, &line), "{count}: {}", ended.out);
     }
 
     weighted("\"weights\": [1, 1, 1, 1]");
@@ -468,7 +688,7 @@ fn a_throughput_row_gives_a_note_past_its_bound_by_record_size() {
         assert!(ended.err.contains(&note), "{what}: {note}\n{:?}", ended.err);
         assert!(!named(&ended.out, out.0), "{what}: {}", ended.out);
         let line = rate_line(&lines, stands.0, stands.1);
-        assert!(held(&ended.out, &line), "{what}: {}", ended.out);
+        assert!(printed(&ended.out, &line), "{what}: {}", ended.out);
     }
     let note = left_out(&saturated(&base, 1), hits.0, hits.1, "\"hit\"");
     assert_eq!(note.matches(": 0 of 0").count(), 3, "{note}");

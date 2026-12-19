@@ -4,10 +4,18 @@
 //! `end_us` is detected at the phase's closing line and reported at the row's line.
 //!
 //! Line 1 is `{"form":2,"kind":K,"seed":S,"workload_sha256":H,"run":RUN,"members":{NAME:NUMBER,
-//! ...},"zero_unix_us":Z}`. Every stamp of the file is on the driver's sample clock, which reads
+//! ...},"zero_unix_us":Z,"debug_assertions":B}`. Every stamp of the file is on the driver's sample
+//! clock, which reads
 //! 0 as the driver starts, and `zero_unix_us` is the client's wall clock at that instant, in
 //! microseconds since the Unix epoch: it places an event of another host among the requests. No
-//! figure reads it, and the reader holds it to a whole number alone.
+//! figure reads it, and the reader holds it to a whole number alone. `RUN` is the name of the run,
+//! a text, which no figure reads either: the record of `--record` names it and the members as
+//! the header states them. `debug_assertions` is
+//! `true` where the driver was built with debug assertions on and `false` where it was not, as
+//! the program that started the driver stated of its own build. A header that holds no such
+//! member is refused with the member's name: a file that does not state its driver's build
+//! gives no line. From a file whose member is `true` the command prints no line, as `rows`
+//! states.
 //!
 //! The phases `load`, `steady` and `saturation` follow in that order, each opened by
 //! `{"phase":NAME,"begin_us":N}` and closed by `{"phase":NAME,"end_us":N}`, with
@@ -53,6 +61,9 @@ use crate::measure::sha256;
 
 pub(super) const FORM: u64 = 2;
 
+/// The header's member that states the driver's build.
+const BUILD: &str = "debug_assertions";
+
 /// The most bytes of line 1, which holds the run's members, ahead of its line feed.
 pub(super) const HEADER_MAX_BYTES: usize = 1 << 16;
 
@@ -95,15 +106,20 @@ pub(super) struct Driven {
     pub(super) kind: String,
     pub(super) seed: u64,
     pub(super) workload_sha256: String,
+    /// The header's `run`, the name of the run.
+    pub(super) name: String,
     pub(super) members: Vec<(String, u64)>,
     pub(super) zero_unix_us: u64,
+    /// Whether the driver ran with debug assertions on, as the header states.
+    pub(super) debug_assertions: bool,
     pub(super) spans: Vec<Span>,
     pub(super) closing: Closing,
 }
 
 impl Driven {
-    /// What the figures and the record read of the file.
-    pub(super) fn run(&self, population: u64) -> Run {
+    /// What the figures and the record read of the file, whose run name and members move into
+    /// the run.
+    pub(super) fn run(self, population: u64) -> Run {
         let staged = || Stage::ALL.into_iter().zip(&self.spans);
         let rows = self.spans.iter().map(|span| span.entries.len()).sum();
         let mut requests = Vec::with_capacity(rows);
@@ -121,14 +137,18 @@ impl Driven {
                 end_us: entry.end_us,
             })
         }));
+        let spans = staged();
+        let spans = spans.map(|(stage, span)| (stage, span.begin_us, span.end_us));
+        let spans = spans.collect();
         Run {
-            form: Form::Driven,
+            form: Form::Driven {
+                name: self.name,
+                debug_assertions: self.debug_assertions,
+            },
             seed: self.seed,
             zero_unix_us: u128::from(self.zero_unix_us),
-            members: self.members.clone(),
-            spans: staged()
-                .map(|(stage, span)| (stage, span.begin_us, span.end_us))
-                .collect(),
+            members: self.members,
+            spans,
             requests,
         }
     }
@@ -137,12 +157,14 @@ impl Driven {
 /// # Errors
 ///
 /// The first fault detected, as `line N: <what>`: each line's own form as the line is read, and a
-/// row's end against its phase's `end_us` at the phase's closing line. `the file holds no closing
+/// row's end against its phase's `end_us` at the phase's closing line. A header that holds no
+/// member `debug_assertions` is named as that. `the file holds no closing
 /// line` for a file that ends ahead of it.
 pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
     let mut lines = bytes.split_inclusive(|&byte| byte == b'\n').enumerate();
     let header = lines.next().map(|(_, line)| value(line, 1)).transpose()?;
-    let mut driven = (header.as_ref().and_then(headed)).ok_or("line 1: is no header of form 2")?;
+    let header = header.as_ref().map_or(Err(NO_HEADER), headed);
+    let mut driven = header.map_err(|what| format!("line 1: {what}"))?;
     let mut open: Option<Span> = None;
     let mut closing = None;
     for (at, line) in lines {
@@ -257,10 +279,32 @@ fn text(value: &Value) -> Option<&str> {
     }
 }
 
-fn headed(value: &Value) -> Option<Driven> {
+/// The refusal of a first line that is no header of the form.
+const NO_HEADER: &str = "is no header of form 2";
+
+/// The refusal of a header that holds no member [`BUILD`], whatever else it holds. The member
+/// tells a rehearsal on a development build from a run of the kind, so a file without it
+/// gives no line, and the refusal names the member.
+const NO_BUILD: &str = "is a header that holds no member debug_assertions";
+
+/// The file a header opens, with no phase read yet.
+///
+/// # Errors
+///
+/// [`NO_BUILD`] for an object that holds no member [`BUILD`], and [`NO_HEADER`] for every
+/// other value outside the form.
+fn headed(value: &Value) -> Result<Driven, &'static str> {
     let Value::Object(members) = value else {
-        return None;
+        return Err(NO_HEADER);
     };
+    if !members.iter().any(|(name, _)| name == BUILD) {
+        return Err(NO_BUILD);
+    }
+    formed(members).ok_or(NO_HEADER)
+}
+
+/// The file of a header's `members`, or `None` where they are not the form's.
+fn formed(members: &[(String, Value)]) -> Option<Driven> {
     let keys = [
         "form",
         "kind",
@@ -269,21 +313,27 @@ fn headed(value: &Value) -> Option<Driven> {
         "run",
         "members",
         "zero_unix_us",
+        BUILD,
     ];
-    let [form, kind, seed, digest, run, named, zero] = fields(members, keys)?;
+    let [form, kind, seed, digest, run, named, zero, built] = fields(members, keys)?;
     let Value::Object(named) = named else {
+        return None;
+    };
+    let Value::Bool(debug_assertions) = built else {
         return None;
     };
     let named = named.iter();
     let named = named.map(|(name, number)| Some((name.clone(), integer(number)?)));
     let digest = text(digest).filter(|digest| sha256::is_hex(digest))?;
-    (integer(form) == Some(FORM) && text(run).is_some()).then_some(())?;
+    (integer(form) == Some(FORM)).then_some(())?;
     Some(Driven {
         kind: text(kind)?.to_owned(),
         seed: integer(seed)?,
         workload_sha256: digest.to_owned(),
+        name: text(run)?.to_owned(),
         members: named.collect::<Option<_>>()?,
         zero_unix_us: integer(zero)?,
+        debug_assertions: *debug_assertions,
         spans: Vec::new(),
         closing: Closing::default(),
     })

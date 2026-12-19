@@ -10,8 +10,14 @@
 //! A second case gives the child standard output opened for append on a file already at the
 //! child's soft file size limit, which the record stays under: the record is written whole, the
 //! write of the lines returns `EFBIG`, and the command exits 3 with the record standing.
+//!
+//! A third case runs the two commands that create a file of a run, `measure-drive dry` and
+//! `measure-pair lines --record`, each in a child whose file mode mask is 000: the samples file
+//! and the record hold no permission bit outside 0644.
 
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -209,4 +215,95 @@ fn lines_past_the_file_size_limit_exit_3_with_the_record_standing() {
     assert!(written.starts_with("{\"form\": \"hit-gate\""), "{written}");
     assert!(written.ends_with("}\n"), "{written}");
     assert_eq!(written.lines().count(), 1, "{written}");
+}
+
+/// A workload file of the kind `io2` with small objects: 30 requests a second for 2 seconds
+/// over 64 keys, 4 in flight in a closed loop and one second of saturation.
+const SMALL: &str = r#"{
+ "kind": "io2",
+ "inputs": [],
+ "sizes": {"object_bytes": [64, 123, 1883, 63], "metadata_bytes": [48, 48, 48, 0],
+  "weights": [1, 1, 1, 1], "large_object_bytes": 1883, "volume_gib": 1,
+  "population_objects": 64, "keys": "uniform"},
+ "rates": {"concurrency": 4, "requests_per_second": 30, "miss_share": 0.1, "raw_flush": false},
+ "durations": {"steady_s": 2, "saturation_s": 1, "restart_span_s": 2, "refill_cap_s": 1},
+ "seeds": [1, 2]
+}
+"#;
+
+/// `unmasked` runs `kestrike-tools <checkout>` with `words` in a child whose file mode mask is
+/// 000 and returns its standard output. A shell sets the mask, creates `witness` by a
+/// redirection of its own and then replaces itself with the binary, so the binary creates its
+/// files under that mask. The run exits 0, and `witness` holds the mode 0666, which shows that
+/// the mask stood in the child; [`bounded`] ends a run past [`WITHIN`].
+fn unmasked(witness: &Path, words: &[&OsStr]) -> String {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", "umask 000; : > \"$0\"; exec \"$@\""])
+        .arg(witness)
+        .arg(BINARY)
+        .arg(tree())
+        .args(words);
+    let output = bounded(command, WITHIN);
+    let status = output.status;
+    let notes = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(status.code(), Some(0), "{words:?}: {status}: {notes}");
+    assert_eq!(mode(witness), 0o666, "the shell's own file under its mask");
+    String::from_utf8(output.stdout).expect("standard output is UTF-8")
+}
+
+/// The permission bits of the file at `path`.
+fn mode(path: &Path) -> u32 {
+    let entry = fs::metadata(path).expect("the file's entry");
+    entry.permissions().mode() & 0o7777
+}
+
+/// Each word of `words` with its path of `paths` behind it.
+fn words<'a>(words: &[&'a str], paths: &[&'a Path]) -> Vec<&'a OsStr> {
+    let pairs = words.iter().zip(paths);
+    pairs
+        .flat_map(|(word, path)| [OsStr::new(*word), path.as_os_str()])
+        .collect()
+}
+
+/// `measure-drive dry` creates its samples file and `measure-pair lines --record` its record
+/// with the mode 0644 at most: each open asks for that mode, so the file holds no write bit of
+/// the group or of others whatever the mask. Each command runs in a child whose mask is 000,
+/// under which a file opened with the default mode holds 0666. The tape and the plan of the
+/// dry run come from the binary's own `measure-tape tape` and `measure-drive plan`, and the
+/// record is the one `measure-pair` writes for the dry run's samples file.
+#[test]
+fn a_samples_file_and_a_record_created_under_a_mask_of_000_hold_no_bit_outside_0644() {
+    let scratch = Scratch::within(scratch_root(), "measure-pair");
+    let at = |name: &str| scratch.0.join(name);
+    let (workload, plan, tape) = (at("workload.json"), at("plan.txt"), at("tape.jsonl"));
+    let (samples, record, witness) = (at("samples.jsonl"), at("record.json"), at("witness"));
+    fs::write(&workload, SMALL).expect("the workload file is written");
+
+    let mut taped = vec![OsStr::new("measure-tape"), OsStr::new("tape")];
+    taped.extend(words(&["--workload"], &[&workload]));
+    taped.extend([OsStr::new("--seed"), OsStr::new("1")]);
+    fs::write(&tape, unmasked(&witness, &taped)).expect("the tape is written");
+    let mut planned = vec![OsStr::new("measure-drive"), OsStr::new("plan")];
+    planned.extend(words(&["--workload"], &[&workload]));
+    planned.extend([OsStr::new("--run"), OsStr::new("mode-1")]);
+    fs::write(&plan, unmasked(&witness, &planned)).expect("the plan is written");
+
+    let mut dry = vec![OsStr::new("measure-drive"), OsStr::new("dry")];
+    dry.extend(words(
+        &["--plan", "--tape", "--samples"],
+        &[&plan, &tape, &samples],
+    ));
+    unmasked(&witness, &dry);
+    let held = mode(&samples);
+    assert_eq!(held & !0o644, 0, "the samples file's mode {held:o}");
+
+    let mut lines = vec![OsStr::new("measure-pair"), OsStr::new("lines")];
+    lines.extend(words(
+        &["--workload", "--samples", "--record"],
+        &[&workload, &samples, &record],
+    ));
+    unmasked(&witness, &lines);
+    let held = mode(&record);
+    assert_eq!(held & !0o644, 0, "the record's mode {held:o}");
 }
