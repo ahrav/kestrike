@@ -91,6 +91,36 @@ fn a_restart_forms_writer_sets_up_no_write_behind_a_refused_completion() {
     );
 }
 
+/// A refused completion gives the restart's form no counted trial: that form's meeting is the disable of its
+/// own controller, and a write with no end is its witness there alone. A ready writer of the form keeps two
+/// writes at the device; one ends with a reservation conflict while the other stays pending, and nothing stops
+/// the controller. The completion meets the writer with the pending write in flight and without an end, and
+/// that write is no witness: the trial reads `apart`.
+#[test]
+fn a_refused_completion_leaves_the_restart_form_no_witness_in_a_write_still_pending() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    side.form = Form::Restart;
+    let (mut table, device) = (rig.table(holder, 2), &rig.pace.devices[0]);
+    let (mut trial, mut writer, tokens) = kept(&rig, &mut side, &mut table, (0, 2));
+    device.fault(tokens[0], Fault::Status(status(RESERVATION_CONFLICT)));
+    device.release(tokens[0]);
+    round(&rig, &mut writer, &mut table);
+    assert_eq!(
+        writer.met.map(|met| (met.in_flight, met.ready)),
+        Some((1, true)),
+        "the refused completion met a ready writer with one write in flight"
+    );
+    let (pending, endings) = (writer.tokens().len(), writer.endings());
+    assert_eq!(
+        (pending, endings.none, endings.conflict),
+        (1, 1, 0),
+        "the other write stays pending, the one write in flight at the meeting, with no end"
+    );
+    trial.writes = Some(writer);
+    assert_eq!(trial.word(), Word::Apart);
+}
+
 /// A trial's first success that shares its poll with the first refused completion leaves the meeting not ready,
 /// in either order of the two: no round ahead of the meeting's had a success, so the side had said no `READY`
 /// ahead of that poll, and the record does not show a write that ended ahead of the fence's start. With the write

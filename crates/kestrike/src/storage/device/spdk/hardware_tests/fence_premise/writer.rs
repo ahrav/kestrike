@@ -115,8 +115,10 @@ pub(super) struct Met {
 /// refused by the device, one that ended with success may have completed ahead of the fence, and one with no
 /// end shows nothing. In the restart's form the meeting is the controller's disable, which ends the writes in
 /// flight with no status: there the witness is a write with no end, counted under `none`, and no status of
-/// the fence is read for it. The counts say which of these a trial without a witness held, and each write's
-/// row holds its status, so an abort by the fence reads apart from any other abort.
+/// the fence is read for it. A refused completion is no disable: a restart's trial in which a write ended with
+/// a status that deposes has no witness, whatever `none` counts. The counts say which of these a trial without
+/// a witness held, and each write's row holds its status, so an abort by the fence reads apart from any other
+/// abort.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub(super) struct Endings {
     /// Ended with the preempt's abort status, generic code 0x1b: the fence aborted the write. The witness of
@@ -126,7 +128,8 @@ pub(super) struct Endings {
     pub(super) conflict: usize,
     /// No terminal with a status was collected: the table still owns the write, whose completion may not have
     /// been polled yet, or a proven stop ended its custody with no status. The count alone shows neither that
-    /// the device held the write nor that a stop was proven. The restart's form reads it as its witness.
+    /// the device held the write nor that a stop was proven. The restart's form reads it as its witness, in a
+    /// trial that no refused completion met.
     pub(super) none: usize,
     /// Ended with another status that is no success, an abort under another status among them.
     pub(super) other: usize,
@@ -403,13 +406,18 @@ impl Writer {
     /// completion that came ahead of the fence; a reservation conflict is none, an abort under another status is
     /// none, and a write with no end is none. In the restart's form the meeting is the controller's disable,
     /// which ends the writes in flight with no status, so there the witness is a write without an end, and a
-    /// write that ended with any status is none.
+    /// write that ended with any status is none. That form takes no witness from a refused completion: where a
+    /// write of its trial ended with a status that deposes, the trial's meeting is that completion and no
+    /// disable, and a write still without an end shows no write that a disable met. The rule stands here, on the
+    /// trial's own writes, and on no caller that keeps such a trial from being read.
     pub(super) fn apart(&self) -> bool {
         let Some(met) = self.met else {
             return false;
         };
         let endings = self.endings();
+        let deposed = |write: &Write| write.end.is_some_and(|(_, status)| status.deposes());
         let witnesses = match self.form {
+            Form::Restart if self.writes.iter().any(deposed) => 0,
             Form::Restart => endings.none,
             Form::OtherKeys => endings.aborted,
         };
