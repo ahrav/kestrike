@@ -148,7 +148,7 @@ pub(crate) enum Unconfirmed {
 
 impl Unconfirmed {
     /// The cause `error` carries, if a record write built it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn of(error: &io::Error) -> Option<Self> {
         error.get_ref()?.downcast_ref::<Self>().copied()
     }
@@ -177,7 +177,7 @@ impl std::error::Error for Unconfirmed {}
 pub(crate) struct Unsynced(io::Error);
 
 impl Unsynced {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn of(error: &io::Error) -> bool {
         (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
     }
@@ -634,7 +634,7 @@ impl Mappings {
     /// # Errors
     ///
     /// `discard` can return a [`HeldDirectory::readable`] or sync error after the unlink succeeds.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn discard(path: &Path) -> io::Result<()> {
         let (directory, name) = HeldDirectory::containing(path)?;
         Self::discard_in(&directory, name)
@@ -716,7 +716,7 @@ impl Mappings {
 
     /// `parsed` applies the same parsing rules as [`read`](Self::read), including the conditions for `Version`
     /// and `Format` errors.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn parsed(text: &str) -> Result<Self, MappingsError> {
         Self::parse(text)
     }
