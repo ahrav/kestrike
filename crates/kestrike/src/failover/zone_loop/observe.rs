@@ -400,7 +400,11 @@ fn at_read(record: &ShardRecord, entry: &VolumeEntry, below: bool) -> bool {
     })
 }
 
-fn one_form(listed: &[ListedVolume]) -> bool {
+/// Whether `listed` names each volume in one form: every row of a volume holds the condition, the attachment
+/// entries in any order, the capacity and the stated layout of the volume's first row. [`ZoneLoop::observe`] reads
+/// a listing that names a volume in two forms as `Unlisted`; a caller that judges one listing outside the loop
+/// applies the same test before it feeds `VolumeMemory::observe`.
+pub fn one_form(listed: &[ListedVolume]) -> bool {
     let mut forms = BTreeMap::new();
     listed.iter().all(|row| {
         let mut attachments: Vec<&str> = row.attachments.iter().map(String::as_str).collect();

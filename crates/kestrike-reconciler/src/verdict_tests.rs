@@ -1,0 +1,316 @@
+use std::fs;
+use std::io::{self, Write};
+
+use kestrike::failover::attachments::Unlisted;
+use kestrike::failover::records::{Layout, VolumeId};
+use kestrike::failover::standbys::Zone;
+use kestrike::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, VolumeStatus};
+use kestrike::failover::zone_loop::sources::{ListedVolume, VolumeSource};
+use serde_json::json;
+
+use super::{Exit, report};
+use crate::config::{Service, load};
+use crate::fixture::Scratch;
+
+/// A volume source that gives one answer and records the zone of each call. One call stands for both describe
+/// actions, as one call of the service's volume listing does.
+struct FakeVolumes {
+    answer: Result<Vec<ListedVolume>, Unlisted>,
+    calls: Vec<Zone>,
+}
+
+impl VolumeSource for FakeVolumes {
+    fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
+        self.calls.push(zone);
+        self.answer.clone()
+    }
+}
+
+fn volume(id: &str, state: ListedVolumeState, status: VolumeStatus) -> ListedVolume {
+    ListedVolume {
+        volume: VolumeId::new(id).unwrap(),
+        condition: VolumeCondition { state, status },
+        attachments: Vec::new(),
+        units: 64,
+        layout: None,
+    }
+}
+
+/// One run over `answer`: the text it wrote, its exit code and the zones its source was called for.
+fn read(service: &Service, answer: Result<Vec<ListedVolume>, Unlisted>) -> (String, u8, Vec<Zone>) {
+    let mut volumes = FakeVolumes {
+        answer,
+        calls: Vec::new(),
+    };
+    let mut out = Vec::new();
+    let exit = report(service, &mut volumes, || Ok(7), &mut out);
+    (String::from_utf8(out).unwrap(), exit.code(), volumes.calls)
+}
+
+/// The first line of a run over the fixture, zone 1 with the default `loss_ticks`: `volumes` in its place and,
+/// for a complete read, the count of volume lines.
+fn head(volumes: &str, listed: Option<usize>) -> String {
+    let listed = listed.map_or_else(String::new, |listed| format!(" listed={listed}"));
+    format!(
+        "kestrike-reconciler: verdict zone=1 volumes={volumes} observations=1 loss_run=2{listed}\n"
+    )
+}
+
+/// The rows arrive out of ID order and one volume arrives twice in one form, its attachments in another order:
+/// the read is complete, each volume prints once in ID order, and the one call names the configured zone.
+#[test]
+fn a_complete_read_prints_the_first_line_and_a_line_for_each_listed_volume_and_ends_0() {
+    let scratch = Scratch::new("verdict-complete");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    let attached = |order: [&str; 2]| ListedVolume {
+        attachments: order.map(str::to_owned).to_vec(),
+        ..volume("vol-0b", ListedVolumeState::InUse, VolumeStatus::Warning)
+    };
+    let listing = vec![
+        volume(
+            "vol-0c",
+            ListedVolumeState::Available,
+            VolumeStatus::Impaired,
+        ),
+        attached(["i-0000000000000000b", "i-0000000000000000c"]),
+        volume("vol-0a", ListedVolumeState::InUse, VolumeStatus::Ok),
+        attached(["i-0000000000000000c", "i-0000000000000000b"]),
+    ];
+    let (text, code, calls) = read(&service, Ok(listing));
+    let lines = [
+        "volume=vol-0a state=InUse status=Ok verdict=Available\n",
+        "volume=vol-0b state=InUse status=Warning verdict=Impaired\n",
+        "volume=vol-0c state=Available status=Impaired verdict=Impaired\n",
+    ];
+    assert_eq!(text, head("complete", Some(3)) + &lines.concat());
+    assert_eq!(code, 0);
+    assert_eq!(calls, [Zone(1)]);
+}
+
+/// A complete read that lists no volume ends 0 as well, and the first line carries the configured `loss_ticks`.
+#[test]
+fn a_complete_read_of_no_volume_ends_0_and_the_first_line_names_the_configured_loss_run() {
+    let scratch = Scratch::new("verdict-empty");
+    let service = load(&scratch.config(|config| config["loss_ticks"] = json!(3))).unwrap();
+    let (text, code, _) = read(&service, Ok(Vec::new()));
+    assert_eq!(
+        text,
+        "kestrike-reconciler: verdict zone=1 volumes=complete observations=1 loss_run=3 listed=0\n"
+    );
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn a_failed_read_prints_incomplete_and_no_volume_line_and_ends_5() {
+    let scratch = Scratch::new("verdict-failed");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    let (text, code, calls) = read(&service, Err(Unlisted));
+    assert_eq!(text, head("incomplete", None));
+    assert_eq!(code, 5);
+    assert_eq!(calls, [Zone(1)]);
+}
+
+/// The volume source gives a volume its status listing left out the status `InsufficientData`, the row this case
+/// feeds: the read stays complete and the volume has no verdict.
+#[test]
+fn a_listed_volume_with_no_status_row_prints_insufficient_data_and_no_verdict_in_a_complete_read() {
+    let scratch = Scratch::new("verdict-no-status");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    let unreported = volume(
+        "vol-0a",
+        ListedVolumeState::InUse,
+        VolumeStatus::InsufficientData,
+    );
+    let (text, code, _) = read(&service, Ok(vec![unreported]));
+    let line = "volume=vol-0a state=InUse status=InsufficientData verdict=none\n";
+    assert_eq!(text, head("complete", Some(1)) + line);
+    assert_eq!(code, 0);
+}
+
+/// One observation is below the loop's loss run, so a volume in state `error` never prints `Lost`.
+#[test]
+fn a_volume_in_state_error_prints_impaired_or_none_under_insufficient_data() {
+    let scratch = Scratch::new("verdict-error");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    let listing = vec![
+        volume("vol-0a", ListedVolumeState::Error, VolumeStatus::Ok),
+        volume("vol-0b", ListedVolumeState::Error, VolumeStatus::Warning),
+        volume("vol-0c", ListedVolumeState::Error, VolumeStatus::Impaired),
+        volume(
+            "vol-0d",
+            ListedVolumeState::Error,
+            VolumeStatus::InsufficientData,
+        ),
+    ];
+    let (text, code, _) = read(&service, Ok(listing));
+    let lines = [
+        "volume=vol-0a state=Error status=Ok verdict=Impaired\n",
+        "volume=vol-0b state=Error status=Warning verdict=Impaired\n",
+        "volume=vol-0c state=Error status=Impaired verdict=Impaired\n",
+        "volume=vol-0d state=Error status=InsufficientData verdict=none\n",
+    ];
+    assert_eq!(text, head("complete", Some(4)) + &lines.concat());
+    assert_eq!(code, 0);
+}
+
+/// A state other than in use or available reads impaired under status `Ok` as under any other status value, and
+/// each state prints under its variant name.
+#[test]
+fn a_volume_in_a_state_other_than_in_use_or_available_prints_impaired_under_ok() {
+    let scratch = Scratch::new("verdict-states");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    let states = [
+        ("vol-0a", ListedVolumeState::Creating, "Creating"),
+        ("vol-0b", ListedVolumeState::Deleting, "Deleting"),
+        ("vol-0c", ListedVolumeState::Deleted, "Deleted"),
+        ("vol-0d", ListedVolumeState::Available, "Available"),
+    ];
+    let listing = states.map(|(id, state, _)| volume(id, state, VolumeStatus::Ok));
+    let (text, code, _) = read(&service, Ok(listing.to_vec()));
+    let lines = states.map(|(id, _, name)| {
+        let verdict = if name == "Available" {
+            "Available"
+        } else {
+            "Impaired"
+        };
+        format!("volume={id} state={name} status=Ok verdict={verdict}\n")
+    });
+    assert_eq!(text, head("complete", Some(4)) + &lines.concat());
+    assert_eq!(code, 0);
+}
+
+/// Two rows of one volume that differ in the condition, the attachment entries, the capacity or the stated layout
+/// name it in two forms.
+#[test]
+fn a_volume_named_in_two_forms_reads_incomplete() {
+    let scratch = Scratch::new("verdict-two-forms");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    let first = || volume("vol-0a", ListedVolumeState::InUse, VolumeStatus::Ok);
+    let layout = Layout {
+        units: 64,
+        slots: 3,
+        slot_units: 3,
+        entries: 64,
+    };
+    let seconds = [
+        volume("vol-0a", ListedVolumeState::InUse, VolumeStatus::Warning),
+        ListedVolume {
+            attachments: vec!["i-0000000000000000b".to_owned()],
+            ..first()
+        },
+        ListedVolume {
+            units: 65,
+            ..first()
+        },
+        ListedVolume {
+            layout: Some(layout),
+            ..first()
+        },
+    ];
+    for second in seconds {
+        let other = volume("vol-0b", ListedVolumeState::InUse, VolumeStatus::Ok);
+        let (text, code, _) = read(&service, Ok(vec![first(), other, second.clone()]));
+        assert_eq!(text, head("incomplete", None), "{second:?}");
+        assert_eq!(code, 5, "{second:?}");
+    }
+}
+
+/// The clock is read ahead of the source, so a clock that fails to read ends the run before any request.
+#[test]
+fn a_boot_clock_that_fails_to_read_ends_1_with_no_line_and_no_call() {
+    let scratch = Scratch::new("verdict-clock");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    let mut volumes = FakeVolumes {
+        answer: Ok(Vec::new()),
+        calls: Vec::new(),
+    };
+    let mut out = Vec::new();
+    let clock = || Err(io::Error::other("no clock"));
+    let exit = report(&service, &mut volumes, clock, &mut out);
+    assert!(matches!(exit, Exit::Clock(_)), "{exit:?}");
+    assert_eq!(exit.code(), 1);
+    assert!(out.is_empty());
+    assert!(volumes.calls.is_empty());
+}
+
+/// A writer that refuses every write, as a closed standard output does.
+struct Refusing;
+
+impl Write for Refusing {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+}
+
+#[test]
+fn the_exit_status_stands_when_the_writer_refuses_the_lines() {
+    let scratch = Scratch::new("verdict-refusing");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    for (answer, code) in [(Ok(Vec::new()), 0), (Err(Unlisted), 5)] {
+        let mut volumes = FakeVolumes {
+            answer,
+            calls: Vec::new(),
+        };
+        let exit = report(&service, &mut volumes, || Ok(7), &mut Refusing);
+        assert_eq!(exit.code(), code);
+    }
+}
+
+/// No write: the fixture's `state` path names no entry before the runs, and a complete run, an incomplete run and
+/// a run whose clock fails leave it so and leave the scratch directory holding the three fixture files alone.
+#[test]
+fn a_run_creates_no_entry_at_the_configured_state_path() {
+    let scratch = Scratch::new("verdict-no-write");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    let state = scratch.path().join("state");
+    assert_eq!(service.state(), state);
+    let entries = || {
+        let mut names: Vec<String> = fs::read_dir(scratch.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = entries();
+    assert_eq!(before, ["config.json", "directory.json", "status.key"]);
+    let listing = vec![volume("vol-0a", ListedVolumeState::InUse, VolumeStatus::Ok)];
+    assert_eq!(read(&service, Ok(listing)).1, 0);
+    assert_eq!(read(&service, Err(Unlisted)).1, 5);
+    let mut volumes = FakeVolumes {
+        answer: Ok(Vec::new()),
+        calls: Vec::new(),
+    };
+    let clock = || Err(io::Error::other("no clock"));
+    report(&service, &mut volumes, clock, &mut Vec::new());
+    assert!(fs::symlink_metadata(&state).is_err());
+    assert_eq!(entries(), before);
+}
+
+/// No write: the command's module names neither the state directory, the store client nor the table, by the
+/// names through which this crate reaches each.
+#[test]
+fn the_module_names_neither_the_state_directory_the_store_client_nor_the_table() {
+    let source = include_str!("verdict.rs");
+    let names = [
+        ("the state directory", "state::"),
+        ("the state directory", "State"),
+        ("the state directory", ".state"),
+        ("the store client", "storage::"),
+        ("the store client", "Client"),
+        ("the store client", "Reconciler"),
+        ("the store client", "Watermark"),
+        ("the table", "aws::"),
+        ("the table", ".table"),
+        ("the table", "Table"),
+        ("the table", "dynamodb"),
+        ("the table", "Dynamo"),
+    ];
+    for (what, name) in names {
+        assert!(!source.contains(name), "{what}: {name}");
+    }
+}

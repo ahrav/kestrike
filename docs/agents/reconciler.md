@@ -14,6 +14,7 @@ file:
 ```sh
 kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
+kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
 ```
 
 - `init` validates the configuration and every file it names, creates the
@@ -54,6 +55,17 @@ kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
   until the file is one the loop admits. Raise
   `version` with every edit; a restart starts the chain again from the file
   on disk.
+- `verdict` validates the same files, reads the volumes of the configured
+  zone once through the service's own volume listing, and prints on
+  standard output whether the volume read was complete and, for a complete
+  read, each listed volume with its state, its status and the zone loop's
+  verdict for it ([Verdict output](#verdict-output)). It writes nothing: it
+  opens neither the state directory nor the store table, takes no lock,
+  reads no watermark and publishes no status file. The `state` path and the
+  `table` name of its configuration are checked as words and never opened,
+  so it runs beside a running service and on a host where `init` never ran.
+  It is no service: the unit never starts it, and it ends after its one
+  read.
 
 Each command checks the configuration file, then the directory file, then
 the zone values, then the status key file, then that the zone name extends
@@ -153,11 +165,12 @@ under the unit the streams go to the journal.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | `init` recorded the watermark, or `run` stopped on SIGTERM or SIGINT after its tick in progress. |
-| 1 | The store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. |
+| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, or `verdict` read the zone's volumes complete, whatever the verdicts it printed. |
+| 1 | The store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. |
 | 2 | The command line, the configuration or a file it names failed a check, or the zone name does not extend the region's name. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
+| 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms. The first line reads `volumes=incomplete` and no volume line follows. |
 
 ## Configuration file
 
@@ -249,11 +262,12 @@ The state directory belongs to the service's user with mode 0700. `init`
 creates it when its parent exists and the user may write there; otherwise
 create it first, for example
 `install -d -o kestrike-reconciler -g kestrike-reconciler -m 0700 /var/lib/kestrike-reconciler`.
-Each command holds an exclusive `flock` on it while it runs, so a second
-process on the same directory exits 4. It holds `watermark`, the store
-client's durable watermark, which only `init` creates. Each command reaches
-the files through the directory it opened and locked, so renaming the
-configured path while a command runs leaves it working in the locked
+`init` and `run` each hold an exclusive `flock` on it while they run, so a
+second `init` or `run` on the same directory exits 4; `verdict` opens no
+state directory and takes no lock. The directory holds `watermark`, the store
+client's durable watermark, which only `init` creates. `init` and `run` reach
+the files through the directory they opened and locked, so renaming the
+configured path while one of them runs leaves it working in the locked
 directory.
 
 Give `init` an empty directory. The root of an ext4 file system holds
@@ -440,6 +454,63 @@ evaluator's receive clock. Keep `tick_us`, plus the tick's own duration and
 the collection delay, below that window, or deploy the evaluator with that
 row's window raised to match.
 
+## Verdict output
+
+`verdict` prints its lines on standard output, each value under its variant
+name, as `status.json` prints the loop's values. The first line:
+
+```text
+kestrike-reconciler: verdict zone=<zone> volumes=<complete|incomplete> observations=1 loss_run=<k>
+```
+
+A complete read adds ` listed=<n>` to that line. `<zone>` is the zone's
+number. `volumes` is the loop's completeness of a volume read, in one word
+for both describe actions: `complete` when the listing's result is whole and
+names each volume in one form, the test behind `complete.volumes` of a tick
+(`one_form` in `crates/kestrike/src/failover/zone_loop/observe.rs`). `<k>` is
+the loop's count of consecutive complete `error` observations ahead of
+`Lost`, `loss_run` of the `loss_ticks` in force
+(`crates/kestrike/src/failover/zone_loop/evidence.rs`), and `<n>` counts the
+volume lines.
+
+For a complete read one line follows for each listed volume, in the order of
+the volume IDs:
+
+```text
+volume=<id> state=<state> status=<status> verdict=<Available|Impaired|Lost|none>
+```
+
+`<state>` is `Creating`, `Available`, `InUse`, `Deleting`, `Deleted` or
+`Error`, and `<status>` is `Ok`, `Warning`, `Impaired` or
+`InsufficientData`. The verdict is the health value the loop's volume memory
+holds for the volume at one observation (`VolumeMemory::health`), or `none`
+where it holds no value. A volume in state `InUse` or `Available` reads
+`Available` under `Ok` and `Impaired` under `Warning` or `Impaired`; a volume
+in any other state reads `Impaired` under each of those three statuses; and
+every state reads `none` under `InsufficientData`. The zone filter selects
+the account's volumes of every workload, so the lines name each volume of
+the account in the zone and not the cache's alone. An incomplete read prints
+the first line and no volume line.
+
+The command has two limits:
+
+- One observation a run. The loop reads `Lost` only behind `loss_run`
+  consecutive complete `error` observations, two at the least, and the
+  command keeps no count from one run to the next: a kept count would be a
+  write. A volume in state `error` therefore prints `Impaired`, or `none`
+  under `InsufficientData`, and no run prints `Lost`. The count that reaches
+  `Lost` runs in the service's loop alone.
+- `InsufficientData` covers two cases. The volume listing returns one result
+  for both describe actions, and a listed volume that the status listing
+  leaves out reads `InsufficientData` as a volume the provider reports so
+  does. The read stays complete and the verdict is `none` for both.
+
+The command reads the volume listing and nothing else: no instance, no host
+report and no store record. It judges no shard, since a shard's judgement
+needs the store, and it shows nothing of the instance listing. It adds no
+wait and no retry to the listing's own bounds: the pages of both describe
+actions under `pages` and the listing's one 10 s deadline.
+
 ## Deployment
 
 `crates/kestrike-reconciler/kestrike-reconciler.service` runs `run`
@@ -490,3 +561,11 @@ ungated write steps.
 Three checks back this: that call path, the service test's check that its
 fake table receives no `PutItem`, and the role's limits, which refuse every
 other action at the deployment.
+
+`verdict` signs with the same credential source and sends
+`DescribeVolumes` and `DescribeVolumeStatus` alone, so a role that allows
+`ec2:DescribeVolumes` and `ec2:DescribeVolumeStatus` runs it. Its module
+takes the volume listing as its one source: it builds no store table, and a
+crate test holds its text free of the names that reach the state directory,
+the store client and the table. A second test holds that a run creates no
+entry at the configured `state` path.
