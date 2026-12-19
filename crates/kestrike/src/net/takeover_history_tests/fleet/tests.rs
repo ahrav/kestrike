@@ -4542,7 +4542,11 @@ fn a_reclaim_is_due_by_the_ended_entries_of_the_volume_the_shard_record_names_ac
         let (_, attach) = old
             .latest(other)
             .expect("H3's attach of the displaced volume");
-        assert_eq!(attach.kind, EventKind::Attach);
+        assert_eq!(
+            attach.kind,
+            EventKind::Detach,
+            "the fence's End and Detach of H3, the holding owner, at H0's nomination"
+        );
         assert_eq!(
             new.latest(other),
             None,
@@ -4604,7 +4608,11 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
         let (_, attach) = old
             .latest(other)
             .expect("H3's attach of the displaced volume");
-        assert_eq!(attach.kind, EventKind::Attach);
+        assert_eq!(
+            attach.kind,
+            EventKind::Detach,
+            "the fence's End and Detach of H3, the holding owner, at H0's nomination"
+        );
         assert_eq!(fleet.hosts[member].up, hosts::Up::Running);
         let holding = |kind| {
             let mut held = new.clone();
