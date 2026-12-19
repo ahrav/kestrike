@@ -168,7 +168,6 @@ fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take
     assert_eq!(tenures(&report, 8), [(10, 1005), (12, 1005), (14, 1004)]);
 }
 
-
 fn takes_over_behind_its_mark(config: &Config, shard: u32) {
     let report = run_shared(config).expect("a run inside the limits");
     let (marked, taken) = mark_then_takeover(&report, shard).unwrap_or_else(|| {
