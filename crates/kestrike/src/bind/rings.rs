@@ -1117,6 +1117,15 @@ pub(super) fn registered_files(info: &str, counted_under_lock: bool) -> Files {
 /// a release candidate. On `false` a `UserFiles` count above zero with
 /// no slot line behind it reads as a table listed short.
 ///
+/// The first number of a release is the part of its text ahead of the
+/// first dot, and it parses only where that part is ASCII digits and
+/// nothing else. The second is the run of ASCII digits that starts the
+/// part behind that dot, as the `16` of `6.16-rc1`. A text that holds
+/// more ahead of its first dot, as a builder's `6-15-rc6.42-generic` for
+/// a candidate of 6.15, therefore shows no first number and answers
+/// `false`, where the digits that start it and the number behind the dot
+/// would read as a release after 6.15.
+///
 /// A release candidate of a version can precede a change that the version
 /// holds, and the reading holds no list of the candidates of 6.15 that
 /// print the count under the lock. The sources of each candidate of 6.15
@@ -1154,7 +1163,9 @@ fn counts_under_lock(release: &str) -> bool {
         part[..digits].parse().ok()
     };
     let mut parts = release.split('.');
-    let (major, minor) = (number(parts.next()), number(parts.next()));
+    let all_digits = |part: &&str| part.bytes().all(|byte| byte.is_ascii_digit());
+    let major = number(parts.next().filter(all_digits));
+    let minor = number(parts.next());
     let candidate = (release.as_bytes().windows(3))
         .any(|text| text.starts_with(b"rc") && text[2].is_ascii_digit());
     match major.zip(minor) {

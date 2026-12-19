@@ -303,6 +303,27 @@ fn a_count_alone_on_a_6_15_of_patch_level_0_is_a_table_listed_short() {
     );
 }
 
+/// The gate reads a release's first number only where the whole part of
+/// its text ahead of the first dot is ASCII digits. A text that holds
+/// more there shows no first number, as a builder's spellings of a build
+/// of a candidate of 6.15 do here, and a count above zero with no slot
+/// line reads as a table listed short: by the digits that start that part
+/// and the number behind the dot, each of these would read as a release
+/// after 6.15 and its count alone as a whole, empty table. The second
+/// number is the digits that start the part behind the dot, so `6.16-rc1`
+/// reads as 6.16 and its count alone as whole.
+#[test]
+fn a_count_alone_on_a_release_with_more_than_digits_ahead_of_its_first_dot_is_listed_short() {
+    assert_count_alone(
+        &[
+            "6-15-rc6.42-generic",
+            "6-15-rc6.51.fc43",
+            "20250511-6.15.0-rc6",
+        ],
+        &["6.16-rc1"],
+    );
+}
+
 /// What a record itself shows decides ahead of the release. On a release
 /// whose count alone reads as a table listed short, here 6.15 at patch
 /// level 0, a count of zero is a whole, empty table, and so is a count
