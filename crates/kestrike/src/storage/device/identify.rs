@@ -365,6 +365,17 @@ pub struct AttachFacts {
     pub identify: IdentifySnapshot,
     /// `block_write` determines how the metadata prefix is divided into blocks and how each block qualifies for a write.
     pub block_write: BlockWrite,
+    /// `read_share` states whether the volume's fill writes may hold the read share's idle slots.
+    pub read_share: ReadShare,
+}
+
+/// `ReadShare` determines whether fill writes may borrow idle read slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadShare {
+    /// Fill writes may borrow idle read slots.
+    Lent,
+    /// The read share retains its idle slots.
+    Kept,
 }
 
 /// `BlockWrite` specifies the metadata block size and write qualification rule.

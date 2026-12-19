@@ -364,6 +364,114 @@ fn a_failed_write_at_any_extent_publishes_nothing_and_keeps_the_incumbent() {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Landed {
+    New,
+    Old,
+    Damage,
+}
+
+/// The device holds a three-extent replacement's writes until the pending count reaches
+/// `write_share() + storage.metadata_commands + 1`. The write that reaches this threshold occupies the lent read slot,
+/// and the device completes it normally, tears it after eight sectors, or reports success despite corruption. A torn
+/// write leaves the incumbent current; after `Fault::CorruptSuccess`, `fill.publish` succeeds, and the replacement
+/// read stops at the damaged chunk.
+#[test]
+fn a_fill_write_in_a_lent_read_slot_lands_new_old_or_its_damage_row() {
+    for (fault, landed) in [
+        (None, Landed::New),
+        (Some(Fault::TornWrite { sectors: 8 }), Landed::Old),
+        (Some(Fault::CorruptSuccess), Landed::Damage),
+    ] {
+        let storage = storage();
+        let buffers = arena_with(4, 12);
+        let mut dev = Device::new(&storage, &buffers);
+        let incumbent = payload(2, 9);
+        let mut fill = reserve(&storage, &key(1), &incumbent);
+        stream(&mut dev, &mut fill, &incumbent, |_, _, _| {});
+        let lease = fill
+            .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .unwrap();
+        service(&storage);
+        let shares = dev.volume.write_share() + storage.metadata_commands;
+        assert_eq!(
+            dev.volume.write_room(),
+            shares + 1,
+            "{landed:?}: the idle room lends one read slot beside the kept one"
+        );
+        let replacement = payload(3, 10);
+        let mut fill = reserve(&storage, &key(1), &replacement);
+        let (mut held, mut lent) = (Vec::new(), None);
+        stream(&mut dev, &mut fill, &replacement, |dev, count, token| {
+            if lent.is_some() {
+                return;
+            }
+            dev.control.hold(token);
+            held.push(token);
+            if count == shares as usize {
+                lent = Some(dev.volume.table_report().pending);
+                if let Some(fault) = fault {
+                    dev.control.fault(token, fault);
+                }
+                for token in held.drain(..) {
+                    dev.control.release(token);
+                }
+            }
+        });
+        assert_eq!(
+            lent,
+            Some(shares + 1),
+            "{landed:?}: the write took a read slot above both shares"
+        );
+        let mut reader = storage.register().unwrap();
+        match landed {
+            Landed::New => {
+                let fresh = fill
+                    .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                    .unwrap();
+                let delivered = read_back(&mut dev.volume, &dev.control, &fresh);
+                assert_eq!(delivered.status, ReadStatus::Complete);
+                assert!(delivered.bytes == replacement, "the new bytes");
+                let hit = lookup(&mut reader, &key(1), RETRIES).unwrap();
+                assert_eq!(hit.id(), fresh.id(), "the replacement is current");
+                assert!(dev.read(&hit) == replacement, "the new bytes by lookup");
+                drop((hit, fresh));
+            }
+            Landed::Old => {
+                assert!(fill.progress(&dev.volume).failed, "the set failed");
+                assert_eq!(
+                    fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                        .err(),
+                    Some(FillPublishError::Incomplete)
+                );
+                assert!(dev.read(&lease) == incumbent, "the incumbent's bytes");
+                let hit = lookup(&mut reader, &key(1), RETRIES).unwrap();
+                assert_eq!(hit.id(), lease.id(), "the incumbent is current");
+                drop(hit);
+            }
+            Landed::Damage => {
+                let fresh = fill
+                    .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                    .unwrap();
+                let delivered = read_back(&mut dev.volume, &dev.control, &fresh);
+                assert!(
+                    matches!(delivered.status, ReadStatus::ChunkMismatch { .. }),
+                    "{:?}",
+                    delivered.status
+                );
+                let verified = delivered.bytes.len();
+                assert!(
+                    verified < replacement.len() && delivered.bytes == replacement[..verified],
+                    "only the verified chunks ahead of the damage, {verified} bytes"
+                );
+                drop(fresh);
+            }
+        }
+        settle(&mut dev.volume, &dev.control);
+        drop((reader, lease));
+    }
+}
+
 /// Duplicate completions of the first write stand in for a final write
 /// whose completion never comes: the volume counts them stale, the fill
 /// stays unready, and publication refuses `Incomplete`.

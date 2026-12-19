@@ -7,7 +7,9 @@ use std::mem::offset_of;
 
 use super::{IdentityPart, SpdkAttachError};
 
-use super::identify::{AttachFacts, BlockWrite, IdentifyMalformed, IdentifyRaw, IdentifySnapshot};
+use super::identify::{
+    AttachFacts, BlockWrite, IdentifyMalformed, IdentifyRaw, IdentifySnapshot, ReadShare,
+};
 use super::identify_fixture::{EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, facts};
 use super::profile::{AtomicsRefusal, DeriveRefusal, ProfileRefusal, UnitSource};
 use crate::bind::{DeviceKind, NvmeBinding};
@@ -1484,9 +1486,51 @@ fn form_over_writes_the_s2_verdict_into_the_facts_it_returns() {
             assert_eq!(returned.block_write, expected, "{kind}");
             assert_eq!(record.block_write(), expected, "{kind}");
             given.block_write = expected;
+            given.read_share = record.read_share();
             assert_eq!(returned, given, "{kind}: every other fact stands");
         }
     }
+}
+
+/// `HDD_8061`, the `st1` row, carries the `EBS` row's Identify model and controller identity, and its `hdd` kind
+/// alone keeps the read share.
+#[test]
+fn form_over_writes_the_kind_s_read_share_into_the_facts_it_returns() {
+    for (kind, fields, pci, expected) in [
+        (DeviceKind::Ebs, EBS, EBS_PCI, ReadShare::Lent),
+        (
+            DeviceKind::Nvme,
+            NVME_CD01,
+            (0x1d0f, 0xcd01),
+            ReadShare::Kept,
+        ),
+        (DeviceKind::Hdd, HDD_CD02, (0x1d0f, 0xcd02), ReadShare::Kept),
+        (DeviceKind::Hdd, HDD_8061, EBS_PCI, ReadShare::Kept),
+    ] {
+        for held in [ReadShare::Lent, ReadShare::Kept] {
+            let mut given = facts(fields);
+            given.read_share = held;
+            let (returned, record) = DeviceAcceptance::form_over(
+                kind,
+                "0000:00:1f.0".to_owned(),
+                fields.model.to_owned(),
+                pci,
+                given.clone(),
+                true,
+            );
+            let row = format!("{kind} at {pci:04x?}");
+            assert_eq!(returned.read_share, expected, "{row}");
+            assert_eq!(record.read_share(), expected, "{row}");
+            given.read_share = expected;
+            given.block_write = record.block_write();
+            assert_eq!(returned, given, "{row}: every other fact stands");
+        }
+    }
+    assert_eq!(
+        (HDD_8061.model, HDD_8061.vid),
+        (EBS.model, EBS.vid),
+        "the st1 row's Identify data name the EBS block store"
+    );
 }
 
 #[test]

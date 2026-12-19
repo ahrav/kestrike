@@ -1,17 +1,23 @@
 //! The volume's eight command slots comprise a read share of three, a metadata slot, and a write share of four. When reads and metadata are idle, the volume admits seven writes and reserves one slot for a read.
 
 use super::super::checkpoint::PossiblyNamed;
-use super::super::device::sim::Fault;
-use super::super::device::{DeviceStatus, PoolKind, Refusal};
-use super::super::volume_fixture::step;
+use super::super::device::sim::{Fault, SimControl};
+use super::super::device::{
+    BufferArena, DeviceAcceptance, DeviceStatus, PoolKind, ReadShare, Refusal,
+};
+use super::super::owner::Storage;
+use super::super::test_platform::TestPlatform;
+use super::super::volume_fixture::{TestVolume, facts_for, step};
 use super::attach::Bound;
 use super::bootstrap_tests::arena_maintaining;
 use super::placement_tests::default_prefix_layout;
 use super::volume_tests::{
-    CHUNK, DEPTH, SESSION, TICK, arena_with, attach, attach_laid_out, last_submitted,
-    one_unit_writes, place, queue_full, record, storage_changed, storage_shared, write, write_set,
+    BUFFER, CAPACITY, CHUNK, DEPTH, SESSION, TICK, arena_with, attach, attach_laid_out,
+    attach_over, device_reporting, last_submitted, one_unit_writes, place, queue_full, record,
+    storage_changed, storage_shared, write, write_set,
 };
 use super::{ReadEvent, ReadOp, ReadStatus};
+use crate::bind::DeviceKind;
 
 const READS: u32 = 3;
 
@@ -324,6 +330,70 @@ fn one_claimed_metadata_slot_of_two_ends_the_lending() {
         share + 1,
         "one claimed cell ends the lending, and the unclaimed metadata slot stays in the room"
     );
+}
+
+/// The controller identity of an EBS volume, which the bind records under `ebs` or, for an `st1` volume, under `hdd`.
+const EBS_PCI: (u16, u16) = (0x1d0f, 0x8061);
+
+/// The fixture reports the `Amazon Elastic Block Store` Identify model for every `kind`; [`DeviceAcceptance::form_over`]
+/// sets `facts.read_share` from `kind`.
+fn attach_as<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    kind: DeviceKind,
+    pci: (u16, u16),
+) -> (TestVolume<'s, 'a>, SimControl) {
+    let facts = facts_for(CAPACITY, BUFFER);
+    let (facts, _) =
+        DeviceAcceptance::form_over(kind, String::new(), String::new(), pci, facts, true);
+    let authority = crate::storage::ServingAuthority::fixture();
+    attach_over(storage, arena, TICK, authority, device_reporting(7, facts))
+}
+
+/// With no read live and no metadata cell claimed, the `ebs` row's idle room is every slot but one read slot, and the
+/// `nvme`, `hdd` and `st1` rows can use the write share plus the metadata slot. The `st1` row reports the `ebs`
+/// row's Identify data and controller identity, so its recorded kind alone keeps its read share.
+#[test]
+fn the_ebs_kind_alone_lends_its_idle_read_slots_and_an_st1_volume_keeps_them() {
+    let rows = [
+        (DeviceKind::Ebs, EBS_PCI, ReadShare::Lent),
+        (DeviceKind::Nvme, (0x1d0f, 0xcd01), ReadShare::Kept),
+        (DeviceKind::Hdd, (0x1d0f, 0xcd02), ReadShare::Kept),
+        (DeviceKind::Hdd, EBS_PCI, ReadShare::Kept),
+    ];
+    let depth = u32::from(DEPTH);
+    for (kind, pci, share) in rows {
+        let row = format!("{kind:?} at {pci:04x?}");
+        let storage = storage_shared(READS, READS);
+        let arena = arena_with(4, 9);
+        let (mut volume, control) = attach_as(&storage, &arena, kind, pci);
+        let facts = volume.attach_facts().expect("facts");
+        assert_eq!(facts.read_share, share, "{row}");
+        let shares = volume.write_share() + METADATA;
+        assert_eq!(shares, depth - READS, "{row}");
+        let room = match share {
+            ReadShare::Lent => depth - 1,
+            ReadShare::Kept => shares,
+        };
+        assert_eq!(volume.write_room(), room, "{row}: the idle room");
+        let writes = one_unit_writes(&storage, &mut volume, &arena, &control, room);
+        for token in &writes.tokens {
+            control.hold(*token);
+        }
+        assert_eq!(volume.write_room(), 0, "{row}");
+        let (_late_extent, late) = write_set(&storage, &mut volume, 1);
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+        let (buffer, refusal) = write(&mut volume, late, buffer, 0).expect_err("no room");
+        assert_eq!(refusal, Refusal::TableFull { abandoned: 0 }, "{row}");
+        drop(buffer);
+        assert_eq!(
+            volume.table_report().free_slots,
+            depth - room,
+            "{row}: the read slots the writes leave free"
+        );
+        assert!(!volume.share_full(), "{row}");
+        drop(writes);
+    }
 }
 
 /// The first held write releases at device time `UNTIL`; successive releases are `STEP` apart.

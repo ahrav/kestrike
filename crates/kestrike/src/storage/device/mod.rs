@@ -176,8 +176,8 @@ pub use geometry::{
 };
 pub use identify::{
     AttachFacts, AttachedIdentity, BlockWrite, IDENTIFY_LEN, IdentifyFacts, IdentifyMalformed,
-    IdentifyRaw, IdentifyRecord, IdentifySnapshot, NamespaceAtomics, NvmeVersion, TransferLimits,
-    VolatileWriteCache,
+    IdentifyRaw, IdentifyRecord, IdentifySnapshot, NamespaceAtomics, NvmeVersion, ReadShare,
+    TransferLimits, VolatileWriteCache,
 };
 pub(crate) use packet::{MEMPOOL_FLAGS, object_overhead};
 pub use packet::{PRIVATE, PacketLayout};

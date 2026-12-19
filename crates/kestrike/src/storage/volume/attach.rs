@@ -7,8 +7,8 @@ use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
 use super::super::device::{
     AttachFacts, BorrowUntilDrop, Buffer, BufferArena, CommandTable, CommandToken, Disk, IO_UNIT,
-    PersistenceProfile, PoolKind, QuiesceProgress, Quiesced, Refusal, Rejected, TableReport,
-    Terminal, ValidDeviceGeometry, slot_of,
+    PersistenceProfile, PoolKind, QuiesceProgress, Quiesced, ReadShare, Refusal, Rejected,
+    TableReport, Terminal, ValidDeviceGeometry, slot_of,
 };
 use super::super::extent::ExtentLocator;
 use super::super::held::Held;
@@ -94,6 +94,7 @@ struct Plan {
     warm: Option<super::warm::Planned>,
     /// The owner's recovery I/O share, admitting the largest recovery read plus one suffix block.
     io: super::super::recovery::IoShare,
+    read_share: ReadShare,
 }
 
 /// The read path's shape, as [`Volume::read_shape`] reports it.
@@ -274,8 +275,10 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) read_free: u32,
     /// Commands a read may submit ahead of its current one, under the conditions [`can_read_ahead`](Self::can_read_ahead) checks.
     pub(super) read_ahead: u8,
-    /// The write share guarantees the fills' writes `depth - read_commands - metadata_commands` slots minus the driver's reservation share. [`write_room`](Self::write_room) also counts unclaimed metadata slots and lent read slots.
+    /// The write share guarantees the fills' writes `depth - read_commands - metadata_commands` slots minus the driver's reservation share. [`write_room`](Self::write_room) also counts unclaimed metadata slots and, while `read_share` is `Lent`, lent read slots.
     pub(super) write_commands: u32,
+    /// [`write_room`](Self::write_room) counts lent read slots when `read_share` is `Lent`, the `ebs` kind's read share; the `nvme` and `hdd` kinds attach `Kept`.
+    pub(super) read_share: ReadShare,
     /// Write commands charged against the write share, the unclaimed metadata slots and the lent read slots: each from before its driver call to its applied terminal, a definite refusal, or the proven stop that fails a submit whose driver call unwound.
     pub(super) write_held: u32,
     /// Write commands whose end lowered their set's outstanding count: one for each applied terminal, and one for each submit whose driver call unwound, at the proven stop that fails it. A submit the driver refuses leaves its set's count as the call found it and adds nothing here. A set's outstanding count falls only where this rises, so while it stands every set's count is at or above the value last read.
@@ -389,6 +392,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             mut charged,
             warm,
             io,
+            read_share,
         } = match checked() {
             Ok(plan) => plan,
             Err(error) => return Err((error, disk)),
@@ -480,6 +484,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 - storage.read_commands
                 - storage.metadata_commands
                 - report_commands,
+            read_share,
             write_held: 0,
             write_ends: 0,
             ready: SlotSet::new(read_ops),
@@ -612,7 +617,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 read_ahead: storage.read_ahead,
             });
         }
-        let area = Self::metadata_area(storage, arena, disk, depth)?;
+        let facts = disk.attach_facts().ok_or(AttachError::NoAttachFacts)?;
+        let area = Self::metadata_area(storage, arena, disk, facts, depth)?;
         let warm = (authority.warm.as_deref())
             .map(|source| Self::warm_limits(storage, arena, geometry, source))
             .transpose()?;
@@ -752,6 +758,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             charged,
             warm,
             io,
+            read_share: facts.read_share,
         })
     }
 
@@ -793,14 +800,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(plan)
     }
 
-    /// The metadata area attach admits: the profile `disk`'s attach facts derive, the prefix tiled in qualifying blocks of its unit, a nonzero metadata share and retry count, a maintenance pool holding `metadata_commands` buffers of at least one block, and a split leaving fills a slot.
+    /// The metadata area attach admits: the profile `facts` derive, the prefix tiled in qualifying blocks of its unit, a nonzero metadata share and retry count, a maintenance pool holding `metadata_commands` buffers of at least one block, and a split leaving fills a slot.
     fn metadata_area(
         storage: &Storage<P>,
         arena: &BufferArena<P>,
         disk: &D,
+        facts: &AttachFacts,
         depth: u16,
     ) -> Result<Area, AttachError> {
-        let facts = disk.attach_facts().ok_or(AttachError::NoAttachFacts)?;
         let profile = PersistenceProfile::derive(facts).map_err(AttachError::Profile)?;
         let metadata_units = storage.pool().descriptor().geometry.metadata_units();
         let area =

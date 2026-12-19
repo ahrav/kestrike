@@ -8,7 +8,7 @@
 
 use super::identify::{
     AttachFacts, AttachedIdentity, BlockWrite, IDENTIFY_LEN, IdentifyRaw, IdentifySnapshot,
-    TransferLimits,
+    ReadShare, TransferLimits,
 };
 
 pub(crate) const SERIAL: &str = "vol0123456789abcdef0";
@@ -221,5 +221,6 @@ pub(crate) fn facts_sized(fields: Fields, sectors: u64) -> AttachFacts {
         },
         identify: IdentifySnapshot::new(IdentifyRaw::from_parts(1, c, n), fields.limits),
         block_write: BlockWrite::Atomic,
+        read_share: ReadShare::Lent,
     }
 }

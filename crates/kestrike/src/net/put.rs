@@ -2175,7 +2175,7 @@ impl<'m> PutCore<'m> {
         self.observed[usize::from(peer.0)] = ended;
     }
 
-    /// [`Volume::write_room`] counts additional writes across all PUTs before the turn budget and peer share apply. It returns zero when `write_held` reaches or exceeds the WRITE-ROOM limit. The device can refuse an individual submission even when room remains.
+    /// [`Volume::write_room`] counts additional writes across all PUTs before the turn budget and peer share apply. The WRITE-ROOM limit includes the write share and unclaimed metadata slots for every kind. For `ebs` (`ReadShare::Lent`), the limit also includes lent read slots; `nvme` and `hdd` keep their read slots (`ReadShare::Kept`). `write_room` returns zero when `write_held` reaches or exceeds the limit. The device can refuse a submission even when room remains.
     fn free_commands<P: Platform, D: Disk>(&self, volume: &Volume<'_, '_, P, D>) -> u64 {
         u64::from(volume.write_room())
     }

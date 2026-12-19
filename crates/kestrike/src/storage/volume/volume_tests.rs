@@ -256,7 +256,23 @@ pub(super) fn device(seed: u64) -> (SimDisk, SimControl) {
 }
 
 fn device_sized(seed: u64, capacity: u64) -> (SimDisk, SimControl) {
-    attached(SimConfig {
+    attached(sim_config(seed, capacity))
+}
+
+/// The disk uses [`device`]'s configuration and reports the supplied `facts` at attach time.
+pub(super) fn device_reporting(
+    seed: u64,
+    facts: crate::storage::AttachFacts,
+) -> (SimDisk, SimControl) {
+    crate::storage::device::sim::sim_attached(
+        sim_config(seed, CAPACITY),
+        crate::storage::device::sim::media(CAPACITY),
+        facts,
+    )
+}
+
+fn sim_config(seed: u64, capacity: u64) -> SimConfig {
+    SimConfig {
         seed,
         capacity,
         queue_depth: u32::from(DEPTH),
@@ -264,7 +280,7 @@ fn device_sized(seed: u64, capacity: u64) -> (SimDisk, SimControl) {
         form: StatusForm::Kernel,
         mode: Mode::Direct,
         script: crate::storage::device::sim::SCRIPT,
-    })
+    }
 }
 
 pub(super) fn attach<'s, 'a>(
@@ -299,7 +315,17 @@ fn attach_under<'s, 'a>(
     tick: TickConfig,
     authority: crate::storage::ServingAuthority,
 ) -> (TestVolume<'s, 'a>, SimControl) {
-    let (disk, control) = device(7);
+    attach_over(storage, arena, tick, authority, device(7))
+}
+
+pub(super) fn attach_over<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    tick: TickConfig,
+    authority: crate::storage::ServingAuthority,
+    device: (SimDisk, SimControl),
+) -> (TestVolume<'s, 'a>, SimControl) {
+    let (disk, control) = device;
     let mut budget = EngineBudget::new(1 << 24);
     let mut volume = Volume::attach(
         storage,
