@@ -4509,6 +4509,38 @@ fn a_held_exchange_whose_data_datagram_is_lost_is_sent_whole_and_ends_lost() {
     );
 }
 
+/// EXCHANGE: a lost receipt is covered by the exchange's next one. Of a held hit of 30 DATA datagrams the
+/// first three arrive alone, and the path loses their receipt. The window's other five arrive, the receipt
+/// of eight opens eight more, and the hit ends whole, each of its places sent once.
+#[test]
+fn a_lost_receipt_is_covered_by_the_exchange_s_next_one() {
+    let ((mut near, mut far), probes, net) = wired(64);
+    let mut pinger = Pinger::new(&mut near, vec![241_059], storage(8));
+    pinger.held = true;
+    let clock = stepped(|_| {});
+    assert!(pinger.start(false, 0, &clock));
+    probes[1].caps.borrow_mut().push_back(3);
+    turned(&mut pinger, &mut far, &clock, 1);
+    pinger.flush(0);
+    assert_eq!(
+        net.borrow().pending(1),
+        1,
+        "the receipt of three on its way"
+    );
+    net.borrow_mut().clear(1);
+    turned(&mut pinger, &mut far, &clock, 12);
+    let sent = probes[0].stamps.borrow();
+    let receipts = sent.iter().filter(|sent| sent.0 == RECEIPT);
+    let receipts: Vec<u8> = receipts.map(|sent| sent.2).collect();
+    assert_eq!(
+        receipts,
+        [3, 8, 16, 24],
+        "the lost one and the ones behind it"
+    );
+    assert_eq!(took_of(&probes[1], DATA), 30);
+    assert_eq!((pinger.rows[0].lost, pinger.live), (false, 0));
+}
+
 /// EXCHANGE at a pinger whose transport takes one datagram between two of its receives: a rate part of hits
 /// hands the transport its queued receipts ahead of the turn's requests. A held hit of 30 DATA datagrams is
 /// complete beside two slots of one-datagram hits, whose requests would take every such place of the
