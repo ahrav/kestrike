@@ -10,7 +10,8 @@
 //! one test that failed, and whose stored output holds the row's expected text
 //! outside the lines the test harness prints around a failure and, where the attempt reports
 //! a second test, inside the one block that the header of the selected test's captured output
-//! opens.
+//! opens. A mismatch's detail, which its receipt's key holds, is the test's id and the row's
+//! expected text, and the test's line that holds the text stands in the report beside it.
 //!
 //! Limits: the arm gives its Cargo the workflow's toolchain as `RUSTUP_TOOLCHAIN`, by
 //! [`built`], which a Cargo that rustup starts reads and no other. For a caller whose `cargo`
@@ -46,7 +47,7 @@ use super::pointer::WORKSPACE;
 use super::pointer_links::{Selection, record, texts};
 use super::row::{Arm, LOCK, Run, Verdict};
 use super::row_copy::Scratch;
-use super::row_receipt::{Outcome, refusal};
+use super::row_receipt::{Outcome, absolute, refusal};
 use crate::environ::{self, Environ};
 use crate::json::{self, Text, Value};
 use crate::plants::LOCKFILE_PATH;
@@ -136,7 +137,7 @@ const PROFILE: [(&str, &str); 3] = [
 /// below it.
 const STREAM_LIMIT: u64 = 16 << 20;
 /// The most lines of one stream that the arm hands to the reader of an expected failure text,
-/// which holds a text for each line, and the most bytes of the line that a detail takes from
+/// which holds a text for each line, and the most bytes of the line that a report takes from
 /// the stream.
 const LINE_BOUNDS: (usize, usize) = (200_000, 4_096);
 /// The target by which the reproducer takes a package's library, and the one kind of a Cargo
@@ -575,11 +576,11 @@ fn own(output: &str, test: &str, others: &[String]) -> String {
 }
 
 /// `stored` is the line of a failed test's stored output, as `attempt` read it, that holds `expect` outside the lines the harness prints around a failure, as
-/// the detail publishes it: with the worktree's own path cut from it and the white space at
-/// its ends. A line that holds the text only through what the detail leaves out is none, and
+/// the report publishes it beside the detail: with the worktree's own path cut from it and the white space at
+/// its ends. A line that holds the text only through what the report leaves out is none, and
 /// so is one that holds it only across the place of that cut, where the parts beside the
-/// worktree's path spell it together: the text stands whole in a part the detail keeps, so a
-/// detail that names a rejection holds the row's text as the test printed it. `None` where no
+/// worktree's path spell it together: the text stands whole in a part the report keeps, so a
+/// report that names a rejection holds the row's text as the test printed it. `None` where no
 /// such line holds the text. A line is one of the parting of [`stream`], the outcome
 /// parser's own, in both streams. Where the attempt reports the selected test alone, every line of
 /// each stream is searched; where a stream read so far reports another test beside it, by
@@ -596,7 +597,10 @@ fn own(output: &str, test: &str, others: &[String]) -> String {
 /// # Errors
 ///
 /// The refusal of [`stream`] for the standard error; the line that holds the row's text
-/// is longer than the second of [`LINE_BOUNDS`]: such a line is none a detail holds; or, in
+/// is longer than the second of [`LINE_BOUNDS`]: such a line is none a report holds; that
+/// line names a place outside the copy, by [`absolute`] of each part of it between two
+/// control characters, which a second run of the row would hold under another name: a report
+/// holds such a line no more than a key holds such a detail; or, in
 /// an attempt that reports another test, the text stands in a stream outside the lines of
 /// [`own`] alone, where it is not shown to be the selected test's: the refusal names the
 /// selected test and says that the text stands outside its block. The
@@ -638,7 +642,12 @@ fn stored(
         match found(own.as_deref().unwrap_or(output), name) {
             Some(line) if line.len() > longest => {
                 return Err(refusal(format!(
-                    "the line of {test} that holds the row's expected text is longer than {longest} bytes, which no detail holds"
+                    "the line of {test} that holds the row's expected text is longer than {longest} bytes, which no report holds"
+                )));
+            }
+            Some(line) if line.split(char::is_control).any(absolute) => {
+                return Err(refusal(format!(
+                    "no receipt's key holds an absolute path, and the report of a rejection holds none beside it, as the line of {test} that holds the row's expected text does: {line}"
                 )));
             }
             Some(line) => return Ok(Some(line)),
@@ -950,6 +959,12 @@ fn halt(status: i32) -> Option<&'static str> {
 /// expected text in its stored output, and an incomplete run at an interruption or the
 /// reproducer's watchdog. The reproducer's exit for a failed attempt is taken as the selected
 /// test's failure only behind [`failed`], and the stored output is searched only behind that.
+/// A mismatch's detail is `<test id> FAILED: <mutant.expect>`, the row's expected text as the
+/// ledger states it and no word of the test's output, so that two runs of the row at one
+/// commit hold it alike, whatever the failed test prints beside that text; it is written only
+/// behind [`failed`] and a line that [`stored`] found, so no detail names a text that no line
+/// of the selected test holds. That line is what the run says beside the detail, in the
+/// report and on standard error and in no key.
 ///
 /// # Errors
 ///
@@ -1007,8 +1022,8 @@ fn step(
                 None => Step::Unrelated,
                 Some(line) => Step::Ended(Verdict {
                     outcome: Outcome::Mismatch,
-                    detail: format!("{test} FAILED: {line}"),
-                    said: String::new(),
+                    detail: format!("{test} FAILED: {}", run.mutant.expect),
+                    said: line,
                 }),
             }
         }
@@ -1028,7 +1043,8 @@ fn step(
 /// the reproducer, with a build directory beside the copy's worktree, under the lane's
 /// compiler and profile, and without the caller's
 /// step files, start-up files, lock file's path, run names and evidence. It ends as a mismatch at
-/// the first failed test whose stored output holds the row's expected text, as credited where
+/// the first failed test whose stored output holds the row's expected text, with the detail
+/// and the line that [`step`] gives it, as credited where
 /// every test passes, a surviving mutant, and as incomplete at an interruption or the
 /// reproducer's watchdog. The copy is held to the judged commit, but for the mutant's one
 /// line, ahead of the first rerun and behind each rerun, ahead of every use of what that

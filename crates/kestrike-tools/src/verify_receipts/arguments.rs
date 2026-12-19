@@ -51,7 +51,10 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     proxy, the rerun builds with that Cargo, whatever the workflow pins, and a run of exact\n\
     tests reads HEAD's targets with it. Exit 0 is credited, or a surviving mutant, 1 a\n\
     mismatch, or a mutant the row's own check rejected, 3 an incomplete run and 2 a tool\n\
-    failure. Under --mutant a request that row refuses (a target no frozen path covers, an\n\
+    failure. A rejected mutant's detail, which its receipt's key holds, is the failed test's\n\
+    id, FAILED: and the row's expected text; the line of that test's output that holds the\n\
+    text stands in the report as said and on standard error, and in no receipt. Under\n\
+    --mutant a request that row refuses (a target no frozen path covers, an\n\
     old text that does not stand once, a selection the reproducer cannot rerun) is exit 2\n\
     ahead of the live judgment, also where the lane run is incomplete. A run that row refuses\n\
     behind its reading of the receipt's place leaves no file there, and a place that row\n\

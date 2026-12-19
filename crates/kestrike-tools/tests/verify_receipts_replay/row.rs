@@ -535,7 +535,9 @@ esac
 /// test, with the verdict on the next line. At 27 it is that harness again, and the second
 /// test, which passes, prints the row's text in a line of its own on the standard output,
 /// under no header. At 28 the first unit's test is the one test the output reports, in a
-/// harness that captures no output: it fails with the row's text on the standard error.
+/// harness that captures no output: it fails with the row's text on the standard error. At 29
+/// the first unit's test fails with the row's text beside the time it took, a figure that
+/// differs from one run to the next: the clock's nanoseconds.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
 if [ "$1" = --list ]; then
@@ -615,6 +617,7 @@ case "$step:$id" in
     printf "thread '%s' (1) panicked at %s/src/lib.rs:6:5:\nthe counter moved by 2\n" "$id" "$PWD" >&2
     printf 'failures:\n    %s\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
     exit 101 ;;
+  29:unit::one) failed "the counter moved by 2 after $(date +%s%N) ns" ;;
 esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
@@ -1427,7 +1430,8 @@ const BARE_PIN: &[Edit] = &[(WORKFLOW, "SPDK_VERSION: \"25.5.1\"", "SPDK_VERSION
 /// The credited detail of the fixture's first row.
 const CREDITED: &str = "unit-one: workspace credited at {head}; unit::one ... ok; control unit::negative_control ... ok";
 /// The line by which the first unit's test rejects the fixture's mutant.
-const REJECTION: &str = "unit::one FAILED: the counter moved by 2, the statement has 1";
+const REJECTION: &str =
+    "unit::one FAILED: the counter moved by 2: the counter moved by 2, the statement has 1";
 
 /// The table: the six needs every body of work has of the judge, each exit, and the falsifiers
 /// of four properties, each named by the words that open a row's `shows`: no credit without a
@@ -1778,9 +1782,9 @@ const SCRATCH: &[Case] = &[
         shows: "the mutant: one line in a scratch copy, the record's tests rerun through the reproducer; exit 1",
         said: REJECTION, ..REJECTED },
     Case { name: "a mutant rejected behind another test's failure, by exact tests",
-        shows: "the rejection is the row's own check's: a rejection from another test's failure; the detail names the first failed test whose output holds the text, with that test's own line and no absolute path",
+        shows: "the rejection is the row's own check's: a rejection from another test's failure; the detail names the first failed test whose output holds the text, and the report holds that test's own line beside it, with no absolute path",
         row: UNITS, mutant: [OLD, "fetch_add(4, Ordering::Relaxed)"],
-        said: "unit::one FAILED: the counter moved by 2 in crates/replay/src/lib.rs", ..REJECTED },
+        said: "unit::one FAILED: the counter moved by 2: the counter moved by 2 in crates/replay/src/lib.rs", ..REJECTED },
     Case { name: "a mutant behind a clean-tree run",
         shows: "the mutant behind the lane's own run, each in a scratch copy of its own",
         stored: false, said: REJECTION, ..REJECTED },
@@ -1849,20 +1853,20 @@ const SCRATCH: &[Case] = &[
         row: UNITS, mutant: [OLD, "fetch_add(22, Ordering::Relaxed)"],
         said: "the scratch copy differs from the judged commit at verification/e/statements.md, beside crates/replay/src/lib.rs", ..UNJUDGED },
     Case { name: "a rejection whose line names a place outside the copy",
-        shows: "equal keys: a detail with an absolute path, which a second run would hold under another name; exit 2",
+        shows: "equal keys: a line with an absolute path, which a second run would hold under another name: a rejection's report holds the test's line beside the detail, and a line that names such a place is refused as a detail that names one is; exit 2",
         mutant: [OLD, "fetch_add(8, Ordering::Relaxed)"], said: "no receipt's key holds an absolute path", ..UNJUDGED },
     Case { name: "such a rejection with no receipt asked for",
-        shows: "the exit does not turn on the receipt: the same detail is exit 2 without one",
+        shows: "the exit does not turn on the receipt: the same line is exit 2 without one",
         mutant: [OLD, "fetch_add(8, Ordering::Relaxed)"], receipt: "",
         said: "no receipt's key holds an absolute path", ..UNJUDGED },
     Case { name: "a rejection whose line holds a control character",
-        shows: "the detail is one line: a control character of the test's line reads as a space",
+        shows: "the report is one line: a control character of the test's line reads as a space",
         mutant: [OLD, "fetch_add(9, Ordering::Relaxed)"],
-        said: "unit::one FAILED: the counter moved by 2 at step 9", ..REJECTED },
+        said: "unit::one FAILED: the counter moved by 2: the counter moved by 2 at step 9", ..REJECTED },
     Case { name: "two tests that reject the mutant",
         shows: "the mutant: the tests are rerun in the selection's order, and the run ends at the first that rejects",
         row: UNITS, mutant: [OLD, "fetch_add(10, Ordering::Relaxed)"],
-        said: "unit::two FAILED: the counter moved by 2", ..REJECTED },
+        said: "unit::two FAILED: the counter moved by 2: the counter moved by 2", ..REJECTED },
     Case { name: "a scratch copy that differs from the commit",
         shows: "one full commit: a copy that holds a file the commit lacks is no copy; exit 2, and the copy is removed",
         stored: false, standin: "spoil-copy", said: "no scratch copy: it differs from {head} at stray.txt", ..REFUSED },
@@ -1991,7 +1995,7 @@ const SCRATCH: &[Case] = &[
     Case { name: "the selected test alone failed in a harness that ran a second test",
         shows: "the mutant: a failed attempt whose outcomes name the selected test, and no other, as failed is that test's rejection as before",
         mutant: [OLD, "fetch_add(14, Ordering::Relaxed)"],
-        said: "unit::one FAILED: the counter moved by 2", ..REJECTED },
+        said: "unit::one FAILED: the counter moved by 2: the counter moved by 2\n", ..REJECTED },
     Case { name: "one failed test named under a summary that counts two",
         shows: "the rejection is the row's own check's: a rejection from another test's failure: the names of the failed tests and the summary's count are two readings of one attempt, and a count of two beside one name leaves a failure that no line names; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(15, Ordering::Relaxed)"],
@@ -2005,9 +2009,9 @@ const SCRATCH: &[Case] = &[
         mutant: [OLD, "fetch_add(23, Ordering::Relaxed)"],
         said: "unit::one failed without the row's expected text in its stored output", ..UNJUDGED },
     Case { name: "a failure whose own line holds the row's text ahead of a lone carriage return",
-        shows: "the mutant: the row's text in the failed test's own line is its rejection, with the line the harness prints behind a lone carriage return left out of the detail",
+        shows: "the mutant: the row's text in the failed test's own line is its rejection, with the line the harness prints behind a lone carriage return left out of the report",
         mutant: [OLD, "fetch_add(17, Ordering::Relaxed)"],
-        said: "unit::one FAILED: the counter moved by 2, the statement has 1\n", ..REJECTED },
+        said: "unit::one FAILED: the counter moved by 2: the counter moved by 2, the statement has 1\n", ..REJECTED },
     Case { name: "a selected test that its failed attempt also reports as ignored",
         shows: "the rejection is the row's own check's: a rejection from an attempt that gives the selected test two outcomes: a test reported as ignored did not run, so its failure in the same output is not shown to be its own; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(18, Ordering::Relaxed)"],
@@ -2043,7 +2047,11 @@ const SCRATCH: &[Case] = &[
     Case { name: "a row's text on the standard error of a harness that ran the selected test alone and captures no output",
         shows: "the mutant: where the attempt reports the selected test alone, each line of its output is that test's, and its own line on the standard error, under no header, is its rejection",
         mutant: [OLD, "fetch_add(28, Ordering::Relaxed)"],
-        said: "unit::one FAILED: the counter moved by 2", ..REJECTED },
+        said: "unit::one FAILED: the counter moved by 2: the counter moved by 2\n", ..REJECTED },
+    Case { name: "a rejection whose line holds a time of its own run",
+        shows: "equal keys: a rejection's detail is the test's id and the row's expected text, which two runs of the row hold alike; the line that holds the text, with a time that the test measured, stands in the report beside it and in no key",
+        mutant: [OLD, "fetch_add(29, Ordering::Relaxed)"],
+        said: "unit::one FAILED: the counter moved by 2: the counter moved by 2 after ", ..REJECTED },
 ];
 
 fn differing(cases: &[Case]) -> Vec<String> {
@@ -2061,6 +2069,43 @@ fn each_case_of_the_row_table_ends_as_it_states() {
 fn each_run_in_a_scratch_copy_ends_as_it_states_and_leaves_no_copy() {
     let differing = differing(SCRATCH);
     assert!(differing.is_empty(), "{}", differing.join("\n"));
+}
+
+/// Equal keys: a rejection's key holds the test's id and the row's expected text, and no word
+/// of the line that holds the text. Two mutant runs of one row whose failed test prints the
+/// time it took beside the row's text, a figure of its own run, both end at exit 1 and leave
+/// receipts whose keys are equal, and each run's report and standard error hold that run's own
+/// line, with its time, beside the detail.
+#[test]
+fn two_rejections_whose_lines_differ_in_a_time_hold_equal_keys() {
+    let mut named = SCRATCH.iter();
+    let named =
+        named.find(|case| case.name == "a rejection whose line holds a time of its own run");
+    let case = named.expect("the table holds the case");
+    let runs = [ran(case), ran(case)];
+    let read = |run: &Ran| {
+        let receipt = run.receipt.as_deref().expect("the run leaves its receipt");
+        let receipt = json::parse(receipt).expect("a receipt is JSON");
+        let report = json::parse(&run.stdout).expect("the report is JSON");
+        let key = member(&receipt, "key");
+        let said = text(member(&report, "said"));
+        let time = said.strip_prefix("the counter moved by 2 after ");
+        let time = time.and_then(|rest| rest.strip_suffix(" ns"));
+        let digits = time.is_some_and(|time| time.bytes().all(|byte| byte.is_ascii_digit()));
+        assert!(digits, "the report holds the test's line: {said}");
+        let told = format!("{}: {said}\n", text(member(&report, "detail")));
+        assert!(run.stderr.ends_with(&told), "{}", run.stderr);
+        assert_eq!(run.code, 1, "a rejection is exit 1");
+        (json::line(key), text(member(key, "detail")), said)
+    };
+    let [(first, detail, said), (second, _, again)] = runs.each_ref().map(read);
+    assert_eq!(
+        runs[0].head, runs[1].head,
+        "the fixture's commit is one commit"
+    );
+    assert_eq!(detail, "unit::one FAILED: the counter moved by 2");
+    assert_eq!(first, second, "the keys of two rejections of one row");
+    assert_ne!(said, again, "the two runs' lines differ in their time");
 }
 
 /// Equal keys: two runs of one row at one commit, each on a lane run in a directory of its own, leave
