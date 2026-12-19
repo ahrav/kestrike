@@ -1803,3 +1803,55 @@ fn the_bounds_figures_hold_for_a_row_a_kept_trial_and_a_line() {
         "a line of {ROWS} rows peaked at {peak} bytes"
     );
 }
+
+/// `Scans::scan` retains the first landing even when a later scan detects another write.
+#[test]
+fn a_trial_whose_region_changes_twice_names_its_first_landing() {
+    let (rig, [holder, issuer]) = Rig::new();
+    let (mut holding, mut issuing) = (rig.side(1, 3, PLAN), rig.side(2, 3, PLAN));
+    let mut table = rig.table(holder, 2);
+    let (_, writer, tokens) = kept(&rig, &mut holding, &mut table, (1, 2));
+    let [first, second] = &writer.writes[writer.writes.len() - 2..] else {
+        panic!("two writes kept at the device");
+    };
+    assert_ne!(first.unit, second.unit);
+    let (registry, device) = (Rc::clone(&rig.registry), rig.pace.devices[0].clone());
+    let (lands, mut fenced_at) = ([tokens[0], tokens[1]], None);
+    *rig.pace.script.borrow_mut() = Box::new(move |now| {
+        let holds = |row: &Registrant| row.holder && row.pair == pair(2);
+        if registry.borrow().entries.iter().any(holds) {
+            let fenced = *fenced_at.get_or_insert(now);
+            if now >= fenced + 12 * MS {
+                device.release(lands[0]);
+            }
+            if now >= fenced + 22 * MS {
+                device.release(lands[1]);
+            }
+        }
+    });
+    let (_, trial) = fenced(&rig, &mut issuing, issuer, 1);
+    assert_eq!(trial.word(), Word::Landing);
+    let scans = trial.scans.as_ref().unwrap();
+    let landing = scans.landing.clone().expect("a landing");
+    assert_eq!(
+        (landing.block, landing.stamp.map(|stamp| stamp.sequence)),
+        (first.block(), Some(first.sequence))
+    );
+    let [(earlier, _), (later, _)] = &landing.scans;
+    assert_eq!(later.slot, earlier.slot.map(|slot| slot + 1));
+    let last = scans.scans.last().unwrap();
+    assert_ne!(last.digest, later.digest, "the second write landed");
+    assert_eq!(issuing.record.trial(&trial), Word::Landing);
+    let said = rig.said();
+    assert_eq!(said.matches("LANDING other-keys 1 ").count(), 1, "{said}");
+}
+
+#[test]
+fn a_saved_image_is_readable_and_writable_by_its_owner_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let (rig, doubles) = Rig::new();
+    let (_holding, _issuing, _table, _disk, trial) = counted(&rig, doubles);
+    let file = last_image(trial.scans.as_ref().unwrap());
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "{}", file.display());
+}

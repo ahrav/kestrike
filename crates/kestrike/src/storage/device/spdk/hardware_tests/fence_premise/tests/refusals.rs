@@ -909,3 +909,13 @@ fn a_writer_the_fence_never_met_reads_failure() {
     );
     assert!(rig.pace.now() > PLAN.0 + 60_000 * MS);
 }
+
+#[test]
+fn a_side_that_recorded_no_trial_ends_at_a_status_other_than_0() {
+    let (rig, _) = Rig::new();
+    let mut side = rig.side(1, 3, PLAN);
+    assert!(!side.end(), "a record with no trial is no pass");
+    let said = rig.said();
+    let counts = "RESULT other-keys counted=0 apart=0 landing=0 failure=0 record-sha256=";
+    assert!(said.starts_with(counts), "{said}");
+}

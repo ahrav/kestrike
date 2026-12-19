@@ -898,3 +898,89 @@ fn an_issuer_whose_record_refused_its_trials_line_hands_no_word() {
     assert_eq!(lines.len(), 2, "a header and the trial's line: {text}");
     assert!(words(&rig).is_empty(), "{:?}", words(&rig));
 }
+
+/// Admission requires the spelling that `Handoff::line` prints.
+#[test]
+fn a_word_in_another_spelling_or_of_seventeen_runs_admits_nothing() {
+    let sixteen = |nonce: u64| Handoff {
+        holders: (0xa..0xa + 15).chain([nonce]).collect(),
+        ..word_for(nonce)
+    };
+    let (may, line) = asked(|nonce| vec![filed(&sixteen(nonce))]);
+    assert!(may, "a word that lists sixteen runs admits: {line}");
+    type Spoil = fn(u64) -> (String, Vec<u8>);
+    let spoiled: [(&str, Spoil); 5] = [
+        ("with a field behind it", |nonce| {
+            let word = word_for(nonce);
+            (
+                filed(&word).0,
+                format!("{} more\n", word.line()).into_bytes(),
+            )
+        }),
+        ("with an upper-case digit", |nonce| {
+            let word = Handoff {
+                holders: vec![0xa, nonce],
+                ..word_for(nonce)
+            };
+            let (lower, upper) = ("holder=0x000000000000000a,", "holder=0x000000000000000A,");
+            let line = word.line().replace(lower, upper);
+            assert_ne!(line, word.line(), "the word lists the run 0xa");
+            (filed(&word).0, format!("{line}\n").into_bytes())
+        }),
+        ("with its seed short of sixteen digits", |nonce| {
+            let word = word_for(nonce);
+            let line = word.line().replace("seed=0x0000000000000009 ", "seed=0x9 ");
+            assert_ne!(line, word.line(), "the word names the seed 9");
+            (filed(&word).0, format!("{line}\n").into_bytes())
+        }),
+        ("with its trial spelled 00", |nonce| {
+            let word = word_for(nonce);
+            let line = word
+                .line()
+                .replace("WORD other-keys 0 ", "WORD other-keys 00 ");
+            assert_ne!(line, word.line(), "the word names trial 0");
+            (filed(&word).0, format!("{line}\n").into_bytes())
+        }),
+        ("that lists seventeen runs", |nonce| {
+            let word = Handoff {
+                holders: (0xa..0xa + 16).chain([nonce]).collect(),
+                ..word_for(nonce)
+            };
+            filed(&word)
+        }),
+    ];
+    for (what, spoil) in spoiled {
+        let (may, line) = asked(|nonce| vec![spoil(nonce)]);
+        assert!(!may, "a word {what} admitted the holder: {line}");
+        assert_eq!(
+            line["unadmitted"]["why"],
+            json!(no_word(1_000, 1)),
+            "{what}"
+        );
+    }
+}
+
+/// When two issuer files admit the holder, the first filename in sort order wins.
+#[test]
+fn of_two_words_that_admit_the_first_by_name_is_taken() {
+    let later = |nonce: u64| Handoff {
+        issuer: 0x16,
+        ..word_for(nonce)
+    };
+    let (may, line) = asked(|nonce| vec![filed(&later(nonce)), filed(&word_for(nonce))]);
+    assert!(may, "two words that admit: {line}");
+    let admitted = &line["admitted"];
+    assert_eq!(admitted["file"], json!(Handoff::file_name(0x15, 0)));
+    let word = admitted["word"].as_str().expect("the word the line holds");
+    assert!(word.contains(" issuer=0x0000000000000015 "), "{word}");
+}
+
+#[test]
+fn a_word_under_a_name_that_is_no_issuers_is_not_read() {
+    let (may, line) = asked(|nonce| vec![("other.word-0".to_owned(), filed(&word_for(nonce)).1)]);
+    assert!(
+        !may,
+        "a word under another name admitted the holder: {line}"
+    );
+    assert_eq!(line["unadmitted"]["why"], json!(no_word(1_000, 0)));
+}
