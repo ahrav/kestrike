@@ -325,6 +325,10 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// Where the copy holds a link at `scripts/part.sh`, the stand-in sources it ahead of the
 /// evidence and ends with no evidence where that fails, so a lane run through such a link
 /// rests on the bytes that the link leads to.
+/// With `ROW_STANDIN=move-receipts-inside` it moves the receipts' directory into a new
+/// directory `moved` of the checkout that the command judges, and leaves a link to the moved
+/// directory at the old name, so that a path through that name leads to the same directory,
+/// now inside the checkout.
 const LANE: &str = r#"
 case "${1-}:${ROW_STANDIN-}" in
   workspace:trace) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
@@ -388,6 +392,11 @@ case "${1-}:${ROW_STANDIN-}" in
     if [ "${ROW_STANDIN-}" = move-receipts ]; then
       out="${PWD%/tmp/verify-receipts-row-*/tree}/out"
       mv "$out" "$out-aside" && ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/checkout" "$out" || exit 1
+    fi
+    if [ "${ROW_STANDIN-}" = move-receipts-inside ]; then
+      out="${PWD%/tmp/verify-receipts-row-*/tree}/out"
+      inside="${PWD%/tmp/verify-receipts-row-*/tree}/checkout/moved"
+      mkdir "$inside" && mv "$out" "$inside/out" && ln -s "$inside/out" "$out" || exit 1
     fi
     [ "${ROW_STANDIN-}" != kill-lane ] || kill -KILL "$$"
     if [ "${ROW_STANDIN-}" = link-tmp ]; then
@@ -695,7 +704,9 @@ struct Case {
     /// the commit. Three leave a file in the checkout that no commit holds, behind the commit:
     /// `untracked-source` a source under the package's `src` that the committed census names,
     /// `ignored-source` the same file under a rule by which Git ignores it, and
-    /// `untracked-beside` a file in the package's directory beside `src`.
+    /// `untracked-beside` a file in the package's directory beside `src`. Under
+    /// `move-receipts-inside` the lane moves the receipts' directory into a new directory of
+    /// the checkout and leaves a link to it at its old name.
     standin: &'static str,
     /// The row the command names.
     row: &'static str,
@@ -1195,6 +1206,16 @@ fn ran(case: &Case) -> Ran {
         "group-mask" => masked(&top, &args, &environ),
         _ => CommandLine.run(&top, &args, &environ),
     };
+    // The lane of `move-receipts-inside` moved the receipts' directory into a new directory of
+    // the checkout and left a link to it at its old name. Both are taken back ahead of the
+    // comparisons, which then read the directory that the run checked at its start: a receipt
+    // there is one that the run published inside the checkout.
+    if case.standin == "move-receipts-inside" {
+        let inside = top.join("moved");
+        fs::remove_file(&out).expect("the link is taken away");
+        fs::rename(inside.join("out"), &out).expect("the directory is put back");
+        fs::remove_dir(inside).expect("the directory of the checkout is taken away");
+    }
     let after = stands();
     assert!(
         before == after,
@@ -2060,6 +2081,9 @@ const SCRATCH: &[Case] = &[
     Case { name: "a link of the judged commit to a file of the commit, which the lane reads",
         shows: "the twin of the row above: a link whose target, resolved from the link's own directory, is a regular file of the judged commit leads to that commit's bytes in every copy; the lane reads through it and the run credits as before",
         stored: false, standin: "held-link", said: CREDITED, ..GOOD },
+    Case { name: "a receipt whose directory is moved into the checkout during the lane's run",
+        shows: "the receipt is the one write: a receipt published inside the checkout: the lane moves the receipt's directory into a directory of the checkout that no commit names and leaves a link to it at the old name, so the supplied path still leads to the held directory; the directory is held to the place that the run checked at its start, so the run ends at exit 2 by the place that moved and leaves no receipt",
+        stored: false, standin: "move-receipts-inside", said: "moved during the run", ..REFUSED },
     Case { name: "a receipt whose directory is moved aside during the lane's run",
         shows: "the receipt is the one write: a receipt written where a changed path leads: the lane, which runs the judged commit's code, moves a directory above the receipt aside and leaves a link to the checkout in its place; the receipt's directory is held from the place's check to the write, so no file enters the checkout, the checked directory holds no receipt, and the run ends at exit 2 by the place that moved",
         stored: false, standin: "move-receipts", receipt: "{out}/scripts/r.json",
