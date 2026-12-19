@@ -225,16 +225,18 @@ fn a_tally_past_the_sample_limit_is_refused_where_the_bound_would_leave_its_rows
 }
 
 /// A rehearsal is held to the limit of a latency row's samples as any file is, though it gives
-/// no figure. A driver's run of five steady hits whose header states `debug_assertions` as
-/// `true` is refused under a limit of four samples, by its first row's name, and at a limit of
-/// five it gives its one note and no line.
+/// no figure. A driver's run of six steady hits whose header states `debug_assertions` as
+/// `true` is refused under a limit of five samples, by its first row's name, and at a limit of
+/// six it gives its one note and no line, where the same hits under `false` print a line. A
+/// rehearsal of four hits and five fills behind their misses is refused under a limit of four
+/// by the fills' row, the last of the three tallies.
 #[test]
 fn a_rehearsal_past_the_sample_limit_is_refused_and_at_the_limit_gives_its_one_note() {
-    let hit = |at: u64| Request {
+    let row = |at: u64, fill: bool, outcome: Outcome| Request {
         stage: Stage::Steady,
-        fill: false,
-        absent: false,
-        outcome: Outcome::Hit,
+        fill,
+        absent: outcome != Outcome::Hit,
+        outcome,
         owner: Some(0),
         bytes: 8192,
         latency_us: 100 + at,
@@ -242,25 +244,48 @@ fn a_rehearsal_past_the_sample_limit_is_refused_and_at_the_limit_gives_its_one_n
         start_us: 1_000 * at,
         end_us: 1_000 * at + 100 + at,
     };
-    let run = Run {
-        form: Form::Driven {
-            debug_assertions: true,
-        },
+    let driven = |debug_assertions: bool, requests: Vec<Request>| Run {
+        form: Form::Driven { debug_assertions },
         seed: SEED,
         zero_unix_us: 0,
         members: Vec::new(),
         spans: vec![
             (Stage::Load, 0, 0),
-            (Stage::Steady, 0, 10_000),
-            (Stage::Saturation, 10_000, 10_000),
+            (Stage::Steady, 0, 100_000),
+            (Stage::Saturation, 100_000, 100_000),
         ],
-        requests: (0..5).map(hit).collect(),
+        requests,
     };
-    let refusal = "hit-latency-p50 counts 5 samples, above the limit of one measure";
-    assert_eq!(lines_within(&workload(), &run, 4), Err(refusal.to_owned()));
-    let verdict = lines_within(&workload(), &run, 5).expect("a rehearsal at the limit");
+    let hits = |count: u64| -> Vec<Request> {
+        let hits = (0..count).map(|at| row(at, false, Outcome::Hit));
+        hits.collect()
+    };
+    let refused = |row: &str, count: u64| {
+        Err(format!(
+            "{row} counts {count} samples, above the limit of one measure"
+        ))
+    };
+    let run = driven(true, hits(6));
+    assert_eq!(
+        lines_within(&workload(), &run, 5),
+        refused("hit-latency-p50", 6)
+    );
+    let verdict = lines_within(&workload(), &run, 6).expect("a rehearsal at the limit");
     assert!(verdict.lines().is_empty(), "{}", verdict.text());
     assert_eq!(verdict.notes(), [REHEARSAL.to_owned()]);
+    let other = lines_within(&workload(), &driven(false, hits(6)), 6).expect("six hits");
+    assert!(other.text().contains("hit-latency-p50"), "{}", other.text());
+
+    let mut filled = hits(4);
+    for at in (4..14).step_by(2) {
+        filled.push(row(at, false, Outcome::Miss));
+        filled.push(row(at + 1, true, Outcome::Acked));
+    }
+    let run = driven(true, filled);
+    assert_eq!(
+        lines_within(&workload(), &run, 4),
+        refused("fill-latency-p99", 5)
+    );
 }
 
 /// The planted mutation: the nearest rank's ceiling division replaced by a floor division. The
