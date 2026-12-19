@@ -4654,6 +4654,81 @@ fn a_short_suffix_read_leaves_the_blocks_past_its_whole_units_unread() {
     assert!(!slot.installable());
 }
 
+/// The delta region's wrap can map two suffixes' LSNs to one device range, and a terminal names its read by range.
+/// The later suffix's read of a pending range waits for the earlier read's terminal, so each terminal lands on the
+/// LSNs of its own read.
+#[test]
+fn a_suffix_read_of_a_pending_read_s_range_waits_for_that_read_s_terminal() {
+    let count = 300;
+    let entries = entries(count);
+    let mut limits = load_limits(count);
+    limits.slot_count = 8 * count + 64;
+    (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
+    let levels = dense_levels(0, count, &limits);
+    let (layout, ck, mut ancestry, bytes) = suffix_image(&entries, &levels, (&[], false));
+    let (unit, region) = (
+        IO_UNIT as u64,
+        crate::storage::recovery::delta::blocks(&layout),
+    );
+    let delta = (layout.units - region) * unit;
+    let mut probe = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    let mut last = None;
+    while let Some(range) = probe.next_read().filter(|range| range.start() >= delta) {
+        last = Some(range);
+        let start = range.start() as usize;
+        probe.complete(range, &bytes[start..start + range.byte_len() as usize]);
+    }
+    let last = last.expect("the suffix issues a read");
+    let blocks = u64::from(last.byte_len()) / unit;
+    let earlier = *ancestry.last().expect("one suffix");
+    let lsn = earlier.end - blocks;
+    assert_eq!(
+        (last.start() - delta) / unit,
+        lsn % region,
+        "the last read ends the suffix"
+    );
+    // Shifting the last read's LSNs by `region` makes the later suffix read the same device range.
+    ancestry.push(Suffix {
+        session: earlier.session + 2,
+        start: lsn + region,
+        certified: lsn + region,
+        end: lsn + region + blocks,
+    });
+    let mut reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(4));
+    loop {
+        let range = reader.next_read().expect("the earlier suffix's reads");
+        if range == last {
+            break;
+        }
+        let start = range.start() as usize;
+        reader.complete(range, &bytes[start..start + range.byte_len() as usize]);
+    }
+    assert_eq!(
+        reader.next_read(),
+        None,
+        "the later suffix's read of {last:?} waits while the earlier read of it is pending"
+    );
+    reader.fail_read(last);
+    assert_eq!(
+        reader.next_read(),
+        Some(last),
+        "the later suffix reads the range once the earlier read ended"
+    );
+    let start = last.start() as usize;
+    reader.complete(last, &bytes[start..start + last.byte_len() as usize]);
+    while let Some(range) = reader.next_read() {
+        let start = range.start() as usize;
+        reader.complete(range, &bytes[start..start + range.byte_len() as usize]);
+    }
+    let slot = reader.load();
+    assert_eq!(
+        slot.suffix.unread,
+        (lsn..earlier.end).collect::<Vec<_>>(),
+        "the failed terminal lands on the earlier suffix's LSNs"
+    );
+    assert!(!slot.installable());
+}
+
 /// A suffix block the device could not read is unread, so the load is not installable until a later read loads it;
 /// with every block read the same load is installable.
 #[test]
