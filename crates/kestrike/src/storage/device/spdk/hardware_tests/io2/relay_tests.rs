@@ -843,7 +843,12 @@ fn each_arm_states_the_id_of_a_printed_line_whose_bound_lies_past_64_bits() {
     let whole = held();
     let digest = "5a".repeat(32);
     let arm = Some((&whole, Some(digest.as_str())));
-    let run = amended(ended(0, &given), arm, Some(&capture), driven(None, 16));
+    // The driver hands the spans it counts from the samples of such lines: the checker holds each relayed row to an entry of its phase.
+    let driven = Driven {
+        spans: closed(120_000_000, 1_000_000),
+        ..driven(None, 16)
+    };
+    let run = amended(ended(0, &given), arm, Some(&capture), driven);
 
     assert_eq!(run.measures[..5], none[..], "the judge's lines as printed");
     let printed: Vec<String> = (run.measures.iter())

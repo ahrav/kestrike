@@ -18,7 +18,7 @@ use super::super::cell::samples::{FILE_LIMIT, Samples};
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::Sample;
 use super::characterize_tests::Refusing;
-use super::judged::{judged_as, resulted};
+use super::judged::{counting, judged_as, resulted};
 use super::measure::finished_sealed;
 use super::measure_tests::{
     CAPTURE_LINES, OWED_CAPTURE, OWED_NONE, Run, arm_stated, inputs, stand_in, unrepaired,
@@ -79,11 +79,11 @@ const REFILL_US: u64 = 412_500_000;
 
 /// The arm "none"'s samples of a fixture run: five closed phases whose rows carry the seven lines of [`NONE`], in place of the simulated rig's, whose spans are shorter than the two recovery figures of those lines. The load and the refill each hold one acknowledged fill for each key below the plan's population and no other row; the steady holds two hits and a get of a new key that missed with its acknowledged fill; the saturation holds two hits; and the restart holds one hit that ends [`FIRST_HIT_US`] behind the phase's command. The restart span closes 120 s behind its command, the restart span of the fixture's end, and the refill's last fill ends [`REFILL_US`] behind its command, inside the span.
 fn sampled() -> Samples {
-    sampled_closing(false)
+    sampled_as(false, false)
 }
 
-/// [`sampled`], or with `tight` the same rows in a restart span and a refill span that are each as long as their figure and no longer: the span opens at its command, the restart's closes at the end of its hit and the refill's at the end of its last fill.
-fn sampled_closing(tight: bool) -> Samples {
+/// [`sampled`] in one of two other forms. With `tight`, the same rows stand in a restart span and a refill span that are each as long as their figure and no longer: the span opens at its command, the restart's closes at the end of its hit and the refill's at the end of its last fill. With `lean`, the steady span holds one hit and one acknowledged fill and the saturation span one hit, and no other row: each entry counts one row of each measure it carries and no more.
+fn sampled_as(tight: bool, lean: bool) -> Samples {
     let tape = Tape::parse(TAPE).unwrap();
     let population = plan().population;
     let mut samples = Samples::bounded(FILE_LIMIT);
@@ -121,17 +121,23 @@ fn sampled_closing(tight: bool) -> Samples {
         (5_000_000, None, 5_010_000),
         fills(5_000_000, 5_009_000),
     );
-    let steady = vec![
-        row(Op::Get, 4, (6_000_000, 6_000_284), Outcome::Hit),
-        row(Op::Get, population, (6_333_333, 6_333_617), Outcome::Miss),
-        row(Op::Fill, population, (6_333_627, 6_334_517), Outcome::Acked),
-        row(Op::Get, 0, (6_666_666, 6_666_950), Outcome::Hit),
-    ];
+    let steady = match lean {
+        true => vec![
+            row(Op::Get, 4, (6_000_000, 6_000_284), Outcome::Hit),
+            row(Op::Fill, population, (6_333_627, 6_334_517), Outcome::Acked),
+        ],
+        false => vec![
+            row(Op::Get, 4, (6_000_000, 6_000_284), Outcome::Hit),
+            row(Op::Get, population, (6_333_333, 6_333_617), Outcome::Miss),
+            row(Op::Fill, population, (6_333_627, 6_334_517), Outcome::Acked),
+            row(Op::Get, 0, (6_666_666, 6_666_950), Outcome::Hit),
+        ],
+    };
     span("steady", (6_000_000, None, 8_000_000), steady);
-    let saturation = vec![
-        row(Op::Get, 7, (8_100_000, 8_300_000), Outcome::Hit),
-        row(Op::Get, 1, (8_300_000, 8_500_000), Outcome::Hit),
-    ];
+    let mut saturation = vec![row(Op::Get, 7, (8_100_000, 8_300_000), Outcome::Hit)];
+    if !lean {
+        saturation.push(row(Op::Get, 1, (8_300_000, 8_500_000), Outcome::Hit));
+    }
     span("saturation", (8_100_000, None, 9_100_000), saturation);
     let command_us = 9_200_050;
     let recovered = row(
@@ -1939,7 +1945,7 @@ fn a_first_recovered_hit_seen_beside_a_restart_span_of_no_hit_is_refused() {
     }
 }
 
-/// For records with `exit` 0 or 1, the checker accepts an empty `spans` array beside flags of `seen` that are false and null, and refuses one beside a flag of true, which stands beside an entry of its phase. If `spans` is missing or has a non-array value, the checker exits 1 before emitting `RESULT`, whatever the flags state.
+/// For records with `exit` 0 or 1, the checker accepts an empty `spans` array beside flags of `seen` that are false and null in a record whose arm "none" relayed no line, and refuses one beside a flag of true, which stands beside an entry of its phase. If `spans` is missing or has a non-array value, the checker exits 1 before emitting `RESULT`, whatever the flags state.
 #[test]
 fn a_record_whose_spans_is_absent_or_is_no_list_is_refused_at_every_exit() {
     let dir = holding();
@@ -1951,8 +1957,9 @@ fn a_record_whose_spans_is_absent_or_is_no_list_is_refused_at_every_exit() {
                 record["undelivered"] = "BrokenPipe".into();
             }
             if !seen {
-                unlisted(record, "made.first-recovered-hit");
-                unlisted(record, "made.refill-time");
+                // An arm "none" that relayed no line states no event as seen, and no row that asks for an entry of `spans`.
+                let word = if exit == 0 { "lines" } else { "exit" };
+                record["arms"]["none"] = arm_stated(Some(word), &[], Some(&OWED_NONE));
                 (record["first_recovered_hit"], record["refill_time"]) = (Value::Null, Value::Null);
                 record["seen"] = json!({"first_recovered_hit": null, "refill_time": false});
             }
@@ -2090,7 +2097,7 @@ fn a_refill_seen_beside_a_refill_span_of_no_acknowledged_fill_is_refused() {
 fn a_seen_flag_of_true_stands_beside_one_entry_of_its_phase_that_is_as_long_as_its_figure() {
     let source = include_str!("judged.rs");
     let usage = "under fills_refused or fills_failed beside completed, leaves a key that no acknowledgment holds. A flag of\ntrue stands beside exactly one entry of its phase, restart for seen.first_recovered_hit and refill for\nseen.refill_time, and that entry states a length_us, an unsigned whole number, at or above the flag's figure\nin whole microseconds: a record with no entry of the phase, with two, or with one that is shorter than the\nfigure or states no length ends with exit 1.";
-    let run = Run::sampled(None, sampled_closing(true));
+    let run = Run::sampled(None, sampled_as(true, false));
     let inputs = inputs(run.state.path(), false);
     judge(&inputs, 0);
     let formed = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
@@ -3156,4 +3163,222 @@ fn an_arm_s_relayed_ids_are_ids_of_measures_of_the_kind_and_none_stands_twice() 
     let (exit, result) = checked(run.state.path());
     let result = result.expect("a RESULT line");
     assert_eq!((exit, &result["ok"]), (0, &json!(true)), "{result}");
+}
+
+/// The record of a fixture run whose arm "none"'s stand-in judge printed `lines`, as the run's end published it.
+fn run_of(lines: &[&str]) -> Value {
+    let run = run();
+    let inputs = inputs(run.state.path(), false);
+    judge_with(&inputs, lines, 0);
+    published(&inputs, run.ended(&inputs, Ok(&run.none), true))
+}
+
+/// At exit 0 and at exit 1 each row of the kind that an arm states as relayed stands beside exactly one entry of the row's phase that counts a row the judge can have measured: a hit for the hit rows, and for the two fill rows a row that the entry's five other counts leave. The arm "none"'s entries are the record's `spans` and the capture arm's those of `capture.spans`. The passing record is a run's own, whose steady span holds one hit and one acknowledged fill and whose saturation span holds one hit, so each entry counts one row of each measure it carries and no more; the fixture's record passes as well. Refused, each by one change of that record: a steady entry of no hit, a saturation entry of no hit, a steady entry and a load entry whose `completed` equals the five other counts together, no entry of a row's phase and two of them, a count that is not stated or is no unsigned whole number, and for the capture arm a steady and a saturation entry of no hit and, at exit 1, no entry and two. A measure that the table does not name is held to no entry: a record that relays `hit-latency-p90` and none of the rows of `steady` and `load` reads its line with those two entries taken out, where the same record with `hit-latency-p50` relayed is refused.
+#[test]
+fn a_relayed_row_of_the_kind_stands_beside_one_entry_of_its_phase_that_counts_a_row_of_its_measure()
+{
+    let source = include_str!("judged.rs");
+    let usage = "Exit 1 as well, at every exit, for an arm that relays a row of the kind beside no entry of the row's phase,\nbeside two, or beside one that counts no row the judge can have measured. For the arm none the entries are\nthose of the record's spans: hit-latency-p50 and hit-latency-p99 stand beside a steady entry with hits of 1\nor more, hit-throughput beside a saturation entry with hits of 1 or more, fill-latency-p99 beside a steady\nentry and fill-throughput beside a load entry whose completed lies above its hits, refused, failed,\nfills_refused and fills_failed together. For the capture arm the entries are those of capture.spans:\nhit-latency-p50-capture and hit-latency-p99-capture stand beside a steady entry with hits of 1 or more, and\nhit-throughput-capture beside a saturation entry with hits of 1 or more.";
+    assert_eq!(source.matches(usage).count(), 1, "the usage text");
+    // The table names each row an arm can owe, and no other line of the judge.
+    for measure in relay::NONE.iter().chain(&CAPTURED) {
+        assert!(counting(measure).is_some(), "{measure}");
+    }
+    for measure in [
+        "hit-latency-p90",
+        "hit-latency-large-p99",
+        "origin-load",
+        "first-recovered-hit",
+        "refill-time",
+    ] {
+        assert_eq!(counting(measure), None, "{measure}");
+    }
+
+    let run = Run::sampled(None, sampled_as(false, true));
+    let inputs = inputs(run.state.path(), false);
+    judge(&inputs, 0);
+    let lean = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    let none = arm_stated(None, &NONE_IDS, Some(&OWED_NONE));
+    assert_eq!(lean["arms"]["none"], none, "{lean}");
+    assert_eq!(lean["arms"]["capture"]["printed"], true, "{lean}");
+    let counted = |span: &Value| {
+        let count = |member: &str| span[member].as_u64().expect("a count");
+        let others = ["refused", "failed", "fills_refused", "fills_failed"].map(count);
+        (count("completed"), count("hits"), others)
+    };
+    let (load, steady) = (&lean["spans"][0], &lean["spans"][1]);
+    let saturation = &lean["spans"][2];
+    let phases = [load, steady, saturation].map(|span| &span["phase"]);
+    assert_eq!(phases, ["load", "steady", "saturation"], "{lean}");
+    assert_eq!(counted(load), (8, 0, [0; 4]), "the load: a fill a key");
+    assert_eq!(counted(steady), (2, 1, [0; 4]), "the steady: one of each");
+    assert_eq!(counted(saturation), (1, 1, [0; 4]), "the saturation");
+    let capture = lean["capture"]["spans"].as_array().expect("two spans");
+    let phases: Vec<&Value> = capture.iter().map(|span| &span["phase"]).collect();
+    assert_eq!(phases, ["steady", "saturation"], "{lean}");
+    assert!(capture.iter().all(|span| span["hits"].as_u64() >= Some(1)));
+
+    let dir = Dir::new();
+    let state = dir.path();
+    let read = |base: &Value, exit: u64, change: Change| {
+        let mut record = base.clone();
+        if exit != 0 {
+            record["exit"] = exit.into();
+            record["undelivered"] = "BrokenPipe".into();
+        }
+        change(&mut record);
+        std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
+        let (exit, result) = checked(state);
+        let read = |result: Value| (result["ok"].clone(), result["reason_code"].clone());
+        (exit, result.map(read))
+    };
+    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let cut = (0, Some((json!(false), json!("judged:cut"))));
+    assert_eq!(read(&whole(), 0, &|_| {}), ok, "the fixture's record");
+    let removed = |record: &mut Value, spans: &str, at: usize| {
+        let spans = match spans {
+            "spans" => &mut record["spans"],
+            _ => &mut record["capture"]["spans"],
+        };
+        spans.as_array_mut().unwrap().remove(at);
+    };
+    let doubled = |record: &mut Value, spans: &str, at: usize| {
+        let spans = match spans {
+            "spans" => &mut record["spans"],
+            _ => &mut record["capture"]["spans"],
+        };
+        let spans = spans.as_array_mut().unwrap();
+        spans.insert(at, spans[at].clone());
+    };
+    let refused: [(&str, Change); 21] = [
+        (
+            "hit-latency-p50, a steady entry of no hit",
+            &|record: &mut Value| record["spans"][1]["hits"] = 0.into(),
+        ),
+        (
+            "hit-throughput, a saturation entry of no hit",
+            &|record: &mut Value| record["spans"][2]["hits"] = 0.into(),
+        ),
+        (
+            "fill-latency-p99, a steady get refused",
+            &|record: &mut Value| record["spans"][1]["refused"] = 1.into(),
+        ),
+        (
+            "fill-latency-p99, a steady get failed",
+            &|record: &mut Value| record["spans"][1]["failed"] = 1.into(),
+        ),
+        (
+            "fill-latency-p99, a steady fill refused",
+            &|record: &mut Value| record["spans"][1]["fills_refused"] = 1.into(),
+        ),
+        (
+            "fill-latency-p99, a steady fill failed",
+            &|record: &mut Value| record["spans"][1]["fills_failed"] = 1.into(),
+        ),
+        (
+            "fill-throughput, a load of failed fills",
+            &|record: &mut Value| record["spans"][0]["fills_failed"] = 8.into(),
+        ),
+        (
+            "fill-throughput, a load of no row",
+            &|record: &mut Value| record["spans"][0]["completed"] = 0.into(),
+        ),
+        ("no steady entry", &|record: &mut Value| {
+            removed(record, "spans", 1)
+        }),
+        ("two steady entries", &|record: &mut Value| {
+            doubled(record, "spans", 1)
+        }),
+        ("no load entry", &|record: &mut Value| {
+            removed(record, "spans", 0)
+        }),
+        ("two load entries", &|record: &mut Value| {
+            doubled(record, "spans", 0)
+        }),
+        ("no saturation entry", &|record: &mut Value| {
+            removed(record, "spans", 2)
+        }),
+        ("two saturation entries", &|record: &mut Value| {
+            doubled(record, "spans", 2)
+        }),
+        ("steady hits of null", &|record: &mut Value| {
+            record["spans"][1]["hits"] = Value::Null
+        }),
+        ("steady hits that are a text", &|record: &mut Value| {
+            record["spans"][1]["hits"] = "1".into()
+        }),
+        ("a steady entry, no completed", &|record: &mut Value| {
+            let span = record["spans"][1].as_object_mut().unwrap();
+            span.remove("completed");
+        }),
+        (
+            "a load entry, a negative fills_refused",
+            &|record: &mut Value| record["spans"][0]["fills_refused"] = json!(-1),
+        ),
+        ("a load entry, no failed", &|record: &mut Value| {
+            record["spans"][0].as_object_mut().unwrap().remove("failed");
+        }),
+        (
+            "hit-latency-p50-capture, a steady entry of no hit",
+            &|record: &mut Value| record["capture"]["spans"][0]["hits"] = 0.into(),
+        ),
+        (
+            "hit-throughput-capture, a saturation entry of no hit",
+            &|record: &mut Value| record["capture"]["spans"][1]["hits"] = 0.into(),
+        ),
+    ];
+    for (exit, as_formed) in [(0, ok), (1, cut.clone())] {
+        let formed = read(&lean, exit, &|_| {});
+        assert_eq!(formed, as_formed, "exit {exit}: one row of each measure");
+        for (what, change) in refused {
+            assert_eq!(read(&lean, exit, change), (1, None), "exit {exit}: {what}");
+        }
+    }
+    // At exit 0 a printed capture arm is held to its two spans by an earlier rule; at exit 1 this rule alone holds its relayed rows to them.
+    let capture_spans: [(&str, Change); 4] = [
+        ("no capture steady entry", &|record: &mut Value| {
+            removed(record, "capture", 0)
+        }),
+        ("two capture steady entries", &|record: &mut Value| {
+            doubled(record, "capture", 0)
+        }),
+        ("no capture saturation entry", &|record: &mut Value| {
+            removed(record, "capture", 1)
+        }),
+        ("a capture with no spans", &|record: &mut Value| {
+            record["capture"].as_object_mut().unwrap().remove("spans");
+        }),
+    ];
+    for (what, change) in capture_spans {
+        assert_eq!(read(&lean, 1, change), (1, None), "exit 1: {what}");
+    }
+
+    // A line of the judge that the table does not name asks for no entry.
+    let other = run_of(&[NONE[2], P90, NONE[5], NONE[6]]);
+    let relayed = [
+        NONE_IDS[2],
+        "made.hit-latency-p90",
+        NONE_IDS[5],
+        NONE_IDS[6],
+    ];
+    let none = arm_stated(None, &relayed, Some(&OWED_NONE));
+    assert_eq!(other["arms"]["none"], none, "{other}");
+    let lines = (0, Some((json!(false), json!("judged:lines"))));
+    let unasked: Change = &|record: &mut Value| {
+        removed(record, "spans", 1);
+        removed(record, "spans", 0);
+    };
+    for (exit, reads) in [(0, lines), (1, cut)] {
+        assert_eq!(read(&other, exit, &|_| {}), reads, "exit {exit}");
+        let read_unasked = read(&other, exit, unasked);
+        assert_eq!(read_unasked, reads, "exit {exit}: no steady, no load");
+        let asked = read(&other, exit, &|record: &mut Value| {
+            unasked(record);
+            let ids = record["arms"]["none"]["targets"].as_array_mut().unwrap();
+            ids.push(NONE_IDS[0].into());
+            let stood = record["measures"].as_u64().unwrap();
+            record["measures"] = (stood + 1).into();
+        });
+        assert_eq!(asked, (1, None), "exit {exit}: hit-latency-p50, no steady");
+    }
 }
