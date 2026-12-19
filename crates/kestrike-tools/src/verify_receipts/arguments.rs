@@ -70,7 +70,12 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     refuses is left as it stood. Words that the tool's reader refuses ahead of row (an option\n\
     of another command, an unknown option, an ambiguous prefix) touch no file, so a receipt of\n\
     an earlier run stays. A run removes its scratch copies; one that the system kills leaves\n\
-    verify-receipts-row-* under TMPDIR.\n";
+    verify-receipts-row-* under TMPDIR. A run that a signal interrupts is exit 3; where its\n\
+    closing comparison of the checkout then fails, as under a signal that also ends that\n\
+    comparison's Git, it is exit 3 still and leaves no receipt. Every run stages files of its\n\
+    own under TMPDIR, or /tmp where it names none: a TMPDIR inside the tree, its Git\n\
+    directories or the evidence, or one at or under a directory that another user owns, or\n\
+    that its group or others can write with no sticky bit, is exit 2.\n";
 
 pub(super) const COMMANDS: [&str; 6] = ["admit", "receipt", "credit", "aggregate", "gate", "row"];
 

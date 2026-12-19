@@ -201,17 +201,18 @@ impl<'a> Checkout<'a> {
     }
 
     /// `admission` returns the catalog's refusals against the workflow's jobs, then the census's,
-    /// and the needs-kernel obligations the census reports.
+    /// and the needs-kernel obligations the census reports. The census stages its two input
+    /// files in a directory of its own under `root`.
     ///
     /// # Errors
     ///
     /// `admission` propagates the faults of the workflow's read, the catalog's judgment and the
     /// census.
-    pub(super) fn admission(&self) -> Result<(Vec<Refusal>, Value), Fault> {
+    pub(super) fn admission(&self, root: &Path) -> Result<(Vec<Refusal>, Value), Fault> {
         let jobs = self.jobs()?;
         let mut refusals = self.catalog().refusals(&self.catalog, &jobs)?;
         let (census, reported) =
-            census_judgment(self.top, &self.catalog, &self.inventory, &self.fuzz)?;
+            census_judgment(self.top, root, &self.catalog, &self.inventory, &self.fuzz)?;
         refusals.extend(census);
         Ok((refusals, reported))
     }
@@ -394,7 +395,7 @@ fn judged(
     notices: &mut String,
 ) -> Result<Output, Fault> {
     let checkout = Checkout::read(top)?;
-    let (mut refusals, reported) = checkout.admission()?;
+    let (mut refusals, reported) = checkout.admission(&std::env::temp_dir())?;
     let mut sources = Sources {
         top,
         rules: None,

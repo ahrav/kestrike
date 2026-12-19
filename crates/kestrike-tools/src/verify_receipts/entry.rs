@@ -63,6 +63,10 @@ fn judged(top: &Path, values: &Values, environ: &Environ, results: Option<&[u8]>
 /// installed, and a signal it recorded stays recorded. Such a run belongs in a process of its
 /// own, as the tool's executable gives it; a caller that goes on in the same process inherits
 /// the handlers and the recorded signal.
+///
+/// A `row` run makes its own files under one temporary directory, which the `TMPDIR` of
+/// `environ` and the process's own temporary directory both name: a run refuses an `environ`
+/// whose `TMPDIR` resolves to another directory than the process's.
 pub fn serve(
     top: &Path,
     args: &[OsString],

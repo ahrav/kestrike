@@ -169,7 +169,12 @@ block device.
   the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
   lane's whole time. A scratch copy stands under `TMPDIR`, which names a
   directory that the caller alone controls: one that another user owns or
-  can write, a plain `/tmp` among them, is exit 2. The recipe takes the
+  can write, a plain `/tmp` among them, is exit 2. Every run, one on a stored
+  lane run among them, stages the files of the admission's census under
+  `TMPDIR`, or `/tmp` where it names none: a `TMPDIR` inside the tree, its
+  Git directories or the evidence, or one at or under a directory that
+  another user owns, or that its group or others can write with no sticky
+  bit, is exit 2. The recipe takes the
   lane's pins that are values from the judged commit's workflow, over what
   the caller's environment holds under their names: the toolchains `STABLE`
   and `NIGHTLY`, and `SPDK_VERSION`, `DPDK_VERSION`, `SPDK_COMMIT` and
@@ -184,7 +189,10 @@ block device.
   `RUSTUP_TOOLCHAIN: ${{ env.STABLE }}` passes by its exact text. The pins
   that are places of a host stay
   the caller's: `SPDK_PKG_CONFIG_PATH`, `RUSTUP_HOME` and `CARGO_HOME`. It exits 0 for a credited row, 1 for a mismatch, 3 for
-  an incomplete run and 2 for a tool failure. `--receipt FILE` names the one
+  an incomplete run and 2 for a tool failure. A run that a signal interrupts
+  is an incomplete one; where its closing comparison of the checkout then
+  fails, as under a signal that also ends that comparison's Git, it is exit
+  3 still and writes no receipt. `--receipt FILE` names the one
   file it writes, outside the tree and in a directory that the caller alone
   controls, by the rule of `TMPDIR`: a receipt in or below a directory that
   another user owns or can write is exit 2, and so is a receipt whose
