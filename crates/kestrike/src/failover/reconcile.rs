@@ -1678,48 +1678,50 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         })
     }
 
-    /// LEFTOVER-DETACH: the witness the detach of `instance`'s attachment of `volume` takes, from a read of the volume
-    /// record that shows it retired, naming a shard, with an entry bound to `instance`, the latest such entry's host
-    /// and sequence number, and a read of that shard's record behind it that names `volume` neither active nor spare.
-    /// The detach call that takes the witness runs under [`StandbyGate`].
+    /// LEFTOVER-DETACH: the witnesses the detaches of `volume`'s listed attachments of `instances` take, from one read
+    /// of the volume record that shows it retired and naming a shard, and one read of that shard's record behind it
+    /// that names `volume` neither active nor spare. Each instance an entry of the record binds takes one witness,
+    /// with the latest such entry's host and sequence number, in the order of `instances`; an instance no entry binds
+    /// takes none. The detach call that takes a witness runs under [`StandbyGate`].
     ///
     /// # Errors
     ///
-    /// The store client's errors; [`ReconcileError::Conflict`] when the volume record is short of retired, names no
-    /// shard or holds no entry bound to `instance`, and when the shard record names `volume` active or spare;
-    /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach.
+    /// The store client's errors; [`ReconcileError::Conflict`] when the volume record is short of retired or names
+    /// no shard, and when the shard record names `volume` active or spare; [`ReconcileError::SingleReach`] for a
+    /// shard record of `Instance` or `Attached` reach.
     pub fn leftover(
         &mut self,
         _gate: &StandbyGate,
         volume: VolumeId,
-        instance: InstanceId,
-    ) -> Result<Leftover, ReconcileError> {
+        instances: &[InstanceId],
+    ) -> Result<Vec<Leftover>, ReconcileError> {
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let held = read.value();
         let shard = held.shard.ok_or(ReconcileError::Conflict)?;
         if held.state < VolumeState::Retired {
             return Err(ReconcileError::Conflict);
         }
-        let bound = held
-            .events
-            .iter()
-            .rev()
-            .find(|entry| entry.instance == Some(instance));
-        let entry = bound.ok_or(ReconcileError::Conflict)?;
-        let (host, seq) = (entry.host, entry.seq);
         let record = *self.client.read::<ShardRecord>(Key::Shard(shard))?.value();
         shared(&record)?;
         let spare = record.spare.is_some_and(|(spare, _)| spare == volume);
         if record.active == volume || spare {
             return Err(ReconcileError::Conflict);
         }
-        Ok(Leftover {
-            shard,
-            volume,
-            host,
-            seq,
-            instance,
-        })
+        let bound = |&instance: &InstanceId| {
+            let entry = held
+                .events
+                .iter()
+                .rev()
+                .find(|entry| entry.instance == Some(instance))?;
+            Some(Leftover {
+                shard,
+                volume,
+                host: entry.host,
+                seq: entry.seq,
+                instance,
+            })
+        };
+        Ok(instances.iter().filter_map(bound).collect())
     }
 
     /// FLIP-FENCE: the witness ties attachment evidence from the displaced active volume to a specific request and

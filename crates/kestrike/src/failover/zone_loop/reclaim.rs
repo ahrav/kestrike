@@ -358,14 +358,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Whether the loop's last detach request for `entry` is younger than `detach_settle_us` at `now_us`, which
     /// is where the `Detach` step waits `Settling` and sends no repeat request (DETACH-LISTED).
     /// LEFTOVER-DETACH: the reconciliation behind a loss flip that retires an instance listed on the displaced volume
-    /// after the fence's listings. For each row of the survey's whole volume listing whose volume no shard record of
-    /// the survey names active or spare, and for each readable instance the row shows outside the spacing of
-    /// DETACH-LISTED, the step reads the witness ([`Reconciler::leftover`]): the volume record retired, naming a
-    /// shard, with an entry bound to the instance, and that shard's record naming the volume in no role. It then lists
-    /// the volume's attachments and, where that listing shows the instance, sends one graceful detach, one shared call
-    /// each, whose request time joins the per-volume, per-instance map the reclaim steps and the fence keep. The rows
-    /// come from the survey, so a restarted loop finds the same attachments with no memory of the flip. A witness the
-    /// records refuse, a failed listing and a spent call budget send nothing.
+    /// after the fence's listings. On a survey that read every shard's records, for each row of its whole volume
+    /// listing whose volume no shard record of the survey names active or spare, with the readable instances the row
+    /// shows outside the spacing of DETACH-LISTED, the step reads the witnesses once ([`Reconciler::leftover`]): the
+    /// volume record retired, naming a shard, with an entry bound to each instance, and that shard's record naming
+    /// the volume in no role. It then lists the volume's attachments and, for each witness whose instance that
+    /// listing shows, sends one graceful detach, one shared call each, whose request time joins the per-volume,
+    /// per-instance map the reclaim steps and the fence keep. The rows come from the survey, so a restarted loop finds
+    /// the same attachments with no memory of the flip. Records that refuse the witnesses, a failed listing and a
+    /// spent call budget send nothing, and a store error ends the pass for the tick.
     ///
     /// [`Reconciler::leftover`]: crate::failover::reconcile::Reconciler::leftover
     pub(super) fn leftovers(
@@ -378,54 +379,56 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Ok(rows) = tick.view.volumes.as_ref() else {
             return;
         };
-        let records = tick
-            .view
-            .shards
-            .iter()
-            .filter_map(|held| held.records.as_ref().ok()?.as_ref());
-        let named: BTreeSet<VolumeId> = (records.flat_map(|held| {
-            let spare = held.record.spare.map(|(spare, _)| spare);
-            [Some(held.record.active), spare]
-        }))
-        .flatten()
-        .collect();
-        let mut due: Vec<(VolumeId, InstanceId)> = (rows.iter())
-            .filter(|row| !named.contains(&row.volume))
-            .flat_map(|row| {
-                let ids = row.attachments.iter().filter_map(|id| InstanceId::new(id));
-                ids.map(|instance| (row.volume, instance))
-            })
-            .collect();
-        due.sort_by(|a, b| (a.0, a.1.as_str()).cmp(&(b.0, b.1.as_str())));
-        due.dedup();
-        for (volume, instance) in due {
-            if self.detach_settling(&(volume, instance), tick.now_us) {
+        let mut named = BTreeSet::new();
+        for held in &tick.view.shards {
+            let Ok(Some(records)) = held.records.as_ref() else {
+                return;
+            };
+            named.insert(records.record.active);
+            named.extend(records.record.spare.map(|(spare, _)| spare));
+        }
+        let mut due: BTreeMap<VolumeId, Vec<InstanceId>> = BTreeMap::new();
+        for row in rows.iter().filter(|row| !named.contains(&row.volume)) {
+            let ids = row.attachments.iter().filter_map(|id| InstanceId::new(id));
+            let settled =
+                ids.filter(|&instance| !self.detach_settling(&(row.volume, instance), tick.now_us));
+            due.entry(row.volume).or_default().extend(settled);
+        }
+        for (volume, mut instances) in due {
+            instances.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+            instances.dedup();
+            if instances.is_empty() {
                 continue;
             }
-            let witness = match self.reconciler.leftover(gate, volume, instance) {
-                Ok(witness) => witness,
+            let witnesses = match self.reconciler.leftover(gate, volume, &instances) {
+                Ok(witnesses) => witnesses,
                 Err(ReconcileError::Conflict) => continue,
                 Err(error) => {
                     self.failed(error);
-                    continue;
+                    return;
                 }
             };
+            if witnesses.is_empty() {
+                continue;
+            }
             let Ok(ids) = effects.attachments(&volume) else {
                 continue;
             };
             self.saw(&mut tick.fresh, volume, &ids);
-            if !ids.iter().any(|id| id == instance.as_str()) {
-                continue;
+            for witness in &witnesses {
+                if !ids.iter().any(|id| id == witness.instance().as_str()) {
+                    continue;
+                }
+                if !budget.spend_shared_call() {
+                    return;
+                }
+                effects.detach(Witness::Leftover(witness));
+                let sent = Sent {
+                    at_us: tick.now_us,
+                    returned_us: None,
+                };
+                self.detached.insert((volume, witness.instance()), sent);
             }
-            if !budget.spend_shared_call() {
-                return;
-            }
-            effects.detach(Witness::Leftover(&witness));
-            let sent = Sent {
-                at_us: tick.now_us,
-                returned_us: None,
-            };
-            self.detached.insert((volume, instance), sent);
         }
     }
 
