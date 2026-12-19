@@ -82,7 +82,8 @@ entry that is no regular file: `init` ends with status 1 over a link or a direct
 a file it is about to write, and `reset` over one under a local record's name, each with nothing removed.
 `init` signs the assignment for the zone the host's metadata reports, read ahead of the owner lock; where
 that zone cannot be read it ends with status 1 and writes nothing, and an assignment that stands for another
-zone is refused as one no start accepts. Where a write or a sync fails and the file's name links a file,
+zone is refused as one no start accepts, as is one whose deletion observation the admission of a start
+refuses for the volume of the mappings: `init` holds an assignment that stands to that admission. Where a write or a sync fails and the file's name links a file,
 `init` stops and reports the file as
 standing with its publication unconfirmed; where the name cannot be read behind the failure it says so; it
 reports no earlier state as kept, and the next `init` syncs the directory of each file it keeps. That later

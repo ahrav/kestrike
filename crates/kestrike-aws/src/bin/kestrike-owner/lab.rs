@@ -9,7 +9,8 @@
 //!   volume of
 //!   its mappings. A host whose zone cannot be read is refused ahead of the lock, and nothing is written. A
 //!   file that stands is kept only where a start accepts it: over a key file the key source
-//!   refuses, or an assignment that does not verify or names another zone, `init` ends short and writes
+//!   refuses, or an assignment that does not verify or that the admission of a start refuses, for its
+//!   zone or its deletion observation among its reasons, `init` ends short and writes
 //!   nothing. It never writes the
 //!   configuration.
 //! - `reset --config FILE`, at the start of a cycle: it loads the configuration, admits the places of the

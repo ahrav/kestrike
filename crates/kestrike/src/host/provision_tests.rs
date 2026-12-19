@@ -10,15 +10,15 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::{
-    File, Place, Places, Provision, Signs, Unplaced, Unprovisioned, identity, lab_key, line,
-    placed, standing, user,
+    File, Place, Places, Provision, Signs, Unplaced, Unprovisioned, identity, lab_assignment,
+    lab_key, line, placed, standing, user,
 };
 use crate::bind::mappings_tests::sample;
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
-use crate::bind::{Host, Mappings, OwnerLock};
+use crate::bind::{DeviceKind, Host, Mappings, OwnerLock, identity_reach};
 use crate::entropy::EntropyError;
 use crate::failover::admission::{AdmissionError, admit};
-use crate::failover::assignment::AssignmentError;
+use crate::failover::assignment::{Assignment, AssignmentError};
 use crate::failover::records::Reach;
 use crate::host::config::Config;
 use crate::host::config::tests::{Scratch, VALID, edited};
@@ -353,6 +353,89 @@ fn an_assignment_that_stands_and_does_not_verify_ends_the_provision_with_nothing
     let other = Unprovisioned::KeptAssignment(AdmissionError::Binding);
     assert_eq!(provision.written(&lock, HOST, no_draw), Err(other));
     assert_eq!(rig.entries(), before, "nothing is written");
+}
+
+/// KEPT-LOADS: an assignment that stands is held to the admission a start runs over it. One signed under the
+/// host key that stands for this host's instance, volume and zone, whose deletion observation is absent or
+/// reads that the volume is deleted with its instance, verifies and is one no start admits for a shared
+/// volume: the provision ends ahead of its first write, with the missing key file unwritten, no step of a
+/// write or a sync reached, no byte changed and the line of an assignment no start accepts. The same
+/// assignment with the observation a start admits is kept, and over a mapping of instance reach, where
+/// admission reads no observation, each of the three is kept.
+#[test]
+fn an_assignment_that_stands_with_a_deletion_observation_no_start_admits_is_not_kept() {
+    let rig = Rig::new();
+    let (provision, config) = rig.provision();
+    let lock = rig.lock();
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
+    let key = fs::read(rig.state.path("host.key")).unwrap();
+    let key: [u8; 32] = key.try_into().expect("a host key of 32 bytes");
+    let stand = |observed: Option<bool>| {
+        let assignment = Assignment {
+            delete_on_termination: observed,
+            ..lab_assignment(HOST, VOLUME.into())
+        };
+        let signed = assignment.sign(&key).expect("the signer takes the fields");
+        fs::write(rig.state.path("assignment"), signed).unwrap();
+    };
+    // The key file is missing, so a run that went on would publish it.
+    fs::remove_file(&config.keys).unwrap();
+    let bound = sample(None).nvme.expect("the sample's volume");
+    let shared = identity_reach(bound.kind, bound.pci);
+    assert_eq!(shared, Reach::Shared, "the sample mapping's reach");
+    let refused = AdmissionError::DeleteOnTermination;
+    for observed in [None, Some(true)] {
+        stand(observed);
+        let before = rig.entries();
+        let written = || provision.written(&lock, HOST, no_draw);
+        let (ended, reached) = scripted_run(&[], |_| {}, written);
+        assert_eq!(
+            ended,
+            Err(Unprovisioned::KeptAssignment(refused)),
+            "{observed:?}"
+        );
+        assert!(
+            reached.is_empty(),
+            "{observed:?}: no step of a write or a sync: {reached:?}"
+        );
+        assert_eq!(rig.entries(), before, "{observed:?}: nothing is written");
+        // The refusal is the start's own: the host key verifies the assignment, and admission refuses it.
+        let verified = lock.verified_assignment().expect("the assignment verifies");
+        let zone = || Ok(HOST.az.to_owned());
+        let start = admit(&verified, INSTANCE, zone, (VOLUME, shared));
+        assert_eq!(start.err(), Some(refused), "{observed:?}");
+        assert_eq!(
+            line(ended, || provision.stand(&lock)),
+            Err(
+                "the assignment that stands is one no start of this host accepts (DeleteOnTermination); \
+                 it is kept as it stands and nothing is written; of the three files these stand: the host \
+                 key, the assignment"
+                    .to_owned()
+            ),
+            "{observed:?}"
+        );
+    }
+    stand(Some(false));
+    assert_eq!(
+        provision.written(&lock, HOST, no_draw),
+        Ok([true, false, false]),
+        "the observation a start admits"
+    );
+    // A mapping of instance reach: admission reads no deletion observation for it, and neither does the
+    // provision.
+    let mut local = sample(None);
+    let bound = local.nvme.as_mut().expect("the sample's volume");
+    (bound.kind, bound.pci) = (DeviceKind::Nvme, (0x1d0f, 0xcd01));
+    assert_eq!(identity_reach(bound.kind, bound.pci), Reach::Instance);
+    local.write(&rig.state.path("mappings")).unwrap();
+    for observed in [None, Some(true)] {
+        stand(observed);
+        assert_eq!(
+            provision.written(&lock, HOST, no_draw),
+            Ok([false; 3]),
+            "instance reach, {observed:?}"
+        );
+    }
 }
 
 /// ONLY-WHEN-ABSENT under the lock of the admitted directory, by its identity: a directory that took the

@@ -59,9 +59,10 @@
 //!   admitted; under another directory's lock it writes nothing.
 //! - KEPT-LOADS: a file that stands is kept only where a start accepts it. Ahead of the first write the key
 //!   source loads a key file that stands, for the configuration's clients and its PUT grant, and the host key
-//!   that stands verifies an assignment that stands, which names this host's instance, the zone its caller
-//!   read and the volume of its
-//!   mappings; where either refuses, the provision ends there, names the
+//!   that stands verifies an assignment that stands, which the admission a start runs over it
+//!   (`failover::admission::admit`) then takes for this host's instance, the volume and the reach of its
+//!   mappings and the zone its caller read: its instance, its volume, its deletion observation and its
+//!   zone; where either refuses, the provision ends there, names the
 //!   file with the loader's own refusal and writes nothing, so a run that ends with every file written or kept
 //!   left three files a start loads.
 //! - ONE-WRITER: each file goes through the bind module's record writer: a staging file beside its place,
@@ -111,10 +112,10 @@ use super::keys::{KeysError, PrincipalKeys};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME,
     Mappings, MappingsError, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX, Taken, UNCONFIRMED_PREFIX,
-    check_record_name, private_canonical_outside_proc,
+    check_record_name, identity_reach, private_canonical_outside_proc,
 };
 use crate::entropy::EntropyError;
-use crate::failover::admission::AdmissionError;
+use crate::failover::admission::{AdmissionError, admit};
 use crate::failover::assignment::{Assignment, AssignmentError, Content};
 use crate::failover::identity::{Generation, Incarnation};
 use crate::net::KEY_LEN;
@@ -494,8 +495,9 @@ enum Unprovisioned {
     /// KEPT-LOADS: the key source refuses the principal key file that stands, so no start loads it.
     KeptKeys(KeysError),
     /// KEPT-LOADS: the assignment that stands does not verify under the host key that stands, or verifies and
-    /// names another instance or another volume than this host's and its mappings' (`Binding`), or another
-    /// zone than the host's (`Az`).
+    /// is one the admission of a start refuses: it names another instance or another volume than this host's
+    /// and its mappings' (`Binding`), holds a deletion observation that admission refuses for the reach of
+    /// the mappings' volume (`DeleteOnTermination`), or names another zone than the host's (`Az`).
     KeptAssignment(AdmissionError),
     /// The host key that stands is no private file of 32 bytes of the directory's owner.
     HostKey,
@@ -903,9 +905,11 @@ impl Provision {
         let mappings = lock
             .mappings_where(binders)
             .map_err(|_| Unprovisioned::Mappings)?;
-        let volume = (mappings.nvme.as_ref())
-            .map(|nvme| nvme.volume.clone())
-            .ok_or(Unprovisioned::Mappings)?;
+        let nvme = (mappings.nvme.as_ref()).ok_or(Unprovisioned::Mappings)?;
+        let volume = nvme.volume.clone();
+        // The reach a start's admission judges the assignment under: the one the mapping's kind and PCI
+        // identity state.
+        let reach = identity_reach(nvme.kind, nvme.pci);
         // The mappings are this instance's and this boot's, as the owner's own check asks: a mapping of an
         // earlier boot records a binding this boot may not have, and nothing is signed from it.
         match mappings.check_current(instance, signs.boot) {
@@ -960,14 +964,17 @@ impl Provision {
             let verified = lock
                 .verified_assignment()
                 .map_err(Unprovisioned::KeptAssignment)?;
-            let fields = verified.fields();
-            // An assignment of another instance, volume or zone verifies and is one this host's start refuses.
-            if &*fields.instance != instance || &*fields.volume != volume.as_str() {
-                return Err(Unprovisioned::KeptAssignment(AdmissionError::Binding));
-            }
-            if &*fields.az != signs.az {
-                return Err(Unprovisioned::KeptAssignment(AdmissionError::Az));
-            }
+            // The assignment is held to the admission a start runs over it, with the zone the caller read
+            // and the volume and the reach of the mappings read above: its instance, its volume, its
+            // deletion observation and its zone, in that order. One that names another instance or volume
+            // keeps the one line of a binding that is not this host's.
+            let zone = || Ok(signs.az.to_owned());
+            admit(&verified, instance, zone, (volume.as_str(), reach)).map_err(|refusal| {
+                Unprovisioned::KeptAssignment(match refusal {
+                    AdmissionError::Instance | AdmissionError::Volume => AdmissionError::Binding,
+                    other => other,
+                })
+            })?;
         }
         // Every byte the writes need is made ahead of the first write, so a refusal leaves no file written.
         let mut key = [0; 32];
@@ -1105,7 +1112,9 @@ impl LabProvision {
     /// the state directory's owner or root owns, or that group or others can write, ends the provision with
     /// nothing written. The zone is the caller's word too, read from the host's
     /// metadata: admission takes the assignment only where it names the zone that metadata reports, so an
-    /// assignment that stands for another zone is refused and never kept.
+    /// assignment that stands for another zone is refused and never kept. An assignment that stands is held
+    /// to the whole admission a start runs over it, so one whose deletion observation that admission refuses
+    /// for the reach of the mappings' volume is refused as well.
     ///
     /// # Errors
     ///
