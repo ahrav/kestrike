@@ -2353,7 +2353,7 @@ fn a_record_arms_only_ahead_of_its_first_attach() {
 }
 
 /// A write counts among the writes ahead of the hold's only once the driver took it, and the second root
-/// slot is told by its start. Under `root-slot-landed` a first slot's write that the driver refused, or
+/// slot is told by its start beside the first slot's width. Under `root-slot-landed` a first slot's write that the driver refused, or
 /// that the device failed, and that is submitted again at its start is not held: the hold stands at the
 /// other slot's write, which the trip record names. Under `suffix-write` a payload write that the driver
 /// refused is no fill: a write into the delta region behind it passes on, and the one behind the payload
@@ -3221,6 +3221,60 @@ fn a_write_across_the_root_area_s_end_is_no_slot_s_write_and_leaves_the_first_sl
         assert_eq!(case.picked(), [0_u64; 0], "{name}: its completion");
         let held = case.trip().map(|trip| (trip.start, trip.kept));
         assert_eq!(held, Some((UNIT, false)), "{name}");
+        case.stopped();
+    }
+}
+
+/// A root-shaped write spans at most 16,384 bytes and starts at offset zero or at an offset equal to
+/// its length. The driver's first root-shaped write sets the slot width. `root-slot-landed` withholds
+/// the completion of the next root-shaped write of that width at another start, in either order of the
+/// slots. The wrapper forwards an intervening root-shaped write of another width and hands its
+/// completion on. The case picks each completion before the next submit, so the hold is still armed at
+/// each write that overlaps an earlier one.
+#[test]
+fn a_root_write_of_another_width_than_the_first_is_not_held_as_the_other_slot_s() {
+    let arena = arena();
+    let buffers: Vec<_> = (0..3)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let submit = |case: &mut Holding, number: u64, (at, count): (u64, u64)| {
+        let memory = buffers[number as usize - 1].range((count * UNIT) as u32);
+        // SAFETY: The simulated device accesses buffers only on this thread during driver and control calls. Each row uses distinct buffers for its writes, the driver stops before buffer reuse, and `buffers` outlives `case`.
+        unsafe {
+            case.held
+                .submit_write(token(number), units(at, count), memory.unwrap())
+        }
+    };
+    let (slot_a, slot_b) = ((0_u64, 4_u64), (4_u64, 4_u64));
+    let rows = [
+        (slot_a, (1_u64, 1_u64), slot_b),
+        (slot_b, (1, 1), slot_a),
+        (slot_b, (2, 2), slot_a),
+    ];
+    for (first, stray, other) in rows {
+        let row = format!("the units and counts {first:?}, {stray:?}, {other:?}");
+        let mut case = holding(Instant::RootSlotLanded);
+        let slot = submit(&mut case, 1, first);
+        assert_eq!(slot, Ok(()), "{row}: the first slot's block passes on");
+        assert_eq!(case.picked(), [1], "{row}: the first slot's completion");
+        let passed = submit(&mut case, 2, stray);
+        assert_eq!(passed, Ok(()), "{row}: the stray block passes on");
+        assert_eq!(case.picked(), [2], "{row}: the stray block's completion");
+        let lines = case.lines();
+        assert!(stated(&lines, "held").is_empty(), "{row}: {lines:?}");
+        let stands = (case.trip(), case.parks.get());
+        assert_eq!(stands, (None, 0), "{row}: no hold at the stray block");
+        let landed = submit(&mut case, 3, other);
+        assert_eq!(landed, Ok(()), "{row}: the other slot's block passes on");
+        assert_eq!(case.picked(), [0_u64; 0], "{row}: its completion");
+        let (start, len) = (other.0 * UNIT, other.1 * UNIT);
+        let held = case.trip().map(|trip| (trip.start, trip.len, trip.kept));
+        assert_eq!(held, Some((start, len as u32, false)), "{row}");
+        let lines = case.lines();
+        let last = &lines.last().expect("the hold's line")["held"];
+        let named = (last["start"].as_u64(), last["len"].as_u64());
+        assert_eq!(named, (Some(start), Some(len)), "{row}: {lines:?}");
+        assert_eq!(case.parks.get(), 1, "{row}: one park");
         case.stopped();
     }
 }

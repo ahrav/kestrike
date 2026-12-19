@@ -9727,6 +9727,8 @@ fn a_hold_behind_a_completed_write_that_its_state_names_ahead_of_it_is_no_histor
     let (below, above, far) = (at - UNIT, at + 2 * UNIT, at + 8 * UNIT);
     let one = PIECE;
     let unplaced = [done(0, at), vec![write(1, far, &piece(1))], done(2, at)].concat();
+    // Two units at the byte of their own length: a root slot's shape, of another width than a unit.
+    let wider = vec![write(1, 2 * UNIT, &pieces_of(2, 2)), completed(1, true)];
     let rows = [
         (
             "an activation record's write ahead of the held one",
@@ -9776,6 +9778,13 @@ fn a_hold_behind_a_completed_write_that_its_state_names_ahead_of_it_is_no_histor
             done(0, root),
             (root, one),
             false,
+        ),
+        (
+            "a root slot's write of another width between the two slots' writes",
+            Instant::RootSlotLanded,
+            [done(0, 0), wider].concat(),
+            (root, one),
+            true,
         ),
         (
             "a write past the held segment's start",

@@ -284,9 +284,10 @@ A reader takes the record by these rules.
   and a `write` line with no terminal refuses nothing. The record states no layout, so the rule takes a
   region's edge as far as the held write shows it. An earlier write of the activation record's shape
   refuses a hold of `activation-write`, and an earlier write of a root slot's shape a hold of
-  `root-slot-write`. Under `root-slot-landed` the root slots' writes ahead of the held one all start
-  where the first of them did, and elsewhere than the held write: one at the held start, or two at two
-  starts, refuse the hold. The payload begins at or below the start of a held segment or header: an
+  `root-slot-write`. Under `root-slot-landed` the root slots' writes of the held write's width ahead
+  of the held one all start where the first of them did, and elsewhere than the held write: one at the
+  held start, or two at two starts, refuse the hold, and a root slot's write of another width refuses
+  nothing. The payload begins at or below the start of a held segment or header: an
   earlier write at or past a held segment's start refuses the hold, and so does, ahead of a held header,
   a write at or past its start that starts below such a write before it. A held suffix block lies in
   the delta region, and the payload begins at or below the furthest start a `write` line ahead of the
@@ -319,7 +320,7 @@ it:
 | --- | --- | --- | --- |
 | `activation-write` | the write at the activation record's unit, unit 8 | the write | old |
 | `root-slot-write` | the tenure's first write of a root slot's shape: one block of at most 16,384 bytes at byte 0, the first slot's, or at the byte of its own length, the other slot's | the write | old |
-| `root-slot-landed` | the tenure's first write of that shape that starts elsewhere than the first one the driver took: the other slot's | its completion | new |
+| `root-slot-landed` | the tenure's first write of that shape that starts elsewhere than the first one the driver took and matches its width: the other slot's | its completion | new |
 | `segment-write`, `segment-landed` | the tenure's first payload write, which is a later segment of a fill's record: a fill submits its first buffer, which holds the header, last | the write; its completion | old; new |
 | `header-write`, `header-landed` | the first payload write that starts below the payload write before it: a fill's header segment, its last data write and its lowest start | the write; its completion | old; new |
 | `suffix-write`, `suffix-landed` | the first write into the delta region behind a payload write: the first suffix block behind a fill | the write; its completion | old; new |

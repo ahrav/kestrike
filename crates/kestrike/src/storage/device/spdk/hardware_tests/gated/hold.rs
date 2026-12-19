@@ -864,9 +864,9 @@ pub(crate) struct Hold {
     /// hold a write the hold's count lacks ([`UNWOUND`]). The write the hold would take passes on behind
     /// an `unheld` line that states the reason.
     void: Option<&'static str>,
-    /// The start of the first write of a root slot's shape that a driver of the tenure took, and the
+    /// The start and length of the first root-slot-shaped write a driver of the tenure took, and the
     /// start of the last payload write one took.
-    first_root: Option<u64>,
+    first_root: Option<(u64, u32)>,
     filled: Option<u64>,
     /// The landed write a driver passed on, by that driver's attach and the write's token, with the trip
     /// record its withheld completion leaves.
@@ -909,6 +909,7 @@ impl Hold {
     /// of the state's write ([`shaped`]). The activation record is the
     /// write at its unit. `root-slot-write` takes the first write of a root slot's shape. `root-slot-landed`
     /// takes the first write of that shape that starts elsewhere than the first one a driver took,
+    /// and that matches the first root write's width,
     /// which is the other slot's: a first slot's write that the cache submits again at its start, behind
     /// a refusal or a failed completion, is not the second slot's. The segment's take the tenure's first
     /// payload write, which is a later segment of a fill's record, since a fill submits its first buffer
@@ -925,7 +926,9 @@ impl Hold {
         let named = match self.of.instant {
             Instant::ActivationWrite => true,
             Instant::RootSlotWrite => first.is_none(),
-            Instant::RootSlotLanded => first.is_some_and(|first| first != start),
+            Instant::RootSlotLanded => {
+                first.is_some_and(|(at, width)| at != start && width == range.1)
+            }
             Instant::SegmentWrite | Instant::SegmentLanded => payload && filled.is_none(),
             Instant::HeaderWrite | Instant::HeaderLanded => {
                 payload && filled.is_some_and(|last| start < last)
@@ -945,10 +948,11 @@ impl Hold {
     /// ([`shaped`]), the shape [`Hold::takes`] holds a root state's write to: a write of another shape
     /// that starts in the root area, one that crosses the area's end among them, is no slot's write,
     /// and leaves the first slot's still to come.
+    /// [`Hold::takes`] tells the other slot's write by the first slot's recorded start and length.
     fn passed(&mut self, range: (u64, u32)) {
         let start = range.0;
         if shaped(Instant::RootSlotWrite, range) {
-            self.first_root.get_or_insert(start);
+            self.first_root.get_or_insert(range);
         }
         if start >= self.payload {
             self.filled = Some(start);
@@ -968,9 +972,10 @@ impl Hold {
 ///
 /// - The activation record's write and the first root slot's are the first of their shape ([`shaped`]):
 ///   an earlier write of that shape refutes the hold.
-/// - The other root slot's write starts elsewhere than the root slots' writes ahead of it, which all
-///   start where the first of them did: one of them at the held start, or two of them at two starts,
-///   refute the hold.
+/// - The other root slot's write is of the first root slot's write's width and starts elsewhere. The
+///   root slots' writes of the held write's width ahead of it all start where the first of them did:
+///   one of them at the held start, or two of them at two starts, refute the hold. A root slot's write
+///   of another width is none the state names, and refutes nothing.
 /// - A segment's hold takes the tenure's first payload write, so the payload begins at or below the held
 ///   start: an earlier write at or past that start refutes the hold.
 /// - A header's hold takes the first payload write that starts below the payload write before it. The
@@ -993,7 +998,7 @@ pub(crate) fn refuted(instant: Instant, ahead: &[((u64, u32), bool)], held: (u64
             took().any(|range| shaped(instant, range))
         }
         Instant::RootSlotLanded => {
-            let slots = took().filter(|range| shaped(instant, *range));
+            let slots = took().filter(|range| shaped(instant, *range) && range.1 == held.1);
             let mut starts = slots.map(|(start, _)| start);
             let first = starts.next();
             first.is_some_and(|first| first == held.0 || starts.any(|start| start != first))
