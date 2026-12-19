@@ -49,17 +49,41 @@ const EXCEPTIONS: &[&str] = &[
     "crates/kestrike/tests/soak_cli.rs",
 ];
 
+/// The line that opens the tag Cargo writes into a build directory, `CACHEDIR.TAG`: the signature
+/// of a cache directory tag and the newline that ends it.
+const TAG_OPENING: &[u8; 44] = b"Signature: 8a477f597d28d172789f06886806bc55\n";
+
+/// `tagged` holds where the entry `CACHEDIR.TAG` of `directory` is a regular file whose content
+/// opens with `TAG_OPENING`. It opens the name once, with no link followed and no wait for a
+/// writer, and reads the opening's 44 bytes and no more, through a descriptor that reports a
+/// regular file. Every other entry of that name gives `false`: a directory, a link, whatever it
+/// names, a FIFO, a file that holds fewer bytes or opens with others, and a name that does not
+/// open.
+fn tagged(directory: &Path) -> bool {
+    let mut options = fs::OpenOptions::new();
+    options
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let Ok(mut file) = options.open(directory.join("CACHEDIR.TAG")) else {
+        return false;
+    };
+    let mut opening = [0; 44];
+    file.metadata().is_ok_and(|status| status.is_file())
+        && file.read_exact(&mut opening).is_ok()
+        && opening == *TAG_OPENING
+}
+
 /// `rust_files` adds to `found` each regular file `*.rs` at or below `top/below`, as its path below
 /// `top`. It follows no link. It reads an entry's type first and passes over an entry that is
 /// neither a directory nor a regular file `*.rs`, whatever bytes its name holds; a directory or a
 /// Rust file whose name is no UTF-8 text fails the walk, by a text that names the directory and
 /// the name. The tree it reads can hold directories that Git does not track and that other
-/// processes write, a build directory among them, so it passes over a directory that holds the
-/// tag Cargo writes into a build directory, `CACHEDIR.TAG`, and over a directory or an entry
-/// that is gone between its listing and its read.
+/// processes write, a build directory among them, so it passes over a directory that `tagged`
+/// holds for, and over a directory or an entry that is gone between its listing and its read. It
+/// walks a directory that holds any other entry named `CACHEDIR.TAG`.
 fn rust_files(top: &Path, below: &str, found: &mut Vec<String>) {
     let directory = top.join(below);
-    if fs::symlink_metadata(directory.join("CACHEDIR.TAG")).is_ok() {
+    if tagged(&directory) {
         return;
     }
     let entries = match fs::read_dir(&directory) {
@@ -256,6 +280,11 @@ fn source(top: &Path, path: &str, limit: u64) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// The text of the tag that Cargo writes into a build directory, whole.
+const CARGO_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n\
+    # This file is a cache directory tag created by cargo.\n\
+    # For information about cache directory tags see https://bford.info/cachedir/\n";
+
 /// The walk reads an entry's type ahead of its name. Under a directory of the checked helper it
 /// finds the Rust file of a plain subdirectory and passes over a file that is no Rust file, whose
 /// name is no UTF-8 text, and over a directory that holds Cargo's tag of a build directory; a
@@ -270,7 +299,7 @@ fn the_walk_passes_over_a_name_that_is_no_text_unless_it_is_a_rust_file() {
     fs::create_dir_all(top.join("crates/plain")).expect("the directories are made");
     fs::write(top.join("crates/plain/one.rs"), "").expect("the file is written");
     fs::create_dir(top.join("crates/built")).expect("the directory is made");
-    fs::write(top.join("crates/built/CACHEDIR.TAG"), "").expect("the tag is written");
+    fs::write(top.join("crates/built/CACHEDIR.TAG"), CARGO_TAG).expect("the tag is written");
     fs::write(top.join("crates/built/made.rs"), "").expect("the file is written");
     let odd = |name: &[u8]| top.join("crates").join(std::ffi::OsStr::from_bytes(name));
     fs::write(odd(b"odd-\xff.txt"), "").expect("the file is written");
@@ -284,6 +313,66 @@ fn the_walk_passes_over_a_name_that_is_no_text_unless_it_is_a_rust_file() {
         .downcast_ref::<String>()
         .expect("a formatted message");
     assert!(said.starts_with("crates: the name "), "{said}");
+}
+
+/// The walk passes over a directory for Cargo's tag alone. Each of seven directories holds a file
+/// that defines the type, beside an entry `CACHEDIR.TAG` that is no such tag: a directory, a
+/// link to no file, a link to a file that holds the tag's text, a FIFO, an empty file, a file
+/// that holds the signature without the newline that ends its line, and a file whose signature
+/// differs in one digit. The walk lists the file of each, and its judgment as an unlisted file
+/// finds the definition. An eighth directory, whose entry is a regular file that holds the tag's
+/// text, is passed over. The walk runs on a thread whose answer the case awaits for five
+/// seconds, so a walk that waited for a writer of the FIFO would fail the case and not hang it.
+#[test]
+fn the_walk_passes_over_a_directory_for_cargo_s_tag_alone() {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::symlink;
+    let scratch = crate::paths::tests::Scratch::new("paths-count-tag");
+    let top = scratch.0.clone();
+    let tag = |name: &str| {
+        let directory = top.join("crates").join(name);
+        fs::create_dir_all(&directory).expect("the directory is made");
+        fs::write(directory.join("planted.rs"), "struct Scratch;\n").expect("the file is written");
+        directory.join("CACHEDIR.TAG")
+    };
+    fs::create_dir(tag("directory")).expect("the directory is made");
+    symlink("absent", tag("dangling")).expect("the link is made");
+    fs::write(top.join("tag"), CARGO_TAG).expect("the file is written");
+    symlink(top.join("tag"), tag("linked")).expect("the link is made");
+    let name = std::ffi::CString::new(tag("fifo").as_os_str().as_bytes()).expect("no NUL");
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    fs::write(tag("empty"), "").expect("the file is written");
+    fs::write(tag("short"), &CARGO_TAG[..43]).expect("the file is written");
+    fs::write(tag("other"), CARGO_TAG.replacen("8a", "8b", 1)).expect("the file is written");
+    fs::write(tag("built"), CARGO_TAG).expect("the tag is written");
+    let (answer, walk) = std::sync::mpsc::channel();
+    let walked = top.clone();
+    std::thread::spawn(move || {
+        let mut found = Vec::new();
+        rust_files(&walked, "crates", &mut found);
+        answer.send(found)
+    });
+    let answered = walk.recv_timeout(std::time::Duration::from_secs(5));
+    let mut found = answered.expect("the walk waits");
+    found.sort_unstable();
+    let planted = [
+        "dangling",
+        "directory",
+        "empty",
+        "fifo",
+        "linked",
+        "other",
+        "short",
+    ]
+    .map(|name| format!("crates/{name}/planted.rs"));
+    assert_eq!(found, planted);
+    for path in &found {
+        let text = source(&top, path, SOURCE_LIMIT).expect("the file reads");
+        let read = judged(path, &String::from_utf8_lossy(&text), false);
+        let unlisted = format!("{path}:1: an unlisted definition");
+        assert_eq!(read, (true, vec![unlisted]));
+    }
 }
 
 /// The read of a listed file opens its name once, with no link followed and no wait. A file
