@@ -6695,8 +6695,8 @@ fn a_short_selector_of_host_in_the_lane_script_or_the_keyops_driver_is_a_problem
 
 /// The lane script's reader ends each line at its comment. A name of `host` behind a `#` that
 /// starts a shell word outside quotes is no name a lane runs, and the same name in the
-/// assignment's value of that line is one. A `#` inside quotes or inside a word starts no comment,
-/// so the name behind it is read.
+/// assignment's value of that line is one. A `#` inside quotes, inside a word, inside a parameter
+/// expansion or behind a parenthesis starts no comment, so the name behind it is read.
 #[test]
 fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_runs() {
     let rows = [
@@ -6828,10 +6828,11 @@ fn a_segment_with_a_character_that_continues_an_identifier_is_read_whole() {
     assert_eq!(found, expected);
 }
 
-/// [`super::shell_code`] cuts a line at the first `#` that starts a shell word outside quotes: at
-/// the line's start, behind a blank or behind a character that ends a word. A `#` inside a word,
-/// inside single or double quotes or behind a backslash is text, and a blank behind a backslash
-/// starts no word.
+/// [`super::shell_code`] cuts a line at the first `#` that starts a shell word outside quotes and
+/// outside a parameter expansion. The rows hold a `#` that starts a word at the line's start,
+/// behind a blank and behind `;`; the function's own comment names the other characters. A `#`
+/// inside a word, behind a parenthesis, between `${` and the `}` that closes it, inside single or
+/// double quotes or behind a backslash is text, and a blank behind a backslash starts no word.
 #[test]
 fn the_shell_reader_ends_a_line_at_the_first_hash_that_starts_a_word_outside_quotes() {
     let rows = [
