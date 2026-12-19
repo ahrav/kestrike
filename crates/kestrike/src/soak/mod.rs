@@ -57,7 +57,7 @@ pub(crate) use bound::current_cpu;
 pub use bound::{BoundConfig, SMOKE_BOUND, allows_no_iommu, complain, names_mappings, soak_bound};
 #[cfg(test)]
 pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
-pub use receipt::open_receipt;
+pub use receipt::{ReceiptError, open_receipt};
 #[cfg(test)]
 pub(crate) use scripted::{FAULT, Fault};
 pub use store::STORE_DIR;
@@ -303,8 +303,10 @@ pub enum SoakFailure {
     /// A SIGTERM ended the run before its duration; the run proves nothing
     /// past that point.
     Interrupted,
-    /// The receipt could not be written.
-    Receipt,
+    /// A receipt write or flush failed with `error`.
+    Receipt {
+        error: ReceiptError,
+    },
     /// `cause` identifies why the owner withdrew.
     Withdrawn {
         cause: crate::failover::serving::Cause,
@@ -359,7 +361,7 @@ impl SoakFailure {
             | Self::NeverServing
             | Self::Maintenance { .. }
             | Self::Interrupted
-            | Self::Receipt
+            | Self::Receipt { .. }
             | Self::Withdrawn { .. }
             | Self::Records { .. }
             | Self::Unrenewed { .. }
@@ -389,10 +391,13 @@ impl SoakFailure {
             } => Some(
                 "a valid root slot holds a session at or above the one this run took from the soak store in the state directory's soak-store directory. That store must stay with the volume for the volume's whole life: restore the store that last attached this volume. A volume whose roots a binary wrote with medium-derived generations, or whose store is lost, is replaced, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again",
             ),
+            Self::Receipt { .. } => Some(RECEIPT_REMEDY),
             _ => None,
         }
     }
 }
+
+const RECEIPT_REMEDY: &str = "a line of the run's receipt did not reach the file, so the run ended at that line and judged the volume no further: this run is no verdict on the volume. Give the receipt's file system room, or make it writable, and run again. The run used one attempt of the soak store, and its receipt can end in a cut line with no last line";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Inconclusive {
@@ -1339,8 +1344,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.stalled,
             self.missing,
         );
-        if writeln!(self.receipt, "{line}").is_err() {
-            self.fail(SoakFailure::Receipt);
+        if let Err(error) = writeln!(self.receipt, "{line}") {
+            self.fail(SoakFailure::Receipt {
+                error: ReceiptError::of(&error),
+            });
         }
         self.window += 1;
         self.settled = 0;
@@ -1489,11 +1496,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.stalled,
             self.missing,
         );
-        if writeln!(self.receipt, "{line}")
-            .and_then(|()| self.receipt.flush())
-            .is_err()
-        {
-            self.fail(SoakFailure::Receipt);
+        if let Err(error) = writeln!(self.receipt, "{line}").and_then(|()| self.receipt.flush()) {
+            self.fail(SoakFailure::Receipt {
+                error: ReceiptError::of(&error),
+            });
         }
         Ended {
             closed: if drained {

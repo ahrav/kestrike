@@ -2349,7 +2349,8 @@ fn a_receipt_at_a_dangling_link_to_an_absent_reserved_name_is_refused_and_create
     }
     fs::remove_dir(&outside).unwrap();
     remove(&state);
-    let expected = format!("{} cannot be created", link.to_string_lossy());
+    let exists = std::io::Error::from_raw_os_error(libc::EEXIST);
+    let expected = format!("{} cannot be created: {exists}", link.to_string_lossy());
     for (name, refusal, entries, still_link) in results {
         assert_eq!(
             refusal,
@@ -2743,7 +2744,11 @@ fn a_receipt_in_a_directory_the_user_cannot_read_is_refused_and_creates_no_file(
     remove(&state);
     assert_eq!(
         refused,
-        Some(format!("{} cannot be created", receipt.display()))
+        Some(format!(
+            "{} cannot be created: {}",
+            receipt.display(),
+            std::io::Error::from_raw_os_error(libc::EACCES)
+        ))
     );
     assert_eq!(created, Some(std::io::ErrorKind::NotFound));
 }
@@ -2909,7 +2914,11 @@ fn a_receipt_at_a_character_device_that_fails_with_enxio_keeps_the_unopenable_te
             );
             assert_eq!(
                 refusal,
-                Some(Some(format!("{} cannot be created", receipt.display())))
+                Some(Some(format!(
+                    "{} cannot be opened for writing: {}",
+                    receipt.display(),
+                    std::io::Error::from_raw_os_error(libc::ENXIO)
+                )))
             );
         },
     );
@@ -3110,7 +3119,11 @@ fn a_receipt_at_a_fifo_the_user_cannot_write_keeps_the_unopenable_text() {
     );
     assert_eq!(
         refusal,
-        Some(Some(format!("{} cannot be created", fifo.display())))
+        Some(Some(format!(
+            "{} cannot be opened for writing: {}",
+            fifo.display(),
+            std::io::Error::from_raw_os_error(libc::EACCES)
+        )))
     );
 }
 
@@ -3251,6 +3264,78 @@ fn a_child_spawned_beside_an_open_is_cloned_behind_it_and_holds_no_copy_of_the_o
                 Ok('w'),
                 "the spawn waits for the open to end, where `c` is a child cloned under the owner lock"
             );
+        },
+    );
+}
+
+/// `/dev/full` refuses every write with `ENOSPC`, and `room` returns that error.
+#[test]
+fn room_returns_the_probe_write_error_of_a_device_with_no_space() {
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let refused = room(&full, 0).map_err(|error| error.raw_os_error());
+    assert_eq!(refused, Err(Some(libc::ENOSPC)));
+}
+
+#[test]
+fn room_keeps_the_bytes_and_the_length_of_a_file_with_space() {
+    let state = state("receipt-room");
+    let path = state.join("receipt");
+    fs::write(&path, b"a line\n").unwrap();
+    let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let probed = room(&file, 7).map_err(|error| error.raw_os_error());
+    let kept = read(&path);
+    remove(&state);
+    assert_eq!(probed, Ok(()));
+    assert_eq!(kept, Ok(b"a line\n".to_vec()));
+}
+
+/// Sets the soft file size limit of the process to `bytes`.
+fn cap_file_size(bytes: u64) {
+    let mut limit = std::mem::MaybeUninit::<libc::rlimit>::zeroed();
+    // SAFETY: `limit` is writable storage for one `rlimit`, which `getrlimit` fills before `assume_init` reads it,
+    // and `setrlimit` reads the changed copy.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, limit.as_mut_ptr()), 0);
+        let mut limit = limit.assume_init();
+        limit.rlim_cur = bytes;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit), 0);
+    }
+}
+
+/// With `SIGXFSZ` ignored, a write behind the file size limit fails with `EFBIG`. Under a limit at a standing
+/// receipt's length the open refuses with that error and the receipt keeps its bytes, and under a limit of zero
+/// bytes the open removes the receipt it created.
+#[test]
+fn a_receipt_with_no_room_keeps_its_bytes_and_a_created_one_is_removed() {
+    in_child(
+        "soak::receipt::tests::a_receipt_with_no_room_keeps_its_bytes_and_a_created_one_is_removed",
+        || {
+            crate::soak::limits_as_errors().unwrap();
+            let state = state("receipt-no-room");
+            let standing = state.join("standing");
+            fs::write(&standing, b"a line\n").unwrap();
+            let fresh = state.join("fresh");
+            cap_file_size(7);
+            let kept = open(&standing, &state).err();
+            let bytes = read(&standing);
+            cap_file_size(0);
+            let created = open(&fresh, &state).err();
+            let gone = lookup(&fresh);
+            remove(&state);
+            let big = std::io::Error::from_raw_os_error(libc::EFBIG);
+            let refusal = |path: &Path| {
+                Some(format!(
+                    "{} has no room for a first line: {big}",
+                    path.display()
+                ))
+            };
+            assert_eq!(kept, refusal(&standing));
+            assert_eq!(bytes, Ok(b"a line\n".to_vec()));
+            assert_eq!(created, refusal(&fresh));
+            assert_eq!(gone, Some(std::io::ErrorKind::NotFound));
         },
     );
 }

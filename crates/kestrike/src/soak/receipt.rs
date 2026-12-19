@@ -30,13 +30,16 @@
 //!   refusal immediately, so the lock holder waits for neither the lease break nor a reader on a replacement FIFO.
 //!   `open_receipt` clears `O_NONBLOCK` after a successful open, so receipt writes use blocking mode. A character
 //!   device's driver receives `O_NONBLOCK` at open.
+//! - `open_receipt` probes a regular receipt for space with [`room`] before truncating it. If the probe fails,
+//!   `open_receipt` returns the refusal, attempts to remove a receipt this open created, and leaves an existing
+//!   receipt untruncated.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
 use std::path::Path;
 
 use super::store::STORE_DIR;
@@ -66,8 +69,9 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
     if std::fs::metadata(path).is_ok_and(|named| named.file_type().is_block_device()) {
         return Err(block.to_owned());
     }
-    let cannot = || format!("{} cannot be created", path.to_string_lossy());
-    let entry = Entry::of(path).map_err(|_| cannot())?;
+    let cannot =
+        |error: io::Error| format!("{} cannot be created: {error}", path.to_string_lossy());
+    let entry = Entry::of(path).map_err(cannot)?;
     #[cfg(test)]
     if let Some(pause) = BEHIND_PARENT.take() {
         pause();
@@ -82,7 +86,7 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
             entry.still_parent()?;
             let file = entry
                 .open(libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)
-                .map_err(|_| cannot())?;
+                .map_err(cannot)?;
             #[cfg(test)]
             if let Some(pause) = BEHIND_CREATE.take() {
                 pause();
@@ -95,7 +99,12 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
             return Err(format!("receipt: {}: {error}", path.display()));
         }
-        Err(_) => return Err(cannot()),
+        Err(error) => {
+            return Err(format!(
+                "{} cannot be opened for writing: {error}",
+                path.to_string_lossy()
+            ));
+        }
     };
     let checked = file
         .metadata()
@@ -148,10 +157,63 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
         Err(error) => return Err(error),
     };
     if own.is_file() {
+        if let Err(error) = room(&file, own.len()) {
+            let refusal = format!(
+                "{} has no room for a first line: {error}",
+                path.to_string_lossy()
+            );
+            if !created {
+                return Err(refusal);
+            }
+            return Err(match entry.remove(&own) {
+                Ok(()) => refusal,
+                Err(failed) => format!("{refusal}; removing the receipt: {failed}"),
+            });
+        }
         file.set_len(0)
             .map_err(|error| format!("receipt: {error}"))?;
     }
     Ok(file)
+}
+
+/// `ReceiptError` preserves the error kind and any raw OS code from a receipt write or flush failure.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ReceiptError {
+    kind: io::ErrorKind,
+    code: Option<i32>,
+}
+
+impl ReceiptError {
+    pub(crate) fn of(error: &io::Error) -> Self {
+        Self {
+            kind: error.kind(),
+            code: error.raw_os_error(),
+        }
+    }
+}
+
+impl std::fmt::Debug for ReceiptError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.code {
+            Some(code) => write!(f, "{}", io::Error::from_raw_os_error(code)),
+            None => write!(f, "{}", self.kind),
+        }
+    }
+}
+
+/// [`room`] uses this byte count to probe for space before `open_receipt` truncates a regular receipt.
+const ROOM: usize = 4096;
+
+/// `room` probes for space at `len`, the original end of `file`, then attempts to restore that length.
+///
+/// # Errors
+///
+/// If the probe write fails, `room` returns the write error even if the length reset also fails. If the write
+/// succeeds, `room` returns the result of the length reset.
+fn room(file: &File, len: u64) -> io::Result<()> {
+    let written = file.write_all_at(&[0; ROOM], len);
+    let reset = file.set_len(len);
+    written.and(reset)
 }
 
 /// `Entry` anchors receipt opens and cleanup to the same opened directory.

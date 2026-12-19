@@ -1130,7 +1130,6 @@ fn a_volume_whose_roots_record_another_layout_names_the_root_slot_wipe() {
             outcome: MetadataOutcome::MetadataFailed,
         },
         SoakFailure::Untracked,
-        SoakFailure::Receipt,
     ] {
         assert_eq!(failure.remedy(Reach::Instance), None, "{failure:?}");
     }
@@ -1161,11 +1160,7 @@ fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_
         let failure = SoakFailure::Metadata { outcome };
         assert_eq!(shared(failure), expected, "{outcome:?}");
     }
-    for failure in [
-        SoakFailure::Untracked,
-        SoakFailure::Receipt,
-        SoakFailure::Label,
-    ] {
+    for failure in [SoakFailure::Untracked, SoakFailure::Label] {
         assert_eq!(shared(failure), None, "{failure:?}");
     }
     for reach in [Reach::Instance, Reach::Attached] {
@@ -1183,4 +1178,29 @@ fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_
             "{reach:?}"
         );
     }
+}
+
+#[test]
+fn a_receipt_failure_names_its_error_and_a_remedy_that_leaves_the_volume_unjudged() {
+    use crate::failover::records::Reach;
+    use crate::soak::ReceiptError;
+    let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+    let failure = SoakFailure::Receipt {
+        error: ReceiptError::of(&full),
+    };
+    assert_eq!(
+        format!("{failure:?}"),
+        format!("Receipt {{ error: {full} }}")
+    );
+    for reach in [Reach::Shared, Reach::Instance] {
+        let remedy = failure
+            .remedy(reach)
+            .expect("a receipt failure names its remedy");
+        assert!(remedy.contains("no verdict on the volume"), "{remedy}");
+        assert!(remedy.contains("receipt's file system"), "{remedy}");
+    }
+    let short = SoakFailure::Receipt {
+        error: ReceiptError::of(&std::io::Error::from(std::io::ErrorKind::WriteZero)),
+    };
+    assert_eq!(format!("{short:?}"), "Receipt { error: write zero }");
 }

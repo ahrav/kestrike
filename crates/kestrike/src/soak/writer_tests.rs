@@ -171,7 +171,9 @@ fn prior(name: &str) -> Option<SoakFailure> {
             clock_unavailable: true,
         },
         "interrupted" => SoakFailure::Interrupted,
-        "receipt" => SoakFailure::Receipt,
+        "receipt" => SoakFailure::Receipt {
+            error: ReceiptError::of(&io::Error::from(io::ErrorKind::TimedOut)),
+        },
         _ => panic!("unknown prior {name}"),
     })
 }
@@ -216,7 +218,10 @@ fn exercise(stage: &str, first: &str) {
         assert_eq!(soak.failure(), Some(first));
     }
     let ended = soak.close();
-    let expected = first.or(fault.map(|_| SoakFailure::Receipt));
+    let written = SoakFailure::Receipt {
+        error: ReceiptError::of(&io::Error::from(io::ErrorKind::BrokenPipe)),
+    };
+    let expected = first.or(fault.map(|_| written));
     assert_eq!(
         ended.failure, expected,
         "Ended first-failure precedence oracle"
@@ -300,7 +305,7 @@ fn exercise(stage: &str, first: &str) {
             .find(|line| line.contains("\"lifecycle\""))
             .unwrap();
         let encoded = if fault == Some(Stage::Checkpoint) {
-            first.or(Some(SoakFailure::Receipt))
+            first.or(Some(written))
         } else {
             first
         };
