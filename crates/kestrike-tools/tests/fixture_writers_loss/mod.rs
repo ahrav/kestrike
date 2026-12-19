@@ -8,7 +8,8 @@ use std::process::{Command, Output};
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
-use crate::fixture_writers::{BINARY, Scratch, parsed, top, write_script};
+use crate::fixture_writers::{BINARY, parsed, top, write_script};
+use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
 
 const RECORD: &str = include_str!("../../src/quint_check/loss_writer_recorded.json");
@@ -278,7 +279,14 @@ fn compare_result(row: &Object, out: &Path, fault: &str, actual: &Output) -> Res
         "child" | "child-after-trace" => frozen == format!("CalledProcessError: {fault}: exit status 9")
             && words == format!("loss_fixtures: {fault}: Quint ended with exit status: 9"),
         "timeout" => frozen == format!("TimeoutExpired: {fault}: timed out after 1 seconds")
-            && words == format!("loss_fixtures: {fault}: Quint ran past 1 seconds and was sent SIGKILL"),
+            && words == format!(
+                "loss_fixtures: {fault}: Quint ran past 1 seconds{}",
+                if cfg!(target_os = "linux") {
+                    "; its process group was stopped"
+                } else {
+                    " and was sent SIGKILL"
+                }
+            ),
         _ => frozen.strip_prefix("ValueError: ").is_some_and(|wanted| {
             words.strip_prefix("loss_fixtures: ") == Some(wanted)
         }),
@@ -540,7 +548,7 @@ fn replay_rows(document: &Object, jobs: &[Value], rows: &[Value]) -> Result<usiz
     if rows.is_empty() {
         return Err("no writer cases executed".into());
     }
-    let scratch = Scratch::beneath(scratch_root());
+    let scratch = Scratch::within(scratch_root(), "test");
     let runs = rows
         .iter()
         .map(|row| number(object(row), "runs"))
@@ -549,7 +557,7 @@ fn replay_rows(document: &Object, jobs: &[Value], rows: &[Value]) -> Result<usiz
     let committed = raws(&scratch.0, &jobs[..runs]);
     let mut executed = 0;
     for row in rows.iter().map(object) {
-        let row_root = Scratch::beneath(&scratch.0);
+        let row_root = Scratch::within(&scratch.0, "test");
         let out = replay(&row_root.0, &scratch.0.join("raw"), document, row, jobs)
             .map_err(|error| format!("{}: {error}", word(row, "id")))?;
         compare_published(&out, row, jobs, &committed)?;
@@ -604,10 +612,10 @@ fn loss_writer_replay_rejects_missing_rows_output_and_wrong_provenance() {
         replay_rows(&original, jobs, &[]),
         Err("no writer cases executed".into())
     );
-    let scratch = Scratch::beneath(scratch_root());
+    let scratch = Scratch::within(scratch_root(), "test");
     let committed = raws(&scratch.0, jobs);
     let first = object(&rows[0]);
-    let row_root = Scratch::beneath(&scratch.0);
+    let row_root = Scratch::within(&scratch.0, "test");
     let out = replay(&row_root.0, &scratch.0.join("raw"), &original, first, jobs).unwrap();
     compare_published(&out, first, jobs, &committed).unwrap();
     fs::remove_file(out.join(format!("{}.itf.json", word(object(&jobs[1]), "name")))).unwrap();
@@ -646,26 +654,27 @@ fn loss_writer_replay_rejects_a_false_refusal_identity() {
     );
 }
 
+fn loss_run(output: &Path) -> String {
+    let result = Command::new(BINARY)
+        .arg(top())
+        .args([TOOL, "--quint", "missing-quint", "--jobs", "1", "--output"])
+        .arg(output)
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stdout.is_empty());
+    String::from_utf8(result.stderr).unwrap()
+}
+
 #[test]
-fn loss_writer_refuses_a_trace_destination_before_lookup() {
-    let scratch = Scratch::beneath(scratch_root());
+fn loss_writer_refuses_an_occupied_output_ahead_of_its_jobs() {
+    let scratch = Scratch::within(scratch_root(), "test");
     let old = scratch.0.join("run_host_loss.itf.json");
     let before = b"keep these bytes\n";
     fs::write(&old, before).unwrap();
-    let run = || {
-        let result = Command::new(BINARY)
-            .arg(top())
-            .args([TOOL, "--quint", "missing-quint", "--output"])
-            .arg(&scratch.0)
-            .env("PATH", "")
-            .output()
-            .unwrap();
-        assert_eq!(result.status.code(), Some(1));
-        assert!(result.stdout.is_empty());
-        String::from_utf8(result.stderr).unwrap()
-    };
     assert_eq!(
-        run(),
+        loss_run(&scratch.0),
         format!(
             "{TOOL}: {}: the output directory holds entries\n",
             scratch.0.display()
@@ -673,12 +682,29 @@ fn loss_writer_refuses_a_trace_destination_before_lookup() {
     );
     assert_eq!(listed(&scratch.0).unwrap(), std::slice::from_ref(&old));
     assert_eq!(fs::read(&old).unwrap(), before);
-    fs::remove_file(old).unwrap();
-    assert_eq!(
-        run(),
-        format!("{TOOL}: missing-quint: no executable of that name on PATH\n")
+}
+
+#[test]
+fn loss_writer_publishes_no_trace_when_its_quint_does_not_start() {
+    let scratch = Scratch::within(scratch_root(), "test");
+    let stderr = loss_run(&scratch.0);
+    let start = format!("{TOOL}: run_host_loss: Quint did not start: ");
+    assert!(stderr.starts_with(&start), "{stderr}");
+    assert!(
+        !scratch.0.join("run_host_loss.itf.json").exists(),
+        "the writer published a trace"
     );
-    assert!(listed(&scratch.0).unwrap().is_empty());
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            stderr,
+            format!("{start}No such file or directory (os error 2)\n")
+        );
+        assert_eq!(
+            listed(&scratch.0).unwrap(),
+            [scratch.0.join("run_host_loss")]
+        );
+        assert!(scratch.0.join("run_host_loss").is_dir());
+    }
 }
 
 #[test]
@@ -760,7 +786,7 @@ fn loss_writer_replay_distinguishes_argument_boundaries_and_output_absence() {
         .map(object)
         .find(|row| word(row, "id") == "invalid-jobs")
         .unwrap();
-    let scratch = Scratch::beneath(scratch_root());
+    let scratch = Scratch::within(scratch_root(), "test");
     let raw = scratch.0.join("raw");
     let out = replay(&scratch.0, &raw, &original, invalid, jobs).unwrap();
     let calls = scratch.0.join("calls");

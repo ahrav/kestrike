@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -1019,7 +1019,9 @@ pub(super) fn hold_ring(fixture: &Fixture, task: &str, fd: u32, info: &str) {
 
 /// Replaces the file at `path` with a FIFO. A read of the path then waits
 /// until a test's writer opens the FIFO, so the writer changes the fixture
-/// at that read.
+/// at that read. A ring reading opens no FIFO as a record, so where the
+/// path is a ring's `fdinfo` the reading takes what the writer wrote
+/// through [`piped_record`].
 pub(super) fn make_fifo(path: &Path) {
     let _ = fs::remove_file(path);
     let name = CString::new(path.as_os_str().as_bytes()).unwrap();
@@ -1038,6 +1040,28 @@ pub(super) fn release(fifo: &Path) -> Option<File> {
         .custom_flags(libc::O_NONBLOCK)
         .open(fifo)
         .ok()
+}
+
+/// What a ring reading opens for the record at `record` where a FIFO stands
+/// at that path itself, and `None` elsewhere. The call waits for the FIFO's
+/// writer as a read that waits does, so a test's writer changes the fixture
+/// at that read, and it returns what the writer wrote as a regular file
+/// beside the FIFO, opened as the reading opens a record and with no name
+/// left. A FIFO behind a link at the path is left to the reading, which
+/// opens it without waiting.
+pub(super) fn piped_record(record: &Path) -> Option<io::Result<File>> {
+    use std::os::unix::fs::FileTypeExt;
+    static COPIES: AtomicU64 = AtomicU64::new(0);
+    let piped = fs::symlink_metadata(record).is_ok_and(|found| found.file_type().is_fifo());
+    piped.then(|| {
+        let written = fs::read(record)?;
+        let copy = COPIES.fetch_add(1, Ordering::Relaxed);
+        let copy = record.with_extension(format!("piped{copy}"));
+        fs::write(&copy, written)?;
+        let opened = Host::regular(&copy);
+        fs::remove_file(&copy)?;
+        opened
+    })
 }
 
 /// Holds one read end of each FIFO that appears at `fifos` until
@@ -1873,6 +1897,71 @@ pub(crate) fn run_body(id: &str, deadline: Duration, body: impl FnOnce()) {
     } else {
         not_run("the case's child took a `not run` path");
     }
+}
+
+/// Runs `body` on a thread of its own under `filter`, a seccomp filter that
+/// reports calls to a listener, and hands each reported call to `judge` in
+/// the kernel's place, as a host's system call policy can stand there.
+/// Where `judge` returns an error number, the call fails with it and does
+/// not run, and with 0 it returns 0 and does not run; where `judge` returns
+/// `None`, the call runs as the kernel runs it. `judge` runs on the calling
+/// thread while the reported call waits, so it can read and write what the
+/// call's arguments name in this process. Returns `body`'s value.
+///
+/// A listener's install ends the process where it fails, as
+/// `seccomp::install` states, so a case calls this in a child of its own.
+pub(super) fn listened<T: Send>(
+    filter: &[libc::sock_filter],
+    body: impl FnOnce() -> T + Send,
+    mut judge: impl FnMut(&libc::seccomp_data) -> Option<libc::c_int>,
+) -> T {
+    std::thread::scope(|scope| {
+        let (watch, watching) = std::sync::mpsc::channel();
+        let run = scope.spawn(move || {
+            let flags = libc::SECCOMP_FILTER_FLAG_NEW_LISTENER;
+            watch.send(crate::seccomp::install(filter, flags)).unwrap();
+            body()
+        });
+        let listener = (watching.recv().ok().flatten())
+            .expect("premise: the filter gave the thread a listener");
+        let listener = listener.as_raw_fd();
+        let proceed = u32::try_from(libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE)
+            .expect("the flag fits the reply's word");
+        loop {
+            let mut ready = libc::pollfd {
+                fd: listener,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: `ready` is one valid `pollfd`.
+            unsafe { libc::poll(&raw mut ready, 1, -1) };
+            // The kernel hangs up once no filtered thread is left.
+            if ready.revents & libc::POLLIN == 0 {
+                break;
+            }
+            // SAFETY: an all-zero report is valid, and the kernel fills it.
+            let mut report: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+            let receive = libc::SECCOMP_IOCTL_NOTIF_RECV;
+            // SAFETY: `report` is writable for one report.
+            if unsafe { libc::ioctl(listener, receive, &raw mut report) } != 0 {
+                continue;
+            }
+            let (error, flags) = match judge(&report.data) {
+                Some(errno) => (-errno, 0),
+                None => (0, proceed),
+            };
+            let reply = libc::seccomp_notif_resp {
+                id: report.id,
+                val: 0,
+                error,
+                flags,
+            };
+            // SAFETY: `reply` is one valid reply.
+            unsafe { libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_SEND, &raw const reply) };
+        }
+        run.join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 pub(super) fn watched<T: Send>(body: impl FnOnce() -> T + Send, mut at: impl FnMut(&Path)) -> T {

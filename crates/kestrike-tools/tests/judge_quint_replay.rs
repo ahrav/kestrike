@@ -66,8 +66,8 @@ use kestrike_tools::judge_quint::{model_digests, model_files, shard_manifest, wi
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::quint_check::DISPATCH;
 use kestrike_tools::quint_check::{Case, CaseFields, Command as Form, Expected, LoadedCases};
-use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::paths::tests::Scratch;
 use crate::quint_replay_report::swept;
 use crate::restart::bounded;
 use crate::scratch_support::scratch_root;
@@ -1308,14 +1308,6 @@ fn normalized(text: &str, scratch: &Path, row: &Row, digests: &[(String, String)
 /// The most starts one case runs at one time: the smaller of [`STARTS`] and the host's processors.
 fn most() -> usize {
     std::thread::available_parallelism().map_or(1, |count| count.get().min(STARTS))
-}
-
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 pub(crate) fn shard_of(name: &str) -> usize {
@@ -2831,11 +2823,7 @@ fn started(row: &Row, document: &Document, prepared: &Prepared) -> Given {
     }
     let completed = completed(&prepared.fixture, row, document);
     let (fixture, document) = (&completed.document.fixture, &completed.document);
-    let root = scratch_root()
-        .canonicalize()
-        .expect("the scratch root resolves");
-    let made =
-        Scratch(make_temp_dir("judge-quint-replay-", &root).expect("the row's directory is made"));
+    let made = Scratch::within(scratch_root(), "judge-quint-replay");
     let scratch = made.0.as_path();
     materialized(scratch, &document.files[&row.name], fixture);
     let before = snapshot(scratch);
@@ -3368,11 +3356,7 @@ pub(crate) fn text() -> String {
 /// it, which ends a blocked open and the read behind it, and fails.
 #[test]
 fn a_snapshot_hashes_regular_files_alone_and_opens_no_entry_of_another_kind() {
-    let root = scratch_root()
-        .canonicalize()
-        .expect("the scratch root resolves");
-    let made =
-        Scratch(make_temp_dir("judge-quint-snapshot-", &root).expect("the directory is made"));
+    let made = Scratch::within(scratch_root(), "judge-quint-snapshot");
     let scratch = made.0.clone();
     put(&scratch.join("file"), "made\n");
     DirBuilder::new()
@@ -3754,10 +3738,7 @@ fn a_case_the_runner_does_not_list_makes_no_directory() {
     let unlisted = "a-case-the-runner-does-not-list";
     document.fixture.cases[0].name = unlisted.into();
     let shard = document.fixture.cases[0].shard;
-    let root = scratch_root()
-        .canonicalize()
-        .expect("the scratch root resolves");
-    let made = Scratch(make_temp_dir("judge-quint-cases-", &root).expect("the directory is made"));
+    let made = Scratch::within(scratch_root(), "judge-quint-cases");
     let path = made.0.join("cases");
     let mut entry = Object::new();
     let shard = u64::try_from(shard).expect("a shard is a small count");
