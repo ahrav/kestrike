@@ -246,9 +246,9 @@ fn the_tenure_cases_equal_their_rows() {
     )
     .unwrap();
     assert_eq!(ALL[133..141], arm);
-    assert_eq!(ALL[196..412], reclaim);
-    assert_eq!(ALL[412..484], handoff);
-    let own: Vec<Case> = [&ALL[..133], &ALL[141..196], &ALL[484..]].concat();
+    assert_eq!(ALL[196..420], reclaim);
+    assert_eq!(ALL[420..492], handoff);
+    let own: Vec<Case> = [&ALL[..133], &ALL[141..196], &ALL[492..]].concat();
     let recorded: Vec<Case> = member("cases")
         .iter()
         .map(|row| {
@@ -294,7 +294,7 @@ fn every_tenure_case_gives_its_recorded_argv_and_texts() {
         .collect();
     assert_eq!(
         (row_names(&rows), read.len()),
-        (read.iter().map(|n| n.to_string()).collect(), 484)
+        (read.iter().map(|n| n.to_string()).collect(), 492)
     );
     for row in &rows {
         let [name, recorded] = array(row) else {
@@ -466,7 +466,7 @@ fn a_missing_run_mutation_mutant_or_action_is_refused_with_no_case() {
         refusal(&cut, &RUN_MUTATIONS, &MUTANTS),
         "tenure-run-takeoverLosesToRestart-ignores-e: its recipe holds no action reply(3)"
     );
-    assert_eq!(cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS).unwrap().len(), 485);
+    assert_eq!(cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS).unwrap().len(), 493);
 }
 
 fn emptied(name: &str) -> Vec<ModelMutant> {

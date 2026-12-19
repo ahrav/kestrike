@@ -121,6 +121,34 @@ pub static ENDED_PREDECESSOR: LazyLock<Vec<String>> = LazyLock::new(|| [
 pub static RACED: LazyLock<Vec<String>> = LazyLock::new(|| [
     "endRead(3)", "nameStandby(\"h3\")", "endWrite(3)",
 ].map(String::from).into());
+/// Both takeover starts of `h2` read the same record. The store commits request 2, and `dropPair(1)` drops the pair
+/// of `h1` while request 3 stays outstanding.
+#[rustfmt::skip]
+pub static SECOND_START_OUTLIVES_MARK: LazyLock<Vec<String>> = LazyLock::new(|| [
+    FENCE.map(String::from).as_slice(),
+    &["takeoverStart(\"h2\")", "takeoverStart(\"h2\")", "decideOf(2)"].map(String::from), &r_takeover("h2", 2)[2..],
+    &["reportPoll", "dropPair(1)"].map(String::from),
+].concat());
+/// The reply of request 2 times out ahead of the second start. The store commits request 3, and `dropPair(1)` drops
+/// the pair of `h1` while request 2 stays outstanding.
+#[rustfmt::skip]
+pub static TIMED_OUT_START_OUTLIVES_MARK: LazyLock<Vec<String>> = LazyLock::new(|| [
+    FENCE.map(String::from).as_slice(),
+    &["takeoverStart(\"h2\")", "timeout(2)", "takeoverStart(\"h2\")", "decideOf(3)"].map(String::from),
+    &r_takeover("h2", 3)[2..], &["reportPoll", "dropPair(1)"].map(String::from),
+].concat());
+#[rustfmt::skip]
+pub static RESTART_ENDED_BEFORE_REPORT_1: LazyLock<Vec<String>> = LazyLock::new(|| [
+    FENCE.map(String::from).as_slice(),
+    &[
+        "takeoverStart(\"h2\")", "decideAny", "timeout(2)", "restartRecords(\"h2\")", "restartReady(3)",
+        "nameStandby(\"h3\")", FENCE[0], "restartReport1(3)",
+    ].map(String::from),
+].concat());
+#[rustfmt::skip]
+pub static TAKEOVER_ENDED_BEFORE_REPORT_1: LazyLock<Vec<String>> = LazyLock::new(|| [
+    r_fenced_cas("h2", 2).as_slice(), &["nameStandby(\"h3\")", FENCE[0], "takeoverReport1(2)"].map(String::from),
+].concat());
 #[rustfmt::skip]
 pub static STALE_CAS: LazyLock<Vec<String>> = LazyLock::new(|| [
     [
@@ -474,11 +502,9 @@ pub const ENDABLE: &str =
 pub const NAME_GUARD: &str =
     "HOSTS.contains(h), h != rec.owner, rec.standby != h, live(h), paired(attachKey(h)),";
 pub const NO_END: Replacement = (ENDABLE, "val endable = false");
+pub const TAKEOVER_REGISTER: &str = "rc' = if (liveKey(q.key)) takeoverRegister(q.key, p) else rc,";
 pub const STALE_REGISTER: [Replacement; 2] = [
-    (
-        "rc' = if (liveKey(q.key)) withRegister(q.key) else rc,",
-        "rc' = withRegister(q.key),",
-    ),
+    (TAKEOVER_REGISTER, "rc' = withRegister(q.key),"),
     (
         "fencing' = if (liveKey(q.key)) fencing.union(Set(p)) else fencing",
         "fencing' = fencing.union(Set(p))",

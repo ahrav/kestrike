@@ -889,14 +889,6 @@ fn control_a_planned_handoff_to_an_ended_target_under_the_production_grace_leave
 /// by the fresh-host path and H0 takes the shard over warm; every surviving host then keeps live hosts in two
 /// partitions other than H5's, the detector's premise. The cell's run replays its tape to an equal report, and the
 /// check counts that replay.
-///
-/// In the unread takeover H0's transfer write is refused and H0 restarts the shard once in place; from the round
-/// after the loop read H0's exit withdrawn its store requests fail, so no tick reads the record at the restart's
-/// tenure; H0's host is lost once that tenure serves, and H5, still the record's standby, takes the shard over, as
-/// H3 takes over H0's two other shards. The loop's next read of the record names H5 two attempts above the admitted
-/// tenure, where a completed transfer's record stands, and the report it reads of H5 states a takeover as the
-/// recovery kind of that tenure. The gate halts `Takeover` on that tick and keeps the transfer unreleased to the
-/// run's end: no row of the wave log releases it (`WaveLog::released`).
 pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
     root: u64,
     fault: super::handoff_faults::HandoffFault,
@@ -904,6 +896,9 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
     use super::handoff_faults::{Answered, Boundary, HandoffFault, Reply, Step};
     use crate::failover::planned::Binding;
     use crate::failover::report::{ExitStatus, Resume};
+    if fault == HandoffFault::UnreadTakeover {
+        return a_refused_transfer_s_target_takes_the_shard_over_behind_the_fence_on(root);
+    }
     let name = fault.name();
     let before = replays();
     let report = passing_and_replayed(&Config::handoff_fault(root, fault));
@@ -921,19 +916,9 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
     let volumes = &report.volumes;
     assert_eq!((volumes.made, volumes.flipped), (0, 0), "{name}");
     assert_eq!(report.evidence.volumes.flips, 0, "{name}");
-    // H0's loss in the unread takeover ends the boot tenures of its two other shards, which H3 takes over.
-    let tenures = match fault {
-        HandoffFault::UnreadTakeover => 2,
-        _ => 1,
-    };
     for other in [0, 1] {
         let neighbour = &report.shards[other];
-        assert_eq!(
-            neighbour.recoveries.len(),
-            tenures,
-            "{name}: shard {}",
-            other + 1
-        );
+        assert_eq!(neighbour.recoveries.len(), 1, "{name}: shard {}", other + 1);
     }
     let shard = &report.shards[HANDED];
     let hosts: Vec<u64> = (shard.recoveries.iter()).map(|r| r.host.get()).collect();
@@ -961,7 +946,7 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
         .expect("the gate's states")
         .clone();
     let gate = match fault {
-        HandoffFault::TargetDies | HandoffFault::UnreadTakeover => (State::Halted, "Takeover"),
+        HandoffFault::TargetDies => (State::Halted, "Takeover"),
         HandoffFault::TransferUnknown => (State::Idle, "NoWave"),
         HandoffFault::Refused => (State::Halted, "ProgressUnverified"),
         fault if fault.before() => (State::Idle, "NoWave"),
@@ -1187,128 +1172,6 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
                 published, after_publish,
                 "{name}: the Publish committed or not"
             );
-        }
-        HandoffFault::UnreadTakeover => {
-            use super::handoff_faults::UNREAD_ROUNDS;
-            let h3 = 1004;
-            assert_eq!(report.crashes, 1, "{name}");
-            assert!(!resumed, "{name}: no resume after the withdrawal");
-            assert_eq!(
-                statuses,
-                [ExitStatus::Draining, ExitStatus::Withdrawn],
-                "{name}"
-            );
-            assert_eq!(
-                hosts,
-                [H0, H0, H5],
-                "{name}: one same-host restart, then the target's takeover"
-            );
-            assert_eq!(
-                exits,
-                [(boot, crate::host::Exit::Rerun(crate::host::Rerun::Planned))],
-                "{name}"
-            );
-            // The restart's bump keeps H5 the record's standby, and the takeover's write names H5 owner one attempt
-            // higher with no standby: the owner, the count and the cleared standby a completed transfer ends on.
-            let at = (versions.iter()).position(|v| v.owner.get() == H5).unwrap();
-            let (bumped, taken) = (versions[at - 1], versions[at]);
-            assert_eq!(
-                (bumped.owner.get(), bumped.attempts, bumped.standby),
-                (H0, at_boot + 1, Some(taken.owner)),
-                "{name}"
-            );
-            assert_eq!(
-                (taken.attempts, taken.standby),
-                (at_boot + 2, None),
-                "{name}"
-            );
-            assert_eq!(
-                (last.owner.get(), last.attempts),
-                (H5, at_boot + 2),
-                "{name}"
-            );
-            assert!(
-                last.standby.is_some(),
-                "{name}: a standby is enrolled again"
-            );
-            let acquired: Vec<(u32, u64, u64)> = (report.hosts.takeovers.iter())
-                .filter(|attempt| attempt.refused.is_none())
-                .map(|attempt| (attempt.shard, attempt.host, attempt.round))
-                .collect();
-            let [(1, first, _), (2, second, _), (S3, H5, taken)] = acquired[..] else {
-                panic!("{name}: three takeovers, the handed shard's by H5: {acquired:?}");
-            };
-            assert_eq!((first, second), (h3, h3), "{name}");
-            // What the loop read: the owner's exit withdrawn, then no record until the outage healed. Its reads of
-            // the record go from H0 at the admitted tenure to H5 two attempts higher, and the tenure of H0's restart
-            // is in no row.
-            let log = &report.waves;
-            let [transfer] = log.transfers[..] else {
-                panic!("{name}: one admitted transfer: {log:?}");
-            };
-            let withdrawn = (log.exits.iter())
-                .find(|(.., status)| *status == ExitStatus::Withdrawn)
-                .map(|(round, ..)| *round)
-                .unwrap();
-            let [Some(outage), Some(crash)] = report.hosts.fired[..] else {
-                panic!("{name}: both episodes fire: {:?}", report.hosts.fired);
-            };
-            let healed = outage + UNREAD_ROUNDS;
-            // H0's restart swept inside the outage, and the crash fired no earlier than the round its sweep ended.
-            let swept: Vec<u64> = (report.hosts.sweeps.iter())
-                .filter(|(of, ..)| *of == S3)
-                .map(|&(_, _, ended)| ended)
-                .collect();
-            let [restarted, _] = swept[..] else {
-                panic!("{name}: two sweeps of shard 3 after the boot: {swept:?}");
-            };
-            assert!(
-                outage < restarted && restarted <= crash,
-                "{name}: the restart's sweep ended at {restarted}, outage from {outage}, crash at {crash}"
-            );
-            let [(listed, S3, H0, admitted), (read, S3, H5, next)] = log.owners[..] else {
-                panic!("{name}: two reads of the record: {:?}", log.owners);
-            };
-            assert_eq!(
-                (listed, admitted, next),
-                (transfer.round, at_boot, at_boot + 2),
-                "{name}"
-            );
-            assert!(
-                withdrawn < outage && outage < crash && crash < taken && taken < healed,
-                "{name}: withdrawal read at {withdrawn}, outage from {outage}, crash at {crash}, takeover at {taken}"
-            );
-            assert!(healed <= read, "{name}: {healed} against {read}");
-            let held = (log.states.iter()).any(|(round, _, state, reason)| {
-                (outage..healed).contains(round)
-                    && *state == State::Held
-                    && reason.as_deref() == Some("Store")
-            });
-            assert!(held, "{name}: {:?}", log.states);
-            // The gate halts on the tick that reads the record again. The reports the loop read of H5 from inside the
-            // outage on state a takeover, completed, as the recovery of the record's tenure, which is the gate's one
-            // reading of a takeover above the tenure the transfer wrote. The gate keeps the transfer unreleased to the
-            // run's end.
-            let halted = (log.states.last()).map(|(round, ..)| *round);
-            assert_eq!(halted, Some(read), "{name}: {:?}", log.states);
-            let tenure = crate::oracle::Tenure {
-                g: last.generation.get(),
-                a: u64::from(last.attempts) * 2,
-            };
-            let Some((reported, at_tenure, kind, outcome)) = transfer.recovered else {
-                panic!("{name}: no report the loop read of H5 names a recovery kind: {transfer:?}");
-            };
-            assert_eq!(
-                (at_tenure, kind, outcome),
-                (
-                    tenure,
-                    crate::failover::report::RecoveryKind::Takeover,
-                    Some(crate::failover::report::RecoveryOutcome::Completed)
-                ),
-                "{name}"
-            );
-            assert!(taken < reported && reported <= read, "{name}: {transfer:?}");
-            assert_eq!(log.released, [], "{name}: the transfer stays unreleased");
         }
         HandoffFault::TargetDies => {
             assert_eq!(report.crashes, 1, "{name}");
@@ -1769,7 +1632,7 @@ fn a_refused_transfer_s_target_takes_the_shard_over_behind_the_loop_s_read_and_f
     }
 }
 
-fn a_refused_transfer_s_target_takes_the_shard_over_behind_the_fence_on(root: u64) {
+pub(super) fn a_refused_transfer_s_target_takes_the_shard_over_behind_the_fence_on(root: u64) {
     use super::handoff_faults::{Answered, HandoffFault, Reply, Step as Write, UNREAD_ROUNDS};
     use crate::failover::planned::Binding;
     use crate::failover::report::ExitStatus;
