@@ -1640,7 +1640,7 @@ qemu() {
     > "$EVIDENCE/pins.txt"
   LIST=(deadline 15m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib)
   listings --cfg qemu
-  step build deadline 18m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --no-run --message-format=json-render-diagnostics
+  step build deadline 15m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --no-run --message-format=json-render-diagnostics
   executable=$(bash scripts/tool.sh lane-read test-executable "$EVIDENCE/build.txt")
   [ -n "$executable" ] || fail "the build named no unique kestrike library test executable; see build.txt"
   # The kernel unpacks concatenated archives in order, so the appended executable lands in the guest's root. After
