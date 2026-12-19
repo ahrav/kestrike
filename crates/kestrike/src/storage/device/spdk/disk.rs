@@ -4,6 +4,8 @@
 use std::collections::BTreeSet;
 use std::ffi::{CString, c_void};
 use std::marker::PhantomData;
+#[cfg(any(test, feature = "measure"))]
+use std::mem::ManuallyDrop;
 use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
@@ -75,10 +77,42 @@ const PICKS_BEFORE_REMOVAL_READ: u32 = PICKS_PER_REMOVAL_READ - 1;
 /// Each owner process serves one volume with its own controller.
 static ATTACHED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
+/// For a layer whose [`Native::one_controller`] returns `true`, `SOLE` reserves the address from before the native
+/// connect until [`release`] removes the reservation.
+static SOLE: Mutex<Option<String>> = Mutex::new(None);
+
 pub(super) fn attached() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
     ATTACHED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// `mark` returns `AlreadyAttached` if `ATTACHED` contains `address`. Otherwise, it returns `OtherController` if
+/// `N::one_controller()` is `true` and `SOLE` holds an address.
+fn mark<N: Native>(address: &str) -> Result<(), SpdkAttachError> {
+    let mut held = attached();
+    if held.contains(address) {
+        return Err(SpdkAttachError::AlreadyAttached);
+    }
+    if N::one_controller() {
+        let mut sole = SOLE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if sole.is_some() {
+            return Err(SpdkAttachError::OtherController);
+        }
+        *sole = Some(address.to_owned());
+    }
+    held.insert(address.to_owned());
+    Ok(())
+}
+
+/// Callers release the reservation when connect returns null or when rollback or driver detach returns zero.
+fn release(address: &str) {
+    let mut held = attached();
+    held.remove(address);
+    let mut sole = SOLE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if sole.as_deref() == Some(address) {
+        *sole = None;
+    }
 }
 
 /// Whether a driver in this process holds the controller at `bdf`.
@@ -136,6 +170,8 @@ pub enum SpdkAttachError {
     Stale,
     /// An earlier attach in this process connected to the recorded address.
     AlreadyAttached,
+    /// The process already reserves another address for a layer whose `Native::one_controller` returns `true`.
+    OtherController,
     /// The host-wide device lock of the recorded address is held elsewhere, or its directory refused the lock.
     DeviceLock(std::io::ErrorKind),
     /// This variant carries the overflow UID refusal from `DeviceLock::acquire`.
@@ -840,9 +876,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if unsafe { sys::spdk_nvme_transport_id_parse(&mut trid, address.as_ptr()) } != 0 {
             return Err(SpdkAttachError::Connect);
         }
-        if !attached().insert(binding.bdf.clone()) {
-            return Err(SpdkAttachError::AlreadyAttached);
-        }
+        mark::<N>(&binding.bdf)?;
         let mut opts = sys::spdk_nvme_ctrlr_opts::default();
         let own = checked.own();
         let sent = sent(binding.kind, binding.pci, own);
@@ -851,6 +885,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         // device lock and the address just inserted into the attached set keep every other cooperating attach of
         // this address, in this process or another, from connecting to it while this driver lives. Setting one byte of
         // the options `connect_options` filled keeps `opts` a valid, fully sized structure for the connect.
+        // When `N::one_controller()` returns `true`, `SOLE` reserves this address before the native connect and holds
+        // it until `release`.
         let ctrlr = unsafe {
             N::connect_options(&mut opts, sent.map(Exhid::bytes));
             // `disable_read_changed_ns_list_log_page` at 1 makes SPDK's handler of a Namespace Attribute Changed notice
@@ -869,7 +905,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             );
         }
         let Some(ctrlr) = ctrlr else {
-            attached().remove(&binding.bdf);
+            release(&binding.bdf);
             return Err(SpdkAttachError::Connect);
         };
         let mut custody = Custody {
@@ -1040,7 +1076,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 // SAFETY: no qpair or timeout callback exists yet; the one application callback the detach may run
                 // is the Get Features completion into `request`, which stays allocated through the detach.
                 if unsafe { N::detach(ctrlr.as_ptr()) } == 0 {
-                    attached().remove(&expected.address);
+                    release(&expected.address);
                     if let Err(error) = registration.device_stopped(lease.stopped()) {
                         unreachable!(
                             "the entry's lease names the registration it was taken from: {error:?}"
@@ -1404,6 +1440,14 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             _native: PhantomData,
         }
     }
+
+    /// Tests treat the range from `memory`'s backing base up to `usize::MAX` (exclusive) as registered for both
+    /// commands and reservations.
+    pub(crate) fn mark_verified(&mut self, memory: DmaRange) {
+        let base = memory.addr().as_ptr().addr() - memory.offset();
+        self.registered = Some((base, usize::MAX - base));
+        self.reservation_registered = self.registered;
+    }
 }
 
 impl<N: Native> SpdkDisk<'_, N> {
@@ -1420,14 +1464,6 @@ impl<N: Native> SpdkDisk<'_, N> {
     #[cfg(test)]
     pub(crate) fn set_reservation_limits(&mut self, limits: ReservationLimits) {
         self.reservation_limits = Some(limits);
-    }
-
-    /// Marks the canary passed with `memory`'s backing registered, for tests of the command path.
-    #[cfg(test)]
-    pub(crate) fn mark_verified(&mut self, memory: DmaRange) {
-        let base = memory.addr().as_ptr().addr() - memory.offset();
-        self.registered = Some((base, usize::MAX - base));
-        self.reservation_registered = self.registered;
     }
 
     /// Reports a command timeout for `cid` to the driver's timeout callback, as SPDK does once a command passes the I/O threshold.
@@ -1668,7 +1704,7 @@ impl<N: Native> SpdkDisk<'_, N> {
         if unsafe { N::detach(self.ctrlr.as_ptr()) } != 0 {
             return Err(self);
         }
-        attached().remove(&self.address);
+        release(&self.address);
         self.device = None;
         self.state = State::Detached;
         Ok(())
@@ -1773,23 +1809,27 @@ impl<N: Native> SpdkDisk<'_, N> {
             return Err(CanaryError::Buffer);
         }
         let device = DeviceRange::new(0, READ).map_err(|_| CanaryError::Buffer)?;
-        // SAFETY: no reference to the buffer's bytes forms until its terminal is picked below, and a timeout keeps the buffer forever.
-        unsafe { self.submit(false, CANARY, device, memory, true) }
-            .map_err(CanaryError::Refused)?;
+        let buffer = ManuallyDrop::new(buffer);
+        // SAFETY: no reference to the buffer's bytes forms until its terminal is picked below. `buffer` stays out of
+        // its pool on every exit between the submit and that terminal: the `Lost` and `Timeout` returns and an
+        // unwind out of the submit or out of a pick.
+        if let Err(refused) = unsafe { self.submit(false, CANARY, device, memory, true) } {
+            drop(ManuallyDrop::into_inner(buffer));
+            return Err(CanaryError::Refused(refused));
+        }
         let (start, mut out) = (Instant::now(), Vec::with_capacity(1));
         while out.is_empty() {
+            if self.state != State::Running {
+                return Err(CanaryError::Lost);
+            }
             if start.elapsed() > deadline {
-                std::mem::forget(buffer);
                 self.state = State::Gone(None);
                 self.loss.latch();
                 return Err(CanaryError::Timeout);
             }
             self.pick_completions(&mut CompletionSink::new(&mut out, 1));
-            if out.is_empty() && self.state != State::Running {
-                std::mem::forget(buffer);
-                return Err(CanaryError::Lost);
-            }
         }
+        let buffer = ManuallyDrop::into_inner(buffer);
         if out[0].status.classify(READ) != Classification::Success {
             self.state = State::Gone(None);
             self.loss.latch();

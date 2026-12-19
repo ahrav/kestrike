@@ -2067,6 +2067,7 @@ fn attach_refuses_a_kernel_bound_controller_before_locking_or_connecting() {
     use crate::failover::restart::Driver;
     for (error, driver) in [
         (SpdkAttachError::AlreadyAttached, Some(Driver::LiveQueues)),
+        (SpdkAttachError::OtherController, None),
         (
             SpdkAttachError::DeviceLock(std::io::ErrorKind::PermissionDenied),
             None,

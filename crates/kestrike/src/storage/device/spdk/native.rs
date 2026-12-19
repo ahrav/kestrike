@@ -41,7 +41,9 @@ pub unsafe trait Native {
     /// `trid` and `opts` are valid, fully sized structures, `opts` filled by
     /// [`connect_options`](Self::connect_options). The SPDK environment is initialized, the caller does not
     /// connect concurrently from another thread, and no other driver of this process holds the controller at
-    /// `trid`. When this implementation's admin poll runs SPDK's notice handler, the caller must set
+    /// `trid`. When [`one_controller`](Self::one_controller) returns `true`, the caller must release every other
+    /// controller address of this layer before calling `connect`. When this implementation's admin poll runs
+    /// SPDK's notice handler, the caller must set
     /// `opts.disable_read_changed_ns_list_log_page` to 1 after `connect_options`: SPDK
     /// then skips the Changed Namespace List read when an admin poll processes a Namespace Attribute Changed notice,
     /// a read whose late completion can write into a freed list.
@@ -49,6 +51,9 @@ pub unsafe trait Native {
         trid: &sys::spdk_nvme_transport_id,
         opts: &sys::spdk_nvme_ctrlr_opts,
     ) -> *mut sys::spdk_nvme_ctrlr;
+
+    /// A `true` result limits the process to one controller address of this layer at a time.
+    fn one_controller() -> bool;
 
     /// `spdk_nvme_ns_cmd_reservation_register` checks the current key (`ignore_key` false) and preserves PTPL (`cptpl` 0).
     ///
@@ -340,6 +345,10 @@ unsafe impl Native for Spdk {
     ) -> *mut sys::spdk_nvme_ctrlr {
         // SAFETY: the caller supplies valid, fully sized structures.
         unsafe { sys::spdk_nvme_connect(trid, opts, size_of_val(opts)) }
+    }
+
+    fn one_controller() -> bool {
+        true
     }
 
     unsafe fn reservation_register(

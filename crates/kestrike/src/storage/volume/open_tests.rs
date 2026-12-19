@@ -290,6 +290,7 @@ const ROWS: &[(&str, &str)] = &[
     ("SpdkAttachError::Mappings", "a_restart_attach_over_a_removed_mappings_file_refuses_mappings_before_any_native_call"),
     ("SpdkAttachError::Stale", "a_restart_attach_over_mappings_of_another_boot_behind_its_admission_refuses_stale"),
     ("SpdkAttachError::AlreadyAttached", "duplicate_production_attach_preserves_the_live_pair_before_authentication"),
+    ("SpdkAttachError::OtherController", "a_one_controller_layer_refuses_a_second_address_before_any_native_call_while_the_first_is_attached"),
     ("SpdkAttachError::DeviceLock", "attach_refuses_a_held_device_lock_before_connecting"),
     ("SpdkAttachError::OverflowUser", "the_attach_s_error_tells_an_overflow_user_id_refusal_from_another_owner_s_directory"),
     ("SpdkAttachError::Connect", "spdk_attach_error_connect"),

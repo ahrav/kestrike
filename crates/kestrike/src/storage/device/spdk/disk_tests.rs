@@ -56,6 +56,8 @@ pub(crate) enum Call {
 }
 
 impl Call {
+    /// Whether `self` is a call a pick may make: an I/O-queue submit or completion poll, the controller's
+    /// failure-flag read, or the PCI device's removal-flag read.
     pub(super) fn of_an_io_pick(self) -> bool {
         matches!(
             self,
@@ -165,6 +167,10 @@ pub(super) struct Script {
     pub(super) failed: VecDeque<bool>,
     /// Each removal-flag read on this thread returns `requested`, which defaults to `false`.
     pub(super) requested: bool,
+    /// `one_controller()` returns this thread's scripted value.
+    pub(super) one_controller: bool,
+    /// When set, the next completion poll clears the flag and unwinds after the call log records it.
+    pub(super) poll_unwinds: bool,
     /// Results for the next disconnects; an empty queue answers 0.
     pub(super) disconnect: VecDeque<i32>,
     /// CC and CSTS words for the next register reads; an empty queue reads a disabled controller.
@@ -543,6 +549,10 @@ unsafe impl Native for Scripted {
         }
     }
 
+    fn one_controller() -> bool {
+        SCRIPT.with_borrow(|script| script.one_controller)
+    }
+
     unsafe fn reservation_register(
         ns: *mut sys::spdk_nvme_ns,
         qpair: *mut sys::spdk_nvme_qpair,
@@ -819,6 +829,9 @@ unsafe impl Native for Scripted {
 
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
         record(Call::Poll, qpair.addr());
+        if SCRIPT.with_borrow_mut(|script| std::mem::take(&mut script.poll_unwinds)) {
+            panic!("the scripted completion poll unwinds");
+        }
         SCRIPT.with_borrow_mut(|script| script.poll_limits.push(limit));
         let replay: Vec<_> = SCRIPT.with_borrow_mut(|script| script.replay.drain(..).collect());
         for (submission, status) in replay {

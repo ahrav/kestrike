@@ -6,13 +6,18 @@ use super::super::{
     CommandTable, DeviceRange, Operation, PoolKind, QuiesceProgress, Quiesced, Refusal, Terminal,
 };
 use super::attach_tests::{CONFIG, Live, own, recorded_attach, stop};
-use super::disk::{CanaryError, PICKS_PER_REMOVAL_READ, SCRIPTED_DEVICE, SpdkDisk, attached};
+use super::disk::{
+    CanaryError, PICKS_PER_REMOVAL_READ, SCRIPTED_DEVICE, SpdkAttachError, SpdkDisk, attached,
+};
 use super::disk_tests::{
-    Call, SCRIPT, Scripted, calls, count, device_handle, limits, refuse_submit_as_gone,
+    Call, Kind, SCRIPT, Script, Scripted, calls, count, device_handle, limits,
+    refuse_submit_as_gone, submit_kind,
 };
 use super::stop_tests::unproven_registers;
-use crate::native::{Environment, registration_tests};
+use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::ControllerEvent;
+use crate::storage::device::disk::RefusalReason;
+use crate::storage::device::status::DeviceStatus;
 
 const LEN: u32 = 4096;
 const PICKS: usize = PICKS_PER_REMOVAL_READ as usize;
@@ -202,6 +207,7 @@ fn a_running_driver_reads_the_removal_flag_once_in_every_count_of_picks_with_roo
         "each read names the device handle the driver holds"
     );
 
+    assert_eq!(pick_with_room(&mut disk, 1), 0);
     let mut full: Vec<Completion> = Vec::with_capacity(1);
     for _ in 0..2 * PICKS + 1 {
         disk.pick_completions(&mut CompletionSink::new(&mut full, 0));
@@ -211,11 +217,11 @@ fn a_running_driver_reads_the_removal_flag_once_in_every_count_of_picks_with_roo
         2,
         "a pick whose sink is full reads no flag"
     );
-    assert_eq!(pick_with_room(&mut disk, PICKS - 1), 0);
+    assert_eq!(pick_with_room(&mut disk, PICKS - 2), 0);
     assert_eq!(
         count(Call::Requested),
         2,
-        "the picks whose sink was full counted toward no read"
+        "the picks whose sink was full left the count where the pick with room ahead of them put it"
     );
     disk.pick_completions(&mut CompletionSink::new(&mut full, 0));
     assert_eq!(
@@ -258,9 +264,14 @@ fn a_driver_that_left_running_reads_no_flag() {
         (1, Some(ControllerEvent::DeviceRequest)),
         "premise: the read of the set flag ended the driver"
     );
-    assert!(
-        format!("{latched:?}").contains("state: Gone(None)"),
-        "premise: the request turned the driver gone with no code: {latched:?}"
+    let mut page = [0u8; 4096];
+    assert_eq!(
+        (
+            latched.lost(),
+            submit_kind(&mut latched, Kind::Read, 0, &mut page)
+        ),
+        (true, Err((RefusalReason::DeviceGone, None))),
+        "premise: the request turned the driver gone with no code"
     );
     assert_eq!(pick_with_room(&mut latched, 2 * PICKS), 0);
     assert_eq!(
@@ -408,5 +419,332 @@ fn a_canary_ends_as_lost_at_the_pick_that_reads_the_set_flag_and_holds_its_buffe
         arena.report(PoolKind::ReceiveWrite).application,
         before + 1,
         "the controller may still write the canary's buffer, so it stays held"
+    );
+}
+
+/// The cases that attach under `Script::one_controller` hold `ONE_CONTROLLER` from their first attach to their last
+/// detach: the reservation such an attach takes is the process's.
+static ONE_CONTROLLER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn attach_under_one_controller<'l>(
+    setup: &'l crate::bind::authority_tests::Setup,
+    registration: &mut ArenaRegistration<'_>,
+) -> Result<SpdkDisk<'l, Scripted>, SpdkAttachError> {
+    SCRIPT.with_borrow_mut(|script| script.one_controller = true);
+    SpdkDisk::<Scripted>::attach_without_authority(
+        setup.host(),
+        &setup.lock,
+        registration,
+        CONFIG,
+        own(),
+        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+    )
+}
+
+#[test]
+fn a_one_controller_layer_refuses_a_second_address_before_any_native_call_while_the_first_is_attached()
+ {
+    let _serial = ONE_CONTROLLER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert!(
+        <super::native::Spdk as super::native::Native>::one_controller(),
+        "the SPDK layer takes one controller address a process at a time"
+    );
+    let (first, second) = ("0000:5e:16.0", "0000:5e:16.1");
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let setup = recorded_attach(0, Live::Recorded, first);
+    let mut held = attach_under_one_controller(&setup, &mut registration)
+        .expect("premise: the first address attaches");
+    let (other_env, other_arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut other_registration = registration_tests::ready(&other_env, &other_arena);
+    let other = recorded_attach(0, Live::Recorded, second);
+    request();
+    let mut refused = |stage: &str| {
+        let before = calls().len();
+        let refused = attach_under_one_controller(&other, &mut other_registration).err();
+        assert_eq!(
+            (refused, calls().len() - before),
+            (Some(SpdkAttachError::OtherController), 0),
+            "{stage}: the attach names the other controller and reaches no native call"
+        );
+        let first_marked = attached().contains(first);
+        let second_marked = attached().contains(second);
+        assert_eq!(
+            (first_marked, second_marked),
+            (true, false),
+            "{stage}: the refusal marks no address and keeps the first"
+        );
+    };
+    refused("the first controller runs with its removal flag set");
+    assert!(
+        !held.lost() && held.controller_event().is_none(),
+        "premise: the first driver has read no flag and runs"
+    );
+    let before = calls().len();
+    assert_eq!(held.quiesce(), QuiesceStatus::Pending);
+    assert_eq!(
+        calls()[before..].to_vec(),
+        [Call::Disconnect],
+        "the first controller's disconnect starts its disable"
+    );
+    refused("the first controller's disable is pending");
+    assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+    refused("the first controller is stopped and attached");
+    registration
+        .device_stopped(
+            held.stop_proof()
+                .expect("the stopped driver gives its proof"),
+        )
+        .unwrap();
+    let undone = registration_tests::undone(registration);
+    SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::EBUSY));
+    let Err(held) = held.detach(&undone) else {
+        panic!("premise: the scripted detach is refused");
+    };
+    refused("the first controller's detach was refused");
+    assert!(
+        held.detach(&undone).is_ok(),
+        "the first controller detaches"
+    );
+    let first_marked = attached().contains(first);
+    assert!(!first_marked, "the detach frees the first address");
+}
+
+#[test]
+fn a_one_controller_layer_connects_another_address_behind_each_release_of_the_first() {
+    let _serial = ONE_CONTROLLER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let connected =
+        || SCRIPT.with_borrow(|script| script.connected.clone().map(|(_, address)| address));
+    let marked = |bdf: &str| attached().contains(bdf);
+
+    let unanswered = "0000:5e:17.0";
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let setup = recorded_attach(0, Live::Recorded, unanswered);
+    SCRIPT.with_borrow_mut(|script| script.controller = None);
+    assert_eq!(
+        attach_under_one_controller(&setup, &mut registration).err(),
+        Some(SpdkAttachError::Connect),
+        "premise: the scripted connect answers no controller"
+    );
+    assert!(!marked(unanswered), "the refused connect frees its address");
+
+    let mismatched = "0000:5e:17.1";
+    let setup = recorded_attach(0, Live::Serial("vol0000000000000000f"), mismatched);
+    let refused = attach_under_one_controller(&setup, &mut registration).err();
+    assert!(
+        matches!(refused, Some(SpdkAttachError::Identity(_))),
+        "premise: the attach refuses the live serial behind its connect: {refused:?}"
+    );
+    assert_eq!(
+        (
+            connected().as_deref(),
+            count(Call::Detach),
+            marked(mismatched)
+        ),
+        (Some(mismatched), 1, false),
+        "the connect behind the null answer reached the native layer, and its rollback detach frees the address"
+    );
+
+    let first = "0000:5e:17.2";
+    let setup = recorded_attach(0, Live::Recorded, first);
+    let disk = attach_under_one_controller(&setup, &mut registration)
+        .expect("the connect behind the rollback's detach attaches");
+    assert_eq!(connected().as_deref(), Some(first));
+    stop(disk, registration);
+    assert!(!marked(first), "the detach frees the first address");
+
+    let second = "0000:5e:17.3";
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let setup = recorded_attach(0, Live::Recorded, second);
+    let disk = attach_under_one_controller(&setup, &mut registration)
+        .expect("the connect behind the first controller's detach attaches");
+    assert_eq!(
+        (connected().as_deref(), count(Call::Connect), marked(second)),
+        (Some(second), 1, true),
+        "the second address reached the native connect and is marked attached"
+    );
+    stop(disk, registration);
+    assert!(!marked(second), "the detach frees the second address");
+}
+
+/// What one canary left: its error, the driver's event, the completion polls it made and the buffers of its pool
+/// the application holds beyond those it held ahead of the canary's acquire.
+#[derive(Debug, PartialEq, Eq)]
+struct CanaryEnd {
+    error: Option<CanaryError>,
+    event: Option<ControllerEvent>,
+    polls: usize,
+    held: u32,
+}
+
+/// Runs one canary over a fresh leased scripted driver at `address` under `script`, then `after` on the driver.
+fn canary_under(
+    address: &str,
+    deadline: Duration,
+    script: impl FnOnce(&mut Script),
+    after: impl FnOnce(&mut SpdkDisk<'_, Scripted>),
+) -> CanaryEnd {
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted_leased(address, limits(2), &mut registration);
+    SCRIPT.with_borrow_mut(script);
+    let before = arena.report(PoolKind::ReceiveWrite).application;
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let error = disk.canary(&registration, buffer, deadline).err();
+    let end = CanaryEnd {
+        error,
+        event: disk.controller_event(),
+        polls: count(Call::Poll),
+        held: arena.report(PoolKind::ReceiveWrite).application - before,
+    };
+    after(&mut disk);
+    end
+}
+
+/// A loss the canary's own accepted submit recorded ends the canary as `Lost` at any deadline.
+#[test]
+fn a_canary_names_a_loss_its_accepted_submit_recorded_before_it_reads_its_deadline() {
+    let end = canary_under(
+        "scripted:canary-submit-loss",
+        Duration::ZERO,
+        |script| script.failed.push_back(true),
+        |disk| {
+            let witness = disk.witness();
+            assert_eq!(
+                (count(Call::Submit), witness.accepted, witness.staged),
+                (1, 1, 0),
+                "premise: the native layer accepted the read, which has no terminal"
+            );
+        },
+    );
+    assert_eq!(
+        end,
+        CanaryEnd {
+            error: Some(CanaryError::Lost),
+            event: Some(ControllerEvent::Reset),
+            polls: 0,
+            held: 1,
+        },
+        "the canary names the loss, keeps the submit's event, polls nothing and holds its buffer"
+    );
+}
+
+/// A terminal that the pick which turns the driver gone delivers ends the canary with that terminal's status.
+#[test]
+fn a_canary_whose_read_ends_with_an_abort_status_returns_the_status_and_its_buffer() {
+    let aborted = 0x07u16 << 1;
+    let end = canary_under(
+        "scripted:canary-abort",
+        Duration::from_secs(60),
+        |script| script.status.push_back(aborted),
+        |disk| assert!(disk.lost(), "the abort status turned the driver gone"),
+    );
+    assert_eq!(
+        end,
+        CanaryEnd {
+            error: Some(CanaryError::Status(DeviceStatus::Nvme(aborted))),
+            event: Some(ControllerEvent::Abort),
+            polls: 1,
+            held: 0,
+        },
+        "the healthy poll certified the terminal, so the canary returns its raw status and gives the buffer back"
+    );
+}
+
+/// A poll that fails leaves the canary's read without a certified terminal, so the canary ends as `Lost` at that
+/// poll and holds its buffer: for a negative poll result, and for a failure flag read behind a poll that ran the
+/// read's callback.
+#[test]
+fn a_canary_ends_as_lost_at_a_failed_poll_and_holds_its_buffer() {
+    let lost = |code: Option<i32>| {
+        move |disk: &mut SpdkDisk<'_, Scripted>| {
+            let mut page = [0u8; 4096];
+            assert_eq!(
+                submit_kind(disk, Kind::Read, 1, &mut page),
+                Err((RefusalReason::DeviceGone, code)),
+                "a later submit is refused with the code the poll left"
+            );
+        }
+    };
+    let expected = CanaryEnd {
+        error: Some(CanaryError::Lost),
+        event: Some(ControllerEvent::Reset),
+        polls: 1,
+        held: 1,
+    };
+    let refused = canary_under(
+        "scripted:canary-poll-enxio",
+        Duration::from_secs(60),
+        |script| script.poll.push_back((-libc::ENXIO, false)),
+        lost(Some(libc::ENXIO)),
+    );
+    assert_eq!(
+        refused, expected,
+        "a negative poll result ends the canary at that poll"
+    );
+    let flagged = canary_under(
+        "scripted:canary-poll-flag",
+        Duration::from_secs(60),
+        |script| script.failed.extend([false, true]),
+        |disk| {
+            let witness = disk.witness();
+            assert_eq!(
+                (witness.accepted, witness.staged, witness.certified),
+                (1, 1, 0),
+                "premise: the failed poll staged the read's terminal and certified none"
+            );
+            lost(None)(disk);
+        },
+    );
+    assert_eq!(
+        flagged, expected,
+        "a terminal staged in a poll whose failure flag read set leaves the buffer held"
+    );
+}
+
+/// An unwind out of a pick leaves the canary's accepted read outstanding, so the buffer stays out of its pool.
+#[test]
+fn a_canary_whose_pick_unwinds_keeps_the_buffer_of_its_accepted_read_out_of_the_pool() {
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted_leased(
+        "scripted:canary-unwind",
+        limits(2),
+        &mut registration,
+    );
+    SCRIPT.with_borrow_mut(|script| script.poll_unwinds = true);
+    let before = arena.report(PoolKind::ReceiveWrite).application;
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        disk.canary(&registration, buffer, Duration::from_secs(60))
+            .err()
+    }));
+    assert!(
+        unwound.is_err(),
+        "premise: the scripted poll unwound out of the canary: {unwound:?}"
+    );
+    let witness = disk.witness();
+    assert_eq!(
+        (
+            count(Call::Submit),
+            count(Call::Poll),
+            witness.accepted,
+            witness.staged
+        ),
+        (1, 1, 1, 0),
+        "premise: the native layer accepted the read, and the poll that unwound delivered no terminal"
+    );
+    assert_eq!(
+        arena.report(PoolKind::ReceiveWrite).application,
+        before + 1,
+        "the controller may still write the buffer, so the unwind keeps it out of its pool"
     );
 }
