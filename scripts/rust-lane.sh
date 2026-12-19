@@ -943,8 +943,11 @@ workspace() {
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 2m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 3m "${STABLE_CARGO[@]}" check --locked --workspace
-  # The `kestrike-measure` target requires the `measure` feature.
-  step measure deadline 2m "${STABLE_CARGO[@]}" check --locked -p kestrike --features measure --bin kestrike-measure
+  # The `kestrike-measure` target requires the `measure` feature. An unfulfilled `expect` is a warning, which
+  # `-D warnings` turns into the step's failure.
+  step measure deadline 2m bash -c '"$@" check --locked -p kestrike --features measure --bin kestrike-measure &&
+    exec "$@" clippy --locked -p kestrike --features measure --bin kestrike-measure -- -D warnings' bash \
+    "${STABLE_CARGO[@]}"
   began=$SECONDS
   deadline 3m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
     || status=$?

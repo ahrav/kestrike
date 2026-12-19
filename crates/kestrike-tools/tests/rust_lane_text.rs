@@ -702,6 +702,77 @@ fn the_workspace_lane_builds_overrides_at_the_ordinary_debug_level_and_lints_on_
     );
 }
 
+/// `measure_step` requires one `measure` step that checks `kestrike-measure` with the feature `measure` and
+/// then runs its clippy with `-D warnings`, both in one shell under the step's deadline.
+fn measure_step(lane: &str) -> Result<(), String> {
+    let steps = lane.matches("\n  step measure ").count();
+    if steps != 1 {
+        return Err(format!("the lane holds {steps} steps measure"));
+    }
+    let step = compiled(concat!(
+        r#"\n  step measure deadline \d+m bash -c '"\$@" check --locked -p kestrike --features measure "#,
+        r#"--bin kestrike-measure &&\n    exec "\$@" clippy --locked -p kestrike --features measure "#,
+        r#"--bin kestrike-measure -- -D warnings' bash \\\n    "\$\{STABLE_CARGO\[@\]\}"\n"#,
+    ));
+    if step.is_match(lane) {
+        Ok(())
+    } else {
+        let (_, rest) = lane
+            .split_once("\n  step measure ")
+            .expect("the count found the step");
+        Err(format!(
+            "the step measure does not check and then lint the measure binary: {}",
+            rest.lines().take(3).collect::<Vec<_>>().join("\n")
+        ))
+    }
+}
+
+/// The workspace lane's `measure` step checks and lints the `kestrike-measure` binary with the feature
+/// `measure`. Clippy runs with `-D warnings`.
+#[test]
+fn the_workspace_measure_step_checks_and_then_lints_the_measure_binary_under_one_deadline() {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "workspace");
+    assert_eq!(measure_step(lane), Ok(()), "{lane}");
+    let check =
+        "\"$@\" check --locked -p kestrike --features measure --bin kestrike-measure &&\n    exec ";
+    let clippy = " &&\n    exec \"$@\" clippy --locked -p kestrike --features measure --bin kestrike-measure -- -D warnings'";
+    for (taken, put) in [
+        (check, "exec "),
+        (clippy, "'"),
+        (" -- -D warnings'", "'"),
+        (
+            "clippy --locked -p kestrike --features measure",
+            "clippy --locked -p kestrike",
+        ),
+        (
+            "check --locked -p kestrike --features measure",
+            "check --locked -p kestrike",
+        ),
+        ("\n  step measure ", "\n  step measured "),
+    ] {
+        assert_eq!(
+            lane.matches(taken).count(),
+            1,
+            "{taken:?} stands once in the lane"
+        );
+        let changed = lane.replacen(taken, put, 1);
+        assert!(
+            measure_step(&changed).is_err(),
+            "a lane with {taken:?} put as {put:?} passed"
+        );
+    }
+    let doubled = lane.replacen(
+        "\n  step measure ",
+        "\n  step measure x\n  step measure ",
+        1,
+    );
+    assert!(
+        measure_step(&doubled).is_err(),
+        "a lane with two steps measure passed"
+    );
+}
+
 struct Judged {
     line: String,
     starts: Vec<(String, Option<String>)>,
@@ -781,7 +852,7 @@ fn each_resolving_cargo_command_of_the_lane_script_passes_locked_behind_its_subc
         BTreeMap::from([
             ("+%s", 2),
             ("NIGHTLY", 9),
-            ("STABLE_CARGO", 25),
+            ("STABLE_CARGO", 24),
             ("cargo", 1)
         ]),
         "starts of \"${{STABLE_CARGO[@]}}\", of cargo \"+$NIGHTLY\", of the printed cargo +%s miri replay lines \

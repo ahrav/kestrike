@@ -334,14 +334,18 @@ Pull requests and pushes to `main` run, in dependency order:
    launcher's check of the built tools and the tool's start; the lane's
    `tool took` line on the runner class that runs the job is the figure
    to judge that deadline by. The step `measure`, behind `check`, runs
-   `cargo check --locked -p kestrike --features measure --bin kestrike-measure`:
+   `cargo check --locked -p kestrike --features measure --bin kestrike-measure`
+   and then `cargo clippy --locked -p kestrike --features measure --bin kestrike-measure -- -D warnings`,
+   in one shell under the step's one deadline:
    the binary's target requires the feature `measure`, so `check --workspace`
    builds neither the binary nor the library under that feature outside
-   `cfg(test)`, the build the cell recipe's later block makes. Behind the
+   `cfg(test)`, the build the cell recipe's later block makes. The clippy
+   run denies warnings, so an `expect` of that build left unfulfilled fails
+   the step as an error of that build does. Behind the
    lane's `check` in one target directory, at two Cargo jobs on four CPUs
    of an aarch64 host of 32 CPUs (Neoverse V2), outside a runner service's
-   cgroup and beside other work, the step took 19 seconds; its 2 minutes
-   hold above four times that, as those of `check` and `clippy` do. The
+   cgroup and beside other work, the check took 19 seconds and the clippy
+   behind it 17; the step's 2 minutes hold above three times their sum. The
    suite's watchdog gave the step its 2 minutes, 140 to 138, so the lane's
    deadlines still sum to 298 minutes. The census tool's check ahead of `clippy`
    has 3 minutes for the same check and the start of
