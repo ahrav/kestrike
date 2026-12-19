@@ -1647,6 +1647,9 @@ mod loss_grant_tests;
 #[path = "duties_observed_tests.rs"]
 mod observed_tests;
 #[cfg(test)]
+#[path = "outside_capture_tests.rs"]
+mod outside_capture_tests;
+#[cfg(test)]
 #[path = "duties_reclaim_tests.rs"]
 mod reclaim_tests;
 #[path = "duties_roll.rs"]
