@@ -715,7 +715,7 @@ fn a_refused_attach_ends_with_its_code_and_one_release_and_an_unproven_stop_hold
     use super::super::super::phases_tests::{TAPE, plan};
     use super::super::super::sim::Sim;
     use super::super::super::tape::Tape;
-    use crate::storage::owner_fixture::TestPlatform;
+    use crate::storage::test_platform::TestPlatform;
     let _quiet = spawn_quiet();
     let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     for (code, expected) in [
@@ -1179,7 +1179,16 @@ fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
     assert_eq!(local.read_names(), reads);
     assert_eq!(st1.read_names(), reads);
     let launch = (passed.as_slice(), [].as_slice());
-    let words = super::super::super::units::cased_words("unit", 60, launch, "/x", local.case());
+    let words = super::super::super::units::cased_words(
+        "unit",
+        60,
+        launch,
+        "/x",
+        (
+            local.case(),
+            super::super::super::subcommands::Started::Case,
+        ),
+    );
     let exact = words.iter().position(|word| word == "--exact").unwrap();
     assert_eq!(words[exact + 1], OWNER_CASE);
     assert!(words.contains(&format!("--setenv=KESTRIKE_CELL_SERIAL={LOCAL_SERIAL}")));
@@ -4758,7 +4767,8 @@ fn each_entry_runs_its_own_command_over_its_own_factory_behind_the_two_signal_di
         assert!(body(&format!("\nfn {case}() {{")).contains(&call), "{case}");
         assert_eq!(kinds.matches(&call).count(), 1, "{case}");
     }
-    assert!(body("\nfn measure() {").contains(&format!("measure_{read}")));
+    assert!(body("\nfn measure() {").contains("    measured();"));
+    assert!(body("\nfn measured() -> ! {").contains(&format!("measure_{read}")));
     assert_eq!(kinds.matches("measure_command(").count(), 2);
     let calls = [
         (
@@ -5973,7 +5983,7 @@ fn each_entry_holds_the_label_at_open_of_its_stated_kind_on_its_command_s_thread
     let run = body("\nfn run(");
     let command = run.find("command(&|name| std::env::var_os(name))").unwrap();
     assert!(run.find(hold).unwrap() < command, "{run}");
-    let measure = body("\nfn measure() {");
+    let measure = body("\nfn measured() -> ! {");
     let command = measure.find("measure_command(").unwrap();
     assert!(measure.find(hold).unwrap() < command, "{measure}");
     assert_eq!(kinds.matches(hold).count(), 2);
@@ -6355,7 +6365,7 @@ fn a_zeroing_on_the_captured_direct_disk_s_facts_is_refused_at_its_volatile_writ
     use super::super::super::owner_tests::shape;
     use super::super::super::sim::Sim;
     use crate::storage::device::identify_fixture::HDD_CD02;
-    use crate::storage::owner_fixture::TestPlatform;
+    use crate::storage::test_platform::TestPlatform;
     assert_eq!(HDD_CD02.vwc, 1, "the captured disk's write cache bit");
     let held = super::labelled(&var(&DIRECT_PAIRS));
     assert!(held.is_some());
@@ -6372,4 +6382,14 @@ fn a_zeroing_on_the_captured_direct_disk_s_facts_is_refused_at_its_volatile_writ
     assert!(!rig.attached(), "the driver is stopped");
     let kept = (rig.media.borrow()[..prefix].iter()).all(|&byte| byte == 0xA5);
     assert!(kept, "no write reached the prefix");
+}
+
+#[test]
+fn the_kinds_owner_subcommand_names_the_case_the_owner_unit_runs() {
+    use super::super::super::subcommands::{Started, Subcommand, lane};
+    assert_eq!(Subcommand::KindsOwner.case_name(), super::OWNER_CASE);
+    assert_eq!(
+        lane(super::OWNER_CASE, Started::Binary),
+        ["kinds-owner".to_owned()]
+    );
 }

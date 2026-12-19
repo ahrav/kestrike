@@ -6450,7 +6450,7 @@ fn a_tree_of_cell_unit_whose_mod_line_is_gone_or_gated_is_a_problem() {
     let scratch = Top::new();
     let holder = with_storage(&scratch).join("device/spdk/hardware_tests.rs");
     replace_in(&holder, "\nmod cell;\n", "\n#[cfg(loom)]\nmod cell;\n");
-    replace_in(&holder, "\nmod gated;\n", "\n");
+    replace_in(&holder, "\n#[cfg(test)]\nmod gated;\n", "\n");
     assert_eq!(
         rule(&scratch, super::cell_unit_cited),
         [
