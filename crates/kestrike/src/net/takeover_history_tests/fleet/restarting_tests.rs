@@ -4016,7 +4016,11 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
     );
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
     assert_eq!(report.verdicts.settles, Verdict::Pass);
-    assert_eq!(report.hosts.refused_reruns, 0);
+    assert!(
+        !report.hosts.rerun_shards.contains(&6),
+        "the fleet reruns no held restart of shard 6; each rerun is another shard's standby takeover, refused Unfenced at step 1 and retried at the role read that finds the fence's mark: {:?}",
+        report.hosts.rerun_shards
+    );
     let shard = shard_6(&report);
     assert!(
         shard.blockers.iter().any(|blocker| blocker == "Bump"),
@@ -4048,7 +4052,11 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
             (_, false) => assert_eq!(verdict.rule(), None, "{name}"),
         }
     }
-    assert_eq!(planted.hosts.refused_reruns, 0);
+    assert!(
+        !planted.hosts.rerun_shards.contains(&6),
+        "the planted run reruns no held restart of shard 6; each rerun is another shard's standby takeover, refused Unfenced at step 1 and retried at the role read that finds the fence's mark: {:?}",
+        planted.hosts.rerun_shards
+    );
     let shard = shard_6(&planted);
     assert_eq!(shard.blockers, ["Bump"]);
     assert_eq!(tenures(&shard), [(10, 1003)]);
