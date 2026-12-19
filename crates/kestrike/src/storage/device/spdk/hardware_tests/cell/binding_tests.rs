@@ -616,15 +616,15 @@ fn the_recovery_report_s_peak_of_warm_reads_is_read_in_the_binding_file_alone() 
     };
     let (report, member) = read.split_once('.').unwrap();
     for sample in [
-        format!("record.warm_reads_peak = Some(volume.{read});"),
+        format!("let peak = Some(volume.{read});"),
         format!("let peak = volume\n    .{report}\n    .{member};"),
     ] {
         assert!(names(&sample), "{sample}");
     }
     for sample in [
-        "record.warm_reads_peak = super::binding::warm_reads_peak(&volume);",
+        "super::binding::warm_reads_peak(warm.volume())",
         "let warm = volume.recovery_report().warm;",
-        "assert_eq!(record.warm_reads_peak, Some(reads));",
+        "assert_eq!((record.open, peak), (Opened::Warm, Some(reads)));",
     ] {
         assert!(!names(sample), "{sample}");
     }

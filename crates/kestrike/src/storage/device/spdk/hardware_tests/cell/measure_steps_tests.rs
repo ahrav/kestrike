@@ -12,7 +12,7 @@ use super::device::state_of;
 use super::inputs::{Inputs, USAGE};
 use super::measure::{
     Admitted, Advance, Claim, Device, Standing, Stopped, Unclaimed, Untenured, admit, admit_by,
-    admitted, admitted_by, advanced, attribute_within, awaited, begun, checked, claim_kind,
+    admitted, admitted_by, advanced, attribute_within, awaited, begun, cell_checked, claim_kind,
     claimed, cleared, closed, collides, concluded, custody_begun, custody_ended, device as probed,
     finished, handed_back, load_of, mark, mark_written, marked, node_entry, node_serial,
     outside_run, persisted, persisted_by, pinned, placed, published, published_admitted,
@@ -461,7 +461,7 @@ fn a_refused_tools_image_ends_the_run_ahead_of_the_bind_with_exit_1_and_no_measu
         let mut given = variables.clone();
         let tools = tools.to_str().unwrap().to_owned();
         given.insert("KESTRIKE_CELL_TOOLS".to_owned(), tools);
-        on_low_cpus(|| checked(&|name| given.get(name).cloned().map(Into::into)))
+        on_low_cpus(|| cell_checked(&|name| given.get(name).cloned().map(Into::into)))
     };
     let usage = Some("KESTRIKE_CELL_TOOLS".to_owned());
     let mode = |file: &File, mode| {
@@ -845,7 +845,7 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
     let path = workload.to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path.clone());
-    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+    let read = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)))
         .unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(
         (read.inputs.targets.as_ref(), read.targets_sha256()),
@@ -868,7 +868,7 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
         " ".repeat(1024 * 1024)
     );
     std::fs::write(&workload, &padded).unwrap();
-    let long = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
+    let long = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
     std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
     let targets = scratch.path().join("targets.json");
@@ -878,7 +878,7 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
         "KESTRIKE_CELL_TARGETS".to_owned(),
         targets.to_str().unwrap().to_owned(),
     );
-    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+    let read = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)))
         .unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(read.targets_sha256(), Some(sha256_of(b"{}").as_str()));
     let stated = "RECORD's targets_sha256 is the SHA-256 of the copy's bytes, null for a run with no \
@@ -886,10 +886,11 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
                   as an unreadable targets file does.";
     assert!(USAGE.replace('\n', " ").contains(stated));
     std::fs::write(&targets, &padded).unwrap();
-    let long = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
+    let long = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), "/dev/null".to_owned());
-    let special = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
+    let special =
+        on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     assert_eq!(special.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
     assert!(!state.exists());
 }
@@ -917,7 +918,7 @@ fn a_targets_copy_that_cannot_be_made_is_refused_as_an_unreadable_targets_file()
     candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
     candidate.insert("KESTRIKE_CELL_TARGETS".to_owned(), path(&targets));
     let read = |given: &std::collections::HashMap<String, String>| {
-        checked(&|name| given.get(name).cloned().map(Into::into))
+        cell_checked(&|name| given.get(name).cloned().map(Into::into))
     };
     let copied = on_low_cpus(|| read(&candidate).map(|preflight| preflight.tools.is_ok()));
     assert_eq!(copied, Ok(true), "premise: the copy is made with no filter");
@@ -945,7 +946,7 @@ fn a_metadata_prefix_that_fills_the_volume_is_refused_ahead_of_any_effect() {
     std::fs::write(&workload, populous).unwrap();
     let path = workload.to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
-    let refused = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+    let refused = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)))
         .err()
         .unwrap();
     let named = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
@@ -2333,7 +2334,7 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
         if name == "TARGETS" {
             changed.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
         }
-        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)).err())
+        on_low_cpus(|| cell_checked(&|name| changed.get(name).cloned().map(Into::into)).err())
     };
     let beside = state.join("workload.json");
     std::fs::write(&beside, super::measure_tests::WORKLOAD).unwrap();
@@ -4374,7 +4375,7 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
         let path = workload.to_str().unwrap().to_owned();
         whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
         whole.insert("KESTRIKE_CELL_TOP".to_owned(), "/".to_owned());
-        on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)).err())
+        on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)).err())
     };
     for detour in ["absent/../elsewhere", "absent/elsewhere/..", "../state"] {
         let refused = refusal(&scratch.path().join(detour));
@@ -4389,7 +4390,8 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     let mut whole = super::measure_tests::variables(&scratch.path().join("absent/../state"));
     let inside = state.join("cell-tape").to_str().unwrap().to_owned();
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), inside);
-    let spelled = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
+    let spelled =
+        on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     assert_eq!(spelled.as_deref(), Some("KESTRIKE_CELL_STATE"));
 }
 
@@ -4647,7 +4649,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         targets,
         bytes,
         limit_us,
-    } = match checked(var) {
+    } = match cell_checked(var) {
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
@@ -4698,7 +4700,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         ("gated(", 1),
         ("tenures(", 1),
         ("limit_reached =", 1),
-        ("checked(var)", 1),
+        ("cell_checked(var)", 1),
         ("drop(targets)", 1),
         ("let targets", 0),
         ("let inputs", 1),

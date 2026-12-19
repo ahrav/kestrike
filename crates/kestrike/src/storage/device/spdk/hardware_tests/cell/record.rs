@@ -121,12 +121,35 @@ pub(crate) struct Ended {
     pub(crate) record: Value,
 }
 
+#[cfg(test)]
 pub(crate) fn ended(
     (inputs, kind): (&Inputs, &str),
     ran: Result<&Ran, String>,
     released: Released,
     judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
     provenance: Provenance,
+) -> Ended {
+    let rows = |ran: &Ran| ran.opens.iter().map(|open| open.json()).collect();
+    ended_with((inputs, kind), ran, released, judge, provenance, rows)
+}
+
+pub(crate) fn cell_ended(
+    (inputs, kind): (&Inputs, &str),
+    ran: Result<&Ran, String>,
+    released: Released,
+    judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
+    provenance: Provenance,
+) -> Ended {
+    ended_with((inputs, kind), ran, released, judge, provenance, Ran::rows)
+}
+
+fn ended_with(
+    (inputs, kind): (&Inputs, &str),
+    ran: Result<&Ran, String>,
+    released: Released,
+    judge: impl FnOnce() -> Result<Vec<String>, Unjudged>,
+    provenance: Provenance,
+    rows: impl Fn(&Ran) -> Vec<Value>,
 ) -> Ended {
     let ungenerated = |ran: &Ran| ran.samples.whole() && !probe_form(&provenance.generator);
     let cut = match &ran {
@@ -154,9 +177,7 @@ pub(crate) fn ended(
         _ => Vec::new(),
     };
     let exit = i32::from(!matches!(verdict, Some(Ok(_))));
-    let opens: Vec<Value> = ran.map_or(Vec::new(), |ran| {
-        ran.opens.iter().map(|open| open.json()).collect()
-    });
+    let opens: Vec<Value> = ran.map_or(Vec::new(), rows);
     let drained: serde_json::Map<String, Value> = (PHASES.iter())
         .map(|&phase| {
             let counts = ran.map_or(Drained::default(), |ran| ran.drained_in(phase));

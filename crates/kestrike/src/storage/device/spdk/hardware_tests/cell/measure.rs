@@ -19,7 +19,9 @@ use super::inputs::{Base, Inputs, USAGE, Workload};
 use super::ops::Pattern;
 use super::owner::{Cpus, Shape, cpus, dir_identity, recover_held_store, recover_store, startable};
 use super::phases::{Plan, Ran, Step, gated};
-use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
+use super::record::{
+    Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, cell_ended, identity,
+};
 use super::samples::Samples;
 use super::shape::{Arena, Record, arena_pages};
 use super::state;
@@ -2563,14 +2565,14 @@ pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     Ok(crossed || owned(state, &located(path)?))
 }
 
-pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
+pub(crate) fn cell_checked(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Checked, String> {
     checked_over(var, Arena::Cell)
 }
 
 #[cfg(test)]
-pub(crate) fn stand_checked(
-    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
-) -> Result<Checked, String> {
+pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
     checked_over(var, Arena::Stand)
 }
 
@@ -2895,7 +2897,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         targets,
         bytes,
         limit_us,
-    } = match checked(var) {
+    } = match cell_checked(var) {
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
@@ -3037,7 +3039,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         };
         guarded(kept, judge, &mut after, limit_us)
     };
-    let ended = ended(
+    let ended = cell_ended(
         (&inputs, &workload.kind),
         ran.as_ref().map_err(Clone::clone),
         released,

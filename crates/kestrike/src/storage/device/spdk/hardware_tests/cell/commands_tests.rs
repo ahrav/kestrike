@@ -168,7 +168,6 @@ fn successor(scratch: &Scratch, peer_run: &str, ledger_run: &str) -> Exercise {
     std::fs::create_dir(&open_dir).unwrap();
     std::fs::create_dir(&ledger_dir).unwrap();
     let record = OpenRecord {
-        warm_reads_peak: Some(1),
         open: Opened::Warm,
         reason_code: "Open".to_owned(),
         reason: None,
@@ -9257,7 +9256,6 @@ fn loaded_digest() -> String {
 fn opened(open: Opened) -> OpenRecord {
     let (warm, accepted) = (open == Opened::Warm, open != Opened::Refused);
     OpenRecord {
-        warm_reads_peak: warm.then_some(1),
         open,
         reason_code: if accepted {
             "Open".to_owned()
@@ -11298,7 +11296,7 @@ fn an_announcement_refused_over_an_unread_ready_record_stops_the_driver() {
     let tenure = &source[source.find("\nfn tenure(").unwrap()..];
     let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
     let order = [
-        "let noted = announced(base, ordinal, &record, workload_sha256);",
+        "let noted = announced_row(base, ordinal, row, workload_sha256);",
         "let parting = hand.looked();",
         "let served = tended(&mut rig, tenure, noted.is_ok(), ",
         "|| hand.asked(&parting),",
@@ -12144,7 +12142,7 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
     let tenure = &source[source.find("\nfn tenure(").unwrap()..];
     let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
     let order = [
-        "announced(base, ordinal, &record, workload_sha256)",
+        "announced_row(base, ordinal, row, workload_sha256)",
         "tended(&mut rig, tenure, noted.is_ok(), ",
         "hand.parted(boot, &binding, stopped, (lock, until))",
         "deferred.tell()",
@@ -12818,7 +12816,7 @@ fn the_owner_s_tenure_records_the_digest_its_input_check_hashed() {
     };
     let tenure = body("\nfn tenure(");
     assert!(
-        tenure.contains("announced(base, ordinal, &record, workload_sha256)"),
+        tenure.contains("announced_row(base, ordinal, row, workload_sha256)"),
         "{tenure}"
     );
     let written = tenure.matches("readied(").count() + tenure.matches("ready_name(").count();
@@ -19485,7 +19483,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
     let order = [
         "open(&mut rig, dir, shape, &storages",
         "reported(&mut rig.started);",
-        "announced(base, ordinal, &record, workload_sha256)",
+        "announced_row(base, ordinal, row, workload_sha256)",
         "tended(&mut rig, tenure, noted.is_ok(), ",
         "hand.parted(boot, &binding, stopped, (lock, until))",
         "deferred.tell()",

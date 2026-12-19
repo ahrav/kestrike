@@ -568,13 +568,11 @@ pub(crate) struct OpenRecord {
     pub(crate) fallback: bool,
     pub(crate) unproven: bool,
     pub(crate) cut: Option<Cut>,
-    pub(crate) warm_reads_peak: Option<u32>,
 }
 
 impl OpenRecord {
-    /// When `warm_reads_peak` is `None`, a warm open omits the field; other opens serialize it as `null`.
     pub(crate) fn json(&self) -> serde_json::Value {
-        let mut record = serde_json::json!({
+        serde_json::json!({
             "open": self.open.word(),
             "reason_code": self.reason_code,
             "format_version": crate::storage::recovery::BLOCK_VERSION,
@@ -582,18 +580,28 @@ impl OpenRecord {
             "session": self.session,
             "owner_file": self.owner_file,
             "fallback": if self.fallback { Some("harness") } else { None },
-            "warm_reads_peak": self.warm_reads_peak,
             "authority": "fixture",
             "coverage": "harness",
-        });
-        if self.open == Opened::Warm
-            && self.warm_reads_peak.is_none()
-            && let Some(members) = record.as_object_mut()
-        {
-            members.remove("warm_reads_peak");
-        }
-        record
+        })
     }
+
+    pub(crate) fn row(&self, peak: Option<u32>) -> serde_json::Value {
+        let mut row = self.json();
+        match (self.open, peak) {
+            (Opened::Warm, None) => {}
+            (Opened::Warm, Some(peak)) => row["warm_reads_peak"] = peak.into(),
+            (Opened::Cold | Opened::Refused, _) => row["warm_reads_peak"] = serde_json::Value::Null,
+        }
+        row
+    }
+}
+
+pub(crate) fn warm_reads_peak<D: crate::storage::Disk>(
+    record: &OpenRecord,
+    tenure: Option<&Tenure<'_, '_, D>>,
+) -> Option<u32> {
+    let warm = tenure.filter(|_| record.open == Opened::Warm)?;
+    super::binding::warm_reads_peak(warm.volume())
 }
 
 /// Each `open` takes fresh `Storages` for its tenure to borrow. It uses `first` for the initial attach and `fallback` so a cold attach after a refused warm load starts with an empty index.
@@ -1339,7 +1347,6 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         fallback: false,
         unproven: false,
         cut: None,
-        warm_reads_peak: None,
     };
     let attempt = (|| -> Result<Tenure<'s, 'a, R::Disk>, Refused> {
         if !dir.is_absolute() {
@@ -1397,7 +1404,6 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                         Ok(volume) => {
                             record.open = Opened::Warm;
                             record.reason_code = label(&MetadataOutcome::Open);
-                            record.warm_reads_peak = super::binding::warm_reads_peak(&volume);
                             let marks = Marks::new(dir, (&device, rig.serial()));
                             let shape = carried;
                             return Ok(Tenure {

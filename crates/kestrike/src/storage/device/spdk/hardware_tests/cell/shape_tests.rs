@@ -5,7 +5,7 @@ use serde_json::json;
 use super::device::{io_shape, requested};
 use super::inputs::{USAGE, Workload};
 use super::inputs_tests::{admitted as variables_of, refusal};
-use super::measure::checked;
+use super::measure::cell_checked;
 use super::measure_tests::{
     GOLDEN_WORKLOAD, WARM_WORKLOAD, inputs, on_low_cpus, provenance, released,
 };
@@ -340,7 +340,7 @@ fn checked_as(scratch: &Scratch, text: &str) -> Shape {
     let (mut whole, file) = shaped(scratch);
     std::fs::write(&file, text).unwrap();
     whole.insert(VARIABLE.to_owned(), file.to_str().unwrap().to_owned());
-    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)));
+    let read = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)));
     let read = read.unwrap_or_else(|refused| panic!("{refused}"));
     Shape {
         cpus: None,
@@ -352,19 +352,20 @@ fn checked_as(scratch: &Scratch, text: &str) -> Shape {
 fn the_input_check_reads_the_record_onto_the_plan_s_shape() {
     let scratch = Scratch::new();
     let (mut whole, file) = shaped(&scratch);
-    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)));
+    let read = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)));
     let read = read.unwrap_or_else(|refused| panic!("{refused}"));
     assert_eq!((&read.plan.shape.record, &read.shape), (&None, &None));
     std::fs::write(&file, WIDE).unwrap();
     whole.insert(VARIABLE.to_owned(), file.to_str().unwrap().to_owned());
-    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)));
+    let read = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)));
     let read = read.unwrap_or_else(|refused| panic!("{refused}"));
     assert_eq!(read.plan.shape.record, Some(recorded(WIDE)));
     assert_eq!(read.shape, Some(recorded(WIDE).json()));
     assert_eq!(read.plan.shape.values().table_depth, 12);
     let padded = format!(" {WIDE}\n");
     std::fs::write(&file, &padded).unwrap();
-    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).unwrap();
+    let read =
+        on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).unwrap();
     let shape = read.shape.unwrap();
     assert_eq!(shape["sha256"], sha256_of(padded.as_bytes()));
     assert_ne!(shape["sha256"], sha256_of(WIDE.as_bytes()));
@@ -372,11 +373,12 @@ fn the_input_check_reads_the_record_onto_the_plan_s_shape() {
     std::fs::write(&file, WIDE).unwrap();
     let eight = super::measure_tests::WORKLOAD.replace("\"concurrency\":2", "\"concurrency\":8");
     std::fs::write(scratch.path().join("workload.json"), eight).unwrap();
-    let short = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into))).err();
+    let short =
+        on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into))).err();
     let below = format!("{REFUSED}: read_ops 5 is below rates.concurrency 8");
     assert_eq!(short, Some(below));
     std::fs::write(&file, member(WIDE, "read_ops", "8")).unwrap();
-    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)));
+    let read = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)));
     let read = read.unwrap_or_else(|refused| panic!("{refused}"));
     assert_eq!(planned(&read.plan.shape, false), [8, 6, 2, 2]);
     assert!(!scratch.path().join("state").exists());
@@ -670,13 +672,16 @@ fn a_malformed_record_is_refused_by_the_variable_s_name_and_its_member() {
         true => Some(odd.clone()),
         false => whole.get(asked).cloned().map(Into::into),
     };
-    assert_eq!(on_low_cpus(|| checked(&raw).err()), named);
+    assert_eq!(on_low_cpus(|| cell_checked(&raw).err()), named);
     for name in whole.keys() {
         let empty = |asked: &str| match asked == name {
             true => Some(std::ffi::OsString::new()),
             false => whole.get(asked).cloned().map(Into::into),
         };
-        assert_eq!(on_low_cpus(|| checked(&empty).err()).as_ref(), Some(name));
+        assert_eq!(
+            on_low_cpus(|| cell_checked(&empty).err()).as_ref(),
+            Some(name)
+        );
     }
 }
 

@@ -781,7 +781,10 @@ pub(crate) fn composing(composition: Composition) -> Composed {
 }
 
 pub(crate) fn open_record(base: &Base, ordinal: u64, record: &OpenRecord) -> String {
-    let mut value = record.json();
+    open_row(base, ordinal, record.json())
+}
+
+pub(crate) fn open_row(base: &Base, ordinal: u64, mut value: serde_json::Value) -> String {
     let (authority, coverage) = COMPOSED.get().words();
     value["authority"] = authority.into();
     value["coverage"] = coverage.into();

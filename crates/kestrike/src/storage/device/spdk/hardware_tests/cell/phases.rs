@@ -13,7 +13,7 @@ use super::measure::StepEnds;
 use super::ops::{Drained, Local, STAGED_LIMIT, overstaged};
 use super::owner::{
     Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, Turn, clean_stop, idle,
-    open, stop, zero, zero_held,
+    open, stop, warm_reads_peak, zero, zero_held,
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
@@ -50,12 +50,20 @@ pub(crate) struct Plan {
 pub(crate) struct Ran {
     pub(crate) samples: Samples,
     pub(crate) opens: Vec<OpenRecord>,
+    /// `peaks[at]` holds the warm-read peak for `opens[at]`.
+    pub(crate) peaks: Vec<Option<u32>>,
     /// `drained` records counts of gets reported from the draining state for each phase whose timed loop ran, in execution order.
     pub(crate) drained: Vec<(&'static str, Drained)>,
     pub(crate) cut: Option<Cut>,
 }
 
 impl Ran {
+    pub(crate) fn rows(&self) -> Vec<serde_json::Value> {
+        let peak = |at: usize| self.peaks.get(at).copied().flatten();
+        let row = |(at, open): (usize, &OpenRecord)| open.row(peak(at));
+        self.opens.iter().enumerate().map(row).collect()
+    }
+
     pub(crate) fn drained_in(&self, phase: &str) -> Drained {
         let ran = self.drained.iter().find(|(name, _)| *name == phase);
         ran.map_or(Drained::default(), |&(_, drained)| drained)
@@ -129,6 +137,7 @@ pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     clock: C,
     samples: Samples,
     opens: Vec<OpenRecord>,
+    peaks: Vec<Option<u32>>,
     step: Option<&'r mut Step>,
     drained: Vec<(&'static str, Drained)>,
 }
@@ -534,6 +543,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let cut = record.cut.clone();
         let unproven = record.unproven;
         let stopped = (record.stop.as_deref()).map_or(Ok(()), |stop| Err(Cut::new(stop)));
+        self.peaks.push(warm_reads_peak(&record, tenure.as_ref()));
         self.opens.push(record);
         match (tenure, command) {
             (Some(tenure), Some(Ok(command_us))) => Ok((tenure, command_us)),
@@ -834,6 +844,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         return Ran {
             samples,
             opens,
+            peaks: Vec::new(),
             drained: Vec::new(),
             cut: Some(Cut::new("concurrency")),
         };
@@ -846,6 +857,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         clock: forward(clock),
         samples,
         opens,
+        peaks: Vec::new(),
         step,
         drained: Vec::new(),
     };
@@ -855,6 +867,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
     Ran {
         samples: runner.samples,
         opens: runner.opens,
+        peaks: runner.peaks,
         drained: runner.drained,
         cut,
     }

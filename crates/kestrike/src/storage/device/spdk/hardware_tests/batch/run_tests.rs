@@ -965,7 +965,6 @@ fn a_refused_open_cuts_the_run_with_its_reason_code() {
 fn the_cut_of_a_refused_open_holds_its_reason_its_teardown_step_and_what_is_unproven() {
     let record =
         |reason: Option<&str>, stop: Option<&str>, unproven, cut: Option<Cut>| OpenRecord {
-            warm_reads_peak: None,
             open: Opened::Refused,
             reason_code: "store".to_owned(),
             reason: reason.map(str::to_owned),

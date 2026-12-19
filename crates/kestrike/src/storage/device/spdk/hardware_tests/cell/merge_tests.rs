@@ -92,6 +92,7 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
     let ran = Ran {
         samples: Samples::bounded(0),
         opens: Vec::new(),
+        peaks: Vec::new(),
         drained: Vec::new(),
         cut: None,
     };

@@ -508,8 +508,9 @@ fn a_clean_stop_opens_warm_and_serves_every_filled_key() {
     assert!(!first.owner_file && !first.fallback);
     assert_eq!(first.generation, Some(3));
     assert_eq!(first.session.map(|session| session >> 32), Some(3));
+    assert_eq!(owner::warm_reads_peak(&first, Some(&tenure)), None);
     assert_eq!(
-        first.json(),
+        first.row(None),
         serde_json::json!({
             "open": "cold",
             "reason_code": "Open",
@@ -546,7 +547,7 @@ fn a_clean_stop_opens_warm_and_serves_every_filled_key() {
     assert!(second.session > Some(file.session));
     let peak = super::binding::warm_reads_peak(tenure.volume());
     assert!(peak.is_none_or(|peak| peak == 1), "{peak:?}");
-    assert_eq!(second.warm_reads_peak, peak);
+    assert_eq!(owner::warm_reads_peak(&second, Some(&tenure)), peak);
     let mut stated = serde_json::json!({
         "open": "warm",
         "reason_code": "Open",
@@ -561,7 +562,7 @@ fn a_clean_stop_opens_warm_and_serves_every_filled_key() {
     if let Some(peak) = peak {
         stated["warm_reads_peak"] = peak.into();
     }
-    assert_eq!(second.json(), stated);
+    assert_eq!(second.row(peak), stated);
     let hits = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Get));
     assert!(
         hits.iter().all(|&outcome| outcome == Outcome::Hit),
@@ -2250,20 +2251,17 @@ super::binding::head_form! {
             let mut rig = Tight::<{ 1 << 20 }>::over(sim);
             let storages = Storages::default();
             let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+            let peak = owner::warm_reads_peak(&record, tenure.as_ref());
             stop(&mut rig, tenure.unwrap()).unwrap();
-            (record, rig.steps)
+            ((record, peak), rig.steps)
         };
-        let ((shallow, slow), (record, fast)) = (polled(&one), polled(&deep));
+        let (((shallow, one_read), slow), ((record, peak), fast)) = (polled(&one), polled(&deep));
         let reads = shape.values().warm_reads();
-        assert_eq!(
-            (shallow.open, shallow.warm_reads_peak),
-            (Opened::Warm, Some(1))
-        );
-        assert_eq!(
-            (record.open, record.warm_reads_peak),
-            (Opened::Warm, Some(reads))
-        );
-        assert_eq!(record.json()["warm_reads_peak"], reads);
+        assert_eq!((shallow.open, one_read), (Opened::Warm, Some(1)));
+        assert_eq!((record.open, peak), (Opened::Warm, Some(reads)));
+        assert_eq!(record.row(peak)["warm_reads_peak"], reads);
+        assert_eq!(record.row(None).get("warm_reads_peak"), None);
+        assert_eq!(record.json().get("warm_reads_peak"), None);
         assert!(
             fast < slow,
             "{fast} polls over the cell's arena, {slow} over one buffer"
@@ -2281,8 +2279,9 @@ super::binding::head_form! {
         );
         let tenure = tenure.unwrap_or_else(|| panic!("the fallback's tenure: {record:?}"));
         assert_eq!(record.session, Some(tenure.volume().session()));
-        assert_eq!(record.warm_reads_peak, None);
-        assert_eq!(record.json()["warm_reads_peak"], serde_json::Value::Null);
+        let peak = owner::warm_reads_peak(&record, Some(&tenure));
+        assert_eq!(peak, None);
+        assert_eq!(record.row(peak)["warm_reads_peak"], serde_json::Value::Null);
     }
 }
 

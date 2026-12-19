@@ -27,7 +27,6 @@ const CYCLE: u64 = 4;
 
 pub(super) fn opened(open: Opened) -> OpenRecord {
     OpenRecord {
-        warm_reads_peak: (open == Opened::Warm).then_some(1),
         open,
         reason_code: "Open".to_owned(),
         reason: None,

@@ -15,7 +15,7 @@ use super::exercise::{
 };
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, blank_book, clean, composed, end_record, end_status,
-    identity_serial, in_host_time, last_start, last_start_of_all, open_record, opening,
+    identity_serial, in_host_time, last_start, last_start_of_all, open_record, open_row, opening,
     record_name, serial_held, serial_named, serve, start_reading, start_record, started,
     successor_pattern, tenure_record, unopened,
 };
@@ -31,7 +31,9 @@ use super::measure::{
     kernel_node, kernel_read, mark_written, marked, pause_node, placed, poll_slice, read_within,
     released_then, state_rule, tagged, unrecorded_read,
 };
-use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable};
+use super::owner::{
+    FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable, warm_reads_peak,
+};
 use super::pattern::Pattern;
 #[cfg(test)]
 use super::record::Released;
@@ -800,7 +802,6 @@ pub(crate) fn refusal(code: &str) -> OpenRecord {
         unproven: false,
         stop: None,
         cut: None,
-        warm_reads_peak: None,
     }
 }
 
@@ -1528,7 +1529,7 @@ pub(crate) fn open_published(
     publish: Publish<'_>,
 ) -> bool {
     let mut notes = Vec::new();
-    let made = open_noted(base, ordinal, record, publish, &mut notes);
+    let made = open_noted(base, ordinal, record.json(), publish, &mut notes);
     Deferred(notes).tell();
     made
 }
@@ -1537,11 +1538,11 @@ pub(crate) fn open_published(
 fn open_noted(
     base: &Base,
     ordinal: u64,
-    record: &OpenRecord,
+    row: serde_json::Value,
     publish: Publish<'_>,
     notes: &mut Vec<String>,
 ) -> bool {
-    let line = open_record(base, ordinal, record);
+    let line = open_row(base, ordinal, row);
     let spare = open_record(base, ordinal, &refusal("publication"));
     let name = record_name("open", ordinal);
     match published(&base.state, &name, (&line, &spare), publish, notes) {
@@ -1666,7 +1667,8 @@ fn tenure(
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
     reported(&mut rig.started);
-    let noted = announced(base, ordinal, &record, workload_sha256);
+    let row = record.row(warm_reads_peak(&record, tenure.as_ref()));
+    let noted = announced_row(base, ordinal, row, workload_sha256);
     let parting = hand.looked();
     let served = tended(&mut rig, tenure, noted.is_ok(), |rig, tenure| {
         serve(
@@ -2681,21 +2683,28 @@ impl Deferred {
 /// the error stream. `Ok` is a made announcement and `Err` a refused one; each carries the diagnostics of its
 /// publications and its confirmation, which the caller prints with `Deferred::tell` once the driver has stopped
 /// and the device is handed back.
+#[cfg(test)]
 pub(crate) fn announced(
     base: &Base,
     ordinal: u64,
     record: &OpenRecord,
     workload_sha256: &str,
 ) -> Result<Deferred, Deferred> {
+    announced_row(base, ordinal, record.json(), workload_sha256)
+}
+
+pub(crate) fn announced_row(
+    base: &Base,
+    ordinal: u64,
+    row: serde_json::Value,
+    workload_sha256: &str,
+) -> Result<Deferred, Deferred> {
     let mut notes = Vec::new();
-    if !open_noted(base, ordinal, record, &mut put, &mut notes) {
+    if !open_noted(base, ordinal, row.clone(), &mut put, &mut notes) {
         return Err(Deferred(notes));
     }
     let dir = &base.state;
-    let open = (
-        record_name("open", ordinal),
-        open_record(base, ordinal, record),
-    );
+    let open = (record_name("open", ordinal), open_row(base, ordinal, row));
     let held = held_beside(dir, (&open.0, &open.1)).map_err(|why| Deferred(vec![why]))?;
     let within = within(&held);
     let published = (base, ordinal, workload_sha256);
