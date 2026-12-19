@@ -32,6 +32,7 @@
 
 use std::ffi::CString;
 use std::fs;
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -166,19 +167,21 @@ fn started_as(role: &str) -> bool {
 /// This process's role arguments: the words behind the first `--` of its
 /// command line. The harness reads them as filters. Under `--exact` a
 /// filter selects a case only where it is the case's whole name; without
-/// the word, each role argument would select every case whose name holds
-/// it, and those cases would run in the role's process and start
-/// supervisors of their own.
+/// the word, each role argument selects every case whose name holds it,
+/// to run in the role's process.
 ///
 /// Where the words ahead of the first `--` are other than `--exact`,
 /// `case` and `--nocapture`, `words` writes them to standard error and
 /// ends the process with status 101, which ends every case the start
-/// selected.
+/// selected. It writes to the stream itself: the harness captures what a
+/// case prints unless the start says `--nocapture`, and the exit drops
+/// what it captured.
 fn words(case: &str) -> Vec<String> {
     let mut words = std::env::args().skip(1);
     let selection: Vec<String> = words.by_ref().take_while(|word| word != "--").collect();
     if selection != ["--exact", case, "--nocapture"] {
-        eprintln!("a role's start selects its case alone: {selection:?}");
+        let told = format!("a role's start selects its case alone: {selection:?}\n");
+        let _ = std::io::stderr().write_all(told.as_bytes());
         std::process::exit(101);
     }
     words.collect()

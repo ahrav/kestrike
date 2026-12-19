@@ -410,6 +410,11 @@ fn request_parent_death(command: &mut Command) {
 /// - `first-word` starts a lane's text with another first word.
 #[test]
 fn a_start_that_breaks_a_check_of_the_stand_in_ends_ahead_of_the_controllers_work() {
+    let role = |selection: [&str; 4]| {
+        let mut role = Command::new(std::env::current_exe().unwrap());
+        role.args(selection).env(controller::ROLE, "controller");
+        role
+    };
     for (row, status, told) in [
         ("unrecorded", 101, "the record intent is unread"),
         ("unstarted", 101, "the record started is unread"),
@@ -423,11 +428,6 @@ fn a_start_that_breaks_a_check_of_the_stand_in_ends_ahead_of_the_controllers_wor
     ] {
         let case = Case::new(&format!("stand-in-refuses-{row}"));
         let run = started_run(&case);
-        let role = |selection: [&str; 4]| {
-            let mut role = Command::new(std::env::current_exe().unwrap());
-            role.args(selection).env(controller::ROLE, "controller");
-            role
-        };
         let mut start = Command::new("bash");
         start.arg(&case.lane).arg("hardware-lane");
         match row {
