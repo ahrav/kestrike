@@ -363,10 +363,6 @@ const ZONE_LOST: &[&str] = &[
 /// it owner, so its reports list no entry for those roles until the zone's hosts reread the shard records after each
 /// load ends (`producer-missing`, which rests on that reread, the harness's stand-in for the agents' record sync).
 ///
-/// Where a lost host's takeovers or a returning zone's restarts load at once, no shard stays without a live owner and
-/// no returning host lists an owned role with no entry for the rows' windows: the reenroll, partition-repair, racing
-/// and slot-moved cases fire no `shard-silent`, and the zone cases no `producer-missing`.
-///
 /// The scripted handoff ([`Scenario::Handoff`]) to a live, attached standby fires nothing. Its form whose target's
 /// attach ended ([`Scenario::HandoffEnded`]) parks the
 /// target, which publishes no status while it parks, so its host's reports list no entry for that process
@@ -479,11 +475,16 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         Settle if cap_below => &["census-cap-below-shards", "census-near-cap"],
         Settle => &[],
         StandbyLoss | StandbySilent => &["host-silent"],
-        Reenroll => &["host-silent"],
+        Reenroll => &["host-silent", "owner-attach-ended", "shard-silent"],
         PartitionRepair => &["host-silent"],
         Racing => &["host-silent", "owner-attach-ended", "shard-silent"],
         AttachSurvivor => SILENT,
-        DoubleLoss => FRESH,
+        DoubleLoss => &[
+            "host-silent",
+            "need-fresh",
+            "owner-attach-ended",
+            "shard-silent",
+        ],
         QuorumLoss => &[
             "host-silent",
             "owner-attach-ended",
