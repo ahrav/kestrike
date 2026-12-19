@@ -121,6 +121,24 @@ fn an_exit_0_with_a_clean_samples_file_passes_and_one_with_none_is_unknown() {
 }
 
 #[test]
+fn an_exit_0_with_a_fifo_in_the_samples_file_s_place_is_unknown_with_no_wait_for_a_writer() {
+    let scratch = Scratch::new("judged-fifo");
+    let made = Command::new("mkfifo")
+        .arg(scratch.0.join("cell-samples"))
+        .status();
+    assert!(made.expect("mkfifo starts").success());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let state = scratch.0.clone();
+    std::thread::spawn(move || sender.send(judged("r", &state, ExitStatus::from_raw(0))));
+    let ended = receiver.recv_timeout(Duration::from_secs(10));
+    let refusal = ended
+        .expect("the read ends with no writer")
+        .expect_err("a FIFO is refused");
+    assert!(refusal.contains("its outcome is unknown"), "{refusal}");
+    assert!(refusal.contains("no regular file"), "{refusal}");
+}
+
+#[test]
 #[should_panic(expected = "the measure run r exited")]
 fn a_measure_exit_other_than_0_fails_by_an_assertion_over_a_clean_file() {
     let scratch = Scratch::new("exited");

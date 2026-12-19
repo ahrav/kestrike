@@ -233,8 +233,20 @@ pub(crate) fn judged(name: &str, state: &Path, status: ExitStatus) -> Result<Sat
         state.display()
     );
     let samples = state.join("cell-samples");
-    let counted = fs::File::open(&samples)
-        .map_err(|error| samples::Fault::Read(error.to_string()))
+    let read = |error: std::io::Error| samples::Fault::Read(error.to_string());
+    let opened = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(custody::NONBLOCK)
+        .open(&samples)
+        .map_err(read)
+        .and_then(|file| {
+            if file.metadata().map_err(read)?.is_file() {
+                Ok(file)
+            } else {
+                Err(samples::Fault::Read("it is no regular file".to_owned()))
+            }
+        });
+    let counted = opened
         .and_then(|file| samples::saturation(BufReader::new(file)))
         .map_err(|fault| {
             format!(
