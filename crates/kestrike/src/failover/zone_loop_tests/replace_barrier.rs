@@ -372,30 +372,29 @@ fn flip_to_refuses_a_witness_whose_shard_or_receipt_version_moved_with_no_write(
     }
 }
 
+fn filled(cell: &Cell, volume: VolumeId, third: &mut u64) {
+    use crate::failover::records::MAX_EVENTS;
+    let mut other = reconciler_client(cell.store());
+    let read = other.read::<VolumeRecord>(Key::Volume(volume)).unwrap();
+    let mut full = read.value().clone();
+    full.events.retain(|event| event.kind != EventKind::Gone);
+    let era = full.events[0].era;
+    while full.events.len() < MAX_EVENTS {
+        full.push(EventKind::Attach, host(*third), era).unwrap();
+        full.events.last_mut().unwrap().instance = Some(instance(*third));
+        *third += 1;
+    }
+    if full != *read.value() {
+        other.replace(&read, full).unwrap();
+    }
+}
+
 #[test]
 fn a_flip_over_a_full_displaced_record_with_no_gone_entry_refuses_with_no_write() {
-    use crate::failover::records::MAX_EVENTS;
-    let (cell, lost) = flip_tick();
+    let (mut cell, lost) = flip_tick();
     let gate = StandbyGate::qualified();
-    let mut other = reconciler_client(cell.store());
-    let read = other
-        .read::<VolumeRecord>(Key::Volume(lost.active))
-        .unwrap();
-    let mut full = read.value().clone();
-    let era = full.events[0].era;
     let mut third = 900;
-    while full.events.len() < MAX_EVENTS {
-        full.push(EventKind::Attach, host(third), era).unwrap();
-        full.events.last_mut().unwrap().instance = Some(instance(third));
-        third += 1;
-    }
-    assert!(
-        !full
-            .events
-            .iter()
-            .any(|event| event.kind == EventKind::Gone)
-    );
-    other.replace(&read, full).unwrap();
+    filled(&cell, lost.active, &mut third);
     let record: ShardRecord = stored(cell.store(), Key::Shard(shard(1)));
     let mut peer = Reconciler::new(reconciler_client(cell.store()));
     let (target, named) = (Target::of(&record), record.spare.unwrap());
@@ -426,6 +425,17 @@ fn a_flip_over_a_full_displaced_record_with_no_gone_entry_refuses_with_no_write(
         "a full displaced record with no gone entry takes no unmarked flip"
     );
     assert_eq!(commits(&cell), before, "flip_to writes nothing");
+    let mut alarmed = false;
+    for _ in 0..400 {
+        filled(&cell, lost.active, &mut third);
+        let held = turn(&mut cell);
+        assert!(!flipped(&cell, &lost), "the full record holds the flip");
+        if verdict(&held) == Some(Verdict::Alarm(Reason::Fence)) {
+            alarmed = true;
+            break;
+        }
+    }
+    assert!(alarmed, "the held flip raises Fence past the fence's bound");
 }
 
 #[test]
