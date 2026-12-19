@@ -2046,8 +2046,7 @@ fn a_fresh_host_the_loop_designates_takes_the_retained_volume_over() {
     }
     let designated = shard_now(&store);
     assert_eq!((designated.owner, designated.standby), (a, Some(d)));
-    let shard = crate::storage::store_tests::shard();
-    let nomination = super::takeover_fence::nominating(shard, volume_id(), Some(S));
+    let nomination = super::takeover_fence::nominating(&designated, Some(S));
     for _ in 0..80 {
         let held: VolumeRecord = stored(&store, Key::Volume(volume_id()));
         if held.deposed(a).is_some() {

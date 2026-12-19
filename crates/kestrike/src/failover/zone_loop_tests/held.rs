@@ -124,7 +124,10 @@ fn a_live_owner_s_held_restart_reads_restart_held_at_either_bump_outcome() {
             host: read.owner,
         };
         let fenced = steps.iter().all(|step| *step == fence);
-        assert!(fenced, "bumps {bumps}: only the held owner's fence: {steps:?}");
+        assert!(
+            fenced,
+            "bumps {bumps}: only the held owner's fence: {steps:?}"
+        );
         assert!(!run.wrote, "bumps {bumps}: the blocker writes no store key");
     }
 }

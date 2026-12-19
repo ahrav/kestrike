@@ -315,6 +315,14 @@ impl<'a> Takeover<'a> {
         })
     }
 
+    /// `at_mark` accepts a matching-shard `witness` even at or after `witness.until_us`.
+    pub fn at_mark(restart: Restart<'a>, witness: &Revalidated) -> Option<Self> {
+        (witness.shard == restart.shard).then_some(Self {
+            restart,
+            target: witness.target,
+        })
+    }
+
     /// The step after `refused`: [`Next::Restart`] of this standby's volume when the refusal is [`Check::Restart`] or
     /// names a recovery tenure, and [`Next::Stop`] otherwise. A reread licenses no session: the restart mints one
     /// only from its own acknowledged bump.

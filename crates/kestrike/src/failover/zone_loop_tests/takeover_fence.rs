@@ -1,8 +1,11 @@
-use crate::failover::records::{EventKind, Host, VolumeId, VolumeRecord};
+use crate::failover::records::{EventKind, Host, ShardRecord, VolumeRecord};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
     Phase as OwnerPhase, RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, VolumeEntry,
+    held_tenure,
 };
+use crate::failover::retire::Target;
+use crate::storage::store::Key;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
 use crate::failover::zone_loop::config::FENCE_PERIODS;
 use crate::failover::zone_loop::evidence::{HostEvidence, InstanceState};
@@ -46,14 +49,24 @@ fn listed(cell: &Cell, host: Host) -> bool {
 
 /// The fixture models shard 1's standby nomination as a report of one refused takeover attempt.
 fn nomination(cell: &Cell, age_us: Option<u64>) -> VolumeEntry {
-    let record = cell.shard(1);
-    nominating(record.shard, record.active, age_us)
+    nominating(&cell.shard(1), age_us)
 }
 
-pub(super) fn nominating(shard: Shard, volume: VolumeId, age_us: Option<u64>) -> VolumeEntry {
+pub(super) fn nominating(record: &ShardRecord, age_us: Option<u64>) -> VolumeEntry {
+    nominating_at(record.shard, Target::of(record), record, age_us)
+}
+
+fn nominating_at(
+    shard: Shard,
+    target: Target,
+    record: &ShardRecord,
+    age_us: Option<u64>,
+) -> VolumeEntry {
+    let volume = record.active;
     VolumeEntry {
         shard,
         volume,
+        tenure: held_tenure(target),
         phase: Some(OwnerPhase::Standby),
         recovery: Recovery {
             kind: Some(RecoveryKind::Takeover),
@@ -443,6 +456,43 @@ fn an_attempt_past_the_silent_window_or_of_unknown_age_starts_no_fence() {
         }
         cell.clean();
     }
+}
+
+#[test]
+fn a_refused_attempt_at_the_owners_earlier_attempt_count_starts_no_fence_of_its_bumped_record() {
+    let (mut cell, owner) = fenced_cell();
+    let standby = cell.shard(1).standby.unwrap();
+    let earlier = Target::of(&cell.shard(1));
+    let mut client = super::actuate::owner(cell.store());
+    let read = client.read::<ShardRecord>(Key::Shard(cell.shard(1).shard)).unwrap();
+    client.bump(&read).unwrap();
+    let bumped = cell.shard(1);
+    assert_eq!(
+        (bumped.owner, bumped.attempts, bumped.standby),
+        (owner, earlier.attempts + 1, Some(standby))
+    );
+    for (target, fences) in [(earlier, false), (Target::of(&bumped), true)] {
+        let entry = nominating_at(bumped.shard, target, &bumped, FRESH_US);
+        let mut outcomes = Vec::new();
+        for _ in 0..40 {
+            let survey = cell.survey_of(|number| match number == standby.get() {
+                true => vec![entry],
+                false => Vec::new(),
+            });
+            outcomes.extend(cell.actuate(&survey));
+            cell.after_actuate();
+        }
+        assert_eq!(
+            outcomes.iter().any(advanced_end(owner)),
+            fences,
+            "{target:?}: {outcomes:?}"
+        );
+        if !fences {
+            assert!(!outcomes.iter().any(owner_step(owner)), "{outcomes:?}");
+            assert!(cell.volume(1).live(owner).is_some());
+        }
+    }
+    cell.clean();
 }
 
 #[test]

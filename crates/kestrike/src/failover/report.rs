@@ -48,6 +48,9 @@
 //!   incarnation and can equal the earlier session's tenure that set `E`, and every other field but its role, phase,
 //!   exit label and recovery part reads null or unavailable, so the entry adds to no counter series. The decoder
 //!   refuses an entry of phase held beside that recovery part and a tenure in any other shape (HELD-RESTART-SHAPE).
+//! - WAITING-TARGET: a waiting standby's entry whose last attempt is a takeover carries the [`held_tenure`] of the
+//!   takeover's target `(g, owner, E)` as its tenure ([`VolumeEntry::waiting_takeover`]). That tenure is the
+//!   predecessor's, the session the takeover would preempt.
 //! - A restart held on a bump that returned `Refusal::Unsent` reports a diagnostic entry with store class
 //!   `refused` ([`VolumeEntry::held_unsent`]), and the decoder applies HELD-RESTART-SHAPE to it.
 //! - `report_age_us` is the authority's Report age on its serving clock. `checkpoint_age_us` counts from this owner
@@ -656,7 +659,8 @@ pub struct VolumeEntry {
     /// the owner nor the replacement role.
     pub role: Option<RecordedRole>,
     /// The `(g, a)` of the tenure's session; for a held restart's diagnostic entry ([`VolumeEntry::held_restart`]),
-    /// the [`held_tenure`] of the record the restart read.
+    /// the [`held_tenure`] of the record the restart read; for a waiting standby's takeover entry
+    /// ([`VolumeEntry::waiting_takeover`]), the [`held_tenure`] of its takeover's target.
     pub tenure: Option<(ShardGeneration, ActivatedEpoch)>,
     /// The state of the volume's last read record.
     pub volume_state: Option<VolumeState>,
@@ -1463,6 +1467,19 @@ impl VolumeEntry {
     pub fn fell_back(&self) -> Option<FellBack> {
         let (refusal, cause) = (self.load_refusal?, self.load_cause?);
         (self.metadata == Some(Metadata::Open)).then_some(FellBack { refusal, cause })
+    }
+
+    /// Returns `true` when `tenure` identifies a waiting standby's takeover target (WAITING-TARGET).
+    pub fn waiting_takeover(&self) -> bool {
+        let activated = self.tenure.is_some_and(|(_, epoch)| epoch.is_activated());
+        let waiting = matches!(
+            self.role,
+            Some(RecordedRole::Standby | RecordedRole::Unrecorded)
+        ) && matches!(self.phase, None | Some(Phase::Standby));
+        activated
+            && waiting
+            && self.serving.is_none()
+            && self.recovery.kind == Some(RecoveryKind::Takeover)
     }
 
     /// Whether this is the final entry of a bring-up held on a refused warm load (HELD-LOAD): role `Owner`, a tenure
