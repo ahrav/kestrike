@@ -88,6 +88,22 @@
 //! in_flight_units` reaches `low_units` and `free_slots + in_flight`
 //! reaches `min_free_slots`.
 //!
+//! Refill. [`Storage::set_refill_units`] sets a quantum `Q` of units, zero
+//! until it is called. With `Q` positive, a headroom stage that reads the
+//! units rule short while no refill is owed starts one of `Q` units, and
+//! each committed eviction pays its victim's units toward it. While units
+//! are owed and the domain has a member, a later headroom stage selects a
+//! victim whether or not its read is short, so the evictions of one refill
+//! hold at least `Q` units and the stages after it decide from their own
+//! read again: the order point `low_units` and the order quantity `Q` of a
+//! reorder policy. A refill's victims are in flight like any other, so with
+//! `Q` positive the in-flight units can pass the watermark's bound by `Q`.
+//! A refill whose victim does not fit the retired allowance keeps its debt
+//! and leaves the stage done; a domain without a member drops the debt, and
+//! so does a funded selection that chose no victim while the read was not
+//! short, since every member it saw was held. With `Q` zero no refill
+//! starts and every stage decides from its own read alone.
+//!
 //! The escrow and in-flight terms count raw units. The placements of a live
 //! builder's escrow lower the placeable units by at most `c - 1` more than
 //! the escrow, and the return of an in-flight victim raises them by at
@@ -206,7 +222,8 @@ impl MaintainStage {
 }
 
 /// The persistent stage cursors and the root gate, outside every mapping,
-/// written only under that gate. A call ends its hold through the guard's
+/// written only under that gate, apart from the refill quantum, which the
+/// owner sets. A call ends its hold through the guard's
 /// release alone, so the guard drops only when a stage panics, and the
 /// gate's kind makes that drop poison it also in a call made by a thread
 /// that was already unwinding.
@@ -228,6 +245,12 @@ pub(super) struct MaintainCursor {
     /// short resets it. Headroom keeps `more_work` set while the run is
     /// shorter than two passes over the domain's members.
     refused_commits: AtomicUsize,
+    /// The refill quantum `Q` in units, zero for none. The owner sets it
+    /// through [`Storage::set_refill_units`]; a headroom stage loads it once.
+    refill_units: AtomicU64,
+    /// Units the running refill still owes, zero when none runs. Written by
+    /// the headroom stage alone, under the root gate.
+    refill_owed: AtomicU64,
     /// Saturating totals over every call; they decide nothing.
     pub(super) evicted: AtomicU64,
     pub(super) expired: AtomicU64,
@@ -244,6 +267,8 @@ impl MaintainCursor {
             clean_cover: AtomicUsize::new(0),
             certify_stalled: std::sync::atomic::AtomicBool::new(false),
             refused_commits: AtomicUsize::new(0),
+            refill_units: AtomicU64::new(0),
+            refill_owed: AtomicU64::new(0),
             evicted: AtomicU64::new(0),
             expired: AtomicU64::new(0),
             short_stages: AtomicU64::new(0),
@@ -702,6 +727,18 @@ impl<P: Platform> Storage<P> {
             .expect("validation bounds every stage minimum below usize::MAX")
     }
 
+    /// Sets the headroom refill quantum to `units` units; zero, the value
+    /// every storage starts with, ends refills once the running one is
+    /// paid. See the module documentation's refill rule.
+    pub fn set_refill_units(&self, units: u64) {
+        self.maintain.refill_units.store(units, Ordering::Relaxed);
+    }
+
+    /// Units the running headroom refill still owes, zero when none runs.
+    pub fn refill_owed(&self) -> u64 {
+        self.maintain.refill_owed.load(Ordering::Relaxed)
+    }
+
     /// Victims evicted, residents expired, short headroom stages and the
     /// evicted victims' units over every call, saturating.
     pub fn maintain_totals(&self) -> MaintainTotals {
@@ -993,14 +1030,20 @@ impl<P: Platform> Storage<P> {
         // slot freed before the hold is counted before a victim is chosen,
         // and a busy gate costs the attempt alone.
         let mut short = false;
+        // A refill that still owes units selects whatever the read says,
+        // and only a short units rule starts one.
+        let owed = self.maintain.refill_owed.load(Ordering::Relaxed);
+        let mut units_short = false;
         let evicted = match self.evict_step(budget, |tables, budget| {
             budget
                 .debit(WorkKind::Comparison)
                 .expect("the stage minimum covered the predicate read");
             let read = self.read_domain(tables, marks);
             short = read.short();
+            units_short = read.members > 0 && read.units_short();
+            let owing = owed > 0 && read.members > 0;
             report.domain = Some(read);
-            short
+            short || owing
         }) {
             Ok(evicted) => evicted,
             Err(EvictError::Gate(error)) => {
@@ -1033,6 +1076,27 @@ impl<P: Platform> Storage<P> {
             report.blocked_by_readers_or_io = true;
         }
         let members = domain.members;
+        // The refill's account: a short units rule with nothing owed starts
+        // one, a committed victim pays its units, and a domain without a
+        // member, or a funded selection that chose no victim while the read
+        // was not short, drops the debt.
+        let mut owing = if owed == 0 && units_short {
+            self.maintain.refill_units.load(Ordering::Relaxed)
+        } else {
+            owed
+        };
+        if matches!(evicted.commit, Some(Commit::Evicted { .. })) {
+            owing = owing.saturating_sub(evicted.units as u64);
+        }
+        if members == 0
+            || (!short
+                && evicted.commit.is_none()
+                && !evicted.budget_exhausted
+                && !evicted.beyond_allowance)
+        {
+            owing = 0;
+        }
+        self.maintain.refill_owed.store(owing, Ordering::Relaxed);
         // The hold applied any pending mark before the predicate, so its
         // count is tallied whether or not a victim was chosen.
         report.headroom.visited = evicted.visited;
@@ -1050,6 +1114,9 @@ impl<P: Platform> Storage<P> {
         if !short {
             refused.store(0, Ordering::Relaxed);
             report.headroom.done = true;
+            // A refill's next victim is a later call's, unless only returns
+            // of retired extents make room for it.
+            report.more_work |= owing > 0 && !evicted.beyond_allowance;
             return;
         }
         if evicted.beyond_allowance {
