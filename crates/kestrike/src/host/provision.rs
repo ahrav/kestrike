@@ -1171,7 +1171,9 @@ impl LabProvision {
 
     /// A lab cycle's reset under `lock`, the owner lock of the state directory whose places were admitted:
     /// the store's records, their watermark and the volume's local records go, the host's identity stays, and
-    /// nothing is seeded, as [`emptied`] states it. The admitted places stood outside the store directory at
+    /// nothing is seeded, as [`emptied`] states it; over a store with no shard record whose next open is
+    /// refused for an entry the reset would remove ahead of the local records, the reset refuses instead
+    /// and removes nothing. The admitted places stood outside the store directory at
     /// the admission, so the reset removes neither the configuration nor its key file while the paths stay as
     /// they were admitted (PLACES-BEFORE-LOCK). The places are judged once, at the admission: the state
     /// directory is held to the lock, through the descriptor the provision holds of it, and the store

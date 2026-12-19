@@ -984,8 +984,12 @@ fn local_record(name: &std::ffi::OsStr) -> bool {
 /// a lost log, which the client refuses to open over whatever the watermark held, so that last entry guards
 /// every cut ahead of it. Where the shard record's name links nothing and the watermark's resolves, the
 /// watermark's entry goes last. A watermark that holds the shard's mark is one the next open refuses, as
-/// it did before the reset, and it stands until the reset's end. One that holds no mark guards nothing: the
-/// next open takes such a store for a first run, before the reset and behind any cut of it alike. Where
+/// it did before the reset, and so is one that does not load; either stands until the reset's end. One that
+/// loads and holds no mark keeps no refusal of its own: the next open takes such a store for a first run,
+/// before the reset and behind a cut of it alike, where it refused the store for no other entry. A refusal
+/// that rests on another entry, a second name of the watermark's file or a first coverage page the create
+/// of the shard refuses, is none this order keeps, since it removes that entry ahead of the watermark: over
+/// such a store [`emptied`] refuses the plan ahead of its first removal ([`unguarded`]). Where
 /// neither name resolves, no entry guards anything and the entries keep the order they were listed in. Every
 /// other entry goes between the first and the last, a file under another ASCII case of either name among
 /// them: on a directory that does not fold case such a file is a stray that no open reads, and on one that
@@ -1044,6 +1048,91 @@ fn reset_order(
     Ok(())
 }
 
+/// The refusal of a reset's plan over a store with no shard record, ahead of its first removal. With no
+/// shard record the store's last entry is the watermark, which stands until the local records are gone and
+/// so keeps every refusal of the next open that rests on the watermark's own file: one that holds the
+/// absent shard's mark, and one that does not load. Two refusals of the next open rest on another entry,
+/// which the plan removes ahead of the local records or among them: a second name of the watermark's file,
+/// in the store directory or under a local record's name, for which the client refuses to open over the
+/// watermark; and a first coverage page that the session's create of the shard refuses, which is one the
+/// store does not load, its owner, its mode and its link count among what the load reads, or one that is
+/// not empty at its first version. A reset that stopped behind the removal of such an entry would leave a
+/// store that the next open takes for a first run, beside the local records the reset had not reached. So
+/// the plan is refused where it would remove the only reason of such a refusal:
+///
+/// - an entry the plan removes is the watermark's file under a second name, whatever the watermark holds:
+///   an entry of `stored`, the store directory's listed names with the device and inode of each, other than
+///   the one under the watermark's exact name, or one of `recorded`, the local records with theirs;
+/// - or the watermark keeps no refusal of its own, since none stands or the one that stands has no name
+///   beside its own, loads and holds no mark of the shard, and the first coverage page is one the create
+///   refuses.
+///
+/// The look reads and writes nothing: it seeds no watermark, runs no open of a client and creates or bumps
+/// no record. The page is judged as the store's load and the client's check of a page it finds judge it,
+/// through `store`; `watermark` is the device and inode the watermark's name resolved to.
+///
+/// # Errors
+///
+/// As a line for the operator, with nothing removed: the entry the open refuses the store for, and the
+/// step that lets a reset run.
+#[cfg(any(test, kestrike_lab))]
+fn unguarded(
+    store: &LocalStore,
+    watermark: Option<(u64, u64)>,
+    stored: (&[String], &[(u64, u64)]),
+    recorded: &[(std::ffi::OsString, (u64, u64))],
+) -> Result<(), String> {
+    use crate::failover::records::{CoveragePage, Record};
+    let stopped = "a reset that stopped behind its removal would leave a store the next open takes for a first run beside the volume's local records, so nothing is removed";
+    let second = watermark.and_then(|file| {
+        let (names, listed) = stored;
+        let stored = (names.iter().zip(listed))
+            .find(|(name, entry)| **entry == file && name.as_str() != "watermark")
+            .map(|(name, _)| format!("the entry {name:?} of the store directory"));
+        let record = (recorded.iter())
+            .find(|(_, entry)| *entry == file)
+            .map(|(name, _)| format!("the entry {name:?} of the state directory"));
+        stored.or(record)
+    });
+    if let Some(second) = second {
+        return Err(format!(
+            "soak store: with no shard record the next open refuses this store for {second}, a second name of the watermark's file; {stopped}: remove the watermark's other names, which `find -samefile` lists on its mount, and run the reset again"
+        ));
+    }
+    let shard = Shard::new(SHARD).expect("nonzero shard");
+    // Whether the watermark's own file keeps a refusal to the reset's end: a name of it outside what the
+    // plan removes, a file that does not load, or the absent shard's mark.
+    let kept = watermark.is_some_and(|_| {
+        let linked = std::fs::symlink_metadata(store.dir.at("watermark"));
+        let loaded = HeldLog::in_dir(&store.dir).and_then(|log| log.load());
+        linked.is_ok_and(|watermark| watermark.nlink() > 1)
+            || match loaded {
+                Ok(mark) => mark.shard_mark(shard).is_some(),
+                Err(error) => error.kind() != io::ErrorKind::NotFound,
+            }
+    });
+    if kept {
+        return Ok(());
+    }
+    let path = store.path(&Key::Page(shard, 0));
+    let refused = match store.load(&path) {
+        Ok(None) => return Ok(()),
+        Ok(Some(Item { version, value })) => {
+            let empty =
+                CoveragePage::decode(&value).is_ok_and(|page| page == CoveragePage::default());
+            if version == Version::FIRST && empty {
+                return Ok(());
+            }
+            "it is no empty page at its first version".to_owned()
+        }
+        Err(error) => format!("the store does not load it: {error}"),
+    };
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    Err(format!(
+        "soak store: with no shard record the next open refuses this store for its first coverage page {name:?}, which the create of the shard does not take ({refused}); {stopped}: remove that page, with no owner started over the store meanwhile, and run the reset again"
+    ))
+}
+
 /// Empties the volume's records under the locked state directory, for the start of a lab cycle. In order,
 /// behind the sync of the state directory that [`store_dir`] makes: a look at each of the two names the next
 /// open reads, the shard record's and the watermark's, in the store directory, by which [`reset_order`]
@@ -1056,10 +1145,18 @@ fn reset_order(
 /// run removed, so a reset over an empty store directory reaches the sync an earlier one stopped ahead of.
 /// Where the store's shard record stands it is that last entry, and a reset that stopped ahead of it leaves
 /// a store the next open refuses, until a reset completes. Where no shard record stands the last entry is
-/// the watermark: one that holds the shard's mark is refused by the next open as it was before the reset,
-/// and one that holds no mark, or a store with no watermark, is taken for a first run, before the reset and
-/// behind any cut of it alike: the last entry then guards
-/// nothing, and the reset makes no open take what it refused before. Which entry is the shard record or the
+/// the watermark, which keeps the refusals of the next open that rest on its own file: one that holds the
+/// shard's mark, and one that does not load, are refused by the next open as they were before the reset,
+/// behind every cut. One that loads and holds no mark, or a store with no watermark, keeps no refusal of
+/// its own: the next open takes such a store for a first run, before the reset and behind a cut of it alike,
+/// where it refused the store for no other entry. Where it refused the store for another entry, a second
+/// name of the watermark's file in the store directory or among the local records, or a first coverage
+/// page that the create of the shard refuses, the reset's order would remove that entry ahead of the
+/// local records or among them, and a reset that stopped behind it would leave a store the open takes for
+/// a first run beside the local records it had not reached: over such a store the reset reads, ahead of its
+/// first removal, whether its plan would remove the only reason of that refusal, and where it would it
+/// refuses and removes nothing ([`unguarded`]), with a line that names the entry and the step that lets a
+/// reset run. Which entry is the shard record or the
 /// watermark is told as the open tells it, by the exact name: the reset looks each name up through the held
 /// store directory with no link followed, and the entry that stands last is the listed one with the device
 /// and inode that look read, so a file under another ASCII case of a record's name, which no open reads on a
@@ -1094,7 +1191,9 @@ fn reset_order(
 /// nothing removed, the listing's error and an entry of the store directory that cannot be read, is no
 /// regular file or is a file of `kept`, and then the same of the state directory's listing and of its local records; then,
 /// still with nothing removed, a look at the shard record's name or at the watermark's that fails otherwise
-/// than by finding nothing, and the two refusals of [`reset_order`]; then the
+/// than by finding nothing, over a store with no shard record the refusal of a plan that would remove the
+/// only reason for which the next open refuses the store ([`unguarded`]), and the two refusals of
+/// [`reset_order`]; then the
 /// first error of a removal or of a directory's sync, with the entries behind it in
 /// place, which a further reset removes; and an authority record's name that still links an entry, or that
 /// cannot be read, behind the record's removal, with what was retained for the record and the store's last
@@ -1109,7 +1208,7 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
         let entry = (entry.dev(), entry.ino());
         (kept.iter()).find_map(|(file, what)| (*file == entry).then_some(*what))
     };
-    let (dir, _) = store_dir(lock)?;
+    let (dir, owner) = store_dir(lock)?;
     let mut names = dir.names().map_err(|error| {
         format!("soak store: the store directory cannot be listed, and nothing is removed: {error}")
     })?;
@@ -1142,6 +1241,9 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
         )
     })?;
     local.retain(|name| local_record(name));
+    // Each local record with its device and inode, by which a second name of the watermark's file among
+    // them is told.
+    let mut recorded = Vec::with_capacity(local.len());
     for name in &local {
         let entry = state.link_metadata(name).map_err(|error| {
             format!(
@@ -1158,6 +1260,7 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
                 "local records: the entry {name:?} of the state directory is {what} under another name, which a reset keeps; nothing is removed"
             ));
         }
+        recorded.push((name.clone(), (entry.dev(), entry.ino())));
     }
     // The authority record and its staging entry, and what was retained for the record.
     let (records, retained): (Vec<_>, Vec<_>) =
@@ -1174,7 +1277,15 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
         )),
     };
     let shard = resolved(&format!("shard-{SHARD}"))?;
-    reset_order(&mut names, &listed, shard, resolved("watermark")?)?;
+    let watermark = resolved("watermark")?;
+    if shard.is_none() {
+        let store = LocalStore {
+            dir: dir.clone(),
+            owner,
+        };
+        unguarded(&store, watermark, (&names[..], &listed[..]), &recorded)?;
+    }
+    reset_order(&mut names, &listed, shard, watermark)?;
     // The sync of the store directory, named through an entry of it.
     let synced = || {
         Mappings::sync_directory_of(&dir.at("watermark")).map_err(|error| {

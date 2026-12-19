@@ -122,7 +122,13 @@ directory by its path behind the admission, so a move of it by the same user or 
 is not seen; where its admission read a store directory, `reset` compares the directory under the store's
 name with it once, ahead of its first removal, and refuses another one with nothing removed; the admitted
 store directory is held open from the admission through the reset, so a directory made under the name
-behind the admitted one's removal is another one, whatever inode number the file system gives it. `reset` also
+behind the admitted one's removal is another one, whatever inode number the file system gives it. Over a
+store that holds no shard record, `reset` reads, before its first removal, whether its removals would take
+away the only reason for which the next open refuses the store: a second name of the watermark's file, in
+the store directory or among the local records, or a first coverage page that the create of the shard
+refuses. Where they would, it ends with status 1 and removes nothing, and its line names the entry and the
+step that lets a reset run; a reset that stopped behind such an entry's removal would otherwise leave a store
+the open takes for a first run beside the volume's local records. `reset` also
 compares each entry it is about to remove, in the store directory and among the local records, with the
 configuration and the key file by device and inode, and removes nothing where an entry is one of them under
 another name, as a hard link or a file system's second spelling gives one; a key file that does not stand at
