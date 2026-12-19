@@ -10,7 +10,7 @@ pub(super) const LOSS_FENCE_LIVE_ACTIONS: &[&str] = &["Witness", "Wait", "Bar", 
                            "Elapse", "End", "Hold", "Relist", "Evidence", "Tick", "Leave"];
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_LIVE: &[(&str, &str)] = &[("Loops", "{1}"), ("Settle", "0"), ("MaxTime", "0"), ("Binders", "0"),
-                         ("Ends", "1"), ("Turns", "1"), ("Alarms", "1")];
+                         ("Ends", "1"), ("Turns", "1"), ("Alarms", "1"), ("Floor", "0")];
 
 pub(super) fn loss_fence(
     name: &str,
@@ -56,7 +56,7 @@ pub(super) fn cases() -> Vec<Case> {
     let write_back = ("       THEN /\\ bph' = \"sent\"\n            /\\ ShardWritten(None)\n",
                       "       THEN /\\ bph' = \"sent\"\n            /\\ UNCHANGED << cur, pkCur, bcur >>\n");
     let after_return = ("    /\\ due' = [due EXCEPT ![l] = due[l] \\/ sent[l]]\n", "    /\\ due' = due\n");
-    let mutations: [(&str, &str, &str, (&str, &str)); 6] = [
+    let mutations: [(&str, &str, &str, (&str, &str)); 7] = [
         ("binder-without-write-back", "FlipUnreachable", "BLand", write_back),
         ("binder-commits-beside-flip", "BinderOrFlip", "Land", write_back),
         ("detach-without-barrier", "FlipUnreachable", "Land",
@@ -65,6 +65,8 @@ pub(super) fn cases() -> Vec<Case> {
         ("return-without-barrier", "FlipBehindDetaches", "Land", after_return),
         ("origin-ignores-moved-version", "FlipBehindDetaches", "Land",
          ("IF moved THEN Max(Stamped(l), now) ELSE Stamped(l)]", "Stamped(l)]")),
+        ("fresh-fence-without-floor", "FlipBehindDetaches", "Land",
+         ("Made(l) == IF held[l] THEN origin[l] ELSE Max(origin[l], now + Floor)", "Made(l) == origin[l]")),
         ("barrier-skips-receipt", "DetachUnheld", "Detach",
          ("BarReceipt(l) == cur[l] /\\ rcur[l] /\\ ~rheld", "BarReceipt(l) == cur[l]")),
     ];
