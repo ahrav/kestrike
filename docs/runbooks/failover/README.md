@@ -426,7 +426,9 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
 
 - Hold the zone's directory lock `{directory_lock}` for the whole edit, so two
   operators never edit one zone's file at once.
-- Target proof: the latest `status.json` comes from a tick whose `observed_at_us`
+- Target proof: a document arrives while the lock is held, since `status.json`
+  stays after the service stops and alone does not show that the unit runs.
+  That latest `status.json` comes from a tick whose `observed_at_us`
   is later than the file's last modification, its `directory_version` equals the
   file's `version`, no shard reads `Unobserved` with source `Succession` or
   `Directory`, and the change from the current file holds only this step's edit
@@ -435,10 +437,19 @@ Several procedures change the fleet directory file `{directory_file}` (a host's
 - Write the new file with mode 0600, owned by `{reconciler_user}`, read it back
   and compare it with the current file, then rename it over the old one
   ([the reconciler guide](../../agents/reconciler.md#directory-file)).
-- Expected result: the next document reads the new `directory_version`. A file
-  the loop refuses leaves the shards `Unobserved` with source `Succession` (a
-  succession refusal) or `Directory` (a failed check), and the journal names the
-  check; restore the previous content at a version above both and stop.
+- Expected result: the first document of a tick that started after the rename
+  reads the new `directory_version`. A tick in flight at the rename read the old
+  file, so its document reads the old version; where a tick takes longer than
+  `tick_us`, that document is the next one, and the one that reads the edit
+  follows a whole tick behind it. A file the loop refuses leaves the shards
+  `Unobserved` with source `Succession` (a succession refusal) or `Directory`
+  (a failed check), and the journal names the check; restore the previous
+  content at a version above both and stop. Until a document of a tick that
+  started after the rename arrives, the file is neither admitted nor refused:
+  keep the lock and the file as they stand and read the unit's state by
+  [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service).
+  A restoration renamed behind a tick that admitted an added or a retired host
+  is itself refused (`Departed`, `Unretired`).
 
 ## Production reach on this tree
 
