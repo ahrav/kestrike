@@ -1538,8 +1538,18 @@ fn a_device_hold_on_both_sides_of_a_takeover_plans_no_standby() {
 fn a_predecessor_s_device_hold_behind_the_fence_s_mark_keeps_the_guard_while_the_successor_holds() {
     let fenced = |predecessor: bool| {
         let mut scene = guard_scene(true, predecessor);
-        let active = scene.shards[0].active.clone();
-        scene.shards[0].active = crate::failover::takeover::tests::marked_for(active, host(12));
+        let active = &mut scene.shards[0].active;
+        let (seq, _) = active.latest(host(12)).expect("host 12's entry");
+        let entry = active.events.iter_mut().find(|event| event.seq == seq);
+        let entry = entry.expect("host 12's entry");
+        entry.kind = EventKind::Ended;
+        entry.instance = entry
+            .instance
+            .or(Some(crate::failover::takeover::tests::instance_of(host(
+                12,
+            ))));
+        let era = entry.era;
+        active.push(EventKind::Detach, host(12), era).unwrap();
         let active = &scene.shards[0].active;
         assert_eq!(
             active.live(host(12)),
