@@ -1,7 +1,8 @@
 //! The cases on the bound volume. Each attaches its drivers, runs the trials of its form through the steps of
 //! `session` and `issue`, writes its record's end and its `RESULT`, ends every driver through the shared proven
 //! stop, and only then reports its status. Behind each trial the issuer records, it hands the holder its word,
-//! and the holder's loop starts a trial behind its first, and goes on to its stop behind its last, only behind
+//! and fences no further trial behind a word it did not hand. The holder's loop starts a trial behind its
+//! first, and goes on to its stop behind its last, only behind
 //! that word or the end of its look for it. The holder quiesces its table
 //! through `session` ahead of its record's
 //! end, so that its last trial holds each terminal the stop returns; a quiesce that stays unproven within the
@@ -147,7 +148,7 @@ fn finish(env: Environment, guard: AbortOnUnwind, clean: bool) {
     drop(guard);
     assert!(
         clean,
-        "the side ends with a landing, a failure, a refused line or a word of the issuer that did not come"
+        "the side ends with a landing, a failure, a refused line or a word that did not come or was not handed"
     );
 }
 

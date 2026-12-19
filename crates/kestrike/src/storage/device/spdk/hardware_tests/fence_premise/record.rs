@@ -33,8 +33,9 @@
 //! issuer's word whole, the name of the file it stood in and both clocks, and behind its last trial's line a
 //! `word_ahead_of_stop` line of the same members, which names that last trial and admits none; or, where no
 //! such word came, one `unadmitted` line with the trial the holder did not start and why, behind the last trial
-//! the one past the plan's last. An `unadmitted` line ends the side's trials, and the side then ends at a
-//! status other than 0.
+//! the one past the plan's last. An issuer's record holds an `unadmitted` line where it handed no word on a
+//! trial that is not the last: the trial it does not fence, and why. An `unadmitted` line ends the side's
+//! trials, and the side then ends at a status other than 0.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -405,9 +406,11 @@ impl Record {
         self.append(&json!({"word_ahead_of_stop": line}));
     }
 
-    /// Writes the holder's `unadmitted` line, synced: `trial` is not started, and why, at `clocks`. Behind the
-    /// run's last trial `trial` is the one past the plan's last, and the line says that no word of the issuer
-    /// came ahead of the holder's stop. The side then ends at a status other than 0.
+    /// Writes a side's `unadmitted` line, synced: `trial` is not started, and why, at `clocks`. A holder writes
+    /// it where no word of the issuer came: behind the run's last trial `trial` is the one past the plan's last,
+    /// and the line says that no word came ahead of the holder's stop. An issuer writes it where it handed no
+    /// word on the trial before `trial`, which it then does not fence. The side then ends at a status other
+    /// than 0.
     pub(super) fn unadmitted(&mut self, trial: u32, why: &str, clocks: &Value) {
         self.unadmitted = true;
         let line = json!({"clocks": clocks, "trial": trial, "why": why});

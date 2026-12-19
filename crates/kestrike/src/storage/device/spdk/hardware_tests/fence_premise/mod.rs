@@ -108,7 +108,10 @@
 //! record takes a `word_ahead_of_stop` line, and without one an `unadmitted` line that names the trial past the
 //! plan's last, behind which the holder still takes its stop and its side ends at a status other than 0. A
 //! trial whose last image holds no stamp of the trial, as one whose fence met the holder ahead of its first
-//! served write, has no word, and the issuer's record says why in its `handoff` line. Both sides' lines hold
+//! served write, has no word, and the issuer's record says why in its `handoff` line. Behind a word it did not
+//! hand on a trial that is not the last, the issuer fences no further trial, since the holder would start none:
+//! its record takes an `unadmitted` line with the trial it does not fence, it takes its closing scans, and its
+//! side ends at a status other than 0. Both sides' lines hold
 //! both clocks, so the time from the word's save to the holder's admission reads from the two records.
 //!
 //! The issuer starts first: it waits the window and a minute for the holder's pair to hold, and behind its

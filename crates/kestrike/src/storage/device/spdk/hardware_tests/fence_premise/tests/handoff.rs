@@ -113,7 +113,7 @@ fn ran(margin: u64, spoil: impl Fn(&Rig, &Side<'_>, u32)) -> Ran {
             .expect("each trial hands the issuer's driver back");
         // SAFETY: as for `fenced` in the fencing cases; no read of these runs' scans fails, so the double and the rig's controls hold no read of a failed scan.
         let (released, trial) = unsafe { fence(side, driver, &rig.arenas[1], *next, pair(1)) };
-        let word = recorded(side, &trial);
+        let (word, _) = recorded(side, &trial);
         if let Release::Driver(driver) = released {
             *disk = Some(driver);
         }
@@ -359,7 +359,7 @@ fn the_holders_stop_follows_the_issuers_word_where_its_fence_ended_late() {
         // SAFETY: as for `fenced` in the fencing cases; no read of this run's scans fails, and the case calls
         // neither the double nor the rig's controls of the issuer's device again.
         let (_, trial) = unsafe { fence(side, driver, &rig.arenas[1], 0, pair(1)) };
-        assert_eq!(recorded(side, &trial), Word::Counted);
+        assert_eq!(recorded(side, &trial), (Word::Counted, true));
     };
     let paired = Paired {
         clock: &rig.pace,
@@ -643,7 +643,7 @@ fn the_holder_starts_no_trial_behind_an_admitted_line_its_record_refused() {
 }
 
 /// One block stamped for `trial` in the other keys' form by the run of `nonce`, as the volume's block `block`.
-fn stamped(nonce: u64, trial: u32, block: u64) -> Vec<u8> {
+pub(super) fn stamped(nonce: u64, trial: u32, block: u64) -> Vec<u8> {
     let stamp = Stamp {
         form: Form::OtherKeys,
         nonce,
@@ -675,7 +675,8 @@ fn a_word_lists_the_runs_whose_stamps_of_the_trial_the_last_image_holds_and_none
             device.write_device(6 * BLOCK, &stamped(0xbad, 5, 6));
         }
         let (_, trial) = fenced(&rig, &mut issuing, issuer, 0);
-        assert_eq!(recorded(&mut issuing, &trial), Word::Counted);
+        let handed = (Word::Counted, listed.is_some());
+        assert_eq!(recorded(&mut issuing, &trial), handed);
         let (_, lines) = rig.record("issuer");
         let [_, _, handed] = lines.as_slice() else {
             panic!("a header, a trial and its handoff line: {lines:?}");
@@ -714,7 +715,7 @@ fn a_word_is_saved_only_where_nothing_stands_at_its_name() {
     let standing = Handoff::file_name(issuing.nonce, 0);
     std::fs::write(rig.dir.join(&standing), "another file\n").unwrap();
     let (_, trial) = fenced(&rig, &mut issuing, issuer, 0);
-    assert_eq!(recorded(&mut issuing, &trial), Word::Counted);
+    assert_eq!(recorded(&mut issuing, &trial), (Word::Counted, false));
     let line = &rig.record("issuer").1[2]["handoff"];
     let unsaved = "the word's file was not saved: AlreadyExists";
     assert_eq!(
@@ -891,7 +892,7 @@ fn an_issuer_whose_record_refused_its_trials_line_hands_no_word() {
     device.write_device(5 * BLOCK, &stamped(0x5eed, 0, 5));
     let (_, trial) = fenced(&rig, &mut issuing, issuer, 0);
     rig.lines.1.set(Some("TRIAL"));
-    assert_eq!(recorded(&mut issuing, &trial), Word::Counted);
+    assert_eq!(recorded(&mut issuing, &trial), (Word::Counted, false));
     assert!(issuing.record.refused().is_some(), "the output's refusal");
     let (text, lines) = rig.record("issuer");
     assert_eq!(lines.len(), 2, "a header and the trial's line: {text}");

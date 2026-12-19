@@ -240,11 +240,11 @@ pub(super) unsafe fn watch<D: Disk>(
 /// back, is recorded with the word withheld and why. The word's file takes its name, where the holder's side
 /// looks for it, only behind the record's synced `handoff` line; a hand-off that fails at that line or behind
 /// it, with no word under the name, fails the trial. Returns the trial's word as it stands behind the
-/// hand-off.
-pub(super) fn recorded(side: &mut Side<'_>, trial: &Trial) -> Word {
+/// hand-off, and whether the issuer's word on the trial stands where the holder's side finds it.
+pub(super) fn recorded(side: &mut Side<'_>, trial: &Trial) -> (Word, bool) {
     let word = side.record.trial(trial);
     if word.stops() || side.record.refused().is_some() {
-        return word;
+        return (word, false);
     }
     let scanned = trial.scans.as_ref().ok_or("the trial took no scans");
     let stamped = scanned
@@ -265,15 +265,20 @@ pub(super) fn recorded(side: &mut Side<'_>, trial: &Trial) -> Word {
         .record
         .handoff(trial.number, said, || clocks(pace, realtime()));
     match handed {
-        Handed::Failed => Word::Failure,
-        Handed::Stands | Handed::Withheld => word,
+        Handed::Stands => (word, true),
+        Handed::Withheld => (word, false),
+        Handed::Failed => (Word::Failure, false),
     }
 }
 
 /// The issuer's trials over `disk`, one behind the other, and then its closing scans. Each trial is fenced,
 /// scanned and recorded, with the issuer's word handed behind it. No trial follows a landing, a failure, a line
 /// the record refused, or a table that still owns a command: at the first block that differs behind a completed
-/// fence the issuer starts no further trial and sends no further reservation command. The closing scans of
+/// fence the issuer starts no further trial and sends no further reservation command. No trial follows a word
+/// the issuer did not hand either: the holder takes the reservation back only behind that word, so the issuer's
+/// wait for it would end as a failure that the withheld word made. Behind such a word on a trial that is not
+/// the last, the record takes an `unadmitted` line with the trial the issuer does not fence and why, and the
+/// side ends at a status other than 0. The closing scans of
 /// every trial's region follow where the driver was released and the last trial took its scans: a last trial
 /// that took none left the reservation with the holder, whose hold refuses the issuer's reads. Returns the
 /// driver, or the table where it still owns a command, for the caller's proven stop.
@@ -300,10 +305,18 @@ pub(super) unsafe fn issuing<'a, D: Disk>(
         // SAFETY: the caller's contract is this function's; the driver comes from the caller or from the idle table of the trial before, so it holds no command; a failed scan reads `failure`, which ends the trials.
         let (released, mut trial) = unsafe { fence(side, disk, arena, number, holder) };
         held = released;
-        let word = recorded(side, &trial);
+        let (word, handed) = recorded(side, &trial);
         holds = trial.scans.is_some();
         watched.extend(trial.scans.take().map(|scans| (number, scans)));
         if word.stops() || side.record.refused().is_some() || !matches!(held, Release::Driver(_)) {
+            break;
+        }
+        if !handed && number + 1 < side.inputs.trials {
+            let why = format!(
+                "the issuer handed no word on trial {number}, and the holder starts no trial without one"
+            );
+            let at = clocks(side.steps.pace, realtime());
+            side.record.unadmitted(number + 1, &why, &at);
             break;
         }
     }

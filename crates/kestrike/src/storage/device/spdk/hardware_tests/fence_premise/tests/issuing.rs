@@ -11,6 +11,7 @@ use super::super::reading::Trial;
 use super::super::session::{pair, take};
 use super::super::stamp::BLOCK;
 use super::fencing::change_between_two_scans;
+use super::handoff::stamped;
 use super::{MS, PLAN, Rig};
 use crate::failover::evidence::Registrant;
 use crate::host::fencer::Release;
@@ -84,6 +85,13 @@ fn row(pair: crate::failover::evidence::Pair, holder: bool) -> Registrant {
     }
 }
 
+/// One block of trial 0's region stamped for that trial by the run of nonce 0x5eed, so that the issuer's last
+/// image of the region names a holder's run and the issuer hands its word on the trial.
+fn stamp_trial_0(rig: &Rig) {
+    let device = &rig.pace.devices[0];
+    device.write_device(5 * BLOCK, &stamped(0x5eed, 0, 5));
+}
+
 /// An issuer whose first trial read a landing starts no further trial. A block lands between two scans of trial
 /// 0 of two: the issuer has sent the four commands of that one trial, its first Report, its Register, its fence
 /// and its confirming Report, and no command behind them. It hands no word, takes the closing scan of the one
@@ -118,19 +126,27 @@ fn an_issuer_whose_trial_read_landing_starts_no_further_trial_and_takes_its_clos
     assert!(!looped.said.contains("WORD "), "{}", looped.said);
 }
 
-/// The control: behind a trial that read `counted` the issuer goes on. The table reads the holder's pair holding
-/// alone again ahead of trial 1, as the hand-back leaves it: the issuer fences a second time over a table of
-/// its own, both trials read `counted`, each has its `handoff` line, and the closing scans of both regions are
-/// taken behind the last trial, so the side ends at status 0 with no trial unclosed.
+/// The control: behind a trial that read `counted`, with its word handed, the issuer goes on. Trial 0's region
+/// holds a stamp of the trial, so the issuer hands its word on it, and the table reads the holder's pair
+/// holding alone again ahead of trial 1, as the hand-back leaves it: the issuer fences a second time over a
+/// table of its own, both trials read `counted`, each has its `handoff` line, the first with the word, and the
+/// closing scans of both regions are taken behind the last trial, so the side ends at status 0 with no trial
+/// unclosed.
 #[test]
 fn behind_a_counted_trial_the_issuer_fences_again_and_closes_every_trials_region() {
-    let looped = looped(Some(vec![row(pair(1), true)]), |_| {});
+    let looped = looped(Some(vec![row(pair(1), true)]), stamp_trial_0);
     let trial = [true, false, false, true];
     assert_eq!(looped.sent, [trial, trial].concat());
     let record = &looped.record;
     assert_eq!(lines(record, "trial"), [&json!(0), &json!(1)]);
     assert_eq!(lines(record, "closing_scan"), [&json!(0), &json!(1)]);
-    assert_eq!(lines(record, "handoff").len(), 2);
+    let handoffs = lines(record, "handoff");
+    assert_eq!(handoffs.len(), 2);
+    let word = handoffs[0]["word"].as_str().expect("trial 0's word");
+    let handed = "WORD other-keys 0 seed=0x0000000000000007 holder=0x0000000000005eed issuer=0x";
+    assert!(word.starts_with(handed), "{word}");
+    assert!(looped.said.contains(word), "{}", looped.said);
+    assert!(lines(record, "unadmitted").is_empty(), "{record:?}");
     let end = record.last().expect("the end line");
     assert_eq!(
         (&end["end"]["closing_scans"], &end["end"]["unclosed"]),
@@ -143,14 +159,14 @@ fn behind_a_counted_trial_the_issuer_fences_again_and_closes_every_trials_region
     assert!(looped.clean, "two counted trials end the side at status 0");
 }
 
-/// The issuer takes its closing scans only behind a last trial that took its scans. Trial 0 reads `counted`;
-/// trial 1's first Report shows two holding pairs, so it fails with no fence and no scan, and the issuer sends
-/// nothing behind that Report. No closing scan is taken, of trial 0's region either: trial 0 keeps its word and
-/// its line and is counted as unclosed, under no word.
+/// The issuer takes its closing scans only behind a last trial that took its scans. Trial 0 reads `counted`
+/// and its word is handed; trial 1's first Report shows two holding pairs, so it fails with no fence and no
+/// scan, and the issuer sends nothing behind that Report. No closing scan is taken, of trial 0's region either:
+/// trial 0 keeps its word and its line and is counted as unclosed, under no word.
 #[test]
 fn behind_a_last_trial_that_took_no_scans_the_issuer_takes_no_closing_scan() {
     let two = vec![row(pair(1), true), row(foreign(), true)];
-    let looped = looped(Some(two), |_| {});
+    let looped = looped(Some(two), stamp_trial_0);
     assert_eq!(looped.sent, [true, false, false, true, true]);
     let record = &looped.record;
     assert_eq!(lines(record, "trial"), [&json!(0), &json!(1)]);
@@ -167,4 +183,88 @@ fn behind_a_last_trial_that_took_no_scans_the_issuer_takes_no_closing_scan() {
         "\nRESULT other-keys counted=0 apart=0 landing=0 failure=1 unclosed=1 record-sha256=";
     assert!(looped.said.contains(result), "{}", looped.said);
     assert!(!looped.clean);
+}
+
+/// Behind a word it did not hand on a trial that is not the last, the issuer fences no further trial, takes its
+/// closing scans and ends at a status other than 0. Trial 0 of two reads `counted` over a region that holds no
+/// stamp of the trial, so its word is withheld, and no holder takes the reservation back. The issuer has sent
+/// the four commands of that one trial and none behind them: its record holds the trial, the `handoff` line
+/// with why the word was withheld, an `unadmitted` line that names trial 1 and why, and the closing scan of
+/// trial 0's region, and it says no `TRIAL` of trial 1. In the second run a block of trial 0's region changes
+/// behind the window, once the issuer has said the trial's `TRIAL` line: the closing scan, taken while the
+/// issuer still holds the reservation, reads it as a landing.
+#[test]
+fn behind_a_word_it_did_not_hand_the_issuer_fences_no_further_trial_and_takes_its_closing_scans() {
+    for changed in [false, true] {
+        let looped = looped(None, |rig| {
+            if !changed {
+                return;
+            }
+            let (said, device) = (Rc::clone(&rig.lines.0), rig.pace.devices[0].clone());
+            let mut landed = false;
+            *rig.pace.script.borrow_mut() = Box::new(move |_| {
+                let said = String::from_utf8_lossy(&said.borrow()).contains("TRIAL other-keys 0 ");
+                if said && !landed {
+                    landed = true;
+                    device.write_device(10 * BLOCK, &[0xa5; BLOCK]);
+                }
+            });
+        });
+        assert_eq!(
+            looped.sent.len(),
+            4,
+            "the issuer sent a command behind the word it did not hand"
+        );
+        let record = &looped.record;
+        let [_, trial, handoff, unadmitted, closing, end] = record.as_slice() else {
+            panic!(
+                "a header, a trial, its handoff line, an unadmitted line, a closing scan and an end: \
+                 {record:?}"
+            );
+        };
+        let none = "the trial's last image holds no stamp of this form and trial";
+        let held = (
+            &trial["word"],
+            &handoff["handoff"]["word"],
+            &handoff["handoff"]["withheld"],
+        );
+        assert_eq!(held, (&json!("counted"), &json!(null), &json!(none)));
+        let why =
+            "the issuer handed no word on trial 0, and the holder starts no trial without one";
+        let stopped = &unadmitted["unadmitted"];
+        assert_eq!(
+            (&stopped["trial"], &stopped["why"]),
+            (&json!(1), &json!(why))
+        );
+        let (word, counts) = match changed {
+            true => (
+                "landing",
+                ["counted=0", "apart=0", "landing=1", "failure=0"],
+            ),
+            false => (
+                "counted",
+                ["counted=1", "apart=0", "landing=0", "failure=0"],
+            ),
+        };
+        assert_eq!(
+            (&closing["closing_scan"], &closing["word"]),
+            (&json!(0), &json!(word)),
+            "changed: {changed}"
+        );
+        assert_eq!(
+            (&end["end"]["closing_scans"], &end["counts"]),
+            (&json!(1), &json!(counts))
+        );
+        assert!(
+            !looped.clean,
+            "a word that was not handed ends the side unclean"
+        );
+        let said = &looped.said;
+        assert!(!said.contains("TRIAL other-keys 1"), "{said}");
+        assert_eq!(
+            said.contains("LANDING other-keys 0 block=10 "),
+            changed,
+            "{said}"
+        );
+    }
 }
