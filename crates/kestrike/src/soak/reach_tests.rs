@@ -659,6 +659,8 @@ fn a_run_that_reached_live_keeps_its_acceptance_code_beside_a_later_metadata_fai
                 end: 16,
             };
             let identity = (Crc32c::detect(), tenure.shard());
+            // The soak's authority carries no layout, so the case records the one its log opens over as bound.
+            (scene.soak.storage).set_attached_layout(layout).unwrap();
             let opened = (scene.soak.storage)
                 .with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
             assert_eq!(opened, Ok(true), "premise: the tenure's suffix log opens");

@@ -18,9 +18,9 @@ use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use kestrike_tools::hit_gate::draw;
-use kestrike_tools::temp_dir::make_temp_dir;
 
 use crate::hit_gate::{LIMIT as OUTPUT_BYTES, sized};
+use crate::paths::tests::Scratch;
 use crate::pre_push_checks::file_size::{soft_file_size_at_least, started};
 use crate::restart::{bounded, bounded_started, waitable};
 use crate::scratch_support::scratch_root;
@@ -80,24 +80,6 @@ fn tree() -> PathBuf {
         .expect("the checkout's top resolves")
 }
 
-/// `Scratch` owns a directory made under the scratch root and removes its tree on drop.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let root = scratch_root()
-            .canonicalize()
-            .expect("the scratch root resolves");
-        Self(make_temp_dir("measure-pair-", &root).expect("the scratch directory is made"))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 /// `ran` starts `kestrike-tools <checkout> measure-pair lines` on the two files of `scratch` with
 /// `--record record`, and in the child SIGXFSZ unblocked at its default action, a core limit of 0
 /// and, where `limit` is given, the soft file size limit `limit` under the inherited hard limit.
@@ -134,7 +116,7 @@ fn ran(scratch: &Path, record: &str, limit: Option<u64>) -> (Output, PathBuf) {
 fn a_record_past_the_file_size_limit_exits_1_with_no_line_and_without_a_limit_is_written() {
     let samples = samples();
     soft_file_size_at_least(u64::try_from(samples.len()).expect("a length"));
-    let scratch = Scratch::new();
+    let scratch = Scratch::within(scratch_root(), "measure-pair");
     fs::write(scratch.0.join("workload.json"), WORKLOAD).expect("the workload file is written");
     fs::write(scratch.0.join("samples.jsonl"), samples).expect("the samples file is written");
 
@@ -189,7 +171,7 @@ fn a_record_past_the_file_size_limit_exits_1_with_no_line_and_without_a_limit_is
 #[test]
 fn lines_past_the_file_size_limit_exit_3_with_the_record_standing() {
     soft_file_size_at_least(OUTPUT_BYTES);
-    let scratch = Scratch::new();
+    let scratch = Scratch::within(scratch_root(), "measure-pair");
     fs::write(scratch.0.join("workload.json"), WORKLOAD).expect("the workload file is written");
     fs::write(scratch.0.join("samples.jsonl"), samples()).expect("the samples file is written");
     let (lines, record) = (scratch.0.join("lines"), scratch.0.join("record.json"));

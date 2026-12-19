@@ -1498,7 +1498,7 @@ fn the_encode_runs_on_a_helper_and_the_publish_on_the_lane_thread() {
             let lane = Lane::start(
                 &HostGate::qualified(),
                 scope,
-                locked_client(&store),
+                &mut Some(locked_client(&store)),
                 storage,
                 crate::storage::CpuSet::current().unwrap(),
             )
@@ -3568,7 +3568,7 @@ fn record_overlong_own_suffix(
     pair: (crate::net::ownership::Shard, u64),
 ) {
     use crate::failover::records::{Layout, ShardRecord};
-    use crate::storage::checkpoint::{required_history, reserve_suffix, suffix_start};
+    use crate::storage::checkpoint::{required_history, reserve_unbound, suffix_start};
     let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
     let read = client.read::<ShardRecord>(Key::Shard(shard())).unwrap();
     let (required, region) = required_history(read.value(), &layout());
@@ -3584,7 +3584,7 @@ fn record_overlong_own_suffix(
         end: start + region + 1,
     };
     let mut set = PossiblyNamed::new(pair, wide, read.value().checkpoint);
-    reserve_suffix(&mut client, &mut set, (&read, own), long)
+    reserve_unbound(&mut client, &mut set, (&read, own), long)
         .expect("premise: the wider layout's region holds the suffix");
 }
 
@@ -3626,7 +3626,7 @@ fn open_under(refusing: Option<WriteRefused>) -> (Open, bool, Vec<(Open, usize)>
                     && !relaid
                 {
                     assert!(duties.layout.is_some(), "premise: the duty built its set");
-                    storage.set_loaded_layout(other_entry_cap()).unwrap();
+                    storage.set_attached_layout(other_entry_cap()).unwrap();
                     relaid = true;
                 }
                 let exit = duties.turn(owner, now);

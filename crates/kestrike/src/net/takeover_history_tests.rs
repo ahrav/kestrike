@@ -41,7 +41,7 @@
 //!
 //! The suffix cases add a tenure before A: it runs the volume, captures the cut and publishes a replacement, whose
 //! one suffix block the test places on its delta unit. A, the owner the record then names, runs no volume: the store
-//! records A's suffix by `checkpoint::reserve_suffix`, the test appends A's removal records to a bare `SuffixLog`,
+//! records A's suffix by `checkpoint::reserve_unbound`, the test appends A's removal records to a bare `SuffixLog`,
 //! takes each sealed block and marks it written with no device write, `checkpoint::certify` certifies it, and the
 //! test copies the blocks' bytes onto the media, since the owner runs no suffix writer. An acknowledged INVALIDATE
 //! before the loss is a coverage page write by the store client.
@@ -147,6 +147,7 @@ pub(crate) mod fleet;
 mod gameday_export;
 pub(crate) mod held_write;
 mod hold_order;
+mod live_only;
 mod report_match;
 mod stale_owner;
 
@@ -273,6 +274,12 @@ enum Event {
         accepted: bool,
         answer: Answer,
     },
+    /// The history's witness that the clock provider the test gave the publishing tenure read untrusted at the
+    /// publication of an object's label: the object's next `Publish` in the list carries it. Building the history
+    /// of a list that holds no such `Publish` behind the witness panics, and so does a second witness ahead of
+    /// the first one's `Publish`. The test records it from the reading it queued for that tenure; no report,
+    /// counter or stored pair of the product feeds it.
+    Untrusted { n: u8 },
 }
 
 impl Event {
@@ -285,6 +292,8 @@ impl Event {
             | Self::Evict { n, .. }
             | Self::Restore { n, .. }
             | Self::Read { n, .. } => Some(*n),
+            // The witness stays in the group of its object's publication.
+            Self::Untrusted { n } => Some(*n),
             Self::Cut { .. }
             | Self::Damaged { .. }
             | Self::VolumeLost
@@ -378,6 +387,7 @@ impl Event {
                 }
                 script.by_client(None);
             }
+            Self::Untrusted { n } => script.untrusted_next(KeyId(*n)),
         }
         script.in_tenure(None);
     }
@@ -456,7 +466,8 @@ struct World {
     /// rows wherever a history sets a row later. The image holds the seeded checkpoint and A's
     /// payloads, so a repair counts for a load whose warm source carried that checkpoint and for no other,
     /// whatever number the history gave the checkpoint's cut. A tenure takes a copy of the repairs where its
-    /// bootstrap starts ([`Serving::started`]), and [`activate`] notes the tenure's load with that copy.
+    /// bootstrap starts ([`Serving::started`]), and [`activate`] notes the tenure's load with that copy and stops a
+    /// tenure whose world gained a repair since.
     repairs: Vec<(u32, usize)>,
     /// The media as the world's build found them ([`World::assemble`]): one copy of every byte, taken once, behind
     /// every write of A's volume and ahead of every flip, tear, lie and landing the world makes. A unit is
@@ -464,8 +475,10 @@ struct World {
     /// a history adds to A's list is no reference for its own bytes. A block that a suffix history lands behind
     /// the build stands on a delta unit and is not in the image.
     image: Vec<u8>,
-    /// The bound a history lowers the capture of each later successor's device to, ahead of the successor's
-    /// bootstrap ([`open`]); `None` leaves each device its own bound.
+    /// The bound a history lowers the device capture of each later successor that [`open`] starts to, ahead of
+    /// the successor's bootstrap; `None` leaves each such device its own bound. The bound reaches the tenures
+    /// [`open`] starts and no other: a tenure started beside it, as a fleet's is ([`Serving::started`]), keeps
+    /// its device's own bound.
     capture_bound: Option<usize>,
 }
 
@@ -1160,6 +1173,11 @@ impl World {
     /// covered unit that held the image's bytes ahead of the landing and
     /// holds other bytes behind it, as a unit does whose own later write the landing left out, is left stale: the
     /// world records a damage row for it, which also stands behind each earlier repair of the unit.
+    ///
+    /// # Panics
+    ///
+    /// When a unit that the landing repaired or left stale has a number no `u32` holds, with that number: a
+    /// repair and a damage row name their unit in a `u32`, and a narrowed number would name another unit.
     fn land_again(&mut self, unit: u32) -> usize {
         let size = IO_UNIT as u64;
         let landing =
@@ -1177,10 +1195,16 @@ impl World {
             landed += 1;
         }
         for of in covered {
+            // A repair and a damage row name their unit in a `u32`.
+            let named = || match u32::try_from(of) {
+                Ok(unit) => unit,
+                Err(_) => panic!("the landing covered unit {of}, which no u32 names"),
+            };
             if self.as_written(of) {
-                self.repairs.push((of as u32, self.damage_rows(of as u32)));
+                let unit = named();
+                self.repairs.push((unit, self.damage_rows(unit)));
             } else if whole.contains(&of) {
-                self.events.push(Event::Damaged { unit: of as u32 });
+                self.events.push(Event::Damaged { unit: named() });
             }
         }
         landed
@@ -2225,12 +2249,20 @@ struct Serving<'w> {
     /// The world's record of when each checkpoint slot of the media last took new bytes ([`Serving::note_units`]).
     landed: Rc<RefCell<Landed>>,
     /// The world's repairs as they stood when the tenure's bootstrap started ([`World::repairs`]), each ahead of
-    /// every read of the tenure's load. [`activate`] notes the load with these, so a landing made while the
-    /// bootstrap is open, or behind its end and ahead of the activation, is no repair of that load's note.
+    /// every read of the tenure's load. [`activate`] notes the load with these and stops a tenure whose world
+    /// gained a repair since: a landing made while the bootstrap is open, or behind its end and ahead of the
+    /// activation, is not ordered against the load's read of the unit by any row.
     repairs: Vec<(u32, usize)>,
     /// The number of unit damage rows the world's history held when the tenure's bootstrap started. [`activate`]
     /// stops a tenure whose history gained one since.
     damaged: usize,
+    /// The highest count of medium commands the tenure has read its device to have accepted over its life
+    /// ([`accepted_by`]): the count where the tenure started and the count of each `Commands` step a turn of the
+    /// tenure emitted since.
+    accepted: u64,
+    /// Whether a turn's `Commands` step read a lower count than `accepted` held then, as it does behind a rebase
+    /// of the device ([`Serving::rebased`]).
+    fell: bool,
 }
 
 impl<'w> Serving<'w> {
@@ -2334,11 +2366,25 @@ impl<'w> Serving<'w> {
         now
     }
 
-    /// Emits the turn's `Commands` step ([`commands_step`]), then `Withdrawn` in the first turn whose authority report
+    /// Emits the turn's `Commands` step ([`commands_step`]) and holds its accepted count against the highest the
+    /// tenure has read ([`Serving::rebased`]), then `Withdrawn` in the first turn whose authority report
     /// reads `Withdrawn`, unless a history emitted it already.
     fn record_turn(&mut self, deposed: bool) {
-        commands_step(&self.steps, &self.control, self.tenure, deposed);
+        let accepted = commands_step(&self.steps, &self.control, self.tenure, deposed);
+        self.fell |= accepted < self.accepted;
+        self.accepted = self.accepted.max(accepted);
         self.note_withdrawal();
+    }
+
+    /// Whether the device's count of accepted commands fell below a count the tenure read of it: in a turn's
+    /// `Commands` step, or as the device reads now against the highest count the tenure has read. The count
+    /// falls where the device was rebased (`SimControl::rebase`), which sets it to zero and empties the capture
+    /// with it: the emptied capture then agrees with the device's own counts, and the tenure's count is the one
+    /// the rebase does not reset. [`report_match::Load::noted`] takes the capture of such a device as not whole.
+    /// A rebase behind which the device accepts, ahead of the tenure's next read of the count, as many commands
+    /// as the tenure had read of it leaves no lower count to read.
+    fn rebased(&self) -> bool {
+        self.fell || accepted_by(&self.control) < self.accepted
     }
 
     /// Emits the tenure's `Withdrawn` step, once, when its authority report reads `Withdrawn`. Each owner turn calls
@@ -2721,8 +2767,14 @@ fn accepted_by(device: &SimControl) -> u64 {
 }
 
 /// Emits `tenure`'s `Commands` step from `device`: the medium commands it accepted over its life and, only while
-/// the tenure is `deposed`, the successes its capture lists, whose overflow then marks `steps`.
-fn commands_step(steps: &RefCell<Steps>, device: &SimControl, tenure: Tenure, deposed: bool) {
+/// the tenure is `deposed`, the successes its capture lists, whose overflow then marks `steps`. Returns the
+/// accepted count it emitted.
+fn commands_step(
+    steps: &RefCell<Steps>,
+    device: &SimControl,
+    tenure: Tenure,
+    deposed: bool,
+) -> u64 {
     let accepted = accepted_by(device);
     let mut steps = steps.borrow_mut();
     let mut succeeded = Vec::new();
@@ -2736,6 +2788,7 @@ fn commands_step(steps: &RefCell<Steps>, device: &SimControl, tenure: Tenure, de
         accepted,
         succeeded,
     });
+    accepted
 }
 
 /// Marks `steps` overflowed when `device`'s capture passed its bound.
@@ -3039,8 +3092,8 @@ impl<'w> Serving<'w> {
     /// The tenure of `owner`, started over `grounds` with its coverage installed, with one client on the link whose
     /// other end the owner serves. Its round counter and true-time cell start at round `turn`. The client takes its
     /// boot nonce from the world's count of successors served, which the caller has counted. The tenure's bootstrap
-    /// starts here: the tenure takes its copy of the world's repairs and its count of the history's unit damage
-    /// rows as they stand.
+    /// starts here: the tenure takes its copy of the world's repairs, its count of the history's unit damage
+    /// rows and its first count of the commands its device accepted, as they stand.
     ///
     /// # Panics
     ///
@@ -3076,6 +3129,7 @@ impl<'w> Serving<'w> {
             boot_nonce(world.served, 2),
             Arc::clone(&world.routes),
         );
+        let accepted = accepted_by(&control);
         Serving {
             owner,
             duties: None,
@@ -3107,6 +3161,8 @@ impl<'w> Serving<'w> {
             landed: Rc::clone(&world.landed),
             repairs: world.repairs.clone(),
             damaged: world.damaged().count(),
+            accepted,
+            fell: false,
         }
     }
 }
@@ -3140,10 +3196,13 @@ impl<'w> Serving<'w> {
 /// # Panics
 ///
 /// When a tenure activates behind another whose bootstrap took a lie, when the history gained a unit damage row
-/// while the tenure's bootstrap was open, when the bootstrap left a lie listed or an
+/// or the world a repair while the tenure's bootstrap was open, when the bootstrap left a lie listed or an
 /// armed lie unspent, and when the device's write count contradicts `source`. A damage row written between the
 /// bootstrap's start and this call stands ahead of the `Activate` row, where the legs read it as damage the load
-/// found, and the rows do not tell whether the load read the unit ahead of it. An armed lie is unspent where the
+/// found, and the rows do not tell whether the load read the unit ahead of it. A repair recorded in that time
+/// is not ordered against the load's reads either: the load read the unit whole where the landing came ahead
+/// of its read and as it stood before where the landing came behind, and the rows do not tell which, so the
+/// tenure is stopped and no load is noted. An armed lie is unspent where the
 /// device's capture held every event and shows no delivery of the lied read with success, or where the bytes on
 /// the media of the lied unit or of a misdirected read's copy changed. The overflow of the capture is sampled
 /// ahead of that check: under a capture that
@@ -3164,6 +3223,12 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
     assert!(
         late.is_empty(),
         "the history gained damage rows of the units {late:?} while the bootstrap of tenure {tenure:?} was open"
+    );
+    let landed = world.repairs.iter().skip(serving.repairs.len());
+    let landed: Vec<(u32, usize)> = landed.copied().collect();
+    assert!(
+        landed.is_empty(),
+        "the world gained the repairs {landed:?} while the bootstrap of tenure {tenure:?} was open"
     );
     // A capture that passed its bound shows no delivery behind the bound. The world's flag takes the overflow
     // here, ahead of the check of the lies, which reads their deliveries from the capture: a judgment made while
@@ -4737,7 +4802,7 @@ enum Suffix {
 /// captured objects `1..=4` and then published a second label of object 2; the test places its suffix's one
 /// block, the replacement's record, on the lap's first unit. `chain` says which suffixes the record names. A, the owner the record names,
 /// then evicts objects `3..3 + evictions`, one removal record a block, from the lap's last unit on: the store
-/// records the suffix by `reserve_suffix`, a `SuffixLog` over the record's floor seals the blocks, and `suffix`
+/// records the suffix by `reserve_unbound`, a `SuffixLog` over the record's floor seals the blocks, and `suffix`
 /// says whether they land and are certified. An eviction the store or the log refused happened to no entry and
 /// enters no history. Returns the shard and what A's appender did.
 fn suffixed(evictions: u8, suffix: Suffix, chain: Chain) -> (World, Appended) {

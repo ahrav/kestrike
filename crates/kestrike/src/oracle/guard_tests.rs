@@ -265,12 +265,23 @@ fn block_comment_end(source: &str, mut at: usize) -> usize {
 }
 
 /// Splits `source` into identifier, `::` and single-character tokens,
-/// dropping whitespace and comments. Each closed string or char literal,
-/// including its suffix, yields one token: `""` for strings and `''` for
-/// chars. An unclosed string becomes `UNTERMINATED`. A lifetime yields its
-/// tick and its name. Raw identifiers and raw lifetimes lose their `r#`
-/// prefix.
+/// dropping whitespace and comments. Each closed string literal, including
+/// its suffix, yields `""` and each closed char literal `''`. A cooked byte
+/// or C string yields its `b` or `c` ahead of the `""`, and a byte char its
+/// `b` ahead of the `''`. An unclosed string becomes `UNTERMINATED`. A
+/// lifetime yields its tick and its name. Raw identifiers and raw lifetimes
+/// lose their `r#` prefix.
 pub(crate) fn tokens(source: &str) -> Vec<&str> {
+    projected(source, false)
+}
+
+/// Splits `source` as [`tokens`] does, except that each closed string or char literal, with its prefix and
+/// suffix, yields one token of its source text and each raw identifier keeps its `r#`.
+pub(crate) fn literal_tokens(source: &str) -> Vec<&str> {
+    projected(source, true)
+}
+
+fn projected(source: &str, literals: bool) -> Vec<&str> {
     let mut out = Vec::new();
     let mut at = 0;
     while at < source.len() {
@@ -278,6 +289,7 @@ pub(crate) fn tokens(source: &str) -> Vec<&str> {
         let text = &source[at..end];
         match kind {
             Lexeme::Space | Lexeme::Comment => {}
+            Lexeme::Str | Lexeme::Char | Lexeme::Word if literals => out.push(text),
             Lexeme::Str => {
                 if text.starts_with("b\"") || text.starts_with("c\"") {
                     out.push(&text[..1]);
@@ -505,6 +517,10 @@ pub(crate) fn sources_within(
             let entered = fs::metadata(&path).unwrap();
             assert!(same(&seen, &entered), "{name}: replaced behind its type");
             sources_within(root, &path, limit, found);
+            // A directory moved out from under its name while the scan
+            // read its entries leaves the read entries' parent unknown.
+            let left = fs::symlink_metadata(&path).unwrap();
+            assert!(same(&seen, &left), "{name}: replaced during its listing");
             continue;
         }
         assert!(kind.is_file(), "{name}: no regular file");
@@ -910,7 +926,23 @@ fn cooked_prefixes_share_a_lexeme_and_project_a_separate_token() {
     ] {
         assert_eq!(lexeme(text, 0), (kind, text.len()), "{text}");
         assert_eq!(tokens(text), [mark, placeholder], "{text}");
+        assert_eq!(literal_tokens(text), [text], "{text}");
     }
+}
+
+#[test]
+fn literal_tokens_differ_from_tokens_only_at_closed_literals_and_raw_identifiers() {
+    let source = "f(b\"a\"x, 'c', r#\"d\"#, b'e', r#type, 'r#g, \"h";
+    let kept = ["b\"a\"x", "'c'", "r#\"d\"#", "b'e'", "r#type"];
+    let open = ["'", "g", ",", UNTERMINATED];
+    let head = [
+        "f", "(", kept[0], ",", kept[1], ",", kept[2], ",", kept[3], ",", kept[4], ",",
+    ];
+    assert_eq!(literal_tokens(source), [&head[..], &open[..]].concat());
+    let erased = [
+        "f", "(", "b", "\"\"", ",", "''", ",", "\"\"", ",", "b", "''", ",", "type", ",",
+    ];
+    assert_eq!(tokens(source), [&erased[..], &open[..]].concat());
 }
 
 #[test]

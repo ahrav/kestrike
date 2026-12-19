@@ -306,6 +306,7 @@ fn the_judge_passes_each_directed_reach_twin_on_its_recipe_s_whole_trace_and_on_
         outside,
         [
             ("loss-guard-flip-refuses-foreign-spare-reached", false, true),
+            ("loss-guard-flip-refuses-unnamed-spare-reached", false, true),
             (
                 "tenure-mutant-reclaim-takeover-refuses-ended-holder-reached",
                 true,
@@ -649,6 +650,10 @@ fn the_argv_probe_refuses_a_recording_that_holds_no_case() {
     probe_unbound_argv(&emptied, "board");
 }
 
+/// Compares each argv that family `name` builds for a given executable, directory and port with the row its
+/// recording holds. A replay case's recorded argv is compared word for word, since its command starts the test
+/// runner and names none of the three: the capture family, which binds its traces, is the caller whose
+/// recording holds such a case.
 pub(super) fn probe_unbound_argv(document: &str, name: &str) {
     let entry = super::DISPATCH
         .family_checks(&safety(name).unwrap())
@@ -667,11 +672,14 @@ pub(super) fn probe_unbound_argv(document: &str, name: &str) {
         let n = &case.fields().name;
         assert_eq!(text(object(row).get("name").unwrap()), n, "{name}");
         let recorded = array(object(row).get("argv").unwrap());
+        // A replay's command starts the test runner and names none of the three.
+        let replay = case.fields().command == Command::Replay;
         for (port, endpoint) in [(Some(4242), "127.0.0.1:4242"), (None, "127.0.0.1:None")] {
             let wanted: Vec<OsString> = recorded
                 .iter()
                 .enumerate()
                 .map(|(at, word)| match (at, text(word)) {
+                    (_, word) if replay => word.into(),
                     (0, _) => "/opt/q".into(),
                     (_, "/evidence/tlc.json") => "/run/x/tlc.json".into(),
                     (_, "127.0.0.1:9999") => endpoint.into(),
