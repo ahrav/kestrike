@@ -6345,7 +6345,6 @@ const SHOWN_TREES: &str = "crates/kestrike/src/storage/device/spdk/hardware_test
 const CELL_MODULE: &str = "storage::device::spdk::hardware_tests::cell";
 const GATED_MODULE: &str = "storage::device::spdk::hardware_tests::gated";
 const BATCH_MODULE: &str = "storage::device::spdk::hardware_tests::batch";
-const IO2_MODULE: &str = "storage::device::spdk::hardware_tests::io2";
 const CELL_UNIT_TESTS: [&str; 5] = ["ordinary", "kestrike", "required", "cell_unit", "tests"];
 
 /// `MOVED_CELL` names a synthetic test in `cell::state_tests`, which `cell_unit` builds.
@@ -6532,7 +6531,7 @@ fn a_name_that_reaches_a_test_of_cell_unit_in_another_target_than_its_own_is_a_p
                 push_name(inventory, &path, "storage");
             },
             format!(
-                "cell_unit's modules in scripts/test-inventory.json are ['{BATCH_MODULE}', '{CELL_MODULE}', '{GATED_MODULE}', '{IO2_MODULE}', '{IO2_MODULE}_journal', 'storage'], not ['{BATCH_MODULE}', '{CELL_MODULE}', '{GATED_MODULE}', '{IO2_MODULE}', '{IO2_MODULE}_journal']"
+                "cell_unit's modules in scripts/test-inventory.json are ['{BATCH_MODULE}', '{CELL_MODULE}', '{GATED_MODULE}', 'storage'], not ['{BATCH_MODULE}', '{CELL_MODULE}', '{GATED_MODULE}']"
             ),
         ),
         (
@@ -6593,24 +6592,6 @@ fn a_catalog_that_cites_no_test_of_cell_unit_is_a_problem() {
                 "cell_unit's tests in scripts/test-inventory.json hold {MOVED_CELL}, which no record of the workspace job cites"
             ),
         ]
-    );
-}
-
-#[test]
-fn a_command_module_of_the_gated_tree_no_lane_names_is_a_problem() {
-    let scratch = Top::new();
-    assert_eq!(rule(&scratch, super::cell_unit_cited), [""; 0]);
-    scratch.edit("scripts/test-registry.json", |registry| {
-        let crash = format!("{GATED_MODULE}::crash::");
-        rows(registry).retain(|row| {
-            !(field(row, "cfg") == "ordinary" && field(row, "id").starts_with(&crash))
-        });
-    });
-    assert_eq!(
-        rule(&scratch, super::cell_unit_cited),
-        [format!(
-            "the module {GATED_MODULE}::crash:: of {GATED_MODULE} keeps its tests in the library's target and no lane names one there"
-        )]
     );
 }
 
@@ -6824,8 +6805,8 @@ fn a_plant_whose_proof_is_a_test_of_host_names_failover_unit() {
 }
 
 #[test]
-fn a_keeper_of_the_batch_or_io2_tree_no_lane_names_is_a_problem() {
-    for (module, keeper) in [(BATCH_MODULE, "judged"), (IO2_MODULE, "measure")] {
+fn a_command_module_of_the_batch_or_gated_tree_no_lane_names_is_a_problem() {
+    for (module, keeper) in [(BATCH_MODULE, "judged"), (GATED_MODULE, "crash")] {
         let scratch = Top::new();
         scratch.edit("scripts/test-registry.json", |registry| {
             let kept = format!("{module}::{keeper}::");
@@ -6840,4 +6821,178 @@ fn a_keeper_of_the_batch_or_io2_tree_no_lane_names_is_a_problem() {
             )]
         );
     }
+}
+
+const NESTED: [&str; 2] = [
+    "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::a_case_no_source_defines",
+    "storage::device::spdk::hardware_tests::cell::measure::recovery_tests::a_case_no_source_defines",
+];
+
+#[test]
+fn a_test_in_a_module_below_a_command_module_is_cell_unit_s_and_a_command_is_the_library_s() {
+    const INVENTORY: &str = "scripts/test-inventory.json";
+    let library = ["ordinary", "kestrike", "required", "kestrike", "tests"];
+    for nested in NESTED {
+        let scratch = Top::new();
+        scratch.edit(INVENTORY, |inventory| {
+            push_name(inventory, &CELL_UNIT_TESTS, nested);
+        });
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            [format!(
+                "cell_unit's tests in scripts/test-inventory.json hold {nested}, which no record of the workspace job cites"
+            )]
+        );
+        let scratch = Top::new();
+        scratch.edit(INVENTORY, |inventory| {
+            push_name(inventory, &library, nested);
+        });
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            [format!(
+                "the library's tests in scripts/test-inventory.json name {nested}, which cell_unit builds"
+            )]
+        );
+        let scratch = Top::new();
+        scratch.edit("scripts/test-registry.json", |registry| {
+            let mut row = first_row(registry, "miri", "kestrike").clone();
+            set(&mut row, "id", nested);
+            rows(registry).push(row);
+        });
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            [format!(
+                "the registry's miri row of {nested} binds a test of cell_unit to the library's target"
+            )]
+        );
+    }
+    let command = format!("{CELL_MODULE}::measure::measure");
+    let scratch = Top::new();
+    write_plants(
+        &scratch,
+        &[
+            ("a-net", "net::client::tests::a_case", None),
+            ("b-nested", NESTED[0], Some("cell_unit")),
+            ("c-nested-unnamed", NESTED[1], None),
+            ("d-command", &command, None),
+            ("e-command-named", &command, Some("cell_unit")),
+        ],
+    );
+    assert_eq!(
+        rule(&scratch, super::plant_targets),
+        [
+            format!(
+                "the plant c-nested-unnamed names another test target than the one that builds its proof {}",
+                NESTED[1]
+            ),
+            format!(
+                "the plant e-command-named names another test target than the one that builds its proof {command}"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_mod_item_below_a_command_module_s_unit_test_is_a_problem() {
+    let scratch = Top::new();
+    let trees = with_storage(&scratch).join(CELL_TREES);
+    assert_eq!(rule(&scratch, super::cell_unit_cited), [""; 0]);
+    let commands = trees.join("cell/commands.rs");
+    let source = fs::read_to_string(&commands).expect("the source reads");
+    fs::write(&commands, format!("{source}\nmod stray_tests;\n")).expect("the source is written");
+    assert_eq!(
+        rule(&scratch, super::cell_unit_cited),
+        [format!(
+            "the unit_test! of {SHOWN_TREES}/cell/commands.rs stands above a mod item, whose tests the library's target and cell_unit would both build"
+        )]
+    );
+}
+
+#[test]
+fn a_library_module_witness_at_or_below_a_tree_of_cell_unit_is_a_problem() {
+    let path = ["ordinary", "kestrike", "required", "kestrike", "modules"];
+    for witness in [
+        CELL_MODULE.to_owned(),
+        format!("{CELL_MODULE}::commands"),
+        BATCH_MODULE.to_owned(),
+    ] {
+        let scratch = Top::new();
+        scratch.edit("scripts/test-inventory.json", |inventory| {
+            push_name(inventory, &path, &witness);
+        });
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            [format!(
+                "the library's modules in scripts/test-inventory.json name {witness}, which cell_unit builds"
+            )]
+        );
+    }
+    let scratch = Top::new();
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_name(inventory, &path, "storage::device::spdk::hardware_tests");
+    });
+    assert_eq!(rule(&scratch, super::cell_unit_cited), [""; 0]);
+}
+
+#[test]
+fn a_unit_test_in_the_io2_trees_is_a_problem_of_storage_unit_s_rule() {
+    const ROOT: &str = "macro_rules! unit_test {\n    ($($test:tt)*) => { $crate::cell_unit_test! { $($test)* } };\n}\n";
+    for file in ["io2/mod.rs", "io2/measure.rs", "io2_journal/mod.rs"] {
+        let scratch = Top::new();
+        let trees = with_storage(&scratch).join(CELL_TREES);
+        assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0]);
+        let path = trees.join(file);
+        let source = fs::read_to_string(&path).expect("the source reads");
+        assert!(!source.contains(UNIT_TEST), "{file}");
+        fs::write(&path, format!("{ROOT}{source}")).expect("the source is written");
+        let found = rule(&scratch, super::storage_unit_cited);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let (held, expected) = found[0]
+            .split_once(", not ")
+            .expect("the problem names both lists");
+        let shown = format!("'device/spdk/hardware_tests/{file}'");
+        assert!(
+            held.contains(&shown) && !expected.contains(&shown),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_root_macro_of_cell_unit_in_a_file_laid_over_the_start_tree_is_a_problem() {
+    let rows = [
+        ("io2/mod.rs", "cell_unit_test"),
+        ("io2/measure.rs", "command_unit_test"),
+        ("io2/cell_form.start.rs", "command_unit_test"),
+        ("io2_journal/mod.rs", "cell_unit_test"),
+        ("io2_journal/ops_tests.rs", "cell_unit_test"),
+    ];
+    for (file, name) in rows {
+        let scratch = Top::new();
+        let trees = with_storage(&scratch).join(CELL_TREES);
+        assert_eq!(rule(&scratch, super::laid_roots), [""; 0]);
+        let path = trees.join(file);
+        let source = fs::read_to_string(&path).expect("the source reads");
+        let root = format!(
+            "macro_rules! unit_test {{\n    ($($test:tt)*) => {{ $crate::{name}! {{ $($test)* }} }};\n}}\n"
+        );
+        fs::write(&path, format!("{source}\n{root}")).expect("the source is written");
+        assert_eq!(
+            rule(&scratch, super::laid_roots),
+            [format!(
+                "{SHOWN_TREES}/{file} names {name}!, which the start tree its module is laid over does not define"
+            )]
+        );
+    }
+    let scratch = Top::new();
+    let trees = with_storage(&scratch).join(CELL_TREES);
+    let stand = trees.join("io2/stand.rs");
+    let source = fs::read_to_string(&stand).expect("the source reads");
+    let passed = "const NAMED: &str = \"cell_unit_test command_unit_test\";\nmacro_rules! unit_test {\n    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };\n}\n";
+    fs::write(&stand, format!("{source}\n{passed}")).expect("the source is written");
+    let beside = trees.join("warm_cycle.rs");
+    let source = fs::read_to_string(&beside).expect("the source reads");
+    fs::write(&beside, format!("{source}\ncrate::cell_unit_test! {{}}\n"))
+        .expect("the source is written");
+    assert_eq!(rule(&scratch, super::laid_roots), [""; 0]);
 }

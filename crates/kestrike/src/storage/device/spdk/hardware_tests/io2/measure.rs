@@ -2,10 +2,6 @@
 //!
 //! The arm "none" runs through `phases::gated` over the cell's own bench, and its judge's lines are relayed as they are. The capture arm's lines are relayed only where [`Captured::stands`] holds; where it does not, or the capture samples' judge refuses, the run prints the arm "none" alone and `RECORD` states what kept the capture arm's lines back. The case takes no step gate.
 
-macro_rules! unit_test {
-    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
-}
-
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;

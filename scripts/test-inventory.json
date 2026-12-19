@@ -313,9 +313,7 @@
           "modules": [
             "storage::device::spdk::hardware_tests::batch",
             "storage::device::spdk::hardware_tests::cell",
-            "storage::device::spdk::hardware_tests::gated",
-            "storage::device::spdk::hardware_tests::io2",
-            "storage::device::spdk::hardware_tests::io2_journal"
+            "storage::device::spdk::hardware_tests::gated"
           ],
           "tests": [
             "storage::device::spdk::hardware_tests::gated::commands_tests::a_coverage_write_that_drops_the_first_of_two_invalidations_on_one_page_reads_check_2",

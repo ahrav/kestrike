@@ -140,22 +140,24 @@ Pull requests and pushes to `main` run, in dependency order:
    `crates/kestrike-tools/src/selector/check.rs`, to the sources and to
    those lanes and records, the `id` of each case of
    `scripts/hardware-profiles.json` among them.
-   The fifth target, `cell_unit`, holds the tests of five trees below the
-   SPDK hardware tests, `batch`, `cell`, `gated`, `io2` and `io2_journal`,
+   The fifth target, `cell_unit`, holds the tests of three trees below the
+   SPDK hardware tests, `batch`, `cell` and `gated`,
    each of whose `mod.rs` defines the tree's `unit_test!`. Nine modules of
    those trees define their own and hand their tests to
-   `command_unit_test!`: they hold the 23 ignored commands a cell starts
+   `command_unit_test!`: they hold the 22 ignored commands a cell starts
    by name, `cell::commands::*`, `cell::measure::*`, `cell::merge::merge`,
    `cell::binding::kinds::*`, `gated::commands::*`, `gated::crash::*`,
-   `batch::judged::judged`, `batch::measure::measure` and
-   `io2::measure::measure`. Each command compiles twice: in the library's
+   `batch::judged::judged` and `batch::measure::measure`. The trees `io2`
+   and `io2_journal` beside them stay in the library's target: their files
+   are laid over the start tree of the kind `io2`, and define no
+   `unit_test!`. Each command compiles twice: in the library's
    test executable, which every measurement and the cell's recipe run, and
    in `cell_unit`, where the cases of those trees start a command in a
    child of their own executable. The registry holds an `ordinary` row of
    `cell_unit` beside each command's row of `kestrike`, with the same
    class and cause, and the listing judge admits a test in two unit-test
    targets only where each of them ignores it. The same check holds those
-   five trees and their lists, `CELL_UNIT` of that file, to the sources, to
+   three trees and their lists, `CELL_UNIT` of that file, to the sources, to
    the registry's rows and to the names that
    reach a test of them in the library's target, and holds the tree
    `host` to `failover_unit`.
@@ -342,7 +344,7 @@ Pull requests and pushes to `main` run, in dependency order:
    lane, with no lint ahead of the steps.
    In a run of the eight build steps on 2026-12-19, on such a host and in
    such a cgroup, from an empty target directory, with the cases of `host`
-   in `failover_unit` and the five trees of `cell_unit` out of the
+   in `failover_unit` and the three trees of `cell_unit` out of the
    library's target,
    `build-failover`, `build-cell` and `build-library` took 383, 349 and 421 seconds,
    and the largest process of each read 9,786, 9,717 and 10,049 MiB. The
@@ -1548,7 +1550,7 @@ pinned nightly with `-Zsanitizer=thread`, `-C target-feature=+lse` and
 storage_unit`, then builds `storage_unit` alone. Each of the two has
 `TSAN_BUILD_MINUTES`, 26 minutes, the deadline the one build had; neither
 build of the two targets apart was measured under the sanitizer, a stated
-limit. The step builds no `cell_unit`, so the cases of the five trees below
+limit. The step builds no `cell_unit`, so the cases of the three trees below
 the SPDK hardware tests that build in that target run in no sanitized step,
 though their names start with `storage::`. The workflow's step holds 76 minutes and the job 201. The LSE flag satisfies the aarch64 build guard. The sanitizer
 replaces each atomic `load`, `store`, `swap` and `compare_exchange`, and each
@@ -5685,8 +5687,8 @@ test compiler 3 minutes into `build-library`, and with no memory maximum it
 read 14,052 MiB; the six other steps read 7,011 MiB for the worker's
 target, 10,608 MiB for `net_unit`, 8,541 MiB for `failover_unit`, 9,318 MiB
 for `storage_unit`, 10,609 MiB for the tools library's and 4,585 MiB for
-`build`. The unit tests of the trees `batch`, `cell`, `gated`, `io2` and
-`io2_journal` below the SPDK hardware tests then moved to `cell_unit`, with
+`build`. The unit tests of the trees `batch`, `cell` and `gated`
+below the SPDK hardware tests then moved to `cell_unit`, with
 their commands built in both executables, and those of `host` to
 `failover_unit`. Behind the move the eight steps read 7,013 MiB for the
 worker's target, 10,607 MiB for `net_unit`, 9,786 MiB for `failover_unit`,
@@ -5707,7 +5709,7 @@ every core and reads more than a gibibyte higher, so read the figure from
 the lane's own steps. When the library's test target passes the bound, move
 another module's unit tests to a target of their own, as the tests of `net`
 moved to `net_unit`, those of `failover` to `failover_unit`, those of
-`storage` to `storage_unit` and those of five trees below the SPDK hardware
+`storage` to `storage_unit` and those of three trees below the SPDK hardware
 tests to `cell_unit`, or to a target that has the room, as those of `host`
 moved to `failover_unit`; each lane that runs tests of the moved module
 in the library's target (Miri and its sweep, Loom, ThreadSanitizer, litmus,

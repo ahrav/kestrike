@@ -613,7 +613,7 @@ bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF
 their own `unit_test!`, those of `host` in `failover_unit` as well, those of
 `storage` in `storage_unit`, but for those of
 the 35 modules a lane names in the library's target, which define their own,
-those of the trees `batch`, `cell`, `gated`, `io2` and `io2_journal` below
+those of the trees `batch`, `cell` and `gated` below
 `storage/device/spdk/hardware_tests/` in `cell_unit`, but for those of the
 modules of those trees that define their own,
 and those of `net` in `net_unit`, but for the modules
@@ -1145,14 +1145,14 @@ no swap and four CPUs, on two Cargo jobs, the library's test compiler read
 9,673 MiB behind the move, against 12,014 MiB before it, and
 `storage_unit`'s 7,689 MiB.
 
-The unit tests of five trees below the SPDK hardware tests, `batch`, `cell`,
-`gated`, `io2` and `io2_journal`, build in a fifth unit-test target,
+The unit tests of three trees below the SPDK hardware tests, `batch`, `cell` and
+`gated`, build in a fifth unit-test target,
 `cell_unit`, and those of `host` build in `failover_unit`. After a change
-under one of the five trees, run
+under one of the three trees, run
 `cargo test -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::`;
 after a change under `crates/kestrike/src/host/`, run
 `cargo test -p kestrike --test failover_unit -- host::`. A frame of a test
-of `cell_unit` reads `cell_unit::storage::`. The 23 ignored commands of
+of `cell_unit` reads `cell_unit::storage::`. The 22 ignored commands of
 those trees build in both the library's test executable, which a cell and
 its recipe run, and `cell_unit`, where the trees' cases start them in a
 child of their own executable. The workspace lane builds the target in its

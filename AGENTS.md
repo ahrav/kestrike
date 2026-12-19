@@ -16,8 +16,8 @@ block device.
   `cargo test -p kestrike --test storage_unit -- storage::` for a change under
   `crates/kestrike/src/storage/` (a change under `net/` or `failover/` runs
   `--test net_unit` or `--test failover_unit` beside `--lib`, a change under `host/` runs
-  `--test failover_unit -- host::`, and a change under the trees `batch`, `cell`, `gated`, `io2` or
-  `io2_journal` of `storage/device/spdk/hardware_tests/` runs `--test cell_unit` beside `--lib`), and add the tests of any module whose
+  `--test failover_unit -- host::`, and a change under the trees `batch`, `cell` or `gated`
+  of `storage/device/spdk/hardware_tests/` runs `--test cell_unit` beside `--lib`), and add the tests of any module whose
   callers the change reaches. Run `cargo test --workspace` only when a change
   crosses crate boundaries, edits a trait, type or config that every module
   consumes, or alters the test harness itself, and state that reason before
@@ -67,7 +67,7 @@ block device.
   `unit_test!`, or to a `mod` item, an inner attribute or a `#[path]` of a
   file between the `mod.rs` of one of those four and such a module. `check` holds each such case under `storage::` to the
   library's test target, holds the modules of `storage`, of `failover`, of `host` and of the
-  five trees of `cell_unit` below `storage/device/spdk/hardware_tests/`
+  three trees of `cell_unit` below `storage/device/spdk/hardware_tests/`
   that define their own `unit_test!` to its lists of them, and requires in
   the inventory's entries of `storage_unit`, `failover_unit`, `net_unit` and `cell_unit`
   each test of that target a `workspace` record cites; the pre-push hook

@@ -73,6 +73,7 @@ pub(super) const RULES: &[Rule] = &[
     failover_unit_cited,
     storage_unit_cited,
     cell_unit_cited,
+    laid_roots,
     plant_targets,
     super::samples::sampled_rows,
     super::samples::sampled_runs,
@@ -2254,6 +2255,22 @@ fn keeper_refusals(item: &UnitTest, placed: bool, counted: Build) -> Vec<&'stati
 }
 
 const OTHER_COMMAND: &str = " hands its tests to another macro than command_unit_test!";
+const MODULE_BELOW: &str =
+    " stands above a mod item, whose tests the library's target and cell_unit would both build";
+
+fn module_below(path: &Path, start: usize) -> Result<bool, Error> {
+    let text = rust_source(path)?;
+    let tokens = tokens_of(path, &text)?;
+    let entries = siblings(&tokens, None);
+    Ok((0..entries.len()).any(|place| {
+        let (_, entry) = entries[place];
+        entry.range().start > start
+            && word(&text, entry) == "mod"
+            && entries
+                .get(place + 1)
+                .is_some_and(|(_, name)| matches!(name.kind(), Token::Ident { .. }))
+    }))
+}
 
 fn command_refusals(item: &UnitTest, placed: bool) -> Vec<&'static str> {
     let build = match item.form {
@@ -2499,36 +2516,7 @@ const BATCH_TREE: Split = Split {
     commands: true,
 };
 
-const IO2_LIBRARY: [(&str, &str); 1] = [(
-    "measure.rs",
-    "storage::device::spdk::hardware_tests::io2::measure::",
-)];
-
-const IO2_TREE: Split = Split {
-    module: "storage::device::spdk::hardware_tests::io2",
-    target: "cell_unit",
-    library: &IO2_LIBRARY,
-    loom: &[],
-    inner: &[],
-    commands: true,
-};
-
-const IO2_JOURNAL_TREE: Split = Split {
-    module: "storage::device::spdk::hardware_tests::io2_journal",
-    target: "cell_unit",
-    library: &[],
-    loom: &[],
-    inner: &[],
-    commands: true,
-};
-
-const CELL_UNIT: [&Split; 5] = [
-    &BATCH_TREE,
-    &CELL_TREE,
-    &GATED_TREE,
-    &IO2_TREE,
-    &IO2_JOURNAL_TREE,
-];
+const CELL_UNIT: [&Split; 3] = [&BATCH_TREE, &CELL_TREE, &GATED_TREE];
 
 const HOST: Split = Split {
     module: "host",
@@ -2566,17 +2554,39 @@ struct Routing {
     cited: BTreeSet<Text>,
     /// The dedicated target's `tests` list in the committed inventory.
     declared: Vec<Text>,
+    /// When `commands` is true, each `library` prefix keeps only its module's direct tests.
+    commands: bool,
+}
+
+fn direct(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|rest| !rest.is_empty() && !rest.contains("::"))
 }
 
 impl Routing {
+    fn kept(&self, name: &Text) -> bool {
+        self.library.iter().any(|kept| {
+            if !self.commands {
+                return name.starts_with(kept);
+            }
+            match (name.to_str(), kept.to_str()) {
+                (Some(name), Some(kept)) => direct(name, kept),
+                _ => false,
+            }
+        })
+    }
+
     /// Within `module`, the library target builds tests whose names match a `library` prefix.
     /// `builds` returns true for the remaining tests, which the dedicated target builds.
     fn builds(&self, name: &Text) -> bool {
-        name.starts_with(&self.module) && !self.library.iter().any(|kept| name.starts_with(kept))
+        name.starts_with(&self.module) && !self.kept(name)
     }
 
     fn library_lacks(&self, module: &Text) -> bool {
         let below = text!(module, "::");
+        if self.commands {
+            return below.starts_with(&self.module);
+        }
         below.starts_with(&self.module)
             && !self
                 .library
@@ -3279,6 +3289,9 @@ impl Split {
                 keeper_refusals(item, placed, counted)
             };
             problems.extend(refusals.into_iter().map(of_file));
+            if self.commands && module_below(&directory.join(file), item.start)? {
+                problems.push(of_file(MODULE_BELOW));
+            }
             if counted == Build::Loom {
                 let prefix = Text::from(*prefix);
                 for test in named
@@ -3308,6 +3321,7 @@ impl Split {
                 &loaded.committed,
                 &["ordinary", "kestrike", "required", target, "tests"],
             )),
+            commands: self.commands,
         };
         let named: Vec<&Text> = named
             .iter()
@@ -4117,14 +4131,6 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     Ok([routing.problems, uncited, shapes, problems].concat())
 }
 
-const CELL_UNIT_WITNESSES: [&str; 5] = [
-    "storage::device::spdk::hardware_tests::batch",
-    "storage::device::spdk::hardware_tests::cell",
-    "storage::device::spdk::hardware_tests::gated",
-    "storage::device::spdk::hardware_tests::io2",
-    "storage::device::spdk::hardware_tests::io2_journal",
-];
-
 fn cell_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let inventory = &loaded.committed;
     let (named, _) = storage_named(loaded)?;
@@ -4143,12 +4149,13 @@ fn cell_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     problems.extend(twin_problems(loaded));
     let entry = ["ordinary", "kestrike", "required", "cell_unit", "modules"];
     let modules = text_list(at(inventory, &entry));
-    if modules != CELL_UNIT_WITNESSES {
+    let witnesses: Vec<&str> = CELL_UNIT.iter().map(|tree| tree.module).collect();
+    if modules != witnesses {
         problems.push(text!(
             "cell_unit's modules in scripts/test-inventory.json are ",
             list_repr(&modules),
             ", not ",
-            list_repr(&CELL_UNIT_WITNESSES)
+            list_repr(&witnesses)
         ));
     }
     for key in loaded.registry.rows().iter().map(|row| row.key()) {
@@ -4201,11 +4208,63 @@ fn cell_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     Ok(problems)
 }
 
+/// `LAID` lists the directories below `crates/kestrike/src` whose files are laid over the tree of the start
+/// commit, where the baseline executor of the device kind `io2` is built.
+const LAID: [&str; 2] = [
+    "storage/device/spdk/hardware_tests/io2",
+    "storage/device/spdk/hardware_tests/io2_journal",
+];
+
+/// `LATER_ROOTS` names the root macros that [`laid_roots`] reports in a laid file.
+const LATER_ROOTS: [&str; 2] = ["cell_unit_test", "command_unit_test"];
+
+/// `laid_roots` reports each Rust file below a directory of [`LAID`] that holds a name of [`LATER_ROOTS`]
+/// as an identifier token. A laid file compiles over the start commit's tree with the root macros that
+/// tree defines.
+fn laid_roots(loaded: &Loaded) -> Result<Vec<Text>, Error> {
+    let source = loaded.top.join("crates/kestrike/src");
+    let mut files = Vec::new();
+    let mut pending: Vec<PathBuf> = LAID.iter().map(|laid| source.join(laid)).collect();
+    while let Some(directory) = pending.pop() {
+        for (path, kind) in listed(&directory)? {
+            if kind.is_dir() {
+                pending.push(path);
+            } else if rust_file(&path) {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    let mut problems = Vec::new();
+    for path in files {
+        let text = rust_source(&path)?;
+        if !LATER_ROOTS.iter().any(|name| text.contains(name)) {
+            continue;
+        }
+        let tokens = tokens_of(&path, &text)?;
+        let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
+        for name in LATER_ROOTS {
+            let named = tokens.entries().iter().any(|entry| {
+                matches!(entry.kind(), Token::Ident { .. }) && unraw(word(&text, entry)) == name
+            });
+            if named {
+                problems.push(text!(
+                    shown.display().to_string(),
+                    " names ",
+                    name,
+                    "!, which the start tree its module is laid over does not define"
+                ));
+            }
+        }
+    }
+    Ok(problems)
+}
+
 fn cell_command(id: &str) -> bool {
     CELL_UNIT
         .iter()
         .flat_map(|tree| tree.library)
-        .any(|(_, prefix)| id.starts_with(prefix))
+        .any(|(_, prefix)| direct(id, prefix))
 }
 
 fn twin_problems(loaded: &Loaded) -> Vec<Text> {
@@ -4258,10 +4317,7 @@ fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             .iter()
             .find(|tree| proof.starts_with(&format!("{}::", tree.module)))
         {
-            let kept = tree
-                .library
-                .iter()
-                .any(|(_, prefix)| proof.starts_with(prefix));
+            let kept = tree.library.iter().any(|(_, prefix)| direct(proof, prefix));
             return (!kept).then_some(tree.target);
         }
         if stays.iter().any(|prefix| proof.starts_with(prefix)) {
