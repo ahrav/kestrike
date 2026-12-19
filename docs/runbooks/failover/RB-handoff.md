@@ -353,8 +353,17 @@
   hold and for a retry under a `resumed-twice` halt, each read first from the owner's report of the operation;
   while the gate reads `Held` with `resumed`, the target proof reads `TBD - BLOCKS EXECUTION`.
   Step 2's decision reads `Admitted`, and no report of the owner shows an entry whose `entries.exit.operation`
-  reads that action's id: this step's record reads "new admission, no matching owner receipt observed". The
-  decision shows the admission and nothing of a delivery: the action's first copy leaves on a later tick than
+  reads that action's id: this step's record reads "new admission, no matching owner receipt observed".
+  A report shows that id for this action only in the owner's entry for the shard whose `entries.tenure` stands
+  at the action's tenure, `(g, 2E)` for step 2's `(g, E)`: the same id on another shard's entry or at another
+  tenure is no receipt of it. `Admitted` alone does not show that this decision admitted the action: a
+  `Handoff` under an id the gate holds for the same shard and `(g, E)` reads `Admitted` with the action that
+  id's first submission admitted, a released or an abandoned one included, and admits nothing new (`Decision`
+  in `failover/rollout/gate.rs`). So where step 2's Evidence holds an earlier submission under the id that
+  read `Admitted`, or one whose decision was not read, this step's record reads no new admission: record the
+  decision as the gate's receipt of that submission, or as one that can be, and count the bound below from
+  the earlier submission.
+  The decision shows the admission and nothing of a delivery: the action's first copy leaves on a later tick than
   its admission (LOGGED-FIRST in `failover/zone_loop/deploy.rs`) and only while `Gate::deliverable` holds
   (`failover/rollout/gate.rs`), and no read of this step tells a copy not yet sent from one in transit or from
   one the owner did not take. So the request counts as sent and in transit: send no second `Handoff` for the
