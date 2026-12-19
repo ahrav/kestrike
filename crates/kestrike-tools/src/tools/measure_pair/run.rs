@@ -112,13 +112,16 @@ impl Run {
     }
 }
 
-/// `over` divided by `by`, rounded down to a thousandth, as a JSON number of at most three
-/// decimals, and `None` where `by` is 0. A phase's mean count of requests in flight is its
-/// microseconds in flight over its span, and the least mean a throughput line asks is a count
-/// of twentieths of the concurrency over 20. A whole count of twentieths is a whole count of
-/// thousandths, so a mean reads under that bound exactly where it stands under it.
-pub(super) fn thousandths(over: u128, by: u128) -> Option<String> {
-    let whole = (over * 1_000).checked_div(by)?;
+/// `dividend` divided by `divisor`, rounded down to a thousandth, as a JSON number of at most
+/// three decimals, and `None` where `divisor` is 0. A phase's mean count of requests in flight
+/// is its microseconds in flight over its span, and the least mean a throughput line asks is a
+/// count of twentieths of the concurrency over 20. A whole count of twentieths is a whole count
+/// of thousandths, so a mean reads under that bound exactly where it stands under it.
+///
+/// `dividend` times 1,000 stands in 128 bits: both callers give the microseconds in flight of
+/// one phase, as [`Run::flown_us`] bounds them, or 19 times a concurrency.
+pub(super) fn thousandths(dividend: u128, divisor: u128) -> Option<String> {
+    let whole = (dividend * 1_000).checked_div(divisor)?;
     let text = format!("{}.{:03}", whole / 1_000, whole % 1_000);
     let text = text.trim_end_matches('0');
     // One decimal stays behind the point, so a whole number reads as `1.0`.

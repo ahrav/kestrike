@@ -144,6 +144,11 @@ pub(super) fn tallies(workload: &Workload, run: &Run) -> [Tally; 3] {
 /// A latency row that counts more samples than [`COUNT_MAX`], also in a driver's file whose
 /// header states `debug_assertions` as `true`, which gives no line.
 pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
+    lines_within(workload, run, COUNT_MAX)
+}
+
+/// [`lines`] with `limit`, at most [`COUNT_MAX`], as the most samples a latency row counts.
+fn lines_within(workload: &Workload, run: &Run, limit: u64) -> Result<Verdict, String> {
     let [p50, p90, p99, large_p99, fill_p99, hit_rate, fill_rate] = ROWS;
     let uncounted = run.requests.iter().filter(|request| !request.counts());
     let uncounted = uncounted.count();
@@ -154,12 +159,12 @@ pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
         )],
     };
     let [hits, large, fills] = tallies(workload, run);
-    figures.row(&[(p50, P50), (p90, P90), (p99, P99)], hits)?;
-    figures.row(&[(large_p99, P99)], large)?;
+    figures.row_within(&[(p50, P50), (p90, P90), (p99, P99)], hits, limit)?;
+    figures.row_within(&[(large_p99, P99)], large, limit)?;
     let rows: &'static [&'static str] = match run.form {
         Form::Gate { .. } => &ROWS[..4],
         Form::Driven { debug_assertions } => {
-            figures.row(&[(fill_p99, P99)], fills)?;
+            figures.row_within(&[(fill_p99, P99)], fills, limit)?;
             if debug_assertions {
                 // A rehearsal is held to the limit of a latency row's samples above, as any
                 // file is, and gives none of the figures: its one note stands alone.
@@ -190,19 +195,15 @@ fn sorted(name: &str, values: impl Iterator<Item = u64>, limit: u64) -> Result<V
 impl Figures {
     /// The rows `quantiles`, which share the tally `tally`: a note for each where more than one
     /// in a thousand of the expected requests ended with another outcome, and otherwise each
-    /// row's line or its note over the tally's latencies.
+    /// row's line or its note over the tally's latencies. `limit`, at most [`COUNT_MAX`], is
+    /// the most latencies a tally
+    /// counts: a tally past it is refused ahead of the bound on other outcomes, so a row that
+    /// the bound would leave out refuses the file all the same.
     ///
     /// # Errors
     ///
-    /// A tally that counts more latencies than [`COUNT_MAX`], whether or not the bound leaves
+    /// A tally that counts more latencies than `limit`, whether or not the bound leaves
     /// its rows out.
-    fn row(&mut self, quantiles: &[(&'static str, Quantile)], tally: Tally) -> Result<(), String> {
-        self.row_within(quantiles, tally, COUNT_MAX)
-    }
-
-    /// [`Figures::row`] with `limit`, at most [`COUNT_MAX`], as the most latencies a tally
-    /// counts: a tally past it is refused ahead of the bound on other outcomes, so a row that
-    /// the bound would leave out refuses the file all the same.
     fn row_within(
         &mut self,
         quantiles: &[(&'static str, Quantile)],
@@ -309,7 +310,7 @@ impl Figures {
         if flown * of < share * width * span {
             // Neither the span nor the bound's divisor is 0, so both numbers have a text.
             let [held, least] = [(flown, span), (share * width, of)]
-                .map(|(over, by)| thousandths(over, by).unwrap_or_default());
+                .map(|(dividend, divisor)| thousandths(dividend, divisor).unwrap_or_default());
             self.notes.push(format!(
                 "{name}: phase {word} held a mean of {held} requests in flight, under the \
                  {least} that the workload file's concurrency of {width} asks"

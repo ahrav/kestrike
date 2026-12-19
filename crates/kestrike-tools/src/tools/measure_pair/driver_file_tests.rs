@@ -4,7 +4,7 @@
 //! the driver's own writer makes the file, so a change of the driver's header, phase lines,
 //! rows or closing line that the reader does not take fails a case of this crate.
 
-use super::super::super::fixtures::{Desk, held, recorded};
+use super::super::super::fixtures::{Desk, held, recorded, text};
 use crate::measure::tape;
 use crate::measure::workload::Workload;
 use crate::tools::measure_drive::{Plan, StandIn, Tape, drive};
@@ -49,7 +49,10 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
     let driven = drive(&mut StandIn::default(), &tape, false, &mut samples);
     assert!(driven.is_ok(), "the run closes: {driven:?}");
     let samples = String::from_utf8(samples).expect("the samples file is UTF-8");
+    // The command is given the driver's own bytes: each line ends in one line feed and no
+    // other byte, so the lines written again are the file.
     let lines: Vec<String> = samples.lines().map(str::to_owned).collect();
+    assert_eq!(text(&lines), samples, "the driver's bytes");
 
     let desk = Desk::new();
     desk.put("workload.json", WORKLOAD);

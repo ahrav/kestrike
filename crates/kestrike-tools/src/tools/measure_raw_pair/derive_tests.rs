@@ -142,9 +142,7 @@ pub(crate) fn hit_part_lost() -> String {
 /// and ends a second behind it, at the part's end.
 fn first_failed(which: Which, name: &str) -> String {
     let text = samples(which, 3);
-    let opening = format!("{{\"part\":\"{name}\",\"depth\":4,\"begin_us\":");
-    let at = text.lines().position(|line| line.starts_with(&opening));
-    let at = at.expect("the part's opening line") + 1;
+    let at = part_of(&text, name, 4).0 + 1;
     let rewritten = |(index, line): (usize, &str)| match (index == at, which) {
         (false, _) => format!("{line}\n"),
         (true, Which::Volume) => line.replace("\"ok\"", "\"error\"") + "\n",
@@ -1093,8 +1091,9 @@ pub(crate) fn lossy(lost: &[u64], late_us: u64) -> String {
 /// the bound by count passes the part, and its rate would stand as the kind's ceiling: `hit-throughput`
 /// prints no line, its note names the lost and the allowed slot time, and `fill-throughput` stands. The
 /// lossless control prints both lines. So does a part at the bound: two lost exchanges inside the span, a
-/// third that starts 400,000 microseconds ahead of the span's end, which holds that much of it, and a fourth
-/// that starts at the span's end and holds none of it. Each of the four ends 500 microseconds behind its loss
+/// third that starts 400,000 microseconds ahead of the span's end, which holds that much of it, and two more
+/// that start at the span's end and a microsecond behind it and hold none of it. Each of the five ends 500
+/// microseconds behind its loss
 /// time, at the turn that found it, and holds the loss time all the same. With the third started a
 /// microsecond sooner the part holds 2,400,001 microseconds and prints no line. The slot time is the part's
 /// own depth times the span: a lost exchange in a part of depth 1 holds all of that part's slot time, and a
@@ -1137,9 +1136,9 @@ fn a_throughput_line_is_left_out_where_lost_exchanges_held_more_than_a_twentieth
     );
     let (held, names, _) = derived(&[], 0);
     assert_eq!((held, names), ((0, slots), ROWS.to_vec()));
-    let (held, names, _) = derived(&[0, 1, 5_600_000, 6_000_000], 500);
+    let (held, names, _) = derived(&[0, 1, 5_600_000, 6_000_000, 6_000_001], 500);
     assert_eq!((held, names), ((2_400_000, slots), ROWS.to_vec()));
-    let above = derived(&[0, 1, 5_599_999, 6_000_000], 500);
+    let above = derived(&[0, 1, 5_599_999, 6_000_000, 6_000_001], 500);
     assert_eq!(above, ((2_400_001, slots), others, left_out(2_400_001)));
     let alone = |depth: u64| {
         let lost = sample(BEGIN_US + LOST_US, LOST_US, 0, false, false);

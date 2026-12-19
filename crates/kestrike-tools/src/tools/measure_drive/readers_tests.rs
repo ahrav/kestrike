@@ -275,8 +275,8 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
         "line 1: the header names the workload digest {another}, and the plan names {digest}"
     );
     // The header's digest is held ahead of the sections: a tape of another workload that also
-    // holds a row out of its section's form is refused for its digest.
-    let both = written(digest, &another).replacen("[33333,\"get\",", "[33334,\"get\",", 1);
+    // holds a load row out of its section's form is refused for its digest.
+    let both = written(digest, &another).replacen("[null,\"fill\",1,", "[0,\"fill\",1,", 1);
     let load = "{\"section\":\"load\",\"rows\":12}";
     for (what, text, refusal) in [
         (
@@ -285,7 +285,7 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
             named.as_str(),
         ),
         (
-            "another workload digest and an open row off its offset",
+            "another workload digest and a load row with a number as its offset",
             both,
             named.as_str(),
         ),
