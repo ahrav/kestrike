@@ -11,8 +11,8 @@ pub(super) struct Path {
 
 const NESTING: usize = 500;
 const STEPS: usize = 1 << 16;
-/// Each name walk may read up to `READ` bytes of identifier text and constant digits. Repeated reads
-/// through backrefs count again.
+/// Each name walk may read up to `READ` bytes of identifier text, constant digits and base-62 numbers.
+/// Repeated reads through backrefs count again.
 const READ: usize = 1 << 20;
 
 struct Walk<'s> {
@@ -96,10 +96,12 @@ impl Walk<'_> {
 
     fn base62(&mut self) -> Option<u64> {
         if self.eat(b'_') {
+            self.charge(1)?;
             return Some(0);
         }
         let mut value: u64 = 0;
         loop {
+            self.charge(1)?;
             let digit = match self.next()? {
                 byte @ b'0'..=b'9' => byte - b'0',
                 byte @ b'a'..=b'z' => byte - b'a' + 10,

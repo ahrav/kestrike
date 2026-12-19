@@ -259,6 +259,8 @@ fn each_test_or_fuzzer_function_the_table_defines_is_refused_by_name() {
         ),
         ("_ZNO6fuzzer4Unit4sizeEv", "libFuzzer's namespace fuzzer"),
         ("_ZNKO6fuzzer4Unit4sizeEv", "libFuzzer's namespace fuzzer"),
+        ("_ZTWN6fuzzer5stateE", "libFuzzer's namespace fuzzer"),
+        ("_ZTHN6fuzzer5stateE", "libFuzzer's namespace fuzzer"),
         (TRAIT_IMPL, "a path through a test module"),
         (DYN_BOUND, "a path through a test module"),
         (
@@ -284,6 +286,20 @@ fn each_test_or_fuzzer_function_the_table_defines_is_refused_by_name() {
         1,
         "hardware_tests passes under spdk alone"
     );
+    for lookalike in [
+        "_RNvNtNtNtCsftlCBzWs8ej_8kestrike5index4spdk14hardware_tests4read",
+        "_RNvNtNtNtCsftlCBzWs8ej_8kestrike5index4warm11cycle_tests4read",
+        "_RNvNtNtCsftlCBzWs8ej_16kestrike_measure4spdk14hardware_tests4read",
+        "_RNvNtNtNtNtCsftlCBzWs8ej_16kestrike_measure7storage6device4spdk14hardware_tests4read",
+        "_ZN8kestrike5index4spdk14hardware_tests4read17h0123456789abcdefE",
+    ] {
+        let planted = [("main", true), (PRODUCT, true), (lookalike, true)];
+        assert_eq!(
+            refused(&planted),
+            [format!("{lookalike}: a path through a test module")],
+            "a kept module's name under another path of the library or in the binary's crate is refused"
+        );
+    }
     let foreign = "_RNvNtCsabcdefghij_5serde5tests4read";
     assert_eq!(
         refused(&[("main", true), (PRODUCT, true), (foreign, true)]),
@@ -292,6 +308,7 @@ fn each_test_or_fuzzer_function_the_table_defines_is_refused_by_name() {
     );
     for other in [
         "_ZZ4mainE5inner",
+        "_ZTWN7fuzzers5stateE",
         "_ZN7fuzzers4Unit4sizeEv",
         "_ZN8kestrike5index5tests6probedE.llvm.1",
     ] {
@@ -679,5 +696,48 @@ fn a_name_whose_backrefs_read_a_long_constant_past_the_byte_budget_reads_as_none
         paths(&reread(20)),
         None,
         "twenty-one reads of 70,000 digits pass the budget of read bytes"
+    );
+}
+
+/// The crate root opens at byte 3 of the text behind `_R`, and each `B2_` reads its zero-padded
+/// disambiguator again.
+#[test]
+fn a_name_whose_backrefs_read_a_long_disambiguator_past_the_byte_budget_reads_as_none() {
+    let reread = |reads: usize| {
+        format!(
+            "_RINvCs{}_1a1f{}E",
+            "0".repeat(70_000),
+            format!("B{}", base62(3)).repeat(reads)
+        )
+    };
+    assert!(
+        paths(&reread(10)).is_some(),
+        "eleven reads of a long disambiguator"
+    );
+    assert_eq!(
+        paths(&reread(20)),
+        None,
+        "twenty-one reads of 70,000 digits pass the budget of read bytes"
+    );
+}
+
+/// The generic type opens at byte 8 of the text behind `_R`, and each `B7_` reads its lifetimes again.
+#[test]
+fn a_name_whose_backrefs_read_a_long_lifetime_list_past_the_byte_budget_reads_as_none() {
+    let reread = |reads: usize| {
+        format!(
+            "_RINvC1a1fINvC1b1g{}E{}E",
+            "L_".repeat(70_000),
+            format!("B{}", base62(8)).repeat(reads)
+        )
+    };
+    assert!(
+        paths(&reread(10)).is_some(),
+        "eleven reads of a long lifetime list"
+    );
+    assert_eq!(
+        paths(&reread(20)),
+        None,
+        "twenty-one reads of 70,000 lifetimes pass the budget of read bytes"
     );
 }

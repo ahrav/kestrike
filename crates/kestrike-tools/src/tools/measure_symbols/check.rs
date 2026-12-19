@@ -16,7 +16,10 @@ const BINARY_LIMIT: u64 = 1 << 30;
 
 const INTERCEPTORS: [&str; 3] = ["bcmp", "memcmp", "__sanitizer_weak_hook_memcmp"];
 const CRATES: [&str; 2] = ["kestrike", "kestrike_measure"];
-const KEPT: [(&str, &str); 2] = [("spdk", "hardware_tests"), ("warm", "cycle_tests")];
+const KEPT: [&[&str]; 2] = [
+    &["storage", "device", "spdk", "hardware_tests"],
+    &["storage", "volume", "warm", "cycle_tests"],
+];
 
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     if let Err(error) = catch_file_size_signal() {
@@ -134,6 +137,7 @@ fn scope(name: &[u8]) -> Option<&[u8]> {
     loop {
         rest = match rest {
             [b'Z', tail @ ..] => tail,
+            [b'T', b'H' | b'W', tail @ ..] => tail,
             [b'T', b'h' | b'v', ..] => call_offset(&rest[1..])?,
             [b'T', b'c', tail @ ..] => call_offset(call_offset(tail)?)?,
             _ => break,
@@ -187,17 +191,25 @@ fn refusal(name: &str) -> Option<&'static str> {
         return Some("the crate libfuzzer_sys");
     }
     (paths.iter())
-        .any(|path| CRATES.contains(&path.crate_name.as_str()) && through_tests(&path.segments))
+        .any(|path| {
+            CRATES.contains(&path.crate_name.as_str())
+                && through_tests(&path.crate_name, &path.segments)
+        })
         .then_some("a path through a test module")
 }
 
-fn through_tests(segments: &[(char, String)]) -> bool {
+/// The checker exempts a `tests` or `*_tests` module in `kestrike` when its path from the crate root
+/// matches a `KEPT` entry through modules alone.
+fn through_tests(crate_name: &str, segments: &[(char, String)]) -> bool {
     (0..segments.len()).any(|at| {
         let (namespace, name) = &segments[at];
         let tested = name == "tests" || name.ends_with("_tests");
-        let parent = at
-            .checked_sub(1)
-            .map_or("", |above| segments[above].1.as_str());
-        *namespace == 't' && tested && !KEPT.contains(&(parent, name.as_str()))
+        let kept = crate_name == "kestrike"
+            && KEPT.iter().any(|kept| {
+                kept.len() == at + 1
+                    && (segments[..=at].iter().zip(kept.iter()))
+                        .all(|((space, segment), module)| *space == 't' && segment == module)
+            });
+        *namespace == 't' && tested && !kept
     })
 }
