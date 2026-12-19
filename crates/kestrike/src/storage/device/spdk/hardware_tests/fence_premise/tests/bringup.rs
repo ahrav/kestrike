@@ -203,13 +203,15 @@ fn blocks_the_file_size_signal() -> bool {
 /// bring-up runs on a thread of its own that starts with the file size signal at its default action and
 /// unblocked: there a write past the limit ends the process. Under either failure policy the bring-up passes
 /// both diagnostics and returns its driver with the signal blocked on its thread, the driver stops clean, and
-/// the file took no byte.
+/// the file took no byte. The control runs ahead of them over an anonymous file with room below the limit:
+/// there the same bring-up's diagnostics stand in the file, so the bytes the file at its limit did not take
+/// were bytes a bring-up tried to write.
 #[test]
 fn a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal() {
     in_child(
         "a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal",
         || {
-            use std::io::{Seek, SeekFrom};
+            use std::io::{Read, Seek, SeekFrom};
             use std::os::fd::AsFd;
             const LIMIT: u64 = 1 << 20;
             let mut at_limit = anonymous(libc::MFD_CLOEXEC).expect("an anonymous file");
@@ -253,6 +255,18 @@ fn a_diagnostic_past_the_file_size_limit_is_a_refused_write_and_no_signal() {
                 };
                 std::thread::spawn(bring_up).join()
             };
+            let mut below = anonymous(libc::MFD_CLOEXEC).expect("an anonymous file");
+            let control = crate::exact_child::on_standard_error(below.as_fd(), || {
+                brought_up("0000:ab:11.0", Refused::Stops(WITHIN))
+            });
+            assert!(control.expect("the control was joined").is_ok());
+            let mut written = String::new();
+            below.seek(SeekFrom::Start(0)).unwrap();
+            below.read_to_string(&mut written).unwrap();
+            assert!(
+                written.contains("startup: ") && written.ends_with('\n'),
+                "below the limit the bring-up's diagnostics stand in the file: {written:?}"
+            );
             let ran = crate::exact_child::on_standard_error(at_limit.as_fd(), || {
                 [
                     brought_up("0000:ab:12.0", Refused::Unwinds),

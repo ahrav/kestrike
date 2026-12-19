@@ -500,20 +500,14 @@ fn a_line_the_output_refuses_leaves_the_record_its_lines_through_the_stop_and_th
     assert_eq!(rig.said(), "");
 }
 
-/// Runs `body` with `target` standing at descriptor 1, or with the descriptor closed, and puts the descriptor
-/// back behind it, whatever `body` returned or panicked with. Its case runs alone in its child, which reserves
-/// the process-wide descriptor.
-fn at_descriptor_1<R>(target: Option<std::os::fd::BorrowedFd<'_>>, body: impl FnOnce() -> R) -> R {
+/// Runs `body` with `target` standing at descriptor 1, and puts the descriptor back behind it, whatever `body`
+/// returned or panicked with. Its case runs alone in its child, which reserves the process-wide descriptor.
+fn at_descriptor_1<R>(target: std::os::fd::BorrowedFd<'_>, body: impl FnOnce() -> R) -> R {
     use std::os::fd::{AsFd, AsRawFd};
     let kept = std::io::stdout().as_fd().try_clone_to_owned().unwrap();
-    // SAFETY: descriptor 1 and `target` are open, and the calls repoint or close descriptor 1 alone.
-    let placed = unsafe {
-        match target {
-            Some(target) => libc::dup2(target.as_raw_fd(), 1),
-            None => libc::close(1),
-        }
-    };
-    assert!(placed >= 0, "descriptor 1 takes the case's state");
+    // SAFETY: descriptor 1 and `target` are open, and the call repoints descriptor 1 alone.
+    let placed = unsafe { libc::dup2(target.as_raw_fd(), 1) };
+    assert_eq!(placed, 1, "descriptor 1 takes the case's state");
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
     // SAFETY: `kept` is this function's own duplicate of the descriptor it puts back.
     assert_eq!(unsafe { libc::dup2(kept.as_raw_fd(), 1) }, 1);
@@ -536,11 +530,13 @@ fn ended(rig: &Rig, seed: u64, output: Output) -> (Option<String>, bool, usize) 
 /// An output that takes no line latches its refusal, and the side ends at a status other than 0. Each side's
 /// output is opened as the case on the bound volume opens it, a duplicate of descriptor 1, and the side records
 /// one trial that reads `counted`. Over a file that takes lines, the control, the file holds `TRIAL` and
-/// `RESULT` and the side ends at status 0. Over a descriptor open for reading alone, which standard output's own
-/// handle writes to with no error, and over a pipe whose reading end is closed, the first line latches the
-/// output's refusal with the kernel's error: the output takes nothing, the record's file holds the trial's line
-/// and the end, and the side ends unclean. With descriptor 1 closed the output does not open, which ends a case
-/// ahead of its attach.
+/// `RESULT` and the side ends at status 0. Over a datagram socket, where each write is one message, each line
+/// arrives whole with its newline: a line reaches the descriptor as one write. Over a descriptor open for
+/// reading alone, which standard output's own handle writes to with no error, and over a pipe whose reading
+/// end is closed, the first line latches the output's refusal with the kernel's error: the output takes
+/// nothing, the record's file holds the trial's line and the end, and the side ends unclean. With no
+/// descriptor left for the duplicate the output does not open, which ends a case ahead of its attach; the case
+/// closes no descriptor for that, since a duplicate of a closed descriptor 1 is none it may ask for.
 #[test]
 fn an_output_that_takes_no_line_latches_its_refusal_and_the_side_ends_unclean() {
     let tests = "storage::device::spdk::hardware_tests::fence_premise::tests::refusals";
@@ -556,7 +552,7 @@ fn an_output_that_takes_no_line_latches_its_refusal_and_the_side_ends_unclean() 
         };
         let said = rig.dir.join("output");
         let taking = std::fs::File::create_new(&said).unwrap();
-        let healthy = at_descriptor_1(Some(taking.as_fd()), || ended(1));
+        let healthy = at_descriptor_1(taking.as_fd(), || ended(1));
         assert_eq!(healthy, (None, true, 3));
         let taken = std::fs::read_to_string(&said).unwrap();
         let [trial, result] = taken.lines().collect::<Vec<_>>()[..] else {
@@ -566,7 +562,7 @@ fn an_output_that_takes_no_line_latches_its_refusal_and_the_side_ends_unclean() 
         assert_eq!(trial, "TRIAL other-keys 0 counted");
         assert!(result.starts_with(counts), "{result}");
         let reading = std::fs::File::open(&said).unwrap();
-        let (refused, clean, written) = at_descriptor_1(Some(reading.as_fd()), || ended(2));
+        let (refused, clean, written) = at_descriptor_1(reading.as_fd(), || ended(2));
         let refused = refused.expect("a descriptor open for reading alone takes no line");
         let output = refused.starts_with("the side's output refused a line of ");
         assert!(
@@ -578,16 +574,47 @@ fn an_output_that_takes_no_line_latches_its_refusal_and_the_side_ends_unclean() 
         assert_eq!(unchanged, taken, "the output took no line");
         let (reader, writer) = std::io::pipe().unwrap();
         drop(reader);
-        let (refused, clean, written) = at_descriptor_1(Some(writer.as_fd()), || ended(3));
+        let (refused, clean, written) = at_descriptor_1(writer.as_fd(), || ended(3));
         let refused = refused.expect("a pipe with no reader takes no line");
         assert!(
             refused.ends_with(": Broken pipe (os error 32)"),
             "{refused}"
         );
         assert_eq!((clean, written), (false, 3));
-        let closed = at_descriptor_1(None, || standard_output().map(drop));
-        let closed = closed.expect_err("a closed descriptor 1 has no duplicate");
-        assert_eq!(closed.raw_os_error(), Some(libc::EBADF));
+        // Each write to a datagram socket is one message, so a message is what one write held.
+        let (taking, messages) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        let framed = at_descriptor_1(taking.as_fd(), || ended(4));
+        assert_eq!(framed, (None, true, 3));
+        let mut message = [0; 512];
+        let held = messages.recv(&mut message).unwrap();
+        assert_eq!(&message[..held], b"TRIAL other-keys 0 counted\n");
+        let held = messages.recv(&mut message).unwrap();
+        let result = std::str::from_utf8(&message[..held]).unwrap();
+        let whole = result.starts_with(counts) && result.ends_with('\n');
+        assert!(whole && result.lines().count() == 1, "{result:?}");
+        messages.set_nonblocking(true).unwrap();
+        let further = messages.recv(&mut message).map_err(|error| error.kind());
+        assert_eq!(further, Err(std::io::ErrorKind::WouldBlock));
+        // No descriptor is left for a duplicate: the soft limit stands at the first number one may take.
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `getrlimit` writes `limit`, and `setrlimit` reads the limit it is given.
+        let none = unsafe {
+            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit), 0);
+            let full = libc::rlimit {
+                rlim_cur: 3,
+                ..limit
+            };
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &raw const full), 0);
+            let none = standard_output().map(drop);
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit), 0);
+            none
+        };
+        let none = none.expect_err("with no descriptor left the output has no duplicate");
+        let refused = matches!(none.raw_os_error(), Some(libc::EINVAL | libc::EMFILE));
+        assert!(refused, "{none}");
     });
 }
 
@@ -624,7 +651,7 @@ fn a_line_a_full_pipe_does_not_take_within_the_bound_latches_the_outputs_refusal
                 stepped.set(stepped.get() + 1);
                 Some(stepped.get() * 1_000_000)
             };
-            let (refused, clean, written) = at_descriptor_1(Some(writer.as_fd()), || {
+            let (refused, clean, written) = at_descriptor_1(writer.as_fd(), || {
                 let mut output = standard_output().expect("descriptor 1 is duplicated");
                 output.clock = Box::new(clock);
                 ended(&rig, seed, output)
