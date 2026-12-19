@@ -25,6 +25,8 @@
 //! even when it fails later. That store stays with the bound volume for the
 //! volume's whole life; a store refusal exits 2 before any device access.
 //!
+//! When both root slots fail to decode, the soak run formats the volume if each first block read during attach is all zeros or starts with the root magic. Otherwise, the run leaves the volume unchanged and reports `Metadata { outcome: Unformatted }`. The failure message directs the operator to inspect the volume through its kernel driver and zero the first 32,768 bytes only after confirming the target and that its contents may be discarded.
+//!
 //! With 4 KiB reservation buffers, the soak run maps four 2 MiB hugepages on NUMA node 0 for its DMA arena. Larger buffers require additional hugepages when the arena exceeds 8 MiB.
 //! In IOMMU mode the arena's registration requires a memlock limit of at least the arena's extent, 8 MiB for four hugepages.
 //!

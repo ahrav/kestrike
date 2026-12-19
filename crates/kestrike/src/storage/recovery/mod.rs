@@ -157,7 +157,7 @@ pub(crate) use block::Layout;
 pub(crate) use block::SECTORED as SEALED_BLOCK_VERSION;
 pub(crate) use block::Undecodable;
 pub(crate) use block::VERSION as BLOCK_VERSION;
-pub(crate) use block::{field, zero};
+pub(crate) use block::{field, occupied, zero};
 #[cfg(test)]
 pub(crate) use durable::position;
 pub(crate) use durable::{LSN_LIMIT, NO_RECORD, reusable};

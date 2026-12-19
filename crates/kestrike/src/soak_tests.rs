@@ -88,14 +88,14 @@ fn lifecycle(ended: &Ended<'_, '_, TestPlatform, SimDisk, Vec<u8>>) -> String {
     lines(&ended.receipt).last().unwrap().clone()
 }
 
-/// A soak attached to a volume whose root slots both decode invalid formats it, takes each `Bootstrapping` refusal it meets while slot B's RESET write is held as a transient one, and fills once both RESET roots persist.
-#[test]
-fn a_soak_formats_its_disposable_volume_and_retries_fills_through_the_bootstrap() {
-    let (storage, arena) = fixture();
+fn unformatted<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+) -> (SimSoak<'s, 'a>, SimControl) {
     let (disk, control) = crate::storage::owner_fixture::device_with(7, 16384);
     let volume = crate::storage::Volume::attach(
-        &storage,
-        &arena,
+        storage,
+        arena,
         disk,
         crate::storage::portable::scripted::ScriptedClock::trusted(),
         crate::storage::ServingAuthority::fixture(),
@@ -106,8 +106,16 @@ fn a_soak_formats_its_disposable_volume_and_retries_fills_through_the_bootstrap(
     .map_err(|(error, _)| error)
     .expect("attach");
     let reader = storage.register().unwrap();
-    let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
+    let mut soak = Soak::new(storage, volume, reader, CONFIG, Vec::new());
     soak.device = Some(control.clone());
+    (soak, control)
+}
+
+/// A soak attached to a volume whose root slots both decode invalid formats it, takes each `Bootstrapping` refusal it meets while slot B's RESET write is held as a transient one, and fills once both RESET roots persist.
+#[test]
+fn a_soak_formats_its_disposable_volume_and_retries_fills_through_the_bootstrap() {
+    let (storage, arena) = fixture();
+    let (mut soak, control) = unformatted(&storage, &arena);
     assert_eq!(
         soak.metadata_outcome(),
         crate::storage::MetadataOutcome::Bootstrapping
@@ -144,6 +152,57 @@ fn a_soak_formats_its_disposable_volume_and_retries_fills_through_the_bootstrap(
         crate::storage::owner_fixture::writes(&control) > 2,
         "fills wrote past the two RESET roots"
     );
+}
+
+/// The soak preserves a root area containing the ext4 superblock magic, reports `Metadata { outcome: Unformatted }`, and directs the operator to zero the root area. It reformats the area when both cache roots retain their magic but each has a corrupted byte at offset 100.
+#[test]
+fn a_soak_formats_a_zeroed_or_torn_root_area_and_refuses_one_that_holds_other_bytes() {
+    const ROOT_AREA: usize = 32_768;
+    let refused = SoakFailure::Metadata {
+        outcome: crate::storage::MetadataOutcome::Unformatted,
+    };
+
+    let (storage, arena) = fixture();
+    let (mut occupied, control) = unformatted(&storage, &arena);
+    control.write_device(1080, &[0x53, 0xEF]);
+    let before = control.device(0, ROOT_AREA);
+    for _ in 0..200 {
+        let _ = occupied.step();
+    }
+    assert_eq!(occupied.failure(), Some(refused));
+    assert_eq!(crate::storage::owner_fixture::writes(&control), 0);
+    assert_eq!(control.device(0, ROOT_AREA), before);
+    let step = refused
+        .remedy(crate::failover::records::Reach::Shared)
+        .expect("an occupied root area names the operator's step");
+    assert!(step.contains("zero the root area"), "{step}");
+    assert!(
+        lifecycle(&occupied.close()).contains("\"reason_code\": \"MetadataOutcome::Unformatted\"")
+    );
+
+    let (storage, arena) = fixture();
+    let (mut first, control) = unformatted(&storage, &arena);
+    run(&mut first, 200);
+    let mut torn = control.device(0, ROOT_AREA);
+    let magic = torn[..8].to_vec();
+    let mut roots = 0;
+    for slot in torn
+        .chunks_mut(4096)
+        .filter(|slot| slot.starts_with(&magic))
+    {
+        slot[100] ^= 0xFF;
+        roots += 1;
+    }
+    assert_eq!(roots, 2, "the format wrote both root slots");
+    let (storage, arena) = fixture();
+    let (mut reformatted, control) = unformatted(&storage, &arena);
+    control.write_device(0, &torn);
+    run(&mut reformatted, 200);
+    assert_eq!(
+        reformatted.metadata_outcome(),
+        crate::storage::MetadataOutcome::Open
+    );
+    assert!(crate::storage::owner_fixture::writes(&control) > 2);
 }
 
 /// A metadata write whose retries exhaust fails the soak in the step whose poll applied the last `Failed` terminal, so a run that ends on that step reports `MetadataFailed` as its first recorded failure.
@@ -1142,6 +1201,7 @@ fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_
     use crate::storage::{MetadataOutcome, Slot};
     const FORMAT_MISMATCH: &str = "the volume's root slots record another metadata layout or format. Zeroing the root area, the volume's first 32768 bytes, where every layout of this build puts both root slots, discards its recovery state and every object its payload holds, so zero it only for a volume whose contents may go, while kestrike-bind --release has returned it to its kernel driver, and only under the soak store that last attached the volume: the next run formats it under that store's next session, which is above every session its leftover payload records carry. A volume this store did not last attach is replaced, and its replacement takes a new state directory";
     const STALE_SESSION: &str = "a valid root slot holds a session at or above the one this run took from the soak store in the state directory's soak-store directory. That store must stay with the volume for the volume's whole life: restore the store that last attached this volume. A volume whose roots a binary wrote with medium-derived generations, or whose store is lost, is replaced, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again";
+    const OCCUPIED: &str = "the volume's root slots hold no root of this cache and a root slot holds other bytes, as a file system, a partition table or another program's data leave there. A format writes over them, so this run wrote nothing to the volume. Have kestrike-bind --release return the volume to its kernel driver and read what it holds (lsblk -f, blkid -p). Where it is the volume meant and its contents may go, zero the root area, the volume's first 32768 bytes, and run again under this state directory: the next run formats it. Where it is another volume, bind the volume meant under a state directory of its own";
     let shared = |failure: SoakFailure| failure.remedy(Reach::Shared);
     let outcomes = [
         (MetadataOutcome::FormatMismatch, Some(FORMAT_MISMATCH)),
@@ -1149,7 +1209,7 @@ fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_
         (MetadataOutcome::BlankDevice, None),
         (MetadataOutcome::OtherDevice, None),
         (MetadataOutcome::Bootstrapping, None),
-        (MetadataOutcome::Unformatted, None),
+        (MetadataOutcome::Unformatted, Some(OCCUPIED)),
         (MetadataOutcome::Open, None),
         (MetadataOutcome::SlotUnreadable { slot: Slot::A }, None),
         (MetadataOutcome::TiedRoots, None),
@@ -1177,6 +1237,11 @@ fn the_shared_kind_s_remedy_is_the_same_text_for_every_outcome_and_single_reach_
             "{reach:?}: {mismatch}"
         );
         assert!(remedy(MetadataOutcome::BlankDevice).is_some(), "{reach:?}");
+        assert_eq!(
+            remedy(MetadataOutcome::Unformatted),
+            Some(OCCUPIED),
+            "{reach:?}"
+        );
         assert_eq!(
             remedy(MetadataOutcome::StaleSession),
             Some(STALE_SESSION),

@@ -483,6 +483,11 @@ pub(crate) fn zero(bytes: &[u8]) -> bool {
         && rest.iter().all(|&byte| byte == 0)
 }
 
+/// The root encoder prefixes each block with [`MAGIC`].
+pub(crate) fn occupied(block: &[u8]) -> bool {
+    !block.starts_with(&MAGIC) && !zero(block)
+}
+
 pub(crate) fn field<const N: usize>(block: &[u8], at: usize) -> [u8; N] {
     let mut bytes = [0; N];
     bytes.copy_from_slice(&block[at..at + N]);

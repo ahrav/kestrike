@@ -26,7 +26,7 @@ use super::super::readiness::{Event, ReadinessError};
 use super::super::recovery::{
     Area, Decision, Elsewhere, FormatId, IoClass, Labeled, LoadRefusal, MetadataOutcome, Persisted,
     Probe, Probed, ROOT_AREA, Recorded, Root, Slot, UNIT_BYTES, Undecodable, Wide, beside,
-    candidates, decide, decide_under, elsewhere, encode_in, probe, warm_gate_under,
+    candidates, decide, decide_under, elsewhere, encode_in, occupied, probe, warm_gate_under,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateStep};
@@ -121,6 +121,8 @@ pub(super) struct Metadata<'a> {
     pub(super) confirming: bool,
     /// On a sealed area, the warm gate read only the first block of slot A's recorded unit.
     pub(super) wide_gate: bool,
+    /// `occupied` records whether the first block of root slot A or B, as its nominal probe read it, contains a nonzero byte and a prefix different from the root magic.
+    pub(super) occupied: bool,
     /// `held` stores the longer slot A read deferred by a warm probe.
     pub(super) held: Option<Wide>,
     /// The gate samples the serving clock before submitting its pending command and stores the reading here. Read this value only while `phase` is a gate with a pending command.
@@ -372,6 +374,7 @@ impl<'a> Metadata<'a> {
             refused: None,
             confirming: false,
             wide_gate: false,
+            occupied: false,
             held: None,
             gate_since: 0,
             outcome: MetadataOutcome::Bootstrapping,
@@ -434,6 +437,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The volume reports attach-bootstrap progress, bootstrap refusal, or terminal metadata failure ([`MetadataOutcome::MetadataFailed`]).
     pub fn metadata_outcome(&self) -> MetadataOutcome {
         self.metadata.outcome
+    }
+
+    /// `root_area_occupied()` returns true if the nominal probe of root slot A or B read a first block containing a nonzero byte and a prefix different from the root magic.
+    pub fn root_area_occupied(&self) -> bool {
+        self.metadata.occupied
     }
 
     /// Formats the volume: draws a fresh format ID from the operating system's entropy and RESETs both root slots, slot A first, under the tenure's session.
@@ -910,14 +918,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 metadata.copies.keep(command.recorded.block, block);
                 let step = match metadata.wider.take() {
                     Some(wide) => wide.feed(self.crc, &metadata.area, block),
-                    None => match probe(self.crc, &metadata.area, block, slot, true) {
-                        // The warm gate judges slot A on the one block this read holds.
-                        Probe::Read(_) if !cold => {
-                            metadata.wide_gate = true;
-                            probe(self.crc, &metadata.area, block, slot, false)
+                    None => {
+                        metadata.occupied |= occupied(block);
+                        match probe(self.crc, &metadata.area, block, slot, true) {
+                            // The warm gate judges slot A on the one block this read holds.
+                            Probe::Read(_) if !cold => {
+                                metadata.wide_gate = true;
+                                probe(self.crc, &metadata.area, block, slot, false)
+                            }
+                            step => step,
                         }
-                        step => step,
-                    },
+                    }
                 };
                 if held
                     && slot == Slot::A

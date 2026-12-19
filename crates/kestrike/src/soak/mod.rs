@@ -390,6 +390,11 @@ impl SoakFailure {
                 "the volume's root slots are blank while the soak store in the state directory's soak-store directory holds a committed label of this volume, as a zeroing behind that label leaves it. The label stays with the store: restore the volume the store last attached, or replace the volume, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again",
             ),
             Self::Metadata {
+                outcome: MetadataOutcome::Unformatted,
+            } => Some(
+                "the volume's root slots hold no root of this cache and a root slot holds other bytes, as a file system, a partition table or another program's data leave there. A format writes over them, so this run wrote nothing to the volume. Have kestrike-bind --release return the volume to its kernel driver and read what it holds (lsblk -f, blkid -p). Where it is the volume meant and its contents may go, zero the root area, the volume's first 32768 bytes, and run again under this state directory: the next run formats it. Where it is another volume, bind the volume meant under a state directory of its own",
+            ),
+            Self::Metadata {
                 outcome: MetadataOutcome::StaleSession,
             } => Some(
                 "a valid root slot holds a session at or above the one this run took from the soak store in the state directory's soak-store directory. That store must stay with the volume for the volume's whole life: restore the store that last attached this volume. A volume whose roots a binary wrote with medium-derived generations, or whose store is lost, is replaced, and its replacement takes a new state directory; zeroing the root slots leaves its payload records under sessions a new store would issue again",
@@ -1075,6 +1080,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             return;
         }
         let outcome = match self.volume.metadata_outcome() {
+            MetadataOutcome::Unformatted if self.volume.root_area_occupied() => {
+                Some(MetadataOutcome::Unformatted)
+            }
             MetadataOutcome::Unformatted if records.is_none() && self.enrolled => None,
             MetadataOutcome::Unformatted => {
                 self.format(records);
