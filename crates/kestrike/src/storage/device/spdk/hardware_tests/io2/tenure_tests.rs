@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -9,7 +10,9 @@ use serde_json::Value;
 
 use super::super::cell::binding::{self, OwnerLock, Records};
 use super::super::cell::commands::{own_euid, within};
-use super::super::cell::ops::{Class, Op, Outcome, STAGED_LIMIT, TRIES, budget, key_bytes};
+use super::super::cell::ops::{
+    Class, Op, Ops, Outcome, Request, STAGED_LIMIT, TRIES, budget, key_bytes,
+};
 use super::super::cell::owner::{CellRig, Cut, Opened, Refused, Shape};
 use super::super::cell::phases::Plan;
 use super::super::cell::samples::{FILE_LIMIT, Samples};
@@ -17,6 +20,7 @@ use super::super::cell::shape::Planner;
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tape::Tape;
+use super::super::cell::timed::{Bounds, Ends, Mode, Row, Sample, run};
 use super::cell_form;
 use super::pass::{Flight, GAP_S, pace_us};
 use super::tenure::{
@@ -2542,6 +2546,120 @@ fn a_span_s_hits_from_the_draining_state_are_stated_whatever_ended_its_timed_loo
     let (span, ended) = looped("saturation", Ok(77), rows, drained(0));
     assert_eq!((span, what(ended)), (open(0), Ok((77, rows))));
     assert_eq!(reads.get(), 4, "one read of the count on each road");
+}
+
+/// A stand-in for the cell's operations over which the timed loop ends two gets in one batch. Each get it is handed stays in flight, and the first settle behind the second start ends both, with the outcomes of `ended` in their order. `drained_hits` counts each hit of that batch as one delivered from the draining state, where the stand-in hands the batch over: the cell's operations count such a hit at the same place, ahead of the loop's reading of the batch.
+struct Batched {
+    ended: [Outcome; 2],
+    in_flight: u64,
+    drained_hits: u64,
+}
+
+impl Ops for Batched {
+    fn start(&mut self, _: u64, _: Request) -> Option<Outcome> {
+        self.in_flight += 1;
+        None
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        if self.in_flight == 2 {
+            self.in_flight = 0;
+            ended.extend((0..).zip(self.ended));
+            let hits = self
+                .ended
+                .iter()
+                .filter(|outcome| **outcome == Outcome::Hit);
+            self.drained_hits += hits.count() as u64;
+        }
+    }
+}
+
+/// The count of a span's hits from the draining state is the cell's, read behind the loop's return, and the span's rows are the loop's, sampled one by one. So a span that is cut inside a batch of ended gets can state more such hits than the hits it sampled. The cell's timed loop runs here over a stand-in whose one batch ends two gets and delivers each hit of it from the draining state, with a capture span's rule for a row: a get that missed cuts the span ahead of its count. With the missed get ahead of the hit, the loop returns at the miss and the hit stays unsampled: the span states one hit from the draining state and no hit. With the hit ahead it states one of each. A batch of two hits runs the loop to its end, where the count cuts the span with its own words and is at most the span's hits.
+#[test]
+fn a_span_cut_inside_a_batch_states_more_hits_from_the_draining_state_than_the_hits_it_sampled() {
+    let classes = [Class {
+        metadata: 0,
+        body: 8,
+    }];
+    let get = |key| Row {
+        offset_us: None,
+        request: Request {
+            op: Op::Get,
+            key,
+            version: 1,
+            class: 0,
+        },
+    };
+    let rows = [get(3), get(4)];
+    let bounds = Bounds {
+        concurrency: NonZeroUsize::new(2).expect("two slots"),
+        cut_us: u64::MAX,
+        cut: "limit",
+        phase: "steady",
+        filling: false,
+        ends: Ends::AtPoll,
+    };
+    let span = |ended: [Outcome; 2]| {
+        let mut ops = Batched {
+            ended,
+            in_flight: 0,
+            drained_hits: 0,
+        };
+        let mut sampled = Counted::default();
+        let mut take = |sample: Sample| match (sample.op, sample.outcome) {
+            (Op::Get, Outcome::Miss) => Err(Cut::new(format!(
+                "steady: the get of key {} missed, and a capture span sends no fill",
+                sample.key
+            ))),
+            (op, outcome) => {
+                sampled.row(op, outcome);
+                Ok(())
+            }
+        };
+        let now = Cell::new(FIRST_US);
+        let mut clock = || {
+            now.set(now.get() + STEP_US);
+            Some(now.get())
+        };
+        let rows = (&rows[..], &classes[..]);
+        let ran = run(&mut ops, &mut clock, rows, Mode::Closed, bounds, &mut take);
+        let (span, ended) = looped("steady", ran, sampled, || ops.drained_hits);
+        (span, ended.map_err(|cut| cut.what))
+    };
+    let missed = |key: u64| {
+        Err(format!(
+            "steady: the get of key {key} missed, and a capture span sends no fill"
+        ))
+    };
+
+    let (cut, ended) = span([Outcome::Miss, Outcome::Hit]);
+    assert_eq!(
+        ended,
+        missed(3),
+        "the loop returns at the batch's first row"
+    );
+    assert_eq!(
+        cut.rows,
+        Counted::default(),
+        "the hit behind it is unsampled"
+    );
+    assert_eq!(cut.drained_hits, 1, "the cell delivered it all the same");
+    assert!(cut.drained_hits > cut.rows.hits);
+
+    let (cut, ended) = span([Outcome::Hit, Outcome::Miss]);
+    assert_eq!(ended, missed(4));
+    assert_eq!((cut.rows.completed, cut.rows.hits), (1, 1));
+    assert_eq!(cut.drained_hits, 1, "a hit sampled ahead of the cut");
+
+    let (whole, ended) = span([Outcome::Hit, Outcome::Hit]);
+    let reported = "steady: 2 of its hits reported from the draining state";
+    assert_eq!(
+        ended,
+        Err(reported.to_owned()),
+        "a loop that ran to its end"
+    );
+    assert_eq!((whole.rows.completed, whole.rows.hits), (2, 2));
+    assert!(whole.drained_hits <= whole.rows.hits);
 }
 
 /// A span whose reader the storage refuses is cut as `reader`: a capture span leaves its phase in `cut_span` with a count of zero rows, beside the spans that closed before it, and the load leaves `cut_span` as `None`. The storage's seam closes admission inside the thread's next registration, so each row refuses one span's reader.

@@ -121,8 +121,10 @@ span's opening reading, and the second behind the loop's return. A span of no le
 arm's lines are then withheld with the word share. capture's cut_span states the capture span that was cut,
 or whose closing line the samples refused: phase, the span's name, completed, hits, refused and failed of
 the rows it sampled up to there, which spans, a list of closed spans, does not hold, and hits_from_draining,
-the count of those hits that reported from the draining state, whatever cut the span; it is null where each
-capture span that opened also closed.
+the cell's count of the span's hits that it delivered from the draining state up to the timed loop's return,
+whatever cut the span, the unsampled rest of a batch that the cut ended among them: the count is at most hits
+for a span that ran to its end, and a span cut inside a batch of ended gets can state more. cut_span is null
+where each capture span that opened also closed.
 capture also states the pass's units and pace and
 encode_us, the microseconds between two readings of the tenure's clock, the last one ahead of the poll that
 encoded the pass's cut and the first one behind it, and what kept the lines back: the tenure's or the pass's
