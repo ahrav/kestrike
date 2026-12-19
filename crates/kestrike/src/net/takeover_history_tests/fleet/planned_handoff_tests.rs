@@ -1431,6 +1431,43 @@ fn a_crash_at_a_handoff_boundary_ends_the_outgoing_process_for_its_supervisor_un
     }
 }
 
+/// A recording of a handoff's crash cell made under the tag ahead of this one is refused by its identity. The
+/// crash of the outgoing process behind the sent transfer ends that process for its supervisor at the crash, so
+/// the legal report of that cell holds the end of H0's boot child and a later start that a report under the
+/// earlier tag did not hold, and the fleet's reports carry a new tag for it. A recording that carries the cell's
+/// identity under the earlier tag is refused ahead of its tape: with the tape the run recorded and with a tape
+/// no run could read, and no replay ran a tape for either. The run's own recording replays to an equal report,
+/// once.
+#[test]
+fn a_recording_of_the_transfer_sent_crash_under_the_earlier_tag_is_refused_ahead_of_its_tape() {
+    use super::handoff_faults::{Boundary, HandoffFault};
+    let config = Config::handoff_fault(1, HandoffFault::Crash(Boundary::TransferSent));
+    let report = passing(&config);
+    let recording = report.recording();
+    assert_eq!(recording.identity, config.identity());
+    let earlier = config.identity_tagged(
+        b"fleet-v108-a-supervisor-core-numbers-each-run-and-a-host-s-agent-receives-the-statuses-its-incarnations-publish",
+    );
+    assert_ne!(earlier, config.identity());
+    let before = replays();
+    for tape in [recording.tape.clone(), vec![0xff; 3]] {
+        let recorded = Recording {
+            identity: earlier.clone(),
+            tape,
+        };
+        assert_eq!(
+            replay(&config, &recorded),
+            Err(Stopped::Identity {
+                recorded: earlier.clone(),
+                replayed: config.identity(),
+            })
+        );
+    }
+    assert_eq!(replays(), before, "a refused recording runs no tape");
+    assert_eq!(replay(&config, &recording), Ok(report));
+    assert_eq!(replays(), before + 1, "the tape ran once");
+}
+
 /// The loss a dying target opens draws no GET for the shard whose owner withdrew for the transfer: the withdrawal
 /// closed that owner, so the shard serves through no loss until its next tenure does. On roots 3 and 6 a draw over
 /// all six shards names shard 3 for a later round of the loss, after the withdrawn tenure has left the live table,
