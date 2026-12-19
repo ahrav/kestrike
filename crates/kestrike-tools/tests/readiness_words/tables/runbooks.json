@@ -799,7 +799,7 @@
           "It exits 1 where it printed a line, and every refusal of the kernel that its tests do not name ends there, as a scan's error line beside the holders found.",
           "It exits 2, with no scan run, where it does not run as root,",
           "where the mount table of `/proc/self/mounts` cannot be read, does not name `/proc` once and as procfs with no `hidepid` or `/sys` once and as sysfs, or names a mount at or inside a process's directory or the `block`, `class` or `devices` tree of `/sys`,",
-          "or where sysfs lists the namespace, a partition of it or one of the two character devices and its device number could not be read.",
+          "or where the counts of names and device numbers read from sysfs for the namespace, its partitions and the two character devices differ or are both zero.",
           "where it does not run as root, where `/proc/self/ns/pid` does not name the initial PID namespace,",
           "where `/proc/self/ns/user` does not name the initial user namespace, where the `CapEff` of `/proc/self/status` lacks `CAP_SYS_PTRACE`,",
           "where that `CapEff` holds neither `CAP_SYS_ADMIN` nor `CAP_CHECKPOINT_RESTORE`,",

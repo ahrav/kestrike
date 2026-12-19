@@ -211,7 +211,11 @@ statements, and what does not:
   number, of a mapping by name, of a ring's registered file and of a scan's error, and exited 2 ahead of its
   headings for a name that is no controller with one namespace, for a partition and a character device whose
   device number could not be read, for another user than root, for another PID namespace, for another user
-  namespace and for a root without `CAP_SYS_PTRACE`. The refusal of a root that holds `CAP_SYS_PTRACE` and
+  namespace and for a root without `CAP_SYS_PTRACE`. (The session reports a separate run as an unprivileged user on
+  one aarch64 host running Linux 6.12: when the case moved its block and class trees at the first device-number read,
+  the script exited 2 with empty standard output and one line on standard error:
+  `bind-holders.sh: no node of nvme7n1 and nvme7 has a device number that could be read`.)
+  The refusal of a root that holds `CAP_SYS_PTRACE` and
   neither `CAP_SYS_ADMIN` nor `CAP_CHECKPOINT_RESTORE`, and the refusal by the mount table, came behind those
   runs: their rows stand in the cases and have run on neither host. From the host's
   own `/proc` it printed a
@@ -379,8 +383,9 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   the mount table of `/proc/self/mounts` cannot be read, does not name `/proc` once and as procfs with no
   `hidepid` or `/sys` once and as sysfs, or names a mount at or inside a process's directory or the `block`,
   `class` or `devices` tree of `/sys`, where
-  the name it was given is no controller of this host with exactly one namespace, or where sysfs lists the
-  namespace, a partition of it or one of the two character devices and its device number could not be read.
+  the name it was given is no controller of this host with exactly one namespace, where the namespace's or
+  controller's `dev` is not readable, or where the counts of names and device numbers read from sysfs for
+  the namespace, its partitions and the two character devices differ or are both zero.
   The five refusals for the access and the refusal by the mount table stand ahead of every scan. In another
   PID namespace the kernel lists that
   namespace's processes alone, and on a `/proc` mounted to hide processes it lists no entry for a process the
