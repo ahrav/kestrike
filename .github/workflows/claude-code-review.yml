@@ -158,6 +158,47 @@ jobs:
             --add-dir ${{ runner.temp }}/review
             --settings '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'
 
+      # When the review step fails, this step prints the class of the model
+      # call's end, read from the action's execution file: the result's
+      # subtype, its error flag, its count of turns, the API error's status and
+      # the error's type. Each value printed is a number, true or false, a
+      # lower-case word, "other" or "none". The step prints no field that holds
+      # text of the prompt, of the model's answer or of an error message
+      # (`result`, `errors`, message content), so a program reads a usage
+      # limit apart from another account or provider error without full output.
+      # The step runs only jq on that file, and it fails nothing.
+      - name: Class of a failed model call
+        if: failure() && steps.review.outcome == 'failure'
+        continue-on-error: true
+        env:
+          EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}
+        run: |
+          export LC_ALL=C
+          file=${EXECUTION_FILE:-$RUNNER_TEMP/claude-execution-output.json}
+          class=execution_file=missing
+          if [ -f "$file" ]; then
+            class=execution_file=unreadable
+            if line=$(jq -r '
+              def word: if type == "string" and test("^[a-z][a-z0-9_]{0,63}$") then . elif . == null then "none" else "other" end;
+              def flag: if type == "boolean" then tostring elif . == null then "none" else "other" end;
+              def count: if type == "number" and . >= 0 and . == floor then tostring elif . == null then "none" else "other" end;
+              def status: if type == "number" and . >= 100 and . <= 599 and . == floor then tostring elif . == null then "none" else "other" end;
+              (if type == "array" then . else [] end) as $m
+              | ([$m[] | objects | select(.type == "result")] | last) as $r
+              | ([$m[] | objects | select(.type == "system" and .subtype == "api_retry")] | last) as $retry
+              | ([$m[] | objects | select(.type == "assistant" and .error != null) | .error] | last) as $error
+              | "subtype=\($r.subtype | word) is_error=\($r.is_error | flag) num_turns=\($r.num_turns | count) api_error_status=\(($r.api_error_status // $retry.error_status) | status) error_type=\(($error // $retry.error) | word)"
+              ' "$file" 2>/dev/null); then
+              class="execution_file=read $line"
+            fi
+          fi
+          case "$class" in
+            *[!a-z0-9_=\ ]*) class=execution_file=unreadable ;;
+          esac
+          printf '::notice title=model-call-class::%s\n' "$class"
+          printf '### Class of the failed model call\n\n%s\n' "$class" >> "$GITHUB_STEP_SUMMARY" || true
+          exit 0
+
       # The model's summary reaches gh as file contents, never as shell text.
       # A summary carrying the token means the model was steered; the job fails
       # and posts nothing.
