@@ -4310,9 +4310,10 @@ fn a_held_exchange_whose_receipt_is_lost_ends_lost_a_second_behind_its_send() {
     );
     let large: Vec<&Stamp> = pinger.rows.iter().filter(|row| row.class == 0).collect();
     assert!(
-        large.len() >= 4,
-        "{} hits of the 30-datagram object",
-        large.len()
+        large.len() >= 4 && large.len() < pinger.rows.len(),
+        "{} hits of the 30-datagram object and a hit of one datagram among {} rows",
+        large.len(),
+        pinger.rows.len()
     );
     for row in &pinger.rows {
         let waited = (1_000_000..1_003_000).contains(&row.span_us);
