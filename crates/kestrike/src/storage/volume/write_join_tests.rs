@@ -12,6 +12,7 @@ use super::super::device::{
 use super::super::owner::Storage;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::device_byte;
+use super::authority::ServingClock;
 use super::authority_tests::Clock;
 use super::volume_tests::{
     CHUNK, SESSION, TICK, TestVolume, arena_with, attach, place, record, storage_changed, write_set,
@@ -1037,6 +1038,146 @@ fn a_segment_longer_than_the_join_takes_the_fresh_reading_at_write_at() {
     let progress = volume.write_progress(set).expect("live");
     assert_eq!(progress.outstanding_commands, 0);
     assert_eq!(slot_refs(&storage, &reservation), 0);
+}
+
+/// A serving clock whose armed step lands between two readings of one call.
+struct Stepping {
+    time: Rc<Cell<u64>>,
+    step: Rc<Cell<Option<u64>>>,
+}
+
+impl ServingClock for Stepping {
+    fn now_us(&self) -> Option<u64> {
+        let now = self.time.get();
+        if let Some(later) = self.step.take() {
+            self.time.set(later);
+        }
+        Some(now)
+    }
+}
+
+/// For a segment longer than `write_join`, the volume rechecks the serving window after flushing pending runs. If the clock reaches the window end during the flush, the call returns `Err(Refusal::Closed)` with zero writes submitted.
+#[test]
+fn a_segment_longer_than_the_join_is_refused_when_the_flush_ahead_of_it_reads_the_window_s_end() {
+    let storage = joined_storage(2 * UNIT);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (time, step) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(None)));
+    volume.authority.clock = Box::new(Stepping {
+        time: Rc::clone(&time),
+        step: Rc::clone(&step),
+    });
+    let sets = adjacent(&storage, &mut volume, &[1, 3]);
+    let end = volume
+        .authority
+        .machine
+        .window_end()
+        .expect("premise: the serving window has an end");
+    time.set(end - 1);
+    let out = Vec::with_capacity(8);
+    volume.poll_terminals(0, &out);
+    assert_eq!(
+        segment(&mut volume, &arena, sets[0].1, 0, 1),
+        Ok(()),
+        "joined inside the window"
+    );
+    assert_eq!(volume.open_runs.len(), 1, "premise: a run waits");
+    control.clear_capture();
+    step.set(Some(end));
+    assert_eq!(
+        segment(&mut volume, &arena, sets[1].1, 1, 3),
+        Err(Refusal::Closed),
+        "the reading behind the flush refuses"
+    );
+    assert_eq!(
+        volume.open_runs.len(),
+        0,
+        "premise: the first reading admitted, so the flush ran and ended the run"
+    );
+    assert_eq!(
+        accepted_writes(&control),
+        [],
+        "no command is submitted behind the window's end"
+    );
+    every_member_failed(&storage, &volume, &sets[..1], "the flush past the window");
+    assert_eq!(volume.write_terminal_failed(sets[0].1), Some(false));
+    let progress = volume.write_progress(sets[1].1).expect("live");
+    assert_eq!(
+        (progress.outstanding_commands, progress.failed),
+        (0, false),
+        "the refused segment's set keeps its counts"
+    );
+    assert_eq!(slot_refs(&storage, &sets[1].0), 0);
+    assert_eq!(volume.report().writes_submitted, 0);
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Ended {
+    Withdrawn,
+    Cutoff,
+    Lost,
+}
+
+/// When the flush ahead of a segment longer than `write_join` ends the waiting run, `write_at` refuses the segment with no submit attempt: `Closed` after a storage withdrawal or close, `DeviceLost` after a lost submit.
+#[test]
+fn a_segment_longer_than_the_join_is_refused_when_the_flush_ahead_of_it_ends_the_waiting_run() {
+    for ended in [Ended::Withdrawn, Ended::Cutoff, Ended::Lost] {
+        let storage = joined_storage(2 * UNIT);
+        let arena = arena_with(4, 8);
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let sets = adjacent(&storage, &mut volume, &[1, 3]);
+        assert_eq!(
+            segment(&mut volume, &arena, sets[0].1, 0, 1),
+            Ok(()),
+            "{ended:?}"
+        );
+        assert_eq!(volume.open_runs.len(), 1, "premise: a run waits, {ended:?}");
+        control.clear_capture();
+        match ended {
+            Ended::Withdrawn => {
+                let _ = storage.withdraw();
+            }
+            Ended::Cutoff => storage.close(),
+            Ended::Lost => control.refuse_next(SubmitRefusal {
+                reason: RefusalReason::DeviceGone,
+                code: None,
+            }),
+        }
+        let lost = matches!(ended, Ended::Lost);
+        assert_eq!(
+            segment(&mut volume, &arena, sets[1].1, 1, 3),
+            Err(if lost {
+                Refusal::DeviceLost
+            } else {
+                Refusal::Closed
+            }),
+            "{ended:?}"
+        );
+        assert_eq!(
+            accepted_writes(&control),
+            [],
+            "{ended:?}: no command is submitted"
+        );
+        assert_eq!(
+            volume.report().writes_refused,
+            u64::from(lost),
+            "{ended:?}: the segment takes no submit attempt"
+        );
+        assert_eq!(volume.open_runs.len(), 0, "{ended:?}");
+        every_member_failed(&storage, &volume, &sets[..1], "the flush");
+        assert_eq!(
+            volume.write_terminal_failed(sets[0].1),
+            Some(lost),
+            "{ended:?}"
+        );
+        let progress = volume.write_progress(sets[1].1).expect("live");
+        assert_eq!(
+            (progress.outstanding_commands, progress.failed),
+            (0, false),
+            "{ended:?}: the refused segment's set keeps its counts"
+        );
+        assert_eq!(slot_refs(&storage, &sets[1].0), 0, "{ended:?}");
+    }
 }
 
 fn joined_pair<'s, 'a>(

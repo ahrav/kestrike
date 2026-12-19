@@ -311,7 +311,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         {
             return self.join_at(set, buffer, offset_units);
         }
-        if self.write_join > 0 {
+        if !self.open_runs.is_empty() {
             self.flush_runs();
             if !self.open_runs.is_empty() {
                 return Err((
@@ -320,6 +320,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         abandoned: self.table.report().abandoned,
                     },
                 ));
+            }
+            // After the flush, the queued segment must still qualify for submission under its own token.
+            match self.ending_before_submit(token) {
+                Some(Ending::Failed) => return Err((buffer, Refusal::DeviceLost)),
+                Some(_) => return Err((buffer, Refusal::Closed)),
+                None => {}
             }
         }
         let room = self.write_room();
@@ -509,6 +515,30 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         Ok(())
     }
 
+    /// `ending_before_submit` gives recorded volume loss precedence over refusal. A poll, an accepted submit, or a quiesce can record the loss.
+    fn ending_before_submit(
+        &mut self,
+        token: Option<crate::failover::serving::Token>,
+    ) -> Option<Ending> {
+        if self.observe_recorded_loss() {
+            Some(Ending::Failed)
+        } else if self.closed
+            || self.storage.closed().load(Ordering::Relaxed)
+            || matches!(
+                self.storage.readiness.state(),
+                super::super::readiness::State::Withheld | super::super::readiness::State::Closed
+            )
+            || !self.metadata.is_open()
+            || self
+                .admit_authority(crate::failover::serving::Operation::Fill, token)
+                .is_err()
+        {
+            Some(Ending::Refused)
+        } else {
+            None
+        }
+    }
+
     /// `flush_runs` seals every open run even when nonempty `scratch` defers processing. Volume loss bypasses that deferral.
     /// `flush_runs` fails a run on volume loss. Otherwise, it refuses the run if the volume or storage is closed, readiness is `Withheld` or `Closed`, metadata is not open, or the token fails the `Fill` authority check.
     /// A `busy` submission refusal ends the pass with the run first in line for retry; other submission refusals fail the run.
@@ -526,25 +556,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         while let Some(&index) = self.open_runs.front() {
             let token = self.runs[index as usize].token;
-            let ending = if self.observe_recorded_loss() {
-                Some(Ending::Failed)
-            } else if self.closed
-                || self.storage.closed().load(Ordering::Relaxed)
-                || matches!(
-                    self.storage.readiness.state(),
-                    super::super::readiness::State::Withheld
-                        | super::super::readiness::State::Closed
-                )
-                || !self.metadata.is_open()
-                || self
-                    .admit_authority(crate::failover::serving::Operation::Fill, token)
-                    .is_err()
-            {
-                Some(Ending::Refused)
-            } else {
-                None
-            };
-            if let Some(ending) = ending {
+            if let Some(ending) = self.ending_before_submit(token) {
                 self.open_runs.pop_front();
                 self.end_run(index, ending);
                 continue;
