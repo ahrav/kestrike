@@ -209,7 +209,7 @@ pub enum AttachError {
 }
 
 /// The clock contract of [`test_volume`]: smeared UTC, readings up to 4 ms wide, no rate error.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) const TEST_CLOCK: super::super::portable::ClockContract =
     super::super::portable::ClockContract {
         scale: super::super::portable::ClockScale::UtcSmeared,
@@ -219,7 +219,7 @@ pub(crate) const TEST_CLOCK: super::super::portable::ClockContract =
     };
 
 /// The feed contract of [`test_volume`].
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) const TEST_FEED: super::super::coverage::FeedContract =
     super::super::coverage::FeedContract {
         authority: [0xFE; 16],
@@ -237,7 +237,7 @@ pub(crate) fn test_volume(payload_bytes: usize, slot_count: usize) -> VolumeConf
     test_volume_with(payload_bytes, TEST_METADATA_UNITS, slot_count)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) fn test_volume_with(
     payload_bytes: usize,
     metadata_units: u64,
@@ -247,7 +247,7 @@ pub(crate) fn test_volume_with(
     test_volume_on(cpus, payload_bytes, metadata_units, slot_count)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) fn test_volume_on(
     cpus: super::CpuSet,
     payload_bytes: usize,
@@ -285,7 +285,7 @@ pub(crate) fn test_recovery() -> super::helpers::RecoveryLimits {
     test_recovery_on(super::CpuSet::current().expect("the thread's affinity mask"))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 fn test_recovery_on(cpus: super::CpuSet) -> super::helpers::RecoveryLimits {
     super::helpers::RecoveryLimits {
         cpus,

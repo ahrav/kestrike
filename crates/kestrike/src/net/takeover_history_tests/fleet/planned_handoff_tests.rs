@@ -1234,6 +1234,66 @@ fn a_planned_handoff_whose_target_dies_ends_as_its_cell_states_on_roots_8_12_and
     }
 }
 
+/// A crash of the outgoing process at a boundary of the planned handoff ends that process for its supervisor
+/// at the crash, as a kill does: under no label and with no final status. On root 1, H0's supervisor for the
+/// handed shard holds its boot child when the crash drops the tenure. In the cell that crashes behind the
+/// publish the record still names H0, and H0's rerun takes the next start, under a greater incarnation and no
+/// label, behind that end. In the cell that crashes behind the sent transfer the record names the target and
+/// no rerun is queued: the boot child's end stands in the log all the same, and the process H0 next runs for
+/// the cell, a wait, takes a start of its own behind it and publishes no `Starting` status. No entry of H0's
+/// behind the end carries the boot child's incarnation.
+#[test]
+fn a_crash_at_a_handoff_boundary_ends_the_outgoing_process_for_its_supervisor_under_no_label() {
+    use super::handoff_faults::{Boundary, HandoffFault};
+    use super::supervised::{Supervised, starting_order};
+    for boundary in [Boundary::Published, Boundary::TransferSent] {
+        let report = passing(&Config::handoff_fault(1, HandoffFault::Crash(boundary)));
+        assert_eq!(report.crashes, 1, "{boundary:?}");
+        assert_eq!(starting_order(&report), None, "{}", report.summary());
+        let shard = &report.shards[HANDED];
+        let own: Vec<Supervised> = (shard.supervised.iter())
+            .filter(|entry| entry.host().get() == H0)
+            .copied()
+            .collect();
+        let [
+            Supervised::Start {
+                incarnation: boot, ..
+            },
+            Supervised::Starting { .. },
+            Supervised::Recovered { .. },
+            Supervised::End {
+                incarnation: ended,
+                label: None,
+                unpublished: false,
+                ..
+            },
+            behind @ ..,
+        ] = &own[..]
+        else {
+            panic!("{boundary:?}: the boot child's end under no label: {own:?}");
+        };
+        assert_eq!(ended, boot, "{boundary:?}");
+        let later = |entry: &Supervised| match *entry {
+            Supervised::Start { incarnation, .. }
+            | Supervised::End { incarnation, .. }
+            | Supervised::HandedOver { incarnation, .. } => incarnation > *boot,
+            Supervised::Starting { run, .. } | Supervised::Recovered { run, .. } => run.1 > *boot,
+        };
+        assert!(behind.iter().all(later), "{boundary:?}: {own:?}");
+        // H0's own restart announces behind the end; under the target's record H0 runs a wait alone.
+        let announces = behind
+            .iter()
+            .any(|entry| matches!(entry, Supervised::Starting { .. }));
+        assert_eq!(
+            announces,
+            boundary == Boundary::Published,
+            "{boundary:?}: {own:?}"
+        );
+        let next = matches!(behind.first(), Some(Supervised::Start { ended: None, .. }));
+        assert!(next, "{boundary:?}: {own:?}");
+    }
+}
+
 /// The loss a dying target opens draws no GET for the shard whose owner withdrew for the transfer: the withdrawal
 /// closed that owner, so the shard serves through no loss until its next tenure does. On roots 3 and 6 a draw over
 /// all six shards names shard 3 for a later round of the loss, after the withdrawn tenure has left the live table,

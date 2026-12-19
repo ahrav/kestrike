@@ -1143,7 +1143,10 @@ catalog `check` refuses, with the crate sources walked in the copy, and
 prints the report's refusals, or its error, followed by `; stop: ` and
 the report's `stop` line where the report holds one. It refuses a copy
 whose workflow names no `STABLE`, `NIGHTLY` or `LOOM` pin, bare or in
-matched quotes. From that check on, the catalog, the GenMC declaration
+matched quotes, and a copy whose workflow states a value of its `env`
+block bare where YAML reads the bare value as a number, a boolean or a
+null: the hosted workflow reads such a value by its type, so the value
+stands in quotes. From that check on, the catalog, the GenMC declaration
 the run keeps, each scoped file's text and digest and the model source of
 each loom test of a `kill` or an `unrun` entry are those `check` read in
 the copy, each from the one read of its path: a file that changes in the

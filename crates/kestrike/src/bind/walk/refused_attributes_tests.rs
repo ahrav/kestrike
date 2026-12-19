@@ -152,9 +152,9 @@ pub(super) fn walked(os: &Procfs<'_>, pid: u32, target: Node) -> Option<Vec<Node
         begun: boot_ticks(os.proc),
         walkers: 1,
     };
-    let found = Mutex::new(Some(Vec::new()));
+    let found = Mutex::new(Ok(Vec::new()));
     Walker::new(os, &queue, &|found| found == target, facts).walk(&found);
-    answer(found, true)
+    answer(found, Ok(())).ok()
 }
 
 /// `statx` through a table returns `ENOENT` both for a vacant number and
