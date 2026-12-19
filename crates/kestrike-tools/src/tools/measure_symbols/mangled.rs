@@ -11,12 +11,14 @@ pub(super) struct Path {
 
 const NESTING: usize = 500;
 const STEPS: usize = 1 << 16;
+const COPIED: usize = 1 << 20;
 
 struct Walk<'s> {
     text: &'s [u8],
     at: usize,
     depth: usize,
     steps: usize,
+    copied: usize,
     paths: Vec<Path>,
 }
 
@@ -27,6 +29,7 @@ pub(super) fn paths(symbol: &str) -> Option<Vec<Path>> {
             at: 0,
             depth: 0,
             steps: 0,
+            copied: 0,
             paths: Vec::new(),
         };
         while walk.peek()?.is_ascii_digit() {
@@ -61,7 +64,7 @@ fn legacy(symbol: &str) -> Option<Path> {
         segments.push(('t', String::from_utf8_lossy(name).into_owned()));
         rest = &rest[end..];
     }
-    if segments.is_empty() {
+    if segments.is_empty() || rest != b"E" {
         return None;
     }
     let (_, crate_name) = segments.remove(0);
@@ -136,6 +139,10 @@ impl Walk<'_> {
         let end = self.at.checked_add(length)?;
         let bytes = self.text.get(self.at..end)?;
         self.at = end;
+        self.copied = self.copied.checked_add(length)?;
+        if self.copied > COPIED {
+            return None;
+        }
         let name = String::from_utf8_lossy(bytes).into_owned();
         Some(name)
     }

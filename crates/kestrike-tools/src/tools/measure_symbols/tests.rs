@@ -42,7 +42,10 @@ fn patch(image: &mut [u8], count: usize, at: usize, offset: usize, bytes: &[u8])
 
 fn judged_image(image: &[u8]) -> Vec<String> {
     let headers = sections(image, &[183]).expect("the planted image has sections");
-    judged(&defined(image, &headers).expect("the planted image has a symbol table"))
+    let rows = defined(image, &headers).expect("the planted image has a symbol table");
+    (judged(&rows).into_iter())
+        .map(|(name, why)| format!("{name}: {why}"))
+        .collect()
 }
 
 fn refused(entries: &[(&str, bool)]) -> Vec<String> {
@@ -159,6 +162,18 @@ fn the_cell_the_cycle_module_and_a_product_function_pass_beside_main() {
         refused(&[("main", true), (BINARY, true)]),
         Vec::<String>::new()
     );
+    let suffixed = "_ZN8kestrike7storage6volume6attach17h0123456789abcdefE.llvm.7";
+    assert_eq!(
+        refused(&[("main", true), (suffixed, true)]),
+        Vec::<String>::new(),
+        "a legacy product function behind a suffix is a function of the crate"
+    );
+    let allowed = "_RINvNtCseRusUqf3t16_3std3env10remove_varReECsftlCBzWs8ej_8kestrike";
+    assert_eq!(
+        refused(&[("main", true), (PRODUCT, true), (allowed, true)]),
+        Vec::<String>::new(),
+        "a generic function the crate instantiates"
+    );
 }
 
 #[test]
@@ -186,6 +201,10 @@ fn each_test_or_fuzzer_function_the_table_defines_is_refused_by_name() {
         ),
         (
             "_ZN66_$LT$kestrike..index..tests..Plain$u20$as$u20$core..fmt..Debug$GT$3fmt17h0123456789abcdefE",
+            "a Rust name the check cannot read",
+        ),
+        (
+            "_ZN4core3ptr56drop_in_place$LT$kestrike..index..write_tests..Plain$GT$17h0123456789abcdefE",
             "a Rust name the check cannot read",
         ),
         (
@@ -267,6 +286,15 @@ fn a_table_with_no_main_or_no_function_of_the_crate_is_refused() {
         refused(&[("main", true), (crate_only, true)]),
         Vec::<String>::new()
     );
+    let hashed_suffix = "_ZN8kestrike4workEv.17h0123456789abcdefE.llvm.1";
+    assert_eq!(
+        refused(&[("main", true), (hashed_suffix, true)]),
+        [
+            format!("{hashed_suffix}: a Rust name the check cannot read"),
+            "kestrike: the table defines no function of the crate".to_owned(),
+        ],
+        "a legacy reading whose components end ahead of its hash is no function of the crate"
+    );
     assert_eq!(
         refused(&[("start", true)]),
         [
@@ -342,11 +370,89 @@ fn an_indirect_function_meets_the_name_rules_and_proves_no_main() {
         [format!("{LIBTEST}: libtest's crate test")],
         "an STT_GNU_IFUNC row of global binding meets the name rules"
     );
+    let entries = [("main", true), (PRODUCT, true), ("memcmp", true)];
+    let mut indirect = image(&entries);
+    patch(&mut indirect, entries.len(), 2, 4, &[0x1A]);
+    assert_eq!(judged_image(&indirect), ["memcmp: libFuzzer's interceptor"]);
+    patch(&mut indirect, entries.len(), 2, 6, &0u16.to_le_bytes());
+    assert_eq!(
+        judged_image(&indirect),
+        Vec::<String>::new(),
+        "an undefined indirect memcmp"
+    );
     let mut indirect = image(&entries[..2]);
     patch(&mut indirect, 2, 0, 4, &[0x1A]);
     assert_eq!(
         judged_image(&indirect),
         ["main: the table defines no function main"]
+    );
+}
+
+#[test]
+fn an_untyped_label_meets_the_name_rules_and_proves_no_main() {
+    let entries = [
+        ("main", true),
+        (PRODUCT, true),
+        ("LLVMFuzzerTestOneInput", true),
+        ("$x", true),
+    ];
+    let mut labelled = image(&entries);
+    patch(&mut labelled, entries.len(), 2, 4, &[0x10]);
+    patch(&mut labelled, entries.len(), 3, 4, &[0x00]);
+    assert_eq!(
+        judged_image(&labelled),
+        ["LLVMFuzzerTestOneInput: libFuzzer's interceptor"],
+        "an STT_NOTYPE row meets the name rules"
+    );
+    let mut labelled = image(&entries[..2]);
+    patch(&mut labelled, 2, 0, 4, &[0x10]);
+    assert_eq!(
+        judged_image(&labelled),
+        ["main: the table defines no function main"]
+    );
+}
+
+#[test]
+fn an_undefined_row_whose_name_runs_past_its_table_ends_the_read() {
+    let entries = [("main", true), (PRODUCT, true), ("bcmp", false)];
+    let mut cut = image(&entries);
+    patch(&mut cut, entries.len(), 2, 0, &0x00FF_FFFFu32.to_le_bytes());
+    let headers = sections(&cut, &[183]).unwrap();
+    assert_eq!(
+        defined(&cut, &headers).err(),
+        Some("a symbol name runs past its string table".to_owned())
+    );
+}
+
+#[test]
+fn refusals_that_hold_more_bytes_than_the_image_end_the_check() {
+    let scratch = Scratch::new("measure-symbols-refusals");
+    let mut entries = vec![("bcmp", true), (PRODUCT, true), ("main", true)];
+    entries.extend(std::iter::repeat_n(("x", true), 998));
+    let mut repeated = image(&entries);
+    for at in 3..entries.len() {
+        patch(&mut repeated, entries.len(), at, 0, &1u32.to_le_bytes());
+    }
+    let path = scratch.0.join("repeated");
+    std::fs::write(&path, &repeated).unwrap();
+    let shown = path.display();
+    assert_eq!(
+        checked(&path),
+        Err(format!(
+            "{shown}: the refusals hold more bytes than the file"
+        )),
+        "999 refusals of one short name"
+    );
+    let entries = [("bcmp", true), (PRODUCT, true), ("main", true)];
+    let within = image(&entries);
+    std::fs::write(&path, &within).unwrap();
+    let digest = crate::python::hexdigest(&within);
+    assert_eq!(
+        checked(&path),
+        Ok((
+            format!("{digest}  refused bcmp: libFuzzer's interceptor\n"),
+            false
+        ))
     );
 }
 
@@ -445,6 +551,20 @@ fn a_name_nested_past_the_bound_reads_as_none_and_a_name_within_it_reads() {
         None,
         "the bound ends the walk ahead of the stack's end"
     );
+    let scratch = Scratch::new("measure-symbols-nested");
+    let deep = nested(600);
+    let path = scratch.0.join("nested");
+    let planted = image(&[("main", true), (PRODUCT, true), (deep.as_str(), true)]);
+    std::fs::write(&path, &planted).unwrap();
+    let digest = crate::python::hexdigest(&planted);
+    assert_eq!(
+        checked(&path),
+        Ok((
+            format!("{digest}  refused {deep}: a Rust name the check cannot read\n"),
+            false
+        )),
+        "the over-nested name's refusal stands behind the image's digest"
+    );
     let tuples = |levels: usize| format!("_RIC1a{}a{}E", "T".repeat(levels), "E".repeat(levels));
     assert!(
         paths(&tuples(400)).is_some(),
@@ -477,4 +597,24 @@ fn a_name_whose_backrefs_double_past_the_step_budget_reads_as_none() {
         "twenty doublings pass the budget"
     );
     assert_eq!(paths(&doubled(60)), None);
+}
+
+#[test]
+fn a_name_whose_backrefs_copy_a_long_identifier_past_the_byte_budget_reads_as_none() {
+    let copied = |reads: usize| {
+        format!(
+            "_RINvC1a70000{}{}E",
+            "b".repeat(70_000),
+            "B0_".repeat(reads)
+        )
+    };
+    assert!(
+        paths(&copied(10)).is_some(),
+        "eleven copies of a long identifier"
+    );
+    assert_eq!(
+        paths(&copied(20)),
+        None,
+        "twenty-one copies of 70,000 bytes pass the budget of copied bytes"
+    );
 }

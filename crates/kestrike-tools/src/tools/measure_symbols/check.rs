@@ -42,13 +42,21 @@ pub(super) fn checked(path: &Path) -> Result<(String, bool), String> {
     let rows = defined(&image, &headers).map_err(|why| format!("{shown}: {why}"))?;
     let digest = crate::python::hexdigest(&image);
     let refused = judged(&rows);
-    let text: String = match refused.is_empty() {
-        true => format!("{digest}  passed\n"),
-        false => (refused.iter())
-            .map(|line| format!("{digest}  refused {line}\n"))
-            .collect(),
-    };
-    Ok((text, refused.is_empty()))
+    if refused.is_empty() {
+        return Ok((format!("{digest}  passed\n"), true));
+    }
+    let line = |(name, why): &(&str, &str)| digest.len() + name.len() + why.len() + 13;
+    let length = (refused.iter()).fold(0usize, |sum, refusal| sum.saturating_add(line(refusal)));
+    if length > image.len() {
+        return Err(format!(
+            "{shown}: the refusals hold more bytes than the file"
+        ));
+    }
+    let mut text = String::with_capacity(length);
+    for (name, why) in &refused {
+        text.push_str(&format!("{digest}  refused {name}: {why}\n"));
+    }
+    Ok((text, false))
 }
 
 fn said(why: &str) -> u8 {
@@ -75,16 +83,13 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
     Ok(image)
 }
 
-pub(super) fn judged(rows: &[Row]) -> Vec<String> {
-    let mut refused: Vec<String> = (rows.iter())
-        .filter_map(|row| {
-            let name = row.name();
-            refusal(name).map(|why| format!("{name}: {why}"))
-        })
+pub(super) fn judged<'r>(rows: &'r [Row]) -> Vec<(&'r str, &'static str)> {
+    let mut refused: Vec<(&str, &str)> = (rows.iter())
+        .filter_map(|row| refusal(row.name()).map(|why| (row.name(), why)))
         .collect();
     let placed = || rows.iter().filter(|row| row.placed());
     if !placed().any(|row| row.name() == "main") {
-        refused.push("main: the table defines no function main".to_owned());
+        refused.push(("main", "the table defines no function main"));
     }
     let crate_defined = placed().any(|row| {
         rust(row.name())
@@ -92,7 +97,7 @@ pub(super) fn judged(rows: &[Row]) -> Vec<String> {
             .is_some_and(|paths| CRATES.contains(&paths[0].crate_name.as_str()))
     });
     if !crate_defined {
-        refused.push("kestrike: the table defines no function of the crate".to_owned());
+        refused.push(("kestrike", "the table defines no function of the crate"));
     }
     refused
 }

@@ -8,6 +8,7 @@ use std::ops::Range;
 
 use crate::scan_barriers::{Header, SHT_SYMTAB, STT_FUNC};
 
+const STT_NOTYPE: u8 = 0;
 const STT_GNU_IFUNC: u8 = 10;
 const SHN_LORESERVE: u16 = 0xFF00;
 const ROW: usize = 24;
@@ -57,7 +58,7 @@ pub(super) fn defined<'i>(image: &'i [u8], headers: &[Header]) -> Result<Vec<Row
         let name = u32::from_le_bytes(row[..4].try_into().expect("four bytes"));
         let kind = row[4] & 0xF;
         let index = u16::from_le_bytes(row[6..8].try_into().expect("two bytes"));
-        if index == 0 || (kind != STT_FUNC && kind != STT_GNU_IFUNC) {
+        if ![STT_NOTYPE, STT_FUNC, STT_GNU_IFUNC].contains(&kind) {
             continue;
         }
         let first = names.start.saturating_add(name as usize);
@@ -72,8 +73,15 @@ pub(super) fn defined<'i>(image: &'i [u8], headers: &[Header]) -> Result<Vec<Row
             });
         };
         budget -= length + 1;
+        if index == 0 {
+            continue;
+        }
+        let name = String::from_utf8_lossy(&window[..length]);
+        let widened = name.len().saturating_sub(length);
+        budget = (budget.checked_sub(widened))
+            .ok_or_else(|| "the function names hold more bytes than the file".to_owned())?;
         found.push(Row {
-            name: String::from_utf8_lossy(&window[..length]),
+            name,
             placed: kind == STT_FUNC && index < SHN_LORESERVE && usize::from(index) < headers.len(),
         });
     }
