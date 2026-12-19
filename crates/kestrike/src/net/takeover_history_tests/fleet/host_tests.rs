@@ -3417,7 +3417,22 @@ fn a_volume_fault_closes_a_tenure_awaiting_its_teardown_uncounted() {
         assert_eq!(fleet.cells[at].withdrawals, 0, "the faulted tenure's close");
         fleet.run_hosts(live, slots)
     });
-    ran.expect("a run inside the limits");
+    let report = ran.expect("a run inside the limits");
+    let volume = report.shards[at].placement.volume;
+    let versions = super::oracles::versions_of(&report.evidence.volume_histories, volume);
+    let (_, last) = versions.last().expect("s3's volume record");
+    let record = report.evidence.histories[at].1.last().expect("s3's record");
+    let owner = record.owner.get();
+    let pinned: Vec<u64> = last.ended_pairs().map(|pair| pair.host.get()).collect();
+    let holds =
+        (report.hosts.held.iter()).any(|&(_, host, shard)| (host, shard) == (owner, at as u32 + 1));
+    assert!(
+        !pinned.is_empty() && !pinned.contains(&owner) && holds,
+        "the run ends with the deposed predecessor's ended entry and its pair recorded while the record's owner \
+         {owner} holds at its first Report on the stalled device: that owner drops the pair once a Report of its \
+         own shows the key absent, and its held process takes no Report until its next incarnation, so the settle \
+         defers that reclaim: pinned {pinned:?}"
+    );
 }
 
 /// A replacement's first activation tears down an ended tenure of the displaced volume only while that tenure's
