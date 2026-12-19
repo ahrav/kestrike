@@ -83,7 +83,10 @@ recorded as unread.
   entry.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the field and the source that was read, a report with its writer boot and sequence or a
-  `status.json` with its `tick` and `observed_at_us`; for a `load-refused` or `load-refused-clock`
+  `status.json` with its `tick` and `observed_at_us`, where the field, `tick` and `observed_at_us` come from one
+  read of the whole document; for a field that was not read, as the row of `owner-attach-ended` has it for
+  `zones.owners_ended`, the alarm record and the words that the field was not read;
+  for a `load-refused` or `load-refused-clock`
   alarm, the word uncorrelated, or the field and the value its firing names with the writer host, writer boot and
   sequence of the firing report and, beside them, one of three: the four fields read from that report's entry; the
   words that the report is unread; or the words that the report read is not shown to be the firing report, with
@@ -101,13 +104,14 @@ recorded as unread.
   `load-refused-clock` alarm takes its route from the firing report's entry alone, as step G1 read it: where that
   entry's `entries.load_cause` reads `clock`, or it reads `entries.load_refusal` `unrestorable` and its
   `entries.load_cause` is absent or cannot be read, the alarm goes to [the section on a warm load refused
-  unrestorable](#a-warm-load-refused-unrestorable) and its step C1 before the escalation. That entry gives the key
-  (writer host, shard, volume, `entries.tenure`) only where its `entries.tenure` is read and names an activated
-  epoch. Where its `entries.tenure` reads null, cannot be read or names an epoch no session activated, the entry
-  gives no key: the alarm keeps the fields step G1 read, is attached to no C1 record and takes an escalation of its
-  own through step C1, which says that the entry gives no key. Both sentences speak of an entry that the test
-  above sends to step C1: its `entries.tenure` gives or withholds the key there and sends no alarm to step C1 by
-  itself, so an alarm that the test does not send there takes its row's route whatever its `entries.tenure` reads.
+  unrestorable](#a-warm-load-refused-unrestorable) and its step C1 before the escalation. The two sentences that
+  follow speak of an entry that the test above sends to step C1: its `entries.tenure` gives or withholds the key
+  there and sends no alarm to step C1 by itself, so an alarm that the test does not send there takes its row's
+  route whatever its `entries.tenure` reads. That entry gives the key (writer host, shard, volume,
+  `entries.tenure`) only where its `entries.tenure` is read and names an activated epoch. Where its
+  `entries.tenure` reads null, cannot be read or names an epoch no session activated, the entry gives no key: the
+  alarm keeps the fields step G1 read, is attached to no C1 record and takes an escalation of its own through step
+  C1, which says that the entry gives no key.
   The `load-refused` and `load-refused-clock` alarms
   whose firing entries give one key are one execution of step C1, whose precondition joins them. An alarm whose
   firing names all three values of step G1 and from whose firing report step G1 took no field gives one field of
