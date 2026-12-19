@@ -481,8 +481,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .observe(&directory, listed, tick, now_us)
             .is_ok();
         let volumes = sources.volumes(zone);
-        if let Ok(listed) = &volumes {
-            self.forget_sighted(listed);
+        match &volumes {
+            Ok(listed) => self.forget_sighted(listed),
+            Err(Unlisted) => {
+                let sighted = sources.sighted();
+                let seen = sighted.iter().map(|(volume, ids)| (*volume, &ids[..]));
+                self.forget_seen(seen);
+            }
         }
         let volumes =
             volumes.and_then(|listed| one_form(&listed).then_some(listed).ok_or(Unlisted));

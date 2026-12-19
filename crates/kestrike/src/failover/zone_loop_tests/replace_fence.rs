@@ -247,32 +247,110 @@ fn an_unreadable_entry_drops_the_first_listing_and_a_failed_listing_keeps_it() {
     }
 }
 
-/// On the tick that would write the flip, the writing step's own listing of the displaced volume alone reads
-/// `Unlisted`, as the EC2 adapter reads a reply that shows the volume `in-use` with no attachment record, and the
-/// survey's row of that tick reads clean. The step waits `Unlisted`, sends no detach, writes no flip and keeps its
-/// first listing, and the next tick, whose own listing reads clean, flips.
+/// On the tick that would write the flip, the writing step's own listing of the displaced volume alone shows the
+/// volume `in-use` with no attachment record, which the EC2 adapter lists as one entry whose instance cannot be
+/// read, while the survey's row of that tick reads clean. The listing counts as no clean listing: the step waits
+/// `Unlisted`, sends no detach, writes no flip and drops its first listing, so the flip follows two clean listings
+/// a settle time apart behind it.
 #[test]
-fn a_listing_the_writing_step_alone_reads_unlisted_writes_no_flip_and_keeps_the_first_listing() {
+fn an_in_use_listing_with_no_record_the_writing_step_alone_reads_drops_the_first_listing() {
     let Fenced { mut cell, lost, .. } = fenced_zone();
     let at = kept(&mut cell);
     while cell.now_us < at + SETTLE_US {
         let waited = turn(&mut cell);
         assert!(!flipped(&cell, &lost), "{}", waited.at);
     }
-    cell.fixture.world.faults.unlisted.insert(lost.active);
+    let unread = vec![String::new()];
+    cell.fixture
+        .world
+        .faults
+        .listings
+        .insert(lost.active, [unread].into());
     let held = turn(&mut cell);
     assert_eq!(verdict(&held), Some(Verdict::Wait(Reason::Unlisted)));
     assert!(held.detaches.is_empty(), "{:?}", held.detaches);
     assert!(!flipped(&cell, &lost));
     assert!(listed(&cell, lost.active).is_empty());
-    assert_eq!(cell.zone.fence_kept(shard(1)), Some(at));
-    cell.fixture.world.faults.unlisted.clear();
-    let flip = turn(&mut cell);
-    assert_eq!(
-        flip.step.and_then(|step| step.replaced),
-        Some(Replaced::Flipped)
-    );
+    assert_eq!(cell.zone.fence_kept(shard(1)), None);
+    let turns = turns_to_flip(&mut cell, &lost);
+    let flip_at = turns.last().unwrap().at;
+    assert!(flip_at > held.at + SETTLE_US, "{flip_at} {}", held.at);
     generation_once(&cell, &lost);
+}
+
+/// A survey whose row lists the displaced volume `in-use` with no attachment record shows an attachment whose
+/// instance cannot be read: it drops the fence's first listing, and the step sends no detach and writes no flip,
+/// while the one-volume listing of the zone double reads the same row as one unreadable entry. Once the row reads
+/// clean, the flip follows two clean listings a settle time apart behind it.
+#[test]
+fn a_survey_row_in_use_with_no_record_drops_the_first_listing() {
+    use crate::failover::zone_loop::evidence::ListedVolumeState;
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    kept(&mut cell);
+    let world = &mut cell.fixture.world;
+    let found = world
+        .volumes
+        .iter_mut()
+        .find(|row| row.volume == lost.active);
+    let found = found.unwrap();
+    assert!(found.attachments.is_empty());
+    let state = found.condition.state;
+    found.condition.state = ListedVolumeState::InUse;
+    for _ in 0..3 {
+        let held = turn(&mut cell);
+        assert!(held.detaches.is_empty(), "{:?}", held.detaches);
+        assert!(!flipped(&cell, &lost));
+        assert_eq!(cell.zone.fence_kept(shard(1)), None);
+    }
+    let world = &mut cell.fixture.world;
+    use crate::failover::attachments::ControlPlane;
+    assert_eq!(world.attachments(&lost.active), Ok(vec![String::new()]));
+    let found = world
+        .volumes
+        .iter_mut()
+        .find(|row| row.volume == lost.active);
+    found.unwrap().condition.state = state;
+    let cleared = cell.now_us;
+    let turns = turns_to_flip(&mut cell, &lost);
+    let flip_at = turns.last().unwrap().at;
+    assert!(flip_at >= cleared + SETTLE_US, "{flip_at} {cleared}");
+    generation_once(&cell, &lost);
+}
+
+/// A volume listing that the source refuses still carries its sightings (`VolumeSource::sighted`): a sighting of
+/// a bound instance on the displaced volume, from a row the source read ahead of the refusal, drops the fence's
+/// first listing, as the same row of a whole listing does, and the flip follows two clean listings behind it. A
+/// refused listing with no sighting of the volume keeps the first listing.
+#[test]
+fn a_sighting_in_a_volume_listing_the_source_refuses_drops_the_first_listing() {
+    for sighted in [true, false] {
+        let Fenced { mut cell, lost, .. } = fenced_zone();
+        let at = kept(&mut cell);
+        let owner = instance(lost.owner.get()).as_str().to_owned();
+        let world = &mut cell.fixture.world;
+        world.faults.volumes = true;
+        if sighted {
+            world.faults.sightings = vec![(lost.active, vec![owner])];
+        }
+        let refused = turn(&mut cell);
+        assert!(!flipped(&cell, &lost), "{sighted}");
+        assert!(
+            refused.detaches.is_empty(),
+            "{sighted}: {:?}",
+            refused.detaches
+        );
+        let kept_now = cell.zone.fence_kept(shard(1));
+        assert_eq!(kept_now, (!sighted).then_some(at), "{sighted}");
+        cell.fixture.world.faults.volumes = false;
+        let cleared = cell.now_us;
+        let turns = turns_to_flip(&mut cell, &lost);
+        let flip_at = turns.last().unwrap().at;
+        match sighted {
+            true => assert!(flip_at >= cleared + SETTLE_US, "{flip_at} {cleared}"),
+            false => assert!(flip_at < cleared + SETTLE_US, "{flip_at} {cleared}"),
+        }
+        generation_once(&cell, &lost);
+    }
 }
 
 #[test]

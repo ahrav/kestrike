@@ -84,6 +84,16 @@ pub trait VolumeSource {
     /// [`Unlisted`] when the source gave no complete listing: a page failed or was unreadable, or the source refused
     /// `zone` before any request.
     fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted>;
+
+    /// The attachment sightings of the last [`VolumeSource::volumes`] call, where that call returned [`Unlisted`]:
+    /// for each row whose volume and attachment records it read before it refused the listing, the row's volume and
+    /// attachment entries, with a row that reads `in-use` and no attachment record as one empty entry, an attachment
+    /// whose instance cannot be read.
+    /// A sighting shows an attachment whatever the listing's completeness (SIGHTING-RESETS in `zone_loop::reclaim`).
+    /// The call takes the sightings, so a second call returns none, and a source that keeps none returns none.
+    fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
+        Vec::new()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

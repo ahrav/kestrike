@@ -20,7 +20,11 @@
 //! - `volumes`, on a `Volumes` built with `for_zone`, lists every volume of the
 //!   zone through `DescribeVolumes`, for each volume's state and attachment
 //!   records, then through `DescribeVolumeStatus`, for its status, both
-//!   filtered to the zone and paged by `ZoneListing`. The zone filter
+//!   filtered to the zone and paged by `ZoneListing`. A listing that reads
+//!   `Unlisted` keeps, for `VolumeSource::sighted`, the attachment entries of
+//!   each row whose volume ID and attachment set it read ahead of its
+//!   refusal, an `in-use` row with no attachment record as one empty entry.
+//!   The zone filter
 //!   selects the account's volumes of every workload, so the page bound
 //!   covers all of them. The loop judges the volumes its records name. On an
 //!   observation call that can reach a loss decision it also reads the store
@@ -119,6 +123,8 @@ const ZONE_STATUSES: Describe = Describe {
 pub struct Volumes<W, C = SystemClock, Z = ()> {
     client: Client<W, C>,
     listing: Z,
+    /// The attachment sightings of the last zone listing that read `Unlisted` (`VolumeSource::sighted`).
+    sighted: Vec<(VolumeId, Vec<String>)>,
 }
 
 impl<W: Wire, C: Clock> Volumes<W, C> {
@@ -127,6 +133,7 @@ impl<W: Wire, C: Clock> Volumes<W, C> {
         client.is_ec2().then_some(Self {
             client,
             listing: (),
+            sighted: Vec::new(),
         })
     }
 
@@ -138,6 +145,7 @@ impl<W: Wire, C: Clock> Volumes<W, C> {
         listing.served_by(&self.client).then(|| Volumes {
             client: self.client,
             listing,
+            sighted: Vec::new(),
         })
     }
 }
@@ -150,6 +158,29 @@ impl<W: Wire, C: Clock, Z> ControlPlane for Volumes<W, C, Z> {
 
 impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
     fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted> {
+        self.sighted.clear();
+        let mut sighted = Vec::new();
+        let listed = self.zone_listing(zone, &mut sighted);
+        if listed.is_err() {
+            self.sighted = sighted;
+        }
+        listed
+    }
+
+    fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
+        std::mem::take(&mut self.sighted)
+    }
+}
+
+impl<W: Wire, C: Clock> Volumes<W, C, ZoneListing> {
+    /// The zone listing of `VolumeSource::volumes`. Each row whose volume ID and attachment set read adds its
+    /// sighting to `sighted` as it is read, ahead of every check that can refuse the listing: an `in-use` row with
+    /// no attachment record adds one empty entry, and a row of another state with none adds no sighting.
+    fn zone_listing(
+        &mut self,
+        zone: Zone,
+        sighted: &mut Vec<(VolumeId, Vec<String>)>,
+    ) -> Result<Vec<ListedVolume>, Unlisted> {
         self.listing.check(zone)?;
         let deadline = self.client.deadline_from_now();
         let mut listed: Vec<(VolumeId, Row)> = Vec::new();
@@ -159,9 +190,18 @@ impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
             .read(&mut self.client, &ZONE_VOLUMES, deadline, |item| {
                 let volume = volume_id(item)?;
                 let state = item.text_of("status").and_then(volume_state);
+                let entries = attachment_entries(item);
+                if let Ok(entries) = &entries {
+                    let unread = entries.is_empty() && state == Some(ListedVolumeState::InUse);
+                    match unread {
+                        true => sighted.push((volume, vec![String::new()])),
+                        false if !entries.is_empty() => sighted.push((volume, entries.clone())),
+                        false => {}
+                    }
+                }
                 let row = Row {
                     state: state.ok_or(Unlisted)?,
-                    attachments: attachment_entries(item)?,
+                    attachments: entries?,
                     units: capacity(item)?,
                     tags: stated_layout(item)?,
                 };

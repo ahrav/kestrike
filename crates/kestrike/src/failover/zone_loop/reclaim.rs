@@ -27,7 +27,9 @@
 //! - SIGHTING-RESETS: [`ZoneLoop::forget_sighted`] drops a kept listing at each survey whose listing row of the volume
 //!   shows the entry's instance, and the attach and detach steps drop it when their own listing of the volume shows
 //!   the instance; a release later in that call waits `Moved`, and the next qualifying absence starts the pair
-//!   again. A failed listing leaves the kept listing in place.
+//!   again. A survey whose volume listing the source refuses applies the sightings of the rows the source read
+//!   ahead of the refusal (`VolumeSource::sighted`, [`ZoneLoop::forget_seen`]); a listing that fails with no
+//!   sighting leaves the kept listing in place.
 //!
 //! The loop keeps request times and listings in process memory. It drops a listing when its shard reads another active
 //! volume or leaves the directory.
@@ -44,6 +46,7 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{
     Budget, Reason, Reclaim, Tick, Verdict, listing, records,
 };
+use crate::failover::zone_loop::evidence::ListedVolumeState;
 use crate::failover::zone_loop::observe::{ShardRecords, ZoneView};
 use crate::failover::zone_loop::plan::pending;
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
@@ -177,21 +180,41 @@ pub(super) enum Fenced {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    /// For the same volume, a matching attachment ID in `rows` clears a `clean` entry, and any attachment record,
-    /// readable or unreadable, clears `fencing.kept`.
+    /// SIGHTING-RESETS over a survey's whole listing, `rows`: [`Self::forget_seen`] of each row's attachment
+    /// entries, where a row that lists its volume `InUse` with no attachment record shows an attachment whose
+    /// instance cannot be read, one empty entry.
     pub(super) fn forget_sighted(&mut self, rows: &[ListedVolume]) {
+        let unread = [String::new()];
+        let seen = rows.iter().map(|row| {
+            let held =
+                row.condition.state == ListedVolumeState::InUse && row.attachments.is_empty();
+            (
+                row.volume,
+                if held {
+                    &unread[..]
+                } else {
+                    &row.attachments[..]
+                },
+            )
+        });
+        self.forget_seen(seen);
+    }
+
+    /// For the same volume, an entry of `seen` that names a `clean` entry's instance clears that entry, and any
+    /// entry, readable or unreadable, clears `fencing.kept`. `seen` holds a survey's attachment entries by volume:
+    /// of its whole listing (`Self::forget_sighted`), or of the rows a volume source read before it refused the
+    /// listing (`VolumeSource::sighted`), whose sightings stand whatever the listing's completeness.
+    pub(super) fn forget_seen<'a>(
+        &mut self,
+        seen: impl Iterator<Item = (VolumeId, &'a [String])> + Clone,
+    ) {
+        let of = |volume: VolumeId| (seen.clone()).filter(move |(at, _)| *at == volume);
         self.clean.retain(|(volume, _), kept| {
-            let mut rows = rows.iter().filter(|row| row.volume == *volume);
-            !rows.any(|row| {
-                row.attachments
-                    .iter()
-                    .any(|id| id == kept.instance.as_str())
-            })
+            let instance = kept.instance.as_str();
+            !of(*volume).any(|(_, ids)| ids.iter().any(|id| id == instance))
         });
         for fencing in self.fences.values_mut() {
-            let volume = fencing.witness.volume();
-            let mut rows = rows.iter().filter(|row| row.volume == volume);
-            if rows.any(|row| !row.attachments.is_empty()) {
+            if of(fencing.witness.volume()).any(|(_, ids)| !ids.is_empty()) {
                 fencing.kept = None;
             }
         }

@@ -2129,3 +2129,99 @@ fn an_item_with_an_unreadable_key_leaves_the_row_s_layout_unstated() {
         "the control row states its layout"
     );
 }
+
+/// A zone read that answers `answers` with at most `pages` pages, with the
+/// sightings `VolumeSource::sighted` takes behind it and a second take.
+fn zone_sighted(answers: Vec<Answer>, pages: u16) -> SightedRead {
+    let replay = Replay::new(answers);
+    let client = client(replay.clone(), "fake", DEADLINE);
+    let mut volumes = zoned(client, pages);
+    let listed = volumes.volumes(ZONE);
+    let sighted = volumes.sighted();
+    (listed, sighted, volumes.sighted())
+}
+
+type Sightings = Vec<(VolumeId, Vec<String>)>;
+
+type SightedRead = (Result<Vec<ListedVolume>, Unlisted>, Sightings, Sightings);
+
+/// A zone read that refuses its listing keeps, for `VolumeSource::sighted`,
+/// the attachment entries of each row whose volume ID and attachment set it
+/// read ahead of the refusal, whatever refuses it: a second row of the
+/// volume with other entries, a second row that states another layout, a
+/// later volume page that fails, a status page that fails and two differing
+/// statuses of one volume. An `in-use` row with no attachment record sights
+/// one empty entry. A whole listing keeps no sighting, and the take after a
+/// first one returns none.
+#[test]
+fn a_refused_zone_listing_keeps_the_sightings_of_the_rows_it_read() {
+    let id = "vol-0feedface0000001";
+    let held = "i-0123456789abcdef0";
+    let row = volume_row(id, "in-use", &[held]);
+    let volume = VolumeId::new(id).unwrap();
+    let seen = vec![(volume, vec![held.to_owned()])];
+    let first_page = |extra: &str| {
+        let mut bodies = zone_bodies();
+        bodies[0] = prepended(&bodies[0], "volumeSet", &format!("{row}{extra}"));
+        bodies
+    };
+    let whole = zone_sighted(answers(&first_page("")), 3);
+    assert!(whole.0.is_ok(), "{:?}", whole.0);
+    assert_eq!((whole.1, whole.2), (Vec::new(), Vec::new()));
+    let moved = volume_row(id, "in-use", &["i-0fedcba9876543210"]);
+    let tagged = |layout: &str| {
+        let tags = format!("<tagSet>{}</tagSet>", tag(LAYOUT_TAG, layout));
+        row.replacen("<attachmentSet>", &format!("{tags}<attachmentSet>"), 1)
+    };
+    let mut cases: Vec<(&str, Vec<String>, Sightings)> = vec![(
+        "a second row with other entries",
+        first_page(&moved),
+        vec![
+            seen[0].clone(),
+            (volume, vec!["i-0fedcba9876543210".to_owned()]),
+        ],
+    )];
+    let mut restated = zone_bodies();
+    let both = format!("{}{}", tagged("64/3/2/1"), tagged("64/3/2/2"));
+    restated[0] = prepended(&restated[0], "volumeSet", &both);
+    cases.push((
+        "a second row of another layout",
+        restated,
+        [seen.clone(), seen.clone()].concat(),
+    ));
+    let sightings = authored().into_iter().filter_map(|row| {
+        let unread = row.attachments.is_empty() && row.condition.state == ListedVolumeState::InUse;
+        match unread {
+            true => Some((row.volume, vec![String::new()])),
+            false => (!row.attachments.is_empty()).then_some((row.volume, row.attachments)),
+        }
+    });
+    let every = [seen.clone(), sightings.collect()].concat();
+    let mut statuses = first_page("");
+    let twice = format!("{}{}", status_row(id, "ok"), status_row(id, "impaired"));
+    statuses[3] = prepended(&statuses[3], "volumeStatusSet", &twice);
+    cases.push(("two differing statuses", statuses, every.clone()));
+    for (case, bodies, sighted) in cases {
+        let (listed, taken, again) = zone_sighted(answers(&bodies), 3);
+        assert_eq!(listed, Err(Unlisted), "{case}");
+        assert_eq!(taken, sighted, "{case}");
+        assert_eq!(again, Vec::new(), "{case}");
+    }
+    for failed in [1, 3] {
+        let mut replies = answers(&first_page(""));
+        replies[failed] = Answer::Reply(503, fixture("request-limit-exceeded.xml"));
+        let (listed, taken, _) = zone_sighted(replies, 3);
+        assert_eq!(listed, Err(Unlisted), "page {failed}");
+        assert!(taken.starts_with(&seen), "page {failed}: {taken:?}");
+        assert!(every.starts_with(&taken), "page {failed}: {taken:?}");
+        assert_eq!(taken == every, failed == 3, "page {failed}: {taken:?}");
+    }
+    let empty = volume_row(id, "in-use", &[]);
+    let mut bodies = zone_bodies();
+    bodies[0] = prepended(&bodies[0], "volumeSet", &empty);
+    let mut replies = answers(&bodies);
+    replies[1] = Answer::Reply(503, fixture("request-limit-exceeded.xml"));
+    let (listed, taken, _) = zone_sighted(replies, 3);
+    assert_eq!(listed, Err(Unlisted));
+    assert_eq!(taken.first(), Some(&(volume, vec![String::new()])));
+}

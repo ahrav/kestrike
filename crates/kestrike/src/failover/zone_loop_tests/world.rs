@@ -66,6 +66,8 @@ pub(crate) struct Faults {
     pub(crate) listings: BTreeMap<VolumeId, VecDeque<Vec<String>>>,
     /// A callback the double runs once, behind its next attachment listing of the hook's volume.
     pub(crate) listed: Option<ListingHook>,
+    /// The sightings `VolumeSource::sighted` takes behind a volume listing that `volumes` refuses.
+    pub(crate) sightings: Vec<(VolumeId, Vec<String>)>,
 }
 
 /// A volume and the callback [`Faults::listed`] runs behind that volume's next attachment listing.
@@ -195,8 +197,18 @@ impl World {
             return Ok(scripted);
         }
         let listed = self.volumes.iter().find(|listed| listed.volume == volume);
+        let in_use = |listed: &ListedVolume| {
+            use crate::failover::zone_loop::evidence::ListedVolumeState::InUse;
+            listed.condition.state == InUse
+        };
+        // As the EC2 adapter lists it, a row `in-use` with no attachment record holds one unreadable entry.
         listed
-            .map(|listed| listed.attachments.clone())
+            .map(
+                |listed| match listed.attachments.is_empty() && in_use(listed) {
+                    true => vec![String::new()],
+                    false => listed.attachments.clone(),
+                },
+            )
             .ok_or(Unlisted)
     }
 
@@ -292,6 +304,13 @@ impl VolumeSource for World {
         match self.faults.volumes {
             true => Err(Unlisted),
             false => Ok(self.volumes.clone()),
+        }
+    }
+
+    fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
+        match self.faults.volumes {
+            true => std::mem::take(&mut self.faults.sightings),
+            false => Vec::new(),
         }
     }
 }
