@@ -414,7 +414,12 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
 
     let attached = r_attach("h4", 4);
     let bounds = [
-        ("witnessFourthEntry", "serving", &[][..], Some([NO_END, NO_FENCE])),
+        (
+            "witnessFourthEntry",
+            "serving",
+            &[][..],
+            Some([NO_END, NO_FENCE]),
+        ),
         ("witnessFourthAttach", "takenOver", &attached[..], None),
     ];
     for (witness, root_name, suffix, no_end) in bounds {
