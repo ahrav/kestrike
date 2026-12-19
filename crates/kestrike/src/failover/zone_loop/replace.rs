@@ -94,7 +94,13 @@
 //!   `ForeignVolume` there on every repeat with no write, an alarm of `Reason::Step`, and its record stays short
 //!   of retired. `add_spare` names a replacement only where its record names the shard too
 //!   (NAME-UNDER-NAMED-SHARD), so the loop's naming of such a replacement refuses `ForeignVolume` the same way on
-//!   every repeat, and the loop neither names it nor flips to it. For a replacement short of active that the shard
+//!   every repeat, and the loop neither names it nor flips to it. `flip_to` activates a spare only where its record
+//!   names the shard as well, so a spare that the shard record already names and whose record names no shard is
+//!   neither flipped to nor retired: the flip, the rejection and the abandon of a spare record short of retired
+//!   each raise `Reason::Step` with `ForeignVolume` on every repeat and leave the store unchanged. A named spare
+//!   whose record already reads retired or deleted can still take the settling shard write of its rejection,
+//!   which removes it from the spare slot, and its step raises `Reason::Foreign`.
+//!   For a replacement short of active that the shard
 //!   record does not name spare, `Reconciler::retire_spare` also reads the shard's receipt and refuses `Conflict`
 //!   with no write while it reads issued (RETIRE-AFTER-ISSUED-CREATE in `failover::reconcile`). The rejection and
 //!   the abandon follow a receipt read of the same step that records the replacement as created, so they meet that
@@ -120,10 +126,18 @@
 //!   checks of the attaching host, `Reason::Spare` and the rejection read the event's host under any plan.
 //! - FLIP-ENTRY: `flip_to` follows the step's receipt read, which equals the survey's receipt: the spare is the
 //!   receipt's created volume, unheld, at the generation after the shard record's. `flip_to` conditions its write
-//!   on a shard read that names the verified spare and refuses a hold it reads over that spare. A shard record that names another spare raises `Reason::Spare`. A receipt at any other
-//!   later generation raises a step conflict. The flip's precondition is its fence (FLIP-FENCE in
-//!   `failover::reconcile`): two clean listings of the displaced volume that `ZoneLoop::fence` kept for the receipt's
-//!   attempt.
+//!   on a shard read that names the verified spare and refuses a hold it reads over that spare. It refuses
+//!   `ForeignVolume`, before any write, a spare whose record names another shard or none and a displaced volume
+//!   whose record names another shard (NAME-UNDER-NAMED-SHARD in `failover::reconcile`); the step then raises
+//!   `Reason::Step` and returns its write to the tick's budget, as the step does for a `Past` and for every other
+//!   refusal of `flip_to` ahead of its first write, a `Stale` or a `Conflict` of its first reads among them. A
+//!   shard record that names another spare raises
+//!   `Reason::Spare`. A receipt at any other later generation raises a step conflict. The flip's precondition is its
+//!   fence (FLIP-FENCE in `failover::reconcile`): two clean listings of the displaced volume that `ZoneLoop::fence`
+//!   kept for the receipt's attempt. Once a standing fence is past its bound (`ZoneBounds::fence_us` after its
+//!   start) while the displaced volume shows an attachment or reads unknown, each wait of the step ahead of the
+//!   fence for the spare's state or its host's (`Unhealthy`, `Unlisted`, `Attacher`, `Unreported`) raises
+//!   `Alarm(Fence)` in its place (`ZoneLoop::fence_lingers`); the alarm sends no detach and writes no flip.
 //! - ABANDON-ENTRY: `abandon` follows this tick's listing of the created volume as lost under an unheld receipt, a
 //!   receipt read in the same step equal to the survey's, and the retirement of that volume by
 //!   `Reconciler::retire_spare`, which removes it as spare when its own shard read names it and otherwise retires
@@ -189,7 +203,7 @@ use crate::failover::loss::{
 };
 use crate::failover::reconcile::{
     DisplacedListing, Displacement, Fence, Flip, Listing, ReconcileError, Retired, StandbyGate,
-    unused,
+    Unflipped, Unwitnessed, unused,
 };
 use crate::failover::records::{
     EventKind, Host, Layout, LayoutRefusal, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
@@ -479,7 +493,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if refused.is_none() && !admitted {
                 return (self.unconfirmed(tick, shard, records), None);
             }
-            return (self.idle(refused, reason), None);
+            let verdict = self.idle(refused, reason);
+            return (self.ahead_of_fence(tick, shard, records, verdict), None);
         }
         if let Err(verdict) = self.unmoved(shard, &receipt) {
             return (verdict, None);
@@ -495,7 +510,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Alarm(Reason::Foreign), None);
         }
         if listed.is_none() {
-            return (Verdict::Wait(Reason::Unhealthy), None);
+            let verdict = Verdict::Wait(Reason::Unhealthy);
+            return (self.ahead_of_fence(tick, shard, records, verdict), None);
         }
         let event = (held.events.first()).filter(|event| event.kind == EventKind::Attach);
         if let (Some(refusal), None) = (refused, event) {
@@ -518,10 +534,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Verdict::Wait(reason) => self.idle(refused, reason),
                 alarm => alarm,
             };
-            return (verdict, None);
+            return (self.ahead_of_fence(tick, shard, records, verdict), None);
         }
         let Some(entry) = tick.view.directory.host(attacher) else {
-            return (self.idle(refused, Reason::Unreported), None);
+            let verdict = self.idle(refused, Reason::Unreported);
+            return (self.ahead_of_fence(tick, shard, records, verdict), None);
         };
         let instance = entry.instance;
         if names_other_spare(&record, volume, attacher) {
@@ -547,7 +564,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         Some(refusal) => self.failed(refusal),
                         None => Verdict::Wait(Reason::Unlisted),
                     };
-                    return (verdict, None);
+                    return (self.ahead_of_fence(tick, shard, records, verdict), None);
                 }
             },
         };
@@ -597,6 +614,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         match refused {
             Some(refusal) => self.failed(refusal),
             None => Verdict::Wait(reason),
+        }
+    }
+
+    /// A wait of the step ahead of its fence, for the spare's own state or its host's: the standing fence past its
+    /// bound over a displaced volume that shows an attachment or reads unknown (`ZoneLoop::fence_lingers`) raises
+    /// `Alarm(Fence)` in its place. The alarm sends no detach and writes no flip.
+    fn ahead_of_fence(
+        &self,
+        tick: &Tick<'_>,
+        shard: Shard,
+        records: &ShardRecords,
+        verdict: Verdict,
+    ) -> Verdict {
+        match verdict {
+            Verdict::Wait(_) if self.fence_lingers(tick, shard, records) => {
+                Verdict::Alarm(Reason::Fence)
+            }
+            verdict => verdict,
         }
     }
 
@@ -996,6 +1031,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// one, and on the first step after a detach's return, the step writes the shard record and the receipt back
     /// through `Reconciler::bar` and continues with the witness that call returns. Those write-backs spend no unit
     /// of the write budget, and a step whose write-back fails sends no detach.
+    /// The witness's own shard read decides a displacement by another flip: where it holds another tenure and names
+    /// another active volume, the step queues the retirement of `displaced` from that read. The step queues the
+    /// retirement ahead of the flip's write, and takes it back where `Reconciler::flip_to` refuses ahead of every
+    /// write (`Unflipped::unwritten`), which leaves `displaced` active. Such a refusal and a `Past`, which writes
+    /// nothing either, return the write the step spent to the tick's budget, `ForeignVolume` (FLIP-ENTRY) among them.
+    /// A retirement this loop queued earlier, a `Past`, a refusal that can follow a write, an unknown reply and an
+    /// unwind keep the queued retirement.
     fn promote(
         &mut self,
         gate: &StandbyGate,
@@ -1006,19 +1048,31 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         effects: &mut (impl Attacher + ControlPlane),
     ) -> (Verdict, Option<Replaced>) {
         if self.moving().holds(spare.1) {
-            return (Verdict::Wait(Reason::Attacher), None);
+            let held = records(tick.view, shard);
+            let lingers = held.is_some_and(|held| self.fence_lingers(tick, shard, held));
+            let verdict = match lingers {
+                true => Verdict::Alarm(Reason::Fence),
+                false => Verdict::Wait(Reason::Attacher),
+            };
+            return (verdict, None);
         }
-        self.displaced.entry((shard, displaced)).or_insert(None);
         let peers: Vec<Peer> = (tick.view.directory.zone_hosts())
             .map(|entry| Peer {
                 host: entry.host,
                 instance: entry.instance,
             })
             .collect();
-        let mut witness = match (self.reconciler).displacement(gate, shard, target, spare, &peers) {
+        let mut witness = match (self.reconciler).witness(gate, shard, target, spare, &peers) {
             Ok(witness) if witness.volume() == displaced => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
-            Err(error) => return (self.failed(error), None),
+            Err(Unwitnessed::Stale { active }) => {
+                // The witness's own shard read names another active volume: a flip displaced this one.
+                if active != displaced {
+                    self.displaced.entry((shard, displaced)).or_insert(None);
+                }
+                return (self.failed(ReconcileError::Stale), None);
+            }
+            Err(Unwitnessed::Refused(error)) => return (self.failed(error), None),
         };
         if let Some(overdue) = self.fence_bar_due(tick, shard) {
             witness = match self.bar(gate, &witness, overdue) {
@@ -1039,7 +1093,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 second,
                 timing,
             } => (first, second, timing),
-            Fenced::Listed { due, overdue } => {
+            Fenced::Listed { due, overdue, idle } => {
                 witness = match self.bar(gate, &witness, overdue) {
                     Ok(barred) => barred,
                     Err(verdict) => {
@@ -1069,7 +1123,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     (true, ..) => Verdict::Alarm(Reason::Fence),
                     (_, Some(DetachReply::Unknown), _) => Verdict::Wait(Reason::Unknown),
                     (_, _, true) => Verdict::Wait(Reason::Budget),
-                    _ => Verdict::Wait(Reason::Settling),
+                    _ => Verdict::Wait(idle),
                 };
                 return (verdict, replied.map(Replaced::Fenced));
             }
@@ -1077,6 +1131,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !budget.spend_write() {
             return (Verdict::Wait(Reason::Budget), None);
         }
+        // The retirement debt precedes the flip's write and persists when that write returns unknown.
+        // `retire_displaced` retires the displaced volume once the shard record shows the flip.
+        let queued = !self.displaced.contains_key(&(shard, displaced));
+        self.displaced.entry((shard, displaced)).or_insert(None);
         let listings = [&first, &second].map(|(at, ids)| DisplacedListing {
             volume: displaced,
             request: witness.request(),
@@ -1091,15 +1149,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             listings: &listings,
             timing,
         };
-        match self.reconciler.flip_to(gate, fence) {
+        match self.reconciler.fenced_flip(gate, fence) {
             Ok(Flip::Flipped(_)) => {
                 self.fences.remove(&shard);
             }
             Ok(Flip::Past) => {
+                // A later generation's flip stands: this flip wrote nothing, and the displaced volume stays owed.
+                budget.return_write();
                 self.fences.remove(&shard);
                 return (Verdict::Wait(Reason::Moved), None);
             }
-            Err(error) => {
+            Err(Unflipped { error, unwritten }) => {
+                // A refusal ahead of every write leaves the displaced volume active and this flip unwritten.
+                if unwritten {
+                    budget.return_write();
+                    if queued {
+                        self.displaced.remove(&(shard, displaced));
+                    }
+                }
                 let verdict = self.failed(error);
                 return match self.fence_past(tick, shard) {
                     true => (Verdict::Alarm(Reason::Fence), None),
@@ -1150,7 +1217,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let active = match records(view, shard) {
             Some(records) => Some(records.record.active),
             None if listed => None,
-            None => self.omitted_active(shard),
+            None => self.stored_active(shard),
         };
         if active.is_none_or(|active| active == volume) || !budget.spend_write() {
             return;
@@ -1166,10 +1233,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// The active volume the record of `shard` names, by a read of this call, for a shard the tick's directory
-    /// omits. `None` when the store holds no record of the shard or the read fails; a failed read reaches the
-    /// status events.
-    fn omitted_active(&mut self, shard: Shard) -> Option<VolumeId> {
+    /// Each call reads the active volume of `shard` from the store, which `retire_displaced` uses when the tick's
+    /// directory omits the shard. `None` when the store holds no record of the shard or the read fails; a failed
+    /// read reaches the status events.
+    fn stored_active(&mut self, shard: Shard) -> Option<VolumeId> {
         match self.reconciler.read::<ShardRecord>(Key::Shard(shard)) {
             Ok(read) => Some(read.value().active),
             Err(StoreError::Absent) => None,

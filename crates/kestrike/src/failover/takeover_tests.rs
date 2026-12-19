@@ -2324,6 +2324,43 @@ fn a_takeover_value_passes_the_attach_gate_without_a_gate_command() {
     assert!(!r.log.is_empty() && r.log.iter().all(|c| c.is_report()));
 }
 
+/// A takeover carries its volume record's layout to the attach: the serving authority built from it binds that
+/// layout beside the warm source that reads under it, and binds it still once the source is taken and the attach
+/// starts cold.
+#[test]
+fn a_takeover_carries_its_volume_records_layout_to_its_attach() {
+    use crate::storage::gate_fixture::ZeroClock;
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let stored = with_c().layout;
+    let path = takeover_of(&store, c_host());
+    let taken = path
+        .run(
+            &mut client(&store),
+            &stored_c(),
+            &mut Card::new(c_pair(), &a_holds_c_registered()),
+        )
+        .unwrap();
+    assert_eq!(
+        taken.warm().map(|source| *source.layout()),
+        Some(stored),
+        "premise: the record names a checkpoint"
+    );
+    assert_eq!(taken.layout(), stored, "the capability's layout");
+    let (mut authority, _) = crate::storage::ServingAuthority::restarted(
+        path.restart.bounds,
+        Box::new(ZeroClock),
+        taken,
+    );
+    assert_eq!(authority.bound_layout(), Some(stored), "beside the source");
+    drop(authority.take_warm());
+    assert_eq!(
+        authority.bound_layout(),
+        Some(stored),
+        "with the source taken, for an attach that starts cold"
+    );
+}
+
 /// ENDED-GRANTS-NOTHING at the serving poll of a takeover's authority.
 #[test]
 fn a_served_poll_after_a_takeover_withdraws_once_the_own_entry_left_the_record() {
