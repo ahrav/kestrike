@@ -852,7 +852,8 @@ unheld_kept() {
     || fail "unheld.txt in the evidence holds other bytes than the log the lane read for the run of the cases that mount outside the hold"
 }
 
-# The workspace
+# `peak_bound` requires a matching row in peak-rss.txt for each `UNIT_TEST_PROCESSES` pattern and fails the lane
+# if any matching peak exceeds `LIBRARY_PEAK_MIB`. The workspace
 # receipt binds peak-rss.txt, and credit makes the same checks of the bytes it binds, as `peak_gap` of
 # the tool `verify-receipts` does under the patterns and the bound it reads here, in `UNIT_TEST_PROCESSES` and in
 # `LIBRARY_PEAK_MIB`.
@@ -954,13 +955,7 @@ workspace() {
   # `true` ended with 0.
   step tool deadline 1m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
-  # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`,
-  # `failover_unit`, `storage_unit` and the library's test target each compile Kestrike's whole module tree, and
-  # the tools crate's library test target holds that crate's unit tests. Two of those six compilers at once pass
-  # a build runner's memory: the tools library's test compiler beside the compiler of the `tools` test executable
-  # read 12,432 MiB where the kernel ended the step. Separate steps keep the six memory-heavy targets from
-  # compiling together, and `build` then compiles the `tools` test executable and the remaining workspace units,
-  # whose two largest compilers together read 5,304 MiB.
+  # link every test binary from an empty target directory.
   # The build steps name the listing's selection, `test --workspace`, so they build the units the listings and
   # the suite run. Listings reuse those artifacts. `--lib` selects the library test target of every member, so
   # `build-library` excludes each member whose absence keeps every unit of the selection a unit of

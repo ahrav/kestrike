@@ -150,14 +150,19 @@ Pull requests and pushes to `main` run, in dependency order:
    `batch::judged::judged` and `batch::measure::measure`. The trees `io2`
    and `io2_journal` beside them stay in the library's target: their files
    are laid over the start tree of the kind `io2`, and define no
-   `unit_test!`. Each command compiles twice: in the library's
+   `unit_test!`. A module that a command module declares above its own
+   `unit_test!` takes the tree's macro, so its tests build in `cell_unit`
+   alone, as those of `cell::binding::kinds::tests` and
+   `cell::measure::recovery_tests` do, and `select-tests check` refuses a
+   `mod` item below a command module's `unit_test!`. Each command compiles twice: in the library's
    test executable, which every measurement and the cell's recipe run, and
    in `cell_unit`, where the cases of those trees start a command in a
    child of their own executable. The registry holds an `ordinary` row of
    `cell_unit` beside each command's row of `kestrike`, with the same
    class and cause, and the listing judge admits a test in two unit-test
-   targets only where each of them ignores it. The same check holds those
-   three trees and their lists, `CELL_UNIT` of that file, to the sources, to
+   targets only where each of them ignores it. `select-tests check` holds those
+   three trees and their lists, `CELL_UNIT` of
+   `crates/kestrike-tools/src/selector/check.rs`, to the sources, to
    the registry's rows and to the names that
    reach a test of them in the library's target, and holds the tree
    `host` to `failover_unit`.
@@ -217,7 +222,8 @@ Pull requests and pushes to `main` run, in dependency order:
    what the bound is for. The listing judge refuses a listing in which
    two of the library's target, `net_unit`, `failover_unit`, `storage_unit` and `cell_unit`, the crate's
    `unit_tests` in the inventory, hold one test name, which a test compiled
-   into both leaves.
+   into both leaves, unless each target that lists the name ignores it, as
+   the library's target and `cell_unit` ignore each command.
    A test of
    `net_unit`, of `failover_unit`, of `storage_unit` or of `cell_unit` that the catalog's `workspace` job cites
    stands in that target's entry of `scripts/test-inventory.json` by name,
@@ -1052,7 +1058,10 @@ when the step's test selection or the nightly pin changes.
   5 December 2026 that built the three targets in the lane's order on an
   x86-64 host of 16 cores under the same mask, beside a Quint run on its
   other cores (load 9.7 at its start): `build` 935 s, `build-net` 818 s
-  and `build-failover` 312 s, which gives that step 21 minutes. It built
+  and `build-failover` 312 s, which gives that step 21 minutes. That run
+  built `failover_unit` before the unit tests of `host` moved into it, and
+  no sanitized build of the target with them has been measured, a stated
+  limit. It built
   behind the two steps that had built the standard library, `spdk-sys`
   and every dependency in the same target directory, so the figure serves
   the step in this lane and no build of the target from an empty
