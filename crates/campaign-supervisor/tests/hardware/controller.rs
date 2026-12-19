@@ -7,9 +7,9 @@
 //! with `FAKE_ROLE=member`. Under any other start, the harness's own run
 //! among them, each role case returns at once.
 //!
-//! The controller stands for a hardware lane's sweep and opens no device.
-//! It checks the run's records, leaves the files the cases read, and ends
-//! as `FAKE_MODE` and `FAKE_EXIT` say.
+//! The controller stands for a hardware lane's sweep. It checks the run's
+//! records, leaves the files the cases read, and ends as `FAKE_MODE` and
+//! `FAKE_EXIT` say.
 //!
 //! Invariants:
 //!
@@ -18,14 +18,18 @@
 //!   and a thread reads its own setting, which is 0 from its start.
 //! - The SIGTERM handler makes async-signal-safe calls alone and creates
 //!   its file at the first signal.
-//! - This file holds the role cases alone. They make no `Case`, and
-//!   `every_test_makes_a_case` reads the target's other three sources:
-//!   a case that starts a process in the harness's own run stands in one
-//!   of those.
+//! - A failed check of a role ends the process as a failed case of the
+//!   harness, with status 101. SIGXFSZ is ignored, so a write past a
+//!   file-size limit is such a failure: the supervisor classes a death by
+//!   any signal as held.
+//! - This file holds the two role cases alone, and
+//!   `every_test_makes_a_case` holds it to that count. A case that starts
+//!   a process in the harness's own run makes a `Case` and stands in one
+//!   of the target's other three sources, which that case reads.
 
 use std::ffi::CString;
 use std::fs;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -50,8 +54,9 @@ const PAUSE: Duration = Duration::from_millis(10);
 
 /// The parent-death signal of the process's first thread as
 /// [`read_parent_death`] found it, or -1 where the read failed. The
-/// supervisor's gate clears the signal on that thread and execs the lane
-/// in place, so a controller behind the gate holds 0 here.
+/// supervisor's gate clears the signal on its one thread, and the gate,
+/// `bash` and the lane's text each exec in place, so that thread is this
+/// process's first: a controller behind the gate holds 0 here.
 static PARENT_DEATH: AtomicI32 = AtomicI32::new(-1);
 
 extern "C" fn read_parent_death() {
@@ -86,19 +91,23 @@ const LINE: &[u8] = b"15\n";
 const _: () = assert!(libc::SIGTERM == 15);
 
 extern "C" fn on_sigterm(_signal: libc::c_int) {
+    let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT | libc::O_CLOEXEC;
     let mode: libc::c_uint = 0o666;
+    let record = RECORD.load(Ordering::SeqCst);
     // SAFETY: `__errno_location`, `open`, `write`, `close` and `_exit` are
-    // async-signal-safe. `RECORD` holds a NUL-terminated string that
-    // `record_sigterm` leaked before it installed this handler, and `LINE`
+    // async-signal-safe, and the handler loads two atomics beside them.
+    // `record` is null or a NUL-terminated string that `record_sigterm`
+    // leaked, and the handler opens it only where it is a string. `LINE`
     // is a constant. The handler restores the error number of the thread
     // it interrupts.
     unsafe {
         let error = *libc::__errno_location();
-        let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT | libc::O_CLOEXEC;
-        let file = libc::open(RECORD.load(Ordering::SeqCst), flags, mode);
-        if file >= 0 {
-            libc::write(file, LINE.as_ptr().cast(), LINE.len());
-            libc::close(file);
+        if !record.is_null() {
+            let file = libc::open(record, flags, mode);
+            if file >= 0 {
+                libc::write(file, LINE.as_ptr().cast(), LINE.len());
+                libc::close(file);
+            }
         }
         if EXITS.load(Ordering::SeqCst) {
             libc::_exit(3);
@@ -120,17 +129,20 @@ fn record_sigterm(path: &Path, exits: bool) {
     action.sa_sigaction = on_sigterm as extern "C" fn(libc::c_int) as libc::sighandler_t;
     action.sa_flags = libc::SA_RESTART;
     // SAFETY: `sigaction` reads `action`, which lives through the call.
-    // The handler reads the two statics set above.
+    // `on_sigterm` takes the one `c_int` of a handler installed without
+    // `SA_SIGINFO`, makes async-signal-safe calls alone and reads the two
+    // statics set above.
     let handled =
         unsafe { libc::sigaction(libc::SIGTERM, &raw const action, std::ptr::null_mut()) };
     assert_eq!(handled, 0, "the role installs its SIGTERM handler");
 }
 
-/// The shell text of a case's lane. It drops the word `hardware-lane` and
-/// starts this test executable again at the controller's role case, with
-/// the controller's arguments behind `--` and the role's marker in the
-/// environment. The harness's own lines go to the null device, so the
-/// run's `stdout` record holds what the controller writes: nothing.
+/// The shell text of a case's lane. It ends with status 97 unless its
+/// first word is `hardware-lane`, drops that word, and starts this test
+/// executable again at the controller's role case, with the controller's
+/// arguments behind `--` and the role's marker in the environment. The
+/// harness's own lines go to the null device, so the run's `stdout`
+/// record holds what the controller writes: nothing.
 pub(super) fn lane() -> String {
     let executable = std::env::current_exe().unwrap();
     let executable = executable
@@ -138,8 +150,8 @@ pub(super) fn lane() -> String {
         .expect("the test executable's path is UTF-8")
         .replace('\'', "'\\''");
     format!(
-        "shift\n{ROLE}=controller exec '{executable}' --exact {CONTROLLER} --nocapture -- \"$@\" \
-         > /dev/null\n"
+        "[ \"$1\" = hardware-lane ] || exit 97\nshift\n{ROLE}=controller exec '{executable}' \
+         --exact {CONTROLLER} --nocapture -- \"$@\" > /dev/null\n"
     )
 }
 
@@ -149,13 +161,25 @@ fn started_as(role: &str) -> bool {
 }
 
 /// This process's role arguments: the words behind the first `--` of its
-/// command line. The harness reads them as filters, and under `--exact` a
-/// filter selects a case only where it is the case's whole name.
-fn words() -> Vec<String> {
-    std::env::args()
-        .skip_while(|word| word != "--")
-        .skip(1)
-        .collect()
+/// command line. The harness reads them as filters. Under `--exact` a
+/// filter selects a case only where it is the case's whole name; without
+/// the word, each role argument would select every case whose name holds
+/// it, and those cases would run in the role's process.
+///
+/// # Panics
+///
+/// Where the words ahead of the first `--` are other than `--exact`,
+/// `case` and `--nocapture`, the words of a start that runs the role's
+/// case alone.
+fn words(case: &str) -> Vec<String> {
+    let mut words = std::env::args().skip(1);
+    let selection: Vec<String> = words.by_ref().take_while(|word| word != "--").collect();
+    assert_eq!(
+        selection,
+        ["--exact", case, "--nocapture"],
+        "a role's start selects its case alone"
+    );
+    words.collect()
 }
 
 /// The variable `name` of this process, or `default` where it is unset.
@@ -195,11 +219,15 @@ fn reap(mut member: Child) {
 }
 
 /// What the controller does between its `ready` file and its exit, by
-/// the `mode` that `FAKE_MODE` names. `exit` and any word outside the
-/// list do nothing. `flag` gives the path behind one of the controller's
-/// options.
+/// the `mode` that `FAKE_MODE` names. `flag` gives the path behind one of
+/// the controller's options.
+///
+/// # Panics
+///
+/// For a word that names no mode, so a misspelled mode fails its case.
 fn act(mode: &str, root: &Path, flag: &dyn Fn(&str) -> PathBuf, member: Option<Child>) {
     match mode {
+        "exit" => {}
         "linger" | "term-exit" | "linger-marker" => {
             if mode == "linger-marker" {
                 hold(&flag("--custody"));
@@ -236,8 +264,7 @@ fn act(mode: &str, root: &Path, flag: &dyn Fn(&str) -> PathBuf, member: Option<C
         "controller-records" => {
             let artifacts = flag("--artifacts");
             fs::create_dir(&artifacts).unwrap();
-            let pipe = artifacts.join("close.pipe").into_os_string().into_vec();
-            let pipe = CString::new(pipe).unwrap();
+            let pipe = CString::new(artifacts.join("close.pipe").as_os_str().as_bytes()).unwrap();
             // SAFETY: `mkfifo` reads the NUL-terminated path `pipe`, which
             // outlives the call.
             assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o666) }, 0);
@@ -248,7 +275,7 @@ fn act(mode: &str, root: &Path, flag: &dyn Fn(&str) -> PathBuf, member: Option<C
             // SAFETY: `raise` takes the signal by value.
             unsafe { libc::raise(libc::SIGUSR1) };
         }
-        _ => {}
+        other => panic!("the controller has no mode {other}"),
     }
 }
 
@@ -257,7 +284,14 @@ fn a_lane_starts_this_case_as_the_controller() {
     if !started_as("controller") {
         return;
     }
-    let words = words();
+    // A write past a file-size limit returns an error where SIGXFSZ is
+    // ignored, and the role then fails as a case. Under the signal's
+    // default action the role would end by the signal, and the supervisor
+    // classes a death by any signal as held.
+    // SAFETY: `signal` takes its arguments by value, and `SIG_IGN`
+    // installs no handler.
+    unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+    let words = words(CONTROLLER);
     let flag = |name: &str| {
         let at = words.iter().position(|word| word == name);
         let at = at.unwrap_or_else(|| panic!("the controller's arguments hold {name}"));
@@ -266,10 +300,18 @@ fn a_lane_starts_this_case_as_the_controller() {
     let artifacts = flag("--artifacts");
     let root = artifacts.parent().unwrap();
     for phase in ["intent", "started"] {
-        let record: Value = serde_json::from_slice(&fs::read(root.join(phase)).unwrap()).unwrap();
-        assert_eq!(record["record"]["phase"], phase);
+        let record = fs::read(root.join(phase))
+            .unwrap_or_else(|error| panic!("the record {phase} is unread: {error}"));
+        let record: Value = serde_json::from_slice(&record).unwrap();
+        assert_eq!(
+            record["record"]["phase"], phase,
+            "the record {phase} holds its phase"
+        );
     }
-    assert!(!root.join("finished").exists());
+    assert!(
+        !root.join("finished").exists(),
+        "the run is unfinished at the controller's start"
+    );
     // `fs::write` creates a file with mode 0o666 less the umask, and a
     // case reads the launcher's umask from the mode of `cwd`.
     let directory = std::env::current_dir().unwrap();
@@ -293,11 +335,8 @@ fn a_lane_starts_this_case_as_the_controller() {
         until(&root.join("member-ready"));
         member
     });
-    fs::write(
-        root.join("argv.json"),
-        serde_json::to_string(&words).unwrap(),
-    )
-    .unwrap();
+    let argv = serde_json::to_string(&words).unwrap();
+    fs::write(root.join("argv.json"), argv).unwrap();
     let roles = variable("KESTRIKE_HARDWARE_ROLES", "");
     fs::write(root.join("roles"), roles).unwrap();
     fs::write(root.join("ready"), std::process::id().to_string()).unwrap();
@@ -310,7 +349,7 @@ fn the_controller_starts_this_case_as_its_member() {
     if !started_as("member") {
         return;
     }
-    let root = PathBuf::from(&words()[0]);
+    let root = PathBuf::from(&words(MEMBER)[0]);
     record_sigterm(&root.join("member-signals"), false);
     fs::write(root.join("member-ready"), "ready").unwrap();
     until(&root.join("release"));

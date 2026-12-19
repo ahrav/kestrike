@@ -298,39 +298,53 @@ fn every_test_makes_a_case() {
         bare, [""; 0],
         "an `alone` case does not hold off the child processes of a test that makes no case"
     );
+    let roles = include_str!("hardware/controller.rs").lines();
+    let roles = roles.filter(|line| line.trim_start() == "#[test]").count();
+    assert_eq!(
+        roles, 2,
+        "the role file holds its two role cases alone, which start nothing under the harness"
+    );
 }
 
-/// Every run of the target runs the controller's role case, which is one
-/// of the harness's cases. Started as the harness starts it, with a
-/// controller's arguments behind `--` and no marker, it leaves the run's
-/// directory as it found it. Started by a lane's text, it does the
-/// controller's work and ends with the status `FAKE_EXIT` names, and the
-/// harness's lines reach no standard output.
-#[test]
-fn the_controllers_role_case_acts_under_a_lanes_start_alone() {
-    let case = Case::new("role-guard");
+/// A run's directory as a controller finds it at its start, laid outside
+/// any supervisor: the records `intent` and `started`, each with its
+/// phase.
+fn started_run(case: &Case) -> PathBuf {
     let run = case.root.join("run");
     fs::create_dir(&run).unwrap();
     for phase in ["intent", "started"] {
         let record = json!({"record": {"phase": phase}});
         create(&run.join(phase), &record.to_string());
     }
+    run
+}
+
+/// Every run of the target runs the controller's role case, which is one
+/// of the harness's cases. Started with the words and the variables of a
+/// lane's start and no marker, it passes and leaves the run's directory
+/// as it found it. Started by a lane's text, it does the controller's
+/// work and ends with the status `FAKE_EXIT` names, and the harness's
+/// lines reach no standard output.
+#[test]
+fn the_controllers_role_case_acts_under_a_lanes_start_alone() {
+    let case = Case::new("role-guard");
+    let run = started_run(&case);
     let artifacts = run.join("artifacts");
+    let selection = ["--exact", controller::CONTROLLER, "--nocapture", "--"];
     let outside = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            controller::CONTROLLER,
-            "--",
-            "sweep",
-            "--artifacts",
-        ])
+        .args(selection)
+        .args(["sweep", "--artifacts"])
         .arg(&artifacts)
+        .env("FAKE_EXIT", "7")
         .env_remove(controller::ROLE)
         .output()
         .unwrap();
     let lines = String::from_utf8_lossy(&outside.stdout);
     assert!(outside.status.success(), "{lines}");
-    assert!(lines.contains("1 passed"), "{lines}");
+    assert!(
+        lines.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+        "{lines}"
+    );
     assert_eq!(fs::read_dir(&run).unwrap().count(), 2);
     let started = Command::new("bash")
         .arg(&case.lane)
@@ -343,6 +357,66 @@ fn the_controllers_role_case_acts_under_a_lanes_start_alone() {
     assert_eq!(started.status.code(), Some(7), "{errors}");
     assert!(started.stdout.is_empty());
     assert!(run.join("ready").exists());
+}
+
+/// The role's checks of its own start are oracles of every case that
+/// reaches a lane. Each row starts a lane's text with one check broken,
+/// and the role ends as a failed case of the harness, with the check's
+/// words on standard error and ahead of its `ready` file. The row
+/// `parent-death` sets the signal on the thread that becomes the role's
+/// first thread; a read on the thread the harness starts for the role
+/// case would find 0. The row `file-size` holds that a write past the
+/// limit fails the role where SIGXFSZ would end it by a signal, which the
+/// supervisor classes as held.
+#[test]
+fn the_controllers_role_fails_as_a_case_where_a_check_of_its_start_fails() {
+    use std::os::unix::process::CommandExt;
+    for (row, told) in [
+        ("unstarted", "the record started is unread"),
+        ("mislabelled", "the record started holds its phase"),
+        ("finished", "the run is unfinished"),
+        ("parent-death", "no parent-death signal"),
+        ("file-size", "File too large"),
+    ] {
+        let case = Case::new(&format!("role-fails-{row}"));
+        let run = started_run(&case);
+        let mut lane = Command::new("bash");
+        lane.arg(&case.lane)
+            .args(["hardware-lane", "sweep", "--artifacts"])
+            .arg(run.join("artifacts"));
+        match row {
+            "unstarted" => fs::remove_file(run.join("started")).unwrap(),
+            "mislabelled" => {
+                let record = json!({"record": {"phase": "intent"}});
+                fs::write(run.join("started"), record.to_string()).unwrap();
+            }
+            "finished" => fs::write(run.join("finished"), "").unwrap(),
+            "parent-death" => {
+                // SAFETY: the hook runs in the forked child ahead of its
+                // exec. It calls `prctl` with each argument by value; the
+                // C library makes one system call for it, takes no lock
+                // and allocates nothing. On failure the hook builds its
+                // `io::Error` from `errno`, which stores the number
+                // inline.
+                unsafe {
+                    lane.pre_exec(|| {
+                        let none: libc::c_ulong = 0;
+                        let term = libc::SIGTERM as libc::c_ulong;
+                        if libc::prctl(libc::PR_SET_PDEATHSIG, term, none, none, none) != 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+            }
+            _ => review::limit_file_size(&mut lane, 1, 65_536),
+        }
+        let output = lane.output().unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(101), "{row}: {errors}");
+        assert!(errors.contains(told), "{row}: {errors}");
+        assert!(!run.join("ready").exists(), "{row}");
+    }
 }
 
 #[test]

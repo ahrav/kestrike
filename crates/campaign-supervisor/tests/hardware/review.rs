@@ -5,14 +5,16 @@ use std::os::unix::process::CommandExt;
 
 /// Gives `command` a hook that sets its file-size limit to `soft` and
 /// `hard` bytes in the forked child, ahead of the exec.
-fn limit_file_size(command: &mut Command, soft: libc::rlim_t, hard: libc::rlim_t) {
+pub(super) fn limit_file_size(command: &mut Command, soft: libc::rlim_t, hard: libc::rlim_t) {
     let limit = libc::rlimit {
         rlim_cur: soft,
         rlim_max: hard,
     };
-    // SAFETY: the hook runs in the forked child ahead of its exec and
-    // calls `setrlimit` alone, which is async-signal-safe and reads
-    // `limit`, a value the closure owns.
+    // SAFETY: the hook runs in the forked child ahead of its exec. It
+    // calls `setrlimit` on `limit`, a value the closure owns; the C
+    // library makes one system call for it, takes no lock and allocates
+    // nothing. On failure the hook builds its `io::Error` from `errno`,
+    // which stores the number inline.
     unsafe {
         command.pre_exec(move || {
             if libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) != 0 {
@@ -256,7 +258,8 @@ fn hardware_controller_inherits_the_launchers_umask() {
     let case = Case::new("inherited-umask");
     let mut command = case.command();
     // SAFETY: the hook runs in the forked child ahead of its exec and
-    // calls `umask` alone, which takes a mode by value and always succeeds.
+    // calls `umask` alone, which is async-signal-safe, takes a mode by
+    // value and always succeeds.
     unsafe {
         command.pre_exec(|| {
             libc::umask(0o027);
@@ -387,6 +390,9 @@ fn a_pre_go_stop_with_zero_grace_is_interrupted_without_controller_execution() {
     // SAFETY: the hook runs in the forked child ahead of its exec. It
     // calls `sigemptyset`, `sigaddset` and `sigprocmask` on a signal set
     // it owns, then `getpid` and `kill`, and each is async-signal-safe.
+    // All-zero bytes are a value of `sigset_t`, and `sigemptyset` sets it
+    // before a read. On failure the hook builds its `io::Error` from
+    // `errno`, which stores the number inline.
     unsafe {
         command.pre_exec(|| {
             let mut term: libc::sigset_t = std::mem::zeroed();
