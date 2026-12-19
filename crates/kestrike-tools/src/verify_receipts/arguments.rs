@@ -32,7 +32,12 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     row's files as HEAD holds them, and the lane run whose evidence directory EVIDENCE names,\n\
     with the receipt the lane's receipt step saved there; with no EVIDENCE it runs the lane's\n\
     own recipe in a clean scratch copy of HEAD, under the toolchains and the versions of the\n\
-    native install that HEAD's workflow states. An exact test is held to an ok outcome in the\n\
+    native install that HEAD's workflow states. HEAD holds the root manifest, the lock file,\n\
+    the census's declaration and the lane's declared inputs as regular files. The admission\n\
+    reads a package's sources in the checkout, so an entry that Git does not track, an\n\
+    ignored one among them, under crates/NAME/src, or at that path's own name or a name above\n\
+    it, is exit 2. So is a link of HEAD whose target is absolute, passes above the top or\n\
+    names no regular file or directory of HEAD. An exact test is held to an ok outcome in the\n\
     lane's receipt and under the judge's own target in the lane's run, the library's for lib; a\n\
     target that HEAD's package does not hold, or whose test executable's name a second tested\n\
     target of the package bears, or a tested target of another package of HEAD's workspace, or\n\
@@ -46,13 +51,14 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     tested target of the package bears, or more than one, is exit 2.\n\
     --receipt FILE names the row's receipt, outside the tree and in a directory that the caller\n\
     alone controls: a receipt in or below a directory that another user owns or can write, a\n\
-    plain /tmp among them, is exit 2. --mutant applies the row's one-line mutant in a scratch\n\
-    copy, where an item of frozen_paths of the project file covers its target, and reruns the\n\
-    selection's tests through reproduce-test, under the stable toolchain that HEAD's workflow\n\
-    states and the lane's dev profile. Exit 0 is credited, or a surviving mutant, 1 a\n\
-    mismatch, or a mutant the row's own check rejected, 3 an incomplete run and 2 a tool\n\
-    failure. Under --mutant a request that row refuses (a target no frozen path covers, an\n\
-    old text that does not stand once, a selection the reproducer cannot rerun) is exit 2\n\
+    plain /tmp among them, is exit 2, and so is a receipt whose directory, at the run's end,\n\
+    no longer stands where the run checked it. --mutant applies the row's one-line mutant in\n\
+    a scratch copy, where an item of frozen_paths of the project file covers its target, and\n\
+    reruns the selection's tests through reproduce-test, under the stable toolchain that\n\
+    HEAD's workflow states and the lane's dev profile. Exit 0 is credited, or a surviving\n\
+    mutant, 1 a mismatch, or a mutant the row's own check rejected, 3 an incomplete run and 2\n\
+    a tool failure. Under --mutant a request that row refuses (a target no frozen path covers,\n\
+    an old text that does not stand once, a selection the reproducer cannot rerun) is exit 2\n\
     ahead of the live judgment, also where the lane run is incomplete. A run that row refuses\n\
     behind its reading of the receipt's place leaves no file there, and a place that row\n\
     refuses is left as it stood. Words that the tool's reader refuses ahead of row (an option\n\

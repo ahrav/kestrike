@@ -15,7 +15,8 @@
 //!
 //! Invariants: exit 0 rests on a run that judged the selection with no refusal standing; the
 //! head, the evidence and each scratch copy name one commit, the checkout holds no tracked
-//! change, and the ledger, the project file and the row's two files are read as that commit
+//! change and, among the sources of a package that the admission reads there, no entry that
+//! Git does not track, and the ledger, the project file and the row's two files are read as that commit
 //! holds them; the one write of a run is the receipt at the place `--receipt` names, and a run
 //! that took one such place and ends at exit 2 leaves no file there. A place that the run
 //! refuses is left as it stood. Words that the tool's argument reader refuses stand ahead of
@@ -43,7 +44,7 @@ use super::pointer_links::{
 };
 use super::pointer_sides::{Side, Tree, plain};
 use super::report::{Output, TOOL};
-use super::row_copy::{Scratch, git, git_path, mutated};
+use super::row_copy::{Scratch, git, git_path, mutated, tethered};
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
 use super::row_workspace::{STARTUP_FILES, Workspace};
 use super::unheld::LANE_SCRIPT;
@@ -72,6 +73,15 @@ const MISSING: &str = "missing-result";
 const STOPPED: [&str; 2] = ["timeout", "exhausted"];
 /// The lock file from which the Cargo of a scratch copy resolves its build.
 pub(super) const LOCK: &str = "Cargo.lock";
+/// The manifest at a tree's top. In a copy of a commit with none there, Cargo describes a
+/// workspace of a directory above the copy.
+const MANIFEST: &str = "Cargo.toml";
+/// The census's declaration, which the admission's census reads by its path in the checkout.
+const CENSUS: &str = "verification/atomics/census.json";
+/// The directory of the packages whose sources the admission reads by their paths in the
+/// checkout, and the name of a package's directory of sources.
+const PACKAGES: &str = "crates";
+const SOURCES: &str = "src";
 /// The opening of each variable by which a caller has Git write a trace: `GIT_TRACE`, the
 /// variables of its kinds (`GIT_TRACE_SETUP`, `GIT_TRACE_PACKET`, `GIT_TRACE_PERFORMANCE`
 /// and the others) and those of the second trace library (`GIT_TRACE2`, `GIT_TRACE2_EVENT`,
@@ -318,6 +328,71 @@ fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
                 None => Ok(head),
             }
         }
+    }
+}
+
+/// `unnamed` refuses a checkout that holds, among the sources of a package, an entry that Git
+/// does not track. The admission runs on the checkout. Its census and the catalog's reading
+/// of a control's text open the sources of the packages under [`PACKAGES`] by their paths
+/// there: a source that the census names, each `*.rs` file that the census lists under a
+/// package's [`SOURCES`], and the roots `lib.rs` and `main.rs` of that directory with the
+/// modules and the sibling files that they declare and include. [`commit`] holds each entry
+/// of the judged commit to the checkout's file and passes over a file that the commit does
+/// not name, so such a file among those sources is one that the admission judges and no
+/// commit holds.
+///
+/// Git is asked once for the entries it does not track under [`PACKAGES`], with no rule of
+/// an ignore file applied, since a reader opens a file whatever Git ignores, and with no
+/// file-system monitor and no cache of that listing to vouch for a directory. The first
+/// listed entry is refused that stands under the [`SOURCES`] of a package's directory, or
+/// at that directory's name, at the package's own name or at the name of [`PACKAGES`]: Git
+/// lists a link, and a directory that holds a repository of its own, as one entry, so an
+/// entry at one of those names can stand for every source below it. The listing is read
+/// against the index, which [`commit`] has held to the judged commit.
+///
+/// An entry elsewhere refuses nothing: a file beside a package's [`SOURCES`], a build's
+/// output among them, is none that the listed readers open. What still passes is a file
+/// outside those directories that the judged commit's own text leads a reader to: a source
+/// that the census names by a path outside a package's [`SOURCES`], a module that a tracked
+/// source places elsewhere by a `path` attribute, an entry named `.git`, which no listing of
+/// Git names, and a declaration of another reader of the admission than the census (a
+/// checker's expected file) that the commit lacks and the checkout holds. A file that
+/// enters and leaves between two calls is not seen either.
+///
+/// # Errors
+///
+/// Git cannot list the entries, or the checkout holds such an entry, which the refusal names
+/// as Git prints it.
+fn unnamed(top: &Path, environ: &Environ) -> Result<(), Fault> {
+    let listing = [
+        "--work-tree=.",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.untrackedCache=false",
+        "--no-optional-locks",
+        "ls-files",
+        "--others",
+        "--",
+        PACKAGES,
+    ];
+    let listed = git(top, environ, &listing)?;
+    // Git prints a name that holds a byte outside printable ASCII inside quotes, with each
+    // such byte escaped. No escape holds a `/`, so the parts of a quoted name are the name's.
+    let read = |entry: &&str| {
+        let quoted = entry
+            .strip_prefix('"')
+            .and_then(|name| name.strip_suffix('"'));
+        let mut parts = quoted.unwrap_or(entry).trim_end_matches('/').split('/');
+        let (packages, package, sources) = (parts.next(), parts.next(), parts.next());
+        packages == Some(PACKAGES)
+            && (package.is_none() || sources.is_none_or(|own| own == SOURCES))
+    };
+    match listed.lines().find(read) {
+        None => Ok(()),
+        Some(entry) => Err(refusal(format!(
+            "the checkout holds {entry}, which Git does not track, among the sources of a package under {PACKAGES}, which the admission reads by their paths in the checkout: the admission would judge a file that the judged commit does not hold; commit it or take it out of the checkout"
+        ))),
     }
 }
 
@@ -711,6 +786,8 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 
 /// `ran` runs the steps of one row's judgment in this order: Git's trace variables, the receipt's place, the command's
 /// words, the one commit, the row of the named ledger, the digests of the row's two files, the
+/// files that the judged commit holds as regular files and the entries among a package's
+/// sources that Git does not track, the
 /// place of the process's temporary directory, the catalog's admission, the project file, the arm's plan, which reads the target of exact
 /// tests of the judged commit and under `--mutant` refuses a mutant run ahead of
 /// any run, the live judgment, the mutant, and the receipt. The place comes first, so a run
@@ -742,8 +819,11 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// verification ledger of the commit and the refusals of [`stated`]; a job no arm serves, or
 /// exact tests for an arm that judges records alone; a file of the row, a project file, one
 /// of the five declared inputs (the inventory, the registry, the catalog, the hosted workflow
-/// and the lane's script) or the lock file that
-/// the commit lacks as a regular file; a temporary directory of the process that stands inside
+/// and the lane's script), the lock file, the root manifest or the census's declaration that
+/// the commit lacks as a regular file; an entry among the sources of a package that Git does
+/// not track, by [`unnamed`], ahead of the admission and again at the run's end; a link of the
+/// judged commit whose target leads or can lead outside that commit, by [`tethered`] for a run
+/// on a stored lane run and at the copy's making for every other; a temporary directory of the process that stands inside
 /// the tree, one of its Git directories or the stored evidence, or that cannot be resolved,
 /// ahead of the admission, whose census writes there; a catalog the admission refuses or that lacks an assumed record; exact
 /// tests of a target that the judged commit does not hold, by the arm's plan, or that the
@@ -830,9 +910,32 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     // judged commit's entries and to nothing the commit does not name: each is a regular file
     // of that commit, so none is a file that no commit holds or a link that a read or a child
     // of the lane would follow. So is the lock file: a link there compares equal by its text,
-    // and the Cargo of a copy follows it.
-    for declared in [INVENTORY, REGISTRY, CATALOG, WORKFLOW, LANE_SCRIPT, LOCK] {
+    // and the Cargo of a copy follows it. So is the manifest at the top: a copy of a commit
+    // with none there is a directory from which Cargo describes a workspace above the copy.
+    // So is the census's declaration, which the admission's census reads by its path in the
+    // checkout, as the admission reads the catalog.
+    for declared in [
+        INVENTORY,
+        REGISTRY,
+        CATALOG,
+        WORKFLOW,
+        LANE_SCRIPT,
+        LOCK,
+        MANIFEST,
+        CENSUS,
+    ] {
         filed(declared)?;
+    }
+    // The sources that the admission reads by their paths in the checkout are the judged
+    // commit's alone: an entry among them that Git does not track ends the run ahead of the
+    // admission, with no receipt and no child of the lane.
+    unnamed(top, environ)?;
+    // A link is compared by its own text and never by what it leads to. A run from a clean
+    // tree holds the judged commit's links to the commit where it makes its copy; a run on a
+    // stored lane run may make no copy, and holds them here, ahead of the admission and of a
+    // credit.
+    if stored.is_some() {
+        tethered(top, environ, &commit)?;
     }
     // The admission's census makes a directory of its own under the process's temporary
     // directory and writes two files there, on every run, a stored one among them. The
@@ -932,7 +1035,9 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     // interrupted. The record is read twice: ahead of the closing comparison, and behind it
     // where it passed, since that comparison reads the checkout's every entry and takes the
     // time in which a signal can arrive. A comparison that fails ends the run as its own
-    // refusal, whatever the record holds.
+    // refusal, whatever the record holds. Beside it the sources that the admission read are
+    // asked once more for an entry that Git does not track: one that entered during the run
+    // and stands at its end gives no receipt.
     let settled = |judged: Verdict| match (judged.outcome, INTERRUPT.recorded()) {
         (Outcome::Credited | Outcome::Mismatch, Some(signal)) => {
             let reason = format!("signal {signal} ahead of the verdict");
@@ -944,6 +1049,7 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     if judged.outcome != Outcome::Failure {
         keyed(id, &one_line(&judged.detail))?;
         unmoved(top, environ, &commit)?;
+        unnamed(top, environ)?;
         judged = settled(judged);
     }
     let (outcome, detail) = (judged.outcome, one_line(&judged.detail));

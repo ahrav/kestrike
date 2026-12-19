@@ -48,6 +48,21 @@ const OPENING: &str = "scripts/tool.sh verify-receipts row --ledger verification
 const OLD: &str = "fetch_add(1, Ordering::Relaxed)";
 const NEW: &str = "fetch_add(2, Ordering::Relaxed)";
 const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
+/// The census's declaration, and the committed change of it under which its first surface
+/// names a source that the judged commit lacks, [`SOURCE`]: the census then refuses the
+/// surface for a commit's own files, and passes it where the checkout holds a file at the
+/// path with the text [`SUPPLIED`].
+const CENSUS: &str = "verification/atomics/census.json";
+const SOURCE: &str = "crates/replay/src/later.rs";
+const LATER_SOURCE: &[Edit] = &[(
+    CENSUS,
+    "\"surface\": \"bind/wc job dispenser\",\n      \"path\": \"crates/replay/src/lib.rs\"",
+    "\"surface\": \"bind/wc job dispenser\",\n      \"path\": \"crates/replay/src/later.rs\"",
+)];
+const SUPPLIED: &str = "pub fn next() -> u64 {\n    COUNTER.fetch_add(1, Ordering::Relaxed)\n}\n";
+/// The file of the work directory that a link of the judged commit leads to, outside the
+/// commit.
+const PART: &str = "part.sh";
 /// The `env` block of the fixture's workflow: the lane's pins that are values, and a place of
 /// the workflow's own host.
 const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\"\n  SPDK_COMMIT: 44b23be7\n  SPDK_VERSION: \"25.5.1\"\n  DPDK_COMMIT: cf36799c\n  DPDK_VERSION: \"25.03.0\"\n  SPDK_PKG_CONFIG_PATH: /opt/spdk/lib/pkgconfig\n";
@@ -311,6 +326,13 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// `ROW_STANDIN=edit-copy` it adds a line to the lane's script of that copy, a tracked file
 /// that no receipt binds: a registry edited there is refused by the credit path already,
 /// whose receipt binds the registries, so the case of the copy's tracked files edits the script.
+/// Where the copy holds a link at `scripts/part.sh`, the stand-in sources it ahead of the
+/// evidence and ends with no evidence where that fails, so a lane run through such a link
+/// rests on the bytes that the link leads to.
+/// With `ROW_STANDIN=move-receipts-inside` it moves the receipts' directory into a new
+/// directory `moved` of the checkout that the command judges, and leaves a link to the moved
+/// directory at the old name, so that a path through that name leads to the same directory,
+/// now inside the checkout.
 const LANE: &str = r#"
 case "${1-}:${ROW_STANDIN-}" in
   workspace:trace | workspace:second-member) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
@@ -358,6 +380,7 @@ case "${1-}:${ROW_STANDIN-}" in
     [ -z "${CARGO_BUILD_BUILD_DIR-}" ] \
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-held-a-build-directory-of-the-caller"
     [ -z "$(git status --porcelain)" ] || exit 1
+    [ ! -L scripts/part.sh ] || . scripts/part.sh || exit 1
     mkdir -p "$EVIDENCE" && cp fixture/e/* "$EVIDENCE"/
     if [ "${ROW_STANDIN-}" = move-head ]; then
       git -C "${PWD%/tmp/verify-receipts-row-*/tree}/checkout" -c user.name=lane -c user.email=lane@example.invalid \
@@ -373,6 +396,11 @@ case "${1-}:${ROW_STANDIN-}" in
     if [ "${ROW_STANDIN-}" = move-receipts ]; then
       out="${PWD%/tmp/verify-receipts-row-*/tree}/out"
       mv "$out" "$out-aside" && ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/checkout" "$out" || exit 1
+    fi
+    if [ "${ROW_STANDIN-}" = move-receipts-inside ]; then
+      out="${PWD%/tmp/verify-receipts-row-*/tree}/out"
+      inside="${PWD%/tmp/verify-receipts-row-*/tree}/checkout/moved"
+      mkdir "$inside" && mv "$out" "$inside/out" && ln -s "$inside/out" "$out" || exit 1
     fi
     [ "${ROW_STANDIN-}" != kill-lane ] || kill -KILL "$$"
     if [ "${ROW_STANDIN-}" = link-tmp ]; then
@@ -706,6 +734,21 @@ struct Case {
     /// the judged commit, by [`built`]: `untracked-catalog`, `linked-lane` and `linked-lock`; `submodule` adds a submodule's entry to it. Under
     /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. A value that
     /// [`CALLER`] lists adds its variables to the run's environment.
+    ///
+    /// Further values change the judged commit, by [`built`]: `untracked-census` leaves the
+    /// census's declaration in the checkout as a file that no commit holds, and `no-manifest`
+    /// takes the root manifest out of the commit and the checkout. Three add a link at
+    /// `scripts/part.sh`, which the stand-in lane sources where it stands as a link:
+    /// `absolute-link` to the absolute path of a file in the work directory, `leaving-link`
+    /// to that file by parent components that leave the tree, and `held-link` to a file of
+    /// the commit. Three leave a file in the checkout that no commit holds, behind the commit:
+    /// `untracked-source` a source under the package's `src` that the committed census names,
+    /// `ignored-source` the same file under a rule by which Git ignores it, and
+    /// `untracked-beside` a file in the package's directory beside `src`. Under
+    /// `move-receipts-inside` the lane moves the receipts' directory into a new directory of
+    /// the checkout and leaves a link to it at its old name. Under `configured-trace` the
+    /// caller's own Git configuration, in the home directory, names a file of the receipts'
+    /// directory as the target of Git's event trace.
     standin: &'static str,
     /// The row the command names.
     row: &'static str,
@@ -808,6 +851,10 @@ fn built(
         "# The lock file of the fixture's workspace.\nversion = 4\n",
     );
     write(
+        "Cargo.toml",
+        "# The manifest of the fixture's workspace.\n[workspace]\nmembers = [\"crates/replay\"]\n",
+    );
+    write(
         "nested/Cargo.lock",
         "# The lock file of a workspace of its own below the fixture's.\nversion = 4\n",
     );
@@ -822,7 +869,25 @@ fn built(
             fs::write(file, "the statement\n").expect("a file of an odd name is written");
         }
         let link = odd.join(OsStr::from_bytes(LINKED));
-        std::os::unix::fs::symlink("elsewhere.md", link).expect("the link is made");
+        std::os::unix::fs::symlink(OsStr::from_bytes(TABBED), link).expect("the link is made");
+    }
+    // A link at a path that the stand-in lane sources: to a file outside the commit, by an
+    // absolute path or by parent components that leave the tree, or to a file of the commit.
+    let outside = top.parent().expect("the checkout stands in a directory");
+    let outside = outside.join("work").join(PART);
+    let outside = outside.to_str().expect("a scratch path is UTF-8");
+    for (standin, target) in [
+        ("absolute-link", outside),
+        ("leaving-link", "../../work/part.sh"),
+        ("held-link", "../scripts/part-of-the-lane.sh"),
+    ] {
+        if case.standin == standin {
+            if standin == "held-link" {
+                write("scripts/part-of-the-lane.sh", ":\n");
+            }
+            let link = beneath(top, "scripts/part.sh", false);
+            std::os::unix::fs::symlink(target, link).expect("the link is made");
+        }
     }
     edited(top, case.committed);
     let run = |words: &[&str]| {
@@ -844,13 +909,23 @@ fn built(
     ]);
     run(&["add", "-A"]);
     run(&["commit", "-q", "-m", "the judged commit"]);
-    // Three values of the stand-in leave the judged commit without one of its declared inputs as
-    // a regular file: the catalog, which stays in the checkout as a file that no commit holds,
-    // and the lane's script and the lock file, each of which the commit then holds as a link
-    // to the file's text.
-    if case.standin == "untracked-catalog" {
-        run(&["rm", "-q", "--cached", "verification/obligations.json"]);
-        run(&["commit", "-q", "-m", "a commit without the catalog"]);
+    // Two values of the stand-in leave a file that the admission reads by its path in the
+    // checkout as a file that no commit holds: the catalog and the census's declaration. A
+    // third takes the root manifest out of the commit and the checkout. Two more leave the
+    // judged commit with a declared input as a link to the file's text: the lane's script
+    // and the lock file.
+    for (standin, path) in [
+        ("untracked-catalog", "verification/obligations.json"),
+        ("untracked-census", CENSUS),
+    ] {
+        if case.standin == standin {
+            run(&["rm", "-q", "--cached", path]);
+            run(&["commit", "-q", "-m", "a commit without a file it reads"]);
+        }
+    }
+    if case.standin == "no-manifest" {
+        run(&["rm", "-q", "Cargo.toml"]);
+        run(&["commit", "-q", "-m", "a commit without the root manifest"]);
     }
     // A commit that lists a submodule's entry, over a directory that holds nothing: Git's
     // status of the checkout shows no change there.
@@ -875,6 +950,18 @@ fn built(
         }
     }
     write(LATER, "unit one holds\n");
+    // A file that no commit holds, behind the commit: a source under the package's `src`,
+    // which the committed census of [`LATER_SOURCE`] names, the same file where a rule of the
+    // repository's own has Git ignore it, or a file in the package's directory beside `src`.
+    match case.standin {
+        "untracked-source" | "ignored-source" => write(SOURCE, SUPPLIED),
+        "untracked-beside" => write("crates/replay/later.rs", SUPPLIED),
+        _ => {}
+    }
+    if case.standin == "ignored-source" {
+        fs::create_dir_all(git_directory.join("info")).expect("the directory of the rules");
+        fs::write(git_directory.join("info/exclude"), "later.rs\n").expect("the rule");
+    }
     run(&["rev-parse", "HEAD"])
 }
 
@@ -922,6 +1009,14 @@ fn ran(case: &Case) -> Ran {
     }
     let git_directory = scratch.join("git");
     let (head, evidence) = fixture(case, &top, &git_directory);
+    // A target of Git's event trace in the caller's own configuration, a file in the receipts'
+    // directory, with no trace variable in the environment: a Git child that reads the
+    // configuration appends its events there.
+    if case.standin == "configured-trace" {
+        let target = out.join("events.json");
+        let target = format!("[trace2]\n\teventTarget = {}\n", target.display());
+        fs::write(home.join(".gitconfig"), target).expect("the caller's configuration");
+    }
     for (standin, directory) in [
         ("shared-tmp", &tmp),
         ("shared-receipts", &out),
@@ -972,6 +1067,10 @@ fn ran(case: &Case) -> Ran {
         panic!("the recorded run holds its evidence");
     };
     plant(&work, &evidence).expect("the recorded evidence is written");
+    // The file outside the commit that a link of the judged commit leads to: the caller's own.
+    if ["absolute-link", "leaving-link"].contains(&case.standin) {
+        planted(&work, PART, Value::String(":\n".into()));
+    }
     edited(&work, case.evidence);
     let path = |path: &Path| path.to_str().expect("a scratch path is UTF-8").to_owned();
     // A file of the evidence is named through `beneath`, so the fixture reads none, and names
@@ -1157,6 +1256,16 @@ fn ran(case: &Case) -> Ran {
         "group-mask" => masked(&top, &args, &environ),
         _ => CommandLine.run(&top, &args, &environ),
     };
+    // The lane of `move-receipts-inside` moved the receipts' directory into a new directory of
+    // the checkout and left a link to it at its old name. Both are taken back ahead of the
+    // comparisons, which then read the directory that the run checked at its start: a receipt
+    // there is one that the run published inside the checkout.
+    if case.standin == "move-receipts-inside" {
+        let inside = top.join("moved");
+        fs::remove_file(&out).expect("the link is taken away");
+        fs::rename(inside.join("out"), &out).expect("the directory is put back");
+        fs::remove_dir(inside).expect("the directory of the checkout is taken away");
+    }
     let after = stands();
     assert!(
         before == after,
@@ -1564,6 +1673,9 @@ const CASES: &[Case] = &[
     Case { name: "a caller whose Git sends its trace to standard error",
         shows: "a trace that names no file stays the caller's: the run is judged as before",
         standin: "git-trace-stderr", said: CREDITED, ..GOOD },
+    Case { name: "a caller whose Git configuration names a file for the event trace",
+        shows: "the receipt is the one write: a file that the command did not ask for: a target of the event trace in the caller's own Git configuration, with no trace variable set, has each Git child append its events to that file; the command's Git children run with the three targets of that trace set off where the caller's environment leaves them unset, so the run writes its receipt and nothing else; exit 0",
+        standin: "configured-trace", said: CREDITED, ..GOOD },
     Case { name: "a tracked change behind an index mark",
         shows: "one full commit: Git's status shows no change of a file the index marks as unchanged; exit 2",
         change: TRACKED, standin: "assume-unchanged", said: "the index marks an entry as other than a plain tracked file", ..REFUSED },
@@ -1768,6 +1880,31 @@ const CASES: &[Case] = &[
         shows: "one full commit: the declared inputs are the judged commit's own regular files; a catalog that the checkout holds and no commit names judges nothing; exit 2",
         standin: "untracked-catalog",
         said: "verification/obligations.json is no regular file of the judged commit", ..REFUSED },
+    Case { name: "a census declaration that the judged commit lacks and the checkout holds",
+        shows: "one full commit: the admission's census reads its declaration by the file's path in the checkout; the declaration is the judged commit's own regular file, and one that the checkout holds and no commit names judges nothing; exit 2",
+        standin: "untracked-census",
+        said: "verification/atomics/census.json is no regular file of the judged commit", ..REFUSED },
+    Case { name: "a judged commit with no root manifest",
+        shows: "one full commit: in a copy of a commit with no manifest at its top, Cargo describes a workspace that stands above the copy; the root manifest is a regular file of the judged commit; exit 2",
+        standin: "no-manifest", said: "Cargo.toml is no regular file of the judged commit", ..REFUSED },
+    Case { name: "a census that names a source the judged commit lacks",
+        shows: "the control of the two rows below: for the commit's own files the admission refuses a census whose surface names a source that the commit does not hold; exit 2",
+        committed: LATER_SOURCE, said: "the admission refuses the catalog: census: missing-source", ..REFUSED },
+    Case { name: "a source of the checkout that no commit names, which the census reads",
+        shows: "one full commit: an admission that passes on a file no commit holds: the census reads the sources it names and lists by their paths in the checkout, so a file there that Git does not track supplies what the commit lacks; exit 2 ahead of the admission, by the file's name",
+        committed: LATER_SOURCE, standin: "untracked-source",
+        said: "the checkout holds crates/replay/src/later.rs, which Git does not track", ..REFUSED },
+    Case { name: "such a source under a rule by which Git ignores it",
+        shows: "one full commit: the census opens a file whatever Git's rules say of it, so an ignored file among a package's sources is refused as any other that no commit names; exit 2",
+        committed: LATER_SOURCE, standin: "ignored-source",
+        said: "the checkout holds crates/replay/src/later.rs, which Git does not track", ..REFUSED },
+    Case { name: "a file of the checkout that no commit names, beside a package's sources",
+        shows: "the twin of the two rows above: a file that Git does not track in a package's directory beside its src, which no reader of the admission opens, refuses nothing; exit 0 as before",
+        standin: "untracked-beside", said: CREDITED, ..GOOD },
+    Case { name: "a link of the judged commit that leaves the tree by parent components",
+        shows: "one full commit: a credit over a file outside the commit: a copy and each comparison hold a link by its own text and never by what it leads to, so a link whose target leaves the tree names bytes that the caller supplies; exit 2 ahead of a credit on a stored lane run",
+        standin: "leaving-link",
+        said: "the judged commit lists a link to a path that leaves the tree, scripts/part.sh to ../../work/part.sh", ..REFUSED },
     Case { name: "an exact test that another target of the lane's run alone passes",
         shows: "no credit without a judgment: exit 0 on a test that the run did not pass in the judge's own target: the library alone reports an ok outcome for the name, the row selects it in the integration test, and the lane's run credits otherwise; exit 1",
         committed: SECOND_TARGET, evidence: SECOND_RAN, judged: true, row: OF_OTHER, exit: 1,
@@ -2073,6 +2210,16 @@ const SCRATCH: &[Case] = &[
     Case { name: "a lock file that the judged commit holds as a link",
         shows: "one full commit: Cargo resolves a copy's build from the lock file it finds there, and a link compares equal by its text while Cargo follows it; the lock file is a regular file of the judged commit, or the run ends at exit 2 ahead of any Cargo child",
         standin: "linked-lock", said: "Cargo.lock is no regular file of the judged commit", ..UNJUDGED },
+    Case { name: "a link of the judged commit to an absolute path, which the lane reads",
+        shows: "one full commit: a lane that passes on a file outside the commit: the lane's script sources the link's referent, a file of the caller's that no commit holds; a link to an absolute path is refused at the copy's making; exit 2 ahead of the lane's start",
+        stored: false, standin: "absolute-link",
+        said: "no scratch copy: the judged commit lists a link to an absolute path, scripts/part.sh to /", ..REFUSED },
+    Case { name: "a link of the judged commit to a file of the commit, which the lane reads",
+        shows: "the twin of the row above: a link whose target, resolved from the link's own directory, is a regular file of the judged commit leads to that commit's bytes in every copy; the lane reads through it and the run credits as before",
+        stored: false, standin: "held-link", said: CREDITED, ..GOOD },
+    Case { name: "a receipt whose directory is moved into the checkout during the lane's run",
+        shows: "the receipt is the one write: a receipt published inside the checkout: the lane moves the receipt's directory into a directory of the checkout that no commit names and leaves a link to it at the old name, so the supplied path still leads to the held directory; the directory is held to the place that the run checked at its start, so the run ends at exit 2 by the place that moved and leaves no receipt",
+        stored: false, standin: "move-receipts-inside", said: "moved during the run", ..REFUSED },
     Case { name: "a receipt whose directory is moved aside during the lane's run",
         shows: "the receipt is the one write: a receipt written where a changed path leads: the lane, which runs the judged commit's code, moves a directory above the receipt aside and leaves a link to the checkout in its place; the receipt's directory is held from the place's check to the write, so no file enters the checkout, the checked directory holds no receipt, and the run ends at exit 2 by the place that moved",
         stored: false, standin: "move-receipts", receipt: "{out}/scripts/r.json",
