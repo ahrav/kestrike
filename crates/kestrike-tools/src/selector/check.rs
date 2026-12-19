@@ -2265,19 +2265,27 @@ fn keeper_refusals(item: &UnitTest, placed: bool, counted: Build) -> Vec<&'stati
 const OTHER_COMMAND: &str = " hands its tests to another macro than command_unit_test!";
 const MODULE_BELOW: &str =
     " stands above a mod item, whose tests the library's target and cell_unit would both build";
+const CALL_BELOW: &str = " stands above an item macro call whose expansion can declare a module, whose tests the library's target and cell_unit would both build";
 
-fn module_below(path: &Path, start: usize) -> Result<bool, Error> {
+fn module_below(path: &Path, start: usize) -> Result<Option<&'static str>, Error> {
     let text = rust_source(path)?;
     let tokens = tokens_of(path, &text)?;
     let entries = siblings(&tokens, None);
-    Ok((0..entries.len()).any(|place| {
-        let (_, entry) = entries[place];
-        entry.range().start > start
-            && word(&text, entry) == "mod"
-            && entries
+    let first = entries
+        .iter()
+        .position(|(_, entry)| entry.range().start > start)
+        .unwrap_or(entries.len());
+    let below = &entries[first..];
+    let declared = (0..below.len()).any(|place| {
+        word(&text, below[place].1) == "mod"
+            && below
                 .get(place + 1)
                 .is_some_and(|(_, name)| matches!(name.kind(), Token::Ident { .. }))
-    }))
+    });
+    if declared {
+        return Ok(Some(MODULE_BELOW));
+    }
+    Ok(unlisted_call(&tokens, &text, below).map(|_| CALL_BELOW))
 }
 
 /// `command_refusals` returns the words of each rule of a command module that `item` breaks, in the order
@@ -3291,8 +3299,10 @@ impl Split {
                 keeper_refusals(item, placed, counted)
             };
             problems.extend(refusals.into_iter().map(of_file));
-            if self.commands && module_below(&directory.join(file), item.start)? {
-                problems.push(of_file(MODULE_BELOW));
+            if self.commands
+                && let Some(words) = module_below(&directory.join(file), item.start)?
+            {
+                problems.push(of_file(words));
             }
             if counted == Build::Loom {
                 let prefix = Text::from(*prefix);

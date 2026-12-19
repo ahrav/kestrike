@@ -154,7 +154,8 @@ Pull requests and pushes to `main` run, in dependency order:
    `unit_test!` takes the tree's macro, so its tests build in `cell_unit`
    alone, as those of `cell::binding::kinds::tests` and
    `cell::measure::recovery_tests` do, and `select-tests check` refuses a
-   `mod` item below a command module's `unit_test!`. Each command compiles twice: in the library's
+   `mod` item below a command module's `unit_test!`, and an item macro
+   call there whose expansion can declare a module. Each command compiles twice: in the library's
    test executable, which every measurement and the cell's recipe run, and
    in `cell_unit`, where the cases of those trees start a command in a
    child of their own executable. The registry holds an `ordinary` row of

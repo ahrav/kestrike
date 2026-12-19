@@ -7031,6 +7031,41 @@ fn a_mod_item_below_a_command_module_s_unit_test_is_a_problem() {
 }
 
 #[test]
+fn an_item_macro_call_below_a_command_module_s_unit_test_that_can_declare_a_module_is_a_problem() {
+    let rows = [
+        ("include!(\"stray_tests.rs\");\n", true),
+        ("stray_modules! { mod stray_tests; }\n", true),
+        ("crate::stray_modules!();\n", true),
+        ("thread_local! { mod stray_tests; }\n", true),
+        (
+            "thread_local! { static STRAY: ::core::cell::Cell<u8> = const { ::core::cell::Cell::new(0) }; }\n",
+            false,
+        ),
+    ];
+    for (planted, refused) in rows {
+        let scratch = Top::new();
+        let trees = with_storage(&scratch).join(CELL_TREES);
+        assert_eq!(rule(&scratch, super::cell_unit_cited), [""; 0]);
+        let commands = trees.join("cell/commands.rs");
+        let source = fs::read_to_string(&commands).expect("the source reads");
+        fs::write(&commands, format!("{source}\n{planted}")).expect("the source is written");
+        let expected: Vec<String> = refused
+            .then(|| {
+                format!(
+                    "the unit_test! of {SHOWN_TREES}/cell/commands.rs stands above an item macro call whose expansion can declare a module, whose tests the library's target and cell_unit would both build"
+                )
+            })
+            .into_iter()
+            .collect();
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            expected,
+            "{planted}"
+        );
+    }
+}
+
+#[test]
 fn a_command_module_s_unit_test_behind_a_test_or_in_an_inline_module_is_a_problem() {
     const ROOT: &str = "#[cfg(test)]\nmacro_rules! unit_test {\n    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };\n}\n";
     let inline = |attribute: &str| {
