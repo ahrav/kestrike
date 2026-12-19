@@ -56,6 +56,16 @@
 //!   `Rerun::RoleChanged` with no second attempt; the others end the process, and its next incarnation derives its
 //!   role again.
 
+// The tests of every module declared below this macro, and of the modules
+// below those, build in the `failover_unit` test target, whose root keeps
+// what `failover_unit_test!` receives; the library's test target, `net_unit`
+// and `storage_unit` drop them. No module of this tree defines a
+// `unit_test!` of its own.
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::failover_unit_test! { $($test)* } };
+}
+
 pub mod agent;
 pub mod cause;
 pub mod config;

@@ -15,7 +15,17 @@ block device.
   `cargo test -p kestrike --lib -- storage::` and then
   `cargo test -p kestrike --test storage_unit -- storage::` for a change under
   `crates/kestrike/src/storage/` (a change under `net/` or `failover/` runs
-  `--test net_unit` or `--test failover_unit` beside `--lib`), and add the tests of any module whose
+  `--test net_unit` or `--test failover_unit` beside `--lib`, and a change
+  under `host/` runs `--test failover_unit`, since the library's target builds no test of `host`; an edit of
+  `host/gate.rs` or `host/mod.rs` adds `--lib -- gates_closed_tests::`; both commands hold their cases on
+  64-bit Linux alone, so a writer on another host runs them on a Linux host on the same tree; an edit under
+  `host/` that changes text a case of the library's target asserts runs that case too, as
+  `gates_closed_tests` reads each source of the crate for a gate's construction and the lab cfg's name, the
+  owner cases of the gated hardware tests include `host/incarnation.rs`, a case of
+  `bind::authority_tests` reads `host/fencer.rs` and the simulation's source guard
+  `sim::chaos_guard_tests` reads each source of the crate for a `chaos!` call and for a nonblocking
+  attempt, of which its table of declined attempts names one in `host/link.rs` and one in
+  `host/lane.rs`), and add the tests of any module whose
   callers the change reaches. Run `cargo test --workspace` only when a change
   crosses crate boundaries, edits a trait, type or config that every module
   consumes, or alters the test harness itself, and state that reason before
@@ -63,12 +73,26 @@ block device.
   to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
   or to a module of `storage`, `failover` or `net` that defines its own
   `unit_test!`, or to a `mod` item, an inner attribute or a `#[path]` of a
-  file between the `mod.rs` of one of those three and such a module. `check` holds each such case under `storage::` to the
+  file between the `mod.rs` of one of those three and such a module, or to
+  `crates/kestrike/src/host/mod.rs` or a `unit_test!` elsewhere under
+  `host/`, or to an inner attribute of a test file that the measurement
+  cell's `mod.rs` declares below its `unit_test!`, or to a line of
+  `scripts/rust-lane.sh` or a string of
+  `crates/kestrike-tools/src/quint_check/keyops.rs` that names a test of
+  `storage` or a path of `host`. `check` holds each such case under `storage::` to the
   library's test target, holds the modules of `storage` and of `failover`
-  that define their own `unit_test!` to its lists of them, and requires in
+  that define their own `unit_test!` to its lists of them, the measurement
+  cell's `mod.rs` and the test modules it declares below its `unit_test!`
+  among them, holds `host` to
+  `failover_unit` by the one `unit_test!` of its `mod.rs`, with no module
+  that defines its own, refuses a name of `storage` that `storage_unit`
+  builds and each path of `host` in a line of the lane script outside its
+  comment and in a string of the keyops driver, and requires in
   the inventory's entries of `storage_unit`, `failover_unit` and `net_unit`
   each test of that target a `workspace` record cites; the pre-push hook
-  starts it for neither change.
+  starts it for a change at or under
+  `crates/kestrike-tools/src/quint_check/`, the keyops driver's directory,
+  and for none of the other changes.
   `check` and `admit` run on Linux alone: from another host,
   run them on a Linux host before the push. `check` runs the selector's rules and none of
   its library's cases, which compare the inventory with the sources: after a
@@ -386,7 +410,7 @@ Apply these rules to every commit and PR.
 - Commit only production code and tests that stay. Exploratory code, comparison arms and research plans run on a branch or in a temporary campaign outside
   the repo, and benchmarks, profiling output, research notes and experiment logs stay outside it with them; `docs/DECISIONS.md`, under "What is committed", names the
   records that are none of these. A benchmark enters only as an end-to-end measure that a decision there names with the reason the project cannot do without it,
-  with its harness and baseline. No microbenchmark is committed. A PR lands the selected implementation and its tests, not the candidates or the measurements that chose it.
+  with its harness and the baseline it needs. No microbenchmark is committed. A PR lands the selected implementation and its tests, not the candidates or the measurements that chose it.
   The pre-push hook runs the research-artifact scan ([its classes](docs/agents/tools.md#the-research-artifact-scan)) on each commit a pushed tip reaches that
   neither the old tip the destination reports for that ref nor, in a clone whose `origin` is this repository, `origin/main` reaches (in any other clone the
   destination's remote-tracking refs, which can be stale, bound the range in `origin/main`'s place), and refuses a push whose range it cannot bound or that

@@ -43,7 +43,7 @@ Pull requests and pushes to `main` run, in dependency order:
    lane fails when the
    library's test process, `kestrike-<hash>`, or `net_unit-<hash>`,
    `failover_unit-<hash>` or `storage_unit-<hash>`, which run the library's
-   unit tests of `net`, of `failover` and of `storage`, peaked above
+   unit tests of `net`, of `failover` and `host`, and of `storage`, peaked above
    `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (4096 MiB on four test
    threads), or when the record holds no row of one of the four, and the
    message names that process's figure; credit refuses the same records.
@@ -124,7 +124,9 @@ Pull requests and pushes to `main` run, in dependency order:
    their own; and `failover_unit`, which holds the tests of `failover` but
    those of the seven test modules that define their own `unit_test!`, the
    Quint replays and the two modules of the `isa-aarch64` lane's tests,
-   which those lanes run in the library's target by name; and
+   which those lanes run in the library's target by name, and the tests of
+   `host`, whose `mod.rs` hands them to that target with no module that
+   defines its own; and
    `storage_unit`, which holds the tests of `storage` but those of the 35
    modules that define their own `unit_test!`: the SPDK hardware tests with
    the measurement cell and `warm_cycle`, which the hardware lane runs, and
@@ -133,11 +135,34 @@ Pull requests and pushes to `main` run, in dependency order:
    modules whose tests the Miri lane, the Miri sweep, the ISA lanes, the
    ThreadSanitizer step, the litmus lane, the barrier scan, the Quint replay,
    the registry's `ordinary` rows and the inventory's `loom` entries name
-   in the library's target. `bash scripts/tool.sh select-tests check` holds
+   in the library's target. Below the first of those 35, one `unit_test!`
+   hands tests back to `storage_unit`: the measurement cell's `mod.rs`
+   declares its entry modules and nine of its test files above it, which
+   stay in the library's target, and fourteen test files below it, which
+   build in `storage_unit`. A test file of the cell stays where it starts
+   the test executable with the name of a case that stays there, holds a
+   case that such a file starts by name, calls
+   such a case as a function, builds a name from the crate's name, or
+   holds a case that the start commit's recipe reads in the library's
+   executable's listing. `bash scripts/tool.sh select-tests check` holds
    that list, `STORAGE_LIBRARY` of
    `crates/kestrike-tools/src/selector/check.rs`, to the sources and to
    those lanes and records, the `id` of each case of
-   `scripts/hardware-profiles.json` among them.
+   `scripts/hardware-profiles.json` among them, and holds the returner and
+   the modules below it to `STORAGE_RETURNERS` beside that list, both ways:
+   a `unit_test!` below a keeper that the list lacks, a returned module the
+   list lacks, a listed module the source does not declare below the
+   returner and a test that stands below the returner beside those modules
+   are refused, and a name under a returned module counts as
+   `storage_unit`'s wherever the check asks which target builds a test. It holds `host` to
+   `failover_unit` by the rule it holds `failover` to it, with no keeper:
+   `crates/kestrike/src/host/mod.rs` hands its tests to that target by one
+   `unit_test!` ahead of its module declarations, no file of `host` defines
+   one of its own, and a test of `host` that a lane, a registry row, a
+   hardware profile or the inventory places in the library's target is
+   refused; a path of `host` at any depth, a filter among them, on a line
+   of `scripts/rust-lane.sh` outside the line's comment or in a string of
+   the keyops driver counts as one a lane places there.
    `crates/kestrike/src/lib.rs` states how, and the case
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
    of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of
@@ -146,7 +171,7 @@ Pull requests and pushes to `main` run, in dependency order:
    catalog. Its frames do not: in a backtrace a test of `net_unit`, and the
    crate's own code below it, reads `net_unit::net::` where it read
    `kestrike::net::`, a test of `failover_unit` reads
-   `failover_unit::failover::` and a test of `storage_unit` reads
+   `failover_unit::failover::` or `failover_unit::host::` and a test of `storage_unit` reads
    `storage_unit::storage::`, so a search of a log for a frame of such a
    test takes `net_unit::`, `failover_unit::` or `storage_unit::`. Those four
    and the simulation worker's target each compile the whole tree, so the
@@ -154,7 +179,7 @@ Pull requests and pushes to `main` run, in dependency order:
    `failover_unit` in `build-failover`, `storage_unit` in `build-storage`,
    the library's test target in `build-library`, the tools crate's
    library test target, which holds that crate's unit tests and whose
-   compiler is the lane's third largest, in `build-tools-library` and
+   compiler is the lane's second largest, in `build-tools-library` and
    the rest of the selection in `build`, one of the six compilers at a
    time, ahead of the listings, which then compile nothing. `build` holds
    the tools crate's `tools` test executable and the workspace's other
@@ -178,10 +203,13 @@ Pull requests and pushes to `main` run, in dependency order:
    Each build
    step's Cargo starts through `bash scripts/tool.sh peak-rss run`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the
-   lane's output and its summary state the seven figures. On two Cargo
+   lane's output and its summary state the steps' figures in the lane's
+   order. On two Cargo
    workers, the workflow's
    count, the lane fails a step whose figure is above `COMPILER_PEAK_MIB`
-   in `scripts/rust-lane.sh` (11264 MiB) or whose record holds no row; on
+   in `scripts/rust-lane.sh` (11264 MiB) or whose record holds no row, and
+   its summary ends at the first figure above the bound, in a red line,
+   with no figure of a step behind that one; on
    another count it states the figure and goes on.
    [Runner capacity and isolation](#runner-capacity-and-isolation) states
    what the bound is for. The listing judge refuses a listing in which
@@ -206,17 +234,17 @@ Pull requests and pushes to `main` run, in dependency order:
    none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
-   target directory holds none. The steps have deadlines of 8, 15, 8, 11,
-   18, 18 and 18
+   target directory holds none. The steps have deadlines of 8, 15, 10, 11,
+   16, 18 and 18
    minutes and write `build-worker.txt`, `build-net.txt`,
    `build-failover.txt`, `build-storage.txt`, `build-library.txt`,
    `build-tools-library.txt` and
-   `build.txt` in the evidence. `build-storage`'s 11 minutes are twice
-   the 325 s that step took behind the steps ahead of it in one target
-   directory, rounded up to whole minutes, `build-failover`'s 8 minutes
-   are twice its 218 s of the run of 2026-12-11 below, rounded up, and
+   `build.txt` in the evidence. The 10, 11 and 16 minutes of
+   `build-failover`, `build-storage` and `build-library` sum to the 37
+   minutes the three had and are set from the read of 2026-12-18 below,
+   each at one and a half times its 392, 399 and 610 s or more, and
    the 18 minutes of each of
-   `build-library`, `build-tools-library` and `build` are twice the 532,
+   `build-tools-library` and `build` are twice the
    534 and 530 s of the run of 2026-12-11 below, rounded up; the lane's
    deadlines sum to
    298 minutes, and the workflow's step holds 303 and the job 323. The two listings behind them name
@@ -311,8 +339,25 @@ Pull requests and pushes to `main` run, in dependency order:
    supervisor library's test compiler, together read 5,304 MiB. That
    run started each step's Cargo with `--timings` and ran outside the
    lane, with no lint ahead of the steps.
-   Each build step's deadline holds
-   twice its build and at most three times it, and the deadlines of check
+   In a read on 2026-12-18, on such a host and in such a cgroup, from an
+   empty target directory, at commit `cee48050eb42`, where the tests of
+   `host` build in `failover_unit` and thirteen test files of the
+   measurement cell in `storage_unit`, `build-failover`, `build-storage`
+   and `build-library` took 392, 399 and 610 seconds behind a
+   `build-worker` of 278 and a `build-net` of 440 and ahead of a
+   `build-tools-library` of 629 and a `build` of 607, and the seven
+   largest processes read 6,906, 10,305, 9,649, 9,710, 11,981, 10,406 and
+   4,611 MiB: the library's test compiler stood 717 MiB above the bound
+   of `compiler_bound` in that read, so the lane ends at that step's
+   figure on that tree.
+   The deadlines of `build-failover`, `build-storage` and `build-library`
+   each hold one and a half times those seconds of 2026-12-18 or more and
+   at most three times them; the smallest of the three multiples is the
+   1.53 of `build-failover`. The four other build steps keep the rule of
+   twice the build and at most three times it against their figures of
+   2026-12-11; `build-worker` and `build-net` stood under twice their
+   seconds in the frame at commit `f173f41a851b`, and in the read of
+   2026-12-18 `build-worker`, `build-tools-library` and `build` do. The deadlines of check
    and clippy hold above four times theirs. Each of the six listings
    of `same_features` has 5 seconds: in the lane's frame the three over
    every edge took at most one second each, and on an aarch64 host of 32
@@ -346,7 +391,7 @@ Pull requests and pushes to `main` run, in dependency order:
    197 and the simulation host's `host` executable 189. The `tools`
    executable alone took 1,595, 1,607 and 1,633 seconds in three runs
    there. The watchdog holds twice the suite's 3,990 seconds and at
-   most three times it, as a build step's deadline holds its build. In
+   most three times it, as the `build` step's deadline holds its build. In
    that frame a profile of the `tools` executable read 0.13 percent of
    its processor time in Cargo, 0.09 percent in rustc and 64.6 percent
    in the tools' own binary, which its cases start on fixtures, so its
@@ -432,7 +477,7 @@ Pull requests and pushes to `main` run, in dependency order:
    In a hand run on the same host, from an empty directory at two Cargo
    jobs, the step took 275 seconds, 264 of them its compile, at a peak
    of 5.1 GiB resident in its largest process. Its 10 minutes hold
-   twice that, as each build step's deadline holds twice its build.
+   twice that, as the `build` step's deadline holds twice its build.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
@@ -5578,15 +5623,18 @@ here says whether a compile fits a runner service's 12 GiB maximum there.
 The memory maximum bounds the compilers a job runs at once. The largest
 compilers are those of Kestrike's test targets, each of which compiles
 the crate's whole module tree: the simulation worker's, `net_unit`,
-`failover_unit`, `storage_unit` and the library's test target. Behind them
-comes the compiler of the tools crate's library test target, which holds
-that crate's unit tests. The workspace lane builds the six
+`failover_unit`, `storage_unit` and the library's test target. Beside them
+stands the compiler of the tools crate's library test target, which holds
+that crate's unit tests: in the read of 2026-12-18 below it is the second
+largest of the six, behind the library's. The workspace lane builds the six
 one at a time, each in
 a build step of its own, and on two Cargo workers it holds each step's
 largest process to `COMPILER_PEAK_MIB` of `scripts/rust-lane.sh`, 11 GiB,
 one gibibyte under the maximum: a step above the bound fails the lane with
-its figure while its compiler still fits a runner, and the lane's summary
-states each step's figure in every run. In a run of the lane on 2026-12-03 on
+its figure while its compiler still fits a runner. The lane's summary
+states the steps' figures in the lane's order; on two Cargo workers it ends
+at the first figure above the bound, in a red line, and states no figure of
+a step behind that one. In a run of the lane on 2026-12-03 on
 an aarch64 host (Neoverse V2, 16 CPUs), on two workers from an empty target
 directory, in a cgroup with a 12 GiB memory maximum, no swap and a four-CPU
 quota, the three steps the lane then had read 5.05 GiB for the worker's
@@ -5628,6 +5676,24 @@ target in `build-tools-library` and the selections held alike by
 `storage_unit`, 10,394 MiB for the library's test target, 9,345 MiB for the
 tools library's and 4,064 MiB for `build`, with no kill, and `build` found
 both library test targets built.
+On 2026-12-18 the library's test compiler stood above the bound again: on
+an aarch64 host of 16 CPUs outside a cgroup, on two Cargo jobs from an
+empty target directory, it read 12,813 MiB, and the lane failed at that
+step's figure. The unit tests of `host` then moved to `failover_unit` and
+thirteen test files of the measurement cell to `storage_unit`; on that host
+the library's compiler read 11,555 MiB with the first move alone and
+10,893 MiB with both. The tree the two moves landed on had grown by then,
+most of all under the keeper `storage/device/spdk/hardware_tests/`, whose
+tests build in the library's target: on that host the library's compiler
+read 13,702 MiB on that tree without the moves and 11,999 MiB with them.
+In the lane's frame, at commit `cee48050eb42`, the seven steps read 6,906
+MiB for the worker's target, 10,305 MiB for `net_unit`, 9,649 MiB for
+`failover_unit`, 9,710 MiB for `storage_unit`, 11,981 MiB for the library's
+test target, 10,406 MiB for the tools library's and 4,611 MiB for `build`,
+with no kill. The two moves are a gain of some 1,700 MiB and no cure: the
+library's test compiler stands 717 MiB above the bound there, the lane
+ends at `build-library`'s figure, and neither 11,264 MiB nor 10,240 MiB
+is reached until further tests leave the library's target.
 With
 every unit test in the library's target no profile
 setting for debug info, codegen units, incremental state or LTO took off
@@ -5637,9 +5703,10 @@ the lane's run on an x64 registration states that runner's figures. A compiler s
 wrapper that does not pass Cargo's jobserver on runs its code generation on
 every core and reads more than a gibibyte higher, so read the figure from
 the lane's own steps. When the library's test target passes the bound, move
-another module's unit tests to a target of their own, as the tests of `net`
-moved to `net_unit`, those of `failover` to `failover_unit` and those of
-`storage` to `storage_unit`; each lane that runs tests of the moved module
+another module's unit tests out of it, to a target of their own or to a
+unit target that stands, as the tests of `net` moved to `net_unit`, those
+of `failover` to `failover_unit`, those of `storage` to `storage_unit` and
+those of `host` to `failover_unit`; each lane that runs tests of the moved module
 in the library's target (Miri and its sweep, Loom, ThreadSanitizer, litmus,
 the barrier and tag comparison scans, hardware and the ISA lanes) keeps them
 there or follows such a move. A compiler that finds the crate's incremental state

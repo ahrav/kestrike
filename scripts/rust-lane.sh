@@ -196,7 +196,8 @@ LIBRARY_TEST_UNITS=16
 # schedule uses, whose service gives a job a four-CPU quota and a 12 GiB memory maximum: the lane's seconds from
 # its start to the end of its judgment, which a job's record holds as the seconds of the lane's step. A run that
 # its limit stopped counts at that limit. The lane's allowance, which it counts from its start, holds twice the
-# measure, as a build step's deadline holds twice its build. A tenth above the measure is no margin for this lane:
+# measure, as the `build` step's deadline held twice its build of 2026-12-11 and holds 1.78 times its build of
+# 2026-12-18. A tenth above the measure is no margin for this lane:
 # one set of cases takes a tenth longer on one night than on another, and each case the profile gains adds its
 # seconds. The lane's `tlc-lane took` line states each run's figure, the lane's seconds from its start to the end of
 # its judgment, beside the allowance; the line `tlc took` above it states the model check's part alone, beside the
@@ -991,9 +992,20 @@ workspace() {
   # under 8 s. On an aarch64 host of 32 CPUs at two Cargo jobs, from an empty target directory, in such a cgroup
   # with no swap, `check` took 37 s and `clippy` on its one job 451 s. On such a host and in such a cgroup on
   # 2026-12-11 the seven build steps took 226 s, 444 s, 218 s, 281 s, 532 s, 534 s and 530 s, and their largest
-  # processes read 5,939, 9,659, 7,292, 7,874, 10,394, 9,345 and 4,064 MiB. Each build step's deadline holds
-  # twice its build and at most three times it, and the deadlines of `check` and `clippy` hold above four
-  # times theirs: `build-failover` has 8 minutes for its 218 s of 2026-12-11 and `check` 3 for its 37 s.
+  # processes read 5,939, 9,659, 7,292, 7,874, 10,394, 9,345 and 4,064 MiB. On such a host and in such a cgroup
+  # on 2026-12-18, at commit cee48050eb42, where the tests of `host` build in `failover_unit` and thirteen test
+  # files of the measurement cell in `storage_unit`, `build-failover`, `build-storage` and `build-library` took
+  # 392 s, 399 s and 610 s behind a `build-worker` of 278 s and a `build-net` of 440 s and ahead of a
+  # `build-tools-library` of 629 s and a `build` of 607 s, and the seven largest processes read 6,906, 10,305,
+  # 9,649, 9,710, 11,981, 10,406 and 4,611 MiB: the library's test compiler stood 717 MiB above the bound of
+  # `compiler_bound` in that read, so the lane ends at that step's figure on that tree. The deadlines of
+  # `build-failover`, `build-storage` and `build-library`, 10, 11 and 16 minutes, sum to the 37 minutes the
+  # three had, and each holds one and a half times its seconds of 2026-12-18 or more and at most three times
+  # them; the smallest of the three multiples is the 1.53 of `build-failover`. The four other build steps keep
+  # the rule of twice the build and at most three times it against their figures of 2026-12-11; `build-worker`
+  # and `build-net` stood under twice their seconds in the frame at commit f173f41a851b, and in the read of
+  # 2026-12-18 `build-worker`, `build-tools-library` and `build` do. The deadlines of `check` and `clippy`
+  # hold above four times theirs: `check` has 3 minutes for its 37 s.
   # `lane-supervise` counts each step's deadline on the monotonic clock from the return of its command's start.
   # Each of `same_features`' six listings has 5 s; in the lane's frame each of the three over every edge took
   # at most a second. On such a host
@@ -1001,7 +1013,7 @@ workspace() {
   # 3,990 s: the `tools` test executable 1,595 s of them, the tools crate's library tests 676 s, the kernel
   # library's 382 s, the supervisor library's 376 s and `net_unit` 339 s. The `tools` executable alone took
   # 1,595 s, 1,607 s and 1,633 s in three runs. The suite's watchdog of 134 minutes holds twice the suite's
-  # 3,990 s and at most three times it, as a build step's deadline holds its build. The lane's
+  # 3,990 s and at most three times it, as the `build` step's deadline holds its build. The lane's
   # deadlines, the 60 s of the run of the cases that mount, the 30 s of the probe of the suite's hold and the 30 s of
   # those listings among them, sum to 298 minutes, leaving 5 minutes in the workflow's 303-minute step.
   # At two Cargo jobs in such a cgroup on an aarch64 host of 16 CPUs (Neoverse V2), `fmt` took 25 s and the
@@ -1030,9 +1042,9 @@ workspace() {
     "$EVIDENCE/build-peak.txt"
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
-  step build-failover deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
+  step build-failover deadline 10m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
   step build-storage deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
-  step build-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
+  step build-library deadline 16m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
     "${library[@]}"
   step build-tools-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
     --lib "${tools_library[@]}"
@@ -1102,7 +1114,7 @@ workspace() {
   # From an empty target directory at two Cargo jobs, in a cgroup with a runner service's four-CPU quota and
   # 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16 CPUs), `lab-clippy` took 24 s and `lab-test` 65 s.
   # The deadline of `lab-clippy` holds five times its run, as those of `check` and `clippy` hold above four times
-  # theirs, and that of `lab-test` holds twice its build and at most three times it, as a build step's does.
+  # theirs, and that of `lab-test` holds twice its build and at most three times it, as the `build` step's does.
   # These two figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
   # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
   # figures these five deadlines are judged by: a step whose run there stands under the multiple its deadline
@@ -1158,7 +1170,7 @@ workspace() {
   # From an empty lab directory, behind `lab-test`, at two Cargo jobs on four CPUs of an aarch64 host (Neoverse
   # V2, 16 CPUs) with no memory maximum, `lab-owner` took 50 s, the middle of 48 to 51 s in five runs, `lab-line`
   # at most 1 s and each refused build at most 3 s. The deadline of `lab-owner` holds twice its build and at most
-  # three times it, as a build step's does, and each of the other four is one minute, the least whole minute that
+  # three times it, as the `build` step's does, and each of the other four is one minute, the least whole minute that
   # holds twice its command's run. Those four were read with each command started under its deadline alone; the
   # tool `lane-probe` now starts it, behind the launcher's check of the built tools, inside the step's minute.
   # These figures are an aarch64 host's as the step's are, and the `took` lines of
