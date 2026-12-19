@@ -126,8 +126,9 @@ impl Driven {
             })
         }));
         Run {
-            form: Form::Driven,
-            name: Some(self.name.clone()),
+            form: Form::Driven {
+                name: self.name.clone(),
+            },
             seed: self.seed,
             zero_unix_us: u128::from(self.zero_unix_us),
             members: self.members.clone(),

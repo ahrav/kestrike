@@ -12,14 +12,13 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::run::object;
-use super::{NAME, driven, gate, record, rows, schedule};
+use super::run::named;
+use super::{NAME, digest, driven, gate, record, rows, schedule};
 use crate::measure::input;
 use crate::measure::reader::{self, Value};
 use crate::measure::sha256;
 use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
-use crate::python::hexdigest;
 use crate::stream::{block_file_size_signal, catch_file_size_signal};
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
@@ -94,7 +93,7 @@ and the samples file at most 8 GiB, its first line at most 65,536 bytes and ever
 most 4,096, a line's bytes counted without its line feed.
 --samples-sha256 gives the SHA-256 that the run stated of its samples file, 64 lowercase
 hexadecimal digits; a value of another form is a usage fault. A samples file whose bytes have
-another SHA-256 is refused by its path, with both digests in the refusal, ahead of every reading
+another SHA-256 is refused by its path, with both digests in the refusal, ahead of every refusal
 of its content. The flag is optional, and a samples file reads without it as well.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out. --member adds one member to every line printed for the hit gate's file and is refused beside a
@@ -203,6 +202,12 @@ fn member(word: &OsString) -> Option<(String, u64)> {
     Some((name.to_owned(), number.parse().ok()?))
 }
 
+/// The digest of a `--samples-sha256` word: 64 lowercase hexadecimal digits.
+fn stated(word: &OsString) -> Option<String> {
+    let digest = word.to_str().filter(|digest| sha256::is_hex(digest));
+    digest.map(str::to_owned)
+}
+
 fn arguments(args: &[OsString]) -> Result<Asked, String> {
     let rest = match args.split_first() {
         Some((word, rest)) if word == "lines" => rest,
@@ -231,16 +236,13 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
         "--targets",
         "--record",
     ];
-    let [workload, samples, stated, targets, record] = input::flags(&others, names)?;
-    let digest = |word: &OsString| {
-        let digest = word.to_str().filter(|digest| sha256::is_hex(digest));
-        let digest = digest.map(str::to_owned);
-        digest.ok_or("--samples-sha256 takes 64 lowercase hexadecimal digits")
-    };
+    let [workload, samples, digest, targets, record] = input::flags(&others, names)?;
+    let digest = digest
+        .map(|word| stated(word).ok_or("--samples-sha256 takes 64 lowercase hexadecimal digits"));
     Ok(Asked {
         workload: PathBuf::from(workload.ok_or("--workload is missing")?),
         samples: PathBuf::from(samples.ok_or("--samples is missing")?),
-        samples_sha256: stated.map(digest).transpose()?,
+        samples_sha256: digest.transpose()?,
         targets: targets.map(PathBuf::from),
         record: record.map(PathBuf::from),
         members,
@@ -269,17 +271,15 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
     };
     let refused = |reason: String| named(&asked.samples, reason);
     let bytes = read(&asked.samples, SAMPLES_MAX_BYTES)?;
-    // The digest is of the bytes as read, ahead of every reading of their content, so a file
-    // of other bytes than the run stated is refused whatever it holds. `hexdigest` hashes with
-    // the `sha2` crate, which the workspace's manifest builds optimized in the dev profile,
-    // the profile the launcher builds the tools in, so the pass over a samples file of up to
-    // 8 GiB runs at the hasher's optimized speed.
-    let digest = hexdigest(&bytes);
+    // The digest is of the bytes as read, and the comparison stands ahead of every refusal of
+    // their content, so a file of other bytes than the run stated is refused whatever it
+    // holds.
+    let taken = digest::hex(&bytes);
     if let Some(stated) = &asked.samples_sha256
-        && *stated != digest
+        && *stated != taken
     {
         return Err(refused(format!(
-            "the SHA-256 of its bytes is {digest}, and --samples-sha256 gives {stated}"
+            "the SHA-256 of its bytes is {taken}, and --samples-sha256 gives {stated}"
         )));
     }
     let first = bytes.split(|&byte| byte == b'\n').next();
@@ -317,7 +317,7 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
         None => verdict,
     };
     if let Some(path) = &asked.record {
-        let text = record::text(&workload, &run, &digest);
+        let text = record::text(&workload, &run, &taken);
         created(path, |file| {
             file.write_all(text.as_bytes())?;
             file.sync_all()
@@ -385,8 +385,7 @@ fn membered(text: &str, members: &[(String, u64)]) -> String {
     if members.is_empty() {
         return text.to_owned();
     }
-    let members = members.iter();
-    let members = object(members.map(|(name, number)| (name.clone(), number.to_string())));
+    let members = named(members);
     let lines = text.lines().map(|line| {
         let body = line.strip_suffix('}').unwrap_or(line);
         format!("{body}, \"members\": {members}}}\n")

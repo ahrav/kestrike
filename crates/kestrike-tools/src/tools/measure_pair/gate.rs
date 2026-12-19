@@ -259,7 +259,6 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
         form: Form::Gate {
             slots: header.slots,
         },
-        name: None,
         seed,
         zero_unix_us: u128::from(header.started_unix_ms) * 1000,
         members: Vec::new(),

@@ -52,7 +52,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::rows::{ROWS, tallies};
-use super::run::{Form, Order, Run, Stage, in_flight, in_flight_most, object};
+use super::run::{Form, Order, Run, Stage, in_flight, in_flight_most, named, object};
 use crate::hit_gate::{QUANTILES, quantile};
 use crate::measure::samples::Outcome;
 use crate::measure::tape::quoted;
@@ -127,14 +127,14 @@ pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> Stri
     });
     let gets = staged(Stage::Steady).filter(|request| !request.fill);
     let stages: Vec<Stage> = match run.form {
-        Form::Driven => run.spans.iter().map(|(stage, ..)| *stage).collect(),
+        Form::Driven { .. } => run.spans.iter().map(|(stage, ..)| *stage).collect(),
         Form::Gate { .. } => vec![Stage::Steady],
     };
     // A driver's steady loop admits a later call ahead of one it keeps waiting, and every
     // other loop admits in the rows' order.
     let flown = |stage: Stage| {
-        let order = match (run.form, stage) {
-            (Form::Driven, Stage::Steady) => Order::Tape,
+        let order = match (&run.form, stage) {
+            (Form::Driven { .. }, Stage::Steady) => Order::Tape,
             _ => Order::Admission,
         };
         let flights = staged(stage).map(|request| (request.start_us, request.end_us));
@@ -158,13 +158,13 @@ pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> Stri
         (stage.word().to_owned(), rate)
     });
     let form = match run.form {
-        Form::Driven => "2",
+        Form::Driven { .. } => "2",
         Form::Gate { .. } => "\"hit-gate\"",
     };
     let [hits, large, fills] = tallies(workload, run);
     let tallied = [&hits, &hits, &hits, &large, &fills].into_iter();
     let latency_rows = match run.form {
-        Form::Driven => 5,
+        Form::Driven { .. } => 5,
         Form::Gate { .. } => 4,
     };
     let expected = ROWS
@@ -178,21 +178,15 @@ pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> Stri
             ];
             ((*name).to_owned(), object(counts))
         });
-    // The name and the members that a driver's header states of its run.
-    let stated = run.name.iter().flat_map(|name| {
-        let members = run.members.iter();
-        let members = members.map(|(name, number)| (name.clone(), number.to_string()));
-        [
-            ("run".to_owned(), quoted(name)),
-            ("members".to_owned(), object(members)),
-        ]
-    });
     let mut members = vec![
         ("form".to_owned(), form.to_owned()),
         ("workload_sha256".to_owned(), quoted(workload.sha256())),
         ("samples_sha256".to_owned(), quoted(samples_sha256)),
     ];
-    members.extend(stated);
+    if let Form::Driven { name } = &run.form {
+        members.push(("run".to_owned(), quoted(name)));
+        members.push(("members".to_owned(), named(&run.members)));
+    }
     members.extend([
         ("seed".to_owned(), run.seed.to_string()),
         ("zero_unix_us".to_owned(), run.zero_unix_us.to_string()),
@@ -211,7 +205,7 @@ pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> Stri
         ("in_flight".to_owned(), by_stage(&flown)),
     ]);
     match run.form {
-        Form::Driven => members.push(("in_flight_most".to_owned(), by_stage(&most))),
+        Form::Driven { .. } => members.push(("in_flight_most".to_owned(), by_stage(&most))),
         Form::Gate { slots } => {
             members.push(("slots".to_owned(), slots.to_string()));
             members.push(("comparison".to_owned(), quoted(COMPARISON)));

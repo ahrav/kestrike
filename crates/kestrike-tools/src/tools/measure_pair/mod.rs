@@ -24,7 +24,8 @@
 //! quantile of the next run. With `--targets` a line is printed only for a row the
 //! targets file holds, and each row left out gives a note. A refused input prints no line.
 //! With `--samples-sha256 DIGEST`, the SHA-256 that the run stated of its samples file, a file
-//! whose bytes have another SHA-256 is refused ahead of every reading of its content.
+//! whose bytes have another SHA-256, as `digest` takes it, is refused ahead of every refusal of
+//! its content.
 //! With `--record FILE` the command creates one JSON object of the run's counts at `FILE`, which
 //! no line reads, and refuses an entry that stands there; `record` states its members, the
 //! SHA-256 of the samples file's bytes among them.
@@ -35,6 +36,8 @@ pub const NAME: &str = "measure-pair";
 
 #[cfg(target_os = "linux")]
 mod command;
+#[cfg(target_os = "linux")]
+mod digest;
 #[cfg(target_os = "linux")]
 mod driven;
 #[cfg(all(test, target_os = "linux"))]
