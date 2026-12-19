@@ -585,6 +585,33 @@ fn the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule
     }
 }
 
+/// In `docs/agents/tools.md`, the rules-held-twice row for the prefix rule and the list of
+/// `digest-prefixes` cases each name the test that checks [`prefixes`] and the launcher's
+/// `digest-prefixes` command against the same rows.
+#[test]
+fn the_tools_guide_names_the_case_that_gives_the_prefix_rule_s_rows_to_both_holders() {
+    // The function reference makes a stale test name a compile error even when `case` and the
+    // guide still agree.
+    let _: fn() = the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule;
+    let case = "the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule";
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let guide = std::fs::read_to_string(manifest.join("../../docs/agents/tools.md")).unwrap();
+    let guide = guide.split_whitespace().collect::<Vec<_>>().join(" ");
+    let behind = " of `crates/spdk-sys/src/select_tests.rs` gives one table of rows to ";
+    let named: Vec<&str> = guide
+        .match_indices(behind)
+        .map(|(at, _)| {
+            let ahead = guide[..at].trim_end_matches('`');
+            ahead.rsplit('`').next().unwrap()
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [case, case],
+        "the case named by the row of rules held twice and by the list of `digest-prefixes` cases"
+    );
+}
+
 /// An install's libdpdk links `-lasan` where that word stands between two spaces or at an end of
 /// what `pkg-config` printed, as the pattern `*" -lasan "*` of `native/install.sh record` reads
 /// the same text between two spaces: alone, at either end and behind two spaces it is read, and
