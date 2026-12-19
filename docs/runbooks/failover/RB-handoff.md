@@ -87,9 +87,13 @@
   owner; no production command reaches it and its signer is unnamed (GD-1's prerequisite).
   Open each submission's entry ahead of the call that sends it, with `{directory_lock}` held: the request's id,
   the shard and the `(g, E)` it names, and the time, with the enqueue result not read. Where that entry cannot
-  be written, send nothing: the call queues the command before it returns, so a send with no entry can leave a
-  queued request that no record names. An entry whose enqueue result stays not read is a submission that is
-  unaccounted for, whether or not its call was made, and so is a send that this run's records do not hold.
+  be written, send nothing and escalate to `{escalation_owner}`, and where no submission of this run is
+  unaccounted for, release `{directory_lock}` with no decision to record and stop: the call queues the command
+  before it returns, so a send with no entry can leave a queued request that no record names. An entry whose
+  enqueue result stays not read is a submission that is unaccounted for, whether or not its call was made. A
+  run whose records cannot show that each of its sends has such an entry, as behind a gap in them or a
+  responder who left with a send under way, counts as holding a submission that is unaccounted for: it keeps
+  the lock and is handed over so (Deviation).
   Record the enqueue result of each submission, against the request's id, before the decision is read; Evidence
   gives the records and their order. The enqueue result is the answer of `ZoneLoop::command`: it refuses a
   `Handoff` `Closed` while the deploy phase is closed and `Full` while `COMMANDS_MAX` commands wait, and
