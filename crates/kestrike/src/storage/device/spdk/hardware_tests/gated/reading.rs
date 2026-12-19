@@ -110,7 +110,8 @@
 //!   terminal, and its digests are the trip record's new image. The trip record's old image is what the
 //!   wrapper read at the hold, and is held to the writes the record states ahead of that write: a piece
 //!   under which they state one completed write, of the held piece's length and under no unresolved
-//!   write, read as that write's at the hold, or the write was lost and the reading and the check read
+//!   write but a qualified one that states that write's image again, read as that write's at the hold,
+//!   or the write was lost and the reading and the check read
 //!   `check:completed-write`, also where the unit reads whole as the held write's ([`Replay::lost`]). A
 //!   piece the record states no one image of is held to none. The check derives the classes
 //!   again, from the reads the report keeps of the unit and the trip record it finds, and takes the line's
@@ -1164,12 +1165,15 @@ pub(crate) fn replay_within(
 
 /// `stood_under` is what the writes `ahead` of a landed hold's write left at each piece of that write, `held`,
 /// in the device's order, where the record states it as one image: the piece of the one completed write
-/// that stands there, of the held piece's length and under no unresolved write. The wrapper read the
-/// range at the hold with no earlier write over it still with a driver, so such a piece held that
-/// write's bytes then, and the trip record's old image is held to it ([`Replay::lost`]). `None` for a
-/// piece the record states no one image of: fresh space, a piece under a write with no recorded terminal
-/// or under a qualified write that failed, a piece whose completed write is of another length than the
-/// held piece, and every piece where the writes ahead settle no plan ([`settled`]).
+/// that stands there, of the held piece's length and under no unresolved write but qualified ones that
+/// each state that same image, by its length and its digest. The profile gives a qualified write as whole
+/// or absent, so a failed or unanswered rewrite of the settled image leaves that image either way. The
+/// wrapper read the range at the hold with no earlier write over it still with a driver, so such a piece
+/// held that write's bytes then, and the trip record's old image is held to it ([`Replay::lost`]). `None`
+/// for a piece the record states no one image of: fresh space, a piece under an unresolved write that is
+/// not qualified, which may leave any bytes, or that states another image, a piece whose completed write
+/// is of another length than the held piece, and every piece where the writes ahead settle no plan
+/// ([`settled`]).
 fn stood_under(ahead: &[Stated], held: &Stated) -> Vec<Option<Settled>> {
     let plan = settled(ahead).map_or_else(
         |_| Vec::new(),
@@ -1183,7 +1187,10 @@ fn stood_under(ahead: &[Stated], held: &Stated) -> Vec<Option<Settled>> {
         let len = (held.len - offset).min(PIECE as u64) as u32;
         let place = plan.binary_search_by_key(&(held.start + offset), |piece| piece.start);
         let under = &plan[place.ok()?];
-        let one = under.settled.as_ref().filter(|_| under.later.is_empty());
+        let again =
+            |later: &Settled, old: &Settled| (later.len, &later.sha256) == (old.len, &old.sha256);
+        let one = (under.settled.as_ref())
+            .filter(|old| !under.unqualified && under.later.iter().all(|later| again(later, old)));
         one.filter(|image| image.len == len).cloned()
     };
     (0..held.digests.len()).map(piece).collect()

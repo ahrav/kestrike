@@ -956,11 +956,14 @@ unit's end each keep `check:completed-write`. A kept unit shows such a loss by t
 holds what the range held at the hold. A landed write lands over it, so the medium shows nothing of the
 loss, and the trip record's old image, which the wrapper read at the hold, is what keeps it. The reading
 and the check hold that image to the writes the record states ahead of the held write: where they state
-one completed write under a piece of the unit, of that piece's length and under no write with no
-recorded terminal and no failed qualified one, the old image of the piece is that write's digest. Where
+one completed write under a piece of the unit, of that piece's length and under no later write but a
+qualified one that states that write's image again, by its length and its digest, the old image of the
+piece is that write's digest: a qualified write lands whole or not at all, so such a rewrite that failed
+or has no recorded terminal leaves that image either way. Where
 it is another, the write was lost ahead of the hold: the reading states the piece as `failed`, and the
 check reads `check:completed-write`, also where the unit reads whole as the held write's. A piece under
-which the record states no such one image, fresh space, a piece under an unresolved write and a piece
+which the record states no such one image, fresh space, a piece under an unresolved write that is not
+qualified or that states another image, and a piece
 whose completed write is of another length, is held to no old image. The check reads `check:reading` as well where the trip record is none the reading takes, as
 stated above, where the report states a unit and no trip record stands or the reverse, and where the
 report's unit is not of the trip record that stands or states other classes than its reads give. Where the
