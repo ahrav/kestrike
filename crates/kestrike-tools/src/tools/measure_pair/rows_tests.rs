@@ -402,6 +402,12 @@ fn printed(out: &str, line: &str) -> bool {
 /// phase closes there, and its 4,300,000 microseconds in flight over 1,300,000 are a mean of
 /// 3.307: the row gives its note, where a mean over the admitting second alone would read 4.
 ///
+/// The span opens at the phase's opening, whenever its first request starts. A saturation that
+/// stands empty for the 100,000 microseconds behind its opening and then holds 90 turns of
+/// four GETs of 10,000 microseconds holds 3,600,000 microseconds in flight over the second, a
+/// mean of 3.6: the row gives its note and the record states 3.6, where a mean over the span
+/// from the first admission would read 4.
+///
 /// The bound follows the workload file's concurrency. Under a workload of concurrency 5 the
 /// fixture's rows, whose phases hold means of 3.88 and 4, stand under 4.75, and both
 /// throughput rows give their notes.
@@ -504,6 +510,15 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
     let line = rate_line(&drained, fills.0, fills.1);
     assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
     assert_eq!(held(&record, &["in_flight_mean", hits.1]), "3.307");
+
+    let turn = |j: u64| (100_000 + j / 4 * 10_000, 110_000 + j / 4 * 10_000);
+    let late = resaturated(&base, 360, turn);
+    let (ended, record) = recorded(&desk, &late, "late.json");
+    assert_eq!(ended.err, [uncounted(&late), under("3.6")]);
+    assert!(!ended.out.contains(hits.0), "{}", ended.out);
+    let line = rate_line(&late, fills.0, fills.1);
+    assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
+    assert_eq!(held(&record, &["in_flight_mean", hits.1]), "3.6");
 
     let wider = WORKLOAD.replace("\"concurrency\": 4", "\"concurrency\": 5");
     desk.put("workload.json", &wider);
