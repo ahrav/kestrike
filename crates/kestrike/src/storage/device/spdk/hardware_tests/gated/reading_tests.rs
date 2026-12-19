@@ -9855,6 +9855,79 @@ fn a_failed_qualified_rewrite_of_the_settled_image_leaves_the_read_at_a_landed_h
     assert_eq!(stood(&[wide]), [None], "a write that is not qualified");
 }
 
+/// The read at a landed hold is held to what the writes ahead of the held write left at the held
+/// pieces, whatever those writes left elsewhere. A tenure under `suffix-landed` writes the delta
+/// region's first unit, which completes, and at another unit of that region a whole unit and then its
+/// first 512 bytes, which leaves that unit's remaining bytes under no digest: the writes ahead of the
+/// held write settle no plan. Behind a payload write the first unit's next write is held and lands, and
+/// while the device keeps it back a whole write settles the other unit again, so the record replays.
+/// Where the medium lost the first write's bytes ahead of the hold, the reading states that write's
+/// piece as failed and the check reads `check:completed-write`; where it held them, the check passes.
+/// Both units read back as their last writes left them.
+#[test]
+fn a_fault_elsewhere_that_a_later_write_repairs_leaves_the_read_at_a_landed_hold_held_to_its_piece()
+{
+    let landed = Instant::SuffixLanded;
+    let (suffix, beside, fill) = (21 * UNIT, 23 * UNIT, 32 * UNIT);
+    let (first, last, other) = (piece(0xa1), piece(0xb2), piece(0xc3));
+    let (whole, repair) = (piece(0xd4), piece(0xe5));
+    let script = [
+        Lent::at(suffix, &first),
+        Lent::at(beside, &whole),
+        Lent::at(beside, &piece(0x66)[..512]),
+        Lent::at(fill, &piece(0xf1)),
+        Lent {
+            kept_back: true,
+            ..Lent::at(suffix, &last)
+        },
+        Lent::at(beside, &repair),
+    ];
+    for lost in [true, false] {
+        let lose = lost.then_some((4, suffix, &other[..]));
+        let tenure = landed_behind(landed, &script, lose);
+        assert_eq!(tenure.handed, [1, 1, 1, 1, 0, 1, 0], "lost: {lost}");
+        // The lines ahead of the held write's, replayed alone, settle no plan.
+        let begun = Header {
+            instant: landed,
+            ..header(1)
+        };
+        let held = |line: &Value| line["write"] == json!(4);
+        let held = tenure.lines.iter().position(held).expect("the held write");
+        let ahead = tenure.lines[..held].iter();
+        let ahead: String = ahead.map(|line| format!("{line}\n")).collect();
+        let unsettled = replay(format!("{}{ahead}", begun.line()).as_bytes()).err();
+        let unsettled = unsettled.unwrap_or_default();
+        let part = unsettled.contains("a shorter piece over a settled one");
+        assert!(part, "premise: {unsettled}");
+        let stood = if lost { &other } else { &first };
+        let old = [sha256_of(stood)];
+        assert_eq!(tenure.trip.old, old, "what the read at the hold gave");
+        let unit = |at: u64| &tenure.medium[at as usize..][..PIECE];
+        assert_eq!(unit(suffix), &last[..], "the held write landed");
+        assert_eq!(unit(beside), &repair[..], "the repair landed");
+        let report = &tenure.report;
+        let read = (report.observed.read, report.observed.unread.clone());
+        assert_eq!(read, (report.settled, None), "the whole record replays");
+        let held = report.held.clone().expect("the held unit");
+        assert_eq!((held.whole, held.same), ("new", false), "lost: {lost}");
+        let failed = lost.then_some(Failed {
+            write: 0,
+            start: suffix,
+            len: PIECE as u32,
+            given: PIECE as u32,
+        });
+        assert_eq!(report.observed.failed, failed, "lost: {lost}");
+        let printed = if lost {
+            (false, UNSTORED)
+        } else {
+            (true, "Warm")
+        };
+        let (ok, code) = &tenure.printed;
+        assert_eq!((*ok, code.as_str()), printed, "lost: {lost}");
+        assert_eq!(tenure.fact, lost.then_some(UNSTORED), "lost: {lost}");
+    }
+}
+
 /// A medium for the cases of a piece that the record's plan and the held unit both name: it gives `first`
 /// at the first read of the unit at `at` and the bytes it holds at each later read of it, and keeps the
 /// start of each read it was asked for.

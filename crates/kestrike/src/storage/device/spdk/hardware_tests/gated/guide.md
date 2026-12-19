@@ -964,7 +964,10 @@ it is another, the write was lost ahead of the hold: the reading states the piec
 check reads `check:completed-write`, also where the unit reads whole as the held write's. A piece under
 which the record states no such one image, fresh space, a piece under an unresolved write that is not
 qualified or that states another image, and a piece
-whose completed write is of another length, is held to no old image. The check reads `check:reading` as well where the trip record is none the reading takes, as
+whose completed write is of another length, is held to no old image. Each piece's old image is told by
+what the writes ahead of the held write left at that piece alone: what they left at another piece says
+nothing of it, so a fault elsewhere that a write behind the held write's line repairs, as a whole write
+over a unit that a shorter write left in part, takes no held piece's image away. The check reads `check:reading` as well where the trip record is none the reading takes, as
 stated above, where the report states a unit and no trip record stands or the reverse, and where the
 report's unit is not of the trip record that stands or states other classes than its reads give. Where the
 cell's `ok` is false, the cell's `reason_code` stands, and the `READING` line still states the held unit.

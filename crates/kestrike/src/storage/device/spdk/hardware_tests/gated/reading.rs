@@ -583,6 +583,79 @@ impl Unsettled {
     }
 }
 
+/// `folded` is the fold of `writes`, in their order, over pieces of [`PIECE`] bytes, by the rules
+/// [`settled`] states for each fate of a write: what each piece the record names stands as, by its
+/// start, and the numbers of the unresolved qualified writes a piece of which a later write replaced or
+/// opened. It refuses nothing. [`settled`] builds the plan of a whole record from it and refuses the
+/// record whose fold leaves a piece or a unit that no comparison of the plan would hold.
+/// [`stood_under`] reads from it what the writes ahead of a landed hold's write left at the held
+/// pieces, whatever they left elsewhere.
+fn folded(writes: &[Stated]) -> (BTreeMap<u64, Stood>, BTreeSet<u64>) {
+    let mut pieces: BTreeMap<u64, Stood> = BTreeMap::new();
+    // The unresolved qualified writes a piece of which a later write replaced or opened.
+    let mut cut: BTreeSet<u64> = BTreeSet::new();
+    let units = |stood: &Stood| {
+        let qualified = (stood.numbers()).filter(|write| writes[*write as usize].qualified);
+        qualified.collect::<Vec<u64>>()
+    };
+    for (number, write) in writes.iter().enumerate() {
+        let both = match write.fate {
+            Fate::Refused => continue,
+            Fate::Flying => true,
+            Fate::Completed(false) => write.qualified,
+            Fate::Completed(true) => false,
+        };
+        for (index, sha256) in write.digests.iter().enumerate() {
+            // `lined` admitted a start and a length whose sum fits, with one digest for each piece.
+            let offset = (index * PIECE) as u64;
+            let piece = Settled {
+                write: number as u64,
+                start: write.start + offset,
+                len: (write.len - offset).min(PIECE as u64) as u32,
+                sha256: sha256.clone(),
+            };
+            let stood = pieces.entry(piece.start).or_default();
+            let shorter = piece.len < stood.extent;
+            let named = stood.named.max(piece.len);
+            stood.named = named;
+            match write.fate {
+                Fate::Completed(true) => {
+                    // The unresolved writes this write replaces may have landed, a qualified one whole. Where
+                    // one of their pieces is longer than this write's, its remaining bytes lie under no digest
+                    // behind the replacement, as a longer settled piece's do.
+                    let replaced = stood.later.iter().map(|later| later.len).max();
+                    let extent = stood.extent.max(replaced.unwrap_or(0));
+                    cut.extend(units(stood));
+                    *stood = Stood {
+                        extent: extent.max(piece.len),
+                        unheld: piece.len < extent,
+                        settled: Some(piece),
+                        later: Vec::new(),
+                        named,
+                    }
+                }
+                // An unresolved write's piece lies over the piece, its shorter last one too: a later write
+                // over the piece takes it out from under the write as it takes any other. A shorter piece
+                // over a longer settled one leaves the settled write's remaining bytes under no digest.
+                _ if both => {
+                    stood.unheld |= shorter;
+                    stood.later.push(piece);
+                }
+                // The same holds for the shorter piece of a write the device failed.
+                _ if shorter => stood.unheld = true,
+                _ => {
+                    cut.extend(units(stood));
+                    *stood = Stood {
+                        named,
+                        ..Stood::default()
+                    };
+                }
+            }
+        }
+    }
+    (pieces, cut)
+}
+
 /// `settled` is the replay of `writes` in their order over pieces of [`PIECE`] bytes: the plan of the
 /// pieces a reading reads, in the order it reads them. First come the pieces it compares, in the device's
 /// order, each with the images the record admits for it; behind them the pieces it reads and judges by
@@ -658,68 +731,7 @@ impl Unsettled {
 /// are, so a later whole write over that piece is such a write too. Later writes that
 /// complete over every remaining piece of the write settle them again.
 fn settled(writes: &[Stated]) -> Result<Pieces, Unsettled> {
-    let mut pieces: BTreeMap<u64, Stood> = BTreeMap::new();
-    // The unresolved qualified writes a piece of which a later write replaced or opened.
-    let mut cut: BTreeSet<u64> = BTreeSet::new();
-    let units = |stood: &Stood| {
-        let qualified = (stood.numbers()).filter(|write| writes[*write as usize].qualified);
-        qualified.collect::<Vec<u64>>()
-    };
-    for (number, write) in writes.iter().enumerate() {
-        let both = match write.fate {
-            Fate::Refused => continue,
-            Fate::Flying => true,
-            Fate::Completed(false) => write.qualified,
-            Fate::Completed(true) => false,
-        };
-        for (index, sha256) in write.digests.iter().enumerate() {
-            // `lined` admitted a start and a length whose sum fits, with one digest for each piece.
-            let offset = (index * PIECE) as u64;
-            let piece = Settled {
-                write: number as u64,
-                start: write.start + offset,
-                len: (write.len - offset).min(PIECE as u64) as u32,
-                sha256: sha256.clone(),
-            };
-            let stood = pieces.entry(piece.start).or_default();
-            let shorter = piece.len < stood.extent;
-            let named = stood.named.max(piece.len);
-            stood.named = named;
-            match write.fate {
-                Fate::Completed(true) => {
-                    // The unresolved writes this write replaces may have landed, a qualified one whole. Where
-                    // one of their pieces is longer than this write's, its remaining bytes lie under no digest
-                    // behind the replacement, as a longer settled piece's do.
-                    let replaced = stood.later.iter().map(|later| later.len).max();
-                    let extent = stood.extent.max(replaced.unwrap_or(0));
-                    cut.extend(units(stood));
-                    *stood = Stood {
-                        extent: extent.max(piece.len),
-                        unheld: piece.len < extent,
-                        settled: Some(piece),
-                        later: Vec::new(),
-                        named,
-                    }
-                }
-                // An unresolved write's piece lies over the piece, its shorter last one too: a later write
-                // over the piece takes it out from under the write as it takes any other. A shorter piece
-                // over a longer settled one leaves the settled write's remaining bytes under no digest.
-                _ if both => {
-                    stood.unheld |= shorter;
-                    stood.later.push(piece);
-                }
-                // The same holds for the shorter piece of a write the device failed.
-                _ if shorter => stood.unheld = true,
-                _ => {
-                    cut.extend(units(stood));
-                    *stood = Stood {
-                        named,
-                        ..Stood::default()
-                    };
-                }
-            }
-        }
-    }
+    let (pieces, cut) = folded(writes);
     let broken = |stood: &Stood| stood.unheld || stood.numbers().any(|write| cut.contains(&write));
     if pieces.values().any(broken) {
         return Err(Unsettled::Part);
@@ -1172,25 +1184,26 @@ pub(crate) fn replay_within(
 /// held that write's bytes then, and the trip record's old image is held to it ([`Replay::lost`]). `None`
 /// for a piece the record states no one image of: fresh space, a piece under an unresolved write that is
 /// not qualified, which may leave any bytes, or that states another image, a piece whose completed write
-/// is of another length than the held piece, and every piece where the writes ahead settle no plan
-/// ([`settled`]).
+/// is of another length than the held piece, and a piece whose remaining bytes lie under no digest
+/// ([`Stood::unheld`]).
+///
+/// Each piece is read from the fold of the writes ahead ([`folded`]), and from no plan of them: those
+/// writes are a part of a record, which [`settled`] holds whole, and what they left at another piece
+/// says nothing of the held one. A piece elsewhere that a write behind the held write's line settles
+/// again, a shorter write there or a qualified write whose unit a later write cut, so takes no held
+/// piece's image away.
 fn stood_under(ahead: &[Stated], held: &Stated) -> Vec<Option<Settled>> {
-    let plan = settled(ahead).map_or_else(
-        |_| Vec::new(),
-        |mut pieces| {
-            pieces.plan.truncate(pieces.compared);
-            pieces.plan
-        },
-    );
+    let (pieces, _) = folded(ahead);
     let piece = |at: usize| {
         let offset = (at * PIECE) as u64;
         let len = (held.len - offset).min(PIECE as u64) as u32;
-        let place = plan.binary_search_by_key(&(held.start + offset), |piece| piece.start);
-        let under = &plan[place.ok()?];
-        let again =
-            |later: &Settled, old: &Settled| (later.len, &later.sha256) == (old.len, &old.sha256);
+        let under = pieces.get(&(held.start + offset))?;
+        let again = |later: &Settled, old: &Settled| {
+            let qualified = ahead[later.write as usize].qualified;
+            qualified && (later.len, &later.sha256) == (old.len, &old.sha256)
+        };
         let one = (under.settled.as_ref())
-            .filter(|old| !under.unqualified && under.later.iter().all(|later| again(later, old)));
+            .filter(|old| !under.unheld && under.later.iter().all(|later| again(later, old)));
         one.filter(|image| image.len == len).cloned()
     };
     (0..held.digests.len()).map(piece).collect()
