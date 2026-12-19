@@ -7,7 +7,7 @@
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
-| Entry conditions | One of the entry points below, or a shard that a step of this runbook or of another guide sent to step 1. |
+| Entry conditions | One of the entry points below, or a shard that a step or a section of this runbook or of another guide sent to step 1. |
 | Global abort | A step would release a hold, retire a volume, create one or format one: the first three are steps of [RB-correlated-hold](RB-correlated-hold.md) and [RB-retirement](RB-retirement.md), under their approvals, and no procedure formats a volume. |
 | Required access | `{report_viewer}`; read access to `{state_dir}` on `{reconciler_host}`; `{store_read_role}` for the records of `{store_table}`; `{ec2_read_role}` for the volume reads of step 1's deviation; `{config}` (the zone's `replacements_inflight_max`, for the bound of step M3). |
 | Decision authority | `{oncall}` for the read-only steps; `{oncall}` and `{approver}` for the stop of an owner process, and for the retirement of a refused volume (step M3), which [RB-retirement](RB-retirement.md#step-6-exit-b-declare-the-loss) carries under its own approvals. |
@@ -46,7 +46,7 @@ A takeover refusal never reads `next = hold`: after its compare-and-swap it reru
 ### Step 1: Find the blocked shard
 
 - **Effect:** READ-ONLY
-- **Precondition:** an entry point fired, an entry point's report entry was read by hand, or a step of this
+- **Precondition:** an entry point fired, an entry point's report entry was read by hand, or a step or a section of this
   runbook or of another guide sent a shard to step 1.
 - **Target proof:** the shard number from the alarm's series, the `status.json` row, or the report entry's
   `entries.shard`. Where the alarm's series names a zone, as that of `shard-blocked` does, the document's `zone` is
@@ -620,8 +620,7 @@ It ends in one of three ways (`withdrawn` in `host/serve.rs`):
 - **Deviation:** `entries.flip` reads true: follow [RB-retirement](RB-retirement.md). The entry reads a recovery check
   after its rerun: return to step 3. `entries.ended` reads `deposed`, or a later tenure serves: the third end; the
   entry can keep `unverified` and `entries.flip` false, and the poll's judgment is over. Stop when a fresh entry of
-  the shard reads `serving` at the later tenure; when none does past the timeout, begin this procedure again at step 1
-  for the shard. The withdrawal stays `unverified` past the timeout with neither: the poll needs a Report inside its
+  the shard reads `serving` at the later tenure; when none does past the timeout, resume this shard's pass at step 1. The withdrawal stays `unverified` past the timeout with neither: the poll needs a Report inside its
   window and a volume-record read after it, so a store that fails those reads keeps the judgment open
   (`entries.store`); escalate to `{escalation_owner}` with the entries and the record.
 - **Retry or reconcile:** none for the operator.
@@ -704,15 +703,11 @@ successor observation or a planned exit closed the flip first. It ends at its ne
 - **Deviation:** `entries.flip` reads true: follow [RB-retirement](RB-retirement.md). The restart refuses:
   return to step 2 and take its check through step 3. `entries.withdrawal` reads `planned`: follow
   [RB-handoff](RB-handoff.md#step-3-watch-the-exit). `entries.ended` reads `stopped`: read the shard record.
-  Where it names another host owner, a planned transfer committed, which only an entry withdrawn `planned`
-  reaches: begin this procedure again at step 1 for the shard and route it by that owner's entry, or watch the
-  exit through
-  [RB-handoff](RB-handoff.md#step-3-watch-the-exit). Where it still names this host, a stop request ended the
+  Where it names another host owner, resume this shard's pass at step 1 and follow its route, or watch
+  the exit through [RB-handoff](RB-handoff.md#step-3-watch-the-exit) with that step's target proof. Where it still names this host, a stop request ended the
   process, and the next incarnation's restart judges the holder. `entries.ended` reads `deposed` and no fresh
-  report holds an entry of the shard that reads `serving` at a later tenure past the timeout: the successor
-  holds, parks or
-  has not started; begin this procedure again at step 1 for the shard, whose record now names the successor, and
-  route it by that owner's entry. The entry keeps the withdrawal with `entries.flip` false and no `entries.ended`
+  report holds an entry of the shard that reads `serving` at a later tenure past the timeout: resume this shard's pass at step 1. Where the pass reaches step 2, read the entry of the owner the shard
+  record names. The entry keeps the withdrawal with `entries.flip` false and no `entries.ended`
   past the timeout: escalate to `{escalation_owner}` with the entries.
 - **Retry or reconcile:** none for the operator.
 - **Rollback or roll-forward:** none.
@@ -1547,8 +1542,8 @@ While the remedy is open, the operator does not:
 - **Deviation:** a held entry with no later incarnation or report of its owner within the timeout: the rerun is
   the supervisor's ([RB-activation](RB-activation.md)), and one incarnation shows no recurrence. Record the entry
   and the record as last read, escalate to `{escalation_owner}` with the evidence of step M1, and stop. The entry
-  reads `serving` on a later report: record it and stop. The record names another active volume: the shard moved by
-  another procedure; begin this procedure again at step 1 for the shard. A held entry reads
+  reads `serving` on a later report: record it and stop. The record names another active volume: resume this shard's
+  pass at step 1. A held entry reads
   `entries.recovery.check` `exhausted` with `next` `flip`: return to step 3, whose row for `next` `flip` opens
   [RB-retirement](RB-retirement.md). A refused root area, once the list is read: step M3 does not serve it, since
   the unit is the device's and a spare that reports the same unit refuses the same way; escalate to
@@ -2180,11 +2175,9 @@ standby that suspects itself reads `SelfSuspect` ahead of this blocker
 - **Expected invariant:** while the blocker stands, the loop plans no step for the shard and the record keeps
   naming the lost owner. The blocker fences nothing.
 - **Timeout:** `{recovery_wait}`.
-- **Deviation:** the row no longer reads the blocker: a possible prober returned or the owner no longer reads
-  lost; record it, and begin this procedure again at step 1 for the shard, so that step 2 reads the owner entry
-  before step 3 routes it. This step read the row and no host report, and step 3 matches the owner entry's
-  fields. A row that reads `Protected` with no blocker still takes step 2's read, since a parked owner's row can
-  read so. The row reads `SelfSuspect`: follow [a host that suspects itself](#a-host-that-suspects-itself). The
+- **Deviation:** the row no longer reads `QuorumUnreachable`: record it. For `SelfSuspect` follow the branch below;
+  otherwise resume this shard's pass at step 1. If the pass reaches step 2, take its owner-entry read and use
+  step 3 for the fields it obtains. A `Protected` row with no blocker is not itself a reading of that entry. The row reads `SelfSuspect`: follow [a host that suspects itself](#a-host-that-suspects-itself). The
   blocker stands past the timeout: go to step Q2.
 - **Retry or reconcile:** read the next document.
 - **Rollback or roll-forward:** none.

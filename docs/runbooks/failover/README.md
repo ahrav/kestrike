@@ -360,9 +360,11 @@ sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq '{format,
 journalctl -u kestrike-reconciler --since '{since}'
 ```
 
-The third line lists the rows of class `Blocked` beside the `format`, `zone`,
-`tick` and `observed_at_us` of the document it read them from, in one read: a
-second read can meet the next tick's document.
+The third line selects rows of class `Blocked` with their document's `format`, `zone`, `tick` and
+`observed_at_us`; below format 4 its list is empty. For [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard),
+use the first line once per document for the list, the rows' states, any named row outside the list and the
+document's identity. Below format 4 take `RetirementRequested`, `VolumeImpaired` and `LossUnconfirmed` by state.
+A second read can meet the next tick's document.
 
 The read role's one sudo rule allows exactly `/usr/bin/cat -- {state_dir}/status.json`
 as `{reconciler_user}`; the directory file, the status key file and `watermark`

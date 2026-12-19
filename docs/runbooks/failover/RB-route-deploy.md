@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 16 |
 | Status | DRAFT |
 | Outcome | The operator knows what the deploy alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `deploy`. |
@@ -57,8 +57,10 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   earlier tenure's. Such an entry shows neither a missing capture policy nor a repair. Phase `held` or `parked`:
   the reconciler reads an owner's entry of that phase as class `blocked` (`entry_class` in
   `failover/report/status/build.rs`); record it and open
-  [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) at step 1 for the shard, whose steps 2 and 3 read the
-  hold by `entries.recovery` and `entries.metadata`. Phase `standby`: this host's process waits and holds no
+  [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) at step 1 for the shard. If its row is missing,
+  escalate as step 1 directs, with the shard, this referral, the entry as read here and the document's `format`,
+  `zone`, `tick` and `observed_at_us`. Otherwise follow step 1's branch; read and route the owner's entry by
+  steps 2 and 3 if the pass continues there. Phase `standby`: this host's process waits and holds no
   tenure of the shard; record the entry, read whether a fresh report holds an entry of the shard that reads
   `entries.serving` `serving`, as the `exit-stuck` row does, and escalate to `{escalation_owner}` when none does.
   Phase `starting`: read the next report. The readings below are of an entry that a tenure's duties published,
