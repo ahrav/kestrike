@@ -23,6 +23,14 @@ fn evidence(fixture: &Fixture) -> &str {
     fixture.evidence.to_str().expect("UTF-8")
 }
 
+fn made(path: &Path) {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
 /// `committed` maps each case name of the registry's `cases` to its line in `top`'s
 /// `verification/tlc/expected.json` with any trailing comma removed.
 fn committed(top: &Path) -> BTreeMap<String, String> {
@@ -129,6 +137,17 @@ fn pins_refuses_a_run_without_a_profile_or_a_credit() {
     );
     fixture.argv = None;
     refused(&mut fixture, 2, "the lane recorded no runner command: ");
+    fixture.reset();
+    fixture.write();
+    let argv = fixture.evidence.join("tlc.argv");
+    fs::write(&argv, b"\xff\n").expect("the command is written");
+    let printed = run(&fixture, &["pins", "--evidence", evidence(&fixture)]);
+    let undecodable =
+        "judge-tlc: the lane recorded no runner command: the bytes are not UTF-8 from byte 0\n";
+    assert_eq!(
+        (printed.code, printed.out(), printed.err()),
+        (Some(2), String::new(), undecodable.to_owned()),
+    );
     fixture.reset();
     fixture.exit = 124;
     refused(&mut fixture, 3, "the run was interrupted (exit 124)");
@@ -436,4 +455,61 @@ fn a_usage_fault_exits_2_before_the_evidence_is_read() {
     );
     assert_eq!(printed.code, Some(0), "{printed}");
     assert!(fixture.evidence.join("report.json").is_file());
+}
+
+/// For an empty evidence directory, `judge` writes `report.json` and `receipt.json` and identifies
+/// the missing `identity.json` in its stdout report; a missing directory and a directory at
+/// `report.json` cause `judge` to leave the evidence path unchanged and report the output error on
+/// stderr. Each run exits 2.
+#[test]
+fn judge_refuses_an_evidence_directory_it_cannot_read_or_write() {
+    let fixture = Fixture::new();
+    let judged = |evidence: &Path| {
+        let words = fixture.words_at("judge", evidence);
+        ran(&mut fixture.command(&words))
+    };
+    let empty = fixture.scratch("empty");
+    made(&empty);
+    let printed = judged(&empty);
+    let record = empty.join("identity.json");
+    let unread = format!(
+        "unreadable {0}: [Errno 2] No such file or directory: '{0}'",
+        record.display()
+    );
+    assert_eq!(printed.code, Some(2), "{printed}");
+    assert_eq!(printed.err(), format!("judge-tlc: {unread}\n"));
+    let report = parsed(&printed.stdout);
+    assert_eq!(member(&report, "reason"), &text(&unread));
+    assert_eq!(member(&report, "verdict"), &text("tool failure"));
+    let written: BTreeSet<String> = snapshot(&empty).into_keys().collect();
+    assert_eq!(
+        written,
+        BTreeSet::from(["receipt.json".into(), "report.json".into()])
+    );
+    let missing = fixture.scratch("missing");
+    let printed = judged(&missing);
+    let output = missing.join("report.json");
+    let unwritten = format!(
+        "judge-tlc: --output '{}' is not written: the sibling's create: No such file or directory\n",
+        output.display()
+    );
+    assert_eq!(
+        (printed.code, printed.out(), printed.err()),
+        (Some(2), String::new(), unwritten)
+    );
+    assert!(!missing.exists());
+    let planted = fixture.scratch("planted");
+    made(&planted.join("report.json"));
+    let printed = judged(&planted);
+    let occupied = format!(
+        "judge-tlc: --output '{}' names an existing entry that is not a regular file\n",
+        planted.join("report.json").display()
+    );
+    assert_eq!(
+        (printed.code, printed.out(), printed.err()),
+        (Some(2), String::new(), occupied)
+    );
+    let left: BTreeSet<String> = snapshot(&planted).into_keys().collect();
+    assert_eq!(left, BTreeSet::from(["report.json".into()]));
+    assert!(planted.join("report.json").is_dir());
 }
