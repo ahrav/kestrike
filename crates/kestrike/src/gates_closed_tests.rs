@@ -67,7 +67,11 @@
 //!    [`LAB_DECLARED`] lists, the items and the `impl` blocks and the method a lab build takes with them, stands
 //!    under the lab cfg as its one `cfg` attribute, with no `cfg_attr`, and such an `impl` holds no `cfg`
 //!    attribute, so its methods stand under the block's alone: no `cfg` of a declaration's own takes it out
-//!    of a lab build that compiles its module. `host/mod.rs` declares the
+//!    of a lab build that compiles its module. A declaring file holds no `macro_rules!`, and no listed
+//!    declaration stands inside a macro's input: an attribute there is a token of the input, which the macro
+//!    applies or drops, so a `cfg` there shows nothing of what a build compiles. The reading still leaves out
+//!    a range under a stripped `cfg` inside the input of a macro another file defines, so a module or a
+//!    provider there passes. `host/mod.rs` declares the
 //!    door once, out of line, under the lab cfg as its one attribute, and `storage/portable/mod.rs` declares
 //!    the fixture clock's module once, out of line, under `cfg(any(test, kestrike_lab))` as its one
 //!    attribute. What a build without `test` compiles of the fixture's file holds neither name of
@@ -1631,8 +1635,11 @@ fn in_macro(tokens: &[&str], at: usize) -> bool {
 }
 
 /// The findings of clause 6 over `files`: for each declaring file, the first lab item of [`LAB_ITEMS`] that a
-/// build without the lab cfg compiles there; in a file with no such item, a declaration of [`LAB_DECLARED`]
-/// that is absent, that stands under other `cfg` and `cfg_attr` attributes than the lab cfg alone, or, for an
+/// build without the lab cfg compiles there, and a `macro_rules!`, whose expansion the rule does not read; in
+/// a file with no such item, a declaration of [`LAB_DECLARED`]
+/// that is absent, that stands inside a macro's input ([`in_macro`]), where the macro applies or drops the
+/// attributes ahead of it, that stands under other `cfg` and `cfg_attr` attributes than the lab cfg alone, or,
+/// for an
 /// `impl`, whose body holds one; an item's name in another Rust source than its declaring file, the
 /// door, this file and the owner binary's; a door that holds another item than a `pub use` or that re-exports
 /// another set of names than the listed items without [`PROVIDER`], or one under another name; a door or a
@@ -1672,6 +1679,16 @@ fn item_findings(files: &Files) -> Vec<String> {
             }
         }
     }
+    let mut declaring: Vec<&str> = LAB_ITEMS.iter().map(|(_, file)| *file).collect();
+    declaring.dedup();
+    for path in declaring {
+        let defines = |pair: &[&str]| pair == ["macro_rules", "!"];
+        if tokens(&files[path]).windows(2).any(defines) {
+            found.push(format!(
+                "clause 6: {path} holds `macro_rules!`, whose expansion the rule does not read"
+            ));
+        }
+    }
     for (path, keyword, name) in LAB_DECLARED {
         if compiled.contains(&path) {
             continue;
@@ -1689,6 +1706,12 @@ fn item_findings(files: &Files) -> Vec<String> {
             found.push(format!("clause 6: {path} declares no {keyword} {name}"));
         }
         for at in places {
+            if in_macro(&text, at) {
+                found.push(format!(
+                    "clause 6: {path}: {keyword} {name} stands inside a macro's input, where no attribute is read as applied"
+                ));
+                continue;
+            }
             let cfgs = predicates(&attributes(&text, at));
             let body = body_of(&text, at + 1).map(|open| &text[open..closing(&text, open)]);
             let narrowed = |body: &[&str]| {
@@ -1977,7 +2000,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const CONSTRUCTOR: &str = "#[cfg(kestrike_lab)]\npub fn lab_clock()";
     const MODULE_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles a module or an include of the fixture's file";
     const CONSTRUCTOR_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles another constructor of the lab clock than lab_clock";
-    let plants: [(&str, &str, &str, &str); 137] = [
+    let plants: [(&str, &str, &str, &str); 141] = [
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
@@ -2302,6 +2325,30 @@ fn each_planted_opening_fails_its_own_clause() {
             "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
             "struct Above {\n    #[cfg(kestrike_lab)]\n    r#where: u8,\n}\n\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
             "clause 6: crates/kestrike/src/host/config.rs: a build without kestrike_lab compiles LabListing",
+        ),
+        (
+            SERVING,
+            "#[cfg(kestrike_lab)]\nimpl LabStop {",
+            "macro_rules! forward {\n    (#[$attribute:meta] $item:item) => {\n        $item\n    };\n}\n\n#[cfg(kestrike_lab)]\nimpl LabStop {",
+            "clause 6: crates/kestrike/src/net/serving.rs holds `macro_rules!`, whose expansion the rule does not read",
+        ),
+        (
+            SERVING,
+            "#[cfg(kestrike_lab)]\npub struct LabStop {\n    /// Its drop tries to put back the action the install replaced.\n    _serving: Serving,\n}",
+            "forward! {\n    #[cfg(kestrike_lab)]\n    pub struct LabStop {\n        _serving: Serving,\n    }\n}",
+            "clause 6: crates/kestrike/src/net/serving.rs: struct LabStop stands inside a macro's input, where no attribute is read as applied",
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "#[cfg(kestrike_lab)]\nmacro_rules! call {\n    ($name:ident, $file:literal) => {\n        $name!($file);\n    };\n}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            "clause 6: crates/kestrike/src/storage/portable/scripted.rs holds `macro_rules!`, whose expansion the rule does not read",
+        ),
+        (
+            SCRIPTED,
+            "#[cfg(kestrike_lab)]\npub fn lab_clock() -> Box<dyn PhysicalClock> {\n    Box::new(LabClock)\n}",
+            "forward! {\n    #[cfg(kestrike_lab)]\n    pub fn lab_clock() -> Box<dyn PhysicalClock> {\n        Box::new(LabClock)\n    }\n}",
+            "clause 6: crates/kestrike/src/storage/portable/scripted.rs: fn lab_clock stands inside a macro's input, where no attribute is read as applied",
         ),
         (
             GATE,
