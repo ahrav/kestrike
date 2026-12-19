@@ -134,17 +134,21 @@
 //!   `d + 8 * d <= 448`. Both inequalities hold up to 49 exchanges in flight and the second ends there,
 //!   `9 * 49 = 441 <= 448 < 450 = 9 * 50`: above that depth a part can lose a request or a receipt at the
 //!   responder's ring, and above 56 exchanges in flight, `8 * 56 = 448`, a DATA datagram at the pinger's, and
-//!   its rows then end `lost`. The counts are of the exchanges in flight. The bound takes four things as
+//!   its rows then end `lost`. The counts are of the exchanges in flight and of distinct datagrams. The bound
+//!   takes five things as
 //!   given and checks none of them: the ring's count and the driver's refill, of which the port's startup
 //!   report prints the first and the pinned driver sets the second, `ENA_REFILL_THRESH_DIVIDER`, 8, in its
 //!   `drivers/net/ena/ena_ethdev.h`, for a port that names no threshold of its own;
-//!   that a ring hands its datagrams over in the order they arrived; how much the receiving host's allowance
+//!   that a ring hands its datagrams over in the order they arrived; that the path hands each end a slot's
+//!   datagrams in the order they were sent and none of them twice, since a receipt that arrives behind a
+//!   later one stands in the responder's ring beside the receipts of the window the later one opened, and a
+//!   second copy of a datagram beside the first; how much the receiving host's allowance
 //!   queues before it drops, for which the host's provider names no depth; and that no datagram of an
 //!   exchange stands on the way, to either end, once the exchange ended `lost`, since a request that
 //!   replaces a held run starts the run's count at nothing: such DATA datagrams would stand beside the next
 //!   run's, 8 a slot at the most of a held run, and such a request and its receipts beside the slot's next
 //!   request. A part
-//!   rests nothing on the fourth where neither it nor a part before it holds a row `lost`.
+//!   rests nothing on the fifth where neither it nor a part before it holds a row `lost`.
 //! - PREPARED: every datagram leaves a header buffer that stood before the part: a request its slot's own, and
 //!   a datagram of a queued run, a receipt among them, one of the end's [`BATCH`] batch headers, a copy of its
 //!   slot's header that takes a DATA datagram's place or a receipt's count at the send. A DATA datagram
