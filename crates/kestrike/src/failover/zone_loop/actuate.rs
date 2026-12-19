@@ -931,9 +931,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Step::Replace { .. } => {
                     let exhausted = budget.writes == 0 && budget.calls == 0;
                     // An overdue `Step::Replace` runs even when `budget.writes` and `budget.calls` are both zero
-                    // so it can raise the `Fence` alarm.
-                    let overdue = (records(view, shard))
-                        .is_some_and(|held| self.fence_overdue(&tick, shard, held));
+                    // so it can raise the `Fence` alarm, and so does one whose survey shows an instance its fence's
+                    // witness binds, so it writes the barrier, which spends no unit (SHARD-BARRIER).
+                    let overdue = (records(view, shard)).is_some_and(|held| {
+                        self.fence_overdue(&tick, shard, held)
+                            || self.fence_sighted(&tick, shard, held).is_some()
+                    });
                     exhausted && !self.free(view, shard) && !overdue
                 }
                 _ if writes(&step) => budget.writes == 0,

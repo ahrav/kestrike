@@ -871,13 +871,33 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    /// SHARD-BARRIER after a detach's return: `Some` on the first fence step behind the return of this loop's last
+    /// fence detach, holding whether the fence is past its bound (`Self::fence_past`).
     pub(super) fn fence_bar_due(&self, tick: &Tick<'_>, shard: Shard) -> Option<bool> {
-        let config = self.bounds.config();
-        let floor = tick.started_us.saturating_add(config.tick_us);
         let fencing = self.fences.get(&shard)?;
         let returned = fencing.last.is_some_and(|last| last.returned_us.is_some());
-        let overdue = fencing.overdue(floor, config.detach_settle_us, tick.surveyed_us);
-        (fencing.bar_due && returned).then_some(overdue)
+        (fencing.bar_due && returned).then(|| self.fence_past(tick, shard))
+    }
+
+    /// SHARD-BARRIER on a wait ahead of the fence: the witness of this loop's standing fence of `shard` where the
+    /// tick's survey row or fresh sightings of its displaced volume show an instance that witness binds, so the
+    /// step writes the barrier before it returns its wait. A loop that holds no fence for the shard holds no
+    /// witness and returns `None`.
+    pub(super) fn fence_sighted(
+        &self,
+        tick: &Tick<'_>,
+        shard: Shard,
+        held: &ShardRecords,
+    ) -> Option<Displacement> {
+        let fencing = (self.fences.get(&shard)).filter(|fencing| fencing.stands(held))?;
+        let witness = &fencing.witness;
+        let volume = witness.volume();
+        let rows = tick.view.volumes.as_ref().ok().into_iter().flatten();
+        let rows = rows.filter(|row| row.volume == volume);
+        let sighted = tick.fresh.get(&volume).into_iter().flatten();
+        let mut ids = sighted.chain(rows.flat_map(|row| &row.attachments));
+        ids.any(|id| witness.bound(id).is_some())
+            .then(|| witness.clone())
     }
 
     pub(super) fn fence_barred(&mut self, witness: &Displacement) {

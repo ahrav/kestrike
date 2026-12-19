@@ -21,7 +21,7 @@ use crate::storage::store::{
 
 use super::super::actuate::{Cell, reconciler_client, shard, stored};
 use super::super::directory::instance;
-use super::super::observe::S;
+use super::super::observe::{S, in_use};
 use super::super::turns::replace_of;
 use super::super::world::Event;
 use super::{FLIP_TICKS, Lost, flipped, lost_zone, named, record_of};
@@ -870,4 +870,136 @@ fn a_same_volume_takeover_inside_the_flip_s_step_keeps_the_new_owner_s_entry_liv
         Some(EventKind::Attach),
         "{own:?}"
     );
+}
+
+/// A return of shard 1's `Replace` step ahead of its fence, each set up on the world or the loop's configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ahead {
+    /// The displaced volume reads in use, so the loss stops reading confirmed (`Unconfirmed`).
+    Unconfirmed,
+    /// The spare reads `warning` (`Unhealthy`).
+    Unhealthy,
+    /// The spare's own attachment listing fails (`Unlisted`).
+    Unlisted,
+    /// The spare's attaching host stands under a move (`Attacher`).
+    Attacher,
+    /// The tick has no write and no call left (`Budget`).
+    Budget,
+}
+
+impl Ahead {
+    fn reason(self) -> Reason {
+        match self {
+            Self::Unconfirmed => Reason::Unconfirmed,
+            Self::Unhealthy => Reason::Unhealthy,
+            Self::Unlisted => Reason::Unlisted,
+            Self::Attacher => Reason::Attacher,
+            Self::Budget => Reason::Budget,
+        }
+    }
+
+    fn hold(self, cell: &mut Cell, lost: &Lost, spare: (VolumeId, Host)) {
+        use crate::failover::rollout::{Bounds, MoveId};
+        match self {
+            Self::Unconfirmed => cell.fixture.world.volume(lost.active, in_use()),
+            Self::Unhealthy => cell.fixture.world.volume(spare.0, super::warning()),
+            Self::Unlisted => {
+                cell.fixture.world.faults.unlisted.insert(spare.0);
+            }
+            Self::Attacher => {
+                let gate = StandbyGate::qualified();
+                let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+                let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
+                assert_eq!(cell.zone.open_served(&gate, bounds, deadline, 100), Ok(()));
+                let moved = vec![(spare.1, MoveId::new([7; 16]))];
+                let restored =
+                    (cell.zone).rebuild_deploy(Vec::new(), moved, Vec::new(), None, cell.now_us);
+                assert_eq!(restored, Some(Ok(())));
+            }
+            Self::Budget => {
+                let spent = cell.bounds.clone().spent();
+                (cell.bounds, cell.zone.bounds) = (spent.clone(), spent);
+            }
+        }
+    }
+}
+
+/// A flip commit of shard 1 parked over the shard record at the version it reads now, which a peer's flip writes
+/// as its last write: an exact-version write of the record as read, held unacknowledged until `release`.
+fn parked_shard_write(store: Shared) {
+    let client = Client::open(AsReconciler(ParkShard(store)), MemLog::default());
+    let mut client = client.unwrap();
+    let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+    let parked = client.replace(&read, *read.value()).map(drop);
+    assert_eq!(parked, Err(StoreError::Unknown));
+}
+
+/// SHARD-BARRIER on a return of the `Replace` step ahead of its fence: with the fence's first listing kept, `ahead`
+/// holds the step ahead of the fence. Behind a shard write parked at the witness's version and the displaced owner
+/// listed again, the held step returns its own wait with no detach and no flip, and the parked write reads
+/// `NotCommitted(Condition)` at its release: the step wrote the barrier before its return.
+fn barred_ahead_of_the_fence(ahead: Ahead) {
+    let (mut cell, lost) = lost_zone();
+    named(&mut cell);
+    for _ in 0..FLIP_TICKS {
+        if cell.zone.fence_kept(shard(1)).is_some() {
+            break;
+        }
+        turn(&mut cell);
+    }
+    assert!(cell.zone.fence_kept(shard(1)).is_some(), "{ahead:?}");
+    let spare = cell.shard(1).spare.unwrap();
+    ahead.hold(&mut cell, &lost, spare);
+    let wait = Some(Verdict::Wait(ahead.reason()));
+    for _ in 0..4 {
+        if verdict(&turn(&mut cell)) == wait {
+            break;
+        }
+    }
+    let held = turn(&mut cell);
+    assert_eq!(verdict(&held), wait, "{ahead:?}");
+    assert!(!flipped(&cell, &lost), "{ahead:?}");
+    parked_shard_write(cell.store().clone());
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    let barred = turn(&mut cell);
+    assert_eq!(verdict(&barred), wait, "{ahead:?}");
+    assert_eq!(barred.detaches, [], "{ahead:?}");
+    assert_eq!(
+        cell.store().release(),
+        [Written::NotCommitted(Refusal::Condition)],
+        "{ahead:?}: the parked write commits behind a relisting the held step saw"
+    );
+    assert!(!flipped(&cell, &lost), "{ahead:?}");
+}
+
+/// The displaced volume reads in use, so the loss stops reading confirmed and the step waits `Unconfirmed`.
+#[test]
+fn a_relisting_seen_on_an_unconfirmed_wait_writes_the_barrier() {
+    barred_ahead_of_the_fence(Ahead::Unconfirmed);
+}
+
+/// The spare reads `warning`, so the step waits `Unhealthy`.
+#[test]
+fn a_relisting_seen_on_an_unhealthy_wait_writes_the_barrier() {
+    barred_ahead_of_the_fence(Ahead::Unhealthy);
+}
+
+/// The spare's own attachment listing fails, so the step waits `Unlisted`.
+#[test]
+fn a_relisting_seen_on_an_unlisted_wait_writes_the_barrier() {
+    barred_ahead_of_the_fence(Ahead::Unlisted);
+}
+
+/// The spare's attaching host stands under a move, so the step waits `Attacher`.
+#[test]
+fn a_relisting_seen_on_an_attacher_wait_writes_the_barrier() {
+    barred_ahead_of_the_fence(Ahead::Attacher);
+}
+
+/// The tick has no write and no call left, so the step waits `Budget`: the sighting runs the step, whose
+/// write-backs spend no unit.
+#[test]
+fn a_relisting_seen_on_a_spent_tick_writes_the_barrier() {
+    barred_ahead_of_the_fence(Ahead::Budget);
 }
