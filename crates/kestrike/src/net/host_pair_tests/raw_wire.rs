@@ -926,7 +926,7 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
         let sent = self.link.send(&batch[..count]);
         let mut taken =
             sent.unwrap_or_else(|error| panic!("the transport failed a send: {error:?}"));
-        let mut ended = false;
+        let mut ended = 0;
         for &(slot, offers) in &offered[..runs] {
             let run = &mut self.slots[slot as usize];
             let moved = taken.min(offers as usize);
@@ -937,11 +937,18 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
             taken -= moved;
             if run.out == 0 {
                 run.queued = false;
-                ended = true;
+                ended += 1;
             }
         }
-        // A run that left whole leaves the order, wherever it stood behind a held run at its window.
-        if ended {
+        // A run that left whole leaves the order: at its front, where every such run stands that no held run
+        // at its window is ahead of, and behind such a run by one scan of the order.
+        while ended > 0
+            && (self.sending.front()).is_some_and(|slot| !self.slots[*slot as usize].queued)
+        {
+            self.sending.pop_front();
+            ended -= 1;
+        }
+        if ended > 0 {
             let slots = &self.slots;
             self.sending.retain(|slot| slots[*slot as usize].queued);
         }
