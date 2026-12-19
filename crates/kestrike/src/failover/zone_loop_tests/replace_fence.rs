@@ -1970,6 +1970,33 @@ fn moved_receipt(store: Shared, change: Change) -> Box<dyn FnOnce()> {
     })
 }
 
+/// A standing fence stands on its witness's receipt as `flip_to` reads it: a receipt whose phase or created
+/// volume changes at the witness's request and attempt drops the fence and its first listing at the next survey.
+#[test]
+fn a_receipt_whose_phase_or_created_volume_changes_under_a_standing_fence_drops_the_fence() {
+    let changes: [(&str, Change); 2] = [
+        ("an issued phase", |planted| planted.phase = Phase::Issued),
+        ("another created volume", |planted| {
+            planted.phase = Phase::Created(VolumeId::new("vol-a2").unwrap())
+        }),
+    ];
+    for (case, change) in changes {
+        let Fenced { mut cell, lost, .. } = fenced_zone();
+        assert_eq!(cell.shard(2).active, VolumeId::new("vol-a2").unwrap());
+        kept(&mut cell);
+        assert!(cell.zone.fences.contains_key(&shard(1)), "{case}");
+        let held = receipt(&cell, 1).unwrap();
+        moved_receipt(cell.store().clone(), change)();
+        let moved = receipt(&cell, 1).unwrap();
+        assert_eq!((moved.request, moved.attempt), (held.request, held.attempt));
+        let changed = turn(&mut cell);
+        assert!(!cell.zone.fences.contains_key(&shard(1)), "{case}");
+        assert_eq!(cell.zone.fence_kept(shard(1)), None, "{case}");
+        assert!(changed.detaches.is_empty(), "{case}");
+        assert!(!flipped(&cell, &lost), "{case}");
+    }
+}
+
 #[test]
 fn a_binding_the_displaced_record_gains_during_the_fence_keeps_the_bound_s_start() {
     let Fenced { mut cell, lost, .. } = fenced_zone();

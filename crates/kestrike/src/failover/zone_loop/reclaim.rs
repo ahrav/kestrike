@@ -35,6 +35,7 @@
 use std::collections::BTreeMap;
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
+use crate::failover::loss::Phase;
 use crate::failover::reconcile::{
     Displacement, Listing, ReconcileError, Settle, StandbyGate, end_binds,
 };
@@ -146,10 +147,15 @@ impl Fencing {
         (held.record.active != volume).then_some(volume)
     }
 
+    /// Whether `held`, a survey's records of the fence's shard, still holds its witness's flip: the witness's
+    /// displaced volume active and a pending receipt of the witness's request and attempt that records the
+    /// witness's spare as created, the comparison `Reconciler::flip_to` makes.
     pub(super) fn stands(&self, held: &ShardRecords) -> bool {
         let witness = &self.witness;
-        let receipt = pending(held).map(|receipt| (receipt.request, receipt.attempt));
-        let attempt = (witness.request(), witness.attempt());
+        let receipt =
+            pending(held).map(|receipt| (receipt.request, receipt.attempt, receipt.phase));
+        let created = Phase::Created(witness.spare().0);
+        let attempt = (witness.request(), witness.attempt(), created);
         held.record.active == witness.volume() && receipt == Some(attempt)
     }
 }
