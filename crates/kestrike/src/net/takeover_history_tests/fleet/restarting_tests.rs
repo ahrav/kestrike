@@ -3981,7 +3981,8 @@ fn each_takeover_clause_fails_alone_and_each_takeover_witness_reads_unreached_wi
 /// first shard the host restarts, H1003's restart of shard 6 holds on its attempt bump (`RecoveryCheck::Bump`) after
 /// the bump committed, which leaves the record one attempt above the boot tenure's. The draw names that restart of
 /// H1003, and H1003's report starts a held entry of shard 6. The fleet runs no rerun of the held restart
-/// (`refused-reruns 0`); the zone's hosts read the moved record, so H1006, the shard's named standby, takes shard 6
+/// of shard 6; the zone's hosts read the moved record (`reread_hosts`), so H1006, the shard's named standby, takes
+/// shard 6
 /// over at the record's attempt: its tenure is one attempt above the bumped record, and fleet oracle F5 passes with
 /// every other oracle. Under [`Plant::UnreadBump`] the hosts keep the record they read before the bump, no takeover
 /// commits, the record stays at the bumped attempt, and F5 alone fails the run, at shard 6 by its name. The planted
@@ -4016,10 +4017,17 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
     );
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
     assert_eq!(report.verdicts.settles, Verdict::Pass);
-    assert!(
-        !report.hosts.rerun_shards.contains(&6),
-        "the fleet reruns no held restart of shard 6; each rerun is another shard's standby takeover, refused Unfenced at step 1 and retried at the role read that finds the fence's mark: {:?}",
-        report.hosts.rerun_shards
+    let reruns = |report: &Report| {
+        (
+            report.hosts.refused_reruns,
+            report.hosts.rerun_shards.clone(),
+        )
+    };
+    assert_eq!(
+        reruns(&report),
+        (4, vec![5, 8, 13, 14]),
+        "{}",
+        report.summary()
     );
     let shard = shard_6(&report);
     assert!(
@@ -4052,10 +4060,11 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
             (_, false) => assert_eq!(verdict.rule(), None, "{name}"),
         }
     }
-    assert!(
-        !planted.hosts.rerun_shards.contains(&6),
-        "the planted run reruns no held restart of shard 6; each rerun is another shard's standby takeover, refused Unfenced at step 1 and retried at the role read that finds the fence's mark: {:?}",
-        planted.hosts.rerun_shards
+    assert_eq!(
+        reruns(&planted),
+        (4, vec![5, 8, 13, 14]),
+        "{}",
+        planted.summary()
     );
     let shard = shard_6(&planted);
     assert_eq!(shard.blockers, ["Bump"]);
