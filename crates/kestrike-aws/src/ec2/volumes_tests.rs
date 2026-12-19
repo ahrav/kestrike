@@ -110,11 +110,14 @@ fn adjacent_records_of_one_instance_and_a_nested_id_each_list_once() {
 }
 
 /// An empty attachment set lists no record beside each documented state
-/// other than `in-use`. Beside `in-use`, an undocumented state or no state,
-/// the reply can leave out the attachment its volume holds, so it is
-/// unlisted after its one request.
+/// other than `in-use`. Beside `in-use` the volume holds an attachment the
+/// reply leaves out, which lists as one empty entry, an attachment whose
+/// instance cannot be read; `attachments::check` reads it as foreign. Beside
+/// an undocumented state or no state the reply is unlisted after its one
+/// request.
 #[test]
 fn a_volume_with_an_empty_attachment_set_lists_no_record_unless_it_reads_in_use() {
+    use kestrike::failover::attachments::{InstanceId, Mismatch, check};
     let reply = fixture("describe-volumes-attachments.xml");
     let start = reply.find("<attachmentSet>").unwrap();
     let end = reply.find("</attachmentSet>").unwrap() + "</attachmentSet>".len();
@@ -126,7 +129,17 @@ fn a_volume_with_an_empty_attachment_set_lists_no_record_unless_it_reads_in_use(
             let stated = empty.replace(own, &format!("<status>{state}</status>"));
             assert_eq!(list(ok(&stated)).0, Ok(Vec::new()), "{set} {state}");
         }
-        for state in [own, "<status>optimizing</status>", "<status/>", ""] {
+        let (listed, replay) = list(ok(&empty));
+        assert_eq!(listed, Ok(vec![String::new()]), "{set}");
+        assert_eq!(replay.actions(), ["DescribeVolumes"], "{set}");
+        let own_instance = InstanceId::new("i-0123456789abcdef0").unwrap();
+        let peers: [InstanceId; 0] = [];
+        assert_eq!(
+            check(&listed.unwrap(), &own_instance, &peers),
+            Err(Mismatch::Foreign(String::new())),
+            "{set}"
+        );
+        for state in ["<status>optimizing</status>", "<status/>", ""] {
             let (listed, replay) = list(ok(&empty.replace(own, state)));
             assert_eq!(listed, Err(Unlisted), "{set} {state}");
             assert_eq!(replay.actions(), ["DescribeVolumes"], "{set} {state}");

@@ -10,10 +10,10 @@
 //!   non-whitespace text in the record; `attachments::check` reads the
 //!   empty string as foreign. An empty `attachmentSet` lists no record only
 //!   where the volume's `status` reads a documented state other than
-//!   `in-use`: an `in-use` volume holds an attachment, so an empty set beside
-//!   `in-use`, beside an undocumented state or beside no `status` gives
-//!   `Unlisted`, as the zone listing's reader refuses an `in-use` row with no
-//!   attachment (`ListedVolume::attachments_of`). A call fault, any reply but
+//!   `in-use`. An `in-use` volume holds an attachment, so an empty set beside
+//!   `in-use` lists one empty entry, an attachment whose instance cannot be
+//!   read, and an empty set beside an undocumented state or beside no
+//!   `status` gives `Unlisted`. A call fault, any reply but
 //!   an HTTP 200 that parses as one `DescribeVolumesResponse`, a reply with a
 //!   continuation token, and a `volumeSet` other than exactly the requested
 //!   volume with one `attachmentSet` each give `Unlisted`.
@@ -266,16 +266,20 @@ pub(crate) fn one_volume<W: Wire, C: Clock, T>(
 }
 
 /// The attachment entries of a one-volume listing, which lists an empty
-/// `attachmentSet` only beside a `status` that reads a documented state other
-/// than `in-use`. Any other reply with an empty set is `Unlisted`: its volume
-/// can be `in-use` with an attachment the reply leaves out.
+/// `attachmentSet` as no record only beside a `status` that reads a
+/// documented state other than `in-use`. Beside `in-use` the volume holds an
+/// attachment the reply leaves out, which lists as one empty entry, the entry
+/// of a record whose instance cannot be read. Beside any other `status`, or
+/// none, the reply is `Unlisted`.
 fn held_entries(volume: &Element) -> Result<Vec<String>, Unlisted> {
     let entries = attachment_entries(volume)?;
-    let state = volume.text_of("status").and_then(volume_state);
-    let idle = state.is_some_and(|state| state != ListedVolumeState::InUse);
-    match entries.is_empty() && !idle {
-        true => Err(Unlisted),
-        false => Ok(entries),
+    if !entries.is_empty() {
+        return Ok(entries);
+    }
+    match volume.text_of("status").and_then(volume_state) {
+        Some(ListedVolumeState::InUse) => Ok(vec![String::new()]),
+        Some(_) => Ok(entries),
+        None => Err(Unlisted),
     }
 }
 
