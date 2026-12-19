@@ -171,6 +171,9 @@ fn a_restarted_loop_does_not_flip_to_a_rejected_spare_whose_record_names_no_shar
             assert_eq!(cell.writes_since(from), 0, "tick {tick}: the store writes");
         }
     }
+    let detached = (cell.fixture.world.events().iter().skip(restarted))
+        .any(|event| matches!(event, Event::Detach(volume, _) if *volume == shard_before.active));
+    assert!(!detached, "the fence detaches the active volume");
     assert!(refused > 1, "the restarted loop's flip refuses the spare");
     assert_eq!(
         foreign_volume_errors(&cell) - counted,
@@ -185,9 +188,6 @@ fn a_restarted_loop_does_not_flip_to_a_rejected_spare_whose_record_names_no_shar
         !(cell.zone.displaced).contains_key(&(shard(1), shard_before.active)),
         "a refused flip queues no retirement of the active volume it left in place"
     );
-    let detached = (cell.fixture.world.events().iter().skip(restarted))
-        .any(|event| matches!(event, Event::Detach(volume, _) if *volume == shard_before.active));
-    assert!(!detached, "the fence detaches the active volume");
     let mut rows = Vec::new();
     for writes in [0, 1] {
         spent_writes(&mut cell, writes);
