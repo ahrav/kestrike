@@ -167,3 +167,41 @@ fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take
     // The boot tenure at attempt 5, the tenure of H1005's restart at attempt 6 and H1004's takeover at attempt 7.
     assert_eq!(tenures(&report, 8), [(10, 1005), (12, 1005), (14, 1004)]);
 }
+
+
+fn takes_over_behind_its_mark(config: &Config, shard: u32) {
+    let report = run_shared(config).expect("a run inside the limits");
+    let (marked, taken) = mark_then_takeover(&report, shard).unwrap_or_else(|| {
+        panic!(
+            "s{shard}: no takeover follows the fence's mark: {:?}",
+            (report.hosts.takeovers.iter())
+                .filter(|attempt| attempt.shard == shard)
+                .map(|attempt| (attempt.round, attempt.host, attempt.refused.clone()))
+                .collect::<Vec<_>>()
+        )
+    });
+    assert!(
+        taken - marked <= super::reconcile::REPAIR_SETTLE_ROUNDS,
+        "s{shard}: the mark at round {marked}, the takeover at {taken}"
+    );
+}
+
+#[test]
+fn the_shared_stall_s_third_shard_is_taken_over_behind_its_fence_s_mark() {
+    takes_over_behind_its_mark(&Config::shared_stall(1), 3);
+}
+
+#[test]
+fn the_quorum_loss_s_sixth_shard_is_taken_over_behind_its_fence_s_mark() {
+    takes_over_behind_its_mark(&Config::quorum_loss(1), 6);
+}
+
+#[test]
+fn a_drawn_cycles_shard_on_root_2_is_taken_over_behind_its_fence_s_mark() {
+    takes_over_behind_its_mark(&Config::large(2), 6);
+}
+
+#[test]
+fn a_drawn_cycles_shard_under_dropped_heals_is_taken_over_behind_its_fence_s_mark() {
+    takes_over_behind_its_mark(&Config::large(6).hostile(Plant::Unhealed, 0), 14);
+}
