@@ -165,6 +165,14 @@ nonzero and leaves the committed claim as it was. The second command prints noth
 claim. The pre-push hook's tool `pre-push-checks` runs it as
 [the pre-push checks](ci.md#pre-push-checks) describe.
 
+The claim check compares the claim only when the contract check has no other finding.
+While a finding stands, it prints that finding alone, and the render leaves the committed
+claim as it was. `chaos/READINESS.md` then holds the last claim rendered, with the
+scenarios, statuses, run counts and build of that render. Until the next render, read each
+status from `chaos/ledger.json`, and read the runs of record from the newest note of
+`chaos/loop/log.md` that lists the runs of a make, each with its mode and the run it
+replaces.
+
 A `row-changed-after-run` or `stale-receipt` finding stays after a new render: a
 receipt names a ledger row, an evidence file, a judge or a harness file that changed
 after its run, or a chaos tool whose build digest changed. A chaos tool's digest covers
@@ -302,6 +310,15 @@ systemd-run --user --scope -p Delegate=yes --unit=chaos-<run-id> -- \
   bash <wrapper> <scenario-id> <run-id> [--control <defect>]
 ```
 
+The dry run checks the ledger, the scenario row and the run id: its form, and that the
+id's run and receipt directories are absent. It prints one line, `<scenario-id>: would
+sweep <profiles> into chaos/runs/<run-id>`, the same for a live run and a control run. A
+launch alone reads the defect of `--control` and the paths of `--archive`, `--campaign`
+and `--roots`. The dry run accepts a run id of 12 digits, and the pre-push hook then
+refuses every record of that run. So before a control run, compare the defect with the
+`control.defect` of the scenario's invariant rows in `chaos/ledger.json`, and keep each
+digit group of the run id shorter than 12 digits.
+
 The harness refuses a run id whose directory exists under `chaos/runs/` or
 `chaos/receipts/`, and `--dry-run` checks the scenario and the run id and starts
 nothing. It exits with the run's result: 0 held, 1 broken, 2 invalid, 3 incomplete, and
@@ -329,6 +346,13 @@ run the contract check, which shows whether it accepts the completed set:
 bash scripts/tool.sh <judge tool> <row> --evidence chaos/runs/<run-id> \
   --receipt chaos/receipts/<run-id>/<row>.json
 ```
+
+Before each start, check the row against the invariants the scenario row lists, and both
+paths against the run id. A judge writes its verdict as a receipt at a `--receipt` path
+under `chaos/receipts/` for a mistaken start too: `incomplete` for an `--evidence` path
+that is absent, and `invalid` for a row outside the scenario row's list. The contract
+check then reports the run as `inconsistent-receipts` or `stale-receipt`, and the judge
+keeps that file at the next start.
 
 ## How a judge decides
 
