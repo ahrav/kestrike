@@ -16,9 +16,9 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::quint_check::{DISPATCH, RUN_TABLE};
 use kestrike_tools::red_green::tree::blob_id;
-use kestrike_tools::temp_dir::make_temp_dir;
 use regex::Regex;
 
+use crate::paths::tests::Scratch;
 use crate::process_support::{Pinned, Stat, records};
 use crate::quint_check::head_read;
 use crate::restart::{bounded, executable};
@@ -372,14 +372,6 @@ fn normalize_record(value: Value, out: &Path) -> Result<Value, String> {
     Ok(Value::Object(record))
 }
 
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 fn new_file(path: &Path, value: &str) {
     OpenOptions::new()
         .write(true)
@@ -560,8 +552,7 @@ fn require_absent(path: &Path, message: &str) -> Result<(), String> {
 
 // A start of python3 leaves a marker even if its caller drops the child's output.
 fn observe(document: &Object, row: &Object) -> Result<Observation, String> {
-    let scratch =
-        Scratch(make_temp_dir("suffix-replay-", &scratch_root().canonicalize().unwrap()).unwrap());
+    let scratch = Scratch::within(scratch_root(), "suffix-replay");
     let base = &scratch.0;
     let probes = base.join("probes");
     fs::create_dir(&probes).unwrap();
@@ -1005,13 +996,7 @@ fn refuses_each_changed_short_reach_verdict_field() {
 #[test]
 fn refuses_a_changed_model_even_after_the_sweep_removes_the_scripts() {
     let parsed = json::parse_unique(DOCUMENT).unwrap();
-    let scratch = Scratch(
-        make_temp_dir(
-            "suffix-provenance-",
-            &scratch_root().canonicalize().unwrap(),
-        )
-        .unwrap(),
-    );
+    let scratch = Scratch::within(scratch_root(), "suffix-provenance");
     fs::create_dir(scratch.0.join("quint")).unwrap();
     new_file(&scratch.0.join("quint/suffix.qnt"), "module suffix {}\n");
     assert_eq!(
@@ -1024,13 +1009,7 @@ fn refuses_a_changed_model_even_after_the_sweep_removes_the_scripts() {
 fn refuses_a_missing_suffix_source_while_the_python_runner_stands() {
     let header = json::parse_unique(PROVENANCE).unwrap();
     let mut blobs = object(field(object(&header), "blobs")).clone();
-    let scratch = Scratch(
-        make_temp_dir(
-            "suffix-source-missing-",
-            &scratch_root().canonicalize().unwrap(),
-        )
-        .unwrap(),
-    );
+    let scratch = Scratch::within(scratch_root(), "suffix-source-missing");
     fs::create_dir(scratch.0.join("quint")).unwrap();
     let runner = "# frozen runner\n";
     new_file(&scratch.0.join("quint/check.py"), runner);
@@ -1050,13 +1029,7 @@ fn refuses_a_missing_suffix_source_while_the_python_runner_stands() {
 #[test]
 fn refuses_a_dangling_python_source_link_instead_of_treating_it_as_absent() {
     let parsed = json::parse_unique(DOCUMENT).unwrap();
-    let scratch = Scratch(
-        make_temp_dir(
-            "suffix-source-link-",
-            &scratch_root().canonicalize().unwrap(),
-        )
-        .unwrap(),
-    );
+    let scratch = Scratch::within(scratch_root(), "suffix-source-link");
     fs::create_dir(scratch.0.join("quint")).unwrap();
     let entry = scratch.0.join("quint/check.py");
     std::os::unix::fs::symlink("absent.py", &entry).unwrap();
@@ -1297,8 +1270,7 @@ fn a_signal_to_the_cli_stops_and_reaps_the_native_suffix_group() {
         return;
     }
     crate::pre_push_checks::push::subreaper();
-    let scratch =
-        Scratch(make_temp_dir("suffix-signal-", &scratch_root().canonicalize().unwrap()).unwrap());
+    let scratch = Scratch::within(scratch_root(), "suffix-signal");
     let base = &scratch.0;
     let out = base.join("out");
     let (mut run, stats) = start_suffix_signal_run(base);
@@ -1343,8 +1315,7 @@ fn a_signal_to_the_cli_stops_and_reaps_the_native_suffix_group() {
 
 #[test]
 fn an_unwind_before_signalling_reaps_the_cli_and_both_quint_processes() {
-    let scratch =
-        Scratch(make_temp_dir("suffix-unwind-", &scratch_root().canonicalize().unwrap()).unwrap());
+    let scratch = Scratch::within(scratch_root(), "suffix-unwind");
     let base = &scratch.0;
     let (run, stats) = start_suffix_signal_run(base);
     let cli = Pinned::child(&run.cli);
@@ -1369,9 +1340,7 @@ fn an_unwind_before_signalling_reaps_the_cli_and_both_quint_processes() {
 
 #[test]
 fn bounds_artifact_reads_and_rejects_underflow_before_normalization() {
-    let scratch = Scratch(
-        make_temp_dir("suffix-evidence-", &scratch_root().canonicalize().unwrap()).unwrap(),
-    );
+    let scratch = Scratch::within(scratch_root(), "suffix-evidence");
     let record = scratch.0.join("results.json");
     new_file(&record, r#"{"results":[{"seconds":-1e-999}]}"#);
     assert!(read_json(&record, &"results.json".into(), MAX_FILE).is_err());
@@ -1436,13 +1405,7 @@ fn rejects_a_wrong_launched_step_and_a_bridge_marker() {
         )
         .is_err()
     );
-    let scratch = Scratch(
-        make_temp_dir(
-            "suffix-bridge-marker-",
-            &scratch_root().canonicalize().unwrap(),
-        )
-        .unwrap(),
-    );
+    let scratch = Scratch::within(scratch_root(), "suffix-bridge-marker");
     let marker = scratch.0.join("python-started");
     require_absent(&marker, "the native selection tried to start Python").unwrap();
     new_file(&marker, "");

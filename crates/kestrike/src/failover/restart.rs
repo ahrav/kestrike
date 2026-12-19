@@ -153,7 +153,7 @@ use crate::failover::evidence::{Holding, NotSole, Pair, Registrant, Report};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
 use crate::failover::record::{LocalRecord, RecordError};
-use crate::failover::records::{ATTEMPTS_MAX, Reach, ShardRecord, VolumeRecord};
+use crate::failover::records::{ATTEMPTS_MAX, Layout, Reach, ShardRecord, VolumeRecord};
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::net::ownership::Shard;
 use crate::storage::page_coverage::{FenceRefused, Fencing};
@@ -407,22 +407,24 @@ pub struct Refused {
     pub recovery: Option<Target>,
 }
 
-/// What [`Restarted::into_parts`] moves into the serving authority: the session, the Report #2 value, the admitted
-/// pairs with the count of trailing ended-key pairs among them, the fencing, the warm source and the volume record's
-/// pairs for ended attaches.
+/// What [`Restarted::into_parts`] moves into the serving authority: the session, the fencing-boundary value, the
+/// admitted pairs with the count of trailing ended-key pairs among them, the fencing, the volume record's layout with
+/// the warm source built under it, and the volume record's pairs for ended attaches.
 pub(crate) type Parts = (
     Session,
     Fenced,
     (Vec<Pair>, usize),
     Fencing,
-    Option<WarmSource>,
+    (Layout, Option<WarmSource>),
     Vec<Pair>,
 );
 
 /// A restart that reached FB, or a takeover that reached its admission capability: the session of its acknowledged
-/// bump or CAS, the value its Report #2 minted, the recorded pairs of the volume record Report #2 was judged
-/// against, the fencing of the shard's coverage pages under the session, and the warm source the shard record names,
-/// which move together into the serving authority.
+/// bump or CAS, the fencing-boundary value, the recorded pairs of the volume record the sequence judged, the fencing
+/// of the shard's coverage pages under the session, that volume record's layout, and the warm source the shard
+/// record names under it, which move together into the serving authority. A shared-reach restart and a takeover
+/// mint the value from their Report #2, which they judge against that volume record, and a single-reach restart
+/// mints it from the attached driver's single-reach statement, behind its acknowledged bump.
 #[derive(Debug)]
 pub struct Restarted {
     pub(super) session: Session,
@@ -435,12 +437,16 @@ pub struct Restarted {
     /// attach ([`VolumeRecord::ended_pairs`]).
     pub(super) ended: Vec<Pair>,
     pub(super) fencing: Fencing,
+    /// The layout of the volume record `recorded` was read from. The sequence's record checks refuse a record
+    /// whose layout `Layout::check_floor` refuses. The tenure's attach binds this layout, warm or cold: a
+    /// checkpoint unit and a suffix block take their address from it alone.
+    pub(super) layout: Layout,
     pub(super) warm: Option<WarmSource>,
     /// The restart reached FB through its lineage arm.
     pub(super) lineage: bool,
     /// The number of the attach entry for which the admission's volume reads enroll the own pair.
     pub(super) attach: Option<u32>,
-    /// `fencing` and `warm` derive from the record in `read`.
+    /// `fencing` and `warm` derive from the record in `read`, and `warm` reads under `layout`.
     pub(super) read: Read<ShardRecord>,
 }
 
@@ -481,13 +487,19 @@ impl Restarted {
             self.fenced,
             (self.recorded, self.late),
             self.fencing,
-            self.warm,
+            (self.layout, self.warm),
             self.ended,
         )
     }
 
-    /// The restart's or takeover's step 9: fences `record`'s pages under `session` and builds the warm source
-    /// `record` names under `volume`'s layout.
+    /// The layout of the volume record the sequence judged, which the tenure's attach binds.
+    #[cfg(test)]
+    pub(crate) fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    /// The restart's or takeover's step 9: fences `record`'s pages under `session`, builds the warm source
+    /// `record` names under `volume`'s layout, and carries that layout for an attach with no warm source.
     pub(super) fn complete<S: Store, L: WatermarkLog>(
         client: &mut Client<S, L>,
         (read, volume): (&Read<ShardRecord>, &VolumeRecord),
@@ -508,6 +520,7 @@ impl Restarted {
             late,
             ended: volume.ended_attach_pairs().copied().collect(),
             fencing,
+            layout: volume.layout,
             warm,
             lineage: false,
             attach,
@@ -682,6 +695,10 @@ impl Restart<'_> {
                         .register(own)
                         .map_err(|failed| refuse(Check::Lineage(Lineage::Register(failed))))?;
                 }
+                #[cfg(test)]
+                if tests::planted(tests::Plant::ShardRereadBeforeVolume) {
+                    self.current(client, &session).map_err(refuse)?;
+                }
                 self.attached(client, pin).map_err(refuse)?;
                 self.current(client, &session).map_err(refuse)?;
                 device
@@ -784,7 +801,10 @@ impl Restart<'_> {
         if record.reach != Reach::Shared {
             return Err(Check::Reach(record.reach));
         }
-        if record.active != self.holder.volume || record.owner != self.holder.host {
+        let deposed = record.active != self.holder.volume || record.owner != self.holder.host;
+        #[cfg(test)]
+        let deposed = deposed && !tests::planted(tests::Plant::NoDeposition);
+        if deposed {
             return Err(Check::Deposed);
         }
         if record.attempts == 0 {
