@@ -382,6 +382,11 @@
   While it is unreleased the action keeps its handoff slot, and past `{wave_progress_us}` from its admission the gate
   halts `progress-unverified` ([RB-wave](RB-wave.md) step 5), which shows no delivery either: escalate to
   `{escalation_owner}` there, and keep reading.
+  Where that bound has passed since the admission with none of these ends read and the published `gate` pair
+  reads no such halt, escalate to `{escalation_owner}` all the same, with the last report read, the
+  shard-record read and the pair as read, and keep reading: the gate latches that halt only on an observed
+  tick of a rebuilt gate that holds no other halt and read no resume of the action (`Gate::action_halt` and
+  `Gate::latch` in `failover/rollout/gate.rs`).
 - **Retry or reconcile:** none for the operator; the gate retries a resumed handoff once.
 - **Rollback or roll-forward:** a resumed owner serves at its tenure; the gate's retry or an `Abandon` settles the
   action.
