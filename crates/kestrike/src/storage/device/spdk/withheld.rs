@@ -50,7 +50,9 @@
 //!   controller's identity, the namespace, the geometry and the limits again, which must be the attach's. It sets
 //!   the controller's extended host identifier to the authority's pair by Set Features and confirms it by Get
 //!   Features, then reads identity and namespace once more, since those admin polls can serve a namespace notice,
-//!   and the controller's registers once more. The reads of identity, namespace, geometry and limits are of
+//!   and the controller's readiness once more. Both readiness reads are the single-reach statement's sample:
+//!   CC.EN and CSTS.RDY set, CSTS.CFS clear and the library's failure flag clear, so a controller that reports a
+//!   fatal status gets no authority. The reads of identity, namespace, geometry and limits are of
 //!   SPDK's cache, as the confirmation of an attach under an authority reads it: a change the controller did not
 //!   notify, or one whose refresh SPDK failed, is not seen.
 //!   Only then does the driver take the authority and the pair, ahead of any reservation command.
@@ -286,8 +288,10 @@ impl std::fmt::Display for StopCause {
 }
 
 /// A stop that stayed unproven: what it held, and why. Behind [`StopCause::Table`] and [`StopCause::Disable`]
-/// the controller stays attached with its lease counted, so the registration refuses its undo and the arena
-/// stays mapped: the caller keeps what was held for the process's life, and an outstanding table retains its
+/// the controller stays attached with its lease counted. The count blocks the registration's undo and the
+/// arena's release, and that is all the lease holds: the arena stays mapped where its platform's drop unmaps
+/// nothing, which holds for the one platform a build outside tests has, and the lease does not keep a platform
+/// from unmapping at its drop. The caller keeps what was held, and the arena, for the process's life, and an outstanding table retains its
 /// commands' buffers even after the caller drops [`Unproven`]. Behind [`StopCause::Proof`] the driver is stopped
 /// and an earlier stop took its proof: the lease is retired by whoever holds that proof, and the driver that
 /// comes back detaches through `SpdkDisk::detach` against the undo of that holder's registration.

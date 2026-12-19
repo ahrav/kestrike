@@ -1056,6 +1056,52 @@ fn an_install_whose_controller_reads_not_ready_behind_the_confirming_read_gives_
     assert!(handed_back(refused, registration, own, &rig.arena).is_none());
 }
 
+/// A controller that reports Controller Fatal Status gets no authority at either readiness sample of the install,
+/// though its registers read enabled and ready: at the first sample the refusal stands ahead of every command, and
+/// at the second both commands completed. The second row serves the first sample a healthy register pair.
+#[test]
+fn an_install_whose_controller_reports_a_fatal_status_at_either_sample_gives_no_authority() {
+    const CSTS_CFS: u32 = 1 << 1;
+    for (bdf, early) in [("0000:b8:14.0", true), ("0000:b8:15.0", false)] {
+        let rig = rig(bdf);
+        let record = rig.local();
+        let own = record.pair();
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let pending = rig.checked(&mut registration);
+        let (en, rdy) = ready_masks();
+        assert_eq!(rdy & CSTS_CFS, 0, "premise: the ready mask is another bit");
+        SCRIPT.with_borrow_mut(|script| {
+            script.registers.clear();
+            if !early {
+                script.registers.push_back((en, rdy));
+            }
+            script.registers.push_back((en, rdy | CSTS_CFS));
+        });
+        let refused = pending
+            .install_restart(&registration, record)
+            .expect_err("the registers read a fatal status");
+        assert!(matches!(refused, ConnectError::Controller(_)), "{bdf}");
+        assert!(
+            SCRIPT.with_borrow(|script| script.registers.is_empty()),
+            "{bdf}: premise: the install read the fatal sample"
+        );
+        if early {
+            assert!(!commanded(), "{bdf}: ahead of every command: {:?}", calls());
+        } else {
+            assert_eq!(
+                SCRIPT.with_borrow(|script| script.feature_host_id),
+                own.exhid.bytes(),
+                "{bdf}: premise: both commands completed"
+            );
+        }
+        assert!(reservation_calls().is_empty(), "{bdf}");
+        assert!(
+            handed_back(refused, registration, own, &rig.arena).is_none(),
+            "{bdf}"
+        );
+    }
+}
+
 /// The fresh sequence of `connect_tests`' fixtures over `rig`, whose connect installs on the handle `slot` holds:
 /// the sequence's result, and what its fencer released.
 fn fresh_through<'a, 'l>(
@@ -1352,7 +1398,8 @@ fn the_withheld_attach_refuses_an_inventory_the_locked_file_differs_from() {
 }
 
 /// A controller whose failure flag reads set behind the confirming read left the running state: the install
-/// gives it no authority though both commands succeeded.
+/// gives it no authority though both commands succeeded. The script's first answer is the install's first
+/// readiness sample, which reads the flag clear.
 #[test]
 fn an_install_whose_controller_fails_under_its_admin_commands_gives_no_authority() {
     let rig = rig("0000:b7:1b.0");
@@ -1360,7 +1407,7 @@ fn an_install_whose_controller_fails_under_its_admin_commands_gives_no_authority
     let own = record.pair();
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let pending = rig.checked(&mut registration);
-    SCRIPT.with_borrow_mut(|script| script.failed.extend([false, true]));
+    SCRIPT.with_borrow_mut(|script| script.failed.extend([false, false, true]));
     let refused = pending
         .install_restart(&registration, record)
         .expect_err("the controller failed");
@@ -1379,14 +1426,15 @@ fn an_install_whose_controller_fails_under_its_admin_commands_gives_no_authority
 }
 
 /// A controller whose failure flag reads set behind the Set Features left the running state under the set: the
-/// install answers for the controller and sends no confirming read.
+/// install answers for the controller and sends no confirming read. The script's first answer is the install's
+/// first readiness sample, which reads the flag clear.
 #[test]
 fn an_install_whose_controller_fails_under_the_set_answers_for_the_controller_and_sends_no_read() {
     let rig = rig("0000:b8:0f.0");
     let record = rig.local();
     let mut registration = registration_tests::registered(&rig.env, &rig.arena);
     let pending = rig.checked(&mut registration);
-    SCRIPT.with_borrow_mut(|script| script.failed.push_back(true));
+    SCRIPT.with_borrow_mut(|script| script.failed.extend([false, true]));
     let refused = pending
         .install_restart(&registration, record)
         .expect_err("the controller failed under the set");

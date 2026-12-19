@@ -983,9 +983,11 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// range [`record_range`](Self::record_range) recorded; the controller's identity, the namespace, the geometry
     /// and the limits ([`revalidate`](Self::revalidate)); the Set Features of the pair's extended host identifier
     /// and the Get Features that confirms it; the second [`revalidate`](Self::revalidate), behind the admin polls
-    /// of those two commands; and the controller's readiness once more, read from its registers behind those
-    /// commands, which a driver that left the running state does not pass ([`ready`](Self::ready) answers for a
-    /// running driver alone). Only then the driver takes the authority, its pair
+    /// of those two commands; and the controller's readiness once more, read behind those
+    /// commands, which a driver that left the running state does not pass. Each of the two readiness samples is the
+    /// one the single-reach statement takes: the registers read CC.EN and CSTS.RDY set and CSTS.CFS clear, and the
+    /// library's failure flag is clear, on a running driver. [`ready`](Self::ready), which the standing connect and
+    /// the reservation path read, does not read the fatal status and is not the install's sample. Only then the driver takes the authority, its pair
     /// and the closed medium gate of an attach under an authority. A refusal leaves the driver without authority
     /// and pair, with the medium withheld.
     ///
@@ -996,7 +998,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// host identifier, which the withheld attach refuses ahead of its connect, a refusal of
     /// [`revalidate`](Self::revalidate), `HostIdUnconfirmed` with the failure of either Host Identifier command,
     /// or `HostIdMismatch` for a controller that returns another identifier than the one set; `Controller` for a
-    /// controller whose registers read CC.EN or CSTS.RDY clear, ahead of the two commands or behind the confirming
+    /// controller whose registers read CC.EN or CSTS.RDY clear or CSTS.CFS set, or whose failure flag is set,
+    /// ahead of the two commands or behind the confirming
     /// Get Features, or that left the running state under either command: a controller that fails under the Set
     /// Features turns the driver gone, and the install answers `Controller` with no Get Features sent.
     /// `Unready(Unready::Reservations(_))` with `NotVerified` for the registration.
@@ -1017,7 +1020,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if &current != entry {
             return Err(install(SpdkAttachError::Authority(AdmissionError::Binding)));
         }
-        if !self.ready() {
+        if !self.reach_ready() {
             return Err(InstallRefusal::Controller);
         }
         let verified = registration.id() == self.registration
@@ -1046,7 +1049,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         }
         self.revalidate(entry, config.queue_depth)
             .map_err(install)?;
-        if !self.ready() {
+        if !self.reach_ready() {
             return Err(InstallRefusal::Controller);
         }
         self.install_authority(authority.into_record());
