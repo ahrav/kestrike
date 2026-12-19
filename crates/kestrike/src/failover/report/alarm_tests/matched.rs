@@ -245,24 +245,28 @@ fn two_boots_that_count_from_one_give_two_references_that_differ_in_the_boot() {
 }
 
 /// Two writer hosts under one boot nonce each seal a first report, sequence 1, that reads a refusal on an entry of
-/// the same shard and volume. `load-refused` fires once on each host's series: the evaluator keeps a highest
-/// sequence for each pair of writer host and writer boot, so the second host's report is accepted beside the
-/// first's. Each firing names its own report, and the two references differ in the host alone, so a writer boot
-/// and a sequence without the host name two records.
+/// the same shard and volume, `limits` on host 1 and `unrestorable` on host 2. `load-refused` fires once on each
+/// host's series: the evaluator keeps a highest sequence for each pair of writer host and writer boot, so the
+/// second host's report is accepted beside the first's. Each firing names its own report and the label that report
+/// reads: the firing that names host 1 names `limits`, and the firing that names host 2 names `unrestorable`. The
+/// two references differ in the host alone, so a writer boot and a sequence without the host name two records.
 #[test]
 fn two_hosts_under_one_boot_nonce_give_two_references_that_differ_in_the_host() {
     let row = row(&catalog(), "load-refused");
-    let mut refused = controls::owner();
-    refused.load_refusal = controls::load_refused().fault;
-    let sealed_by = |host| controls::Step::Report {
-        host,
-        state: Box::new(controls::host_state()),
-        entries: vec![refused],
+    let sealed_by = |host, refusal| {
+        let mut refused = controls::owner();
+        refused.load_refusal = refusal;
+        controls::Step::Report {
+            host,
+            state: Box::new(controls::host_state()),
+            entries: vec![refused],
+        }
     };
+    let (unrestorable, _) = controls::load_refused_clock().fault;
     let steps = [
         controls::Step::Boot { host: 2, boot: 1 },
-        sealed_by(1),
-        sealed_by(2),
+        sealed_by(1, controls::load_refused().fault),
+        sealed_by(2, unrestorable),
     ];
     let (inputs, unaccepted) = controls::sealed(&steps);
     assert_eq!(unaccepted, [], "both reports are accepted");
@@ -271,16 +275,22 @@ fn two_hosts_under_one_boot_nonce_give_two_references_that_differ_in_the_host() 
         panic!("one firing on each host's series: {fired:?}");
     };
     assert_ne!(first.series, second.series, "two series");
-    for firing in [first, second] {
-        names_its_record(&row, &inputs, firing);
-    }
+    let mut named = [first, second].map(|firing| {
+        let matched = names_its_record(&row, &inputs, firing);
+        (matched.reference.host.as_str(), matched.value.as_str())
+    });
+    named.sort_unstable();
+    assert_eq!(
+        named,
+        [("1", Some("limits")), ("2", Some("unrestorable"))],
+        "each host's own label"
+    );
     let (first, second) = (reference(first), reference(second));
     assert_eq!(
         (&first.boot, first.sequence),
         (&second.boot, second.sequence)
     );
     assert_eq!(first.sequence, 1, "each host counts from 1");
-    assert_eq!((first.host.as_str(), second.host.as_str()), ("1", "2"));
 }
 
 /// Every shipped row that is no `in` row over one report fires once on its control history and names nothing that
@@ -339,8 +349,9 @@ fn an_absence_that_an_arriving_record_raises_names_nothing() {
 /// second, whose entry reads `clear`, a present value the row does not list, which ends the run; and on the third,
 /// which omits the entry of the series the row holds, where it names nothing. Over two further reports it fires
 /// twice on the second: the first report's one entry reads `clear`, which holds its series with no firing, and the
-/// second report omits that entry and holds another, on another shard and volume, that reads `log`. The omitted
-/// series' firing names nothing, and the present entry's firing names the field, `log` and the second report.
+/// second report omits that entry and holds another, on another shard of the same volume, that reads `log`. The
+/// omitted series' firing names nothing, and the present entry's firing names the field, `log` and the second
+/// report. The two entries differ in the shard alone, so the shard tells their series apart.
 #[test]
 fn a_planted_breach_row_names_a_listed_value_and_nothing_on_a_firing_without_a_value() {
     let catalog = catalog();
@@ -385,17 +396,16 @@ fn a_planted_breach_row_names_a_listed_value_and_nothing_on_a_firing_without_a_v
     );
     assert_eq!(omitted.series, listed.series, "the series the row holds");
     assert_eq!(omitted.matched, None);
-    let held = listed.series.clone();
+    let held = &listed.series;
     let mut other = controls::owner();
     other.shard = Shard::new(2).unwrap();
-    other.volume = VolumeId::new("vol-0b").unwrap();
     other.watermark = Watermark::Log;
     let steps = [reads(Watermark::Clear), report(other)];
     let (inputs, unaccepted) = controls::sealed(&steps);
     assert_eq!((inputs.len(), unaccepted), (2, vec![]), "two reports");
     let firings = evaluate(&regression, &inputs, Deltas::ResetAware);
     let (absent, present): (Vec<&Fired>, Vec<&Fired>) =
-        firings.iter().partition(|firing| firing.series == held);
+        firings.iter().partition(|firing| firing.series == *held);
     let ([absent], [present]) = (&absent[..], &present[..]) else {
         panic!("one firing on the omitted series and one on the present entry: {firings:?}");
     };
@@ -411,12 +421,17 @@ fn a_planted_breach_row_names_a_listed_value_and_nothing_on_a_firing_without_a_v
 }
 
 /// `load-refused` with its `missing` policy planted as `breach`, over one report of two entries: one that reads
-/// `limits` and one, on another shard and volume, that reads no refusal. The row fires once on each entry's series
-/// at that report. The firing on the first entry's series names the field, `limits` and the report. The firing on
-/// the second entry's series, which the unread value raised, names nothing: a firing takes nothing from another
-/// entry of its record.
+/// `limits`, on shard 1 and volume `vol-0a`, and one that reads no refusal, on shard 2 and volume `vol-0b`. The case
+/// runs two histories of one report each, which hold the two entries in either order. In each the row fires once
+/// on each entry's series at that report. The firing on the first entry's series names the field, `limits` and the
+/// report. The firing on the second entry's series, which the unread value raised, names nothing: a firing takes
+/// nothing from another entry of its record, whichever of the two the record holds first. Each firing is picked
+/// by its series, which the case writes out as the evaluator keys an entry: the writer host, the shard and the
+/// volume in quotes.
 #[test]
 fn a_planted_breach_row_names_nothing_for_an_unread_entry_beside_one_that_reads_a_listed_value() {
+    const LIMITS: &str = "1/1/\"vol-0a\"";
+    const UNREAD: &str = "1/2/\"vol-0b\"";
     let mut row = row(&catalog(), "load-refused");
     assert!(one_report_in(&row));
     row["missing"] = "breach".into();
@@ -425,40 +440,44 @@ fn a_planted_breach_row_names_nothing_for_an_unread_entry_beside_one_that_reads_
     let mut unread = controls::owner();
     unread.shard = Shard::new(2).unwrap();
     unread.volume = VolumeId::new("vol-0b").unwrap();
-    let both = controls::Step::Report {
-        host: 1,
-        state: Box::new(controls::host_state()),
-        entries: vec![limits, unread],
-    };
-    let (inputs, unaccepted) = controls::sealed(&[both]);
-    assert_eq!((inputs.len(), unaccepted), (1, vec![]), "one report");
-    let firings = evaluate(&row, &inputs, Deltas::ResetAware);
-    let [on_limits, on_unread] = &firings[..] else {
-        panic!("one firing on each entry's series: {firings:?}");
-    };
-    assert_ne!(on_limits.series, on_unread.series, "two entries");
-    let matched = names_its_record(&row, &inputs, on_limits);
-    assert_eq!(
-        (matched.field.as_str(), &matched.value),
-        ("entries.load_refusal", &json!("limits")),
-        "the entry that reads a listed value"
-    );
-    let Input::Record { view, .. } = &inputs[0] else {
-        panic!("a record");
-    };
-    let entries = series_of("entries.load_refusal", view);
-    let entry = entries.iter().find(|(key, _)| *key == on_unread.series);
-    let (_, entry) = entry.expect("the report carries the second firing's series");
-    let read = field(view, entry, "entries.load_refusal");
-    assert!(read.is_none_or(Value::is_null), "no refusal: {read:?}");
-    assert_eq!(on_unread.matched, None, "nothing of the other entry");
+    for entries in [vec![limits, unread], vec![unread, limits]] {
+        let both = controls::Step::Report {
+            host: 1,
+            state: Box::new(controls::host_state()),
+            entries,
+        };
+        let (inputs, unaccepted) = controls::sealed(&[both]);
+        assert_eq!((inputs.len(), unaccepted), (1, vec![]), "one report");
+        let firings = evaluate(&row, &inputs, Deltas::ResetAware);
+        assert_eq!(firings.len(), 2, "one firing on each entry: {firings:?}");
+        let on = |series: &str| {
+            let found = firings.iter().find(|firing| firing.series == series);
+            found.unwrap_or_else(|| panic!("a firing on {series}: {firings:?}"))
+        };
+        let matched = names_its_record(&row, &inputs, on(LIMITS));
+        assert_eq!(
+            (matched.field.as_str(), &matched.value),
+            ("entries.load_refusal", &json!("limits")),
+            "the entry that reads a listed value"
+        );
+        let Input::Record { view, .. } = &inputs[0] else {
+            panic!("a record");
+        };
+        let entries = view["entries"].as_array().expect("the report's entries");
+        let of_unread = |entry: &&Value| entry["shard"] == 2 && entry["volume"] == "vol-0b";
+        let entry = entries.iter().find(of_unread);
+        let read = &entry.expect("the report carries the second entry")["load_refusal"];
+        assert!(read.is_null(), "no refusal: {read:?}");
+        assert_eq!(on(UNREAD).matched, None, "nothing of the other entry");
+    }
 }
 
 /// `store-regression` with its `missing` policy planted as `breach` and a `where` planted on the record's `health`,
 /// over three reports of one writer boot: an unhealthy report whose entry reads `log`, a report outside the `where`
-/// that omits the entry, and an unhealthy report that omits it. The row fires on the first report, where it names
-/// the field, `log` and that report. The second report ends the run of the series it omits, so the third starts a
-/// second firing on the omitted entry. That series last read `log`, and the firing names nothing of that reading.
+/// that omits the entry and reads `healthy`, a value the contract lists and the `where` does not, and an unhealthy
+/// report that omits the entry. The row fires on the first report, where it names the field, `log` and that report.
+/// The second report ends the run of the series it omits, so the third starts a second firing on the omitted entry.
+/// That series last read `log`, and the firing names nothing of that reading.
 #[test]
 fn an_omitted_entry_whose_series_last_read_a_listed_value_fires_again_and_names_nothing() {
     let mut row = row(&catalog(), "store-regression");
@@ -479,7 +498,7 @@ fn an_omitted_entry_whose_series_last_read_a_listed_value_fires_again_and_names_
     let unhealthy = Some(Health::Unhealthy);
     let steps = [
         sealed_with(unhealthy, vec![entry]),
-        sealed_with(None, Vec::new()),
+        sealed_with(Some(Health::Healthy), Vec::new()),
         sealed_with(unhealthy, Vec::new()),
     ];
     let (inputs, unaccepted) = controls::sealed(&steps);
@@ -504,12 +523,15 @@ fn an_omitted_entry_whose_series_last_read_a_listed_value_fires_again_and_names_
 }
 
 /// `store-regression-reconciler` with a guard planted on the completeness flag `zones.flags.store`, over three
-/// statuses of one zone: a tick that read the store in part and reads `log`, a tick that read it in part and reads
-/// `clear`, and a whole tick that reads `log`. The row fires once, on the first status: a record the guard matches
-/// that reads a listed value is evaluated as any other record, and its firing names the field, `log` and that
-/// status. The second status, which the guard matches and whose value the row does not list, is held and leaves
-/// the run as it stands, so the third starts no second firing. The shipped row, which has no guard, ends its run on
-/// the second status and fires again on the third.
+/// statuses of one zone and one writer boot, sealed at the ticks 7, 8 and 9 under the writer's sequences 1, 2 and
+/// 3: a tick that read the store in part and reads `log`, a tick that read it in part and reads `clear`, and a
+/// whole tick that reads `regression`. The row fires once, on the first status: a record the guard matches that
+/// reads a listed value is evaluated as any other record, and its firing names the field, `log` and that status by
+/// the writer's sequence 1, which no tick of the history equals. The second status, which the guard matches and
+/// whose value the row does not list, is held and leaves the run as it stands, so the third starts no second
+/// firing. The shipped row, which has no guard, ends its run on the second status and fires again on the third:
+/// its first firing names `log` and the first status, and its second firing, inside the same writer boot and on
+/// the same series, names `regression` and the third status, sequence 3, and nothing of the first.
 #[test]
 fn a_planted_completeness_guard_evaluates_a_listed_value_and_its_firing_names_what_matched() {
     let shipped = row(&catalog(), "store-regression-reconciler");
@@ -523,9 +545,9 @@ fn a_planted_completeness_guard_evaluates_a_listed_value_and_its_firing_names_wh
         controls::Step::Status(vec![part])
     };
     let steps = [
-        status(1, StoreAlarm::Log, false),
-        status(2, StoreAlarm::Clear, false),
-        status(3, StoreAlarm::Log, true),
+        status(7, StoreAlarm::Log, false),
+        status(8, StoreAlarm::Clear, false),
+        status(9, StoreAlarm::Regression, true),
     ];
     let (inputs, unaccepted) = controls::sealed(&steps);
     assert_eq!((inputs.len(), unaccepted), (3, vec![]), "three statuses");
@@ -540,11 +562,21 @@ fn a_planted_completeness_guard_evaluates_a_listed_value_and_its_firing_names_wh
         ("zones.store.alarm", &json!("log")),
         "a guarded record that reads a listed value"
     );
+    assert_eq!(matched.reference.sequence, 1, "the sequence, not tick 7");
     let unguarded = evaluate(&shipped, &inputs, Deltas::ResetAware);
-    let on: Vec<u64> = unguarded.iter().map(|firing| firing.at_us).collect();
-    assert_eq!(
-        on,
-        [at(&inputs[0]), at(&inputs[2])],
-        "the row with no guard"
-    );
+    let [first, again] = &unguarded[..] else {
+        panic!("the row with no guard fires twice: {unguarded:?}");
+    };
+    assert_eq!(first.series, again.series, "one series");
+    let named = [(first, 0, "log", 1), (again, 2, "regression", 3)];
+    for (firing, status, label, sequence) in named {
+        assert_eq!(firing.at_us, at(&inputs[status]), "{label}");
+        let matched = names_its_record(&shipped, &inputs, firing);
+        assert_eq!(
+            (matched.value.as_str(), matched.reference.sequence),
+            (Some(label), sequence),
+            "the status the firing names"
+        );
+    }
+    assert_eq!(reference(first).boot, reference(again).boot, "one boot");
 }
