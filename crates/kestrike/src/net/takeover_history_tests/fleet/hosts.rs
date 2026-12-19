@@ -2075,6 +2075,7 @@ pub(crate) const LEFTOVER_ENDS: &str = "witness leftover-entries-ended missing";
 pub(crate) const HELD_ENDS: &str = "witness ends-under-zone-hold missing";
 pub(crate) const LEFTOVER_DROPS: &str = "witness leftover-pairs-dropped missing";
 pub(crate) const LEFTOVER_DETACHES: &str = "witness leftover-instances-detached missing";
+pub(crate) const FENCED_ENDS: &str = "witness paused-owner-attaches-fenced missing";
 pub(crate) const CYCLE_WORK: &str = "witness background-workload missing";
 pub(crate) const CYCLE_WINDOWS: &str = "witness census-reached-by-crash-windows missing";
 pub(crate) const CYCLE_ERRORS: &str = "witness device-errors-delivered missing";
@@ -3176,40 +3177,85 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         Scenario::ZonePaused => {
             let ends: BTreeSet<(u32, u64)> = zones.down_ends.iter().copied().collect();
             let leftover: BTreeSet<(u32, u64)> = zones.leftover.iter().copied().collect();
-            // The script pauses member 0, so the leftover entries are that host's, one on each shard the layout
-            // seeds it as owner of. The set comes from the run's shape and from no row of the report, so a report
-            // whose rows name another owner does not move it.
+            // The run's shape fixes the expected shard and host pairs, whichever owner the report's rows name.
             let shape = &report.config.shape;
-            let host = shape.host_of(0).map(Host::get);
-            let paused: BTreeSet<(u32, u64)> = (0..shape.shards as usize)
-                .filter_map(|at| shape.seeded(at))
-                .filter(|placement| placement.owner == 0)
-                .filter_map(|placement| Some((placement.shard.get(), host?)))
-                .collect();
-            // Each committed end has one planned `End` tick of its shard and host, and the hold held on every tick.
-            let mut planned: Vec<(u32, u64)> = (zones.end_ticks.iter())
-                .map(|&(shard, host, ..)| (shard, host))
-                .collect();
-            planned.sort_unstable();
-            let mut committed = zones.down_ends.clone();
-            committed.sort_unstable();
-            let held = !planned.is_empty()
-                && planned == committed
-                && zones.end_ticks.iter().all(|tick| tick.3);
-            let exact = !ends.is_empty()
-                && ends == leftover
-                && zones.down_ends.len() == ends.len()
-                && leftover == paused
-                && zones.leftover.len() == leftover.len();
-            let every = |count: usize| count > 0 && count == zones.leftover.len();
-            let mut witnesses = vec![
-                (zones.returned, AZ_DOWN),
-                (log.withdrawals.len() >= 3, WITHDRAWN),
-                (exact, LEFTOVER_ENDS),
-                (held, HELD_ENDS),
-                (every(zones.dropped), LEFTOVER_DROPS),
-                (every(zones.detached), LEFTOVER_DETACHES),
-            ];
+            let seeded = |member: usize, owner_only: bool| -> BTreeSet<(u32, u64)> {
+                let host = shape.host_of(member).map(Host::get);
+                (0..shape.shards as usize)
+                    .filter_map(|at| shape.seeded(at))
+                    .filter(|placement| {
+                        placement.owner == member || (!owner_only && placement.standby == member)
+                    })
+                    .filter_map(|placement| Some((placement.shard.get(), host?)))
+                    .collect()
+            };
+            let mut witnesses = vec![(zones.returned, AZ_DOWN)];
+            if log.nominations > 0 {
+                // The scenario pauses member 0. For each shard member 0 owns at boot, the witness requires exactly one
+                // `End` at or after the first nomination matching the shard and host, the first matching
+                // `ReleaseAttach` after that `End`, and no leftover entry of that shard and host.
+                let paused = seeded(0, true);
+                let rounds = |shard: u32, host: u64, mark: bool| -> Vec<u64> {
+                    use crate::failover::zone_loop::plan::Step;
+                    (recon.outcomes.iter())
+                        .filter(|row| row.advanced())
+                        .filter(|row| match row.step {
+                            Step::End {
+                                shard: of,
+                                host: at,
+                            } => !mark && (of.get(), at.get()) == (shard, host),
+                            Step::ReleaseAttach {
+                                shard: of,
+                                host: at,
+                            } => mark && (of.get(), at.get()) == (shard, host),
+                            _ => false,
+                        })
+                        .map(|row| row.round)
+                        .collect()
+                };
+                let fenced = !paused.is_empty()
+                    && paused.iter().all(|&(shard, host)| {
+                        let mut named = (log.addressed_witnesses.iter())
+                            .filter(|witness| witness.2 == shard && witness.3.owner.get() == host);
+                        let nominated = named.next().map(|witness| witness.0);
+                        let (ended, marked) =
+                            (rounds(shard, host, false), rounds(shard, host, true));
+                        let ordered = matches!(
+                            (nominated, ended.as_slice(), marked.first()),
+                            (Some(nominated), &[ended], Some(&marked))
+                                if nominated <= ended && ended < marked
+                        );
+                        ordered && !leftover.contains(&(shard, host))
+                    });
+                witnesses.push((log.withdrawals.len() >= 3, WITHDRAWN));
+                witnesses.push((fenced, FENCED_ENDS));
+            } else {
+                // At zero nominations, the expected outage leftovers are the shard and host pairs the boot layout
+                // assigns to `zones::STANDBY_LOST` as owner or standby.
+                let lost = seeded(super::zones::STANDBY_LOST, false);
+                // Each committed end requires exactly one planned `End` tick for the same shard and host.
+                let mut planned: Vec<(u32, u64)> = (zones.end_ticks.iter())
+                    .map(|&(shard, host, ..)| (shard, host))
+                    .collect();
+                planned.sort_unstable();
+                let mut committed = zones.down_ends.clone();
+                committed.sort_unstable();
+                let held = !planned.is_empty()
+                    && planned == committed
+                    && zones.end_ticks.iter().all(|tick| tick.3);
+                let exact = !ends.is_empty()
+                    && ends == leftover
+                    && zones.down_ends.len() == ends.len()
+                    && leftover == lost
+                    && zones.leftover.len() == leftover.len();
+                let every = |count: usize| count > 0 && count == zones.leftover.len();
+                witnesses.extend([
+                    (exact, LEFTOVER_ENDS),
+                    (held, HELD_ENDS),
+                    (every(zones.dropped), LEFTOVER_DROPS),
+                    (every(zones.detached), LEFTOVER_DETACHES),
+                ]);
+            }
             witnesses.extend(returned);
             witnesses
         }
@@ -5302,9 +5348,27 @@ impl<'c> Fleet<'c> {
     /// (`plan::reclaimable`). Between a replacement's flip and its first activation the record reads `E = 0` and
     /// the cell still runs the displaced volume: no reclaim is due there by the entries of either volume's record.
     /// A flip follows the write of its replacement's attach record, so the active volume's record is stored.
+    ///
+    /// For an `Ended` entry, `unwinding` defers the reclaim check while `VolumeRecord::ended_pairs` contains
+    /// `(event.host, event.seq)` and `Cell::held` contains the member corresponding to `record.owner`.
     pub(super) fn unwinding(&self) -> bool {
         use crate::failover::records::EventKind;
-        self.leftover(|_, event| event.kind == EventKind::Ended)
+        self.leftover(|at, record, volume, _, event| {
+            event.kind == EventKind::Ended && !self.held_owner_drops(at, record, volume, event)
+        })
+    }
+
+    fn held_owner_drops(
+        &self,
+        at: usize,
+        record: &ShardRecord,
+        volume: &records::VolumeRecord,
+        event: &crate::failover::records::AttachmentEvent,
+    ) -> bool {
+        let pinned = (volume.ended_pairs())
+            .any(|recorded| recorded.host == event.host && recorded.attach == event.seq);
+        let held = |member: usize| (self.cells[at].held.iter()).any(|(of, _)| *of == member);
+        pinned && self.member_of(record.owner).is_some_and(held)
     }
 
     /// Whether the record of a shard's active volume holds, at `E > 0`, a live attach of a down host outside the
@@ -5332,14 +5396,20 @@ impl<'c> Fleet<'c> {
                 host.up == Up::Down && self.round - host.stopped <= super::reconcile::LOSS_ROUNDS
             })
         };
-        self.leftover(|host, event| event.kind == EventKind::Attach && down(host))
+        self.leftover(|_, _, _, host, event| event.kind == EventKind::Attach && down(host))
     }
 
     /// Whether the record of some shard's active volume holds, at `E > 0`, a host outside the shard record's owner
-    /// and standby roles whose latest entry `reads` true.
+    /// and standby roles whose latest entry satisfies `reads`.
     fn leftover(
         &self,
-        reads: impl Fn(Host, &crate::failover::records::AttachmentEvent) -> bool,
+        reads: impl Fn(
+            usize,
+            &ShardRecord,
+            &records::VolumeRecord,
+            Host,
+            &crate::failover::records::AttachmentEvent,
+        ) -> bool,
     ) -> bool {
         (0..self.cells.len()).any(|at| {
             let record = self.record_now(at);
@@ -5353,7 +5423,7 @@ impl<'c> Fleet<'c> {
             hosts.into_iter().filter(|&host| !roles(host)).any(|host| {
                 volume
                     .latest_entry(host)
-                    .is_some_and(|(_, event)| reads(host, event))
+                    .is_some_and(|(_, event)| reads(at, &record, &volume, host, event))
             })
         })
     }

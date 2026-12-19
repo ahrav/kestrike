@@ -5,7 +5,9 @@
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::planned::REQUEST_LEN;
-use crate::failover::reconcile::{DeposedInstance, Detachable, DisplacedInstance, Relisted};
+use crate::failover::reconcile::{
+    DeposedInstance, Detachable, DisplacedInstance, Leftover, Relisted,
+};
 use crate::failover::records::{Host, Layout, VolumeId};
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::evidence::{Instance, ListedVolumeState, VolumeCondition};
@@ -84,6 +86,16 @@ pub trait VolumeSource {
     /// [`Unlisted`] when the source gave no complete listing: a page failed or was unreadable, or the source refused
     /// `zone` before any request.
     fn volumes(&mut self, zone: Zone) -> Result<Vec<ListedVolume>, Unlisted>;
+
+    /// The attachment sightings of the last [`VolumeSource::volumes`] call, where that call returned [`Unlisted`]:
+    /// for each row whose volume and attachment records it read before it refused the listing, the row's volume and
+    /// attachment entries, with a row that reads `in-use` and no attachment record as one empty entry, an attachment
+    /// whose instance cannot be read.
+    /// A sighting shows an attachment whatever the listing's completeness (SIGHTING-RESETS in `zone_loop::reclaim`).
+    /// The call takes the sightings, so a second call returns none, and a source that keeps none returns none.
+    fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
+        Vec::new()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +140,7 @@ pub enum Witness<'a> {
     Relisted(&'a Relisted),
     Displaced(DisplacedInstance<'a>),
     Deposed(DeposedInstance<'a>),
+    Leftover(&'a Leftover),
 }
 
 impl Witness<'_> {
@@ -137,6 +150,7 @@ impl Witness<'_> {
             Self::Relisted(witness) => witness.volume(),
             Self::Displaced(witness) => witness.volume(),
             Self::Deposed(witness) => witness.volume(),
+            Self::Leftover(witness) => witness.volume(),
         }
     }
 
@@ -146,6 +160,7 @@ impl Witness<'_> {
             Self::Relisted(witness) => witness.instance(),
             Self::Displaced(witness) => witness.instance(),
             Self::Deposed(witness) => witness.instance(),
+            Self::Leftover(witness) => witness.instance(),
         }
     }
 }

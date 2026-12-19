@@ -80,7 +80,11 @@ pub(super) fn cases(
             .iter()
             .find(|row| row.0 == *name)
             .map_or_else(Vec::new, |row| edits(row.1));
-        let init = if RECLAIM_ROOTED_RUNS.contains(name) { RECLAIM_INIT } else { "" };
+        let init = if RECLAIM_ROOTED_RUNS.contains(name) {
+            RECLAIM_INIT
+        } else {
+            ""
+        };
         let safety = format!(
             "{init}  val runSafety = safety and (turn == {} implies {end})\n",
             recipe.len()

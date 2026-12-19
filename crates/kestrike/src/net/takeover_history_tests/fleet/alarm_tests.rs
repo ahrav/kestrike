@@ -379,6 +379,18 @@ fn member(report: &Report) -> Verdict {
     }
 }
 
+/// The takeover fence orders the loop's read of the restart tenure between the two reads that
+/// `target-takeover-unread-by-the-loop` compares.
+fn stated(config: &Config) -> Verdict {
+    use super::handoff_faults::HandoffFault;
+    match config.scenario {
+        Scenario::HandoffFault(HandoffFault::UnreadTakeover) => {
+            Verdict::Unrun(hosts::TAKEOVER_UNREAD)
+        }
+        _ => Verdict::Pass,
+    }
+}
+
 /// Whether `report`'s credit ([`Report::credit`]) is the one its scenario states on root 1. The credit reads what
 /// [`member`] leaves out: a serving-duty exit the scenario does not script, every named verdict, and each verdict
 /// the scenario judges that is still open. A scenario's credit passes, but for seven: the foreign registrant and
@@ -397,6 +409,9 @@ fn credited(report: &Report) -> bool {
         | Scenario::RecordNamespace
         | Scenario::ReconcilerNamespace
         | Scenario::ReconcilerRegressed => credit == Verdict::Unrun(super::HOSTILE),
+        Scenario::HandoffFault(super::handoff_faults::HandoffFault::UnreadTakeover) => {
+            credit == stated(&report.config)
+        }
         _ => credit == Verdict::Pass,
     }
 }
@@ -546,7 +561,7 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
                 // The member counts only when the scenario's own outcome and witnesses hold on the same report, and
                 // when no verdict or unscripted exit moved its credit off the one the scenario states.
                 let reached = member(&report);
-                assert_eq!(reached, Verdict::Pass, "{name}: {}", report.summary());
+                assert_eq!(reached, stated(&config), "{name}: {}", report.summary());
                 assert!(credited(&report), "{name}: {}", report.summary());
                 println!("fleet: scheduled alarms-{name} root {root}: pass");
                 passed.push(verdict.clone());
@@ -575,7 +590,13 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
     let text = "the fired alarm rows differ from the scenario's expected set";
     let shipped = catalog();
     let lost = run_shared(&Config::double_loss(1)).expect("a run that ends");
-    let wider = Expected::Rows(&["host-silent", "need-fresh", "shard-silent", "volume-lost"]);
+    let wider = Expected::Rows(&[
+        "host-silent",
+        "need-fresh",
+        "owner-attach-ended",
+        "shard-silent",
+        "volume-lost",
+    ]);
     let missing = alarms::judged(&lost.alarm_log, &shipped, wider, true);
     let at = "missing [\"volume-lost\"] extra []".to_owned();
     assert_eq!(missing, Verdict::Fail(text, at));
@@ -781,9 +802,12 @@ fn the_unknown_bump_scenario_fires_unknown_recovery_write_and_its_control_fails_
 /// In the lone volume loss, the zone loop judges s3's volume lost (`volume-lost`), the owner's
 /// restart over the lost device holds at a device check, which its host's reports carry (`hold-device`), and the shard
 /// has no live owner for longer than six statuses while the flip waits for the lost volume's detach to settle
-/// (`shard-silent`). Under `HeldNoRecovery` (code 100) at s3 the held entry carries no recovery attempt and
-/// `hold-device` reads missing; under `LostListedHealthy` (code 101) at s3 the zone double lists the lost volume
-/// healthy, so `volume-lost` reads missing.
+/// (`shard-silent`). The takeover makes the fence fresh, so the flip waits one settle period after the takeover, and
+/// the new owner first reports live one report period after the flip. Root 1 records nine statuses with no live
+/// owner. Under `HeldNoRecovery` (code 100) at s3 the held entry carries no recovery
+/// attempt and `hold-device` reads missing; under `LostListedHealthy` (code 101) at s3 the zone double lists the lost
+/// volume healthy, so `volume-lost` reads missing. The legal run judged against its set without `shard-silent` reads
+/// that row extra.
 #[test]
 fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fail_them() {
     let rule = "the fired alarm rows differ from the scenario's expected set";
@@ -794,7 +818,22 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
     let unrecorded = planted_set(config, Plant::HeldNoRecovery, hosts::FAULTED);
     assert_eq!(unrecorded, "missing [\"hold-device\"] extra []");
     let listed = planted_set(config, Plant::LostListedHealthy, hosts::FAULTED);
-    assert_eq!(listed, "missing [\"volume-lost\"] extra []");
+    assert_eq!(
+        listed, "missing [\"volume-lost\"] extra []",
+        "the zone lists the lost volume healthy, so the loop replaces nothing: behind the takeover fence's End, \
+         Detach and mark of H3, H0's takeover holds on the lost device for the rest of the run, and s3 has no live \
+         owner past six statuses"
+    );
+    let report = run_shared(&config).expect("a run that ends");
+    let narrower = Expected::Rows(&["hold-device", "owner-attach-ended", "volume-lost"]);
+    let judged = alarms::judged(
+        &report.alarm_log,
+        &catalog(),
+        narrower,
+        config.scenario.repairs(),
+    );
+    let extra = "missing [] extra [\"shard-silent\"]";
+    assert_eq!(judged, Verdict::Fail(rule, extra.to_owned()));
 }
 
 /// The correlated loss fires its stated set: s3's volume is lost while s4's reads impaired, so the zone loop holds

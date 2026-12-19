@@ -247,7 +247,7 @@ const TRACED_TWINS: [(&str, usize); 4] = [
     ("mint", 3),
     ("standbys", 25),
     ("suffix", 30),
-    ("tenure", 76),
+    ("tenure", 78),
 ];
 
 /// A directed reach twin's witness holds the initial state and one state for each action of its recipe, so
@@ -306,6 +306,7 @@ fn the_judge_passes_each_directed_reach_twin_on_its_recipe_s_whole_trace_and_on_
         outside,
         [
             ("loss-guard-flip-refuses-foreign-spare-reached", false, true),
+            ("loss-guard-flip-refuses-unnamed-spare-reached", false, true),
             (
                 "tenure-mutant-reclaim-takeover-refuses-ended-holder-reached",
                 true,

@@ -60,8 +60,13 @@ pub static UNKNOWN_UNCOMMITTED: LazyLock<Vec<String>> = LazyLock::new(|| [&ISSUE
 pub static REFUSED: LazyLock<Vec<String>> = LazyLock::new(|| [
     &ISSUED[..], &acts(&[r#"nameStandby("h3")"#, "decideAny", "transferReply(1)"]), &own_restart(2),
 ].concat());
-pub static RACE: LazyLock<Vec<String>> =
-    LazyLock::new(|| [&ISSUED[..], &acts(&["fenceEnd", "fenceMark", r#"takeoverStart("h2")"#])].concat());
+pub static RACE: LazyLock<Vec<String>> = LazyLock::new(|| {
+    [
+        &ISSUED[..],
+        &acts(&["fenceEnd", "fenceMark", r#"takeoverStart("h2")"#]),
+    ]
+    .concat()
+});
 #[rustfmt::skip]
 pub static STALE_TAKEOVER: LazyLock<Vec<String>> = LazyLock::new(|| {
     let served = position("STALE_TAKEOVER", &REUSED_KEY, "restartReport2(4)");

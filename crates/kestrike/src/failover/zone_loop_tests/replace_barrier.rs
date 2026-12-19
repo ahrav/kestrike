@@ -21,7 +21,7 @@ use crate::storage::store::{
 
 use super::super::actuate::{Cell, reconciler_client, shard, stored};
 use super::super::directory::instance;
-use super::super::observe::S;
+use super::super::observe::{S, in_use};
 use super::super::turns::replace_of;
 use super::super::world::Event;
 use super::{FLIP_TICKS, Lost, flipped, lost_zone, named, record_of};
@@ -150,22 +150,18 @@ fn a_peer_binder_inside_the_flip_s_step_and_the_flip_never_both_commit() {
         );
         assert_eq!(
             recorded,
-            Ok(()),
-            "{site}: the binder's write-back lands first"
+            Err(ReconcileError::Conflict),
+            "{site}: SPARE-CLOSES-ATTACH refuses the binder ahead of its volume write"
         );
         let entry = own_events(&record_of(&cell, lost.active), third);
-        assert_eq!(
-            entry,
-            [(EventKind::Attach, Some(instance(third.get())))],
-            "{site}"
-        );
+        assert_eq!(entry, [], "{site}: the refused binder wrote no entry");
         turns_to_flip(&mut cell, &lost);
         flipped_once(&cell, &lost);
-        let live = own_events(&record_of(&cell, lost.active), third);
-        let attached = live.iter().any(|(kind, _)| *kind == EventKind::Attach);
-        assert!(
-            !attached,
-            "{site}: the flip left the binder's entry live: {live:?}"
+        let closed = own_events(&record_of(&cell, lost.active), third);
+        assert_eq!(
+            closed,
+            [],
+            "{site}: the retired record holds no entry of the binder's host"
         );
     }
 }
@@ -178,6 +174,28 @@ fn park(cell: &Cell, key: Key) {
 
 fn shard_commits(cell: &Cell) -> usize {
     cell.store().0.borrow().commit_count(&Key::Shard(shard(1)))
+}
+
+#[test]
+fn a_relisting_under_an_operator_hold_writes_the_barrier_ahead_of_a_parked_flip() {
+    let (mut cell, lost) = flip_tick();
+    park(&cell, Key::Shard(shard(1)));
+    let parked = turn(&mut cell);
+    assert_eq!(verdict(&parked), Some(Verdict::Wait(Reason::Unknown)));
+    let mut held = cell.fixture.listing.clone().unwrap();
+    held.version += 1;
+    held.zone_hold = true;
+    cell.fixture.listing = Some(held);
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    let barred = turn(&mut cell);
+    assert_eq!(verdict(&barred), None, "the hold schedules no Replace step");
+    assert_eq!(
+        cell.store().release(),
+        [Written::NotCommitted(Refusal::Condition)],
+        "the parked flip commits behind the relisting under the hold"
+    );
+    assert!(!flipped(&cell, &lost));
 }
 
 #[test]
@@ -311,11 +329,20 @@ fn a_parked_flip_commit_released_ahead_of_any_listing_commits_and_retires_the_ma
         "{released:?}"
     );
     assert!(flipped(&cell, &lost));
+    let live = own_events(&record_of(&cell, lost.active), lost.owner);
+    assert_eq!(
+        live.last(),
+        Some(&(EventKind::Attach, Some(owner))),
+        "the mark keeps the owner's entry live until the retirement"
+    );
     turn(&mut cell);
     flipped_once(&cell, &lost);
-    let marked = own_events(&record_of(&cell, lost.active), lost.owner);
-    let closed = marked.ends_with(&[(EventKind::Ended, Some(owner)), (EventKind::Detach, None)]);
-    assert!(closed, "the mark closes the owner's entry: {marked:?}");
+    let ended = own_events(&record_of(&cell, lost.active), lost.owner);
+    assert_eq!(
+        ended.last(),
+        Some(&(EventKind::Ended, Some(owner))),
+        "the retirement ends the owner's entry"
+    );
 }
 
 fn written_back(store: Shared, key: Key) -> Box<dyn FnOnce()> {
@@ -373,24 +400,130 @@ fn flip_to_refuses_a_witness_whose_shard_or_receipt_version_moved_with_no_write(
     }
 }
 
-/// A store that runs a peer's unchanged write-back of a shard record ahead of each write to that record, so the
+/// A store that runs a peer's unchanged write-back of the record at `moved` ahead of each write to `at`, so that
 /// record's version moves and its value stands.
-struct MovedShard(Shared);
+struct Moved {
+    store: Shared,
+    at: Key,
+    moved: Key,
+}
 
-impl Store for MovedShard {
+impl Moved {
+    fn at(store: &Shared, key: Key) -> Self {
+        Self {
+            store: store.clone(),
+            at: key,
+            moved: key,
+        }
+    }
+}
+
+impl Store for Moved {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        self.0.read(key)
+        self.store.read(key)
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Written {
-        if matches!(key, Key::Shard(_)) {
-            written_back(self.0.clone(), *key)();
+        if *key == self.at {
+            written_back(self.store.clone(), self.moved)();
         }
-        self.0.write(key, write)
+        self.store.write(key, write)
     }
 
     fn namespace(&self) -> Namespace {
-        self.0.namespace()
+        self.store.namespace()
+    }
+}
+
+#[test]
+fn bar_returns_conflict_where_a_peer_moves_the_shard_or_the_receipt_version_behind_its_read() {
+    for key in [Key::Shard(shard(1)), Key::Replacement(shard(1))] {
+        let (cell, _lost) = flip_tick();
+        let record: ShardRecord = stored(cell.store(), Key::Shard(shard(1)));
+        let gate = StandbyGate::qualified();
+        let store = AsReconciler(Moved::at(cell.store(), key));
+        let mut peer = Reconciler::new(Client::open(store, MemLog::default()).unwrap());
+        let (target, named) = (Target::of(&record), record.spare.unwrap());
+        let witness = peer
+            .displacement(&gate, shard(1), target, named, &[])
+            .unwrap();
+        let barred = peer.bar(&gate, &witness).map(drop);
+        assert_eq!(barred, Err(ReconcileError::Conflict), "{key:?}");
+    }
+}
+
+#[test]
+fn flip_to_refuses_a_receipt_version_that_moved_behind_its_first_receipt_read() {
+    let (cell, lost) = flip_tick();
+    let record: ShardRecord = stored(cell.store(), Key::Shard(shard(1)));
+    let gate = StandbyGate::qualified();
+    let moved = Moved {
+        store: cell.store().clone(),
+        at: Key::Volume(lost.active),
+        moved: Key::Replacement(shard(1)),
+    };
+    let client = Client::open(AsReconciler(moved), MemLog::default()).unwrap();
+    let mut peer = Reconciler::new(client);
+    let (target, named) = (Target::of(&record), record.spare.unwrap());
+    let witness = peer
+        .displacement(&gate, shard(1), target, named, &[])
+        .unwrap();
+    let receipts = |cell: &Cell| {
+        let store = cell.store().0.borrow();
+        store.commit_count(&Key::Replacement(shard(1)))
+    };
+    let before = receipts(&cell);
+    let listings = witness.emptied([SETTLE_US, 2 * SETTLE_US]);
+    let timing = Settle {
+        requested: 0,
+        settle: SETTLE_US,
+    };
+    let fence = Fence {
+        witness: &witness,
+        listings: &listings,
+        timing,
+    };
+    assert_eq!(peer.flip_to(&gate, fence), Err(ReconcileError::Conflict));
+    assert_eq!(
+        receipts(&cell),
+        before + 1,
+        "the peer's receipt write-back ran behind the flip's first receipt read"
+    );
+    assert!(!flipped(&cell, &lost), "the shard keeps its generation");
+}
+
+#[test]
+fn a_relisted_owner_beside_a_foreign_instance_takes_the_barrier_and_no_detach() {
+    for path in ["listed", "unlisted"] {
+        let (mut cell, lost) = flip_tick();
+        park(&cell, Key::Shard(shard(1)));
+        let parked = turn(&mut cell);
+        assert_eq!(verdict(&parked), Some(Verdict::Wait(Reason::Unknown)));
+        assert_eq!(cell.store().0.borrow().parked().len(), 1, "{path}");
+        let owner = instance(lost.owner.get());
+        let world = &mut cell.fixture.world;
+        world.attach(lost.active, owner);
+        world.attach(lost.active, instance(9));
+        if path == "unlisted" {
+            world.faults.unlisted.insert(lost.active);
+        }
+        let mixed = turn(&mut cell);
+        assert_eq!(
+            verdict(&mixed),
+            Some(Verdict::Alarm(Reason::Foreign)),
+            "{path}"
+        );
+        assert_eq!(
+            mixed.detaches,
+            [],
+            "{path}: a detach beside a foreign instance"
+        );
+        assert_eq!(
+            cell.store().release(),
+            [Written::NotCommitted(Refusal::Condition)],
+            "{path}: the parked flip commits behind a relisting the step read"
+        );
+        assert!(!flipped(&cell, &lost), "{path}");
     }
 }
 
@@ -451,7 +584,7 @@ fn a_record_step_whose_shard_moved_its_version_alone_behind_the_volume_write_wai
 #[test]
 fn an_enrollment_whose_shard_moved_its_version_alone_behind_the_enrollment_write_refuses_tenure() {
     let mut cell = Cell::new(6, 1);
-    let store = MovedShard(cell.store().clone());
+    let store = Moved::at(cell.store(), Key::Shard(shard(1)));
     let mut client = Client::open(store, MemLog::default()).unwrap();
     let mut enrolled = Vec::new();
     let (mut before, mut commits) = (cell.shard(1), 0);
@@ -479,6 +612,139 @@ fn an_enrollment_whose_shard_moved_its_version_alone_behind_the_enrollment_write
         pair.is_some(),
         "the enrollment write commits ahead of the refusal"
     );
+}
+
+/// The hosts of the fixture's directory that hold no event on `volume`'s record.
+fn unrecorded_hosts(cell: &Cell, volume: VolumeId) -> Vec<Host> {
+    let held = record_of(cell, volume);
+    let hosts = (1..=cell.fixture.hosts).map(host);
+    hosts
+        .filter(|&other| own_events(&held, other).is_empty())
+        .collect()
+}
+
+/// A peer's flip over two settled empty listings, on a witness whose lookup lists every host of the directory.
+fn looked_up_flip(cell: &Cell) -> Result<Flip, ReconcileError> {
+    let record: ShardRecord = stored(cell.store(), Key::Shard(shard(1)));
+    let gate = StandbyGate::qualified();
+    let mut peer = Reconciler::new(reconciler_client(cell.store()));
+    let peers: Vec<Peer> = (1..=cell.fixture.hosts)
+        .map(|n| Peer {
+            host: host(n),
+            instance: instance(n),
+        })
+        .collect();
+    let (target, named) = (Target::of(&record), record.spare.unwrap());
+    let witness = peer.displacement(&gate, shard(1), target, named, &peers)?;
+    let listings = witness.emptied([SETTLE_US, 2 * SETTLE_US]);
+    let timing = Settle {
+        requested: 0,
+        settle: SETTLE_US,
+    };
+    let fence = Fence {
+        witness: &witness,
+        listings: &listings,
+        timing,
+    };
+    peer.flip_to(&gate, fence)
+}
+
+#[test]
+fn a_flip_leaves_an_unbound_entry_that_is_no_live_attach_as_it_stands_and_commits() {
+    let (cell, lost) = flip_tick();
+    let free = unrecorded_hosts(&cell, lost.active);
+    let (ended, hidden) = (free[0], free[1]);
+    let mut other = reconciler_client(cell.store());
+    let read = other
+        .read::<VolumeRecord>(Key::Volume(lost.active))
+        .unwrap();
+    let mut planted = read.value().clone();
+    let era = planted.events[0].era;
+    let seq = planted.push(EventKind::Attach, ended, era).unwrap();
+    planted.push(EventKind::Attach, hidden, era).unwrap();
+    planted.push(EventKind::Detach, hidden, era).unwrap();
+    let read = other.replace(&read, planted).unwrap();
+    let mut planted = read.value().clone();
+    let entry = planted.events.iter_mut().find(|entry| entry.seq == seq);
+    entry.unwrap().kind = EventKind::Ended;
+    other.replace(&read, planted).unwrap();
+    let flip = looked_up_flip(&cell);
+    assert!(matches!(flip, Ok(Flip::Flipped(_))), "{flip:?}");
+    let held = record_of(&cell, lost.active);
+    assert_eq!(own_events(&held, ended), [(EventKind::Ended, None)]);
+    assert_eq!(
+        own_events(&held, hidden),
+        [(EventKind::Attach, None), (EventKind::Detach, None)]
+    );
+    let owner = instance(lost.owner.get());
+    let live = own_events(&held, lost.owner);
+    assert_eq!(
+        live,
+        [(EventKind::Attach, Some(owner))],
+        "the mark keeps the owner's entry"
+    );
+    let mut retiring = Reconciler::new(reconciler_client(cell.store()));
+    assert!(retiring.retire(shard(1), lost.active).is_ok());
+    let ended = own_events(&record_of(&cell, lost.active), lost.owner);
+    assert_eq!(
+        ended,
+        [(EventKind::Ended, Some(owner))],
+        "the retirement ends it"
+    );
+}
+
+#[test]
+fn a_flip_over_a_live_unbound_attach_whose_looked_up_instance_another_entry_binds_refuses_with_no_write()
+ {
+    let (cell, lost) = flip_tick();
+    let free = unrecorded_hosts(&cell, lost.active);
+    let (unbound, binder) = (free[0], free[1]);
+    let mut other = reconciler_client(cell.store());
+    let read = other
+        .read::<VolumeRecord>(Key::Volume(lost.active))
+        .unwrap();
+    let mut planted = read.value().clone();
+    let era = planted.events[0].era;
+    planted.push(EventKind::Attach, binder, era).unwrap();
+    planted.events.last_mut().unwrap().instance = Some(instance(unbound.get()));
+    planted.push(EventKind::Attach, unbound, era).unwrap();
+    other.replace(&read, planted).unwrap();
+    let commits = |cell: &Cell| {
+        let store = cell.store().0.borrow();
+        let keys: Vec<Key> = store.keys().copied().collect();
+        keys.iter()
+            .map(|key| store.commit_count(key))
+            .sum::<usize>()
+    };
+    let before = commits(&cell);
+    assert_eq!(looked_up_flip(&cell), Err(ReconcileError::Conflict));
+    assert_eq!(commits(&cell), before, "flip_to writes nothing");
+    assert!(!flipped(&cell, &lost));
+}
+
+#[test]
+fn a_shard_or_receipt_version_moved_alone_between_the_two_listings_drops_the_first_listing() {
+    for key in [Key::Shard(shard(1)), Key::Replacement(shard(1))] {
+        let (mut cell, lost) = flip_tick();
+        written_back(cell.store().clone(), key)();
+        let moved = cell.now_us;
+        let waited = turn(&mut cell);
+        assert_eq!(
+            verdict(&waited),
+            Some(Verdict::Wait(Reason::Settling)),
+            "{key:?}: a flip over a listing kept at the earlier version"
+        );
+        assert_eq!(waited.detaches, [], "{key:?}");
+        assert!(!flipped(&cell, &lost), "{key:?}");
+        let turns = turns_to_flip(&mut cell, &lost);
+        let flip = turns.last().unwrap();
+        assert!(
+            flip.at >= moved + SETTLE_US,
+            "{key:?}: {}",
+            flip.at.saturating_sub(moved)
+        );
+        flipped_once(&cell, &lost);
+    }
 }
 
 fn filled(cell: &Cell, volume: VolumeId, third: &mut u64) {
@@ -930,4 +1196,423 @@ fn a_hold_or_a_same_volume_takeover_behind_the_witness_s_reads_takes_no_detach()
             cell.fixture.world.breaks
         );
     }
+}
+
+/// The cause that holds shard 1's `Replace` step ahead of its fence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ahead {
+    /// `Unconfirmed`: the displaced volume reads in use.
+    Unconfirmed,
+    /// `Unhealthy`: the spare reads `warning`.
+    Unhealthy,
+    /// `Unlisted`: the spare's attachment listing fails.
+    Unlisted,
+    /// `Attacher`: a move holds the spare's attaching host.
+    Attacher,
+    /// `Budget`: the tick has zero writes and zero calls left.
+    Budget,
+}
+
+impl Ahead {
+    fn reason(self) -> Reason {
+        match self {
+            Self::Unconfirmed => Reason::Unconfirmed,
+            Self::Unhealthy => Reason::Unhealthy,
+            Self::Unlisted => Reason::Unlisted,
+            Self::Attacher => Reason::Attacher,
+            Self::Budget => Reason::Budget,
+        }
+    }
+
+    fn hold(self, cell: &mut Cell, lost: &Lost, spare: (VolumeId, Host)) {
+        use crate::failover::rollout::{Bounds, MoveId};
+        match self {
+            Self::Unconfirmed => cell.fixture.world.volume(lost.active, in_use()),
+            Self::Unhealthy => cell.fixture.world.volume(spare.0, super::warning()),
+            Self::Unlisted => {
+                cell.fixture.world.faults.unlisted.insert(spare.0);
+            }
+            Self::Attacher => {
+                let gate = StandbyGate::qualified();
+                let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+                let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
+                assert_eq!(cell.zone.open_served(&gate, bounds, deadline, 100), Ok(()));
+                let moved = vec![(spare.1, MoveId::new([7; 16]))];
+                let restored =
+                    (cell.zone).rebuild_deploy(Vec::new(), moved, Vec::new(), None, cell.now_us);
+                assert_eq!(restored, Some(Ok(())));
+            }
+            Self::Budget => {
+                let spent = cell.bounds.clone().spent();
+                (cell.bounds, cell.zone.bounds) = (spent.clone(), spent);
+            }
+        }
+    }
+}
+
+/// `parked_shard_write` parks an exact-version write of shard 1's record as read, using the version a peer's flip
+/// commit expects. The write stays unacknowledged until `release`.
+fn parked_shard_write(store: Shared) {
+    let client = Client::open(AsReconciler(ParkShard(store)), MemLog::default());
+    let mut client = client.unwrap();
+    let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+    let parked = client.replace(&read, *read.value()).map(drop);
+    assert_eq!(parked, Err(StoreError::Unknown));
+}
+
+/// With the fence's first listing retained, `ahead` holds the `Replace` step before the fence. After a shard write
+/// parks at the witness's version and the displaced owner lists again, the held step returns its own wait, sends
+/// zero detaches and keeps the shard unflipped. The parked write then reads `NotCommitted(Condition)` at its
+/// release.
+fn barred_ahead_of_the_fence(ahead: Ahead) {
+    let (mut cell, lost) = lost_zone();
+    named(&mut cell);
+    for _ in 0..FLIP_TICKS {
+        if cell.zone.fence_kept(shard(1)).is_some() {
+            break;
+        }
+        turn(&mut cell);
+    }
+    assert!(cell.zone.fence_kept(shard(1)).is_some(), "{ahead:?}");
+    let spare = cell.shard(1).spare.unwrap();
+    ahead.hold(&mut cell, &lost, spare);
+    let wait = Some(Verdict::Wait(ahead.reason()));
+    for _ in 0..4 {
+        if verdict(&turn(&mut cell)) == wait {
+            break;
+        }
+    }
+    let held = turn(&mut cell);
+    assert_eq!(verdict(&held), wait, "{ahead:?}");
+    assert!(!flipped(&cell, &lost), "{ahead:?}");
+    parked_shard_write(cell.store().clone());
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    let keys = [Key::Shard(shard(1)), Key::Replacement(shard(1))];
+    let commits = |cell: &Cell| keys.map(|key| cell.store().0.borrow().commit_count(&key));
+    let before = commits(&cell);
+    let barred = turn(&mut cell);
+    assert_eq!(verdict(&barred), wait, "{ahead:?}");
+    assert_eq!(barred.detaches, [], "{ahead:?}");
+    assert_eq!(
+        commits(&cell),
+        before.map(|count| count + 1),
+        "{ahead:?}: the barrier writes the shard record and the receipt back once each, a spent tick included"
+    );
+    assert_eq!(
+        cell.store().release(),
+        [Written::NotCommitted(Refusal::Condition)],
+        "{ahead:?}: the parked write commits behind a relisting the held step saw"
+    );
+    assert!(!flipped(&cell, &lost), "{ahead:?}");
+}
+
+/// The step waits `Unconfirmed` while the displaced volume reads in use.
+#[test]
+fn a_relisting_seen_on_an_unconfirmed_wait_writes_the_barrier() {
+    barred_ahead_of_the_fence(Ahead::Unconfirmed);
+}
+
+/// The step waits `Unhealthy` while the spare reads `warning`.
+#[test]
+fn a_relisting_seen_on_an_unhealthy_wait_writes_the_barrier() {
+    barred_ahead_of_the_fence(Ahead::Unhealthy);
+}
+
+/// The step waits `Unlisted` while the spare's attachment listing fails.
+#[test]
+fn a_relisting_seen_on_an_unlisted_wait_writes_the_barrier() {
+    barred_ahead_of_the_fence(Ahead::Unlisted);
+}
+
+/// The step waits `Attacher` while a move holds the spare's attaching host.
+#[test]
+fn a_relisting_seen_on_an_attacher_wait_writes_the_barrier() {
+    barred_ahead_of_the_fence(Ahead::Attacher);
+}
+
+/// The step waits `Budget` when the tick has zero writes and zero calls left.
+#[test]
+fn a_relisting_seen_on_a_spent_tick_writes_the_barrier() {
+    barred_ahead_of_the_fence(Ahead::Budget);
+}
+
+/// The world's row for `volume` supplies the readable instances.
+fn attached(cell: &Cell, volume: VolumeId) -> Vec<InstanceId> {
+    let rows = cell.fixture.world.volumes.iter();
+    let row = rows.clone().find(|row| row.volume == volume).unwrap();
+    let ids = row.attachments.iter().filter_map(|id| InstanceId::new(id));
+    ids.collect()
+}
+
+fn a_relisting_behind_a_committed_flip_is_detached(restarted: bool) {
+    use super::super::world::DetachFault;
+    let (mut cell, lost) = flip_tick();
+    park(&cell, Key::Shard(shard(1)));
+    let parked = turn(&mut cell);
+    assert_eq!(verdict(&parked), Some(Verdict::Wait(Reason::Unknown)));
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    if restarted {
+        let unknown = DetachFault::Unknown { detached: false };
+        cell.fixture.world.faults.detach.push_back(unknown);
+    }
+    let released = cell.store().release();
+    assert!(
+        matches!(released[..], [Written::Committed(_)]),
+        "{released:?}"
+    );
+    assert!(flipped(&cell, &lost));
+    let retired = turn(&mut cell);
+    flipped_once(&cell, &lost);
+    let mut detaches: Vec<_> = retired.detaches;
+    if restarted {
+        assert_eq!(
+            detaches,
+            [(lost.active, owner)],
+            "the first leftover detach"
+        );
+        assert!(attached(&cell, lost.active).contains(&owner));
+        cell.restart();
+    }
+    for _ in 0..SETTLE_US / (10 * S) {
+        if !attached(&cell, lost.active).contains(&owner) {
+            break;
+        }
+        let turned = turn(&mut cell);
+        detaches.extend(turned.detaches);
+    }
+    let sent = 1 + usize::from(restarted);
+    assert_eq!(detaches, vec![(lost.active, owner); sent], "{restarted}");
+    assert!(
+        !attached(&cell, lost.active).contains(&owner),
+        "{restarted}: the relisted owner stays attached to the retired volume"
+    );
+    assert_eq!(record_of(&cell, lost.active).state, VolumeState::Retired);
+    cell.clean();
+}
+
+#[test]
+fn the_reconciliation_behind_a_flip_detaches_an_owner_relisted_on_the_retired_volume() {
+    a_relisting_behind_a_committed_flip_is_detached(false);
+}
+
+#[test]
+fn a_restarted_loop_detaches_an_owner_relisted_on_the_retired_volume() {
+    a_relisting_behind_a_committed_flip_is_detached(true);
+}
+
+#[test]
+fn the_leftover_check_reads_every_shard_record_that_can_name_the_retired_volume() {
+    let (mut cell, lost) = flip_tick();
+    turn(&mut cell);
+    assert!(flipped(&cell, &lost));
+    turn(&mut cell);
+    assert_eq!(record_of(&cell, lost.active).state, VolumeState::Retired);
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.breaks.clear();
+    cell.fixture.world.check_leftover(lost.active, owner);
+    assert_eq!(
+        cell.fixture.world.breaks,
+        Vec::<String>::new(),
+        "no shard names the retired volume"
+    );
+    let other = ShardRecord {
+        shard: shard(9),
+        active: lost.active,
+        ..cell.shard(1)
+    };
+    let mut client = super::super::actuate::owner(cell.store());
+    client.create(Key::Shard(shard(9)), other).unwrap();
+    cell.fixture.world.check_leftover(lost.active, owner);
+    assert_eq!(
+        cell.fixture.world.breaks.len(),
+        1,
+        "a second shard that names the retired volume active breaks the leftover detach"
+    );
+}
+
+fn flip_tick_beside(third: Host) -> (Cell, Lost) {
+    use crate::failover::records::ERA;
+    let (mut cell, lost) = lost_zone();
+    super::super::actuate::plant_record(&cell, lost.active, |held| {
+        let seq = held.push(EventKind::Attach, third, ERA).unwrap();
+        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+        entry.unwrap().instance = Some(instance(third.get()));
+    });
+    named(&mut cell);
+    let mut kept = None;
+    for _ in 0..FLIP_TICKS {
+        kept = cell.zone.fence_kept(shard(1));
+        if kept.is_some() {
+            break;
+        }
+        turn(&mut cell);
+    }
+    let kept = kept.expect("the fence keeps a first listing");
+    while cell.now_us < kept + SETTLE_US {
+        turn(&mut cell);
+    }
+    (cell, lost)
+}
+
+#[test]
+fn the_mark_binds_the_owner_s_looked_up_instance_and_the_retirement_ends_that_entry() {
+    let (mut cell, lost) = lost_zone();
+    super::super::actuate::plant_record(&cell, lost.active, |held| {
+        let seq = held.live(lost.owner).expect("the owner's live attach");
+        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+        entry.unwrap().instance = None;
+    });
+    assert_eq!(
+        own_events(&record_of(&cell, lost.active), lost.owner),
+        [(EventKind::Attach, None)]
+    );
+    named(&mut cell);
+    let mut kept = None;
+    for _ in 0..FLIP_TICKS {
+        kept = cell.zone.fence_kept(shard(1));
+        if kept.is_some() {
+            break;
+        }
+        turn(&mut cell);
+    }
+    let kept = kept.expect("the fence keeps a first listing");
+    while cell.now_us < kept + SETTLE_US {
+        turn(&mut cell);
+    }
+    park(&cell, Key::Shard(shard(1)));
+    let parked = turn(&mut cell);
+    assert_eq!(verdict(&parked), Some(Verdict::Wait(Reason::Unknown)));
+    let owner = instance(lost.owner.get());
+    assert_eq!(
+        own_events(&record_of(&cell, lost.active), lost.owner),
+        [(EventKind::Attach, Some(owner))],
+        "the mark binds the owner's looked-up instance and keeps its entry live"
+    );
+    let released = cell.store().release();
+    assert!(
+        matches!(released[..], [Written::Committed(_)]),
+        "{released:?}"
+    );
+    assert!(flipped(&cell, &lost));
+    turn(&mut cell);
+    let retired = record_of(&cell, lost.active);
+    assert_eq!(retired.state, VolumeState::Retired);
+    assert_eq!(
+        own_events(&retired, lost.owner),
+        [(EventKind::Ended, Some(owner))],
+        "the retirement ends the owner's entry with the instance the mark bound"
+    );
+}
+
+#[test]
+fn a_designation_inside_the_flip_s_step_keeps_the_designated_host_s_entry_live() {
+    let third = host(3);
+    let (mut cell, lost) = flip_tick_beside(third);
+    assert_eq!(
+        own_events(&record_of(&cell, lost.active), third),
+        [(EventKind::Attach, Some(instance(3)))]
+    );
+    let spare = cell.shard(1).spare.unwrap().0;
+    let store = cell.store().clone();
+    let designate: Box<dyn FnOnce()> = Box::new(move || {
+        let mut client = super::super::actuate::owner(&store);
+        let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+        client
+            .designate(&read, Target::of(read.value()), third)
+            .unwrap();
+    });
+    *cell.after.borrow_mut() = Some((Key::Volume(spare), designate));
+    let refused = turn(&mut cell);
+    assert!(cell.after.borrow().is_none(), "the hook ran");
+    assert!(!flipped(&cell, &lost), "{:?}", verdict(&refused));
+    assert_eq!(cell.shard(1).standby, Some(third));
+    let own = own_events(&record_of(&cell, lost.active), third);
+    assert_eq!(
+        own,
+        [(EventKind::Attach, Some(instance(3)))],
+        "the mark keeps the entry of the standby the displaced write's read names"
+    );
+}
+
+/// Runs the named standby's `Takeover::run` of shard 1 over the store, with a reservation table that holds the
+/// owner's registration and the standby's.
+fn standby_takeover(
+    cell: &Cell,
+    lost: &Lost,
+) -> Result<crate::failover::restart::Restarted, crate::failover::takeover::Refused> {
+    use super::super::takeover_detach::{Table, local_of, take_over};
+    let registrant = crate::failover::fresh::tests::registrant;
+    let standby = lost.standby.expect("the lost zone names a standby");
+    let held = record_of(cell, lost.active);
+    let (owner_pair, standby_pair) = (
+        held.enrolled(lost.owner).expect("the owner's pair"),
+        held.enrolled(standby).expect("the standby's pair"),
+    );
+    let table = RefCell::new(Table {
+        entries: vec![
+            registrant(owner_pair, 1, true),
+            registrant(standby_pair, 2, false),
+        ],
+        rtype: 2,
+    });
+    let local = local_of(standby, lost.active, standby_pair);
+    take_over(cell, &table, (standby, standby_pair), &local)
+}
+
+#[test]
+fn a_takeover_behind_a_refused_flip_finds_the_owner_s_entry_live_and_refuses_unfenced() {
+    use crate::failover::takeover::Check;
+    let (mut cell, lost) = flip_tick();
+    let barrier = written_back(cell.store().clone(), Key::Shard(shard(1)));
+    *cell.hook.borrow_mut() = Some((Key::Shard(shard(1)), barrier));
+    let refused = turn(&mut cell);
+    assert!(cell.hook.borrow().is_none(), "the hook ran");
+    assert!(!flipped(&cell, &lost), "{:?}", verdict(&refused));
+    let owner = instance(lost.owner.get());
+    assert_eq!(
+        own_events(&record_of(&cell, lost.active), lost.owner),
+        [(EventKind::Attach, Some(owner))],
+        "the refused flip leaves the owner's entry live"
+    );
+    let takeover = standby_takeover(&cell, &lost).map(drop);
+    assert_eq!(
+        takeover.map_err(|refused| refused.check),
+        Err(Check::Unfenced)
+    );
+    assert_eq!(cell.shard(1).owner, lost.owner);
+}
+
+#[test]
+fn a_takeover_between_a_parked_flip_commit_and_the_retirement_refuses_stale() {
+    use crate::failover::takeover::Check;
+    let (mut cell, lost) = flip_tick();
+    park(&cell, Key::Shard(shard(1)));
+    let parked = turn(&mut cell);
+    assert_eq!(verdict(&parked), Some(Verdict::Wait(Reason::Unknown)));
+    cell.fixture
+        .world
+        .attach(lost.active, instance(lost.owner.get()));
+    let released = cell.store().release();
+    assert!(
+        matches!(released[..], [Written::Committed(_)]),
+        "{released:?}"
+    );
+    assert!(flipped(&cell, &lost));
+    let owner = instance(lost.owner.get());
+    assert_eq!(
+        own_events(&record_of(&cell, lost.active), lost.owner),
+        [(EventKind::Attach, Some(owner))],
+        "the owner's entry stands live on the displaced record until the retirement"
+    );
+    let takeover = standby_takeover(&cell, &lost).map(drop);
+    assert_eq!(takeover.map_err(|refused| refused.check), Err(Check::Stale));
+    turn(&mut cell);
+    flipped_once(&cell, &lost);
+    assert_eq!(
+        own_events(&record_of(&cell, lost.active), lost.owner),
+        [(EventKind::Ended, Some(owner))],
+        "the retirement ends the owner's entry"
+    );
 }

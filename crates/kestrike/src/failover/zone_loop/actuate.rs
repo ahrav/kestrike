@@ -23,13 +23,17 @@
 //!   The DIRECTORY-SCOPE release in `zone_loop::plan` runs after RETIRE-DISPLACED in `zone_loop::replace`. If the
 //!   view's shards and displaced retirements exhaust the write budget, the release waits for the next tick.
 //!   The write of a correlated hold (`plan::hold_due`) is the write budget's exception: it consumes one write if
-//!   available and proceeds even at zero. A `Replace` step that `ZoneLoop::free` admits runs on a tick whose write
+//!   available and proceeds even at zero. The loss fence's barrier (SHARD-BARRIER in `failover::reconcile`) is the
+//!   second: its write-backs of the shard record and the receipt change no field and spend no unit, two on a fence
+//!   step whose listing or survey row shows a bound instance and two more on the first step after a detach's
+//!   return, so at most four on one `Replace` step, also on a tick whose write budget is spent. A `Replace` step that `ZoneLoop::free` admits runs on a tick whose write
 //!   and call budgets are spent: one whose effect is the correlated hold, one that raises a layout or attempt
 //!   alarm ahead of its create's spend, one whose created volume's row refuses its layout (LAYOUT-LISTED in
 //!   `zone_loop::replace`), and one whose created volume's row shows a mismatch that retires, which keeps the
 //!   rejection in memory and waits `Budget` for the retirement's write (VERIFY-BEFORE-NAMING in
 //!   `zone_loop::replace`). A `Replace` step whose shard's fence `ZoneLoop::fence_overdue` reads past its deadline
-//!   also runs on such a tick, to raise its `Fence` alarm. Each write and call of such a step checks its budget.
+//!   also runs on such a tick, to raise its `Fence` alarm. Each write and call of such a step checks its budget, the
+//!   barrier's write-backs excepted.
 //! - WRITE-YIELD: a write step that was charged a write and did not advance is tried; a create step that raises its
 //!   alarm ahead of its spend is charged none. In a call whose plan holds
 //!   more write steps than `writes_per_tick`, a shard that holds a tried write step yields from its first such
@@ -191,6 +195,9 @@
 //!   When an enrolled host passes the binding check, the attach step returns `(Verdict::Advance, None)` and `designate`
 //!   names the host standby. The binding check compares the host's live entry with its directory instance, and an
 //!   entry with a matching instance or `None` passes.
+//!   When the replacement receipt records the shard's named spare as created at the generation after the shard
+//!   record's, the attach step waits `Moved` ahead of its census read (SPARE-CLOSES-ATTACH in
+//!   `failover::reconcile`).
 //! - REQUEST-RETURNED: the loop reads a request as returned at the first survey after the call that sent it. The
 //!   attach and detach calls are synchronous and a survey follows the previous `actuate` on the same loop, so a
 //!   survey time that the caller reads at the survey's entry is at or after the request's return or deadline,
@@ -213,7 +220,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Peer, Unlisted, check};
 use crate::failover::loss::{Health, Phase, Provider, Request};
-use crate::failover::reconcile::{Binding, ReconcileError, StandbyGate, bindings_hold, reservable};
+use crate::failover::reconcile::{
+    Binding, ReconcileError, StandbyGate, belongs, bindings_hold, nameable, reservable,
+};
 use crate::failover::records::{
     EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
@@ -316,7 +325,9 @@ pub enum Reason {
     /// The replacement volume's attachment listing shows another instance or a second attachment of its attaching
     /// host's instance, or, for a replacement the shard record names spare, no attachment of that instance; or the
     /// replacement's record reads retired, as after an earlier rejection.
-    /// `Foreign` also applies when a loss flip's displaced volume lists an instance outside the set bound by its record.
+    /// `Foreign` also applies when a loss flip's displaced volume lists an instance outside the set bound by its record,
+    /// and when the active volume of an owner under the takeover fence lists, at its release step, an instance
+    /// that no attach or ended entry of its record binds.
     Foreign,
     /// The receipt's attempt is above `create_attempts_max`.
     Attempts,
@@ -330,7 +341,7 @@ pub enum Reason {
     /// The replacement's attaching host reads other than live, or the directory lists it retired, or draining while
     /// it does not own the shard, or the host stands under a move outside the deploy gate at the replacement's flip.
     Attacher,
-    /// The fence reached its deadline, which uses `detach_settle_us.saturating_mul(FENCE_PERIODS)`.
+    /// The fence reached its deadline, `ZoneBounds::fence_us` (`FENCE_PERIODS × detach_settle_us`) after its start.
     Fence,
 }
 
@@ -859,7 +870,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         self.forget(view, now_us);
         let settle_us = self.bounds.config().detach_settle_us;
-        let settling = |returned: u64| surveyed_us < returned.saturating_add(settle_us);
+        let settling = |returned: u64| surveyed_us.saturating_sub(returned) < settle_us;
         (self.detached).retain(|_, sent| sent.returned_us.is_none_or(settling));
         let mut ordered: Vec<&ShardView> = view.shards.iter().collect();
         ordered.sort_by_key(|shard| shard.shard);
@@ -920,9 +931,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Step::Replace { .. } => {
                     let exhausted = budget.writes == 0 && budget.calls == 0;
                     // An overdue `Step::Replace` runs even when `budget.writes` and `budget.calls` are both zero
-                    // so it can raise the `Fence` alarm.
-                    let overdue = (records(view, shard))
-                        .is_some_and(|held| self.fence_overdue(&tick, shard, held));
+                    // so it can raise the `Fence` alarm. If the survey shows an instance that the fence's witness
+                    // binds, `Step::Replace` writes the barrier at zero budget cost.
+                    let overdue = (records(view, shard)).is_some_and(|held| {
+                        self.fence_overdue(&tick, shard, held)
+                            || self.fence_sighted(&tick, shard, held).is_some()
+                    });
                     exhausted && !self.free(view, shard) && !overdue
                 }
                 _ if writes(&step) => budget.writes == 0,
@@ -993,6 +1007,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced,
             });
         }
+        // `unplanned_barriers` handles SHARD-BARRIER for shards outside the tick's `Step::Replace` set, including
+        // shards under a hold.
+        self.unplanned_barriers(gate, &tick, steps);
+        // After the steps, `ZoneLoop::leftovers` uses the remaining calls to detach a retired displaced volume's
+        // attachments.
+        self.leftovers(gate, &mut tick, &mut budget, effects);
         // A kept refusal the provider no longer gives stands through this call's steps, since the plan gave the
         // receipt's step no unit of `replacements_inflight_max`.
         for shard in admitted {
@@ -1048,6 +1068,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             || self.alarms(view, shard)
             || refused_listing(view, shard)
             || retiring_row(view, shard)
+            || records(view, shard).is_some_and(disowned)
     }
 
     /// Whether `step` keeps one call of the tick from the `Attach` and `Detach` steps. Only a ranked `Replace` step
@@ -1068,6 +1089,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// which a replacement record that names another shard or none refuses on every tick. The step holds to the
     /// same reading: where the row passes the check and the step's own listing omits the instance, the step
     /// waits `Moved` and sends no request (`ZoneLoop::replace`).
+    /// A created receipt also reserves one call for `ZoneLoop::promote` to request detaches when `complete_loss`
+    /// admits the loss, the volume appears as available, the rejected set excludes the volume, its record reads
+    /// `unused` for the host of its attach event, `replace::admits` admits that host, the shard record names the
+    /// volume spare under that host, and `Moves::holds` is false for that host. When the host is moving, `promote`
+    /// returns `Wait(Attacher)` before requesting any detaches, and the `Attach` and `Detach` steps use the call.
+    /// A step whose survey records already show its witness's refusal (`disowned`) is `Self::free` and keeps none.
     fn calls(&self, view: &ZoneView, step: &Step, provider: &impl Provider) -> bool {
         let shard = step.shard();
         if self.replace_call(view, step).is_none() || self.free(view, shard) {
@@ -1095,8 +1122,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let kept = !self.rejected.contains_key(&made);
                 let requests = held.record.spare.is_none();
                 let landed = landed(view, held, made) == Some(true);
-                let named = (held.record.spare)
-                    .is_some_and(|(spare, host)| spare == made && attacher == Some(host));
+                let named = (held.record.spare).is_some_and(|(spare, host)| {
+                    spare == made && attacher == Some(host) && !self.moving().holds(host)
+                });
                 admitted && available && live && kept && ((requests && !landed) || named)
             }
         }
@@ -1551,6 +1579,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// with no pending receipt. A shard that `view` omits, or lists with no records, keeps that time.
     /// `forget` drops a witnessless owed abandon when the survey reads the record of the entry's volume short of
     /// retired.
+    /// `forget` drops a shard's fence when the survey's records of the shard hold another active volume or another
+    /// receipt attempt than its witness, and when the directory omits the shard. Where those records name another
+    /// active volume in the fence's place, it queues the retirement of the fence's displaced volume; a directory
+    /// that omits the shard queues none.
     fn forget(&mut self, view: &ZoneView, now_us: u64) {
         let read = || {
             (view.shards.iter())
@@ -1600,8 +1632,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         );
         (self.called)
             .retain(|shard, _| records(view, *shard).is_none_or(|held| pending(held).is_some()));
+        let displaced = &mut self.displaced;
         (self.fences).retain(|shard, fencing| match records(view, *shard) {
-            Some(held) => fencing.stands(held),
+            Some(held) => {
+                // A survey that reads another active volume in the fence's place owes the displaced volume's
+                // retirement, whichever reconciler wrote the flip (RETIRE-DISPLACED in `zone_loop::replace`).
+                if let Some(volume) = fencing.superseded(held) {
+                    displaced.entry((*shard, volume)).or_insert(None);
+                }
+                fencing.stands(held)
+            }
             None => listed.contains(shard),
         });
         self.owed
@@ -1852,6 +1892,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if Target::of(&tenure) != target || tenure.active != volume || !shared {
             return (Verdict::Wait(Reason::Moved), None);
         }
+        match self.reconciler.spare_pending(&tenure) {
+            Ok(false) => {}
+            Ok(true) => return (Verdict::Wait(Reason::Moved), None),
+            Err(error) => return (self.failed(error), None),
+        }
         if let Err(verdict) = self.slot(shard, host, target) {
             return (verdict, None);
         }
@@ -1957,4 +2002,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(error) => self.failed(error),
         }
     }
+}
+
+/// Whether the survey's records of a shard already show the refusal of its flip's witness (FLIP-ENTRY in
+/// `zone_loop::replace`): the shard record names as spare the volume its receipt records as created, and that
+/// volume's record names another shard or none, or the active volume's record names another shard. The witness
+/// refuses `ForeignVolume` there ahead of every detach, call and write, so the step keeps no call of the tick
+/// (`ZoneLoop::calls`) and runs on a tick whose budgets are spent (`ZoneLoop::free`). Its own reads still judge a
+/// record that changed behind the survey.
+fn disowned(held: &ShardRecords) -> bool {
+    let shard = held.record.shard;
+    let Some(Phase::Created(made)) = pending(held).map(|receipt| receipt.phase) else {
+        return false;
+    };
+    let named = held.record.spare.is_some_and(|(spare, _)| spare == made);
+    let spare = (held.spare.as_ref()).filter(|spare| spare.volume == made);
+    let unowned = spare.is_some_and(|spare| belongs(spare, shard).is_err());
+    named && (unowned || nameable(&held.active, shard).is_err())
 }

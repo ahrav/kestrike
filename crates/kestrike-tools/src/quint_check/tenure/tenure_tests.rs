@@ -1,5 +1,6 @@
 //! The tenure recording identifies the model by its Git blob.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
@@ -16,7 +17,7 @@ use crate::measure::sha256::hex;
 use crate::paths::tests::Scratch;
 use crate::quint_check::case_tests::{array, fields, object, pairs, text, texts};
 use crate::quint_check::recorded_tests::{
-    self, blobs, changed_copy, frozen_modules_hold, other_blob, rows,
+    self, blobs, changed_copy, frozen_modules_hold, noticed, other_blob, rows,
 };
 use crate::quint_check::standbys::reduce::{Names, entries, prune};
 use crate::quint_check::{Case, DISPATCH, InputTexts, Refusal};
@@ -50,39 +51,32 @@ fn source() -> PathBuf {
 static TREE: LazyLock<String> =
     LazyLock::new(|| newlines(fs::read_to_string(source().join("tenure.qnt")).unwrap()));
 
-fn model_gate(document: &str, source: &Path) -> bool {
+fn model_gate(document: &str, source: &Path, say: &dyn Fn(&str)) -> bool {
     let recorded = blobs(document).unwrap();
     let recorded = &recorded.iter().find(|(path, _)| path == MODEL).unwrap().1;
     let other = other_blob(&source.join("tenure.qnt"), recorded);
     if let Some(tree) = &other {
-        let notice = format!("{MODEL} is blob {tree}, recorded {recorded}");
-        writeln!(
-            std::io::stderr(),
-            "{notice}: passed over are the digest of the model's copy, the prune rows that read it and \
-             the refused inputs rows that read it"
-        )
-        .unwrap();
+        say(&format!(
+            "{MODEL} is blob {tree}, recorded {recorded}: passed over are the digest of the model's \
+             copy, the prune rows that read it and the refused inputs rows that read it"
+        ));
     }
     other.is_none()
 }
 
-static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| model_gate(RECORDED, &source()));
+static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| model_gate(RECORDED, &source(), &noticed));
 
-fn passes_over(same: bool, case: &str, what: &str, row: &Value) -> bool {
+fn passes_over(same: bool, case: &str, what: &str, row: &Value, say: &dyn Fn(&str)) -> bool {
     if same {
         return false;
     }
     let row = crate::python::repr(row);
-    writeln!(
-        std::io::stderr(),
-        "{case}: passed over {what} of the row {row}"
-    )
-    .unwrap();
+    say(&format!("{case}: passed over {what} of the row {row}"));
     true
 }
 
 fn passed_over(case: &str, what: &str, row: &Value) -> bool {
-    passes_over(*RECORDED_MODEL, case, what, row)
+    passes_over(*RECORDED_MODEL, case, what, row, &noticed)
 }
 
 fn field<'v>(row: &'v Value, key: &str) -> &'v Value {
@@ -252,9 +246,9 @@ fn the_tenure_cases_equal_their_rows() {
     )
     .unwrap();
     assert_eq!(ALL[133..141], arm);
-    assert_eq!(ALL[196..412], reclaim);
-    assert_eq!(ALL[412..484], handoff);
-    let own: Vec<Case> = [&ALL[..133], &ALL[141..196], &ALL[484..]].concat();
+    assert_eq!(ALL[196..420], reclaim);
+    assert_eq!(ALL[420..492], handoff);
+    let own: Vec<Case> = [&ALL[..133], &ALL[141..196], &ALL[492..]].concat();
     let recorded: Vec<Case> = member("cases")
         .iter()
         .map(|row| {
@@ -300,7 +294,7 @@ fn every_tenure_case_gives_its_recorded_argv_and_texts() {
         .collect();
     assert_eq!(
         (row_names(&rows), read.len()),
-        (read.iter().map(|n| n.to_string()).collect(), 484)
+        (read.iter().map(|n| n.to_string()).collect(), 492)
     );
     for row in &rows {
         let [name, recorded] = array(row) else {
@@ -472,7 +466,7 @@ fn a_missing_run_mutation_mutant_or_action_is_refused_with_no_case() {
         refusal(&cut, &RUN_MUTATIONS, &MUTANTS),
         "tenure-run-takeoverLosesToRestart-ignores-e: its recipe holds no action reply(3)"
     );
-    assert_eq!(cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS).unwrap().len(), 485);
+    assert_eq!(cases(&*RUNS, &RUN_MUTATIONS, &MUTANTS).unwrap().len(), 493);
 }
 
 fn emptied(name: &str) -> Vec<ModelMutant> {
@@ -754,8 +748,14 @@ fn equal_model_blobs_hold_a_row_to_its_model_digest_and_other_blobs_pass_it_over
         row_holds(&case, &wrong(&row, "case.qnt"), &changed.0, same),
         Err("stray: case.qnt differs from its recorded digest".into())
     );
-    let skipped = |same| passes_over(same, "control", "the digest", &Value::Null);
+    let said = RefCell::new(Vec::new());
+    let say = |line: &str| said.borrow_mut().push(line.to_owned());
+    let skipped = |same| passes_over(same, "control", "the digest", &Value::Null, &say);
     assert_eq!((skipped(true), skipped(false)), (false, true));
+    assert_eq!(
+        said.take(),
+        ["control: passed over the digest of the row None"]
+    );
 }
 
 #[test]
@@ -798,14 +798,45 @@ fn the_model_gate_reads_true_on_the_recorded_model_and_false_on_a_changed_copy()
     let recorded = &recorded.iter().find(|(path, _)| path == MODEL).unwrap().1;
     let holds = blob_id::<sha1::Sha1>(tree.as_bytes()) == *recorded;
     assert_eq!(
-        (*RECORDED_MODEL, model_gate(RECORDED, &source())),
+        (*RECORDED_MODEL, model_gate(RECORDED, &source(), &noticed)),
         (holds, holds)
     );
     let changed = changed_copy(&tree, recorded);
     let copy = made_source("tenure-gate", &changed);
-    assert!(!model_gate(RECORDED, &copy.0));
+    let said = RefCell::new(Vec::new());
+    let say = |line: &str| said.borrow_mut().push(line.to_owned());
+    assert!(!model_gate(RECORDED, &copy.0, &say));
     let other = blob_id::<sha1::Sha1>(changed.as_bytes());
     let document = RECORDED.replacen(recorded.as_str(), &other, 1);
-    assert!(model_gate(&document, &copy.0));
-    assert!(!model_gate(&document, &source()));
+    assert!(model_gate(&document, &copy.0, &say));
+    assert!(!model_gate(&document, &source(), &say));
+    let notice = |tree: &str, recorded: &str| {
+        format!(
+            "{MODEL} is blob {tree}, recorded {recorded}: passed over are the digest of the model's \
+             copy, the prune rows that read it and the refused inputs rows that read it"
+        )
+    };
+    let tree = blob_id::<sha1::Sha1>(tree.as_bytes());
+    assert_eq!(
+        said.take(),
+        [notice(&other, recorded), notice(&tree, &other)]
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_cases_of_tenure_leave_the_standard_error_of_their_process_empty() {
+    use crate::restart::case_id;
+    const NAME: &str = "the_cases_of_tenure_leave_the_standard_error_of_their_process_empty";
+    let notices = [
+        "equal_model_blobs_hold_a_row_to_its_model_digest_and_other_blobs_pass_it_over",
+        "the_model_gate_reads_true_on_the_recorded_model_and_false_on_a_changed_copy",
+    ]
+    .map(|name| case_id(module_path!(), name));
+    let cases: Vec<&str> = notices.iter().map(String::as_str).collect();
+    crate::restart::quiet(
+        &case_id(module_path!(), ""),
+        &case_id(module_path!(), NAME),
+        &cases,
+    );
 }

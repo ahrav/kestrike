@@ -228,7 +228,7 @@
       "inputs": [
         [
           "standbys.qnt",
-          "74ad07018e26958b31df73d4406f7aca6eef547cf9d4c777e2cf04f42e40c8f2"
+          "6e75b2a87266cbb0ee2a7b85c00784e8446f594a5be3ad083fa8a3fd195d49ea"
         ],
         [
           "case.qnt",
@@ -268,7 +268,7 @@
       "inputs": [
         [
           "tenure.qnt",
-          "e4943ad30db15883ca82cb53cddda1e1fc5ec4785f53d8d7c4cc7ede02dc66e1"
+          "991ce7b02881ed635fc7288f13dd70edd9a5179cd82fa78121c16dbb5a731591"
         ],
         [
           "case.qnt",
@@ -622,7 +622,7 @@
         "safety",
         "spareReadUnheld"
       ],
-      "sha256": "17df4a6c3b0b07a61f49311684d2dee121a7b2df559d242be0ca7279f6acab8a"
+      "sha256": "afa85d76220221784774de3818b78fd7b69b1313ac8acfc3f7520b405952198f"
     },
     "marklog.qnt": {
       "properties": [
@@ -814,7 +814,7 @@
     },
     "standbys.qnt": {
       "properties": [],
-      "sha256": "74ad07018e26958b31df73d4406f7aca6eef547cf9d4c777e2cf04f42e40c8f2"
+      "sha256": "6e75b2a87266cbb0ee2a7b85c00784e8446f594a5be3ad083fa8a3fd195d49ea"
     },
     "suffix.qnt": {
       "properties": [
@@ -840,7 +840,7 @@
     },
     "tenure.qnt": {
       "properties": [],
-      "sha256": "e4943ad30db15883ca82cb53cddda1e1fc5ec4785f53d8d7c4cc7ede02dc66e1"
+      "sha256": "991ce7b02881ed635fc7288f13dd70edd9a5179cd82fa78121c16dbb5a731591"
     },
     "visit.qnt": {
       "properties": [
@@ -894,13 +894,13 @@
   "recorded": {
     "again": {
       "blobs": {
-        "quint/tenure.qnt": "03150927314b8aeb8b6de2b88f12c8c063c784e4"
+        "quint/tenure.qnt": "7339332bab7c50bf4b069e2927175453fed0197a"
       },
       "changed": [
         "quint/tenure_fixtures.py"
       ],
       "command": "the frozen runner and verifier of the head's commit over quint/tenure.qnt and the 23 traces of commit, with quint/tenure_fixtures.py written from the lines of crates/kestrike-tools/tests/tenure_fixtures_program_recorded.json: the runner's input texts of tenure-replay and the verifier's properties of tenure.qnt",
-      "commit": "7ab655522c7e7a3160f81f484bc114a6ea113647",
+      "commit": "238fcde27c5899b05b180f89d83d75b48062ef71",
       "paths": [
         "crates/kestrike/src/failover/tenure_replay_fixtures",
         "quint/tenure.qnt",
@@ -913,6 +913,7 @@
     },
     "command": "python3 -I -B $VIEW $RUNNER",
     "commit": "89124748728a9a149164b043544583082d89f2f3",
+    "note": "The rows are the record of this commit, or of the overlay for the models over.properties names. The model of the loss family changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe. Its row holds the SHA-256 of that file, taken at the merge of f19551dc1f21f01738683026905e0693253f25dc into 24adaa552169760ebffdb1fc588f206ff592b971, and its properties as this commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the new model as well.",
     "over": {
       "changed": [
         "quint/watermark.qnt"

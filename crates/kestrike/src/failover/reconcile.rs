@@ -31,9 +31,10 @@
 //! - END-RECORDED-FIRST: the end write precedes every other effect on the attach it ends. [`Reconciler::end_attach`]
 //!   ends only an attach of a host the shard record names neither owner nor standby at `E > 0`, keeps its pair
 //!   recorded, and rereads the shard record, reporting a designation that committed after a read made before the end.
-//!   [`Reconciler::end_deposed`] is the one end of an owner: it ends the attach of the owner its [`Deposition`]
-//!   names while both shard reads name the witness's `(g, owner, E)`, standby and active volume, ahead of the
-//!   takeover fence's detach and mark (TAKEOVER-FENCE).
+//!   [`Reconciler::end_deposed`] ends the attach of the owner its [`Deposition`] names while both shard reads name
+//!   the witness's `(g, owner, E)`, standby and active volume, ahead of the takeover fence's detach and mark
+//!   (TAKEOVER-FENCE). The loss flip's mark (FLIP-MARK) is the other end of an owner: it ends the displaced
+//!   owner's entry in the flip's displaced write, behind the fence's detach and its two settled listings.
 //!   The owner drops the pair only after a Report shows its key absent ([`VolumeRecord::dropped`]), under the fence
 //!   the record holds; the record's successor rule admits that drop because the prior record holds the entry ended.
 //! - END-BINDS: every entry an end leaves ended names an instance, the one its detach witness and its gone mark are
@@ -92,6 +93,27 @@
 //!   pair for its live attach, so the named standby's takeover finds its pair, and only at the `(g, owner, E)` of a
 //!   census slot [`Reconciler::reserve`] wrote or read, so the designations of every reconciler stay under the AZ's
 //!   cap (`failover::standbys`, POPULATION-CAP).
+//! - SPARE-CLOSES-ATTACH: a named spare that the shard's replacement receipt records as created, at the generation
+//!   after the shard record's, closes the active volume to new attach entries and attach requests within one
+//!   loop's steps; across loops, the barrier on the shard record's version that the fence across loops builds
+//!   closes it. [`Reconciler::record_standby`] reads the volume record, then the shard record, then the replacement
+//!   receipt if the shard names a spare. For a named spare whose receipt records it as created at the generation
+//!   after the shard record's (`Reconciler::spare_pending`), `record_standby` returns [`ReconcileError::Conflict`]
+//!   before writing; a receipt at any other generation names no flip of the tenure and closes nothing. The zone
+//!   loop's `Attach` step waits `Moved` with no request while `spare_pending` observes that condition in the
+//!   shard record and the receipt. A step of another loop that read the records before the naming can still send
+//!   its attach request behind the naming, which the fence of this loop does not see. The receipt leaves the
+//!   created phase only after a write of the shard record (SUPERSESSION-FENCE, RETIRED-IS-FINAL), so the condition
+//!   holds from the fenced flip's shard read to its exact-version shard write. The fenced flip writes the displaced
+//!   volume's record by exact version between the shard read and the shard write. An attach entry that reads the
+//!   displaced volume before the flip writes its record either commits first or loses its version condition. If
+//!   the entry commits first, the fence's witness includes it or the flip fails. If `record_standby` reads the
+//!   displaced volume after the flip's volume write, it returns [`ReconcileError::Conflict`].
+//!   `Reconciler::end_attach_bound` reads no receipt, so it can still give an attach or ended entry that binds no
+//!   instance its directory instance behind the flip's write of the displaced record. The entries of the fence's
+//!   witness are therefore the displaced record's entries at the flip's shard write (FLIP-FENCE), except for such a
+//!   binding, whose instance is the one the witness looked up for the entry's host (`Displacement::looked_up`,
+//!   ONE-IDENTITY in `zone_loop::directory`).
 //! - LISTED-SPARE: the caller flips only to a spare whose control-plane attachment listing holds its standby's
 //!   instance alone ([`check`] against that instance), and retires a spare whose listing shows another attachment
 //!   with [`Reconciler::retire_spare`].
@@ -103,9 +125,10 @@
 //!   the shard record names the volume spare, and both retirement steps make it where the volume record names the
 //!   step's shard (RETIRE-UNDER-NAMED-SHARD), which also clears a spare a racing write left naming it.
 //! - ACTIVATION-FENCE: `Reconciler::flip` and [`Reconciler::flip_for`] raise the spare's volume version before
-//!   they activate the spare, by the write that names the shard on its record, and
+//!   they activate the spare, by an exact-version write that stores the record as they read it, and
 //!   both retirement steps read the volume record before the shard record, so a retired-state write conditioned on a
 //!   read from before the flip fails, and one conditioned on a later read follows a shard read that shows the flip.
+//!   The write changes no field, so a flip that fails behind it leaves the spare's record at the value it read.
 //! - SUPERSESSION-FENCE: a receipt of an earlier replacement that records a volume short of retired is superseded
 //!   only while the shard record names that volume. To supersede a receipt whose recorded volume its shard read names,
 //!   [`Reconciler::replacement`] reads the shard record, then the receipt, writes the unchanged shard record back over
@@ -136,16 +159,22 @@
 //!   shard its receipt names on the volume record it creates, and its retry names that shard on a stored record
 //!   that lacks one and is otherwise the record it creates. Both hold under a receipt that reads issued. Under a
 //!   receipt that records its created volume the create returns that volume's record as stored and names nothing,
-//!   so a record whose create finished without a shard holds none until a flip names it.
-//!   `Reconciler::flip` and [`Reconciler::flip_for`] name
-//!   the shard of the shard record they read on the two volumes that read names: the spare they activate, in the
-//!   write that raises its version (ACTIVATION-FENCE), and the active volume they displace, in the write that
-//!   leaves it active (ONE-TENURE-PER-VOLUME). [`Reconciler::provision`] takes no shard and leaves the record's
+//!   so a record whose create finished without a shard holds none, and no later step names one on it. Where
+//!   `Layout::check_listed` refuses that record's layout against the capacity and layout tag that
+//!   `Provider::read_volume` gives for its volume, `Reconciler::create_replacement` returns
+//!   [`ReconcileError::Layout`] in place of the record, and [`ReconcileError::Unlisted`] where that read fails.
+//!   `Reconciler::flip` and [`Reconciler::flip_for`] name the shard of the shard record they read on one volume
+//!   that read names, the active volume they displace, in the write that leaves it active
+//!   (ONE-TENURE-PER-VOLUME). They refuse [`ReconcileError::ForeignVolume`], before any write, for a spare whose
+//!   record names another shard or none and for a displaced volume whose record names another shard
+//!   (NAME-UNDER-NAMED-SHARD), so the spare they activate names that shard before the flip, and their write of its
+//!   record stores it as they read it (ACTIVATION-FENCE).
+//!   [`Reconciler::provision`] takes no shard and leaves the record's
 //!   unset, so a shard's first volume takes its shard from the flip that displaces it. `provision` takes only the
 //!   record it creates: over a record that a create under a receipt named it refuses [`ReconcileError::Conflict`]
 //!   on every repeat, and that create's retry takes the record as its own. A record keeps the shard it
-//!   names (SUCCESSOR-RULES of [`records`](crate::failover::records)), and a flip names its shard only on a record
-//!   that names that shard or none (NAME-UNDER-NAMED-SHARD).
+//!   names (SUCCESSOR-RULES of [`records`](crate::failover::records)), and a flip names its shard only on the
+//!   record of the volume it displaces, which names that shard or none (NAME-UNDER-NAMED-SHARD).
 //!   Every step judges its volume against the record of the shard its caller names.
 //! - RETIRE-UNDER-NAMED-SHARD: a retirement step writes for a volume that its shard read names in no role only
 //!   where the volume record names the shard the step was given. [`Reconciler::retire`] holds every write it makes
@@ -154,10 +183,10 @@
 //!   volume read it already made, after the `Named` check of its shard read and before any write, and refuses
 //!   [`ReconcileError::ForeignVolume`] for a record that names another shard and for a record that names none. A
 //!   record names none for a shard's first volume until a flip displaces it, and for a replacement whose receipt
-//!   read `Created` before any write named it until the flip that activates it (SHARD-FROM-RECORDS); such a
-//!   volume retires through none of these writes, and no receipt stands in for the name. A flip names its shard on
-//!   the spare it activates, so the record of a volume that a flip made active names the shard that names it
-//!   active, and a step given another shard writes no retired state for it. The removal of a spare the shard
+//!   read `Created` before any write named it, which no later step names (SHARD-FROM-RECORDS); such a
+//!   volume retires through none of these writes, and no receipt stands in for the name. A flip activates only a
+//!   spare whose record names its shard, so the record of a volume that a flip made active names the shard that
+//!   names it active, and a step given another shard writes no retired state for it. The removal of a spare the shard
 //!   record names (the second case of `retire_spare`) returns [`ReconcileError::ForeignVolume`] before any write
 //!   unless the volume record names the step's shard (ACTIVE-NOT-RETIRED).
 //! - ACTIVE-NOT-RETIRED: the reconciler writes a volume's retired state only while every shard record names
@@ -174,8 +203,8 @@
 //!   Otherwise the removal's shard write, which precedes the retired-state write, and the flip's shard write
 //!   condition on one shard version. At most one of the two exact-version shard writes can commit.
 //!   For each other shard, the step's evidence is the shard name on the volume record.
-//!   A flip writes its shard's name on the spare it activates and refuses a spare whose record names another
-//!   shard (NAME-UNDER-NAMED-SHARD), and a record keeps the shard it names.
+//!   A flip activates only a spare whose record names its shard, and names its shard on no spare
+//!   (NAME-UNDER-NAMED-SHARD), and a record keeps the shard it names.
 //!   If a flip activated a volume whose record names the step's shard, the flip belonged to that shard.
 //!   A shard's first volume can have its shard unset while the shard record names the volume active
 //!   (SHARD-FROM-RECORDS).
@@ -185,19 +214,16 @@
 //!   The spare slot of the step's shard is weaker evidence than the name on the volume record.
 //!   [`Reconciler::add_spare`] writes the slot for a volume record that names the shard.
 //!   A writer of the shard record that skips the volume read can write the slot over another shard's first volume.
-//!   The invariant rests on three premises about the other writers.
+//!   The invariant rests on two premises about the other writers.
 //!   The caller of [`Reconciler::create_shard`] supplies a newly provisioned active volume
 //!   (ONE-TENURE-PER-VOLUME).
 //!   The caller of [`Reconciler::supersede`] keeps the successor volume exclusive to its shard.
 //!   The absence read of `supersede` establishes that the successor volume ID is free at the time of the read.
-//!   [`Reconciler::add_spare`] wrote every spare slot.
-//!   A flip names its shard on a spare whose record has its shard unset, in its first write, and that write
-//!   stands when a later request of the same flip fails.
-//!   For a slot from another writer that names another shard's first volume, `retire_spare` returns
-//!   `ForeignVolume` while the volume record's shard is unset. The flip's first write satisfies the shard-name
-//!   check.
-//!   If the flip fails after naming the volume and the slot still names it as a spare, `retire_spare` can
-//!   remove and retire the volume under the slot's shard.
+//!   A spare slot needs no premise about its writer. Where a slot that a writer other than
+//!   [`Reconciler::add_spare`] wrote names another shard's first volume, the volume record's shard is unset:
+//!   `retire_spare` returns `ForeignVolume` for it, and a flip of the slot's shard returns `ForeignVolume` before
+//!   any write and names no shard on it (NAME-UNDER-NAMED-SHARD). So no step of the slot's shard gives that record
+//!   the name that the removal's check reads, whether the flip is refused, fails or is repeated.
 //! - RETIRE-AFTER-ISSUED-CREATE: a retirement step writes the retired state of a volume that its shard read names
 //!   in no role, and whose record reads short of active, only after a read of the shard's replacement receipt
 //!   that does not read issued. A create under a receipt stores its volume record before the receipt records the
@@ -236,13 +262,17 @@
 //!   call of this step names a volume spare that another shard's create made, or that another shard's flip
 //!   activated or displaced, and none names another shard's first volume.
 //!   `Reconciler::flip` and [`Reconciler::flip_for`] read the record of the spare they activate and the record
-//!   of the active volume they displace before their first write, and refuse `ForeignVolume` when either names
-//!   another shard. A record that names none passes, and the flip names its shard on it (SHARD-FROM-RECORDS): a
-//!   spare that the shard record already names, and the shard's first volume. Where two shard records name one
-//!   such spare, the flip whose exact-version write first names its shard on the volume record goes on, and the
-//!   other flip refuses once it reads that name: at its own read of the record, or at its retry after its write
-//!   lost the version condition. A volume whose record names a shard is therefore named spare, activated and
-//!   displaced by these steps under that shard alone.
+//!   of the active volume they displace before their first write. They refuse `ForeignVolume` when the spare's
+//!   record names another shard or none, as `add_spare` refuses the volume it would name, and when the displaced
+//!   volume's record names another shard. A flip therefore names its shard only on a spare whose record already
+//!   names it: its write of the spare's record stores the value it read, so a flip that fails behind that write, by
+//!   a hold, a moved shard record or a lost reply, leaves no name that the spare's record lacked. A spare that a
+//!   shard record names and whose record names no shard is activated by no flip. The displaced volume's record may
+//!   name none, as the shard's first volume does, and the flip names its shard on it (SHARD-FROM-RECORDS); that
+//!   volume is the one the flip's own shard read names active. Where two shard records name one spare, the flip of
+//!   the shard that the spare's record names goes on, and the other shard's flip refuses at its read of the
+//!   record. A volume whose record names a shard is therefore named spare, activated and displaced by these steps
+//!   under that shard alone.
 //!   [`Reconciler::create_shard`] still names its active volume on its caller's word (ONE-TENURE-PER-VOLUME).
 //! - FLIP-ONCE-PER-TENURE: `Reconciler::flip` flips the shard from the `(g, owner, E)` its caller names, and
 //!   [`Reconciler::flip_for`] writes each flip over a read its request admits, rereading after a lost version
@@ -419,6 +449,43 @@ impl Relisted {
     }
 }
 
+/// LEFTOVER-DETACH: an attachment of a displaced volume that remains after the loss flip. One read of the volume
+/// record showed it retired, naming `shard`, with `host`'s entry `seq` bound to `instance`. A subsequent read of
+/// `shard`'s record showed `volume` outside the shard's active and spare slots. If `instance` relists on `volume`
+/// after the fence's listings, graceful detach uses the witness to detach the listed attachment after the flip. A
+/// retired record stays retired and outside every shard's slots, so the two reads hold for every later step that
+/// takes the witness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Leftover {
+    shard: Shard,
+    volume: VolumeId,
+    host: Host,
+    seq: u32,
+    instance: InstanceId,
+}
+
+impl Leftover {
+    pub fn shard(&self) -> Shard {
+        self.shard
+    }
+
+    pub fn volume(&self) -> VolumeId {
+        self.volume
+    }
+
+    pub fn host(&self) -> Host {
+        self.host
+    }
+
+    pub fn seq(&self) -> u32 {
+        self.seq
+    }
+
+    pub fn instance(&self) -> InstanceId {
+        self.instance
+    }
+}
+
 /// A volume record entry as its `AttachmentEvent`'s `(host, seq, instance)`.
 pub type BoundEntry = (Host, u32, Option<InstanceId>);
 
@@ -433,7 +500,10 @@ pub struct Displacement {
     spare: (VolumeId, Host),
     entries: Vec<BoundEntry>,
     looked_up: Vec<(Host, u32, InstanceId)>,
+    /// The version of the shard record read this witness was made from, or the version the barrier's write-back
+    /// of that record committed ([`Reconciler::bar`]).
     shard_version: Version,
+    /// The version of the replacement receipt, by the same rule.
     receipt_version: Version,
 }
 
@@ -655,6 +725,31 @@ fn omits(listing: &[String], instance: Option<InstanceId>) -> bool {
         .all(|listed| InstanceId::new(listed).is_some_and(|id| Some(id) != instance))
 }
 
+/// What [`Reconciler::mark_deposed`] asks of each of its two listings: every row is a canonical instance ID other
+/// than `deposed`, the instance of the owner's ended entry, that an attach or ended entry of `held` binds
+/// ([`admits`]). The listing then shows `deposed` absent, as [`omits`] reads it, and shows no attachment the
+/// record's events never recorded (ATTACH-OUTSIDE-DESIRED-STATE).
+fn recorded(held: &VolumeRecord, peers: &[Peer], listing: &[String], deposed: InstanceId) -> bool {
+    let admitted = |id: InstanceId| id != deposed && admits(held, peers, id);
+    listing
+        .iter()
+        .all(|listed| InstanceId::new(listed).is_some_and(admitted))
+}
+
+/// Whether an attach or ended entry of `held` binds `instance` for the takeover fence's listing rule: by its own
+/// field ([`bound`]), or, for a host whose newest attach, ended or gone entry is an attach or ended entry that
+/// binds none (`VolumeRecord::bound_by_lookup`), by the caller's lookup, as the owner's judges read such an
+/// entry. The lookup binds `instance` to a host when every row of `peers` for that host names it, so a host that
+/// two rows give different instances binds none.
+pub(crate) fn admits(held: &VolumeRecord, peers: &[Peer], instance: InstanceId) -> bool {
+    let looked_up = |host: Host| {
+        let mut rows = peers.iter().filter(|peer| peer.host == host);
+        rows.all(|peer| peer.instance == instance) && held.bound_by_lookup(host)
+    };
+    let mut named = peers.iter().filter(|peer| peer.instance == instance);
+    bound(held, instance) || named.any(|peer| looked_up(peer.host))
+}
+
 /// The longest span from the request of an attachment listing to the volume read of the owner's poll that judges
 /// that listing. [`Periods::new`](crate::host::duties::Periods::new) admits only periods whose span stays below it,
 /// and a settle time covers that span only above it ([`Settle::settle`]).
@@ -772,7 +867,7 @@ pub enum StandbyRefusal {
     Records(StoreError),
     /// The shard record does not name the holder's volume active under another owner at `E > 0`, or the volume
     /// record fails `serving`, before the enrollment write or after it commits; or the shard record's version
-    /// moved between the step's read of it and its write-back behind the enrollment write.
+    /// moved between the step's read and write-back of the shard record.
     Tenure,
     /// `persist` failed.
     Persist(AdmissionError),
@@ -799,9 +894,10 @@ pub enum StandbyRefusal {
 /// and keeps its pair across retries of the same attachment. The step then writes the enrollment by an exact-version
 /// replace of the read volume record, which refuses a pair under any other key with no write. Behind that write
 /// the step writes the shard record back unchanged at the version its read returned. A write-back that loses its
-/// version condition refuses `Tenure` with the enrollment written, and so does a written-back record that fails
-/// STANDBY-TENURE or `serving`. A retry that finds the pair enrolled writes nothing. `bounds` carries the owner's
-/// `N_reg`.
+/// version condition refuses `Tenure` with the enrollment written, and so does a `serving` check that fails behind
+/// it. The write-back raises the shard record's version, so a loss flip that read the
+/// earlier version fails its commit condition (SHARD-BARRIER). A retry that finds the pair enrolled writes the
+/// shard record back and rechecks `serving` before returning the pair. `bounds` carries the owner's `N_reg`.
 ///
 /// # Errors
 ///
@@ -854,21 +950,22 @@ pub fn enroll_standby<S: Store, L: WatermarkLog>(
         return Err(StandbyRefusal::Binding);
     }
     let pair = record.pair();
-    if let Some(next) = read
-        .value()
+    let enrolled = (read.value())
         .enroll(holder.host, pair, bounds)
-        .map_err(StandbyRefusal::Enrollment)?
-    {
-        let written = client.replace(&read, next).map_err(StandbyRefusal::Write)?;
-        let after = (client.replace(&tenure, *tenure.value())).map_err(|error| match error {
-            StoreError::Refused(Refusal::Condition) => StandbyRefusal::Tenure,
-            error => StandbyRefusal::Write(error),
-        })?;
-        let standing = standing(client, after.value(), written.value(), holder.host)
-            .map_err(StandbyRefusal::Records)?;
-        if standing != Standing::Serving {
-            return Err(StandbyRefusal::Tenure);
-        }
+        .map_err(StandbyRefusal::Enrollment)?;
+    let written = match enrolled {
+        Some(next) => Some(client.replace(&read, next).map_err(StandbyRefusal::Write)?),
+        None => None,
+    };
+    let held = written.as_ref().map_or(read.value(), Read::value);
+    let after = (client.replace(&tenure, *tenure.value())).map_err(|error| match error {
+        StoreError::Refused(Refusal::Condition) => StandbyRefusal::Tenure,
+        error => StandbyRefusal::Write(error),
+    })?;
+    let standing =
+        standing(client, after.value(), held, holder.host).map_err(StandbyRefusal::Records)?;
+    if standing != Standing::Serving {
+        return Err(StandbyRefusal::Tenure);
     }
     Ok(pair)
 }
@@ -935,7 +1032,8 @@ pub enum ReconcileError {
     SingleReach,
     /// A step needs the volume record to name the shard it was given, and the record does not. A retirement step
     /// and [`Reconciler::add_spare`] refuse a record that names another shard or none (RETIRE-UNDER-NAMED-SHARD,
-    /// NAME-UNDER-NAMED-SHARD); a flip refuses a spare or a displaced volume whose record names another shard.
+    /// NAME-UNDER-NAMED-SHARD); a flip refuses a spare whose record names another shard or none, and a displaced
+    /// volume whose record names another shard.
     /// The step wrote nothing; for [`Reconciler::flip_for`], nothing in the round that refused.
     ForeignVolume,
     /// `Unlisted` indicates that [`Provider::read_volume`] returned incomplete information about the volume's
@@ -948,6 +1046,55 @@ pub enum ReconcileError {
 impl From<StoreError> for ReconcileError {
     fn from(error: StoreError) -> Self {
         Self::Store(error)
+    }
+}
+
+/// Why [`Reconciler::witness`] gave no witness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unwitnessed {
+    /// The witness's shard read holds another `(g, owner, E)` than the step's target and names `active` as the
+    /// shard's active volume.
+    Stale { active: VolumeId },
+    /// Any other refusal of [`Reconciler::displacement`].
+    Refused(ReconcileError),
+}
+
+impl Unwitnessed {
+    /// The refusal [`Reconciler::displacement`] returns for it.
+    pub(crate) fn error(self) -> ReconcileError {
+        match self {
+            Self::Stale { .. } => ReconcileError::Stale,
+            Self::Refused(error) => error,
+        }
+    }
+}
+
+impl From<ReconcileError> for Unwitnessed {
+    fn from(error: ReconcileError) -> Self {
+        Self::Refused(error)
+    }
+}
+
+impl From<StoreError> for Unwitnessed {
+    fn from(error: StoreError) -> Self {
+        Self::Refused(error.into())
+    }
+}
+
+/// A refusal of [`Reconciler::flip_to`]: its error, and whether it came ahead of every store write of the flip,
+/// where the store holds what it held before the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unflipped {
+    pub(crate) error: ReconcileError,
+    pub(crate) unwritten: bool,
+}
+
+impl Unflipped {
+    fn ahead(error: impl Into<ReconcileError>) -> Self {
+        Self {
+            error: error.into(),
+            unwritten: true,
+        }
     }
 }
 
@@ -1022,8 +1169,9 @@ pub enum Supersession {
 /// names (SHARD-FROM-RECORDS), and the other steps read it: for a volume the shard's record names in no role the
 /// retirement steps and the spare naming write only where the volume record names that shard
 /// (RETIRE-UNDER-NAMED-SHARD), and the retirement steps, for one short of active, only once that shard's receipt
-/// does not read issued (RETIRE-AFTER-ISSUED-CREATE); the flip writes only where neither volume record it reads
-/// names another shard (NAME-UNDER-NAMED-SHARD).
+/// does not read issued (RETIRE-AFTER-ISSUED-CREATE); the flip writes only where the record of the spare it
+/// activates names that shard and the record of the volume it displaces names that shard or none
+/// (NAME-UNDER-NAMED-SHARD).
 pub struct Reconciler<S, L> {
     client: Client<S, L>,
     /// `Census::decode_like` uses this census, retained from an earlier read or write, as its decoding memo.
@@ -1209,7 +1357,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// shard's active volume, before the standby's attach request (STANDBY-WRITE-ORDER), and binds in the same write
     /// the instance `binding.unbound` names for each live entry that binds none. A retry that finds the host's live
     /// entry at `era` bound to the same instance, on a record that still passes STANDBY-TENURE, `serving` and
-    /// `bindings_hold`, returns its witness with no write. When the record holds [`MAX_EVENTS`] entries, the write removes the lowest-numbered
+    /// `bindings_hold`, reuses the recorded entry: `confirm_standby` writes the shard record back and rechecks
+    /// `serving` before the retry returns its witness. When the record holds [`MAX_EVENTS`] entries, the write removes the lowest-numbered
     /// gone entry that `removable_gone` yields for `host` and whose instance is absent from the complete
     /// `binding.listing`; a gone entry with no instance stays. The write preserves live and ended entries.
     ///
@@ -1232,9 +1381,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// nothing. The pre-write checks use only the current call's reads, so an earlier call whose write returned
     /// [`StoreError::Unknown`] stays unsettled until a later call's read shows its entry. After the write, the step
     /// writes the shard record back unchanged at the version its read returned. A write-back that loses its version
-    /// condition conflicts, as does a written-back record that fails STANDBY-TENURE or `serving`, and a write-back
-    /// or page 0 read that fails returns its store error; in each case the volume record keeps the entry and the
-    /// step returns no witness.
+    /// condition conflicts, as does a `serving` check that fails behind it (the owner's pair or page 0's fence), and
+    /// a write-back or page 0 read that fails returns its store error; in each case the volume record keeps the entry and the
+    /// step returns no witness. The write-back raises the shard record's version, so a loss flip that read the
+    /// earlier version loses its commit's condition (SHARD-BARRIER). A retry that finds the recorded entry advances
+    /// the shard record's version again, and a loss flip that read the version the retry replaced fails its commit
+    /// condition. `bounds` carries the owner's `N_reg`.
+    /// `record_standby` also returns [`ReconcileError::Conflict`] before its write when the shard record names a
+    /// spare that the replacement receipt records as created at the generation after the shard record's
+    /// (SPARE-CLOSES-ATTACH).
     #[expect(clippy::too_many_arguments)]
     pub fn record_standby(
         &mut self,
@@ -1250,16 +1405,22 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let held = read.value();
         let tenure = self.client.read::<ShardRecord>(Key::Shard(shard))?;
         standing(&mut self.client, tenure.value(), held, host)?.reconciled()?;
+        if self.spare_pending(tenure.value())? {
+            return Err(ReconcileError::Conflict);
+        }
         if let Some((_, latest)) = held
             .latest(host)
             .filter(|(_, event)| event.kind == EventKind::Attach)
         {
-            return (latest.era == era
+            let recorded = latest.era == era
                 && latest.instance == Some(binding.instance)
                 && bindings_hold(held)
-                && Attach::of(held, host, bounds) == Attach::Live)
-                .then_some(StandbyRecorded { volume, host })
-                .ok_or(ReconcileError::Conflict);
+                && Attach::of(held, host, bounds) == Attach::Live;
+            if !recorded {
+                return Err(ReconcileError::Conflict);
+            }
+            self.confirm_standby(&tenure, held, host)?;
+            return Ok(StandbyRecorded { volume, host });
         }
         if Attach::of(held, host, bounds) != Attach::Open {
             return Err(ReconcileError::Conflict);
@@ -1272,11 +1433,21 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             || standby_successor(held, host, era, binding).is_none_or(|next| !bindings_hold(&next));
         let written = (self.client.replace(&read, next))
             .map_err(|refused| binding_refusal(refused, twice_bound))?;
-        let after = (self.client.replace(&tenure, *tenure.value())).map_err(written_back)?;
-        if standing(&mut self.client, after.value(), written.value(), host)? != Standing::Serving {
+        self.confirm_standby(&tenure, written.value(), host)?;
+        Ok(StandbyRecorded { volume, host })
+    }
+
+    fn confirm_standby(
+        &mut self,
+        tenure: &Read<ShardRecord>,
+        held: &VolumeRecord,
+        host: Host,
+    ) -> Result<(), ReconcileError> {
+        let after = (self.client.replace(tenure, *tenure.value())).map_err(written_back)?;
+        if standing(&mut self.client, after.value(), held, host)? != Standing::Serving {
             return Err(ReconcileError::Conflict);
         }
-        Ok(StandbyRecorded { volume, host })
+        Ok(())
     }
 
     /// `standby_ready` evaluates standby readiness against `volume`'s record as read at call time.
@@ -1527,48 +1698,115 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         })
     }
 
+    /// LEFTOVER-DETACH: `leftover` returns the witnesses for detaching `volume`'s listed attachments of `instances`.
+    /// It reads the volume record once and requires it retired and naming a shard, then reads that shard's record
+    /// once and requires `volume` outside the shard's active and spare slots. Each instance that an entry of the
+    /// volume record binds gets one witness with the host and sequence number of the latest such entry, in the order
+    /// of `instances`; `leftover` skips an instance that no entry binds. The detach call that takes a witness runs
+    /// under [`StandbyGate`].
+    ///
+    /// # Errors
+    ///
+    /// The store client's errors; [`ReconcileError::Conflict`] when the volume record is short of retired or names
+    /// no shard, and when the shard record names `volume` active or spare; [`ReconcileError::SingleReach`] for a
+    /// shard record of `Instance` or `Attached` reach.
+    pub fn leftover(
+        &mut self,
+        _gate: &StandbyGate,
+        volume: VolumeId,
+        instances: &[InstanceId],
+    ) -> Result<Vec<Leftover>, ReconcileError> {
+        let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
+        let held = read.value();
+        let shard = held.shard.ok_or(ReconcileError::Conflict)?;
+        if held.state < VolumeState::Retired {
+            return Err(ReconcileError::Conflict);
+        }
+        let record = *self.client.read::<ShardRecord>(Key::Shard(shard))?.value();
+        shared(&record)?;
+        let spare = record.spare.is_some_and(|(spare, _)| spare == volume);
+        if record.active == volume || spare {
+            return Err(ReconcileError::Conflict);
+        }
+        let bound = |&instance: &InstanceId| {
+            let entry = held
+                .events
+                .iter()
+                .rev()
+                .find(|entry| entry.instance == Some(instance))?;
+            Some(Leftover {
+                shard,
+                volume,
+                host: entry.host,
+                seq: entry.seq,
+                instance,
+            })
+        };
+        Ok(instances.iter().filter_map(bound).collect())
+    }
+
     /// FLIP-FENCE: the witness ties attachment evidence from the displaced active volume to a specific request and
     /// attempt.
+    ///
+    /// # Errors
+    ///
+    /// [`ReconcileError::ForeignVolume`] when the spare's record names another shard or none, or when the displaced
+    /// volume's record names another shard (NAME-UNDER-NAMED-SHARD).
     pub fn displacement(
+        &mut self,
+        gate: &StandbyGate,
+        shard: Shard,
+        target: Target,
+        spare: (VolumeId, Host),
+        peers: &[Peer],
+    ) -> Result<Displacement, ReconcileError> {
+        (self.witness(gate, shard, target, spare, peers)).map_err(Unwitnessed::error)
+    }
+
+    /// [`Reconciler::displacement`], whose [`ReconcileError::Stale`] carries the active volume its shard read names
+    /// ([`Unwitnessed::Stale`]), so the caller judges a displaced volume by that read alone.
+    pub(crate) fn witness(
         &mut self,
         _gate: &StandbyGate,
         shard: Shard,
         target: Target,
         spare: (VolumeId, Host),
         peers: &[Peer],
-    ) -> Result<Displacement, ReconcileError> {
+    ) -> Result<Displacement, Unwitnessed> {
         let read = self.client.read::<ShardRecord>(Key::Shard(shard))?;
         let (record, shard_version) = (*read.value(), read.version());
         shared(&record)?;
         if Target::of(&record) != target {
-            return Err(ReconcileError::Stale);
+            return Err(Unwitnessed::Stale {
+                active: record.active,
+            });
         }
         if record.spare != Some(spare) {
-            return Err(ReconcileError::Conflict);
+            return Err(ReconcileError::Conflict.into());
         }
         let receipt = self.receipt(shard)?.ok_or(ReconcileError::Conflict)?;
         let receipt_version = receipt.version();
         let receipt = receipt.value();
         let created = receipt.phase == Phase::Created(spare.0);
         if created && receipt.held {
-            return Err(ReconcileError::Held);
+            return Err(ReconcileError::Held.into());
         }
         if !created || !next_generation(&record, receipt.request) {
-            return Err(ReconcileError::Conflict);
+            return Err(ReconcileError::Conflict.into());
         }
         let (request, attempt) = (receipt.request, receipt.attempt);
         let volume = record.active;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         if read.value().state >= VolumeState::Retired {
-            return Err(ReconcileError::Conflict);
+            return Err(ReconcileError::Conflict.into());
         }
         let held = read.value();
         nameable(held, shard)?;
         let made = self.client.read::<VolumeRecord>(Key::Volume(spare.0))?;
         if !unused(made.value(), spare.1) {
-            return Err(ReconcileError::Conflict);
+            return Err(ReconcileError::Conflict.into());
         }
-        nameable(made.value(), shard)?;
+        belongs(made.value(), shard)?;
         let lookup = |host: Host| {
             let mut named =
                 (peers.iter().filter(|peer| peer.host == host)).map(|peer| peer.instance);
@@ -1595,13 +1833,18 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         })
     }
 
-    /// SHARD-BARRIER: an `Ok` return advances the shard record past the version `witness` holds, so every shard
-    /// write conditioned on that version fails its condition.
+    /// SHARD-BARRIER: writes the shard record, then the unheld receipt, back unchanged, each by an exact-version
+    /// write at the version `witness` holds. An `Ok` return advances the shard record past that version, so every
+    /// shard write conditioned on it fails its condition, and carries the witness at the two committed versions:
+    /// the caller's later fence steps and its `flip_to` take that witness, since `flip_to` refuses the versions this
+    /// call replaced.
     ///
     /// # Errors
     ///
-    /// [`ReconcileError::Conflict`] where the shard record or the receipt moved since `witness`, or the receipt is
-    /// absent, and the store client's errors.
+    /// [`ReconcileError::Conflict`] where the shard record or the receipt moved since `witness`, at the read or at
+    /// the write-back's version condition, or the receipt is absent, and the store client's other errors;
+    /// [`ReconcileError::Held`] for a held receipt and [`ReconcileError::SingleReach`] for a shard record of
+    /// another reach. A receipt refusal, `Held` included, follows the committed shard write-back.
     pub fn bar(
         &mut self,
         _gate: &StandbyGate,
@@ -1612,13 +1855,14 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if read.version() != witness.shard_version {
             return Err(ReconcileError::Conflict);
         }
-        let written = self.client.replace(&read, *read.value())?;
+        let written = (self.client.replace(&read, *read.value())).map_err(written_back)?;
         let receipt = self.unheld(witness.shard, witness.spare.0)?;
         let receipt = receipt.ok_or(ReconcileError::Conflict)?;
         if receipt.version() != witness.receipt_version {
             return Err(ReconcileError::Conflict);
         }
-        let held = self.client.replace(&receipt, receipt.value().clone())?;
+        let held =
+            (self.client.replace(&receipt, receipt.value().clone())).map_err(written_back)?;
         Ok(Displacement {
             shard_version: written.version(),
             receipt_version: held.version(),
@@ -1672,10 +1916,23 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// `witness.ended()` is still the owner's latest entry, its sequence has a pinned pair, and `listings` contains
     /// exactly two settled listings that omit its instance. A retry that finds `VolumeRecord::deposed` naming that
     /// entry writes nothing.
+    ///
+    /// ATTACH-OUTSIDE-DESIRED-STATE: each of the two listings holds only instances that an attach or ended entry
+    /// of the volume record binds ([`admits`]). An entry binds the instance its own field names. A host whose
+    /// newest attach, ended or gone entry is an attach or ended entry that binds none
+    /// (`VolumeRecord::bound_by_lookup`) binds the instance that `peers`, the caller's instance lookup, names
+    /// for it, as the owner's judges read such an entry; with no row of `peers` for the host, or with rows
+    /// that name different instances, it binds none. A listed instance that no such entry binds is an
+    /// attachment the record's events never recorded, and the listing is the only evidence of it: the step
+    /// refuses [`ReconcileError::Conflict`] and writes no mark while a listing shows one, as the loss flip's
+    /// fence alarms on a listed instance outside its witness's bindings. A gone entry binds no instance for
+    /// this rule, so the mark waits for the detach of an instance that a listing shows again behind its gone
+    /// entry. A row that [`InstanceId::new`] refuses may name any instance and refuses the mark as well.
     pub fn mark_deposed(
         &mut self,
         _gate: &StandbyGate,
         witness: &Deposition,
+        peers: &[Peer],
         listings: &[Listing<'_>],
         timing: Settle,
     ) -> Result<(), ReconcileError> {
@@ -1701,7 +1958,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let [first, second] = listings else {
             return Err(ReconcileError::Conflict);
         };
-        let clean = (listings.iter()).all(|listing| omits(listing.instances, Some(instance)));
+        let clean =
+            (listings.iter()).all(|listing| recorded(held, peers, listing.instances, instance));
         if !settled(timing, first.at, second.at) || !clean {
             return Err(ReconcileError::Conflict);
         }
@@ -2478,16 +2736,21 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// Flips the shard from the tenure `target` to its spare after actual loss of the active volume. The caller must
     /// hold the replacement receipt started on that loss; this step checks the tenure, the spare and the hold. A
     /// host's retirement request goes to [`Self::flip_for`]. The caller has checked the spare's attachment listing
-    /// (LISTED-SPARE). The spare's volume record must show it unused. The step reads that record and then the
-    /// record of the active volume it displaces, and refuses when either names another shard than this one
-    /// (NAME-UNDER-NAMED-SHARD); a record that names no shard passes. Then an
-    /// exact-version write of the spare's record, naming the shard and otherwise unchanged, raises its version before the
-    /// flip, so a retired-state write
-    /// conditioned on an earlier read of it fails and no retirement lands on the volume the flip activates. The
-    /// displaced active volume's record moves to active before the flip from any earlier state, so it never reads
-    /// unused again, and names the shard in the same write; a record that already reads active and names the shard
-    /// takes no write. Both volumes are the ones the step's shard read names (SHARD-FROM-RECORDS). A receipt that
-    /// records the displaced volume is written back unchanged before the flip (SUPERSESSION-FENCE).
+    /// (LISTED-SPARE). The spare's volume record must show it unused and must name this shard, as the create under
+    /// the shard's replacement receipt leaves it. The step reads that record and then the record of the active
+    /// volume it displaces, which must name this shard or none, and refuses otherwise (NAME-UNDER-NAMED-SHARD).
+    ///
+    /// The flip names its shard only on a spare whose record already names it. Its write of the spare's record is
+    /// an exact-version write of the value it read, which raises the record's version before the flip, so a
+    /// retired-state write conditioned on an earlier read of it fails and no retirement lands on the volume the
+    /// flip activates (ACTIVATION-FENCE). The write changes no field: a flip that fails behind it, at the hold
+    /// check, at a lost version condition or behind a lost reply, leaves the spare's record at the value it read,
+    /// and every flip refuses a spare whose record names no shard, so that record takes its name from no flip.
+    ///
+    /// The displaced active volume's record moves to active before the flip from any earlier state, so it never
+    /// reads unused again, and names the shard in the same write; a record that already reads active and names the
+    /// shard takes no write. Both volumes are the ones the step's shard read names (SHARD-FROM-RECORDS). A receipt
+    /// that records the displaced volume is written back unchanged before the flip (SUPERSESSION-FENCE).
     ///
     /// # Errors
     ///
@@ -2496,7 +2759,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// `target`'s generation; [`ReconcileError::Conflict`] when the spare's record does not show it unused: provisioned
     /// and fresh, with no lineage, modification record, recorded pair or fence, and a whole history of exactly the
     /// spare host's attach event; [`ReconcileError::ForeignVolume`], before any write, when the spare's record
-    /// names another shard, after the spare's read, or the displaced volume's record does, after both reads;
+    /// names another shard or none, after the spare's read, or the displaced volume's record names another shard,
+    /// after both reads;
     /// [`ReconcileError::Held`] while the shard's replacement receipt holds the spare as
     /// the volume its create returned, after the spare's and the displaced volume's record writes.
     #[cfg(test)]
@@ -2516,43 +2780,63 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         self.flip_read(read)
     }
 
-    /// FLIP-FENCE: `flip_to` applies `Reconciler::flip` to `fence.witness.shard` when the shard and listings
-    /// satisfy the witness checks. The shard read must equal the witness's target, active volume and spare.
-    /// `flip_to` requires `fenced(&fence)` and a receipt matching both `witness.request` and `witness.attempt`.
-    /// On its first receipt read, `flip_to` also requires `Phase::Created(witness.spare.0)`.
+    /// FLIP-FENCE: `flip_to` flips `fence.witness.shard` when the shard and listings satisfy the witness checks.
+    /// The shard read must equal the witness's target, active volume and spare and stand at the witness's shard
+    /// version, which the flip's exact-version shard commit then expects. `flip_to` requires `fenced(&fence)` and a
+    /// receipt at the witness's receipt version, on its first receipt read and on its last, matching
+    /// `witness.request`, `witness.attempt` and `Phase::Created(witness.spare.0)`. A receipt write behind the last
+    /// read leaves the shard commit its condition. Between the spare's write and the shard commit the flip writes
+    /// the displaced record with the mark (FLIP-MARK); the three writes commit one by one, so an error behind the
+    /// first leaves the earlier ones committed.
     ///
     /// # Errors
     ///
     /// `flip_to` returns [`ReconcileError::Stale`] when `record.generation <= witness.target.generation` and
     /// `Target::of(record) != witness.target`, and [`ReconcileError::Conflict`] for another active volume or spare,
     /// or a fence `fenced` refuses.
-    /// `flip_to` also returns `Conflict` if the first receipt read yields a mismatched attempt or phase, or if the
-    /// displaced record's `bound_entries` differ from `witness.entries`.
+    /// `flip_to` also returns `Conflict`, ahead of its first write, for a shard read at another version than the
+    /// witness holds, for a first receipt read that is absent, stands at another version or yields a mismatched
+    /// attempt or phase, for a displaced record whose `bound_entries` differ from `witness.entries`, and for a mark
+    /// FLIP-MARK refuses. Behind the displaced write it returns `Conflict` for a last receipt read at another
+    /// version or of another attempt or phase, and [`ReconcileError::Held`] for a held receipt.
     pub fn flip_to(
+        &mut self,
+        gate: &StandbyGate,
+        fence: Fence<'_>,
+    ) -> Result<Flip, ReconcileError> {
+        self.fenced_flip(gate, fence)
+            .map_err(|refused| refused.error)
+    }
+
+    /// [`Reconciler::flip_to`], whose refusal states whether it came ahead of every store write of the flip
+    /// ([`Unflipped::unwritten`]): each refusal through the checks of the displaced record's entries does, and each
+    /// later one, from the spare record's write on, is read as one that can follow a write.
+    pub(crate) fn fenced_flip(
         &mut self,
         _gate: &StandbyGate,
         fence: Fence<'_>,
-    ) -> Result<Flip, ReconcileError> {
+    ) -> Result<Flip, Unflipped> {
         let witness = fence.witness;
-        let read = self.client.read::<ShardRecord>(Key::Shard(witness.shard))?;
+        let read = (self.client.read::<ShardRecord>(Key::Shard(witness.shard)))
+            .map_err(Unflipped::ahead)?;
         let record = read.value();
         if record.generation > witness.target.generation {
             return Ok(Flip::Past);
         }
         if Target::of(record) != witness.target {
-            return Err(ReconcileError::Stale);
+            return Err(Unflipped::ahead(ReconcileError::Stale));
         }
         let named = record.spare == Some(witness.spare);
         if record.active != witness.volume || !named || !fenced(&fence) {
-            return Err(ReconcileError::Conflict);
+            return Err(Unflipped::ahead(ReconcileError::Conflict));
         }
-        shared(record)?;
+        shared(record).map_err(Unflipped::ahead)?;
         if read.version() != witness.shard_version {
-            return Err(ReconcileError::Conflict);
+            return Err(Unflipped::ahead(ReconcileError::Conflict));
         }
-        let receipt = self.receipt(witness.shard)?;
+        let receipt = self.receipt(witness.shard).map_err(Unflipped::ahead)?;
         if receipt.as_ref().map(Read::version) != Some(witness.receipt_version) {
-            return Err(ReconcileError::Conflict);
+            return Err(Unflipped::ahead(ReconcileError::Conflict));
         }
         let attempt = receipt.map(|held| {
             let current = held.value();
@@ -2560,9 +2844,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         });
         let created = Phase::Created(witness.spare.0);
         if attempt != Some((witness.request, witness.attempt, created)) {
-            return Err(ReconcileError::Conflict);
+            return Err(Unflipped::ahead(ReconcileError::Conflict));
         }
-        self.flip_over(read, Some(witness))
+        let mut writing = false;
+        (self.flip_over(read, Some(witness), &mut writing)).map_err(|error| Unflipped {
+            error,
+            unwritten: !writing,
+        })
     }
 
     /// SINGLE-REACH-SUCCESSOR: the successor write commits only over a read that [`single_reach`] provisions, and the
@@ -2720,13 +3008,16 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     fn flip_read(&mut self, read: Read<ShardRecord>) -> Result<Flip, ReconcileError> {
         shared(read.value())?;
-        self.flip_over(read, None)
+        self.flip_over(read, None, &mut false)
     }
 
+    /// The flip's reads and checks, then its writes. `writing` turns true ahead of the first write, the spare
+    /// record's, so a refusal with `writing` false came ahead of every write of the flip.
     fn flip_over(
         &mut self,
         read: Read<ShardRecord>,
         witness: Option<&Displacement>,
+        writing: &mut bool,
     ) -> Result<Flip, ReconcileError> {
         let after = flipped(read.value()).map_err(StoreError::Flip)?;
         let spare = self
@@ -2735,7 +3026,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if !unused(spare.value(), after.owner) {
             return Err(ReconcileError::Conflict);
         }
-        nameable(spare.value(), after.shard)?;
+        belongs(spare.value(), after.shard)?;
         let active = self
             .client
             .read::<VolumeRecord>(Key::Volume(read.value().active))?;
@@ -2744,22 +3035,43 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if entries.is_some_and(|entries| bound_entries(active.value()) != entries) {
             return Err(ReconcileError::Conflict);
         }
-        let standby = read.value().standby;
-        let mark = witness.map(|witness| marked(active.value(), witness, standby));
-        if mark.as_ref().is_some_and(Option::is_none) {
-            return Err(ReconcileError::Conflict);
-        }
         let shard = Some(after.shard);
-        let mut activated = spare.value().clone();
-        activated.shard = shard;
-        self.client.replace(&spare, activated)?;
-        if let Some((witness, Some(mut displaced))) = witness.zip(mark) {
+        let (owner, standby) = (read.value().owner, read.value().standby);
+        // FLIP-MARK: a witnessed flip writes the mark as its displaced record. Where `marked` returns `None`, the flip
+        // returns `ReconcileError::Conflict` before writing to `spare`.
+        let witness = match witness {
+            Some(witness) => {
+                let mark = marked(active.value(), witness, owner, &[standby])
+                    .ok_or(ReconcileError::Conflict)?;
+                Some((witness, mark))
+            }
+            None => None,
+        };
+        *writing = true;
+        // ACTIVATION-FENCE: the write stores the spare's record as read, so it raises the version and names nothing.
+        self.client.replace(&spare, spare.value().clone())?;
+        if let Some(witness) = witness {
+            let (witness, mark) = witness;
+            // FLIP-MARK: The displaced record preserves entries for both the original standby and the standby named
+            // by the shard reread.
+            let reread = self.client.read::<ShardRecord>(Key::Shard(after.shard))?;
+            let named = reread.value().standby;
+            let mut displaced = match named == standby {
+                true => mark,
+                false => marked(active.value(), witness, owner, &[standby, named])
+                    .ok_or(ReconcileError::Conflict)?,
+            };
             displaced.state = displaced.state.max(VolumeState::Active);
             displaced.shard = shard;
             // The exact-version replace rejects the flip if a binding changes `active` between the read and the
             // version check.
             self.client.replace(&active, displaced)?;
             let held = self.unheld(after.shard, after.active)?;
+            // The receipt the flip reads last stands at the version the fence kept. A receipt write behind this
+            // read leaves the shard commit its condition.
+            if held.as_ref().map(Read::version) != Some(witness.receipt_version) {
+                return Err(ReconcileError::Conflict);
+            }
             let attempt = held.as_ref().map(|held| {
                 let current = held.value();
                 (current.request, current.attempt, current.phase)
@@ -2790,6 +3102,21 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             Err(StoreError::Absent) => Ok(None),
             receipt => Ok(Some(receipt?)),
         }
+    }
+
+    /// Whether `tenure` names a spare that the shard's replacement receipt records as created at the generation after
+    /// `tenure`'s, the receipt `displacement` takes as its witness (SPARE-CLOSES-ATTACH). A receipt at any other
+    /// generation names no flip of this tenure. The caller reads `tenure` before `spare_pending` reads the
+    /// replacement receipt. The two reads can observe different shard states.
+    pub(crate) fn spare_pending(&mut self, tenure: &ShardRecord) -> Result<bool, ReconcileError> {
+        let Some((spare, _)) = tenure.spare else {
+            return Ok(false);
+        };
+        let receipt = self.receipt(tenure.shard)?;
+        Ok(receipt.is_some_and(|held| {
+            let held = held.value();
+            held.phase == Phase::Created(spare) && next_generation(tenure, held.request)
+        }))
     }
 
     /// Refuses [`ReconcileError::Held`] while the shard's replacement receipt holds `volume` as the volume its create
@@ -3041,7 +3368,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     fn write_retired(&mut self, read: &Read<VolumeRecord>) -> Result<(), ReconcileError> {
         let next = VolumeRecord {
             state: VolumeState::Retired,
-            ..read.value().clone()
+            ..ended_live(read.value())
         };
         self.client.replace(read, next)?;
         Ok(())
@@ -3229,7 +3556,7 @@ fn origin_intact(held: &VolumeRecord) -> bool {
 
 /// Whether `request` names the generation after `record`'s, the one a replacement of its active volume activates at.
 fn next_generation(record: &ShardRecord, request: Request) -> bool {
-    record.generation.get() + 1 == request.generation.get()
+    record.generation.get().checked_add(1) == Some(request.generation.get())
 }
 
 /// The receipt at the attempt after `current`'s, held while `others` other volumes of the AZ are impaired or lost and
@@ -3476,7 +3803,8 @@ fn serving<S: Store, L: WatermarkLog>(
     Ok(fence >> 32 == generation && Session::is_activated(fence))
 }
 
-/// RETIRE-UNDER-NAMED-SHARD: `held` names `shard`.
+/// `held` names `shard`: the judgment of a retirement step (RETIRE-UNDER-NAMED-SHARD), and of the spare naming and
+/// of a flip for the spare it activates (NAME-UNDER-NAMED-SHARD).
 ///
 /// # Errors
 ///
@@ -3488,8 +3816,8 @@ pub(super) fn belongs(held: &VolumeRecord, shard: Shard) -> Result<(), Reconcile
     }
 }
 
-/// NAME-UNDER-NAMED-SHARD for a flip of `shard`: `held` names `shard` or no shard, so the flip may name `shard` on
-/// it.
+/// NAME-UNDER-NAMED-SHARD for the active volume that a flip of `shard` displaces: `held` names `shard` or no
+/// shard, so the flip may name `shard` on it.
 ///
 /// # Errors
 ///
@@ -3585,25 +3913,74 @@ fn deposed_end(held: &VolumeRecord, seq: u32, lookup: Option<InstanceId>) -> Opt
     Some(next)
 }
 
+/// FLIP-MARK: `marked` returns the record that the loss flip's displaced write stores in place of `held`. Outside
+/// `owner` and `kept`, `marked` ends `Attach` and `Ended` entries with their bound instance or, for a live unbound
+/// `Attach`, the instance from `witness`. If the ended entry is the host's latest event, `marked` appends one `Detach`
+/// for that host. `owner` is the owner the flip's shard read names. `marked` keeps its live entry, which the
+/// retirement after the committed flip ends (RETIRE-ENDS in [`Reconciler::retire`]), so a takeover after a refused
+/// flip still reads the owner's entry as live. If `witness` identifies an instance for the owner's live unbound
+/// entry, `marked` returns `None` if `held` already binds that instance or `given` contains it. Otherwise, `marked`
+/// binds the entry to that instance for retirement. `kept` holds the standbys that the flip's shard read and the
+/// displaced write's own shard read name,
+/// because a same-volume takeover or a designation inside the flip's step makes either named standby the owner or
+/// the standby of this volume. At [`MAX_EVENTS`] entries a `Detach` replaces a gone entry that `removable_gone`
+/// yields for its host; `marked` relies on the caller's successful `fenced` check with two empty listings when it
+/// replaces a gone entry.
+///
+/// `marked` returns `None` to refuse the flip if a required `Detach` would exceed [`MAX_EVENTS`] and
+/// `removable_gone` finds no entry to replace, if the sequence numbers are exhausted, or if a live unbound attach's
+/// looked-up instance matches one bound to another `Attach` or `Ended` entry.
 fn marked(
     held: &VolumeRecord,
     witness: &Displacement,
-    standby: Option<Host>,
+    owner: Host,
+    kept: &[Option<Host>],
 ) -> Option<VolumeRecord> {
     let mut next = held.clone();
     let looked_up = |host: Host, seq: u32| {
         let entry = (witness.looked_up.iter()).find(|entry| (entry.0, entry.1) == (host, seq));
         entry.map(|entry| entry.2)
     };
-    let mut ended = Vec::new();
+    let (mut ended, mut given) = (Vec::new(), Vec::new());
     for entry in &mut next.events {
-        if !matches!(entry.kind, EventKind::Attach | EventKind::Ended)
-            || Some(entry.host) == standby
-        {
+        if !matches!(entry.kind, EventKind::Attach | EventKind::Ended) {
             continue;
         }
-        let Some(instance) = entry.instance.or_else(|| looked_up(entry.host, entry.seq)) else {
+        if entry.host == owner {
+            let live = held.live(owner) == Some(entry.seq);
+            if let Some(found) = looked_up(owner, entry.seq).filter(|_| live)
+                && entry.instance.is_none()
+            {
+                if bound(held, found) || given.contains(&found) {
+                    return None;
+                }
+                given.push(found);
+                entry.instance = Some(found);
+            }
             continue;
+        }
+        if kept.contains(&Some(entry.host)) {
+            continue;
+        }
+        let instance = match entry.instance {
+            Some(instance) => instance,
+            None => {
+                // END-BINDS: the successor rule gives a first instance to its host's live attach alone, so an
+                // unbound ended entry and an unbound attach behind a later event of its host stay as they are. A
+                // live attach whose looked-up instance another attach or ended entry binds has no mark the rule
+                // admits, and the flip refuses ahead of its first write.
+                let Some(found) = looked_up(entry.host, entry.seq) else {
+                    continue;
+                };
+                if held.live(entry.host) != Some(entry.seq) {
+                    continue;
+                }
+                if bound(held, found) || given.contains(&found) {
+                    return None;
+                }
+                given.push(found);
+                found
+            }
         };
         (entry.kind, entry.instance) = (EventKind::Ended, Some(instance));
         ended.push((entry.host, entry.seq, entry.era));
@@ -3619,6 +3996,19 @@ fn marked(
         next.push(EventKind::Detach, host, era)?;
     }
     Some(next)
+}
+
+/// RETIRE-ENDS: `ended_live` returns a copy of `held` in which each host's live instance-bound `Attach` entry becomes
+/// `Ended` and retains its instance.
+fn ended_live(held: &VolumeRecord) -> VolumeRecord {
+    let mut next = held.clone();
+    for entry in &mut next.events {
+        let live = held.live(entry.host) == Some(entry.seq);
+        if entry.kind == EventKind::Attach && entry.instance.is_some() && live {
+            entry.kind = EventKind::Ended;
+        }
+    }
+    next
 }
 
 fn ended_bound(held: &VolumeRecord, host: Host, lookup: InstanceId) -> Option<VolumeRecord> {

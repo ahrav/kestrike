@@ -10,8 +10,8 @@ use std::process::{Command, Output, Stdio};
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::python::hexdigest;
-use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -24,24 +24,11 @@ fn tree() -> PathBuf {
         .expect("the checkout's top resolves")
 }
 
-/// `Scratch` owns a directory under the scratch root. On drop, `Scratch` attempts recursive removal
-/// and ignores errors.
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 /// `copied` makes a scratch top whose `quint` holds a copy of each file of the checkout's `quint` but
 /// `skipped`, and whose `crates` links to the checkout's `crates`, where the replay inputs read their
 /// committed traces.
 fn copied(skipped: &str) -> Scratch {
-    let root = scratch_root()
-        .canonicalize()
-        .expect("the scratch root resolves");
-    let top = Scratch(make_temp_dir("quint-cases-", &root).expect("the scratch directory is made"));
+    let top = Scratch::within(scratch_root(), "quint-cases");
     fs::create_dir(top.0.join("quint")).expect("quint is made");
     std::os::unix::fs::symlink(tree().join("crates"), top.0.join("crates"))
         .expect("the link to the committed traces is made");
@@ -136,7 +123,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
         panic!("the listing is an array");
     };
     let recorded = rows("rows");
-    assert_eq!(recorded.len(), 2725);
+    assert_eq!(recorded.len(), 2734);
     assert_eq!(listed.len(), recorded.len());
     let digest_of = |text: &str| format!("sha256:{}", hexdigest(text.as_bytes()));
     let mut departed = 0;
