@@ -622,7 +622,7 @@
         "safety",
         "spareReadUnheld"
       ],
-      "sha256": "17df4a6c3b0b07a61f49311684d2dee121a7b2df559d242be0ca7279f6acab8a"
+      "sha256": "afa85d76220221784774de3818b78fd7b69b1313ac8acfc3f7520b405952198f"
     },
     "marklog.qnt": {
       "properties": [
@@ -894,6 +894,7 @@
   "recorded": {
     "command": "python3 -I -B $VIEW $RUNNER",
     "commit": "89124748728a9a149164b043544583082d89f2f3",
+    "note": "The rows are the record of this commit, or of the overlay for the models over.properties names. The model of the loss family changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe. Its row holds the SHA-256 of that file, taken at the merge of f19551dc1f21f01738683026905e0693253f25dc into 24adaa552169760ebffdb1fc588f206ff592b971, and its properties as this commit recorded them, which the reader of crates/kestrike-tools/src/judge_quint/properties.rs gives for the new model as well.",
     "over": {
       "changed": [
         "quint/watermark.qnt"

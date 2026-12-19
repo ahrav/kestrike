@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use kestrike_tools::json::{self, Integer, Object, Value};
 use kestrike_tools::python::hexdigest;
-use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::paths::tests::Scratch;
 use crate::restart::{bounded_started, executable, waitable};
 use crate::scratch_support::scratch_root;
 
@@ -31,15 +31,6 @@ pub(super) fn tree() -> PathBuf {
         .join("../..")
         .canonicalize()
         .expect("the checkout's top resolves")
-}
-
-/// `Scratch` owns a directory made under the scratch root and removes its tree on drop.
-pub(super) struct Scratch(pub(super) PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 const HEAD_READ: &str = concat!(
@@ -62,10 +53,7 @@ pub(super) fn head_read(standin: &str) -> String {
 /// `scratch` makes a directory that holds `quint` with the text `quint`, and `bin/java`, which prints
 /// `stub`, each at mode 0755.
 pub(super) fn scratch(quint: &str) -> Scratch {
-    let root = scratch_root()
-        .canonicalize()
-        .expect("the scratch root resolves");
-    let dir = Scratch(make_temp_dir("quint-check-", &root).expect("the scratch directory is made"));
+    let dir = Scratch::within(scratch_root(), "quint-check");
     fs::create_dir(dir.0.join("bin")).expect("bin is made");
     for (name, text) in [("quint", quint), ("bin/java", "#!/bin/sh\necho stub\n")] {
         executable(&dir.0.join(name), text);
