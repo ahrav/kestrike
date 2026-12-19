@@ -380,32 +380,52 @@ fn a_bind_over_an_entry_that_no_reader_takes_as_a_record_refuses_as_already_boun
 /// bind of a volume the host does not list refuses as `AlreadyBound`,
 /// ahead of that volume's resolution, with the state directory and that
 /// volume. Each entry stands as it stood, by its inode, its type and mode
-/// and its modification time, and no driver file is written.
+/// and its modification time, and no driver file is written. No writer
+/// holds the FIFO, so a bind that opened the entry to read it would wait at
+/// that open: each bind runs on a thread of its own, and the case fails
+/// where the refusal has not come within a minute.
 #[test]
 fn a_bind_over_a_directory_or_a_fifo_at_the_record_s_name_refuses_as_already_bound() {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    let limit = std::time::Duration::from_secs(60);
     for fifo in [false, true] {
-        let fixture = Fixture::new(4096);
-        let binder = new_binder(&fixture);
-        let record = mappings_path(&fixture.state_dir());
-        if fifo {
-            make_fifo(&record);
-        } else {
-            fs::create_dir(&record).unwrap();
-        }
-        aged(&record);
-        let planted = standing(&record);
-        let refusal = bind_volume(&binder, UNLISTED, ALLOWLISTED).unwrap_err();
-        assert!(
-            matches!(
+        let (sent, received) = mpsc::channel();
+        std::thread::spawn(move || {
+            let fixture = Fixture::new(4096);
+            let binder = new_binder(&fixture);
+            let record = mappings_path(&fixture.state_dir());
+            if fifo {
+                make_fifo(&record);
+            } else {
+                fs::create_dir(&record).unwrap();
+            }
+            aged(&record);
+            let planted = standing(&record);
+            let refusal = bind_volume(&binder, UNLISTED, ALLOWLISTED).unwrap_err();
+            let named = matches!(
                 &refusal,
                 BindError::AlreadyBound { state_dir, requested_volume }
                     if *state_dir == fixture.state_dir()
                         && requested_volume.as_deref() == Some(UNLISTED)
-            ),
-            "a FIFO: {fifo}: {refusal:?}"
+            );
+            let stood = standing(&record) == planted;
+            let _ = sent.send((named, format!("{refusal:?}"), stood, untouched(&binder)));
+        });
+        let (named, refusal, stood, unwritten) = match received.recv_timeout(limit) {
+            Ok(answered) => answered,
+            Err(RecvTimeoutError::Timeout) => {
+                panic!("a FIFO: {fifo}: the bind did not return within {limit:?}")
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                panic!("a FIFO: {fifo}: the bind's thread ended with no answer")
+            }
+        };
+        assert!(named, "a FIFO: {fifo}: {refusal}");
+        assert!(stood, "a FIFO: {fifo}: the entry stands as it stood");
+        assert!(
+            unwritten,
+            "a FIFO: {fifo}: the refusal writes no driver file"
         );
-        assert_eq!(standing(&record), planted, "a FIFO: {fifo}");
-        assert!(untouched(&binder), "a FIFO: {fifo}");
     }
 }
 
