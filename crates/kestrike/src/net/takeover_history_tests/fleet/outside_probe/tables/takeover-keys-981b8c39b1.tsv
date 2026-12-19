@@ -1,0 +1,287 @@
+AttachClosed	1	1	1001	1004	6
+AttachClosed	1	2	1001	1004	6
+AttachClosed	1	3	1001	1003	6
+AttachSurvivor	1	1	1001	1004	6
+AttachSurvivor	1	2	1001	1004	6
+AttachSurvivor	1	3	1001	1002	6
+CensusFull	1	4	1004	1001	6
+CensusFull	1	6	1005	1002	6
+Correlated	1	4	1004	1001	6
+CorrelatedLate	1	4	1004	1001	6
+Crash(CrashCell { fresh: true, call: Enroll, ending: Acknowledged })	1	1	1001	1003	6
+Crash(CrashCell { fresh: true, call: Enroll, ending: Acknowledged })	1	2	1001	1005	6
+Crash(CrashCell { fresh: true, call: Enroll, ending: Acknowledged })	1	3	1001	1006	6
+Crash(CrashCell { fresh: true, call: Enroll, ending: Acknowledged })	1	4	1004	1002	6
+Crash(CrashCell { fresh: true, call: Record, ending: Committed })	1	1	1001	1003	6
+Crash(CrashCell { fresh: true, call: Record, ending: Committed })	1	2	1001	1005	6
+Crash(CrashCell { fresh: true, call: Record, ending: Committed })	1	3	1001	1006	6
+Crash(CrashCell { fresh: true, call: Record, ending: Committed })	1	4	1004	1002	6
+Cycles	1	1	1001	1004	6
+Cycles	1	10	2001	2006	7
+Cycles	1	11	2001	2004	7
+Cycles	1	12	2001	2006	7
+Cycles	1	13	2003	2002	7
+Cycles	1	14	2003	2006	7
+Cycles	1	15	2005	2002	6
+Cycles	1	15	2005	2002	7
+Cycles	1	15	2005	2002	9
+Cycles	1	16	2005	2004	6
+Cycles	1	16	2005	2004	7
+Cycles	1	16	2005	2004	9
+Cycles	1	2	1001	1006	6
+Cycles	1	3	1001	1004	6
+Cycles	1	4	1001	1006	6
+Cycles	1	5	1003	1002	6
+Cycles	1	6	1003	1006	6
+Cycles	1	7	1005	1002	6
+Cycles	1	7	1005	1002	7
+Cycles	1	8	1005	1004	6
+Cycles	1	8	1005	1004	7
+Cycles	1	9	2001	2004	7
+Cycles	2	10	2001	2006	6
+Cycles	2	11	2001	2004	6
+Cycles	2	12	2001	2006	6
+Cycles	2	13	2003	2002	6
+Cycles	2	13	2003	2002	7
+Cycles	2	14	2003	2006	6
+Cycles	2	14	2003	2006	7
+Cycles	2	14	2003	2006	8
+Cycles	2	15	2005	2002	6
+Cycles	2	16	2005	2004	6
+Cycles	2	5	1003	1002	6
+Cycles	2	6	1003	1006	6
+Cycles	2	9	2001	2004	6
+Cycles	3	1	1001	1004	6
+Cycles	3	10	2001	2006	6
+Cycles	3	11	2001	2004	6
+Cycles	3	12	2001	2006	6
+Cycles	3	2	1001	1006	6
+Cycles	3	3	1001	1004	6
+Cycles	3	4	1001	1006	6
+Cycles	3	5	1003	1002	7
+Cycles	3	6	1003	1006	7
+Cycles	3	7	1005	1002	6
+Cycles	3	8	1005	1004	6
+Cycles	3	9	2001	2004	6
+Cycles	4	1	1001	1004	6
+Cycles	4	10	2001	2006	6
+Cycles	4	11	2001	2004	6
+Cycles	4	12	2001	2006	6
+Cycles	4	13	2003	2002	6
+Cycles	4	14	2003	2006	6
+Cycles	4	15	2005	2002	7
+Cycles	4	16	2005	2004	7
+Cycles	4	2	1001	1006	6
+Cycles	4	3	1001	1004	6
+Cycles	4	4	1001	1006	6
+Cycles	4	5	1003	1002	6
+Cycles	4	6	1003	1006	6
+Cycles	4	7	1005	1002	6
+Cycles	4	8	1005	1004	6
+Cycles	4	9	2001	2004	6
+Cycles	6	13	2003	2002	6
+Cycles	6	15	2005	2002	7
+Cycles	6	16	2005	2004	7
+Cycles	68	1	1001	1004	6
+Cycles	68	10	2001	2006	6
+Cycles	68	11	2001	2004	6
+Cycles	68	12	2001	2006	6
+Cycles	68	13	2003	2002	6
+Cycles	68	14	2003	2006	6
+Cycles	68	15	2005	2002	6
+Cycles	68	16	2005	2004	6
+Cycles	68	2	1001	1006	6
+Cycles	68	3	1001	1004	6
+Cycles	68	4	1001	1006	6
+Cycles	68	5	1003	1002	6
+Cycles	68	6	1003	1006	6
+Cycles	68	7	1005	1002	7
+Cycles	68	8	1005	1004	7
+Cycles	68	9	2001	2004	6
+Cycles	8	10	2001	2006	6
+Cycles	8	11	2001	2004	6
+Cycles	8	12	2001	2006	6
+Cycles	8	13	2003	2002	6
+Cycles	8	14	2003	2006	6
+Cycles	8	15	2005	2002	6
+Cycles	8	16	2005	2004	6
+Cycles	8	5	1003	1002	6
+Cycles	8	6	1003	1006	6
+Cycles	8	7	1005	1002	6
+Cycles	8	8	1005	1004	6
+Cycles	8	9	2001	2004	6
+Cycles	9	1	1001	1004	7
+Cycles	9	10	2001	2006	6
+Cycles	9	11	2001	2004	6
+Cycles	9	12	2001	2006	6
+Cycles	9	15	2005	2002	6
+Cycles	9	16	2005	2004	6
+Cycles	9	2	1001	1006	7
+Cycles	9	3	1001	1004	7
+Cycles	9	4	1001	1006	7
+Cycles	9	5	1003	1002	7
+Cycles	9	6	1003	1006	7
+Cycles	9	9	2001	2004	6
+DoubleLoss	1	1	1001	1003	6
+DoubleLoss	1	2	1001	1005	6
+DoubleLoss	1	3	1001	1006	6
+DoubleLoss	1	4	1004	1002	6
+HandoffEnded	1	6	1002	1005	7
+HandoffFault(TargetDies)	1	3	1006	1001	7
+HandoffFault(TargetDies)	12	3	1006	1001	7
+HandoffFault(TargetDies)	14	3	1006	1001	7
+HandoffFault(TargetDies)	3	3	1006	1001	7
+HandoffFault(TargetDies)	6	3	1006	1001	7
+HandoffFault(TargetDies)	8	3	1006	1001	7
+HandoffFault(UnreadTakeover)	1	1	1001	1004	6
+HandoffFault(UnreadTakeover)	1	2	1001	1004	6
+HandoffFault(UnreadTakeover)	1	3	1001	1006	7
+HostLoss	1	1	1001	1004	6
+HostLoss	1	2	1001	1004	6
+HostLoss	1	3	1001	1006	6
+HostLoss	1	4	1004	1001	6
+HostLoss	1	6	1005	1002	6
+HostLoss	2	1	1001	1004	6
+HostLoss	2	2	1001	1004	6
+HostLoss	2	3	1001	1006	6
+Impaired	1	4	1004	1001	6
+LostAlone	1	1	1001	1004	6
+LostAlone	1	2	1001	1004	6
+LostAlone	1	3	1001	1006	6
+LostAlone	1	4	1002	1003	2
+LostAlone	1	4	1004	1001	6
+LostAlone	1	4	1006	1008	6
+OwnerIsolation	1	1	1001	1004	6
+OwnerIsolation	1	2	1001	1004	6
+OwnerIsolation	1	3	1001	1006	6
+OwnerPause	1	1	1001	1004	6
+OwnerPause	1	2	1001	1004	6
+OwnerPause	1	3	1001	1006	6
+PageRegressed	1	1	1001	1004	6
+PageRegressed	1	2	1001	1004	6
+PageRegressed	1	3	1001	1006	6
+PartitionLoss	1	1	1001	1004	6
+PartitionLoss	1	2	1001	1004	6
+PartitionLoss	1	3	1001	1006	6
+PartitionRepair	1	1	1001	1004	6
+PartitionRepair	1	2	1001	1004	6
+PartitionRepair	1	3	1001	1006	6
+PartitionRepairAt	1	1	1001	1004	6
+PartitionRepairAt	1	2	1002	1006	6
+PlaneOutage	1	1	1001	1004	6
+PlaneOutage	1	2	1001	1004	6
+PlaneOutage	1	3	1001	1003	6
+PlannedHandoffEnded	1	3	1006	1001	7
+QuorumLoss	1	1	1001	1004	6
+QuorumLoss	1	2	1001	1004	6
+QuorumLoss	1	3	1001	1006	6
+RecordNamespace	1	1	1001	1004	6
+RecordNamespace	1	2	1001	1004	6
+RecordNamespace	1	3	1001	1006	6
+RecordRegressed	1	1	1001	1004	6
+RecordRegressed	1	2	1001	1004	6
+RecordRegressed	1	3	1001	1006	6
+Reenroll	1	1	1001	1004	6
+Reenroll	1	2	1001	1004	6
+Reenroll	1	3	1001	1006	6
+Replace(ReplaceCell { boundary: AddSpare, ending: Lost })	1	1	1001	1002	6
+Replace(ReplaceCell { boundary: CreateCreated, ending: Acknowledged })	1	1	1001	1002	6
+Replace(ReplaceCell { boundary: CreateCreated, ending: Committed })	1	1	1001	1002	6
+Replace(ReplaceCell { boundary: CreateCreated, ending: Lost })	1	1	1001	1002	6
+Replace(ReplaceCell { boundary: CreateIssued, ending: Committed })	1	1	1001	1002	6
+Replace(ReplaceCell { boundary: CreateIssued, ending: Lost })	1	1	1001	1002	6
+Replace(ReplaceCell { boundary: CreateOpen, ending: Committed })	1	1	1001	1002	6
+Replace(ReplaceCell { boundary: Flip, ending: Acknowledged })	1	1	1001	1002	6
+Replace(ReplaceCell { boundary: RecordAttach, ending: Committed })	1	1	1001	1002	6
+Replace(ReplaceCell { boundary: Replacement, ending: Acknowledged })	1	1	1001	1002	6
+Restart(LostWrite)	1	4	1004	1001	6
+Restart(Unknown { commit: false })	1	4	1004	1001	6
+SharedStall	1	1	1001	1004	6
+SharedStall	1	1	1004	1005	7
+SharedStall	1	1	1005	1003	8
+SharedStall	1	2	1001	1004	6
+SharedStall	1	2	1004	1002	7
+SharedStall	1	4	1004	1001	6
+SharedStall	1	6	1005	1002	6
+SlotMoved	1	1	1001	1004	6
+SlotMoved	1	2	1001	1004	6
+SlotMoved	1	3	1001	1006	6
+Stall	1	1	1001	1004	6
+Stall	1	1	1004	1005	7
+Stall	1	1	1005	1003	8
+Stall	1	2	1001	1004	6
+Stall	1	2	1002	1003	8
+Stall	1	2	1004	1002	7
+Stall	1	3	1001	1006	6
+Stall	1	3	1006	1003	7
+Stall	1	4	1001	1003	7
+Stall	1	4	1001	1004	7
+Stall	1	4	1002	1003	11
+Stall	1	4	1003	1002	8
+Stall	1	4	1004	1001	6
+Stall	1	4	1004	1005	8
+Stall	1	4	1005	1006	9
+Stall	1	4	1006	1002	10
+Stall	1	5	1003	1006	6
+Stall	1	6	1002	1003	7
+Stall	1	6	1005	1002	6
+StandbySilent	1	6	1005	1002	6
+StoreUnknown(Unknown { write: Confirm, commit: false })	1	1	1001	1004	6
+StoreUnknown(Unknown { write: Confirm, commit: false })	1	2	1001	1004	6
+StoreUnknown(Unknown { write: Confirm, commit: false })	1	3	1001	1006	6
+StoreUnknown(Unknown { write: Confirm, commit: true })	1	1	1001	1004	6
+StoreUnknown(Unknown { write: Confirm, commit: true })	1	2	1001	1004	6
+StoreUnknown(Unknown { write: Confirm, commit: true })	1	3	1001	1006	6
+StoreUnknown(Unknown { write: Page, commit: false })	1	1	1001	1004	6
+StoreUnknown(Unknown { write: Page, commit: false })	1	2	1001	1004	6
+StoreUnknown(Unknown { write: Page, commit: false })	1	3	1001	1006	6
+StoreUnknown(Unknown { write: Page, commit: true })	1	1	1001	1004	6
+StoreUnknown(Unknown { write: Page, commit: true })	1	2	1001	1004	6
+StoreUnknown(Unknown { write: Page, commit: true })	1	3	1001	1006	6
+StoreUnknown(Unknown { write: Reserve, commit: false })	1	1	1001	1004	6
+StoreUnknown(Unknown { write: Reserve, commit: false })	1	2	1001	1004	6
+StoreUnknown(Unknown { write: Reserve, commit: false })	1	3	1001	1006	6
+StoreUnknown(Unknown { write: Reserve, commit: true })	1	1	1001	1004	6
+StoreUnknown(Unknown { write: Reserve, commit: true })	1	2	1001	1004	6
+StoreUnknown(Unknown { write: Reserve, commit: true })	1	3	1001	1006	6
+Successive(Interrupted { preempted: false })	1	1	1001	1004	6
+Successive(Interrupted { preempted: false })	1	2	1001	1004	6
+Successive(Interrupted { preempted: false })	1	3	1001	1006	6
+Successive(Interrupted { preempted: true })	1	1	1001	1004	6
+Successive(Interrupted { preempted: true })	1	2	1001	1004	6
+Successive(Interrupted { preempted: true })	1	3	1001	1006	6
+Successive(Isolated)	1	1	1001	1004	6
+Successive(Isolated)	1	2	1001	1004	6
+Successive(Isolated)	1	3	1001	1006	6
+Successive(Returning)	1	1	1001	1004	6
+Successive(Returning)	1	2	1001	1004	6
+Successive(StaleView)	1	1	1001	1004	6
+Successive(StaleView)	1	2	1001	1004	6
+Successive(StaleView)	1	3	1001	1006	6
+Successive(ThirdHost)	1	1	1001	1004	6
+Successive(ThirdHost)	1	2	1001	1004	6
+Successive(ThirdHost)	1	3	1001	1006	6
+Successive(ThirdHost)	1	3	1006	1003	7
+Takeover(Latency)	1	1	1001	1004	6
+Takeover(Latency)	1	2	1001	1004	6
+Takeover(Latency)	1	3	1001	1006	6
+Takeover(Outage)	1	1	1001	1004	6
+Takeover(Outage)	1	2	1001	1004	6
+Takeover(Outage)	1	3	1001	1006	6
+Takeover(Unknown { commit: false })	1	1	1001	1004	6
+Takeover(Unknown { commit: false })	1	2	1001	1004	6
+Takeover(Unknown { commit: false })	1	3	1001	1006	6
+Takeover(Unknown { commit: true })	1	1	1001	1004	6
+Takeover(Unknown { commit: true })	1	2	1001	1004	6
+Takeover(Unknown { commit: true })	1	3	1001	1006	6
+UnknownBump	1	4	1004	1001	6
+WaveCase(Refused)	1	1	1001	1004	6
+WaveCase(Refused)	1	1	1004	1005	7
+WaveCase(Refused)	1	2	1001	1004	6
+WaveCase(Refused)	1	2	1004	1002	7
+WaveCase(Refused)	1	3	1001	1006	6
+WaveCase(Refused)	1	4	1004	1001	6
+ZoneDeposed	1	4	1004	1001	6
+ZonePaused	1	1	1001	1004	6
+ZonePaused	1	2	1001	1004	6
+ZonePaused	1	3	1001	1006	6

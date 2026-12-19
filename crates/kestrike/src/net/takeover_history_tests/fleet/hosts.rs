@@ -5698,6 +5698,7 @@ impl<'c> Fleet<'c> {
         let period_client = Client::open(logged, self.hosts[member].log.clone());
         let mut period_client = period_client.expect("a host's store client");
         let persist = |_| Ok(local.0.clone().expect("the standby's local record"));
+        let outside_before = self.outside_shard(at);
         let stood = super::owners::stand_by(
             (&self.cells[at], of, pair),
             (self.round, &self.store),
@@ -5707,6 +5708,16 @@ impl<'c> Fleet<'c> {
             persist,
         );
         drop(period_client);
+        {
+            let ending = match &stood {
+                super::owners::Stood::Tenure(..) => "tenure".to_owned(),
+                super::owners::Stood::Ended(exit, refusal) => format!("{exit:?} {refusal:?}"),
+            };
+            self.outside_takeover(at, member, outside_before, &ending);
+            if matches!(&stood, super::owners::Stood::Ended(..)) {
+                self.outside_intent_note(at, member, volume, witness);
+            }
+        }
         self.fence_commits += fenced.get();
         if !fresh {
             // A period acts on its witness when it returns a tenure or ends with a takeover's exit; a role-read

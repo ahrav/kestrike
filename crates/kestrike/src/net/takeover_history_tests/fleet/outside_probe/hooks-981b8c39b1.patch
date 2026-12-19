@@ -1,0 +1,84 @@
+diff --git a/crates/kestrike/src/net/takeover_history_tests/fleet.rs b/crates/kestrike/src/net/takeover_history_tests/fleet.rs
+index 8b07a43389..3bab9a38b5 100644
+--- a/crates/kestrike/src/net/takeover_history_tests/fleet.rs
++++ b/crates/kestrike/src/net/takeover_history_tests/fleet.rs
+@@ -134,6 +134,7 @@ pub(crate) mod handoff;
+ pub(crate) mod handoff_faults;
+ pub(crate) mod hosts;
+ pub(crate) mod oracles;
++pub(crate) mod outside_probe;
+ pub(crate) mod owners;
+ pub(crate) mod plane;
+ pub(crate) mod reconcile;
+@@ -4037,6 +4038,12 @@ impl<'c> Fleet<'c> {
+     ///
+     /// On a shape `Shape::check` refuses.
+     fn seeded(config: &'c Config, draws: &mut Draws, wait: u32) -> Result<Self, Refusal> {
++        outside_probe::reset(
++            &format!("{:?}", config.scenario),
++            config.root,
++            &config.identity(),
++        );
++        outside_probe::reset_flow();
+         let shape = &config.shape;
+         let checked = shape.check();
+         assert_eq!(checked, Ok(()), "a fleet is seeded from a checked shape");
+@@ -4784,6 +4791,9 @@ impl<'c> Fleet<'c> {
+         if !self.deposed.is_empty() {
+             self.withdraw(live);
+         }
++        self.outside_intent_round();
++        self.outside_flow();
++        self.outside_round(live);
+         self.round += 1;
+         self.note_rises(live);
+         let recovered = match self.hosts.is_empty() {
+@@ -6013,6 +6023,7 @@ impl<'c> Fleet<'c> {
+ 
+     /// Judges the run. The caller closed every tenure first.
+     fn report(&self, live: &Live<'_>, decisions: u64, tape: Vec<u8>) -> Report {
++        self.outside_end();
+         let histories: Vec<_> = (self.cells.iter())
+             .map(|cell| (cell.placement.shard, cell.history(&self.store)))
+             .collect();
+diff --git a/crates/kestrike/src/net/takeover_history_tests/fleet/hosts.rs b/crates/kestrike/src/net/takeover_history_tests/fleet/hosts.rs
+index 41eba82bd2..e5ea36bbe0 100644
+--- a/crates/kestrike/src/net/takeover_history_tests/fleet/hosts.rs
++++ b/crates/kestrike/src/net/takeover_history_tests/fleet/hosts.rs
+@@ -5698,6 +5698,7 @@ impl<'c> Fleet<'c> {
+         let period_client = Client::open(logged, self.hosts[member].log.clone());
+         let mut period_client = period_client.expect("a host's store client");
+         let persist = |_| Ok(local.0.clone().expect("the standby's local record"));
++        let outside_before = self.outside_shard(at);
+         let stood = super::owners::stand_by(
+             (&self.cells[at], of, pair),
+             (self.round, &self.store),
+@@ -5707,6 +5708,16 @@ impl<'c> Fleet<'c> {
+             persist,
+         );
+         drop(period_client);
++        {
++            let ending = match &stood {
++                super::owners::Stood::Tenure(..) => "tenure".to_owned(),
++                super::owners::Stood::Ended(exit, refusal) => format!("{exit:?} {refusal:?}"),
++            };
++            self.outside_takeover(at, member, outside_before, &ending);
++            if matches!(&stood, super::owners::Stood::Ended(..)) {
++                self.outside_intent_note(at, member, volume, witness);
++            }
++        }
+         self.fence_commits += fenced.get();
+         if !fresh {
+             // A period acts on its witness when it returns a tenure or ends with a takeover's exit; a role-read
+diff --git a/crates/kestrike/src/net/takeover_history_tests/fleet/reconcile.rs b/crates/kestrike/src/net/takeover_history_tests/fleet/reconcile.rs
+index aee7a0dd7f..484b9687e1 100644
+--- a/crates/kestrike/src/net/takeover_history_tests/fleet/reconcile.rs
++++ b/crates/kestrike/src/net/takeover_history_tests/fleet/reconcile.rs
+@@ -1773,6 +1773,7 @@ impl Fleet<'_> {
+             return;
+         }
+         let logged = Logged::of(&survey);
++        super::outside_probe::note_steps(r, self.round, &logged.fenced);
+         self.plant_storm(r);
+         self.actuate_turn(r, survey);
+         self.check_census(r);

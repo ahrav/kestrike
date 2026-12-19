@@ -134,6 +134,7 @@ pub(crate) mod handoff;
 pub(crate) mod handoff_faults;
 pub(crate) mod hosts;
 pub(crate) mod oracles;
+pub(crate) mod outside_probe;
 pub(crate) mod owners;
 pub(crate) mod plane;
 pub(crate) mod reconcile;
@@ -4037,6 +4038,12 @@ impl<'c> Fleet<'c> {
     ///
     /// On a shape `Shape::check` refuses.
     fn seeded(config: &'c Config, draws: &mut Draws, wait: u32) -> Result<Self, Refusal> {
+        outside_probe::reset(
+            &format!("{:?}", config.scenario),
+            config.root,
+            &config.identity(),
+        );
+        outside_probe::reset_flow();
         let shape = &config.shape;
         let checked = shape.check();
         assert_eq!(checked, Ok(()), "a fleet is seeded from a checked shape");
@@ -4784,6 +4791,9 @@ impl<'c> Fleet<'c> {
         if !self.deposed.is_empty() {
             self.withdraw(live);
         }
+        self.outside_intent_round();
+        self.outside_flow();
+        self.outside_round(live);
         self.round += 1;
         self.note_rises(live);
         let recovered = match self.hosts.is_empty() {
@@ -6013,6 +6023,7 @@ impl<'c> Fleet<'c> {
 
     /// Judges the run. The caller closed every tenure first.
     fn report(&self, live: &Live<'_>, decisions: u64, tape: Vec<u8>) -> Report {
+        self.outside_end();
         let histories: Vec<_> = (self.cells.iter())
             .map(|cell| (cell.placement.shard, cell.history(&self.store)))
             .collect();

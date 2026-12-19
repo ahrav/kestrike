@@ -1,0 +1,214 @@
+{"key":"AttachSurvivor/1/1/1001/1004/6","double":true,"pred_up":"d","base":324,"u2":389,"delta":65}
+{"key":"AttachSurvivor/1/2/1001/1004/6","double":true,"pred_up":"d","base":324,"u2":389,"delta":65}
+{"key":"AttachSurvivor/1/3/1001/1002/6","double":true,"pred_up":"d","base":407,"u2":472,"delta":65}
+{"key":"Correlated/1/4/1004/1001/6","double":true,"pred_up":"r","base":359,"u2":418,"delta":59}
+{"key":"CorrelatedLate/1/4/1004/1001/6","double":true,"pred_up":"r","base":359,"u2":418,"delta":59}
+{"key":"Crash(CrashCell { fresh: true, call: Enroll, ending: Acknowledged })/1/3/1001/1006/6","double":true,"pred_up":"d","base":324,"u2":407,"delta":83}
+{"key":"Crash(CrashCell { fresh: true, call: Record, ending: Committed })/1/3/1001/1006/6","double":true,"pred_up":"d","base":324,"u2":405,"delta":81}
+{"key":"Cycles/1/15/2005/2002/6","double":true,"pred_up":"d","base":3070,"u2":3129,"delta":59}
+{"key":"Cycles/1/15/2005/2002/7","double":true,"pred_up":"d","base":3866,"u2":3920,"delta":54}
+{"key":"Cycles/1/15/2005/2002/9","double":true,"pred_up":"d","base":4666,"u2":4720,"delta":54}
+{"key":"Cycles/1/16/2005/2004/6","double":true,"pred_up":"d","base":3070,"u2":3129,"delta":59}
+{"key":"Cycles/1/16/2005/2004/7","double":true,"pred_up":"d","base":3866,"u2":3920,"delta":54}
+{"key":"Cycles/1/16/2005/2004/9","double":true,"pred_up":"d","base":4666,"u2":4720,"delta":54}
+{"key":"Cycles/1/7/1005/1002/6","double":true,"pred_up":"r","base":4189,"u2":4239,"delta":50}
+{"key":"Cycles/1/7/1005/1002/7","double":true,"pred_up":"r","base":3132,"u2":3189,"delta":57}
+{"key":"Cycles/1/8/1005/1004/6","double":true,"pred_up":"r","base":4189,"u2":4239,"delta":50}
+{"key":"Cycles/1/8/1005/1004/7","double":true,"pred_up":"r","base":3209,"u2":3189,"delta":-20}
+{"key":"Cycles/2/13/2003/2002/7","double":true,"pred_up":"r","base":4667,"u2":4725,"delta":58}
+{"key":"Cycles/2/14/2003/2006/6","double":true,"pred_up":"p","base":6265,"u2":6319,"delta":54}
+{"key":"Cycles/2/14/2003/2006/7","double":true,"pred_up":"r","base":3552,"u2":3526,"delta":-26}
+{"key":"Cycles/2/14/2003/2006/8","double":true,"pred_up":"r","base":4667,"u2":4719,"delta":52}
+{"key":"Cycles/3/1/1001/1004/6","double":true,"pred_up":"p","base":2665,"u2":2719,"delta":54}
+{"key":"Cycles/3/10/2001/2006/6","double":true,"pred_up":"r","base":1932,"u2":1989,"delta":57}
+{"key":"Cycles/3/11/2001/2004/6","double":true,"pred_up":"r","base":1932,"u2":1989,"delta":57}
+{"key":"Cycles/3/12/2001/2006/6","double":true,"pred_up":"r","base":1932,"u2":1989,"delta":57}
+{"key":"Cycles/3/2/1001/1006/6","double":true,"pred_up":"p","base":2665,"u2":2719,"delta":54}
+{"key":"Cycles/3/3/1001/1004/6","double":true,"pred_up":"p","base":2665,"u2":2719,"delta":54}
+{"key":"Cycles/3/4/1001/1006/6","double":true,"pred_up":"p","base":2665,"u2":2719,"delta":54}
+{"key":"Cycles/3/5/1003/1002/7","double":true,"pred_up":"r","base":3211,"u2":3189,"delta":-22}
+{"key":"Cycles/3/6/1003/1006/7","double":true,"pred_up":"r","base":3131,"u2":3190,"delta":59}
+{"key":"Cycles/3/7/1005/1002/6","double":true,"pred_up":"r","base":3467,"u2":3520,"delta":53}
+{"key":"Cycles/3/8/1005/1004/6","double":true,"pred_up":"r","base":3467,"u2":3520,"delta":53}
+{"key":"Cycles/3/9/2001/2004/6","double":true,"pred_up":"r","base":1932,"u2":1989,"delta":57}
+{"key":"Cycles/4/1/1001/1004/6","double":true,"pred_up":"r","base":4267,"u2":4319,"delta":52}
+{"key":"Cycles/4/10/2001/2006/6","double":true,"pred_up":"p","base":5465,"u2":5519,"delta":54}
+{"key":"Cycles/4/11/2001/2004/6","double":true,"pred_up":"p","base":5465,"u2":5519,"delta":54}
+{"key":"Cycles/4/12/2001/2006/6","double":true,"pred_up":"p","base":5465,"u2":5519,"delta":54}
+{"key":"Cycles/4/13/2003/2002/6","double":true,"pred_up":"d","base":5130,"u2":5189,"delta":59}
+{"key":"Cycles/4/14/2003/2006/6","double":true,"pred_up":"d","base":5129,"u2":5179,"delta":50}
+{"key":"Cycles/4/15/2005/2002/7","double":true,"pred_up":"r","base":2350,"u2":2329,"delta":-21}
+{"key":"Cycles/4/16/2005/2004/7","double":true,"pred_up":"r","base":2273,"u2":2329,"delta":56}
+{"key":"Cycles/4/2/1001/1006/6","double":true,"pred_up":"r","base":4267,"u2":4319,"delta":52}
+{"key":"Cycles/4/3/1001/1004/6","double":true,"pred_up":"r","base":4267,"u2":4319,"delta":52}
+{"key":"Cycles/4/4/1001/1006/6","double":true,"pred_up":"r","base":4267,"u2":4319,"delta":52}
+{"key":"Cycles/4/5/1003/1002/6","double":true,"pred_up":"d","base":3070,"u2":3129,"delta":59}
+{"key":"Cycles/4/6/1003/1006/6","double":true,"pred_up":"d","base":3069,"u2":3119,"delta":50}
+{"key":"Cycles/4/7/1005/1002/6","double":true,"pred_up":"d","base":2730,"u2":2789,"delta":59}
+{"key":"Cycles/4/8/1005/1004/6","double":true,"pred_up":"d","base":2730,"u2":2789,"delta":59}
+{"key":"Cycles/4/9/2001/2004/6","double":true,"pred_up":"p","base":5465,"u2":5519,"delta":54}
+{"key":"Cycles/6/13/2003/2002/6","double":true,"pred_up":"r","base":1932,"u2":1989,"delta":57}
+{"key":"Cycles/6/15/2005/2002/7","double":true,"pred_up":"r","base":1549,"u2":1529,"delta":-20}
+{"key":"Cycles/6/16/2005/2004/7","double":true,"pred_up":"r","base":1472,"u2":1529,"delta":57}
+{"key":"Cycles/68/1/1001/1004/6","double":true,"pred_up":"r","base":2267,"u2":2319,"delta":52}
+{"key":"Cycles/68/10/2001/2006/6","double":true,"pred_up":"p","base":3465,"u2":3519,"delta":54}
+{"key":"Cycles/68/11/2001/2004/6","double":true,"pred_up":"p","base":3465,"u2":3519,"delta":54}
+{"key":"Cycles/68/12/2001/2006/6","double":true,"pred_up":"p","base":3465,"u2":3519,"delta":54}
+{"key":"Cycles/68/13/2003/2002/6","double":true,"pred_up":"r","base":1467,"u2":1520,"delta":53}
+{"key":"Cycles/68/14/2003/2006/6","double":true,"pred_up":"r","base":1467,"u2":1519,"delta":52}
+{"key":"Cycles/68/15/2005/2002/6","double":true,"pred_up":"d","base":2666,"u2":2720,"delta":54}
+{"key":"Cycles/68/16/2005/2004/6","double":true,"pred_up":"d","base":2666,"u2":2720,"delta":54}
+{"key":"Cycles/68/2/1001/1006/6","double":true,"pred_up":"r","base":2267,"u2":2319,"delta":52}
+{"key":"Cycles/68/3/1001/1004/6","double":true,"pred_up":"r","base":2267,"u2":2319,"delta":52}
+{"key":"Cycles/68/4/1001/1006/6","double":true,"pred_up":"r","base":2267,"u2":2319,"delta":52}
+{"key":"Cycles/68/5/1003/1002/6","double":true,"pred_up":"p","base":1866,"u2":1920,"delta":54}
+{"key":"Cycles/68/6/1003/1006/6","double":true,"pred_up":"p","base":1865,"u2":1919,"delta":54}
+{"key":"Cycles/68/7/1005/1002/7","double":true,"pred_up":"r","base":3132,"u2":3189,"delta":57}
+{"key":"Cycles/68/8/1005/1004/7","double":true,"pred_up":"r","base":3209,"u2":3189,"delta":-20}
+{"key":"Cycles/68/9/2001/2004/6","double":true,"pred_up":"p","base":3465,"u2":3519,"delta":54}
+{"key":"Cycles/8/10/2001/2006/6","double":true,"pred_up":"p","base":2665,"u2":2719,"delta":54}
+{"key":"Cycles/8/11/2001/2004/6","double":true,"pred_up":"p","base":2665,"u2":2719,"delta":54}
+{"key":"Cycles/8/12/2001/2006/6","double":true,"pred_up":"p","base":2665,"u2":2719,"delta":54}
+{"key":"Cycles/8/13/2003/2002/6","double":true,"pred_up":"r","base":2267,"u2":2320,"delta":53}
+{"key":"Cycles/8/14/2003/2006/6","double":true,"pred_up":"r","base":2267,"u2":2319,"delta":52}
+{"key":"Cycles/8/15/2005/2002/6","double":true,"pred_up":"r","base":3867,"u2":3920,"delta":53}
+{"key":"Cycles/8/16/2005/2004/6","double":true,"pred_up":"r","base":3867,"u2":3920,"delta":53}
+{"key":"Cycles/8/5/1003/1002/6","double":true,"pred_up":"d","base":1866,"u2":1920,"delta":54}
+{"key":"Cycles/8/6/1003/1006/6","double":true,"pred_up":"d","base":1865,"u2":1919,"delta":54}
+{"key":"Cycles/8/7/1005/1002/6","double":true,"pred_up":"r","base":3532,"u2":3589,"delta":57}
+{"key":"Cycles/8/8/1005/1004/6","double":true,"pred_up":"r","base":3532,"u2":3589,"delta":57}
+{"key":"Cycles/8/9/2001/2004/6","double":true,"pred_up":"p","base":2665,"u2":2719,"delta":54}
+{"key":"Cycles/9/1/1001/1004/7","double":true,"pred_up":"r","base":3683,"u2":3529,"delta":-154}
+{"key":"Cycles/9/10/2001/2006/6","double":true,"pred_up":"d","base":3129,"u2":3179,"delta":50}
+{"key":"Cycles/9/11/2001/2004/6","double":true,"pred_up":"d","base":3129,"u2":3179,"delta":50}
+{"key":"Cycles/9/12/2001/2006/6","double":true,"pred_up":"d","base":3129,"u2":3179,"delta":50}
+{"key":"Cycles/9/15/2005/2002/6","double":true,"pred_up":"d","base":1870,"u2":1929,"delta":59}
+{"key":"Cycles/9/16/2005/2004/6","double":true,"pred_up":"d","base":1870,"u2":1929,"delta":59}
+{"key":"Cycles/9/2/1001/1006/7","double":true,"pred_up":"r","base":3471,"u2":3530,"delta":59}
+{"key":"Cycles/9/3/1001/1004/7","double":true,"pred_up":"r","base":3683,"u2":3529,"delta":-154}
+{"key":"Cycles/9/4/1001/1006/7","double":true,"pred_up":"r","base":3683,"u2":3530,"delta":-153}
+{"key":"Cycles/9/5/1003/1002/7","double":true,"pred_up":"p","base":5466,"u2":5520,"delta":54}
+{"key":"Cycles/9/6/1003/1006/7","double":true,"pred_up":"p","base":5465,"u2":5519,"delta":54}
+{"key":"Cycles/9/9/2001/2004/6","double":true,"pred_up":"d","base":3129,"u2":3179,"delta":50}
+{"key":"DoubleLoss/1/3/1001/1006/6","double":true,"pred_up":"d","base":324,"u2":387,"delta":63}
+{"key":"HandoffFault(TargetDies)/1/3/1006/1001/7","double":true,"pred_up":"d","base":398,"u2":458,"delta":60}
+{"key":"HandoffFault(TargetDies)/12/3/1006/1001/7","double":true,"pred_up":"d","base":399,"u2":457,"delta":58}
+{"key":"HandoffFault(TargetDies)/14/3/1006/1001/7","double":true,"pred_up":"d","base":398,"u2":458,"delta":60}
+{"key":"HandoffFault(TargetDies)/3/3/1006/1001/7","double":true,"pred_up":"d","base":399,"u2":457,"delta":58}
+{"key":"HandoffFault(TargetDies)/6/3/1006/1001/7","double":true,"pred_up":"d","base":398,"u2":458,"delta":60}
+{"key":"HandoffFault(TargetDies)/8/3/1006/1001/7","double":true,"pred_up":"d","base":399,"u2":457,"delta":58}
+{"key":"HandoffFault(UnreadTakeover)/1/1/1001/1004/6","double":true,"pred_up":"d","base":427,"u2":519,"delta":92}
+{"key":"HandoffFault(UnreadTakeover)/1/2/1001/1004/6","double":true,"pred_up":"d","base":427,"u2":519,"delta":92}
+{"key":"HandoffFault(UnreadTakeover)/1/3/1001/1006/7","double":true,"pred_up":"d","base":427,"u2":519,"delta":92}
+{"key":"Impaired/1/4/1004/1001/6","double":true,"pred_up":"r","base":325,"u2":387,"delta":62}
+{"key":"LostAlone/1/4/1004/1001/6","double":true,"pred_up":"r","base":359,"u2":413,"delta":54}
+{"key":"LostAlone/1/4/1006/1008/6","double":true,"pred_up":"r","base":358,"u2":413,"delta":55}
+{"key":"OwnerIsolation/1/1/1001/1004/6","double":false,"pred_up":"r","base":323,"u2":323,"delta":0}
+{"key":"OwnerIsolation/1/2/1001/1004/6","double":false,"pred_up":"r","base":323,"u2":323,"delta":0}
+{"key":"OwnerPause/1/1/1001/1004/6","double":false,"pred_up":"p","base":323,"u2":323,"delta":0}
+{"key":"OwnerPause/1/2/1001/1004/6","double":false,"pred_up":"p","base":323,"u2":323,"delta":0}
+{"key":"OwnerPause/1/3/1001/1006/6","double":false,"pred_up":"p","base":323,"u2":323,"delta":0}
+{"key":"PageRegressed/1/1/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"PageRegressed/1/2/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"PageRegressed/1/3/1001/1006/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"PartitionLoss/1/1/1001/1004/6","double":false,"pred_up":"d","base":324,"u2":324,"delta":0}
+{"key":"PartitionLoss/1/2/1001/1004/6","double":false,"pred_up":"d","base":324,"u2":324,"delta":0}
+{"key":"PartitionLoss/1/3/1001/1006/6","double":false,"pred_up":"d","base":324,"u2":324,"delta":0}
+{"key":"PartitionRepair/1/1/1001/1004/6","double":true,"pred_up":"d","base":324,"u2":387,"delta":63}
+{"key":"PartitionRepair/1/2/1001/1004/6","double":true,"pred_up":"d","base":324,"u2":387,"delta":63}
+{"key":"PartitionRepair/1/3/1001/1006/6","double":true,"pred_up":"d","base":324,"u2":388,"delta":64}
+{"key":"PartitionRepairAt/1/1/1001/1004/6","double":true,"pred_up":"d","base":360,"u2":417,"delta":57}
+{"key":"PartitionRepairAt/1/2/1002/1006/6","double":true,"pred_up":"d","base":360,"u2":417,"delta":57}
+{"key":"PlaneOutage/1/1/1001/1004/6","double":true,"pred_up":"d","base":357,"u2":502,"delta":145}
+{"key":"PlaneOutage/1/2/1001/1004/6","double":true,"pred_up":"d","base":357,"u2":502,"delta":145}
+{"key":"PlaneOutage/1/3/1001/1003/6","double":true,"pred_up":"d","base":482,"u2":585,"delta":103}
+{"key":"PlannedHandoffEnded/1/3/1006/1001/7","double":true,"pred_up":"r","base":477,"u2":477,"delta":0}
+{"key":"QuorumLoss/1/1/1001/1004/6","double":true,"pred_up":"d","base":324,"u2":387,"delta":63}
+{"key":"QuorumLoss/1/2/1001/1004/6","double":true,"pred_up":"d","base":324,"u2":387,"delta":63}
+{"key":"QuorumLoss/1/3/1001/1006/6","double":true,"pred_up":"d","base":444,"u2":470,"delta":26}
+{"key":"RecordNamespace/1/1/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"RecordNamespace/1/2/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"RecordNamespace/1/3/1001/1006/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"RecordRegressed/1/1/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"RecordRegressed/1/2/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"RecordRegressed/1/3/1001/1006/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Reenroll/1/1/1001/1004/6","double":true,"pred_up":"d","base":324,"u2":387,"delta":63}
+{"key":"Reenroll/1/2/1001/1004/6","double":true,"pred_up":"d","base":324,"u2":387,"delta":63}
+{"key":"Reenroll/1/3/1001/1006/6","double":true,"pred_up":"d","base":324,"u2":388,"delta":64}
+{"key":"Replace(ReplaceCell { boundary: AddSpare, ending: Lost })/1/1/1001/1002/6","double":true,"pred_up":"r","base":146,"u2":227,"delta":81}
+{"key":"Replace(ReplaceCell { boundary: CreateCreated, ending: Acknowledged })/1/1/1001/1002/6","double":true,"pred_up":"r","base":146,"u2":221,"delta":75}
+{"key":"Replace(ReplaceCell { boundary: CreateCreated, ending: Committed })/1/1/1001/1002/6","double":true,"pred_up":"r","base":146,"u2":221,"delta":75}
+{"key":"Replace(ReplaceCell { boundary: CreateCreated, ending: Lost })/1/1/1001/1002/6","double":true,"pred_up":"r","base":146,"u2":221,"delta":75}
+{"key":"Replace(ReplaceCell { boundary: CreateIssued, ending: Committed })/1/1/1001/1002/6","double":true,"pred_up":"r","base":146,"u2":221,"delta":75}
+{"key":"Replace(ReplaceCell { boundary: CreateIssued, ending: Lost })/1/1/1001/1002/6","double":true,"pred_up":"r","base":146,"u2":221,"delta":75}
+{"key":"Replace(ReplaceCell { boundary: CreateOpen, ending: Committed })/1/1/1001/1002/6","double":true,"pred_up":"r","base":146,"u2":221,"delta":75}
+{"key":"Replace(ReplaceCell { boundary: Flip, ending: Acknowledged })/1/1/1001/1002/6","double":true,"pred_up":"r","base":146,"u2":201,"delta":55}
+{"key":"Replace(ReplaceCell { boundary: RecordAttach, ending: Committed })/1/1/1001/1002/6","double":true,"pred_up":"r","base":146,"u2":223,"delta":77}
+{"key":"Replace(ReplaceCell { boundary: Replacement, ending: Acknowledged })/1/1/1001/1002/6","double":true,"pred_up":"r","base":146,"u2":219,"delta":73}
+{"key":"Restart(LostWrite)/1/4/1004/1001/6","double":false,"pred_up":"r","base":325,"u2":325,"delta":0}
+{"key":"Restart(Unknown { commit: false })/1/4/1004/1001/6","double":false,"pred_up":"r","base":325,"u2":325,"delta":0}
+{"key":"SharedStall/1/1/1001/1004/6","double":true,"pred_up":"r","base":324,"u2":387,"delta":63}
+{"key":"SharedStall/1/2/1001/1004/6","double":true,"pred_up":"r","base":324,"u2":387,"delta":63}
+{"key":"SlotMoved/1/1/1001/1004/6","double":true,"pred_up":"d","base":324,"u2":387,"delta":63}
+{"key":"SlotMoved/1/2/1001/1004/6","double":true,"pred_up":"d","base":324,"u2":387,"delta":63}
+{"key":"SlotMoved/1/3/1001/1006/6","double":true,"pred_up":"d","base":324,"u2":388,"delta":64}
+{"key":"Stall/1/1/1004/1005/7","double":true,"pred_up":"r","base":358,"u2":507,"delta":149}
+{"key":"Stall/1/2/1004/1002/7","double":true,"pred_up":"r","base":358,"u2":507,"delta":149}
+{"key":"Stall/1/4/1004/1001/6","double":true,"pred_up":"r","base":325,"u2":387,"delta":62}
+{"key":"StandbySilent/1/6/1005/1002/6","double":true,"pred_up":"p","base":325,"u2":387,"delta":62}
+{"key":"StoreUnknown(Unknown { write: Confirm, commit: false })/1/1/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"StoreUnknown(Unknown { write: Confirm, commit: false })/1/2/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"StoreUnknown(Unknown { write: Confirm, commit: false })/1/3/1001/1006/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"StoreUnknown(Unknown { write: Confirm, commit: true })/1/1/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"StoreUnknown(Unknown { write: Confirm, commit: true })/1/2/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"StoreUnknown(Unknown { write: Confirm, commit: true })/1/3/1001/1006/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"StoreUnknown(Unknown { write: Page, commit: false })/1/1/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"StoreUnknown(Unknown { write: Page, commit: false })/1/2/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"StoreUnknown(Unknown { write: Page, commit: false })/1/3/1001/1006/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"StoreUnknown(Unknown { write: Page, commit: true })/1/1/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"StoreUnknown(Unknown { write: Page, commit: true })/1/2/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"StoreUnknown(Unknown { write: Page, commit: true })/1/3/1001/1006/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"StoreUnknown(Unknown { write: Reserve, commit: false })/1/1/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"StoreUnknown(Unknown { write: Reserve, commit: false })/1/2/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"StoreUnknown(Unknown { write: Reserve, commit: false })/1/3/1001/1006/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"StoreUnknown(Unknown { write: Reserve, commit: true })/1/1/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"StoreUnknown(Unknown { write: Reserve, commit: true })/1/2/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"StoreUnknown(Unknown { write: Reserve, commit: true })/1/3/1001/1006/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Successive(Interrupted { preempted: false })/1/1/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Successive(Interrupted { preempted: false })/1/2/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Successive(Interrupted { preempted: false })/1/3/1001/1006/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Successive(Interrupted { preempted: true })/1/1/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Successive(Interrupted { preempted: true })/1/2/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Successive(Interrupted { preempted: true })/1/3/1001/1006/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Successive(Isolated)/1/1/1001/1004/6","double":false,"pred_up":"r","base":323,"u2":323,"delta":0}
+{"key":"Successive(Isolated)/1/2/1001/1004/6","double":false,"pred_up":"r","base":323,"u2":323,"delta":0}
+{"key":"Successive(Isolated)/1/3/1001/1006/6","double":false,"pred_up":"r","base":323,"u2":323,"delta":0}
+{"key":"Successive(Returning)/1/1/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Successive(Returning)/1/2/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Successive(StaleView)/1/1/1001/1004/6","double":false,"pred_up":"r","base":323,"u2":323,"delta":0}
+{"key":"Successive(StaleView)/1/2/1001/1004/6","double":false,"pred_up":"r","base":323,"u2":323,"delta":0}
+{"key":"Successive(StaleView)/1/3/1001/1006/6","double":false,"pred_up":"r","base":323,"u2":323,"delta":0}
+{"key":"Successive(ThirdHost)/1/1/1001/1004/6","double":true,"pred_up":"d","base":323,"u2":387,"delta":64}
+{"key":"Successive(ThirdHost)/1/2/1001/1004/6","double":true,"pred_up":"d","base":323,"u2":387,"delta":64}
+{"key":"Successive(ThirdHost)/1/3/1001/1006/6","double":true,"pred_up":"d","base":323,"u2":387,"delta":64}
+{"key":"Successive(ThirdHost)/1/3/1006/1003/7","double":true,"pred_up":"d","base":444,"u2":471,"delta":27}
+{"key":"Takeover(Latency)/1/1/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Takeover(Latency)/1/2/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Takeover(Latency)/1/3/1001/1006/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Takeover(Outage)/1/1/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Takeover(Outage)/1/2/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Takeover(Outage)/1/3/1001/1006/6","double":false,"pred_up":"d","base":442,"u2":442,"delta":0}
+{"key":"Takeover(Unknown { commit: false })/1/1/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Takeover(Unknown { commit: false })/1/2/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Takeover(Unknown { commit: false })/1/3/1001/1006/6","double":false,"pred_up":"d","base":324,"u2":324,"delta":0}
+{"key":"Takeover(Unknown { commit: true })/1/1/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Takeover(Unknown { commit: true })/1/2/1001/1004/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"Takeover(Unknown { commit: true })/1/3/1001/1006/6","double":false,"pred_up":"d","base":323,"u2":323,"delta":0}
+{"key":"UnknownBump/1/4/1004/1001/6","double":false,"pred_up":"r","base":325,"u2":325,"delta":0}
+{"key":"WaveCase(Refused)/1/1/1001/1004/6","double":true,"pred_up":"r","base":479,"u2":533,"delta":54}
+{"key":"WaveCase(Refused)/1/2/1001/1004/6","double":true,"pred_up":"r","base":479,"u2":533,"delta":54}
+{"key":"WaveCase(Refused)/1/3/1001/1006/6","double":true,"pred_up":"r","base":479,"u2":533,"delta":54}
+{"key":"ZoneDeposed/1/4/1004/1001/6","double":true,"pred_up":"d","base":431,"u2":493,"delta":62}
+{"key":"ZonePaused/1/1/1001/1004/6","double":true,"pred_up":"p","base":430,"u2":493,"delta":63}
+{"key":"ZonePaused/1/2/1001/1004/6","double":true,"pred_up":"p","base":430,"u2":493,"delta":63}
+{"key":"ZonePaused/1/3/1001/1006/6","double":true,"pred_up":"p","base":430,"u2":494,"delta":64}

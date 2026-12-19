@@ -1,0 +1,355 @@
+diff --git a/crates/kestrike/src/net/takeover_history_tests/fleet.rs b/crates/kestrike/src/net/takeover_history_tests/fleet.rs
+index f336241a55..42d98ed529 100644
+--- a/crates/kestrike/src/net/takeover_history_tests/fleet.rs
++++ b/crates/kestrike/src/net/takeover_history_tests/fleet.rs
+@@ -134,6 +134,7 @@ pub(crate) mod handoff;
+ pub(crate) mod handoff_faults;
+ pub(crate) mod hosts;
+ pub(crate) mod oracles;
++pub(crate) mod outside_probe;
+ pub(crate) mod owners;
+ pub(crate) mod plane;
+ pub(crate) mod reconcile;
+@@ -4035,6 +4036,7 @@ impl<'c> Fleet<'c> {
+     ///
+     /// On a shape `Shape::check` refuses.
+     fn seeded(config: &'c Config, draws: &mut Draws, wait: u32) -> Result<Self, Refusal> {
++        outside_probe::reset(&format!("{:?}", config.scenario), config.root, &config.identity());
+         let shape = &config.shape;
+         let checked = shape.check();
+         assert_eq!(checked, Ok(()), "a fleet is seeded from a checked shape");
+@@ -4766,6 +4768,7 @@ impl<'c> Fleet<'c> {
+         if !self.deposed.is_empty() {
+             self.withdraw(live);
+         }
++        self.outside_round(live);
+         self.round += 1;
+         self.note_rises(live);
+         let recovered = match self.hosts.is_empty() {
+@@ -5995,6 +5998,7 @@ impl<'c> Fleet<'c> {
+ 
+     /// Judges the run. The caller closed every tenure first.
+     fn report(&self, live: &Live<'_>, decisions: u64, tape: Vec<u8>) -> Report {
++        self.outside_end();
+         let histories: Vec<_> = (self.cells.iter())
+             .map(|cell| (cell.placement.shard, cell.history(&self.store)))
+             .collect();
+diff --git a/crates/kestrike/src/net/takeover_history_tests/fleet/hosts.rs b/crates/kestrike/src/net/takeover_history_tests/fleet/hosts.rs
+index 5971a40fe8..13aa00b503 100644
+--- a/crates/kestrike/src/net/takeover_history_tests/fleet/hosts.rs
++++ b/crates/kestrike/src/net/takeover_history_tests/fleet/hosts.rs
+@@ -5687,6 +5687,7 @@ impl<'c> Fleet<'c> {
+         let period_client = Client::open(logged, self.hosts[member].log.clone());
+         let mut period_client = period_client.expect("a host's store client");
+         let persist = |_| Ok(local.0.clone().expect("the standby's local record"));
++        let outside_before = self.outside_shard(at);
+         let stood = super::owners::stand_by(
+             (&self.cells[at], of, pair),
+             (self.round, &self.store),
+@@ -5696,6 +5697,13 @@ impl<'c> Fleet<'c> {
+             persist,
+         );
+         drop(period_client);
++        {
++            let ending = match &stood {
++                super::owners::Stood::Tenure(..) => "tenure".to_owned(),
++                super::owners::Stood::Ended(exit, refusal) => format!("{exit:?} {refusal:?}"),
++            };
++            self.outside_takeover(at, member, outside_before, &ending);
++        }
+         if !fresh {
+             // A period acts on its witness when it returns a tenure or ends with a takeover's exit; a role-read
+             // rerun reads no witness. Any device command and any shard-record write the period issued, whatever its
+diff --git a/crates/kestrike/src/net/takeover_history_tests/fleet/outside_probe.rs b/crates/kestrike/src/net/takeover_history_tests/fleet/outside_probe.rs
+new file mode 100644
+index 0000000000..d678c555f0
+--- /dev/null
++++ b/crates/kestrike/src/net/takeover_history_tests/fleet/outside_probe.rs
+@@ -0,0 +1,275 @@
++//! Setting `OAO31_OUT` to a file path enables JSON Lines recording in append mode.
++
++use std::cell::RefCell;
++use std::io::Write;
++
++use super::hosts::Up;
++use super::{Fleet, Live};
++use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord};
++use crate::storage::Readiness;
++
++struct Watch {
++    n: u64,
++    cell: usize,
++    pred: Host,
++    volume: VolumeId,
++    round: u64,
++    last: String,
++}
++
++#[derive(Default)]
++struct State {
++    serial: u64,
++    id: String,
++    cells: Vec<String>,
++    not_live: Vec<u64>,
++    not_serving: Vec<u64>,
++    rounds: u64,
++    takeovers: u64,
++    watches: Vec<Watch>,
++}
++
++thread_local! {
++    static SEEN: RefCell<State> = RefCell::new(State::default());
++}
++
++fn emit(line: &str) {
++    let Some(path) = std::env::var_os("OAO31_OUT") else {
++        return;
++    };
++    let mut text = String::with_capacity(line.len() + 1);
++    text.push_str(line);
++    text.push('\n');
++    let file = std::fs::OpenOptions::new().append(true).create(true).open(path);
++    if let Ok(mut file) = file {
++        let _ = file.write_all(text.as_bytes());
++    }
++}
++
++pub(crate) fn reset(scenario: &str, root: u64, identity: &str) {
++    SEEN.with_borrow_mut(|state| {
++        let serial = state.serial + 1;
++        *state = State::default();
++        state.serial = serial;
++        state.id = format!("{:?}-{serial}", std::thread::current().id());
++        emit(&format!(
++            "{{\"k\":\"start\",\"fleet\":{:?},\"scenario\":{scenario:?},\"root\":{root},\"identity\":{identity:?}}}",
++            state.id
++        ));
++    });
++}
++
++fn entry_of(volume: Option<&VolumeRecord>, host: Host) -> String {
++    let Some(volume) = volume else {
++        return "\"novolume\"".to_owned();
++    };
++    let Some((seq, event)) = volume.latest_entry(host) else {
++        return "\"noentry\"".to_owned();
++    };
++    format!(
++        "{{\"seq\":{seq},\"kind\":\"{:?}\",\"inst\":{},\"pair\":{},\"mark\":{},\"live\":{}}}",
++        event.kind,
++        event.instance.is_some(),
++        volume.pinned(host, seq).is_some(),
++        volume.deposed(host).is_some(),
++        volume.live(host).is_some(),
++    )
++}
++
++pub(crate) fn note_steps(r: usize, round: u64, fenced: &[(super::degraded::Kind, u32)]) {
++    if fenced.is_empty() {
++        return;
++    }
++    let steps: Vec<String> = (fenced.iter())
++        .map(|(kind, shard)| format!("[\"{kind:?}\",{shard}]"))
++        .collect();
++    SEEN.with_borrow(|state| {
++        emit(&format!(
++            "{{\"k\":\"fstep\",\"fleet\":{:?},\"round\":{round},\"loop\":{r},\"steps\":[{}]}}",
++            state.id,
++            steps.join(",")
++        ));
++    });
++}
++
++impl Fleet<'_> {
++    pub(super) fn outside_shard(&self, at: usize) -> Option<ShardRecord> {
++        use crate::failover::records::Record as _;
++        use crate::storage::store::Key;
++        let store = self.store.0.borrow();
++        let item = store.current(&Key::Shard(self.cells[at].placement.shard))?;
++        ShardRecord::decode(&item.value).ok()
++    }
++
++    fn outside_up(&self, host: Host) -> char {
++        let member = (self.topology.members.iter()).position(|of| of.host == host);
++        match member.and_then(|m| self.hosts.get(m)).map(|actor| actor.up) {
++            Some(Up::Running) => 'r',
++            Some(Up::Paused) => 'p',
++            Some(Up::Down) => 'd',
++            None => '-',
++        }
++    }
++
++    fn outside_watch(&self, volume: VolumeId, pred: Host) -> String {
++        let held = self.volume_record(volume);
++        format!(
++            "{{\"entry\":{},\"up\":\"{}\"}}",
++            entry_of(held.as_ref(), pred),
++            self.outside_up(pred)
++        )
++    }
++
++    pub(super) fn outside_round(&self, live: &Live<'_>) {
++        if std::env::var_os("OAO31_OUT").is_none() {
++            return;
++        }
++        let round = self.round;
++        SEEN.with_borrow_mut(|state| {
++            if state.cells.len() != self.cells.len() {
++                state.cells = vec![String::new(); self.cells.len()];
++                state.not_live = vec![0; self.cells.len()];
++                state.not_serving = vec![0; self.cells.len()];
++            }
++            state.rounds += 1;
++            let id = state.id.clone();
++            for at in 0..self.cells.len() {
++                let Some(record) = self.outside_shard(at) else {
++                    continue;
++                };
++                let volume = self.volume_record(record.active);
++                let shard = self.cells[at].placement.shard;
++                let serving = live.iter().flatten().find(|serving| serving.shard == shard);
++                let stands = serving.is_some_and(|serving| serving.duty_exit.is_none());
++                let ready = serving.is_some_and(|serving| {
++                    serving.rising.is_none() && serving.owner.readiness() == Readiness::Live
++                });
++                let tenure = match (serving.is_some(), stands, ready) {
++                    (false, ..) => "none",
++                    (true, false, _) => "ended",
++                    (true, true, false) => "rising",
++                    (true, true, true) => "live",
++                };
++                state.not_live[at] += u64::from(!(stands && ready));
++                let auth = serving.map(|serving| serving.owner.authority_report().state);
++                let serves = auth == Some(crate::failover::serving::State::Serving);
++                state.not_serving[at] += u64::from(!(stands && ready && serves));
++                let auth = auth.map_or("none".to_owned(), |state| format!("{state:?}"));
++                let exit = serving.and_then(|serving| serving.duty_exit.as_ref());
++                let exit = exit.map_or("null".to_owned(), |exit| {
++                    let text: String = format!("{exit:?}").chars().take(60).collect();
++                    format!("{text:?}")
++                });
++                let by = self.topology.members[self.cells[at].holder].host.get();
++                let standby = record.standby;
++                let tuple = format!(
++                    "\"shard\":{},\"g\":{},\"att\":{},\"owner\":{},\"standby\":{},\"active\":{:?},\"entry\":{},\"sentry\":{},\"state\":\"{tenure}\",\"auth\":\"{auth}\",\"by\":{by},\"up\":\"{}\",\"sup\":\"{}\",\"exit\":{exit}",
++                    shard.get(),
++                    record.generation.get(),
++                    record.attempts,
++                    record.owner.get(),
++                    standby.map_or("null".to_owned(), |host| host.get().to_string()),
++                    record.active.as_str(),
++                    entry_of(volume.as_ref(), record.owner),
++                    standby.map_or("null".to_owned(), |host| entry_of(volume.as_ref(), host)),
++                    self.outside_up(record.owner),
++                    standby.map_or('-', |host| self.outside_up(host)),
++                );
++                if state.cells[at] != tuple {
++                    emit(&format!(
++                        "{{\"k\":\"st\",\"fleet\":{id:?},\"round\":{round},\"cell\":{at},{tuple}}}"
++                    ));
++                    state.cells[at] = tuple;
++                }
++            }
++            for watch in &mut state.watches {
++                let now = self.outside_watch(watch.volume, watch.pred);
++                if now != watch.last {
++                    emit(&format!(
++                        "{{\"k\":\"pred\",\"fleet\":{id:?},\"n\":{},\"cell\":{},\"round\":{round},\"behind\":{},\"now\":{now}}}",
++                        watch.n,
++                        watch.cell,
++                        round - watch.round
++                    ));
++                    watch.last = now;
++                }
++            }
++        });
++    }
++
++    pub(super) fn outside_takeover(
++        &self,
++        at: usize,
++        member: usize,
++        before: Option<ShardRecord>,
++        ending: &str,
++    ) {
++        if std::env::var_os("OAO31_OUT").is_none() {
++            return;
++        }
++        let (Some(before), Some(after)) = (before, self.outside_shard(at)) else {
++            return;
++        };
++        let succ = self.topology.members[member].host;
++        let short: String = ending.chars().take(120).collect();
++        let moved = after.owner == succ
++            && before.owner != succ
++            && after.attempts > before.attempts
++            && after.generation == before.generation;
++        let round = self.round;
++        let shard = after.shard.get();
++        if !moved {
++            SEEN.with_borrow(|state| {
++                emit(&format!(
++                    "{{\"k\":\"period\",\"fleet\":{:?},\"round\":{round},\"cell\":{at},\"shard\":{shard},\"owner\":{},\"att\":{},\"succ\":{},\"wrote\":{},\"ending\":{short:?}}}",
++                    state.id,
++                    after.owner.get(),
++                    after.attempts,
++                    succ.get(),
++                    after != before,
++                ));
++            });
++            return;
++        }
++        let pred = before.owner;
++        let volume = self.volume_record(after.active);
++        let entry = entry_of(volume.as_ref(), pred);
++        let last = self.outside_watch(after.active, pred);
++        SEEN.with_borrow_mut(|state| {
++            state.takeovers += 1;
++            let n = state.takeovers;
++            emit(&format!(
++                "{{\"k\":\"take\",\"fleet\":{:?},\"n\":{n},\"round\":{round},\"cell\":{at},\"shard\":{shard},\"pred\":{},\"succ\":{},\"att\":{},\"pred_up\":\"{}\",\"entry\":{entry},\"same_volume\":{},\"ending\":{short:?}}}",
++                state.id,
++                pred.get(),
++                succ.get(),
++                after.attempts,
++                self.outside_up(pred),
++                before.active == after.active,
++            ));
++            state.watches.push(Watch {
++                n,
++                cell: at,
++                pred,
++                volume: after.active,
++                round,
++                last,
++            });
++        });
++    }
++
++    pub(super) fn outside_end(&self) {
++        SEEN.with_borrow(|state| {
++            let dark: Vec<String> = state.not_live.iter().map(u64::to_string).collect();
++            let unserved: Vec<String> = state.not_serving.iter().map(u64::to_string).collect();
++            emit(&format!(
++                "{{\"k\":\"end\",\"fleet\":{:?},\"round\":{},\"rounds\":{},\"not_live\":[{}],\"not_serving\":[{}]}}",
++                state.id,
++                self.round,
++                state.rounds,
++                dark.join(","),
++                unserved.join(",")
++            ));
++        });
++    }
++}
+diff --git a/crates/kestrike/src/net/takeover_history_tests/fleet/reconcile.rs b/crates/kestrike/src/net/takeover_history_tests/fleet/reconcile.rs
+index aee7a0dd7f..484b9687e1 100644
+--- a/crates/kestrike/src/net/takeover_history_tests/fleet/reconcile.rs
++++ b/crates/kestrike/src/net/takeover_history_tests/fleet/reconcile.rs
+@@ -1773,6 +1773,7 @@ impl Fleet<'_> {
+             return;
+         }
+         let logged = Logged::of(&survey);
++        super::outside_probe::note_steps(r, self.round, &logged.fenced);
+         self.plant_storm(r);
+         self.actuate_turn(r, survey);
+         self.check_census(r);

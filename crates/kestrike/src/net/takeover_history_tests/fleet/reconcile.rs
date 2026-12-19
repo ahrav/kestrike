@@ -1773,6 +1773,7 @@ impl Fleet<'_> {
             return;
         }
         let logged = Logged::of(&survey);
+        super::outside_probe::note_steps(r, self.round, &logged.fenced);
         self.plant_storm(r);
         self.actuate_turn(r, survey);
         self.check_census(r);
