@@ -4556,6 +4556,167 @@ fn a_store_step_refuses_a_held_read_whose_checkpoint_does_not_fit_the_layout_ahe
     }
 }
 
+/// What a store step left over a newer held read of the tenure's own checkpoint: the own suffix of the read the
+/// step returned, or its refusal; whether it sampled a signal; the log's inheritance flag, whether it charges an
+/// omitted unit, its capacity and its recorded suffix ahead of the step and behind it; and the store requests the
+/// step sent.
+struct Lengthened {
+    stepped: Result<Option<Suffix>, super::super::super::checkpoint::WriteRefused>,
+    sampled: bool,
+    before: (bool, bool, u64, Suffix),
+    after: (bool, bool, u64, Suffix),
+    requests: u64,
+}
+
+/// A store step over a newer held read of the tenure's own checkpoint whose own last suffix ends `over` blocks past
+/// its start plus the `J` blocks of the delta region, with the tenure's own suffix `mine` in the log. The log is
+/// open under the set's tenure at floor 0, reads inherited and charges one omitted unit. The set's starting slot
+/// left it behind its own settled write of the record ([`set_behind_its_own_write`]), so a step that tells the log
+/// of a read of this checkpoint clears the flag, returns the charge to zero and raises the capacity. The store then
+/// takes a record of the same checkpoint with a longer end of the tenure's own suffix, which its successor rule
+/// admits and no path of the program writes, and the step runs over that newer read with one block to certify and
+/// no extension due, so a step that judged no length would certify over it with one request.
+fn stepped_over_an_own_suffix_ending(mine: Suffix, over: u64) -> Lengthened {
+    use super::super::super::device::BlockWrite;
+    use super::super::super::store::Key;
+    let tenure = (shard(), mine.session);
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: 2,
+        margin: 1,
+    };
+    let entries = layout().entries as usize;
+    let region = crate::failover::records::delta_blocks(&layout());
+    let (storage, records) =
+        open_below_the_cut(BlockWrite::Atomic, mine, (tenure, tenure), (named(), None));
+    let remove = Record::Remove {
+        identity: super::super::super::recovery::delta::Identity {
+            key: key(1),
+            allocation: 1,
+            session: mine.session,
+            version: 1,
+        },
+        cause: Cause::Evict,
+    };
+    storage
+        .with_suffix(|log| {
+            log.omits(1);
+            log.append(1, &remove).unwrap();
+            log.seal_cut();
+            let (lsn, _) = take(log).unwrap();
+            log.written(lsn);
+            assert!(
+                log.durable() > mine.certified && !log.needs_extension(bounds.margin),
+                "premise: a certification is due and no extension"
+            );
+        })
+        .unwrap();
+    let state = || {
+        storage
+            .with_suffix(|log| {
+                (
+                    log.past_entry_cap(0, entries + 1),
+                    log.past_unit_capacity(|| 0, 0),
+                    log.capacity(),
+                    log.recorded(),
+                )
+            })
+            .unwrap()
+    };
+    let key = Key::Shard(shard());
+    let mut host = client(&records);
+    let read = host.read::<ShardRecord>(key).unwrap();
+    let own = Own::of(read.value());
+    let (mut possible, read) = set_behind_its_own_write(&mut host, tenure, (&read, own));
+    let longer = Suffix {
+        end: mine.start + region + over,
+        ..mine
+    };
+    let newer = ShardRecord {
+        ancestry: Ancestry::new(&[longer]).unwrap(),
+        ..*read.value()
+    };
+    let newer = (host.replace(&read, newer))
+        .expect("premise: the store takes a longer end of the tenure's own suffix");
+    assert!(
+        newer.version() > read.version() && newer.value().checkpoint == read.value().checkpoint,
+        "premise: the newer read names the checkpoint the set settled at"
+    );
+    let (before, sent) = (state(), records.0.borrow().requests(&key));
+    let (stepped, due) = suffix_step(&mut host, &mut possible, (newer, own), &storage, bounds);
+    Lengthened {
+        stepped: stepped.map(|read| read.value().ancestry.as_slice().last().copied()),
+        sampled: due.is_some(),
+        before,
+        after: state(),
+        requests: records.0.borrow().requests(&key) - sent,
+    }
+}
+
+/// The tenure's own suffix in the log of the two cases of the delta region's bound.
+fn own_suffix_below_the_bound() -> Suffix {
+    Suffix {
+        session: predecessor_session().get(),
+        start: 4,
+        certified: 4,
+        end: 9,
+    }
+}
+
+/// A store step accepts a held read whose own last suffix ends at its start plus the delta region, the length a
+/// replay reads and `open_suffix` reuses: over a newer read of the tenure's own checkpoint with that end the step
+/// tells the log of the read, which clears the inheritance flag, returns the charge to zero and raises the
+/// capacity to floor 4, and commits its certification with one request.
+#[test]
+fn a_store_step_over_a_held_read_whose_own_suffix_ends_at_the_delta_region_certifies() {
+    let mine = own_suffix_below_the_bound();
+    let seen = stepped_over_an_own_suffix_ending(mine, 0);
+    let certified = Suffix {
+        certified: 5,
+        end: 26,
+        ..mine
+    };
+    // The log keeps its own reserved end: the step tells it of the certification alone.
+    let logged = Suffix {
+        certified: 5,
+        ..mine
+    };
+    assert_eq!(
+        seen.before,
+        (true, true, 22, mine),
+        "premise: the log reads inherited, charges one omitted unit and holds the capacity of floor 0"
+    );
+    assert_eq!(
+        (seen.stepped, seen.sampled, seen.requests, seen.after),
+        (Ok(Some(certified)), true, 1, (false, false, 26, logged)),
+        "the step over a read whose own suffix ends at the bound samples the log, tells it of the read and \
+         commits its certification"
+    );
+}
+
+/// A store step refuses a held read whose own last suffix ends one block past its start plus the delta region, by
+/// the rule `open_suffix` holds its record to: a replay counts such a suffix overlong and a warm load refuses its
+/// record. The step refuses `Manifest` and samples no signal; the log's inheritance flag, its charge, its capacity
+/// and its recorded suffix read as they did ahead of the step, and the store receives no request, where the same
+/// step over a read that ends at the bound changes the first three and certifies.
+#[test]
+fn a_store_step_refuses_a_held_read_whose_own_suffix_ends_a_block_past_the_delta_region() {
+    use super::super::super::checkpoint::WriteRefused;
+    let mine = own_suffix_below_the_bound();
+    let seen = stepped_over_an_own_suffix_ending(mine, 1);
+    assert_eq!(
+        seen.before,
+        (true, true, 22, mine),
+        "premise: the log reads inherited, charges one omitted unit and holds the capacity of floor 0"
+    );
+    assert_eq!(
+        (seen.stepped, seen.sampled, seen.requests, seen.after),
+        (Err(WriteRefused::Manifest), false, 0, seen.before),
+        "the step refuses its read as a bad manifest and samples no signal, the log reads as it did ahead of \
+         the step, and the store receives no request"
+    );
+}
+
 #[test]
 fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the_sets_pair() {
     use super::super::super::device::BlockWrite;

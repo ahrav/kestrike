@@ -861,6 +861,17 @@ fn named_slot(layout: &Layout, named: &NamedCheckpoint) -> Option<u64> {
         .then_some(first)
 }
 
+/// Whether the last suffix of `record` is of `session` and ends past its start plus the `J` blocks of `layout`'s
+/// delta region. A replay reads a suffix through those blocks from its start and counts a longer one overlong,
+/// which a warm load refuses; an end at the start plus `J` is within the region. [`open_suffix`] refuses such a
+/// record and [`suffix_step`] a held read of one, so both judge the tenure's own last suffix by this one rule, and
+/// neither judges another suffix of the record by it.
+fn overlong(layout: &Layout, record: &ShardRecord, session: u64) -> bool {
+    let last = record.ancestry.as_slice().last();
+    let own = last.filter(|last| last.session == session);
+    own.is_some_and(|own| own.end > own.start.saturating_add(delta_blocks(layout)))
+}
+
 /// The floor of `record`'s required history: the lowest LSN its replay reads, the cut or the first suffix's start
 /// when higher.
 fn suffix_floor(record: &ShardRecord) -> u64 {
@@ -1064,8 +1075,7 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     // A replay reads a suffix through the `J` blocks of the delta region from its start and counts a longer one
     // overlong, which a warm load refuses, so the tenure's recorded suffix is reused only where its reserved end
     // lies within those blocks.
-    let region = delta_blocks(possible.layout());
-    if own_last(&read).is_some_and(|own| own.end > own.start.saturating_add(region)) {
+    if overlong(possible.layout(), read.value(), session) {
         return Err(WriteRefused::Manifest);
     }
     let mut read = certify_suffixes(client, possible, (read, own), ends)?;
@@ -1161,7 +1171,11 @@ struct Sampled {
 /// Behind the test of the pair and the test of the layout, and ahead of every change of the log and every store
 /// request, a held read whose named checkpoint has a slot or a unit count that does not fit `possible.layout()` is
 /// refused `WriteRefused::Manifest`, as [`open_suffix`] refuses its record, so the log's inheritance flag, its
-/// omitted units and its capacity stay, and the step returns `None` for the signals.
+/// omitted units and its capacity stay, and the step returns `None` for the signals. At the same point and with the
+/// same result the step refuses a held read whose last suffix is of the tenure's session and ends past its start
+/// plus the `J` blocks of the layout's delta region, by the rule [`open_suffix`] holds its record to (`overlong`): a
+/// warm load refuses such a record, so the step certifies and extends no suffix over it. A suffix that ends at its
+/// start plus `J` is stepped over, and the step judges no other suffix of the read by that rule.
 pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
@@ -1171,10 +1185,13 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
 ) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
     let held = possible.holds(read.value(), own);
     let tenure = possible.tenure;
-    // A warm load reads the named checkpoint at its slot under the layout, so a held record whose checkpoint's slot
-    // or unit count does not fit the layout is unfit: the closure below refuses it behind its two tests.
+    // A warm load reads the named checkpoint at its slot under the layout and counts an own suffix past the delta
+    // region overlong, so a held record whose checkpoint's slot or unit count does not fit the layout, or whose own
+    // last suffix ends past its start plus the region, is unfit: the closure below refuses it behind its two tests.
     let unread = |named| named_slot(possible.layout(), &named).is_none();
-    let unfit = held && read.value().checkpoint.is_some_and(unread);
+    let unfit = held
+        && (read.value().checkpoint.is_some_and(unread)
+            || overlong(possible.layout(), read.value(), tenure.1));
     // `suffix_step` updates the log's inheritance flag and capacity only when `possible` holds the read under `own`.
     let update = held.then(|| {
         let floor = settled_floor(possible, read.value());
