@@ -263,16 +263,18 @@ the first stream to its own `units` and the second to `emitted`. That `units` re
 line, between its backticks, as the words of Cargo's shell quoting: a space outside quotes ends a word, a
 single quote opens and closes a quoted part, and a backslash outside quotes takes the next character as written,
 as Cargo writes `'\''` for a quote and `'\!'` for an exclamation mark. It ends the block where a running line
-does not end at the backtick that closes its command or holds a quote that does not close, and it reads the
-word behind a line's first `--crate-name` word as the line's crate. It ends the block unless the stream holds
-exactly one running line of the crate `kestrike` and one of `kestrike_measure`, each opening with the program
-`compiler` checked, the word `--crate-name` and the crate, each naming the option once, read as words in the
-spellings above, as the words `-C` and `codegen-units=1`, and holding the words `--cfg` and `feature="measure"`,
-and neither holding the word `--test`. A quoted path's text is part of that path's word and counts as none of
-these words. It refuses a line that holds either crate name argument and opens as no running line, and a running
-line that holds a control byte, as the first block's does; its refusal names the counts of the two compiler
-lines and of those at one unit with the feature, and on a pass it prints nothing. It reads the crate of each
-`--extern` word of the two lines, the text ahead of its first `=`: each line links the product build's
+does not end at the backtick that closes its command or holds a quote that does not close. It reads a running
+line as one of the crate `kestrike` or `kestrike_measure` where a `--crate-name` word stands ahead of that
+crate's name. It ends the block unless the stream holds exactly one running line of the crate `kestrike` and one
+of `kestrike_measure`, each opening with the program `compiler` checked, written unquoted, and the words
+`--crate-name` and the crate, each holding one `--crate-name` word, each naming the option once, read as words in
+the spellings above, as the words `-C` and `codegen-units=1`, and holding the words `--cfg` and
+`feature="measure"`, and neither holding the word `--test`. A quoted path's text is part of that path's word and
+counts as none of these words. It refuses a line that holds either crate name argument and opens as no running
+line, and a running line that holds a control byte, as the first block's does; its refusal names the counts of
+the two compiler lines and of those at one unit with the feature, and on a pass it prints nothing. It reads the
+crate of each `--extern` word's value and of each `--extern=` word of the two lines, the text ahead of its first
+`=`: each line links the product build's
 dependencies of the crate's manifest, `kept_threads`, `libc`, `memchr`, `polyval`, `sha2`, `spdk_sys` and
 `subtle`, and the feature `measure`'s entries, `serde` and `serde_json`, and the binary's line links `kestrike`
 beside them. It ends the block naming each other crate that a line links and each crate of that set that a line
@@ -337,16 +339,23 @@ finish inside 24 GiB.
 
 A later build checks its measure copy with the tool `measure-symbols` of `crates/kestrike-tools`, run as
 `timeout -k 5 300 bash scripts/tool.sh measure-symbols /dev/fd/7` on the copy it holds on descriptor 7, behind
-the copy's digest. The tool reads the file's ELF symbol table and no source. It refuses each function symbol that
-the table defines and that is of libtest's crate `test`; that is named `bcmp`, `memcmp`,
-`__sanitizer_weak_hook_memcmp` or `LLVMFuzzer*`, or is of libFuzzer's namespace `fuzzer` or of the crate
+the copy's digest. The tool reads the file's ELF symbol table and no source. It reads each row of the kinds
+`STT_NOTYPE`, `STT_FUNC` and `STT_GNU_IFUNC`, and refuses each such symbol that the table defines and that is of
+libtest's crate `test`; that is named `bcmp`, `memcmp`, `__sanitizer_weak_hook_memcmp` or `LLVMFuzzer*`, or is of
+libFuzzer's namespace `fuzzer`, local names, qualified members and thunks included, or of the crate
 `libfuzzer_sys`; or that is of the crate `kestrike` or `kestrike_measure` through a module `tests` or `*_tests`
 other than `spdk::hardware_tests` and `warm::cycle_tests`. It refuses a table that defines no `main` or no
-function of the two crates. A symbol that the table names undefined passes, as `bcmp` and `memcmp` stand in a
-binary that takes them from the C library. It reads Rust's v0 and legacy manglings, the paths of a name's generic
-arguments and impl types included, and refuses a Rust name it cannot read. On a pass it prints one line, the
+function of the two crates, where only an `STT_FUNC` row whose section index names one of the file's section
+headers counts. A symbol that the table names undefined passes, as `bcmp` and `memcmp` stand in a binary that
+takes them from the C library. It reads Rust's v0 mangling, the paths of a name's generic arguments, impl types,
+bounds and instantiating crate included, and the legacy one behind a suffix that opens with `.`. It refuses as a
+Rust name it cannot read a legacy name that holds `$LT$`, the form in which that mangling writes an impl type or
+a generic argument, a v0 name with a Punycode identifier, and a v0 name that nests its path, type and constant
+entries past 500 deep, enters them more than 65,536 times or copies more than 1 MiB of identifiers, its backrefs'
+reads included. On a pass it prints one line, the
 SHA-256 of the bytes it read, two spaces and `passed`, and exits 0; it prints one line a refusal behind the same
-digest and exits 1, and it writes one line on standard error and exits 2 where it reads no symbol table. The block
+digest and exits 1, and it writes one line on standard error and exits 2 where it reads no symbol table, where
+the table's names hold more bytes than the file or where its refusal lines would. The block
 ends, with the tool's lines, unless the tool exits 0 and its line is the digest the block took of the copy and
 `passed`.
 
@@ -885,9 +894,10 @@ units() {
         print "units: line " NR " is a running line whose command does not close: " $0 > "/dev/stderr"; bad++; next }
       if (open) w[++k] = word
       c = 0; crate = ""
-      for (i = 1; i <= k; i++) if (w[i] == "--crate-name" && ++c == 1 && i < k) crate = w[i + 1]
-      if (crate != "kestrike" && crate != "kestrike_measure") next
-      if (w[1] != program || w[2] != "--crate-name" || w[3] != crate) { print "units: line " NR " does not open with the program that the block checked: " $0 > "/dev/stderr"; bad++ }
+      for (i = 1; i <= k; i++) if (w[i] == "--crate-name") { c++
+        if (crate == "" && i < k && (w[i + 1] == "kestrike" || w[i + 1] == "kestrike_measure")) crate = w[i + 1] }
+      if (crate == "") next
+      if (index(t, program " ") != 1 || w[1] != program || w[2] != "--crate-name" || w[3] != crate) { print "units: line " NR " does not open with the program that the block checked: " $0 > "/dev/stderr"; bad++ }
       u = 0; unit = 0; featured = 0; tested = 0
       for (i = 1; i <= k; i++) { if (w[i] == "--test") tested = 1
         if (w[i] == "--cfg" && i < k && w[i + 1] == "feature=\"measure\"") featured = 1
@@ -896,7 +906,9 @@ units() {
         else if (w[i] ~ /^((-[A-Za-z]*C|--C|--codegen)=|-[A-Za-z]*C)codegen[-_]units=/) u++ }
       if (tested) { print "units: line " NR " builds a test target: " $0 > "/dev/stderr"; bad++ }
       split("", linked)
-      for (i = 1; i < k; i++) if (w[i] == "--extern") { name = w[i + 1]; sub(/=.*/, "", name); linked[name] = 1 }
+      for (i = 1; i <= k; i++) { name = ""
+        if (w[i] == "--extern" && i < k) name = w[i + 1]; else if (w[i] ~ /^--extern=/) name = substr(w[i], 10)
+        if (name != "") { sub(/=.*/, "", name); linked[name] = 1 } }
       if (crate == "kestrike_measure") reviewed["kestrike"] = 1
       for (name in linked) if (!(name in reviewed)) {
         print "units: line " NR " links the crate " name ", which is no dependency of the product build and no entry of the feature measure" > "/dev/stderr"; bad++ }
@@ -1143,8 +1155,9 @@ chmod 0644 /dev/fd/4
 exec 4< /dev/fd/4
 trap '' HUP INT QUIT TERM USR1 USR2 ALRM VTALRM PROF XCPU XFSZ PIPE
 test ! -e "$copy" && test ! -L "$copy" || { printf '%s stands, and this block publishes no copy over it\n' "$copy" >&2; false; }
-ln -T -- "$staged" "$copy"
-if owned "$staged" "$made"; then rm -f -- "$staged"; fi; staged=
+mv -n -T -- "$staged" "$copy"
+owned "$copy" "$made" || { printf '%s stands, and this block publishes no copy over it\n' "$copy" >&2; false; }
+staged=
 mv -f -T "$paired" "$kept"; paired=
 mv -f -T "$counted" "$copy.units"; counted=
 mv -f -T "$vetted" "$copy.symbols"; vetted=
@@ -1992,11 +2005,14 @@ as no pair.
 - A later build publishes its measure copy only where no entry stands at the copy's final name. Behind the staging
   of its count and symbols files and the line that ignores the twelve signals, and ahead of any rename, it ends,
   with a line that names the final name, where an entry stands there, a link included: it keeps no earlier copy
-  aside and puts none back. It then puts the copy at the final name by a hard link from its staging name, which
-  ends the block where an entry has come to stand at that name behind the check. It then removes the staging
-  name only where a read of it, without following a link, finds the file it staged there, by the device and
-  inode it recorded, and leaves another entry or none at that name as it stands; an entry that another party
-  puts there between that read and the removal is removed with it.
+  aside and puts none back. It then renames the staging name to the final name with `mv -n -T`, which GNU
+  coreutils 8.32 makes one `renameat2` call with `RENAME_NOREPLACE`: the rename replaces no entry that has come to
+  stand at the final name behind the check, and it leaves no staging name to remove behind a publish. It ends
+  the block, with the same line, where the final name then holds another entry than the file it staged, by the
+  device and inode it recorded, or where that read fails; the trap then removes the staging name where it still
+  holds that file. Behind the rename it clears the staging name's variable, so the trap removes no entry that
+  another party puts at that name. The rename replaces nothing on a file system whose rename takes that flag, as
+  Linux's ext4 and XFS do.
   Where the block ends with the copy's final name holding the file it wrote, by the device and inode it recorded,
   and the binder's final name holding another entry or none, the `EXIT` trap removes the copy, so the two final
   names hold the copies of one build or the entries that stood; a copy that stood ahead of the block stands as it

@@ -3034,8 +3034,9 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
             "exec 4< /dev/fd/4",
             IGNORED,
             REFUSE,
-            r#"ln -T -- "$staged" "$copy""#,
-            r#"if owned "$staged" "$made"; then rm -f -- "$staged"; fi; staged="#,
+            r#"mv -n -T -- "$staged" "$copy""#,
+            r#"owned "$copy" "$made" || { printf '%s stands, and this block publishes no copy over it\n' "$copy" >&2; false; }"#,
+            "staged=",
             r#"mv -f -T "$paired" "$kept"; paired="#,
             r#"mv -f -T "$counted" "$copy.units"; counted="#,
             r#"mv -f -T "$vetted" "$copy.symbols"; vetted="#,
@@ -3733,8 +3734,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         (CHECKED[2], "test -n \"$symbols\"", key),
         (REFUSE, ":", key),
         (
-            "ln -T -- \"$staged\" \"$copy\"\n",
-            "mv -f -T \"$staged\" \"$copy\"\n",
+            "mv -n -T -- \"$staged\" \"$copy\"\n",
+            "mv -f -T -- \"$staged\" \"$copy\"\n",
             key,
         ),
         ("mv -f -T \"$vetted\" \"$copy.symbols\"; vetted=\n", "", key),
@@ -15813,7 +15814,44 @@ fn a_later_build_counts_the_library_and_the_binary_at_one_unit_with_the_feature_
                 bin.replacen("`rustc ", "`'/opt/a rustc/rustc' ", 1)
             ),
             "/opt/a rustc/rustc",
-            None,
+            Some(
+                "units: line 1 does not open with the program that the block checked: ".to_owned(),
+            ),
+        ),
+        (
+            "the checked program written in quotes",
+            format!("{}{bin}", lib.replacen("`rustc ", "`'rustc' ", 1)),
+            "rustc",
+            Some(
+                "units: line 1 does not open with the program that the block checked: ".to_owned(),
+            ),
+        ),
+        (
+            "another crate's running line that names the library behind its own name",
+            format!(
+                "{lib}{bin}{}",
+                lib.replacen(
+                    "--crate-name kestrike ",
+                    "--crate-name other --crate-name kestrike ",
+                    1
+                )
+            ),
+            "rustc",
+            Some(
+                "units: line 3 does not open with the program that the block checked: ".to_owned(),
+            ),
+        ),
+        (
+            "a crate linked through the joined form of the option",
+            format!(
+                "{lib}{}",
+                bin.replacen(" --extern subtle=", " --extern=libfuzzer_sys=/w/x.rlib --extern subtle=", 1)
+            ),
+            "rustc",
+            Some(
+                "units: line 2 links the crate libfuzzer_sys, which is no dependency of the product build and no entry of the feature measure\n"
+                    .to_owned(),
+            ),
         ),
         (
             "a running line whose quote does not close",
@@ -16273,12 +16311,15 @@ fn a_later_build_publishes_its_copy_and_symbols_where_no_copy_stands_and_ends_na
     let copy = held.iter().find(|(name, _)| *name == measure);
     assert_eq!(copy.map(|(_, text)| text.as_str()), Some("no regular file"));
     fresh();
-    let raced = "ln() { echo arrived > \"$copy\"; command ln \"$@\"; }";
+    let raced = concat!(
+        "mv() { if test \"${!#}\" = \"$copy\"; then echo arrived > \"$copy\"; fi; ",
+        "command mv \"$@\"; }"
+    );
     let (code, output) = published("raced", raced);
-    let row = "a copy that arrives behind the check and ahead of the link";
+    let row = "a copy that arrives behind the check and ahead of the rename";
     assert!(
-        code == Some(1) && output.contains("ln: ") && !output.contains(&refusal),
-        "{row}: the link's exclusive create ends the block: {output}"
+        code == Some(1) && output.contains(&refusal),
+        "{row}: the rename replaces nothing and the block ends: {output}"
     );
     let held = held_by(&kind);
     let copy = held.iter().find(|(name, _)| *name == measure);
@@ -16301,11 +16342,11 @@ fn a_later_build_publishes_its_copy_and_symbols_where_no_copy_stands_and_ends_na
 
     fresh();
     let replaced = concat!(
-        "ln() { command ln \"$@\" || return; ",
-        "command rm -f -- \"$staged\"; echo other > \"$staged\"; }"
+        "mv() { command mv \"$@\" || return; ",
+        "if test \"${!#}\" = \"$copy\"; then echo other > \"$staged\"; fi; }"
     );
     let (code, output) = published("replaced", replaced);
-    let row = "another file put at the staging name behind the copy's link";
+    let row = "another file put at the staging name behind the copy's rename";
     assert_eq!(code, Some(0), "{row}: {output}");
     let held = held_by(&kind);
     let at_staging: Vec<&str> = (held.iter())
@@ -16328,12 +16369,12 @@ fn a_later_build_publishes_its_copy_and_symbols_where_no_copy_stands_and_ends_na
     let failing = "mv() { case \"${3##*/}\" in bind.*) return 1 ;; *) command mv \"$@\" ;; esac; }";
     let (code, output) = published("unbound", failing);
     let held = held_by(&kind);
-    let row = "a binder rename that fails behind the copy's link";
+    let row = "a binder rename that fails behind the copy's rename";
     assert_eq!(code, Some(1), "{row}: {output}");
     let names: Vec<&str> = held.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(
         names,
         [".publish.lock", "closure.txt", "start-form.lock"],
-        "{row}: the trap removes the copy it linked and every staged file"
+        "{row}: the trap removes the copy it renamed and every staged file"
     );
 }
