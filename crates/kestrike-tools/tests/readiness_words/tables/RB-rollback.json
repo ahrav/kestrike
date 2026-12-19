@@ -1036,5 +1036,13 @@
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"after": "production caller reaches the create yet."}, {"before": "A rollback rewinds nothing"}, {"flat": true}],
    "in": ["seals the reconciler status in schema 3 and declares that one version for the status",
-          "that declares status schema 2, in either direction (`Family::Status`)"]}
+          "that declares status schema 2, in either direction (`Family::Status`)"]},
+  {"case": "a_committed_decision_moves_the_status_schema_to_3_with_its_bound_and_its_release_order",
+   "document": "docs/DECISIONS.md",
+   "region": [{"section": "## Failover rollout"}],
+   "in": ["STATUS-BOUNDED gives way from 16 KiB to 17 KiB (17,408 bytes), with the status schema moved from 2 to 3",
+          "a status of 16 parts of 32 rows is 16,368 + 17 × 16 = 16,640 bytes, within 17,408",
+          "refuses a wave and a rollback between a build of status schema 2 and a build of status schema 3, in both directions",
+          "The change lands where no zone runs a schema-2 build under the gate, and its artifact has no gated rollback to one.",
+          "This moves the status schema that four earlier entries keep at 2"]}
 ]}
