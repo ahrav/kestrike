@@ -2647,6 +2647,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .receive(self.receive, &mut self.scratch, &mut self.meta)
             .unwrap_or(0);
         self.report.received += got as u64;
+        if got == 0 {
+            return;
+        }
         let end = got.min(self.scratch.len());
         self.drop_as(DropReason::Vacant, (got - end) as u64);
         // The ordinals of the frames of the window being handled; its keys lead `window`.
