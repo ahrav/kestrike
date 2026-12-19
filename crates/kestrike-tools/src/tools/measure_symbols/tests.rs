@@ -107,13 +107,12 @@ fn a_v0_name_reads_as_its_crate_and_its_tagged_segments() {
         "the instantiating crate, a backref to the crate root, is the last path"
     );
     let legacy = paths(LEGACY).expect("the legacy name reads");
-    let parts = [
-        ('t', "index"),
-        ('t', "tests"),
-        ('t', "probed"),
-        ('t', "h0123456789abcdef"),
-    ];
-    assert_eq!(legacy, [named("kestrike", &parts)]);
+    let parts = [('t', "index"), ('t', "tests"), ('v', "probed")];
+    assert_eq!(
+        legacy,
+        [named("kestrike", &parts)],
+        "the hash ends the path and the component ahead of it names the item"
+    );
     let closure = "_RNvNCNvNtCseRusUqf3t16_3std9panicking12default_hook011FIRST_PANIC";
     let inner = [
         ('t', "panicking"),
@@ -136,6 +135,9 @@ fn a_cut_or_unknown_name_reads_as_none() {
         "_RZ",
         "_ZN8kestrike5index",
         "_ZN99kestrike",
+        "_ZN8kestrike5index6probedE",
+        "_ZN8kestrike5index6probed17g0123456789abcdefE",
+        "_ZN17h0123456789abcdefE",
         "_RNvC1a1bX",
         "_RINvNtCslpfLnFkgLmC_4core3ptr13drop_in_placeNtNtNtCsftlCBzWs8ej_8kestrike5index11write_tests5PlainEB10_",
         "main",
@@ -183,6 +185,17 @@ fn the_cell_the_cycle_module_and_a_product_function_pass_beside_main() {
         Vec::<String>::new(),
         "a function named as a test module is named, in the value namespace, is a function of the crate"
     );
+    for function in [
+        "_ZN8kestrike5index9run_tests17h0123456789abcdefE",
+        "_ZN8kestrike5index9run_tests17h0123456789abcdefE.llvm.7",
+        "_ZN8kestrike5index5tests17h0123456789abcdefE",
+    ] {
+        assert_eq!(
+            refused(&[("main", true), (function, true)]),
+            Vec::<String>::new(),
+            "a legacy function named as a test module is named is a function of the crate: {function}"
+        );
+    }
 }
 
 #[test]
@@ -211,6 +224,14 @@ fn each_test_or_fuzzer_function_the_table_defines_is_refused_by_name() {
         (TESTS, "a path through a test module"),
         (GENERIC, "a path through a test module"),
         (LEGACY, "a path through a test module"),
+        (
+            "_ZN8kestrike5index9run_tests5probe17h0123456789abcdefE",
+            "a path through a test module",
+        ),
+        (
+            "_ZN8kestrike5index9run_tests5probe17h0123456789abcdefE.llvm.7",
+            "a path through a test module",
+        ),
         (
             "_ZN8kestrike5index5tests6probed17h0123456789abcdefE.llvm.123",
             "a path through a test module",
@@ -596,6 +617,29 @@ fn base62(value: usize) -> String {
     }
     text.reverse();
     format!("{}_", String::from_utf8(text).unwrap())
+}
+
+#[test]
+fn a_legacy_name_past_its_component_or_byte_bound_reads_as_none() {
+    let hash = "17h0123456789abcdefE";
+    let parts = |count: usize| format!("_ZN8kestrike{}{hash}", "1a".repeat(count - 2));
+    let within = paths(&parts(500)).expect("500 components, the crate and the hash among them");
+    assert_eq!(within[0].segments.len(), 498);
+    assert_eq!(paths(&parts(501)), None, "501 components");
+    assert_eq!(paths(&parts(100_000)), None);
+    let text = |bytes: usize| {
+        let middle = bytes - 8 - 17;
+        format!("_ZN8kestrike{middle}{}{hash}", "a".repeat(middle))
+    };
+    let read = paths(&text(1 << 20)).expect("1 MiB of component text");
+    assert_eq!(read[0].segments.len(), 1);
+    assert_eq!(paths(&text((1 << 20) + 1)), None, "a byte past 1 MiB");
+    let planted = parts(501);
+    assert_eq!(
+        refused(&[("main", true), (PRODUCT, true), (planted.as_str(), true)]),
+        [format!("{planted}: a Rust name the check cannot read")],
+        "a legacy name past the bound is refused"
+    );
 }
 
 #[test]

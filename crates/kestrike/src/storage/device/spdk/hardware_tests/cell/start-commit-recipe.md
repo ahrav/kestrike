@@ -355,9 +355,11 @@ read from the crate root through modules. It refuses a table that defines no `ma
 function of the two crates, where only an `STT_FUNC` row whose section index names one of the file's section
 headers counts. A symbol that the table names undefined passes, as `bcmp` and `memcmp` stand in a binary that
 takes them from the C library. It reads Rust's v0 mangling, the paths of a name's generic arguments, impl types,
-bounds and instantiating crate included, and the legacy one behind a suffix that opens with `.`. It refuses as a
+bounds and instantiating crate included, and the legacy one behind a suffix that opens with `.`, whose last component
+before its hash it reads as the item. It refuses as a
 Rust name it cannot read a legacy name that holds `$LT$`, the form in which that mangling writes an impl type or
-a generic argument, a v0 name with a Punycode identifier, and a v0 name that nests its path, type and constant
+a generic argument, a legacy name whose last component is no hash `h` and 16 hex digits or that holds more than 500
+components or more than 1 MiB of their text, a v0 name with a Punycode identifier, and a v0 name that nests its path, type and constant
 entries past 500 deep, enters them more than 65,536 times or reads more than 1 MiB of identifiers, of
 constants' digits and of base-62 numbers, its backrefs' reads included. On a pass it prints one line, the
 SHA-256 of the bytes it read, two spaces and `passed`, and exits 0; it prints one line a refusal behind the same

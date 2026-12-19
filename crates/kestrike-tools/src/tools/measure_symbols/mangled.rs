@@ -1,7 +1,9 @@
 //! `paths` reads the paths of one Rust symbol in the v0 mangling (`_R...`) or the legacy one
 //! (`_ZN...E`): each path as its crate and its segments from the crate root, each with its namespace
-//! tag. A legacy name gives one path, its first component as the crate and each other component tagged
-//! `t`. `paths` returns `None` for an unrecognized prefix or a path parsing failure.
+//! tag. A legacy name gives one path: the crate is its first component, and the segments are the
+//! components between the crate and the closing hash `h<16 hex digits>`. `paths` tags the final
+//! segment `v`, if present, and each other segment `t`. `paths` returns `None` for an unrecognized
+//! prefix or a path parsing failure.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Path {
@@ -9,10 +11,13 @@ pub(super) struct Path {
     pub(super) segments: Vec<(char, String)>,
 }
 
+/// A v0 name nests its entries at most `NESTING` deep, and a legacy name holds at most `NESTING`
+/// components, its crate and its hash included.
 const NESTING: usize = 500;
 const STEPS: usize = 1 << 16;
 /// Each name walk may read up to `READ` bytes of identifier text, constant digits and base-62 numbers.
-/// Repeated reads through backrefs count again.
+/// Repeated reads through backrefs count again. A legacy name's components hold at most `READ` bytes of
+/// text in all.
 const READ: usize = 1 << 20;
 
 struct Walk<'s> {
@@ -59,18 +64,34 @@ pub(super) fn paths(symbol: &str) -> Option<Vec<Path>> {
 fn legacy(symbol: &str) -> Option<Path> {
     let mut rest = symbol.strip_prefix("_ZN")?.as_bytes();
     let mut segments = Vec::new();
+    let mut read: usize = 0;
     while *rest.first()? != b'E' {
+        if segments.len() == NESTING {
+            return None;
+        }
         let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
         let length: usize = std::str::from_utf8(&rest[..digits]).ok()?.parse().ok()?;
+        read = read.checked_add(length).filter(|read| *read <= READ)?;
         let end = digits.checked_add(length)?;
         let name = rest.get(digits..end)?;
         segments.push(('t', String::from_utf8_lossy(name).into_owned()));
         rest = &rest[end..];
     }
-    if segments.is_empty() || rest != b"E" {
+    if rest != b"E" {
+        return None;
+    }
+    let (_, hash) = segments.pop()?;
+    let digits = hash.strip_prefix('h')?;
+    if digits.len() != 16 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    if segments.is_empty() {
         return None;
     }
     let (_, crate_name) = segments.remove(0);
+    if let Some((namespace, _)) = segments.last_mut() {
+        *namespace = 'v';
+    }
     Some(Path {
         crate_name,
         segments,
