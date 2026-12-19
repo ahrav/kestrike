@@ -352,7 +352,8 @@ pub(super) fn a_control_plane_outage_over_a_host_loss_takes_over_by_enrolled_sta
     assert_eq!(plane.at_fire.taken, 0);
     assert_eq!(
         close.taken, 0,
-        "no takeover returned its session inside the outage"
+        "no takeover returned its session inside the outage: each takeover of H0's shards waits for the fence's \
+         mark of H0's entry, which the loop writes once the heal completes its listings"
     );
     let end = plane.at_end.as_ref().expect("the run's final reading");
     assert!(
@@ -451,11 +452,17 @@ pub(super) fn a_control_plane_outage_over_a_host_loss_takes_over_by_enrolled_sta
         Kind::RecordAttach,
         Kind::Attach,
         Kind::Designate,
-        Kind::Release,
         Kind::End,
+        Kind::Detach,
+        Kind::ReleaseAttach,
     ] {
         assert!(stepped.contains(&kind), "{kind:?}");
     }
+    assert!(
+        !stepped.contains(&Kind::Release),
+        "each takeover of H0's shards waits for the fence's mark, which the loop writes after the heal, so no \
+         census slot's host owns its shard during the outage and the loop releases no census slot"
+    );
 }
 
 /// The reconciler's store requests fail while H5, standby of s2 and s4, crashes. During the outage the reconciler
@@ -2703,7 +2710,7 @@ fn the_reservation_and_release_counts_are_the_outcome_rows_that_advanced() {
         (Config::store_outage(1), Kind::Reserve, |r| {
             &mut r.recon.reservations
         }),
-        (Config::plane_outage(1), Kind::Release, |r| {
+        (restart_outage_cycles(1), Kind::Release, |r| {
             &mut r.recon.releases
         }),
     ];
@@ -2714,7 +2721,11 @@ fn the_reservation_and_release_counts_are_the_outcome_rows_that_advanced() {
         let rows = report.recon.outcomes.iter();
         let of_kind = |row: &Stepped| row.advanced() && row.planned().0 == kind;
         assert_eq!(rows.clone().filter(|row| of_kind(row)).count(), logged);
-        assert!(logged > 0, "{kind:?}");
+        assert!(
+            logged > 0,
+            "{kind:?}: the drawn restart-outage cycles release a census entry; in the control-plane run each \
+             takeover waits for the fence's mark past the heal, and its loop releases none"
+        );
 
         let mut raised = report.clone();
         *count(&mut raised) += 1;
