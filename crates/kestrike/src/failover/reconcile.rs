@@ -861,6 +861,62 @@ impl From<StoreError> for ReconcileError {
     }
 }
 
+/// Why [`Reconciler::witness`] gave no witness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unwitnessed {
+    /// The witness's shard read holds another `(g, owner, E)` than the step's target and names `active` as the
+    /// shard's active volume.
+    Stale { active: VolumeId },
+    /// Any other refusal of [`Reconciler::displacement`].
+    Refused(ReconcileError),
+}
+
+impl Unwitnessed {
+    /// The refusal [`Reconciler::displacement`] returns for it.
+    pub(crate) fn error(self) -> ReconcileError {
+        match self {
+            Self::Stale { .. } => ReconcileError::Stale,
+            Self::Refused(error) => error,
+        }
+    }
+}
+
+impl From<ReconcileError> for Unwitnessed {
+    fn from(error: ReconcileError) -> Self {
+        Self::Refused(error)
+    }
+}
+
+impl From<StoreError> for Unwitnessed {
+    fn from(error: StoreError) -> Self {
+        Self::Refused(error.into())
+    }
+}
+
+/// A refusal of [`Reconciler::flip_to`]: its error, and whether it came ahead of every store write of the flip,
+/// where the store holds what it held before the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unflipped {
+    pub(crate) error: ReconcileError,
+    pub(crate) unwritten: bool,
+}
+
+impl Unflipped {
+    fn ahead(error: impl Into<ReconcileError>) -> Self {
+        Self {
+            error: error.into(),
+            unwritten: true,
+        }
+    }
+
+    fn behind(error: ReconcileError) -> Self {
+        Self {
+            error,
+            unwritten: false,
+        }
+    }
+}
+
 /// The outcome of a flip of one tenure.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Flip {
@@ -1418,40 +1474,55 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// volume's record names another shard (NAME-UNDER-NAMED-SHARD).
     pub fn displacement(
         &mut self,
-        _gate: &StandbyGate,
+        gate: &StandbyGate,
         shard: Shard,
         target: Target,
         spare: (VolumeId, Host),
         peers: &[Peer],
     ) -> Result<Displacement, ReconcileError> {
+        (self.witness(gate, shard, target, spare, peers)).map_err(Unwitnessed::error)
+    }
+
+    /// [`Reconciler::displacement`], whose [`ReconcileError::Stale`] carries the active volume its shard read names
+    /// ([`Unwitnessed::Stale`]), so the caller judges a displaced volume by that read alone.
+    pub(crate) fn witness(
+        &mut self,
+        _gate: &StandbyGate,
+        shard: Shard,
+        target: Target,
+        spare: (VolumeId, Host),
+        peers: &[Peer],
+    ) -> Result<Displacement, Unwitnessed> {
         let record = *self.client.read::<ShardRecord>(Key::Shard(shard))?.value();
         shared(&record)?;
         if Target::of(&record) != target {
-            return Err(ReconcileError::Stale);
+            return Err(Unwitnessed::Stale {
+                active: record.active,
+            });
         }
         if record.spare != Some(spare) {
-            return Err(ReconcileError::Conflict);
+            return Err(ReconcileError::Conflict.into());
         }
         let receipt = self.receipt(shard)?.ok_or(ReconcileError::Conflict)?;
         let receipt = receipt.value();
         let created = receipt.phase == Phase::Created(spare.0);
         if created && receipt.held {
-            return Err(ReconcileError::Held);
+            return Err(ReconcileError::Held.into());
         }
         if !created || !next_generation(&record, receipt.request) {
-            return Err(ReconcileError::Conflict);
+            return Err(ReconcileError::Conflict.into());
         }
         let (request, attempt) = (receipt.request, receipt.attempt);
         let volume = record.active;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         if read.value().state >= VolumeState::Retired {
-            return Err(ReconcileError::Conflict);
+            return Err(ReconcileError::Conflict.into());
         }
         let held = read.value();
         nameable(held, shard)?;
         let made = self.client.read::<VolumeRecord>(Key::Volume(spare.0))?;
         if !unused(made.value(), spare.1) {
-            return Err(ReconcileError::Conflict);
+            return Err(ReconcileError::Conflict.into());
         }
         belongs(made.value(), shard)?;
         let lookup = |host: Host| {
@@ -2294,31 +2365,44 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// displaced record's `bound_entries` differ from `witness.entries`.
     pub fn flip_to(
         &mut self,
-        _gate: &StandbyGate,
+        gate: &StandbyGate,
         fence: Fence<'_>,
     ) -> Result<Flip, ReconcileError> {
+        self.fenced_flip(gate, fence)
+            .map_err(|refused| refused.error)
+    }
+
+    /// [`Reconciler::flip_to`], whose refusal states whether it came ahead of every store write of the flip
+    /// ([`Unflipped::unwritten`]): each refusal through the checks of the displaced record's entries does, and each
+    /// later one, from the spare record's write on, is read as one that can follow a write.
+    pub(crate) fn fenced_flip(
+        &mut self,
+        _gate: &StandbyGate,
+        fence: Fence<'_>,
+    ) -> Result<Flip, Unflipped> {
         let witness = fence.witness;
-        let read = self.client.read::<ShardRecord>(Key::Shard(witness.shard))?;
+        let read = (self.client.read::<ShardRecord>(Key::Shard(witness.shard)))
+            .map_err(Unflipped::ahead)?;
         let record = read.value();
         if record.generation > witness.target.generation {
             return Ok(Flip::Past);
         }
         if Target::of(record) != witness.target {
-            return Err(ReconcileError::Stale);
+            return Err(Unflipped::ahead(ReconcileError::Stale));
         }
         let named = record.spare == Some(witness.spare);
         if record.active != witness.volume || !named || !fenced(&fence) {
-            return Err(ReconcileError::Conflict);
+            return Err(Unflipped::ahead(ReconcileError::Conflict));
         }
-        shared(record)?;
-        let receipt = self.receipt(witness.shard)?;
+        shared(record).map_err(Unflipped::ahead)?;
+        let receipt = self.receipt(witness.shard).map_err(Unflipped::ahead)?;
         let attempt = receipt.map(|held| {
             let current = held.value();
             (current.request, current.attempt, current.phase)
         });
         let created = Phase::Created(witness.spare.0);
         if attempt != Some((witness.request, witness.attempt, created)) {
-            return Err(ReconcileError::Conflict);
+            return Err(Unflipped::ahead(ReconcileError::Conflict));
         }
         self.flip_over(read, Some(witness))
     }
@@ -2478,30 +2562,44 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     fn flip_read(&mut self, read: Read<ShardRecord>) -> Result<Flip, ReconcileError> {
         shared(read.value())?;
-        self.flip_over(read, None)
+        self.flip_over(read, None).map_err(|refused| refused.error)
     }
 
+    /// The flip's reads and checks, each refusal ahead of every write, then its writes (`Self::flip_written`).
     fn flip_over(
         &mut self,
         read: Read<ShardRecord>,
         witness: Option<&Displacement>,
-    ) -> Result<Flip, ReconcileError> {
-        let after = flipped(read.value()).map_err(StoreError::Flip)?;
-        let spare = self
-            .client
-            .read::<VolumeRecord>(Key::Volume(after.active))?;
+    ) -> Result<Flip, Unflipped> {
+        let after = flipped(read.value())
+            .map_err(StoreError::Flip)
+            .map_err(Unflipped::ahead)?;
+        let spare = (self.client.read::<VolumeRecord>(Key::Volume(after.active)))
+            .map_err(Unflipped::ahead)?;
         if !unused(spare.value(), after.owner) {
-            return Err(ReconcileError::Conflict);
+            return Err(Unflipped::ahead(ReconcileError::Conflict));
         }
-        belongs(spare.value(), after.shard)?;
-        let active = self
+        belongs(spare.value(), after.shard).map_err(Unflipped::ahead)?;
+        let active = (self
             .client
-            .read::<VolumeRecord>(Key::Volume(read.value().active))?;
-        nameable(active.value(), after.shard)?;
+            .read::<VolumeRecord>(Key::Volume(read.value().active)))
+        .map_err(Unflipped::ahead)?;
+        nameable(active.value(), after.shard).map_err(Unflipped::ahead)?;
         let entries = witness.map(|witness| witness.entries.as_slice());
         if entries.is_some_and(|entries| bound_entries(active.value()) != entries) {
-            return Err(ReconcileError::Conflict);
+            return Err(Unflipped::ahead(ReconcileError::Conflict));
         }
+        (self.flip_written(read, (after, spare, active), witness)).map_err(Unflipped::behind)
+    }
+
+    /// The flip's writes behind `flip_over`'s checks: the spare record's write first, so each refusal here can
+    /// follow a write.
+    fn flip_written(
+        &mut self,
+        read: Read<ShardRecord>,
+        (after, spare, active): (ShardRecord, Read<VolumeRecord>, Read<VolumeRecord>),
+        witness: Option<&Displacement>,
+    ) -> Result<Flip, ReconcileError> {
         let shard = Some(after.shard);
         // ACTIVATION-FENCE: the write stores the spare's record as read, so it raises the version and names nothing.
         self.client.replace(&spare, spare.value().clone())?;

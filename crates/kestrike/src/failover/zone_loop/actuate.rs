@@ -1559,6 +1559,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// with no pending receipt. A shard that `view` omits, or lists with no records, keeps that time.
     /// `forget` drops a witnessless owed abandon when the survey reads the record of the entry's volume short of
     /// retired.
+    /// `forget` drops a shard's fence when the survey's records of the shard hold another active volume or another
+    /// receipt attempt than its witness, and when the directory omits the shard. Where those records name another
+    /// active volume in the fence's place, it queues the retirement of the fence's displaced volume; a directory
+    /// that omits the shard queues none.
     fn forget(&mut self, view: &ZoneView, now_us: u64) {
         let read = || {
             (view.shards.iter())
@@ -1603,8 +1607,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         );
         (self.called)
             .retain(|shard, _| records(view, *shard).is_none_or(|held| pending(held).is_some()));
+        let displaced = &mut self.displaced;
         (self.fences).retain(|shard, fencing| match records(view, *shard) {
-            Some(held) => fencing.stands(held),
+            Some(held) => {
+                // A survey that reads another active volume in the fence's place owes the displaced volume's
+                // retirement, whichever reconciler wrote the flip (RETIRE-DISPLACED in `zone_loop::replace`).
+                if let Some(volume) = fencing.superseded(held) {
+                    displaced.entry((*shard, volume)).or_insert(None);
+                }
+                fencing.stands(held)
+            }
             None => listed.contains(shard),
         });
         self.owed

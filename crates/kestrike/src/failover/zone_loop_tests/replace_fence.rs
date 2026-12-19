@@ -1713,6 +1713,138 @@ fn a_flip_another_loop_commits_inside_the_writing_step_waits_moved_and_drops_the
     assert!(record_of(&cell, lost.active).state < VolumeState::Retired);
 }
 
+/// The count of the shard record's reads in a flipping tick ahead of the flip: the witness's read, then
+/// `flip_to`'s, which is the last.
+fn shard_reads_to_flip() -> usize {
+    let (mut cell, lost) = flip_tick();
+    let key = Key::Shard(shard(1));
+    let count = Rc::new(std::cell::Cell::new(0));
+    reads_of(&cell.faults, cell.store().clone(), key, count.clone());
+    let flip = turn(&mut cell);
+    cell.faults.borrow_mut().before = None;
+    assert_eq!(
+        flip.step.and_then(|step| step.replaced),
+        Some(Replaced::Flipped)
+    );
+    assert!(flipped(&cell, &lost));
+    let reads = count.get();
+    assert!(
+        reads >= 2,
+        "the witness and flip_to read the shard: {reads}"
+    );
+    reads
+}
+
+/// A peer's flip that commits ahead of the witness's shard read leaves the step `Stale`, and the step queues the
+/// displaced volume's retirement from that read alone: every later read of the shard record in the tick fails,
+/// and the retirement stands at once and settles on the next tick.
+#[test]
+fn a_peer_flip_ahead_of_the_witness_s_read_owes_the_retirement_from_that_read_alone() {
+    let reads = shard_reads_to_flip();
+    let (mut cell, lost) = flip_tick();
+    let key = Key::Shard(shard(1));
+    let (store, faults) = (cell.store().clone(), cell.faults.clone());
+    let peer = peer_fenced_flip(store, StandbyGate::qualified());
+    let unread: Box<dyn FnOnce()> = Box::new(move || {
+        peer();
+        faults.borrow_mut().unread = Some(key);
+    });
+    before_read(&cell.faults, key, reads - 2, unread);
+    let stale = turn(&mut cell);
+    cell.faults.borrow_mut().unread = None;
+    assert!(cell.faults.borrow().before.is_none(), "the hook ran");
+    assert_eq!(verdict(&stale), Some(Verdict::Wait(Reason::Moved)));
+    assert_eq!(stale.step.and_then(|step| step.replaced), None);
+    assert_eq!(cell.store().0.borrow().flips, [lost.generation.get()]);
+    let owed = (shard(1), lost.active);
+    assert!(cell.zone.displaced.contains_key(&owed), "owed at once");
+    assert!(record_of(&cell, lost.active).state < VolumeState::Retired);
+    turn(&mut cell);
+    assert_eq!(record_of(&cell, lost.active).state, VolumeState::Retired);
+    assert!(!cell.zone.displaced.contains_key(&owed));
+}
+
+/// A peer commits the flip of a shard whose fence this loop holds waiting, and stops behind its shard write with
+/// the displaced volume still active. Between this loop's ticks, the next survey reads the new active volume in
+/// the fence's place, drops the fence and queues the displaced volume's retirement, which that tick settles.
+/// Inside a tick, behind its survey, the witness's own shard read queues it at once, and the next tick settles
+/// it.
+#[test]
+fn a_peer_flip_behind_a_waiting_fence_owes_the_displaced_volume_s_retirement_at_either_timing() {
+    for inside in [false, true] {
+        let Fenced { mut cell, lost, .. } = fenced_zone();
+        let waited = turn(&mut cell);
+        let settling = Some(Verdict::Wait(Reason::Settling));
+        assert_eq!(verdict(&waited), settling, "{inside}");
+        assert!(cell.zone.fences.contains_key(&shard(1)), "{inside}");
+        assert!(cell.zone.displaced.is_empty(), "{inside}: a waiting fence");
+        let peer = peer_fenced_flip(cell.store().clone(), StandbyGate::qualified());
+        let owed = (shard(1), lost.active);
+        if inside {
+            let survey = cell.survey();
+            peer();
+            let outcomes = cell.actuate(&survey);
+            cell.after_actuate();
+            let step = replace_of(&outcomes, 1).map(|step| step.verdict);
+            assert_eq!(step, Some(Verdict::Wait(Reason::Moved)), "{inside}");
+            assert!(cell.zone.displaced.contains_key(&owed), "{inside}");
+            let state = record_of(&cell, lost.active).state;
+            assert!(state < VolumeState::Retired, "{inside}");
+        } else {
+            peer();
+        }
+        assert_eq!(cell.store().0.borrow().flips, [lost.generation.get()]);
+        turn(&mut cell);
+        assert!(!cell.zone.fences.contains_key(&shard(1)), "{inside}");
+        let state = record_of(&cell, lost.active).state;
+        assert_eq!(state, VolumeState::Retired, "{inside}");
+        assert!(!cell.zone.displaced.contains_key(&owed), "{inside}");
+    }
+}
+
+/// Writes the shard record with its `attempts` raised, a change of its tenure at the same generation.
+fn bumped(store: Shared) -> Box<dyn FnOnce()> {
+    use crate::failover::records::ShardRecord;
+    use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
+    Box::new(move || {
+        let key = Key::Shard(shard(1));
+        let mut writer = store.clone();
+        let item = store.0.borrow().current(&key).cloned().unwrap();
+        let mut record: ShardRecord = super::super::actuate::stored(&store, key);
+        record.attempts += 1;
+        let write = Write::Exact {
+            expect: item.version,
+            value: record.encoded(&key).unwrap(),
+        };
+        let written = writer.write(&key, &write);
+        assert!(matches!(written, Written::Committed(_)), "{written:?}");
+    })
+}
+
+/// A same-generation change of the shard's tenure that lands ahead of `flip_to`'s shard read refuses the flip
+/// `Stale` ahead of every write, so the step takes back the retirement it queued: the volume stays the shard's
+/// active volume, and through the ticks of a directory that then omits the shard no entry owes its retirement.
+#[test]
+fn a_flip_refused_stale_ahead_of_every_write_takes_back_its_retirement() {
+    let reads = shard_reads_to_flip();
+    let (mut cell, lost) = flip_tick();
+    let key = Key::Shard(shard(1));
+    before_read(&cell.faults, key, reads - 1, bumped(cell.store().clone()));
+    let stale = turn(&mut cell);
+    assert!(cell.faults.borrow().before.is_none(), "the hook ran");
+    assert_eq!(verdict(&stale), Some(Verdict::Wait(Reason::Moved)));
+    assert!(!flipped(&cell, &lost));
+    assert!(cell.store().0.borrow().flips.is_empty());
+    assert!(cell.zone.displaced.is_empty(), "{:?}", cell.zone.displaced);
+    super::list_shard_1(&mut cell, false);
+    for _ in 0..3 {
+        let omitted = turn(&mut cell);
+        assert!(cell.zone.displaced.is_empty(), "{}", omitted.at);
+    }
+    assert!(record_of(&cell, lost.active).state < VolumeState::Retired);
+    assert_eq!(cell.shard(1).active, lost.active);
+}
+
 #[test]
 fn an_observation_alone_or_a_listing_the_survey_rejects_drops_the_first_listing() {
     let Fenced { mut cell, lost, .. } = fenced_zone();

@@ -139,6 +139,13 @@ impl Fencing {
         }
     }
 
+    /// The fence's displaced volume where `held`, a survey's records of its shard, names another active volume in
+    /// its place: a flip displaced it, whichever reconciler wrote that flip.
+    pub(super) fn superseded(&self, held: &ShardRecords) -> Option<VolumeId> {
+        let volume = self.witness.volume();
+        (held.record.active != volume).then_some(volume)
+    }
+
     pub(super) fn stands(&self, held: &ShardRecords) -> bool {
         let witness = &self.witness;
         let receipt = pending(held).map(|receipt| (receipt.request, receipt.attempt));
