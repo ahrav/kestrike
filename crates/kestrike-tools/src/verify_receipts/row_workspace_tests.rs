@@ -817,6 +817,58 @@ fn a_block_ends_at_the_summary_and_a_counted_test_that_no_line_names_is_refused(
     );
 }
 
+/// A selected test can print a nested harness's outcome line to stdout. With zero passes and
+/// ignores in the summary, the judge uses the matching line in the selected test's failure
+/// block as rejection evidence. The judge refuses the attempt if either summary count
+/// exceeds the number of named outcomes of that kind.
+#[test]
+fn an_outcome_line_that_the_selected_test_prints_names_no_counted_test() {
+    let scratch = Directory::new("row-printed-outcome");
+    let [artifacts, tree] = ["artifacts", "tree"].map(|name| scratch.0.join(name));
+    let run = artifacts.join("row-1-row");
+    fs::create_dir_all(&run).expect("the run directory is made");
+    let [stdout, stderr] = STREAMS.map(|stream| run.join(format!("attempt-1.{stream}")));
+    fs::write(&stderr, "").expect("the standard error is written");
+    let (test, inner, expect) = ("unit::one", "unit::inner", "moved by 2");
+    let line = "the counter moved by 2";
+    let read = |output: &str| {
+        fs::write(&stdout, output).expect("the standard output is written");
+        Attempt::read(&artifacts).expect("the attempt reads")
+    };
+    let printed = |verdict: &str, passed: u8, ignored: u8| {
+        format!(
+            "\nrunning 1 test\ntest {test} ... FAILED\n\nfailures:\n\n---- {test} stdout ----\ntest {inner} ... {verdict}\n{line}\n\n\nfailures:\n    {test}\n\ntest result: FAILED. {passed} passed; 1 failed; {ignored} ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n"
+        )
+    };
+    for verdict in ["ok", "ignored"] {
+        let attempt = read(&printed(verdict, 0, 0));
+        let judged = failed(&attempt, test).map_err(|refused| refused.reason().to_string());
+        assert_eq!(judged, Ok(()), "a printed line that ends in {verdict}");
+        let found = stored(&attempt, &tree, test, expect);
+        let found = found.map_err(|refused| refused.reason().to_string());
+        assert_eq!(found, Ok(Some(line.to_owned())), "{verdict}");
+    }
+    for (verdict, passed, ignored, counts) in [
+        (
+            "ok",
+            2,
+            0,
+            "counts 2 passed and 0 ignored tests beside the 1 and 0 that it names",
+        ),
+        (
+            "ignored",
+            0,
+            2,
+            "counts 0 passed and 2 ignored tests beside the 0 and 1 that it names",
+        ),
+    ] {
+        let refused = failed(&read(&printed(verdict, passed, ignored)), test);
+        let refused = refused.expect_err("a count above the names");
+        let refused = refused.reason().to_string();
+        assert!(refused.contains(counts), "{verdict}: {refused}");
+    }
+}
+
 /// The harness's own outcome line holds no rejection. The parser of test outcomes reads a
 /// line less the white space at its ends, so a line that reports the selected test as
 /// failed behind a blank, or ahead of one, is the line by which the attempt's one failure was

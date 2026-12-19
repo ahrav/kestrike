@@ -462,17 +462,19 @@ impl<'a> Attempt<'a> {
 /// was listed, beside the selected one and that no line names, whose lines the search for
 /// the row's text does not tell from the selected test's. The output is within the arm's bound
 /// of lines by that parser's line breaks, which [`stream`] holds it to.
+/// The guard accepts more passed or ignored names than the summary counts, because a test
+/// can print an outcome line; [`beside`] reports the name on that line as another test. The
+/// guard compares totals, so a printed line can offset a counted test that has no outcome
+/// line.
 ///
 /// # Errors
 ///
 /// An output that the parser refuses; and an
 /// output that reports another test as failed, or `test` as failed not once, as passed or as
-/// ignored, or
-/// that holds another count of summary lines than one or another failed count than one, or
-/// whose count of passed or of ignored tests is another than the count of the tests it names
-/// as such. The
-/// refusal names the selected test and what the output reports, and the run leaves no
-/// receipt.
+/// ignored. Exactly one summary line must report exactly one failed test. The run rejects
+/// output when the reported passed or ignored count exceeds the number of named tests with
+/// the matching status. The refusal names the selected test and what the output reports,
+/// and the run ends without a receipt.
 fn failed(attempt: &Attempt<'_>, test: &str) -> Result<(), Fault> {
     let output = Text::from(attempt.output.as_str());
     let unparsed = |error: selector::Error| {
@@ -496,9 +498,10 @@ fn failed(attempt: &Attempt<'_>, test: &str) -> Result<(), Fault> {
         let counts = parsed.iter().map(|(_, counts)| of(counts).to_string());
         counts.filter(|count| count != "0").collect::<Vec<_>>()
     };
-    let agrees = |stated: &[String], named: usize| match named {
-        0 => stated.is_empty(),
-        named => stated == [named.to_string()],
+    // Test output can contain outcome lines that [`beside`] counts as additional test names.
+    let covered = |stated: &[String], named: usize| {
+        let within = |count: &String| count.parse::<usize>().is_ok_and(|count| count <= named);
+        stated.iter().all(within)
     };
     if alone && lines == 1 && counted == ["1"] {
         // A test that the summary counts as passed or ignored and no line names ran, or was
@@ -506,7 +509,7 @@ fn failed(attempt: &Attempt<'_>, test: &str) -> Result<(), Fault> {
         // test's: the search for the row's text would read them as the one test's own.
         let (passed, ignored) = (stated(Summary::passed), stated(Summary::ignored));
         let skipped = named(Summary::ignored_names).len();
-        if agrees(&passed, passes.len()) && agrees(&ignored, skipped) {
+        if covered(&passed, passes.len()) && covered(&ignored, skipped) {
             return Ok(());
         }
         let shown = |stated: &[String]| match stated {
