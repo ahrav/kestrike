@@ -22,6 +22,7 @@ use kestrike_tools::{json, python};
 use crate::pre_push_checks::push::{BINARY, Tool, finished};
 
 mod pointer;
+mod row;
 mod runner;
 pub(crate) use runner::manifests;
 use runner::{
