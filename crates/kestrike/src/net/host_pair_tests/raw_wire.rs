@@ -105,7 +105,8 @@
 //!   slot awaits. A hit of a rate part is a held exchange, which its request says by its kind. The responder
 //!   sends a held exchange's DATA datagrams only while the ones it sent, less the greatest count a receipt
 //!   named, stand under [`WINDOW`]. The pinger owes a receipt from each receive that counted a DATA datagram
-//!   of a held exchange and did not end it, and sends it with the next batch its transport takes: a header
+//!   of a held exchange and did not end it, and sends it in its place of the sending order, with a batch its
+//!   transport takes of the receipts queued ahead of the turn's requests: a header
 //!   alone under the exchange's slot, sequence, object bytes and word, which names how many of the exchange's
 //!   DATA datagrams the pinger has counted when the receipt leaves, so one receipt stands for every receive
 //!   up to then, and an exchange that ends first sends none. A receipt moves the responder's count only
@@ -1260,8 +1261,8 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     /// Receives one batch. The clock is read behind a receive that returned a datagram, and that reading ends
     /// each exchange whose last datagram the batch held: the last DATA datagram of a hit, each place counted
     /// once, and the acknowledgment of a fill. A fill's reply queues the object's DATA datagrams, and a DATA
-    /// datagram that a held hit counts and that is not its last queues the hit's receipt, which leaves with
-    /// the next batch the transport takes. Where the
+    /// datagram that a held hit counts and that is not its last queues the hit's receipt, which leaves in
+    /// its place of the sending order. Where the
     /// reading stands [`LOST_US`] or more behind the exchange's send, the exchange is lost at that reading,
     /// at its last datagram or at a fill's reply, which then queues nothing. A datagram of no exchange in flight
     /// is dropped, and so is one the transport cut, one of another peer than the responder's, one of another
