@@ -143,7 +143,9 @@ block device.
   name one on a row of another strength than `sampled`, or
   are no list of texts, is refused by name, and under a standing credit a
   `credited` row keeps each record its `assumptions` name as the base has
-  it. The
+  it. A row whose judge holds an absolute path among its words, as the id
+  of a record or of a row that opens with `/` or holds a `/` behind a `:`,
+  is refused by name: the command `row` gives no verdict on it. The
   hosted admission step runs `admit` with a base and no
   `--ledger` on every pull request of this repository and every push to
   `main`, so it reads the listed ledgers. The pre-push hook starts the

@@ -28,6 +28,7 @@ use super::pointer_standing as standing;
 use super::quint_cases::Runner;
 use super::report::{Refusal, TOOL};
 use super::row::{reported, unexpected};
+use super::row_receipt::absolute;
 use super::shared::nonblank;
 use crate::environ::Environ;
 use crate::json::{Object, Text, Value};
@@ -168,7 +169,10 @@ fn assumed_gap(tree: &Registered, row: &Object) -> Result<Option<Gap>, Fault> {
 }
 
 /// `row_gap` says why the link of the row `id` does not resolve in the working tree's catalog:
-/// its judge names another ledger or row than its own or a project file that is no file of the
+/// its judge holds a word that the command `row` refuses as an absolute path, by that
+/// command's reading of its own words ([`absolute`]), as a record's or a row's id that opens
+/// with `/` or holds a `/` behind a `:`; its
+/// judge names another ledger or row than its own or a project file that is no file of the
 /// tree, its record is none of the catalog under the named job, or its exact tests are selected
 /// for another lane than `workspace` or of a target that the command `row` cannot map: the
 /// lane's run reports a target by its executable's name, the judge's word with `_` for each
@@ -186,6 +190,12 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
         let reason = format!("its judge is not {JUDGE_FORM}");
         return Ok(Some(Gap::Refused(NO_LINK, reason)));
     };
+    if let Some(word) = named.words().into_iter().find(|word| absolute(word)) {
+        let reason = format!(
+            "its judge holds an absolute path, {word}, which no receipt's key holds, so the command row gives no verdict on the row"
+        );
+        return Ok(Some(Gap::Refused(NO_LINK, reason)));
+    }
     let job = named.job;
     let record = match named.record().map(|linked| tree.record(linked)) {
         Some(found) => match found? {
