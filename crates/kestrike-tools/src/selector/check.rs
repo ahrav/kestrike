@@ -3602,11 +3602,13 @@ fn loom_named(loaded: &Loaded) -> BTreeSet<Text> {
 }
 
 fn failover_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let named = library_named(loaded);
+    let (named, _) = storage_named(loaded)?;
     let (mut problems, routings) = routed(loaded, &FAILOVER_UNIT, &named)?;
     if routings.len() == FAILOVER_UNIT.len() {
         problems.extend(uncited("failover_unit", &routings));
         problems.extend(entry_problems("failover_unit", &routings));
+        problems.extend(bound_rows(loaded, "failover_unit", &routings));
+        problems.extend(library_lists(loaded, "failover_unit", &routings));
     }
     Ok(problems)
 }
@@ -4037,6 +4039,71 @@ fn storage_named(loaded: &Loaded) -> Result<(BTreeSet<Text>, Vec<Text>), Error> 
     Ok((named, shapes))
 }
 
+fn bound_rows(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Text> {
+    let mut problems = Vec::new();
+    for key in loaded.registry.rows().iter().map(|row| row.key()) {
+        if key.cfg != "ordinary"
+            && key.target == "kestrike"
+            && routings.iter().any(|routing| routing.builds(&key.id))
+        {
+            problems.push(text!(
+                "the registry's ",
+                key.cfg,
+                " row of ",
+                key.id,
+                " binds a test of ",
+                target,
+                " to the library's target"
+            ));
+        }
+    }
+    problems
+}
+
+fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Text> {
+    let library = [
+        (
+            "the library's tests",
+            &["ordinary", "kestrike", "required", "kestrike", "tests"][..],
+        ),
+        (
+            "the library's modules",
+            &["ordinary", "kestrike", "required", "kestrike", "modules"],
+        ),
+        (
+            "the library's asan tests",
+            &["asan", "required", "kestrike", "tests"],
+        ),
+    ];
+    let mut problems = Vec::new();
+    for (list, path) in library {
+        let holder = if path[0] == "asan" {
+            &loaded.declared
+        } else {
+            &loaded.committed
+        };
+        for name in text_list(at(holder, path)) {
+            let moved = if path.last() == Some(&"modules") {
+                routings.iter().any(|routing| routing.library_lacks(&name))
+            } else {
+                let below = text!(name, "::");
+                routings.iter().any(|routing| routing.builds(&below))
+            };
+            if moved {
+                problems.push(text!(
+                    list,
+                    " in scripts/test-inventory.json name ",
+                    name,
+                    ", which ",
+                    target,
+                    " builds"
+                ));
+            }
+        }
+    }
+    problems
+}
+
 /// [`Split::routing`] checks `storage` routing for every library test named by a lane, record, or
 /// hardware profile. The rule also requires each library-target registry row, `storage_unit`'s
 /// inventory entry and the library's entry to name only tests their own target builds, and
@@ -4048,18 +4115,7 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         Ok(routing) => routing,
         Err(problem) => return Ok(vec![problem]),
     };
-    let mut problems = Vec::new();
-    for key in loaded.registry.rows().iter().map(|row| row.key()) {
-        if key.cfg != "ordinary" && key.target == "kestrike" && routing.builds(&key.id) {
-            problems.push(text!(
-                "the registry's ",
-                key.cfg,
-                " row of ",
-                key.id,
-                " binds a test of storage_unit to the library's target"
-            ));
-        }
-    }
+    let mut problems = bound_rows(loaded, "storage_unit", std::slice::from_ref(&routing));
     let entry = [
         "ordinary",
         "kestrike",
@@ -4092,42 +4148,11 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             "storage_unit's tests in scripts/test-inventory.json hold no test beside the ones a record of the workspace job cites",
         ));
     }
-    let library = [
-        (
-            "the library's tests",
-            &["ordinary", "kestrike", "required", "kestrike", "tests"][..],
-        ),
-        (
-            "the library's modules",
-            &["ordinary", "kestrike", "required", "kestrike", "modules"],
-        ),
-        (
-            "the library's asan tests",
-            &["asan", "required", "kestrike", "tests"],
-        ),
-    ];
-    for (list, path) in library {
-        let holder = if path[0] == "asan" {
-            &loaded.declared
-        } else {
-            inventory
-        };
-        for name in text_list(at(holder, path)) {
-            let moved = if path.last() == Some(&"modules") {
-                routing.library_lacks(&name)
-            } else {
-                routing.builds(&text!(name, "::"))
-            };
-            if moved {
-                problems.push(text!(
-                    list,
-                    " in scripts/test-inventory.json name ",
-                    name,
-                    ", which storage_unit builds"
-                ));
-            }
-        }
-    }
+    problems.extend(library_lists(
+        loaded,
+        "storage_unit",
+        std::slice::from_ref(&routing),
+    ));
     let uncited = uncited("storage_unit", std::slice::from_ref(&routing));
     let uncited: Vec<Text> = uncited.into_iter().collect();
     Ok([routing.problems, uncited, shapes, problems].concat())
@@ -4145,7 +4170,6 @@ fn cell_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     if routings.len() != CELL_UNIT.len() {
         return Ok(problems);
     }
-    let builds = |name: &Text| routings.iter().any(|routing| routing.builds(name));
     problems.extend(uncited("cell_unit", &routings));
     problems.extend(entry_problems("cell_unit", &routings));
     problems.extend(twin_problems(loaded));
@@ -4160,53 +4184,8 @@ fn cell_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             list_repr(&witnesses)
         ));
     }
-    for key in loaded.registry.rows().iter().map(|row| row.key()) {
-        if key.cfg != "ordinary" && key.target == "kestrike" && builds(&key.id) {
-            problems.push(text!(
-                "the registry's ",
-                key.cfg,
-                " row of ",
-                key.id,
-                " binds a test of cell_unit to the library's target"
-            ));
-        }
-    }
-    let library = [
-        (
-            "the library's tests",
-            &["ordinary", "kestrike", "required", "kestrike", "tests"][..],
-        ),
-        (
-            "the library's modules",
-            &["ordinary", "kestrike", "required", "kestrike", "modules"],
-        ),
-        (
-            "the library's asan tests",
-            &["asan", "required", "kestrike", "tests"],
-        ),
-    ];
-    for (list, path) in library {
-        let holder = if path[0] == "asan" {
-            &loaded.declared
-        } else {
-            inventory
-        };
-        for name in text_list(at(holder, path)) {
-            let moved = if path.last() == Some(&"modules") {
-                routings.iter().any(|routing| routing.library_lacks(&name))
-            } else {
-                builds(&text!(name, "::"))
-            };
-            if moved {
-                problems.push(text!(
-                    list,
-                    " in scripts/test-inventory.json name ",
-                    name,
-                    ", which cell_unit builds"
-                ));
-            }
-        }
-    }
+    problems.extend(bound_rows(loaded, "cell_unit", &routings));
+    problems.extend(library_lists(loaded, "cell_unit", &routings));
     Ok(problems)
 }
 

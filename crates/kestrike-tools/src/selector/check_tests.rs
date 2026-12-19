@@ -997,6 +997,11 @@ fn with_module(scratch: &Top, module: &str) -> PathBuf {
             &top().join("crates/kestrike/src/host"),
             &source.join("host"),
         );
+        symlink(
+            top().join("crates/kestrike/src/storage"),
+            source.join("storage"),
+        )
+        .expect("the link is made");
     }
     let keyops = "crates/kestrike-tools/src/quint_check/keyops.rs";
     fs::create_dir_all(crates.join("kestrike-tools/src/quint_check"))
@@ -6802,6 +6807,94 @@ fn a_name_of_host_in_another_target_s_list_than_failover_unit_s_is_a_problem() {
             "the test {MOVED_HOST} of host that a lane runs in the library's target by name builds in failover_unit"
         )]
     );
+}
+
+#[test]
+fn a_name_of_failover_unit_in_a_selection_of_the_library_beyond_its_ordinary_rows_is_a_problem() {
+    const INVENTORY: &str = "scripts/test-inventory.json";
+    const MOVED_FAILOVER: &str = "failover::lease_tests::a_case_no_source_defines";
+    type Change = fn(&mut Value);
+    let by_name = |test: &str, module: &str| {
+        format!(
+            "the test {test} of {module} that a lane runs in the library's target by name builds in failover_unit"
+        )
+    };
+    let rows: [(&str, Change, String); 9] = [
+        (
+            INVENTORY,
+            |inventory| push_name(inventory, &["miri", "tests"], MOVED_HOST),
+            by_name(MOVED_HOST, "host"),
+        ),
+        (
+            INVENTORY,
+            |inventory| push_name(inventory, &["miri_sweep", "tests"], MOVED_HOST),
+            by_name(MOVED_HOST, "host"),
+        ),
+        (
+            INVENTORY,
+            |inventory| push_name(inventory, &["loom", "credit_model", "tests"], MOVED_HOST),
+            by_name(MOVED_HOST, "host"),
+        ),
+        (
+            INVENTORY,
+            |inventory| push_name(inventory, &["miri", "tests"], MOVED_FAILOVER),
+            by_name(MOVED_FAILOVER, "failover"),
+        ),
+        (
+            INVENTORY,
+            |inventory| {
+                let path = ["asan", "required", "kestrike", "tests"];
+                push_name(inventory, &path, MOVED_HOST);
+            },
+            format!(
+                "the library's asan tests in scripts/test-inventory.json name {MOVED_HOST}, which failover_unit builds"
+            ),
+        ),
+        (
+            "scripts/test-registry.json",
+            |registry| {
+                let mut row = first_row(registry, "miri", "kestrike").clone();
+                set(&mut row, "id", MOVED_HOST);
+                rows(registry).push(row);
+            },
+            format!(
+                "the registry's miri row of {MOVED_HOST} binds a test of failover_unit to the library's target"
+            ),
+        ),
+        (
+            INVENTORY,
+            |inventory| {
+                let path = ["ordinary", "kestrike", "required", "kestrike", "tests"];
+                push_name(inventory, &path, MOVED_HOST);
+            },
+            format!(
+                "the library's tests in scripts/test-inventory.json name {MOVED_HOST}, which failover_unit builds"
+            ),
+        ),
+        (
+            INVENTORY,
+            |inventory| {
+                let path = ["ordinary", "kestrike", "required", "kestrike", "modules"];
+                push_name(inventory, &path, "host::exit_tests");
+            },
+            "the library's modules in scripts/test-inventory.json name host::exit_tests, which failover_unit builds".to_owned(),
+        ),
+        (
+            INVENTORY,
+            |inventory| {
+                let path = ["ordinary", "kestrike", "required", "kestrike", "tests"];
+                push_name(inventory, &path, MOVED_FAILOVER);
+            },
+            format!(
+                "the library's tests in scripts/test-inventory.json name {MOVED_FAILOVER}, which failover_unit builds"
+            ),
+        ),
+    ];
+    for (file, change, problem) in rows {
+        let scratch = Top::new();
+        scratch.edit(file, change);
+        assert_eq!(rule(&scratch, super::failover_unit_cited), [problem]);
+    }
 }
 
 #[test]
