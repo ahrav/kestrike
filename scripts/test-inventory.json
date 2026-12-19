@@ -3984,6 +3984,7 @@
             "storage::device::spdk::reach_tests::an_invalid_configuration_refuses_the_single_reach_fresh_admission_before_the_bump",
             "storage::device::spdk::reach_tests::an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_outstanding_and_applies_next",
             "storage::device::spdk::reach_tests::an_overdue_bootstrap_read_the_native_layer_never_completes_ends_the_open_held_at_a_poll_below_its_budget",
+            "storage::device::spdk::reach_tests::an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_the_sealed_attempt_opens_warm",
             "storage::device::spdk::reach_tests::an_unwind_between_the_connect_and_the_hold_keeps_the_device_lock",
             "storage::device::spdk::reach_tests::each_of_the_five_facts_made_false_alone_leaves_no_statement_and_no_medium_command",
             "storage::device::spdk::reach_tests::each_shared_entry_over_a_mapping_at_a_reserved_namespace_id_refuses_behind_its_connect_with_no_namespace_lookup",
