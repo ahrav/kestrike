@@ -16,11 +16,11 @@ use crate::storage::{IO_UNIT, Operation, StorageCharges};
 
 const WIDE: &str = r#"{"read_ops":8,"read_commands":8,"read_ahead":0,"buffer_bytes":262144,"table_depth":16,"metadata_commands":1}"#;
 
-const RAISED: usize = 1 << 44;
+pub(super) const RAISED: usize = 1 << 44;
 
 const HEADER_ROOM: usize = 116;
 
-fn number(name: &str, default: u64) -> u64 {
+pub(super) fn number(name: &str, default: u64) -> u64 {
     let read = std::env::var(name).ok().and_then(|text| text.parse().ok());
     read.unwrap_or(default)
 }
@@ -32,7 +32,7 @@ fn one_unit() -> Vec<Class> {
     }]
 }
 
-fn named(name: &str) -> Vec<Class> {
+pub(super) fn named(name: &str) -> Vec<Class> {
     match name {
         "one" => one_unit(),
         _ => classes(),
@@ -43,11 +43,11 @@ fn device_bytes(class: &Class) -> u64 {
     ((class.staged() + HEADER_ROOM).div_ceil(IO_UNIT) * IO_UNIT) as u64
 }
 
-fn mean_bytes(classes: &[Class]) -> u64 {
+pub(super) fn mean_bytes(classes: &[Class]) -> u64 {
     classes.iter().map(device_bytes).sum::<u64>() / classes.len() as u64
 }
 
-fn shaped(bytes: u64, keys: u64, classes: Vec<Class>, record: Option<&str>) -> Shape {
+pub(super) fn shaped(bytes: u64, keys: u64, classes: Vec<Class>, record: Option<&str>) -> Shape {
     Shape {
         bytes: bytes.next_multiple_of(1 << 20),
         keys,
@@ -66,7 +66,7 @@ fn span(keys: u64, classes: &[Class]) -> u64 {
     layout.units * IO_UNIT as u64 + payload + payload / 20 + (64 << 20)
 }
 
-fn request(op: Op, key: u64, classes: usize) -> Request {
+pub(super) fn request(op: Op, key: u64, classes: usize) -> Request {
     Request {
         op,
         key,

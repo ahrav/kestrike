@@ -27,6 +27,7 @@ mod merge_tests;
 pub(super) mod ops;
 mod outside_full_pool_tests;
 mod outside_large_object_tests;
+mod outside_memory_tests;
 mod outside_probe_tests;
 mod outside_whole_disk_tests;
 pub(super) mod owner;
