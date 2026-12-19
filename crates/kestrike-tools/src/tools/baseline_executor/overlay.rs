@@ -1,5 +1,6 @@
 //! The start tree and what is laid over it. [`laid`] makes the start tree as a worktree of the checkout
-//! at the kind's start commit, with no hook run, writes each file that `head` holds under the kind's
+//! at the kind's start commit, with no hook run, refuses a tree in which a link stands on a path it
+//! is about to write (`unlinked`), writes each file that `head` holds under the kind's
 //! module into it, copies the start form over the cell's form and adds the one line that declares the
 //! module. It then holds the tree to four checks: the tree's commit, the one changed file with its one
 //! added line, the tree's status with its ignored entries, and each file of the module as a regular
@@ -180,7 +181,7 @@ pub(super) fn checked(
 }
 
 /// `laid` makes `tree` as a worktree of the checkout at `top`, at the kind's start commit, lays the
-/// overlay of `head` over it and holds the tree to the four checks of [`checked`]. `tree` names no
+/// overlay of `head` over it ([`overlaid`]) and holds the tree to the four checks of [`checked`]. `tree` names no
 /// entry, which the caller has read. The worktree is made with the hooks' path at `/dev/null` on
 /// Git's command line, beside the same value in the environment of every child, so no hook of a
 /// hooks' directory, the checkout's or the caller's, runs at its checkout and writes into the tree.
@@ -189,8 +190,7 @@ pub(super) fn checked(
 ///
 /// # Errors
 ///
-/// Git's refusal of the worktree or of a read, the path and the error's kind for a file that cannot
-/// be read or written, and the refusals of [`listed`] and [`checked`]. A refusal behind the
+/// Git's refusal of the worktree, and the refusals of [`overlaid`]. A refusal behind the
 /// worktree's making leaves the start tree where it stands.
 pub(super) fn laid(
     kind: &Kind<'_>,
@@ -208,6 +208,67 @@ pub(super) fn laid(
     ]);
     let made = [&add[..], &[tree.as_os_str(), OsStr::new(kind.start)]].concat();
     bytes(children, top, &made)?;
+    overlaid(kind, top, head, tree, children)
+}
+
+/// `unlinked` refuses a start tree in which a write of the overlay would leave the tree or change
+/// an entry the overlay did not make, ahead of the first write. Each entry is read with
+/// `fs::symlink_metadata`, so no link is followed at its name. The kind's module is new behind the
+/// start commit, so nothing stands at its path and the overlay makes the module's directory itself:
+/// every file of the module is then written into a directory the overlay made.
+///
+/// # Errors
+///
+/// `PATH is a link in the start tree` for a directory between the tree and the module's parent that
+/// is a link; `PATH stands in the start tree` for an entry of any kind at the module's path; `PATH is
+/// no regular file of the start tree` for a file of test modules that is a link or another entry
+/// than a regular file; and the path with the error's kind for an entry that cannot be read.
+fn unlinked(kind: &Kind<'_>, tree: &Path) -> Result<(), String> {
+    let module = Path::new(kind.module);
+    let mut above = std::path::PathBuf::new();
+    for part in module.parent().into_iter().flat_map(Path::components) {
+        above.push(part);
+        let linked = fs::symlink_metadata(tree.join(&above));
+        if linked.is_ok_and(|entry| entry.file_type().is_symlink()) {
+            return Err(format!("{} is a link in the start tree", above.display()));
+        }
+    }
+    let at = tree.join(module);
+    match fs::symlink_metadata(&at) {
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(failed(&at, &error)),
+        Ok(_) => return Err(format!("{} stands in the start tree", kind.module)),
+    }
+    let tests = fs::symlink_metadata(tree.join(kind.tests));
+    match tests.is_ok_and(|entry| entry.file_type().is_file()) {
+        true => Ok(()),
+        false => Err(format!(
+            "{} is no regular file of the start tree",
+            kind.tests
+        )),
+    }
+}
+
+/// `overlaid` lays the overlay of `head` over the start tree at `tree`, a worktree at the kind's
+/// start commit, and holds the tree to the four checks of [`checked`]: behind the refusals of
+/// [`unlinked`], which come ahead of its first write, it writes each file of the module from its
+/// blob, copies the start form over the cell's form and adds the module's line. It writes by each
+/// path's name: [`unlinked`] refuses a link that stands on one of those paths when the writes
+/// start, and holds out no writer that changes a directory of the tree between that read and a
+/// write.
+///
+/// # Errors
+///
+/// The refusals of [`unlinked`], Git's refusal of a read, the path and the error's kind for a file
+/// that cannot be read or written, and the refusals of [`listed`] and [`checked`].
+pub(super) fn overlaid(
+    kind: &Kind<'_>,
+    top: &Path,
+    head: &str,
+    tree: &Path,
+    children: &Environ,
+) -> Result<(), String> {
+    unlinked(kind, tree)?;
     let listed = listed(kind, top, head, children)?;
     for file in &listed {
         let blob = bytes(children, top, &words(["cat-file", "blob", &file.id]))?;

@@ -8,7 +8,7 @@ use super::compiled::{executable, one_unit};
 use super::environment::children;
 use super::executor::{Run, built};
 use super::kind::{IO2, Kind, named};
-use super::overlay::checked;
+use super::overlay::{checked, overlaid};
 use super::published::published;
 use crate::environ::{Environ, set};
 use crate::paths::tests::{Scratch, names_in};
@@ -822,6 +822,124 @@ fn a_link_at_an_overlay_path_whose_target_holds_head_s_bytes_is_refused_by_the_c
     fs::remove_file(&laid).unwrap();
     fs::write(&laid, &bytes).unwrap();
     assert_eq!(checked(), Ok(()), "the regular file put back");
+}
+
+/// A scratch checkout with a start tree that Git made and nothing laid over it: a worktree at the
+/// start commit, added in the children's environment, for a case that prepares the tree and then
+/// calls the overlay's writing part on it.
+fn with_start_tree() -> Fixture {
+    let fixture = Fixture::new();
+    let tree = fixture.tree.to_str().expect("the tree's path is UTF-8");
+    fixture.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "--detach",
+        tree,
+        &fixture.start,
+    ]);
+    fixture
+}
+
+/// The overlay's writing part over the fixture's start tree, in the children's environment.
+fn overlaid_in(fixture: &Fixture) -> Result<(), String> {
+    let environ = children(&fixture.caller);
+    overlaid(
+        &fixture.kind(),
+        &fixture.top,
+        &fixture.head,
+        &fixture.tree,
+        &environ,
+    )
+}
+
+/// Behind the worktree's making and ahead of its first write the overlay refuses a start tree in
+/// which a write would leave the tree or change an entry it did not make, each entry read with no
+/// link followed. Over a tree as Git made it the writing part passes. A link at the module's path
+/// that leads to a directory outside the tree is refused, and a file there under the name of a file
+/// of the module keeps its bytes and its mode; a directory and a file at that path are refused as
+/// well. A directory above the module that is a link is refused, and no module directory is made
+/// behind it. A file of test modules that is a link is refused, and its target keeps its bytes.
+#[test]
+fn a_link_on_a_path_the_overlay_writes_is_refused_ahead_of_its_first_write() {
+    let fixture = with_start_tree();
+    assert_eq!(overlaid_in(&fixture), Ok(()), "a tree as Git made it");
+    assert!(fixture.tree.join("src/kind/deep/part.rs").is_file());
+
+    let fixture = with_start_tree();
+    let outside = fixture.root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    let sentinel = outside.join("measure.rs");
+    fs::write(&sentinel, "an operator's file\n").unwrap();
+    fs::set_permissions(&sentinel, Permissions::from_mode(0o600)).unwrap();
+    symlink(&outside, fixture.tree.join("src/kind")).unwrap();
+    let stood = |path: &Path| {
+        let mode = fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777;
+        (fs::read_to_string(path).unwrap(), mode)
+    };
+    let refused = overlaid_in(&fixture);
+    assert_eq!(
+        stood(&sentinel),
+        ("an operator's file\n".to_owned(), 0o600),
+        "the file outside the tree keeps its bytes and its mode"
+    );
+    assert_eq!(
+        names_in(&outside),
+        ["measure.rs"],
+        "and gains no file beside it"
+    );
+    let stands = "src/kind stands in the start tree".to_owned();
+    assert_eq!(refused, Err(stands.clone()), "a link at the module's path");
+    fs::remove_file(fixture.tree.join("src/kind")).unwrap();
+    fs::create_dir(fixture.tree.join("src/kind")).unwrap();
+    assert_eq!(
+        overlaid_in(&fixture),
+        Err(stands.clone()),
+        "a directory there"
+    );
+    fs::remove_dir(fixture.tree.join("src/kind")).unwrap();
+    fs::write(fixture.tree.join("src/kind"), "a file\n").unwrap();
+    assert_eq!(overlaid_in(&fixture), Err(stands), "a file there");
+    fs::remove_file(fixture.tree.join("src/kind")).unwrap();
+    assert_eq!(overlaid_in(&fixture), Ok(()), "the path cleared");
+
+    let fixture = with_start_tree();
+    let moved = fixture.root.join("moved-src");
+    fs::rename(fixture.tree.join("src"), &moved).unwrap();
+    symlink(&moved, fixture.tree.join("src")).unwrap();
+    let held = names_in(&moved);
+    let refused = overlaid_in(&fixture);
+    assert_eq!(
+        names_in(&moved),
+        held,
+        "no module directory behind the link"
+    );
+    assert_eq!(fs::read_to_string(moved.join("tests.rs")).unwrap(), TESTS);
+    let linked = "src is a link in the start tree".to_owned();
+    assert_eq!(refused, Err(linked), "a link above the module");
+
+    let fixture = with_start_tree();
+    let target = fixture.root.join("outside-tests.rs");
+    fs::write(&target, TESTS).unwrap();
+    let tests = fixture.tree.join("src/tests.rs");
+    fs::remove_file(&tests).unwrap();
+    symlink(&target, &tests).unwrap();
+    let refused = overlaid_in(&fixture);
+    assert_eq!(
+        fs::read_to_string(&target).unwrap(),
+        TESTS,
+        "the target's bytes"
+    );
+    assert!(
+        fs::symlink_metadata(fixture.tree.join("src/kind")).is_err(),
+        "no file of the module is written"
+    );
+    let irregular = "src/tests.rs is no regular file of the start tree".to_owned();
+    assert_eq!(
+        refused,
+        Err(irregular),
+        "a file of test modules that is a link"
+    );
 }
 
 /// A start commit whose file of test modules holds the line to add behind twice, or not at all,
