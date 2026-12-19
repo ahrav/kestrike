@@ -5944,10 +5944,10 @@ change, and a trace with a raised certified era fails at its state. A
 trace altered in one member of one recorded event (a certification's
 outcome or its value, a service's released or returned flag) fails at that
 step, through the comparison of the call's mapped return with the event,
-and a state altered in one member the replay compares (the era, a pin, the
-slot's incarnation, its count, its stamp while retired, the pass's flag,
-an active pass's recorded start, low or next field, what is
-outstanding) fails at that state. A
+and a state altered in one member the replay compares (the era, either
+reader's pin, the slot's incarnation, its count, its stamp while retired,
+the pass's flag, an active pass's recorded start, low or next field, the
+leases outstanding) fails at that state. A
 state's label is its event's action or the wrapper `step` gives that
 action, compared case-sensitively: a state relabelled `RETIRE`,
 `someRetire` or `someENTER` fails at that state. The
