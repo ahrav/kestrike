@@ -69,6 +69,8 @@ pub(super) struct WriteRecord<'s> {
     pub(super) progress: WriteProgress,
     /// A failed device write or a submit unwind sets `device_failed` for the rest of the set's lifetime. A successful device write preserves the flag even if the serving token refuses the fill.
     pub(super) device_failed: bool,
+    /// The set retains its first flush refusal so a later `write_at` call can return the same refusal.
+    pub(super) flush_refusal: Option<Refusal>,
     /// The slot whose count holds the set's right while a command is outstanding.
     pub(super) id: AllocationId,
     /// The fill's attempt record and serial: once the record departed or carries another serial, the fill has ended.
@@ -247,6 +249,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 ..WriteProgress::default()
             },
             device_failed: false,
+            flush_refusal: None,
             id,
             attempt,
             serial,
@@ -332,6 +335,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 Some(_) => return Err((buffer, Refusal::Closed)),
                 None => {}
             }
+        }
+        if let Some(refusal) =
+            (self.writes.get(set.slot, set.generation)).and_then(|record| record.flush_refusal)
+        {
+            return Err((buffer, refusal));
         }
         let room = self.write_room();
         let Some(record) = self.writes.get_mut(set.slot, set.generation) else {
@@ -568,6 +576,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let token = self.runs[index as usize].token;
             if let Some(ending) = self.ending_before_submit(token) {
                 self.open_runs.pop_front();
+                let refusal = match ending {
+                    Ending::Failed => Refusal::DeviceLost,
+                    _ => Refusal::Closed,
+                };
+                self.refuse_members(index, refusal);
                 self.end_run(index, ending);
                 continue;
             }
@@ -616,11 +629,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         return (submitted, true);
                     }
                     drop(buffer);
+                    self.refuse_members(index, refusal);
                     self.end_run(index, Ending::Failed);
                 }
             }
         }
         (submitted, false)
+    }
+
+    fn refuse_members(&mut self, index: u32, refusal: Refusal) {
+        for member in &self.runs[index as usize].members {
+            if let Some(record) = self.writes.get_mut(member.set.slot, member.set.generation)
+                && record.id.incarnation() == member.incarnation
+            {
+                record.flush_refusal.get_or_insert(refusal);
+            }
+        }
     }
 
     fn flush_reads_loss(&mut self) -> bool {

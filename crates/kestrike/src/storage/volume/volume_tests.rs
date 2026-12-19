@@ -400,9 +400,9 @@ pub(super) const ATTEMPT_SERIAL: FillSerial = FillSerial::new(1).unwrap();
 pub(super) static ATTEMPT: AtomicU64 = AtomicU64::new(ATTEMPT_SERIAL.get() << 2);
 
 /// Reserves an extent of `units` units and begins its write set; the reservation keeps the slot filling, so the set's right can be installed.
-pub(super) fn write_set<'s>(
+pub(super) fn write_set<'s, D: super::super::device::Disk>(
     storage: &'s Storage<TestPlatform>,
-    volume: &mut TestVolume<'s, '_>,
+    volume: &mut Volume<'s, '_, TestPlatform, D>,
     units: u32,
 ) -> (ExtentReservation<'s, TestPlatform>, WriteSet) {
     // The shortest body whose record fills `units` units.
