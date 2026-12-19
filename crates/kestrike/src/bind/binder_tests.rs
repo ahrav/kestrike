@@ -16,6 +16,7 @@ use super::eni::EniError;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, INSTANCE,
     RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME, group_of, make_fifo, neighbor_entry,
+    release,
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
@@ -383,45 +384,57 @@ fn a_bind_over_an_entry_that_no_reader_takes_as_a_record_refuses_as_already_boun
 /// and its modification time, and no driver file is written. No writer
 /// holds the FIFO, so a bind that opened the entry to read it would wait at
 /// that open: each bind runs on a thread of its own, and the case fails
-/// where the refusal has not come within a minute.
+/// where the refusal has not come within a minute. Ahead of that failure
+/// the case opens both ends of the FIFO, so that a bind which waits there
+/// returns and ends its fixture, which the cases beside this one wait for.
 #[test]
 fn a_bind_over_a_directory_or_a_fifo_at_the_record_s_name_refuses_as_already_bound() {
+    use std::os::unix::fs::OpenOptionsExt;
     use std::sync::mpsc::{self, RecvTimeoutError};
-    let limit = std::time::Duration::from_secs(60);
+    use std::time::Duration;
+    let limit = Duration::from_secs(60);
     for fifo in [false, true] {
+        let fixture = Fixture::new(4096);
+        let state_dir = fixture.state_dir();
+        let record = mappings_path(&state_dir);
+        if fifo {
+            make_fifo(&record);
+        } else {
+            fs::create_dir(&record).unwrap();
+        }
+        aged(&record);
+        let planted = standing(&record);
         let (sent, received) = mpsc::channel();
         std::thread::spawn(move || {
-            let fixture = Fixture::new(4096);
             let binder = new_binder(&fixture);
-            let record = mappings_path(&fixture.state_dir());
-            if fifo {
-                make_fifo(&record);
-            } else {
-                fs::create_dir(&record).unwrap();
-            }
-            aged(&record);
-            let planted = standing(&record);
-            let refusal = bind_volume(&binder, UNLISTED, ALLOWLISTED).unwrap_err();
-            let named = matches!(
-                &refusal,
-                BindError::AlreadyBound { state_dir, requested_volume }
-                    if *state_dir == fixture.state_dir()
-                        && requested_volume.as_deref() == Some(UNLISTED)
-            );
-            let stood = standing(&record) == planted;
-            let _ = sent.send((named, format!("{refusal:?}"), stood, untouched(&binder)));
+            let refusal = bind_volume(&binder, UNLISTED, ALLOWLISTED);
+            let _ = sent.send((refusal, untouched(&binder)));
         });
-        let (named, refusal, stood, unwritten) = match received.recv_timeout(limit) {
+        let (refusal, unwritten) = match received.recv_timeout(limit) {
             Ok(answered) => answered,
             Err(RecvTimeoutError::Timeout) => {
+                let _reader = release(&record);
+                let writer = fs::File::options()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&record);
+                drop(writer);
+                let _ = received.recv_timeout(Duration::from_secs(10));
                 panic!("a FIFO: {fifo}: the bind did not return within {limit:?}")
             }
             Err(RecvTimeoutError::Disconnected) => {
                 panic!("a FIFO: {fifo}: the bind's thread ended with no answer")
             }
         };
-        assert!(named, "a FIFO: {fifo}: {refusal}");
-        assert!(stood, "a FIFO: {fifo}: the entry stands as it stood");
+        assert!(
+            matches!(
+                &refusal,
+                Err(BindError::AlreadyBound { state_dir: named, requested_volume })
+                    if *named == state_dir && requested_volume.as_deref() == Some(UNLISTED)
+            ),
+            "a FIFO: {fifo}: {refusal:?}"
+        );
+        assert_eq!(standing(&record), planted, "a FIFO: {fifo}");
         assert!(
             unwritten,
             "a FIFO: {fifo}: the refusal writes no driver file"
