@@ -3,7 +3,9 @@
 //! The built tool `baseline-executor` by its command line: the usage fault, and each refusal that needs
 //! neither the kind's start commit nor a build. The cases of the tool's own directory hold the overlay,
 //! the build's reads and the publication over a scratch checkout, which the built tool cannot take:
-//! its one kind names a start commit that a scratch checkout does not hold.
+//! its one kind names a start commit that a scratch checkout does not hold. Two more cases start this
+//! test executable again and no tool: they hold the fixture's own Git, which starts from a cleared
+//! environment, and the part of the process they start, which it takes by its parent's token.
 
 use std::fs;
 use std::os::unix::fs::symlink;

@@ -3184,6 +3184,9 @@ staged file left, and the publication over a name that stands. The cases need `g
 `cat`, `mkdir` and
 `chmod` of the host. The cases of `cargo test -p kestrike-tools --test tools -- baseline_executor::` start
 the built tool for its usage fault and for each refusal that needs neither the start commit nor a build.
+Two more of them start the test executable again and no tool: one holds that the fixture's Git starts
+from a cleared environment, so an inherited `GIT_INDEX_FILE` reaches none of its commands, and one that
+the started process takes its part by its parent's token and not by the variable alone.
 No case starts a real Cargo or builds the start commit: the built tool's one kind names a start commit
 that a scratch checkout does not hold, so the kind's real build is a run on a checkout of the repository,
 as the recipe gives it. No case holds the refusal of a copy that is not the staged file behind its link,

@@ -226,7 +226,6 @@ impl Fixture {
             .args(args)
             .env_clear()
             .envs(children(&self.caller))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .expect("git starts");
         let said = String::from_utf8_lossy(&ran.stderr);
@@ -853,7 +852,8 @@ fn no_hook_of_the_checkout_runs_at_a_read_of_the_tool_that_finds_a_stale_index_e
 
 /// `converting` runs Git in the fixture's checkout as a caller's shell would: with the caller's
 /// `PATH` and `HOME`, and with none of the variables that keep the tool's Git apart from the files
-/// under that home.
+/// under that home. It reads no configuration and no attributes file of the host's system, so what
+/// it converts and which hook it runs rest on the fixture's own files alone.
 fn converting(fixture: &Fixture, args: &[&str]) {
     let kept =
         |name: &str| crate::environ::get(&fixture.caller, name).expect("the caller holds it");
@@ -865,6 +865,7 @@ fn converting(fixture: &Fixture, args: &[&str]) {
         .env("PATH", kept("PATH"))
         .env("HOME", kept("HOME"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_ATTR_NOSYSTEM", "1")
         .output()
         .expect("git starts");
     let said = String::from_utf8_lossy(&ran.stderr);
