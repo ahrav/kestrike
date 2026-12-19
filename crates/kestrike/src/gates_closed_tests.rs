@@ -1679,14 +1679,15 @@ fn lab_only(predicate: &[&str]) -> bool {
 /// The tokens of `source` that a build without the lab cfg compiles: each item or statement under a `cfg`
 /// attribute that holds only under the lab cfg ([`lab_only`]) is left out, as [`without`] leaves it out.
 fn default_build(source: &str) -> Vec<&str> {
-    without(source, lab_only)
+    without(source, |_, predicate| lab_only(predicate))
 }
 
 /// The tokens of `source` without each item, statement, field, variant, arm or parameter under a `cfg`
 /// attribute whose predicate `strips` accepts: it is left out from its first attribute to its end
 /// ([`stripped_end`]), with a `;` directly behind a braced group. A range that reader gives no end is kept
-/// whole, its attributes included: the reading errs toward a finding.
-fn without(source: &str, strips: fn(&[&str]) -> bool) -> Vec<&str> {
+/// whole, its attributes included: the reading errs toward a finding. `strips` takes `source` ahead of the
+/// predicate's tokens, which are slices of it, as the chaos guard's reader of a predicate does.
+fn without(source: &str, strips: fn(&str, &[&str]) -> bool) -> Vec<&str> {
     let tokens = tokens(source);
     let mut kept = Vec::new();
     let mut at = 0;
@@ -1697,7 +1698,7 @@ fn without(source: &str, strips: fn(&[&str]) -> bool) -> Vec<&str> {
             let close = closing(&tokens, next + 1);
             stripped |= matches!(
                 tokens.get(next + 2..close),
-                Some(["cfg", "(", predicate @ .., ")"]) if strips(predicate)
+                Some(["cfg", "(", predicate @ .., ")"]) if strips(source, predicate)
             );
             next = close + 1;
         }
