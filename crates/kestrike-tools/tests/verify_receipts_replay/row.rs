@@ -48,6 +48,18 @@ const OPENING: &str = "scripts/tool.sh verify-receipts row --ledger verification
 const OLD: &str = "fetch_add(1, Ordering::Relaxed)";
 const NEW: &str = "fetch_add(2, Ordering::Relaxed)";
 const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
+/// The census's declaration, and the committed change of it under which its first surface
+/// names a source that the judged commit lacks, [`SOURCE`]: the census then refuses the
+/// surface for a commit's own files, and passes it where the checkout holds a file at the
+/// path with the text [`SUPPLIED`].
+const CENSUS: &str = "verification/atomics/census.json";
+const SOURCE: &str = "crates/replay/src/later.rs";
+const LATER_SOURCE: &[Edit] = &[(
+    CENSUS,
+    "\"surface\": \"bind/wc job dispenser\",\n      \"path\": \"crates/replay/src/lib.rs\"",
+    "\"surface\": \"bind/wc job dispenser\",\n      \"path\": \"crates/replay/src/later.rs\"",
+)];
+const SUPPLIED: &str = "pub fn next() -> u64 {\n    COUNTER.fetch_add(1, Ordering::Relaxed)\n}\n";
 /// The `env` block of the fixture's workflow: the lane's pins that are values, and a place of
 /// the workflow's own host.
 const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\"\n  SPDK_COMMIT: 44b23be7\n  SPDK_VERSION: \"25.5.1\"\n  DPDK_COMMIT: cf36799c\n  DPDK_VERSION: \"25.03.0\"\n  SPDK_PKG_CONFIG_PATH: /opt/spdk/lib/pkgconfig\n";
@@ -666,6 +678,14 @@ struct Case {
     /// the judged commit, by [`built`]: `untracked-catalog`, `linked-lane` and `linked-lock`; `submodule` adds a submodule's entry to it. Under
     /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. A value that
     /// [`CALLER`] lists adds its variables to the run's environment.
+    ///
+    /// Further values change the judged commit, by [`built`]: `untracked-census` leaves the
+    /// census's declaration in the checkout as a file that no commit holds, and `no-manifest`
+    /// takes the root manifest out of the commit and the checkout. Three leave a file in the
+    /// checkout that no commit holds, behind the commit:
+    /// `untracked-source` a source under the package's `src` that the committed census names,
+    /// `ignored-source` the same file under a rule by which Git ignores it, and
+    /// `untracked-beside` a file in the package's directory beside `src`.
     standin: &'static str,
     /// The row the command names.
     row: &'static str,
@@ -768,6 +788,10 @@ fn built(
         "# The lock file of the fixture's workspace.\nversion = 4\n",
     );
     write(
+        "Cargo.toml",
+        "# The manifest of the fixture's workspace.\n[workspace]\nmembers = [\"crates/replay\"]\n",
+    );
+    write(
         "nested/Cargo.lock",
         "# The lock file of a workspace of its own below the fixture's.\nversion = 4\n",
     );
@@ -804,13 +828,23 @@ fn built(
     ]);
     run(&["add", "-A"]);
     run(&["commit", "-q", "-m", "the judged commit"]);
-    // Three values of the stand-in leave the judged commit without one of its declared inputs as
-    // a regular file: the catalog, which stays in the checkout as a file that no commit holds,
-    // and the lane's script and the lock file, each of which the commit then holds as a link
-    // to the file's text.
-    if case.standin == "untracked-catalog" {
-        run(&["rm", "-q", "--cached", "verification/obligations.json"]);
-        run(&["commit", "-q", "-m", "a commit without the catalog"]);
+    // Two values of the stand-in leave a file that the admission reads by its path in the
+    // checkout as a file that no commit holds: the catalog and the census's declaration. A
+    // third takes the root manifest out of the commit and the checkout. Two more leave the
+    // judged commit with a declared input as a link to the file's text: the lane's script
+    // and the lock file.
+    for (standin, path) in [
+        ("untracked-catalog", "verification/obligations.json"),
+        ("untracked-census", CENSUS),
+    ] {
+        if case.standin == standin {
+            run(&["rm", "-q", "--cached", path]);
+            run(&["commit", "-q", "-m", "a commit without a file it reads"]);
+        }
+    }
+    if case.standin == "no-manifest" {
+        run(&["rm", "-q", "Cargo.toml"]);
+        run(&["commit", "-q", "-m", "a commit without the root manifest"]);
     }
     // A commit that lists a submodule's entry, over a directory that holds nothing: Git's
     // status of the checkout shows no change there.
@@ -835,6 +869,18 @@ fn built(
         }
     }
     write(LATER, "unit one holds\n");
+    // A file that no commit holds, behind the commit: a source under the package's `src`,
+    // which the committed census of [`LATER_SOURCE`] names, the same file where a rule of the
+    // repository's own has Git ignore it, or a file in the package's directory beside `src`.
+    match case.standin {
+        "untracked-source" | "ignored-source" => write(SOURCE, SUPPLIED),
+        "untracked-beside" => write("crates/replay/later.rs", SUPPLIED),
+        _ => {}
+    }
+    if case.standin == "ignored-source" {
+        fs::create_dir_all(git_directory.join("info")).expect("the directory of the rules");
+        fs::write(git_directory.join("info/exclude"), "later.rs\n").expect("the rule");
+    }
     run(&["rev-parse", "HEAD"])
 }
 
@@ -1673,6 +1719,27 @@ const CASES: &[Case] = &[
         shows: "one full commit: the declared inputs are the judged commit's own regular files; a catalog that the checkout holds and no commit names judges nothing; exit 2",
         standin: "untracked-catalog",
         said: "verification/obligations.json is no regular file of the judged commit", ..REFUSED },
+    Case { name: "a census declaration that the judged commit lacks and the checkout holds",
+        shows: "one full commit: the admission's census reads its declaration by the file's path in the checkout; the declaration is the judged commit's own regular file, and one that the checkout holds and no commit names judges nothing; exit 2",
+        standin: "untracked-census",
+        said: "verification/atomics/census.json is no regular file of the judged commit", ..REFUSED },
+    Case { name: "a judged commit with no root manifest",
+        shows: "one full commit: in a copy of a commit with no manifest at its top, Cargo describes a workspace that stands above the copy; the root manifest is a regular file of the judged commit; exit 2",
+        standin: "no-manifest", said: "Cargo.toml is no regular file of the judged commit", ..REFUSED },
+    Case { name: "a census that names a source the judged commit lacks",
+        shows: "the control of the two rows below: for the commit's own files the admission refuses a census whose surface names a source that the commit does not hold; exit 2",
+        committed: LATER_SOURCE, said: "the admission refuses the catalog: census: missing-source", ..REFUSED },
+    Case { name: "a source of the checkout that no commit names, which the census reads",
+        shows: "one full commit: an admission that passes on a file no commit holds: the census reads the sources it names and lists by their paths in the checkout, so a file there that Git does not track supplies what the commit lacks; exit 2 ahead of the admission, by the file's name",
+        committed: LATER_SOURCE, standin: "untracked-source",
+        said: "the checkout holds crates/replay/src/later.rs, which Git does not track", ..REFUSED },
+    Case { name: "such a source under a rule by which Git ignores it",
+        shows: "one full commit: the census opens a file whatever Git's rules say of it, so an ignored file among a package's sources is refused as any other that no commit names; exit 2",
+        committed: LATER_SOURCE, standin: "ignored-source",
+        said: "the checkout holds crates/replay/src/later.rs, which Git does not track", ..REFUSED },
+    Case { name: "a file of the checkout that no commit names, beside a package's sources",
+        shows: "the twin of the two rows above: a file that Git does not track in a package's directory beside its src, which no reader of the admission opens, refuses nothing; exit 0 as before",
+        standin: "untracked-beside", said: CREDITED, ..GOOD },
     Case { name: "an exact test that another target of the lane's run alone passes",
         shows: "no credit without a judgment: exit 0 on a test that the run did not pass in the judge's own target: the library alone reports an ok outcome for the name, the row selects it in the integration test, and the lane's run credits otherwise; exit 1",
         committed: SECOND_TARGET, evidence: SECOND_RAN, judged: true, row: OF_OTHER, exit: 1,
