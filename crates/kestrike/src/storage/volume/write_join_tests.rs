@@ -520,11 +520,18 @@ fn a_device_held_foreign_or_reservation_buffer_is_refused_ahead_of_the_hold_asse
         assert_eq!(segment(&mut volume, &arena, sets[0].1, 0, 1), Ok(()));
         let members = |volume: &TestVolume<'_, '_>| {
             (volume.open_runs.iter())
-                .map(|&index| volume.runs[index as usize].members.len())
+                .map(|&index| {
+                    let run = &volume.runs[index as usize];
+                    let sets: Vec<_> = (run.members.iter())
+                        .map(|member| (member.set, member.incarnation, member.units))
+                        .collect();
+                    (run.start, run.len, run.token, sets)
+                })
                 .collect::<Vec<_>>()
         };
         let (held, runs) = (volume.write_held, members(&volume));
         let first = volume.write_progress(sets[0].1).expect("live");
+        let second = volume.write_progress(sets[1].1).expect("live");
         assert_eq!(
             held, 1,
             "premise: join {join}: the first segment holds a write"
@@ -552,11 +559,19 @@ fn a_device_held_foreign_or_reservation_buffer_is_refused_ahead_of_the_hold_asse
             );
             drop(back);
             drop(hold);
-            let progress = volume.write_progress(sets[1].1).expect("live");
             assert_eq!(
-                (progress.outstanding_commands, progress.submitted_units),
-                (0, 0),
+                volume.write_progress(sets[1].1),
+                Some(second),
                 "join {join}: {kind:?}"
+            );
+            assert_eq!(
+                (
+                    second.outstanding_commands,
+                    second.outstanding_units,
+                    second.submitted_units
+                ),
+                (0, 0, 0),
+                "premise: join {join}: the refused set holds nothing"
             );
             assert_eq!(slot_refs(&storage, &sets[1].0), 0, "join {join}: {kind:?}");
             assert_eq!(slot_refs(&storage, &sets[0].0), 1, "join {join}: {kind:?}");
