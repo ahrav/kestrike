@@ -53,11 +53,11 @@ const EXCEPTIONS: &[&str] = &[
 const TAG_OPENING: &[u8; 44] = b"Signature: 8a477f597d28d172789f06886806bc55\n";
 
 /// `tagged` holds where the entry `CACHEDIR.TAG` of `directory` is a regular file whose content
-/// opens with `TAG_OPENING`. It opens the name once, with no link followed and no wait for a
-/// writer, and reads the opening's 44 bytes and no more, through a descriptor that reports a
-/// regular file. Every other entry of that name gives `false`: a directory, a link, whatever it
-/// names, a FIFO, a file that holds fewer bytes or opens with others, and a name that does not
-/// open.
+/// opens with `TAG_OPENING`. It opens the path once, with no link followed at that last name and
+/// no wait for a writer, and reads the opening's 44 bytes and no more, through a descriptor that
+/// reports a regular file. Every other entry of that name gives `false`: a directory, a link,
+/// whatever it names, a FIFO, a file that holds fewer bytes or opens with others, and a name that
+/// does not open.
 fn tagged(directory: &Path) -> bool {
     let mut options = fs::OpenOptions::new();
     options
@@ -73,13 +73,15 @@ fn tagged(directory: &Path) -> bool {
 }
 
 /// `rust_files` adds to `found` each regular file `*.rs` at or below `top/below`, as its path below
-/// `top`. It follows no link. It reads an entry's type first and passes over an entry that is
-/// neither a directory nor a regular file `*.rs`, whatever bytes its name holds; a directory or a
-/// Rust file whose name is no UTF-8 text fails the walk, by a text that names the directory and
-/// the name. The tree it reads can hold directories that Git does not track and that other
-/// processes write, a build directory among them, so it passes over a directory that `tagged`
-/// holds for, and over a directory or an entry that is gone between its listing and its read. It
-/// walks a directory that holds any other entry named `CACHEDIR.TAG`.
+/// `top`. It reads an entry's type first, with no link followed, and passes over an entry that is
+/// neither a directory nor a regular file `*.rs`, a link among them, whatever bytes its name
+/// holds; a directory or a Rust file whose name is no UTF-8 text fails the walk, by a text that
+/// names the directory and the name. It reads a listed directory by its path, so a directory that
+/// a writer replaces by a link behind its listing is followed: the count's case reads a tree
+/// where no writer does that meanwhile. The tree can hold directories that Git does not track and
+/// that other processes write, a build directory among them, so the walk passes over a directory
+/// that `tagged` holds for, and over a directory or an entry that is gone between its listing and
+/// its read. It walks a directory that holds any other entry named `CACHEDIR.TAG`.
 fn rust_files(top: &Path, below: &str, found: &mut Vec<String>) {
     let directory = top.join(below);
     if tagged(&directory) {
@@ -254,11 +256,13 @@ fn a_private_type_named_scratch_stands_in_a_listed_file_alone_and_says_why() {
 const SOURCE_LIMIT: u64 = 8 << 20;
 
 /// `source` reads the file `path` below `top` that the walk listed as a regular file. It opens
-/// the name once, with no link followed and no wait for a writer, and reads only where that
-/// descriptor reports a regular file, and no more than `limit` bytes. A file that is gone since
-/// its listing gives `None`. A name that then holds a link, a FIFO or another file that is no
-/// regular one, and a file past the bound, fail the case by a text that names the path; none of
-/// them holds the case.
+/// the path once, with no link followed at the file's own name and no wait for a writer, and
+/// reads only where that descriptor reports a regular file, and no more than `limit` bytes. The
+/// open judges that last name alone: a directory above it that a writer replaces by a link is
+/// followed, and the count's case reads a tree where no writer does that meanwhile. A file that
+/// is gone since its listing gives `None`. A name that then holds a link, a FIFO or another file
+/// that is no regular one, and a file past the bound, fail the case by a text that names the
+/// path; none of them holds the case.
 fn source(top: &Path, path: &str, limit: u64) -> Option<Vec<u8>> {
     let mut options = fs::OpenOptions::new();
     options
@@ -374,11 +378,11 @@ fn the_walk_passes_over_a_directory_for_cargo_s_tag_alone() {
     }
 }
 
-/// The read of a listed file opens its name once, with no link followed and no wait. A file
-/// that is gone since its listing gives none, and a file within the bound gives its bytes; a
-/// link and a FIFO at the name, and a file past the bound, each fail the read by a text that
-/// begins with the path. The reads run on a thread whose answer the case awaits for five
-/// seconds, so a read that waited on the FIFO would fail the case and not hang it.
+/// The read of a listed file opens its path once, with no link followed at the file's own name
+/// and no wait. A file that is gone since its listing gives none, and a file within the bound
+/// gives its bytes; a link and a FIFO at the name, and a file past the bound, each fail the read
+/// by a text that begins with the path. The reads run on a thread whose answer the case awaits
+/// for five seconds, so a read that waited on the FIFO would fail the case and not hang it.
 #[test]
 fn the_read_of_a_listed_file_refuses_a_link_a_fifo_and_a_file_past_the_bound() {
     use std::os::unix::ffi::OsStrExt as _;
