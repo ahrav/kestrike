@@ -58,9 +58,9 @@
       "title": "Operator commands exist",
       "taken_at": "0123456789abcdef0123456789abcdef01234567",
       "precondition": {"holds": true, "reading": "the change bears on step 5"},
-      "result": "blocked",
+      "result": "holds",
       "evidence": [
-        {"shows": "the command of step 5 reads blocked", "record": "exercises.jsonl", "run": 5}
+        {"shows": "each command of step 5 prints its help", "record": "exercises.jsonl", "run": 5}
       ],
       "prepared_by": "campaign-seat-a"
     },

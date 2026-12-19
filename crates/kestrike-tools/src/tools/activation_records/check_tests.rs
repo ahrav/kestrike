@@ -268,6 +268,51 @@ fn the_marked_step_is_signed_by_no_one_while_a_step_ahead_is_not_closed() {
     }
 }
 
+/// A `blocked` step counts as closed for handover. Both modes
+/// reject a two-person signature on step 9 if an earlier step reads `blocked`.
+#[test]
+fn the_marked_step_is_signed_by_no_one_while_a_step_ahead_reads_blocked() {
+    let beside = |mode, signers: &[&str], change: fn(&mut Record)| {
+        judged(&persons(), mode, |record| {
+            marked(record).handed_to.clear();
+            marked(record).signed_by = named(signers);
+            change(record);
+        })
+    };
+    let fifth: fn(&mut Record) = |record| record.steps[4].result = "blocked".into();
+    let all: Vec<u64> = (1..=8).collect();
+    assert_eq!(beside(Mode::Strict, &[], fifth), Ok(Pass::HandedOver));
+    assert_eq!(
+        beside(Mode::Partial, &[], fifth),
+        Ok(partial(&all, &[], &[]))
+    );
+    let line = "step 9 is signed while steps ahead of it read `blocked`: 5";
+    for mode in MODES {
+        assert_eq!(beside(mode, &["ada", "grace"], fifth), Err(line.to_owned()));
+    }
+    assert_eq!(
+        beside(Mode::Strict, &["ada", "grace"], |_| {}),
+        Ok(Pass::TwoPerson)
+    );
+    let two = beside(Mode::Strict, &["grace", "ada"], |record| {
+        record.steps[6].result = "blocked".into();
+        record.steps[1].result = "blocked".into();
+    });
+    let listed = "step 9 is signed while steps ahead of it read `blocked`: 2, 7";
+    assert_eq!(two, Err(listed.to_owned()));
+    let mixed = beside(Mode::Partial, &["ada", "grace"], |record| {
+        record.steps[4].result = "blocked".into();
+        record.steps[2].result = "open".into();
+    });
+    let open = "step 9 is signed while steps ahead of it are not closed: 3";
+    assert_eq!(mixed, Err(format!("{open}\n{line}")));
+    let single = "step 9 is signed by [ada], and two different persons sign it or none does";
+    assert_eq!(
+        beside(Mode::Strict, &["ada"], fifth),
+        Err(format!("{single}\n{line}"))
+    );
+}
+
 #[test]
 fn each_step_ahead_of_the_marked_step_stands_once_closed_with_evidence_under_the_strict_check() {
     let refused = |mode, change: fn(&mut Record)| judged(RUNBOOK, mode, change).unwrap_err();
@@ -313,7 +358,10 @@ fn each_step_ahead_of_the_marked_step_stands_once_closed_with_evidence_under_the
             signed,
             "step 1 carries a signature member, and no step ahead of the marked step is signed"
         );
-        let unshown = refused(mode, |record| record.steps[4].evidence.clear());
+        let unshown = refused(mode, |record| {
+            record.steps[4].result = "blocked".into();
+            record.steps[4].evidence.clear();
+        });
         assert_eq!(unshown, "step 5 reads `blocked` and has no evidence entry");
         let unshown = refused(mode, |record| record.steps[3].evidence.clear());
         assert_eq!(

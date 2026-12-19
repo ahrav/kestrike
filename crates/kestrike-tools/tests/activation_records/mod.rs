@@ -175,10 +175,19 @@ const fn refusal(name: &'static str, edits: &'static [Edit], err: &'static [&'st
 
 const SIGNED: &[&str] = &["step11", "signed_by"];
 const BOTH: &[Edit] = &[HANDED, (SIGNED, Some(r#"["grace", "ada"]"#))];
+/// This edit sets step 5's result to `blocked` and preserves the full record's evidence entry
+/// for that step.
+const STEP_5_BLOCKED: Edit = (&["steps", "4", "result"], Some(r#""blocked""#));
+const BOTH_BESIDE_BLOCKED: &[Edit] = &[
+    HANDED,
+    (SIGNED, Some(r#"["grace", "ada"]"#)),
+    STEP_5_BLOCKED,
+];
+const SIGNED_BESIDE_BLOCKED: &str = "step 9 is signed while steps ahead of it read `blocked`: 5";
 const ALL_CLOSED: &str = "partial: closed 1, 2, 3, 4, 5, 6, 7, 8; in part none; open none\n";
 
 #[rustfmt::skip]
-const TABLE: [Row; 28] = [
+const TABLE: [Row; 32] = [
     STRICT,
     Row { name: "the full record under --partial", args: &["--partial"], out: ALL_CLOSED, ..STRICT },
     refusal("an agent as the signer", &[(SIGNED, Some(r#"["relay-agent"]"#))], &[
@@ -205,6 +214,10 @@ const TABLE: [Row; 28] = [
     ]) },
     Row { name: "two persons the Action item names, signed by both", runbook: &PERSONS, edits: BOTH, out: "two-person\n", ..STRICT },
     Row { name: "two persons' signatures under --partial", runbook: &PERSONS, edits: BOTH, args: &["--partial"], out: ALL_CLOSED, ..STRICT },
+    Row { name: "a blocked step ahead, unsigned", edits: &[STEP_5_BLOCKED], ..STRICT },
+    Row { name: "a blocked step ahead, unsigned, under --partial", edits: &[STEP_5_BLOCKED], args: &["--partial"], out: ALL_CLOSED, ..STRICT },
+    Row { runbook: &PERSONS, ..refusal("two persons' signatures beside a blocked step", BOTH_BESIDE_BLOCKED, &[SIGNED_BESIDE_BLOCKED]) },
+    Row { runbook: &PERSONS, args: &["--partial"], ..refusal("two persons' signatures beside a blocked step under --partial", BOTH_BESIDE_BLOCKED, &[SIGNED_BESIDE_BLOCKED]) },
     Row { runbook: &PERSONS, record: PARTIAL, args: &["--partial"], ..refusal("two persons' signatures while steps ahead are not closed", BOTH, &[
         "step 9 is signed while steps ahead of it are not closed: 2, 3, 4, 5, 6, 7, 8",
     ]) },
@@ -233,7 +246,7 @@ const TABLE: [Row; 28] = [
     refusal("a step ahead with no evidence", &[(&["steps", "5", "evidence"], Some("[]"))], &[
         "step 6 reads `holds` and has no evidence entry",
     ]),
-    refusal("a blocked step ahead with no evidence", &[(&["steps", "4", "evidence"], Some("[]"))], &[
+    refusal("a blocked step ahead with no evidence", &[STEP_5_BLOCKED, (&["steps", "4", "evidence"], Some("[]"))], &[
         "step 5 reads `blocked` and has no evidence entry",
     ]),
     refusal("an entry of an unknown kind", &[(&["steps", "2", "evidence", "0", "record"], Some(r#""notes.txt""#))], &[

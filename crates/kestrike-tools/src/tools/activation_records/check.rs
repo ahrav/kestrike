@@ -8,6 +8,9 @@
 //! a step ahead of it is not closed. Each step ahead of the marked step has its record: under
 //! [`Mode::Strict`] every such step stands once, closed, with an evidence entry.
 //!
+//! [`BLOCKED`] records that the step's required reads were unavailable. [`check`] counts a
+//! [`BLOCKED`] step as closed.
+//!
 //! The marked step's member stands under its key in both modes. A partial record never earns a
 //! full pass: [`Mode::Partial`] returns [`Pass::Partial`] for every record it passes, and that
 //! pass shows the member [`MARKED`] present, and unsigned while a step ahead is not closed. It
@@ -25,6 +28,10 @@ pub const PATH: &str = "docs/runbooks/failover/RB-activation.md";
 
 /// The five words a step's `result` reads, as a refusal lists them.
 const RESULTS: &str = "holds, precondition-false, blocked, part and open";
+
+/// The `result` of a step whose required reads were unavailable. [`check`] counts the step as
+/// closed.
+const BLOCKED: &str = "blocked";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -119,7 +126,7 @@ fn taken(member: &Taken, step: &Step<'_>, refusals: &mut Vec<String>) -> Option<
         )),
     }
     let state = match result {
-        "holds" | "precondition-false" | "blocked" => State::Closed,
+        "holds" | "precondition-false" | BLOCKED => State::Closed,
         "part" => State::Part,
         "open" => State::Open,
         _ => {
@@ -205,8 +212,9 @@ fn signed(member: &Marked, runbook: &Runbook<'_>, refusals: &mut Vec<String>) {
 /// `check` returns one sentence for each rule the record breaks, each naming its step or its
 /// signer: first those of the member `runbook`, then those of each step ahead of the marked step
 /// in the runbook's order, then each member of `steps` that names no step ahead, then those of
-/// the marked step's member, the last of them the one for a member that is signed while a step
-/// ahead is absent or reads `part` or `open`. A step that stands more than once in `steps` gets
+/// the marked step's member. For a signed marked member, the refusal for absent, `part`, or
+/// `open` steps precedes the refusal for [`BLOCKED`] steps, and the two stand last. A step that
+/// stands more than once in `steps` gets
 /// the one sentence that counts it, and none of its members is held further; a step's evidence
 /// entries with no form get one sentence between them, and the signers that are no persons one
 /// each up to [`NAMED`] and one for the rest.
@@ -235,13 +243,20 @@ pub fn check(record: &Record, runbook: &Runbook<'_>, mode: Mode) -> Result<Pass,
         }
     }
     let (mut closed, mut part, mut open) = (Vec::new(), Vec::new(), Vec::new());
+    // `blocked` tracks the subset of `closed` that prevents signing the marked step.
+    let mut blocked = Vec::new();
     for step in runbook.ahead() {
         let number = step.number;
         let mut members = record.steps.iter().filter(|member| member.step == number);
         let (state, reads) = match (members.next(), members.count()) {
             (None, _) => (State::Open, "is absent".to_owned()),
             (Some(member), 0) => match taken(member, step, &mut refusals) {
-                Some(state) => (state, format!("reads `{}`", member.result)),
+                Some(state) => {
+                    if member.result == BLOCKED {
+                        blocked.push(number);
+                    }
+                    (state, format!("reads `{}`", member.result))
+                }
                 None => continue,
             },
             (Some(_), more) => {
@@ -290,6 +305,12 @@ pub fn check(record: &Record, runbook: &Runbook<'_>, mode: Mode) -> Result<Pass,
                 refusals.push(format!(
                     "step {marked} is signed while steps ahead of it are not closed: {}",
                     listed(&unclosed)
+                ));
+            }
+            if !member.signed_by.is_empty() && !blocked.is_empty() {
+                refusals.push(format!(
+                    "step {marked} is signed while steps ahead of it read `{BLOCKED}`: {}",
+                    listed(&blocked)
                 ));
             }
             !member.signed_by.is_empty()

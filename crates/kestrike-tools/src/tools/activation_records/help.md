@@ -47,8 +47,9 @@ most 16777216 bytes in which no object repeats a key:
   `title`; `taken_at`, the commit the step read; `precondition`, an object of `holds`, true or
   false, and `reading`; `result`; `evidence`, a list; and `prepared_by`. A `result` reads
   `holds`, `precondition-false` or `blocked` for a step that is closed, `part` for a step
-  satisfied in part and `open` for a step that is not satisfied. An evidence entry is an object
-  with `shows` and one of two forms: a counted exercise run, whose `record` reads
+  satisfied in part and `open` for a step that is not satisfied. A step that reads `blocked` is
+  closed for the handover alone: the marked step is signed beside none. An evidence entry is an
+  object with `shows` and one of two forms: a counted exercise run, whose `record` reads
   `exercises.jsonl` beside `run`, a text or an integer from 0 up and below 2^64, and no `id`; or
   a ruled decision, whose `record` reads `decisions.jsonl` beside `id`, a text, and no `run`.
 - `step11`: the marked step's member, under that key whatever the step's number, since the
@@ -65,14 +66,14 @@ refused.
 Exit 0 prints one line on standard output:
 - `handed over`: the strict check passed and `signed_by` is empty.
 - `two-person`: the strict check passed and `signed_by` holds two different names that the marked
-  step's Action item names as persons.
+  step's Action item names as persons. No step ahead of the marked step reads `blocked`.
 - `partial: closed A; in part B; open C`, with `--partial` alone: every step's member present
   passed, and the member `step11` is present and passed. The lists hold the numbers of the steps
   ahead of the marked step, `none` for an empty list; a step with no member counts as open. With
   `--partial` a pass prints this line whatever the record holds, so no record prints
   `handed over` or `two-person` under it. A partial pass shows the member `step11` present, and
-  unsigned while a step ahead is not closed; it shows nothing of a member under another key,
-  which the form does not name and the tool does not read.
+  unsigned while a step ahead is not closed or reads `blocked`; it shows nothing of a member
+  under another key, which the form does not name and the tool does not read.
 
 Exit 1 prints one line on standard error for each rule the record breaks, each naming its step or
 its signer:
@@ -97,6 +98,9 @@ its signer:
   gives the count in place of their names;
 - a `signed_by` that holds a name while a step ahead of the marked step is absent or reads `part`
   or `open`, in both modes: the two persons sign behind the steps ahead;
+- a `signed_by` that holds a name while a step ahead of the marked step reads `blocked`, in both
+  modes: a signature decides that the change ships, and a step whose reads could not be made
+  holds nothing for that decision;
 - a record with no member `step11`, in both modes;
 - without `--partial`: a step ahead of the marked step that is absent or reads `part` or `open`.
 
