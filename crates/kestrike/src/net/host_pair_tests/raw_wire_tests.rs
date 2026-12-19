@@ -4532,6 +4532,30 @@ fn a_held_hit_s_receipt_leaves_ahead_of_the_requests_of_its_turn() {
     assert!(took_of(&probes[0], RECEIPT) >= 3, "a receipt a window");
 }
 
+/// One mechanism for both rate parts of a hit: a part at one exchange in flight requests each hit as a held
+/// exchange. Over a clean link each hit of the 30-datagram object sends a receipt for each of its first three
+/// windows, which name 8, 16 and 24, and none at the receive that ends it; the slot's next hit starts with its
+/// window whole, so its first receipt names eight again.
+#[test]
+fn a_part_at_one_exchange_in_flight_holds_its_hits_and_a_hit_that_ends_sends_no_receipt() {
+    let ((mut near, far), probes) = ends();
+    let far = RefCell::new(far);
+    let clock = stepped(|_| far.borrow_mut().answer());
+    let mut pinger = Pinger::new(&mut near, vec![241_059], storage(64));
+    pinger.closed(&[row(0, 0, 0)], false, 1, 60_000, &clock);
+    let rows = pinger.rows.len();
+    assert!(
+        rows > 2 && pinger.rows.iter().all(|row| !row.lost),
+        "{rows} rows"
+    );
+    let requests = (took_of(&probes[0], HELD), took_of(&probes[0], HIT));
+    assert_eq!(requests, (rows, 0), "each hit a held exchange");
+    let sent = probes[0].stamps.borrow();
+    let receipts = sent.iter().filter(|sent| sent.0 == RECEIPT);
+    let receipts: Vec<u8> = receipts.map(|sent| sent.2).collect();
+    assert_eq!(receipts, [8, 16, 24].repeat(rows), "three receipts a hit");
+}
+
 /// WINDOW at 32 exchanges in flight, over a link that holds what both ends put on it and drops nothing. With
 /// a responder that takes four turns for each clock read, a rate part of hits of the 30-datagram object never
 /// has more than `8 * 32` DATA datagrams on the way to the pinger and loses no row, and with the pinger
