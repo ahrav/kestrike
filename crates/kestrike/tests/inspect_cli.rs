@@ -236,3 +236,33 @@ fn a_writerless_fifo_is_refused_without_blocking() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A report that standard output refuses is a write error: the scan of a
+/// verified image into `/dev/full` exits 2 and names the write on standard
+/// error, and the image keeps its bytes.
+#[test]
+fn a_report_that_standard_output_refuses_exits_2_and_names_the_write() {
+    let dir = scratch("full-output");
+    let image = dir.join("golden.img");
+    fs::write(&image, golden()).unwrap();
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("premise: /dev/full opens for writing");
+    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+        .env_clear()
+        .args([
+            "--image".as_ref(),
+            image.as_os_str(),
+            "--chunk-len".as_ref(),
+            "4096".as_ref(),
+        ])
+        .stdout(full)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(status(&output), Some(2), "{stderr}");
+    assert!(stderr.contains(": writing the report of "), "{stderr}");
+    assert_eq!(fs::read(&image).unwrap(), golden());
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -460,6 +460,17 @@ fn usage(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
+fn module_refusal(path: &Path, owner: u32) -> Option<String> {
+    let trusted =
+        std::fs::metadata(path).is_ok_and(|meta| meta.uid() == owner && meta.mode() & 0o022 == 0);
+    (!trusted).then(|| {
+        format!(
+            "kestrike-bind: {} must be root-owned and writable by root only",
+            path.display()
+        )
+    })
+}
+
 fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, ExitCode> {
     let (mut volume, mut eni, mut manifest) = (None, None, None::<PathBuf>);
     let (mut kind, mut serial) = (None::<DeviceKind>, None::<String>);
@@ -623,22 +634,12 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let root_only = |path: &Path| {
-                let trusted = std::fs::metadata(path)
-                    .is_ok_and(|meta| meta.uid() == 0 && meta.mode() & 0o022 == 0);
-                if !trusted {
-                    eprintln!(
-                        "kestrike-bind: {} must be root-owned and writable by root only",
-                        path.display()
-                    );
-                }
-                trusted
-            };
-            if !manifest
+            if let Some(refusal) = manifest
                 .modules
                 .iter()
-                .all(|module| root_only(&module.file))
+                .find_map(|module| module_refusal(&module.file, 0))
             {
+                eprintln!("{refusal}");
                 return ExitCode::FAILURE;
             }
             let metadata = match (arguments.eni.is_some())
@@ -681,6 +682,14 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
+#[path = "../bind/local_fs.rs"]
+mod local_fs;
+
+#[cfg(test)]
+#[path = "../scratch.rs"]
+mod scratch;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -721,5 +730,47 @@ mod tests {
             let parsed = arguments(args.map(OsString::from)).expect("premise: a valid request");
             assert_eq!(parsed.device(), Some(expected), "{extra:?}");
         }
+    }
+
+    #[test]
+    fn a_module_file_is_refused_unless_its_owner_alone_can_write_it() {
+        use std::fs::{self, Permissions};
+        use std::os::unix::fs::PermissionsExt;
+
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        let owner = unsafe { libc::geteuid() };
+        let dir = scratch::own_dir(&scratch::temp_base(owner), "bind-module-file", 0o700);
+        let file = dir.join("module.ko");
+        fs::write(&file, b"").unwrap();
+        let line = format!(
+            "kestrike-bind: {} must be root-owned and writable by root only",
+            file.display()
+        );
+        for (mode, refused) in [
+            (0o644, false),
+            (0o600, false),
+            (0o664, true),
+            (0o646, true),
+            (0o666, true),
+        ] {
+            fs::set_permissions(&file, Permissions::from_mode(mode)).unwrap();
+            let expected = refused.then(|| line.clone());
+            assert_eq!(module_refusal(&file, owner), expected, "mode {mode:o}");
+        }
+        fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            module_refusal(&file, owner.wrapping_add(1)),
+            Some(line),
+            "a file of another owner"
+        );
+        let absent = dir.join("absent.ko");
+        let refusal = module_refusal(&absent, owner);
+        assert!(
+            refusal
+                .as_deref()
+                .is_some_and(|line| line.contains("absent.ko")),
+            "{refusal:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

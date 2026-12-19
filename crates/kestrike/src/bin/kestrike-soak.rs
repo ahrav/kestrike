@@ -94,6 +94,15 @@ fn main() -> ExitCode {
     }
 }
 
+fn configs(seconds: u64, seed: u64, allow_no_iommu: bool) -> (SoakConfig, BoundConfig) {
+    let bound = BoundConfig {
+        run: Duration::from_secs(seconds),
+        allow_no_iommu,
+        ..SMOKE_BOUND
+    };
+    (SoakConfig { seed, ..SMOKE }, bound)
+}
+
 fn soak() -> ExitCode {
     let (Some(mappings), Some(receipt_path), Some(seconds), Some(seed)) = (
         std::env::var_os("KESTRIKE_MAPPINGS"),
@@ -110,13 +119,9 @@ fn soak() -> ExitCode {
         complain("kestrike-soak: KESTRIKE_MAPPINGS names the state directory's `mappings` file");
         return ExitCode::from(2);
     }
-    let bound = BoundConfig {
-        run: Duration::from_secs(seconds),
-        allow_no_iommu: allow_no_iommu(),
-        ..SMOKE_BOUND
-    };
+    let (config, bound) = configs(seconds, seed, allow_no_iommu());
     let file = |state: &OwnerLock| open_receipt(Path::new(&receipt_path), state);
-    match soak_bound(mappings.as_ref(), SoakConfig { seed, ..SMOKE }, bound, file) {
+    match soak_bound(mappings.as_ref(), config, bound, file) {
         Ok(None) => ExitCode::SUCCESS,
         Ok(Some((failure, reach))) => {
             match failure.remedy(reach) {
@@ -130,6 +135,37 @@ fn soak() -> ExitCode {
         Err(error) => {
             complain(format_args!("kestrike-soak: {error}"));
             ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_takes_its_seconds_its_seed_and_its_no_iommu_choice_into_the_smoke_shape() {
+        for (seconds, seed, allow_no_iommu) in [(7, 9, true), (3600, 0, false)] {
+            let (config, bound) = configs(seconds, seed, allow_no_iommu);
+            assert_eq!(bound.run, Duration::from_secs(seconds));
+            assert_eq!(bound.allow_no_iommu, allow_no_iommu);
+            assert_eq!(config.seed, seed);
+            assert_eq!(
+                (bound.raw_bytes, bound.metadata_units, bound.slots),
+                (
+                    SMOKE_BOUND.raw_bytes,
+                    SMOKE_BOUND.metadata_units,
+                    SMOKE_BOUND.slots
+                )
+            );
+            assert_eq!(
+                (config.keys, config.body_cap, config.capacity),
+                (SMOKE.keys, SMOKE.body_cap, SMOKE.capacity)
+            );
+            assert_eq!(
+                (config.pressure, config.cut_every, config.patience),
+                (SMOKE.pressure, SMOKE.cut_every, SMOKE.patience)
+            );
         }
     }
 }
