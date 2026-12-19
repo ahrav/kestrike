@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use kestrike_tools::json::parse_unique;
 
-use crate::genmc_declaration::{DECLARATION, ROOT, Scratch, array, member, read_repo, string};
+use crate::genmc_declaration::{DECLARATION, ROOT, Stage, array, member, read_repo, string};
 use crate::pre_push_checks::file_size::{soft_file_size_at_least, started};
 use crate::restart::bounded;
 
@@ -124,7 +124,7 @@ fn help_past_the_file_size_limit_exits_120_and_within_it_exits_0() {
     );
     let length = u64::try_from(piped.stdout.len()).expect("the help's length fits a u64");
     soft_file_size_at_least(SIZE + length);
-    let scratch = Scratch::new("judge");
+    let scratch = Stage::new("judge");
     for (name, limit) in [("limited", Some(SIZE)), ("control", None)] {
         let path = scratch.path().join(name);
         File::create_new(&path)
