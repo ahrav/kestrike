@@ -2367,6 +2367,42 @@ fn a_fragmented_watermark_evicts_with_no_waiter_until_placeable_units_reach_it()
     builder.cancel();
 }
 
+/// A refill starts on a read short of free units alone. The fragmented
+/// volume's free units cover the watermark in holes shorter than a 63-unit
+/// charge, so its units rule reads short while its free units do not: under
+/// a refill quantum of 64 units headroom evicts as many victims as the
+/// control does with no quantum, and no call leaves units owed.
+#[test]
+fn a_fragmented_watermark_starts_no_refill() {
+    let control = fragmented(|n| n % 2 == 0);
+    let needed = until_placeable(&control);
+    assert!(needed > 0, "premise: the fragmented volume read short");
+
+    let storage = fragmented(|n| n % 2 == 0);
+    let at = storage.domain_report().unwrap();
+    assert!(
+        at.free_units >= at.low_units && at.placeable_units == 0,
+        "premise: free units at the watermark and none placeable: {at:?}"
+    );
+    storage.set_refill_units(64);
+    let before = storage.maintain_totals().evicted;
+    let mut owed = 0;
+    for _ in 0..4000 {
+        let domain = storage.domain_report().unwrap();
+        if domain.placeable_units >= domain.low_units && domain.in_flight == 0 {
+            break;
+        }
+        maintain(&storage);
+        owed = owed.max(storage.refill_owed());
+    }
+    assert_eq!(
+        (storage.maintain_totals().evicted - before, owed),
+        (needed, 0),
+        "the quantum changes no victim count and nothing is owed: {:?}",
+        storage.domain_report()
+    );
+}
+
 /// A three-extent builder promised on the fragmented reproducer refuses
 /// `PayloadFull` and waits, since no free run holds a 63-unit extent.
 /// Funded calls alternate with its retries: each call evicts at most one

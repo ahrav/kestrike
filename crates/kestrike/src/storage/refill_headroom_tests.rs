@@ -1,15 +1,16 @@
-//! The refill clause of the headroom stage: "a headroom stage that reads the units rule short while no
+//! The refill clause of the headroom stage: "a headroom stage whose read is short of free units while no
 //! refill is owed starts one of `Q` units, and each committed eviction pays its victim's units toward it",
 //! "while units are owed and the domain has a member, a later headroom stage selects a victim whether or
 //! not its read is short", and "with `Q` zero no refill starts and every stage decides from its own read
 //! alone".
 //!
 //! The test fills a 16-unit volume with fifteen one-unit objects, so one unit, the clean reserve, is
-//! placeable and the watermark `low_units = 2` reads one unit short. No reader stays inside an interval,
-//! so every victim returns within the calls. Sixty funded `Storage::maintain` calls follow, then twenty
-//! more. With a quantum of six units the first run must evict six one-unit victims, five of them after
-//! the first covered the shortfall, ask for more work in every call that leaves units owed, owe nothing
-//! at its end and leave seven units free; the further run must evict nothing while members remain.
+//! free and the watermark `low_units = 2` reads one unit short of free units. No reader stays inside an
+//! interval, so every victim returns within the calls. Sixty funded `Storage::maintain` calls follow,
+//! then twenty more. With a quantum of six units the first run must evict six one-unit victims, five of
+//! them after the first covered the shortfall, ask for more work in every call that leaves units owed,
+//! owe nothing at its end and leave seven units free; the further run must evict nothing while members
+//! remain.
 //!
 //! The control runs the same calls with the quantum zero: its one victim covers the shortfall, nothing
 //! is ever owed and no later call evicts another.

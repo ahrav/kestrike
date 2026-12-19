@@ -89,15 +89,21 @@
 //! reaches `min_free_slots`.
 //!
 //! Refill. [`Storage::set_refill_units`] sets a quantum `Q` of units, zero
-//! until it is called. With `Q` positive, a headroom stage that reads the
-//! units rule short while no refill is owed starts one of `Q` units, and
-//! each committed eviction pays its victim's units toward it. While units
-//! are owed and the domain has a member, a later headroom stage selects a
-//! victim whether or not its read is short, so the evictions of one refill
-//! hold at least `Q` units and the stages after it decide from their own
-//! read again: the order point `low_units` and the order quantity `Q` of a
-//! reorder policy. A refill's victims are in flight like any other, so with
-//! `Q` positive the in-flight units can pass the watermark's bound by `Q`.
+//! until it is called. With `Q` positive, a headroom stage whose read is
+//! short of free units while no refill is owed starts one of `Q` units, and
+//! each committed eviction pays its victim's units toward it. A read is
+//! short of free units when `free_units.saturating_sub(escrow_units) +
+//! in_flight_units < low_units`, the units rule with the free units in the
+//! placeable units' place: a volume whose free units cover the watermark
+//! in runs shorter than `c` is short under the units rule and starts no
+//! refill, since more free units in short runs would not end that
+//! shortage. While units are owed and the domain has a member, a later
+//! headroom stage selects a victim whether or not its read is short, so the
+//! evictions of one refill hold at least `Q` units and the stages after it
+//! decide from their own read again: the order point `low_units` and the
+//! order quantity `Q` of a reorder policy. A refill's victims are in flight
+//! like any other, so with `Q` positive the in-flight units can pass the
+//! watermark's bound by `Q`.
 //! A refill whose victim does not fit the retired allowance keeps its debt
 //! and leaves the stage done; a domain without a member drops the debt, and
 //! so does a funded selection that chose no victim while the read was not
@@ -384,6 +390,16 @@ impl DomainReport {
     fn units_short(&self) -> bool {
         self.placeable_units.saturating_sub(self.escrow_units) + self.in_flight_units
             < self.low_units
+    }
+
+    /// The volume is short of free units themselves, whatever their runs:
+    /// the units rule with the free units in the placeable units' place.
+    /// The placeable units are at most the free units, so a volume short of
+    /// free units is short under the units rule too, and a volume whose
+    /// free units cover the watermark in runs shorter than `c` is short
+    /// under the units rule alone. Only this reading starts a refill.
+    fn free_short(&self) -> bool {
+        self.free_units.saturating_sub(self.escrow_units) + self.in_flight_units < self.low_units
     }
 
     /// The volume is short of free slots, counting in-flight evictions.
@@ -1031,16 +1047,16 @@ impl<P: Platform> Storage<P> {
         // and a busy gate costs the attempt alone.
         let mut short = false;
         // A refill that still owes units selects whatever the read says,
-        // and only a short units rule starts one.
+        // and only a read short of free units starts one.
         let owed = self.maintain.refill_owed.load(Ordering::Relaxed);
-        let mut units_short = false;
+        let mut free_short = false;
         let evicted = match self.evict_step(budget, |tables, budget| {
             budget
                 .debit(WorkKind::Comparison)
                 .expect("the stage minimum covered the predicate read");
             let read = self.read_domain(tables, marks);
             short = read.short();
-            units_short = read.members > 0 && read.units_short();
+            free_short = read.members > 0 && read.free_short();
             let owing = owed > 0 && read.members > 0;
             report.domain = Some(read);
             short || owing
@@ -1076,11 +1092,11 @@ impl<P: Platform> Storage<P> {
             report.blocked_by_readers_or_io = true;
         }
         let members = domain.members;
-        // The refill's account: a short units rule with nothing owed starts
-        // one, a committed victim pays its units, and a domain without a
-        // member, or a funded selection that chose no victim while the read
-        // was not short, drops the debt.
-        let mut owing = if owed == 0 && units_short {
+        // The refill's account: a read short of free units with nothing owed
+        // starts one, a committed victim pays its units, and a domain
+        // without a member, or a funded selection that chose no victim while
+        // the read was not short, drops the debt.
+        let mut owing = if owed == 0 && free_short {
             self.maintain.refill_units.load(Ordering::Relaxed)
         } else {
             owed
