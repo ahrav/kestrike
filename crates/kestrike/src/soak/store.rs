@@ -307,11 +307,24 @@ impl LocalStore {
             version: Version::FIRST,
             value: value.to_vec(),
         };
-        let file = match Mappings::write_private(path, &slot(0, &item)) {
+        let bytes = slot(0, &item);
+        let file = match Mappings::write_private(path, &bytes) {
             Ok(file) => file,
             Err(error) => {
                 let installed = Unconfirmed::of(&error) == Some(Unconfirmed::Installed);
                 if Unsynced::of(&error) || installed {
+                    // `unsynced` is local to each `LocalStore`, so a later instance can read a record left at `path`.
+                    let own = |mut file: File| {
+                        let mut held = Vec::new();
+                        io::Read::read_to_end(&mut file, &mut held).is_ok() && held == bytes
+                    };
+                    if !installed
+                        && self
+                            .open(path, false)
+                            .is_ok_and(|file| file.is_some_and(own))
+                    {
+                        let _ = std::fs::remove_file(path);
+                    }
                     self.unsynced.insert(*key);
                     self.unsynced.append(&mut self.unnamed);
                 } else {

@@ -2865,12 +2865,12 @@ fn a_failed_sync_of_the_state_directory_refuses_ahead_of_any_record() {
     remove(&state);
 }
 
-/// A failed directory sync behind a publication refuses the first run and rolls nothing back: the rename already
-/// ran, so the published entry stands in the store directory with its durability unconfirmed. The second
-/// directory sync of a first run follows the watermark's publication, the third its reload and the fourth the
-/// first page's publication.
+/// On the first run, a directory sync failure after a publication ends the run. After the watermark's
+/// publication the renamed watermark stays in the store directory with its durability unconfirmed. A record's
+/// create unlinks the record it installed, so after the first page's failed sync the store directory holds only
+/// the watermark.
 #[test]
-fn a_failed_sync_behind_a_publication_refuses_and_leaves_the_published_entry() {
+fn a_failed_sync_behind_a_publication_refuses_and_leaves_the_watermark() {
     use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
     let eio = "Input/output error (os error 5)";
     let renamed = (RecordStep::Rename, None);
@@ -2891,7 +2891,7 @@ fn a_failed_sync_behind_a_publication_refuses_and_leaves_the_published_entry() {
         (
             3,
             renamed,
-            vec!["page-1-0", "watermark"],
+            vec!["watermark"],
             "soak store: Unknown".to_owned(),
         ),
     ] {
@@ -2922,7 +2922,7 @@ fn a_failed_sync_behind_a_publication_refuses_and_leaves_the_published_entry() {
         assert_eq!(
             standing.keys().map(|name| &**name).collect::<Vec<_>>(),
             published,
-            "{passed}: the published entries stand and no later record is written"
+            "{passed}: the watermark stands, the page whose directory sync failed is unlinked and no later record is written"
         );
         drop(lock);
         remove(&state);
@@ -3305,11 +3305,12 @@ fn a_mount_id_that_cannot_be_read_refuses_the_store_ahead_of_the_sync() {
 }
 
 /// The fifth directory sync of a first run follows the shard record's publication. Where it fails, the run ends
-/// `Unknown` and the record stands under its name. The next run holds a new store value: its read returns the
-/// record, and its client raises the shard's mark over it. A store directory that then holds the watermark and no
-/// shard record, as the device holds it where the failed sync left the name off it, refuses each later run.
+/// `Unknown` and the create unlinks the record it installed, so the store directory holds the page and the
+/// watermark. The next run holds a new store value: it finds the shard record absent beside a watermark with no
+/// mark for it, publishes the record again, and its client raises the shard's mark behind that publication's
+/// directory sync.
 #[test]
-fn a_run_behind_a_shard_publication_whose_directory_sync_failed_marks_the_record() {
+fn a_shard_publication_whose_directory_sync_failed_leaves_no_record_for_the_next_run() {
     use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
     let state = state("sync-4-next");
     let mut lock = lock(&state);
@@ -3340,7 +3341,11 @@ fn a_run_behind_a_shard_publication_whose_directory_sync_failed_marks_the_record
     assert_eq!(refused, Err("soak store: Unknown".to_owned()));
     let store = state.join(STORE_DIR);
     let names = |store: &Path| entries(store).into_keys().collect::<Vec<_>>();
-    assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
+    assert_eq!(
+        names(&store),
+        ["page-1-0", "watermark"],
+        "the create whose directory sync failed unlinked the record it installed"
+    );
     let shard = Shard::new(SHARD).unwrap();
     let marked = |store: &Path| {
         let stood = Watermark::decode(&fs::read(store.join("watermark")).unwrap());
@@ -3349,24 +3354,30 @@ fn a_run_behind_a_shard_publication_whose_directory_sync_failed_marks_the_record
     };
     assert_eq!(marked(&store), None, "the failed run raised no mark");
 
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(|_| {}),
+    }));
     let next = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    let script = SCRIPT.take().expect("the script this case set");
     assert!(next.is_ok(), "the next run opens: {next:?}");
+    let published = [
+        (RecordStep::Rename, None),
+        (RecordStep::DirectoryOpen, None),
+        (RecordStep::DirectorySync, None),
+    ];
+    assert!(
+        script.reached.windows(3).any(|steps| steps == published),
+        "the next run publishes the shard record behind a directory sync of its own: {:?}",
+        script.reached
+    );
+    assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
     assert_eq!(
         marked(&store),
         Some(2),
-        "the next run's client marks the record and its bump"
+        "the next run's client marks the record it published and its bump"
     );
-    assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
-
-    fs::remove_file(store.join("shard-1")).unwrap();
-    for run in 0..2 {
-        let refused = volume_session(&mut lock, "vol-0a").map(|session| session.get());
-        let refused = refused.unwrap_err();
-        assert!(
-            refused.contains("is absent while the watermark holds its mark"),
-            "run {run}: {refused}"
-        );
-    }
     drop(lock);
     remove(&state);
 }
