@@ -439,6 +439,87 @@ pub(crate) fn staged_by<R>(
 /// [`staged_by`] whose volume clock repeats `reading` from bring-up until a test queues another reading. `body`
 /// receives the `Live` stage if bring-up reaches `Live`; otherwise it receives the [`Short`] pair.
 fn staged_reading_by<R>(
+    ids: (Control, crate::failover::evidence::Pair, bool),
+    volume: (Shared, Media),
+    make: (fn() -> Storage<TestPlatform>, u64, Reading),
+    recover: impl for<'a> FnOnce(
+        Reserving,
+        &'a BufferArena<TestPlatform>,
+        &'a dyn crate::storage::ServingClock,
+        ServingClock,
+    ) -> crate::host::Tenure<'a, TestPlatform, Reserving>,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+) -> R {
+    let link = crate::host::link::Link::default();
+    let handover = super::tests::unread(&link);
+    staged_unsettled_by(
+        ids,
+        volume,
+        make,
+        recover,
+        handover,
+        |staged| match staged {
+            Ok(stage) => body(Ok(stage)),
+            Err(Shorted {
+                mut unbrought,
+                rounds,
+            }) => {
+                REFUSED.with(|observer| {
+                    if let Some(observer) = observer.borrow_mut().as_mut() {
+                        observer(&mut unbrought);
+                    }
+                });
+                let Unbrought { exit, custody, .. } = *unbrought;
+                let (_, outcome) = custody_reading(&custody);
+                eprintln!("the bring-up ended {exit:?} with {outcome:?}");
+                drop(release_from(custody, || rounds.round()));
+                body(Err((exit, outcome)))
+            }
+        },
+    )
+}
+
+/// The return of a [`bring_up`] that ended short of `Live`, with the rounds that drove it.
+pub(crate) struct Shorted<'w> {
+    pub(crate) unbrought: Box<Unbrought<'w, 'w, 'w, TestPlatform, Reserving, Mux<'w>>>,
+    pub(crate) rounds: Rounds<'w>,
+}
+
+/// A same-host restart of `identity` over the store and media of `volume` and the reservation table `registry`.
+/// Bring-up uses `link` for handover and `holder_of(identity.host)` as the holder. `body` takes the `Live` stage or
+/// the [`Shorted`] bring-up.
+pub(crate) fn staged_unsettled_as<R>(
+    identity: crate::host::recover_tests::Identity,
+    (volume, registry): ((Shared, Media), Control),
+    link: &crate::host::link::Link,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Shorted<'w>>) -> R,
+) -> R {
+    let recovered = volume.0.clone();
+    let handover = crate::host::serve::Handover {
+        holder: crate::failover::takeover::tests::holder_of(identity.host),
+        ..super::tests::unread(link)
+    };
+    staged_unsettled_by(
+        (registry, identity.pair, false),
+        volume,
+        (|| storage(1), 0, TRUSTED),
+        move |disk, arena, fencing_clock, serving| {
+            tenure(crate::host::recover_tests::restarted_as(
+                identity,
+                &recovered,
+                (disk, arena, fencing_clock),
+                serving,
+            ))
+        },
+        handover,
+        body,
+    )
+}
+
+/// [`staged_by`] whose volume clock repeats `reading` from bring-up until a test queues another reading and whose
+/// bring-up takes `handover`. `body` receives the `Live` stage if bring-up reaches `Live`; otherwise it receives
+/// the [`Shorted`] bring-up.
+fn staged_unsettled_by<R>(
     (registry, own, driving): (Control, crate::failover::evidence::Pair, bool),
     (store, media): (Shared, Media),
     (make, ahead_us, reading): (fn() -> Storage<TestPlatform>, u64, Reading),
@@ -448,7 +529,8 @@ fn staged_reading_by<R>(
         &'a dyn crate::storage::ServingClock,
         ServingClock,
     ) -> crate::host::Tenure<'a, TestPlatform, Reserving>,
-    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+    handover: crate::host::serve::Handover<'_>,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Shorted<'w>>) -> R,
 ) -> R {
     let (disk, control) = host_over(&registry, &media, own);
     let arena = arena_with(16, 9);
@@ -517,23 +599,12 @@ fn staged_reading_by<R>(
             &mut budget,
             None,
             || rounds.round(),
-            super::tests::unread(&crate::host::link::Link::default()),
+            handover,
         )
     });
     let owner = match owner {
         Ok(owner) => owner,
-        Err(mut unbrought) => {
-            REFUSED.with(|observer| {
-                if let Some(observer) = observer.borrow_mut().as_mut() {
-                    observer(&mut unbrought);
-                }
-            });
-            let Unbrought { exit, custody, .. } = *unbrought;
-            let (_, outcome) = custody_reading(&custody);
-            eprintln!("the bring-up ended {exit:?} with {outcome:?}");
-            drop(release_from(custody, || rounds.round()));
-            return body(Err((exit, outcome)));
-        }
+        Err(unbrought) => return body(Err(Shorted { unbrought, rounds })),
     };
     rounds
         .client
