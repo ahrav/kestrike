@@ -97,6 +97,12 @@
   runs decides a queued command (`ZoneLoop::deployed`). The readbacks of the enqueue result and of the command's
   decision read `TBD - BLOCKS EXECUTION`: no production command sends the request, and none reads the outcome
   that `ZoneLoop::deployed` returns.
+  That outcome is the last one the loop stored: it holds one deploy phase's decisions in the order of that
+  phase's commands and names neither a tick nor, for a refusal, a request id (`TickOutcome` and `Decision` in
+  `failover/rollout/gate.rs`), and a tick that ran no deploy phase leaves the earlier outcome, or one with no
+  decision, in its place. So a decision is this submission's only where the read ties it to the deploy phase
+  that took the submission from the queue and to the submission's place among that phase's commands. That tie
+  is part of the decision's readback, and without it the submission stays unaccounted for.
 - **Expected invariant:** at most `{wave_handoffs}` transfers in flight; an owner and its standby are never in
   flight together (APART in `failover/rollout/gate.rs`), beside the residual of a shard the directory omits that
   [RB-wave](RB-wave.md)'s What the code does states.
