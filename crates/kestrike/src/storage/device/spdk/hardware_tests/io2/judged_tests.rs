@@ -18,7 +18,7 @@ use super::super::cell::samples::{FILE_LIMIT, Samples};
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::Sample;
 use super::characterize_tests::Refusing;
-use super::judged::{Counts, counting, judged_as, resulted};
+use super::judged::{Counts, counting, judged_as, rate, resulted};
 use super::measure::finished_sealed;
 use super::measure_tests::{
     CAPTURE_LINES, OWED_CAPTURE, OWED_NONE, Run, arm_stated, inputs, stand_in, unrepaired,
@@ -3951,6 +3951,117 @@ fn an_arm_that_relays_a_line_stands_beside_the_whole_list_of_its_spans() {
             record["capture"]["spans"].as_array_mut().unwrap().remove(1);
         });
         assert_eq!(&uncaptured, reads, "exit {exit}: the capture arm cut");
+    }
+    assert_eq!(source.matches(usage).count(), 1, "the usage text");
+}
+
+/// At exit 0 and at exit 1 an entry behind a relayed rate states a `length_us` above 0, an unsigned whole number: `saturation` of the record's `spans` for `hit-throughput`, `load` for `fill-throughput`, and `saturation` of `capture.spans` for `hit-throughput-capture`. The judge divides a rate by the time from its span's opening reading to its closing one, which the measure case states as the entry's `length_us`, and prints no rate for a span of no time. Passing: the fixture's record, and a length of 1 for each of the three entries. Refused, each by that one member: a length of 0 and no length for the plain `saturation` entry and for the `load` entry, and at exit 1, where no earlier rule reads a capture span's length, for the capture `saturation` span. A latency row asks for no length, and neither does a rate that is not relayed: the fixture's record reads its line with a `steady` entry of no length, and a run's record that relays no `hit-throughput` with a `saturation` entry of none.
+#[test]
+fn an_entry_behind_a_relayed_rate_states_a_length_above_0() {
+    let source = include_str!("judged.rs");
+    let usage = "An entry behind a relayed rate, hit-throughput, fill-throughput or\nhit-throughput-capture, states a length_us above 0 as well, an unsigned whole number:";
+    for (measure, timed) in [
+        ("hit-throughput", true),
+        ("fill-throughput", true),
+        ("hit-latency-p50", false),
+        ("hit-latency-p99", false),
+        ("fill-latency-p99", false),
+    ] {
+        assert_eq!(rate(measure), timed, "{measure}");
+    }
+    let whole = whole();
+    let phases = [0, 2].map(|at| &whole["spans"][at]["phase"]);
+    assert_eq!(phases, ["load", "saturation"], "{whole}");
+    assert_eq!(whole["capture"]["spans"][1]["phase"], "saturation");
+    let dir = Dir::new();
+    let state = dir.path();
+    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let cut = (0, Some((json!(false), json!("judged:cut"))));
+    let lines = (0, Some((json!(false), json!("judged:lines"))));
+    for (exit, reads) in [(0, &ok), (1, &cut)] {
+        let formed = read_of(state, &whole, exit, &|_| {});
+        assert_eq!(&formed, reads, "exit {exit}: the fixture's record");
+        for at in [0, 2] {
+            let short = read_of(state, &whole, exit, &|record| {
+                record["spans"][at]["length_us"] = 1.into()
+            });
+            assert_eq!(
+                &short, reads,
+                "exit {exit}: the entry {at}, one microsecond"
+            );
+        }
+        let short = read_of(state, &whole, exit, &|record| {
+            let span = &mut record["capture"]["spans"][1];
+            (span["length_us"], span["in_flight_us"]) = (1.into(), 1.into());
+        });
+        assert_eq!(&short, reads, "exit {exit}: the capture saturation span");
+        let untimed = read_of(state, &whole, exit, &|record| {
+            let steady = record["spans"][1].as_object_mut().unwrap();
+            steady.remove("length_us");
+        });
+        assert_eq!(&untimed, reads, "exit {exit}: a steady entry of no length");
+    }
+    let refused: [(&str, Change); 6] = [
+        ("a saturation entry of length 0", &|record: &mut Value| {
+            record["spans"][2]["length_us"] = 0.into()
+        }),
+        ("a saturation entry of no length", &|record: &mut Value| {
+            let span = record["spans"][2].as_object_mut().unwrap();
+            span.remove("length_us");
+        }),
+        (
+            "a saturation entry of a length of null",
+            &|record: &mut Value| record["spans"][2]["length_us"] = Value::Null,
+        ),
+        ("a load entry of length 0", &|record: &mut Value| {
+            record["spans"][0]["length_us"] = 0.into()
+        }),
+        ("a load entry of no length", &|record: &mut Value| {
+            let span = record["spans"][0].as_object_mut().unwrap();
+            span.remove("length_us");
+        }),
+        ("a load entry of a length of 1.5", &|record: &mut Value| {
+            record["spans"][0]["length_us"] = json!(1.5)
+        }),
+    ];
+    let mut read = unrefused(state, &whole, &refused);
+    // At exit 0 a printed capture arm's spans are held to a length above 0 by an earlier rule; at exit 1 this rule alone holds the rate's span to one.
+    let captured: [(&str, Change); 2] = [
+        (
+            "a capture saturation span of length 0",
+            &|record: &mut Value| {
+                let span = &mut record["capture"]["spans"][1];
+                (span["length_us"], span["in_flight_us"]) = (0.into(), 0.into());
+            },
+        ),
+        (
+            "a capture saturation span of no length",
+            &|record: &mut Value| {
+                let span = record["capture"]["spans"][1].as_object_mut().unwrap();
+                span.remove("length_us");
+            },
+        ),
+    ];
+    for (what, change) in captured {
+        let ended = read_of(state, &whole, 1, change);
+        if ended != (1, None) {
+            read.push(format!("exit 1: {what}: {ended:?}"));
+        }
+        assert_eq!(
+            read_of(state, &whole, 0, change),
+            (1, None),
+            "exit 0: {what}"
+        );
+    }
+    assert!(read.is_empty(), "read and not refused: {read:#?}");
+
+    // A rate that is not relayed asks for no length.
+    let unrelayed = run_of(&[NONE[0], NONE[1], NONE[3], NONE[4], NONE[5], NONE[6]]);
+    for (exit, reads) in [(0, &lines), (1, &cut)] {
+        let untimed = read_of(state, &unrelayed, exit, &|record| {
+            record["spans"][2]["length_us"] = 0.into()
+        });
+        assert_eq!(&untimed, reads, "exit {exit}: no hit-throughput relayed");
     }
     assert_eq!(source.matches(usage).count(), 1, "the usage text");
 }
