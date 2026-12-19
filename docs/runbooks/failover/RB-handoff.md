@@ -93,7 +93,10 @@
   enqueue result stays not read is a submission that is unaccounted for, whether or not its call was made. A
   run whose records cannot show that each of its sends has such an entry, as behind a gap in them or a
   responder who left with a send under way, counts as holding a submission that is unaccounted for: it keeps
-  the lock and is handed over so (Deviation).
+  the lock and is handed over so (Deviation). Such a submission has no request id and no time on record, so no
+  bound of the decision wait starts for it: escalate to `{escalation_owner}` at once, hand the run over by its
+  records as they stand, and take as the end of its hold the read that the Deviation names behind a loop that
+  started again, read for the shard in place of a request id.
   Record the enqueue result of each submission, against the request's id, before the decision is read; Evidence
   gives the records and their order. The enqueue result is the answer of `ZoneLoop::command`: it refuses a
   `Handoff` `Closed` while the deploy phase is closed and `Full` while `COMMANDS_MAX` commands wait, and
@@ -374,7 +377,9 @@
   decision as the gate's receipt of that submission, or as one that can be, and count the bound below from
   the earlier submission. A receipt admits and sends nothing of its own: where the records of that earlier
   submission show its action released or abandoned, no copy is in transit under this decision and the wait
-  below does not start.
+  below does not start. Record the receipt with that action's end as those records show it, send nothing
+  further under the id, and go on from where those records end: at step 4 behind a release, and at step 1
+  under a new id behind an `Abandon`, where the shard is still to move.
   The decision shows the admission and nothing of a delivery: the action's first copy leaves on a later tick than
   its admission (LOGGED-FIRST in `failover/zone_loop/deploy.rs`) and only while `Gate::deliverable` holds
   (`failover/rollout/gate.rs`), and no read of this step tells a copy not yet sent from one in transit or from
