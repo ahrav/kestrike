@@ -1680,12 +1680,6 @@ pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Di
 }
 
 #[cfg(test)]
-pub(crate) const WARM_TURNS: usize = 11;
-#[cfg(test)]
-pub(crate) const UNGATED_SAMPLES: &str =
-    "77426a90c28b93799ad031eb43aedfdd2bd0b601d92db7bc00b67311c64a5f6f";
-
-#[cfg(test)]
 pub(crate) use crate::failover::records::Reach;
 use crate::soak::{CLOSED_READS, SoakFailure, Step};
 pub(crate) use crate::soak::{Draw, Records, Tenancy, begin_replay, draw, format, window_open};

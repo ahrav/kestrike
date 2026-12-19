@@ -763,7 +763,7 @@ fn a_restart_of_single_extent_objects_opens_warm_and_recovers_its_hits() {
 }
 
 /// On the simulated disk, poll `WARM_TURNS` completes the warm load of `WARM_TAPE`'s checkpoint.
-const WARM_TURNS: usize = super::binding::WARM_TURNS;
+const WARM_TURNS: usize = 11;
 
 /// When the rig's patience is one poll short of the warm load but the restart span covers it, the restart opens warm on a single attach and hits a loaded key before the span ends.
 #[test]
@@ -4200,7 +4200,10 @@ fn an_ungated_run_steps_its_rig_at_no_reading_between_a_phase_s_end_and_the_next
 fn an_ungated_run_on_the_stepped_clock_writes_one_fixed_samples_file() {
     let (ran, _) = ran(&plan(), &Scratch::new());
     let digest = super::tools::sha256_of(ran.samples.text().as_bytes());
-    assert_eq!(digest, super::binding::UNGATED_SAMPLES);
+    assert_eq!(
+        digest,
+        "77426a90c28b93799ad031eb43aedfdd2bd0b601d92db7bc00b67311c64a5f6f"
+    );
 }
 
 /// `UNGATED_AHEAD` pairs the line count through the restart's opening line with the SHA-256 of those newline-terminated samples.
