@@ -203,6 +203,9 @@
   A submission is unaccounted for (no read shows its decision or a confirmed non-enqueue): keep
   `{directory_lock}` and keep reading for the decision. Past the bound of the decision wait (Timeout), escalate
   to `{escalation_owner}` with the request's id and its enqueue result, and keep the lock and keep reading.
+  While a submission of this run is unaccounted for, this branch governs every other branch of this Deviation:
+  each result or decision is recorded and escalated as its own branch states, and no branch stops the run,
+  releases `{directory_lock}` or starts again at step 1.
   Where the loop that queued the request has started again, no tick decides it and no decision will be read
   (Timeout). It then stays unaccounted for until a read shows what became of it: that no queue holds the
   request and the gate, once it has rebuilt from the controller's log, holds no action under its id, which is
@@ -224,6 +227,9 @@
   count runs from the time a document publishes for the deciding tick, which can stand ahead of an admission
   that tick made. While a submission of this run is unaccounted for, send no further request for the shard. No
   record of this step is edited on a timer (Evidence).
+  The time of that earlier admission counts toward the rest only as a read of the gate that refused the command
+  shows it: a time taken from the controller's log or from an earlier gate is no such read, and the whole bound
+  counted from the read of the `spacing` decision then applies.
 - **Rollback or roll-forward:** before the withdrawal the owner resumes in place.
 - **Evidence:** for each submission, in this order: the request id, the shard and the `(g, E)` it names, and the
   time; the enqueue result against that id; the deciding tick and the decision; and the actual target, the target
@@ -235,6 +241,10 @@
   that no read showed is written as not read, and stays so until a read shows it. Each submission's entry is
   opened ahead of the call that sends it (Action). Each hand-over of the run is recorded with both persons, its
   time, the step and the branch the run stands at and the holder of `{directory_lock}` behind it.
+  A run whose records cannot show that each of its sends has its entry (Action) records that finding as an
+  entry of its own, with the request id and the time written as not read where no record shows them, and the
+  read that accounts for that submission is recorded in that entry. The read of a `spacing` decision is
+  recorded with its time, which the bound of Retry or reconcile counts from.
 
 ### Step 3: Watch the exit
 
@@ -250,6 +260,11 @@
   says nothing of this handoff, whether an earlier request of the tenure left it or a later one replaced this
   handoff's. The gate reads the same way: it matches every status on the action's id (`handled` and `resumed` in
   `failover/rollout/gate.rs`).
+  A status counts for this handoff only from the owner's entry for the shard whose `entries.tenure` stands at
+  the action's tenure, `(g, 2E)` for step 2's `(g, E)`, under the id this step watches, that of step 2's action
+  or of its retry (Deviation): the same id on another shard's entry, at another tenure or with the tenure not
+  read supplies no status of this handoff. The gate's match is not that one in full: its `handled` reads the
+  owner's entry for the shard under the id at any tenure.
 - **Expected invariant:** `resumed-*` leaves the owner serving at its tenure. `withdrawn` means the owner's authority
   withdrew while the request was received or draining. Only a withdrawal for the plan (`entries.withdrawal`
   `planned`) submits the transfer write, in the same turn. The write's outcome then decides: an acknowledged write
@@ -380,6 +395,20 @@
   below does not start. Record the receipt with that action's end as those records show it, send nothing
   further under the id, and go on from where those records end: at step 4 behind a release, and at step 1
   under a new id behind an `Abandon`, where the shard is still to move.
+  Three limits bind this receipt. The decision is the earlier submission's receipt only where its read shows
+  the action that submission admitted, by its admission time and its target, which is part of the decision's
+  readback (step 2's Action): a gate that replaced the deciding one holds no row of a handoff that an earlier
+  gate completed or abandoned (step 2's Deviation) and decides the id as a new request, so where no read shows
+  which of the two the decision is, record a possible new admission, start the wait below and send nothing
+  further. An action that its retry replaced reads released while the retry stands (`Gate::retry` in
+  `failover/rollout/gate.rs`): where those records show a retry of the action unreleased, or do not show the
+  retry's disposition, watch the retry under its own id as the paragraph above on the retry states, and count
+  its copy as in transit. And an `Abandon` in those records opens step 1 under a new id only where they hold
+  the abandoned action's accounts ([RB-emergency-stop](RB-emergency-stop.md) step 4), the transfer write its
+  former owner may have submitted among them, under the retry's operation id where the `Abandon` ended a retry
+  that had replaced the action: where they hold the decision or an approval alone, or where step 4's
+  Precondition does not hold behind a release, send nothing further, record what those records show and
+  escalate to `{escalation_owner}`.
   The decision shows the admission and nothing of a delivery: the action's first copy leaves on a later tick than
   its admission (LOGGED-FIRST in `failover/zone_loop/deploy.rs`) and only while `Gate::deliverable` holds
   (`failover/rollout/gate.rs`), and no read of this step tells a copy not yet sent from one in transit or from
@@ -396,6 +425,8 @@
   otherwise record the owner and the tenure it names, send nothing further and escalate to
   `{escalation_owner}`, and the action keeps its handoff slot until its release or an approved `Abandon`
   ([RB-wave](RB-wave.md) step 7).
+  The wait on the retry above ends at a later tenure in the same way: record that read and route it as this
+  paragraph does.
   While it is unreleased the action keeps its handoff slot, and past `{wave_progress_us}` from its admission the gate
   halts `progress-unverified` ([RB-wave](RB-wave.md) step 5), which shows no delivery either: escalate to
   `{escalation_owner}` there, and keep reading.
@@ -504,6 +535,9 @@
   One reading of this step does name the write: where the Deviation below reads a takeover from the target's
   entry, service at `E + 1` or the kind `takeover` at the record's tenure, this step's record names the
   takeover's write, as the gate's grade reads that entry (`took_over` in `failover/rollout/grade.rs`).
+  A takeover read above `E + 1` names the write of the tenure it is read at and no earlier one: which write
+  first moved the record out of step 2's `(g, E)` then stays "write not attributable" unless another read
+  shows it.
 
   Four readings of the target's entry end the grade before these conditions are read, and halt the gate while the
   action stands unreleased (`took_over` and `unhealthy` in `failover/rollout/grade.rs`, `Gate::action_halt` in
@@ -557,6 +591,11 @@
   list that shows neither the action nor its retry names no cause: record the slot as not shown held, and a
   release or an `Abandon` as the cause only where a read shows it, as the `Accepted` decision of an `Abandon`
   of this action does; an approval alone shows no decision.
+  The `Accepted` decision of an `Abandon` counts here only where a read ties it to that command, as step 2's
+  Action ties a decision, and by itself it names no cause: the gate answers `Accepted` both where the `Abandon`
+  ends an unreleased action and where the action was already released or abandoned, which it leaves as it was
+  (`Gate::command` and `Gate::replayed` in `failover/rollout/gate.rs`), and a tick grades its actions ahead of
+  its commands (`Gate::tick`), so a list read on an earlier tick does not tell the two apart.
 
 ### Step 5: Drain a host
 
