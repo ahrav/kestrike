@@ -2409,6 +2409,32 @@ fn a_sighting_in_a_survey_with_no_actuation_restarts_the_release_pair() {
     cell.clean();
 }
 
+/// A survey whose directory omits the shard drops reclaim's kept listing of the shard's ended entry, also where the
+/// loop actuates no survey of the gap: once the shard returns, the entry stays live until two settled listings
+/// taken behind the return.
+#[test]
+fn a_directory_that_omits_the_shard_drops_the_kept_listing_and_the_release_waits_behind_the_return()
+{
+    use super::replace::list_shard_1;
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let lost = cell.shard(1).standby.unwrap();
+    cell.lose(lost.get());
+    cell.run_until(300, |cell| !cell.zone.clean.is_empty());
+    let settle = cell.bounds.config().detach_settle_us;
+    list_shard_1(&mut cell, false);
+    drop(cell.survey());
+    assert!(cell.zone.clean.is_empty(), "the omitting survey");
+    assert!(!gone(&cell, 1, lost));
+    cell.now_us += 10 * S;
+    list_shard_1(&mut cell, true);
+    let returned = cell.now_us;
+    let seen = run(&mut cell, 200, |cell| gone(cell, 1, lost));
+    let released = reclaims_of(&seen, lost).last().unwrap().0;
+    assert!(released - returned >= settle, "{released} {returned}");
+    cell.clean();
+}
+
 /// A survey listing that omits the ended instance and holds an identifier that is no instance ID is kept for no
 /// release: the plan holds no release step and the loop keeps no listing while the identifier is listed, and the
 /// entry is released two settled listings after the identifier leaves.

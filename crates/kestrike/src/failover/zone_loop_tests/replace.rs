@@ -6928,7 +6928,7 @@ fn a_flip_whose_shard_write_commits_and_whose_step_then_unwinds_keeps_its_retire
 }
 
 /// Lists shard 1 in the directory the next survey reads, or omits it.
-fn list_shard_1(cell: &mut Cell, listed: bool) {
+pub(super) fn list_shard_1(cell: &mut Cell, listed: bool) {
     let mut listing = cell.fixture.listing.clone().unwrap();
     let hosts = listing.hosts.len() as u64;
     let shards = super::directory::listing(hosts, cell.fixture.shards).shards;
