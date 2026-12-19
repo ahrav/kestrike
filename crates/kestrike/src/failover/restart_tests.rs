@@ -4197,6 +4197,37 @@ fn a_restart_issues_the_same_requests_and_commands_whatever_the_tally_holds() {
     );
 }
 
+/// `Plant::StartBeforeRecords` adds one start and takes none away. On passing records the unarmed restart starts its
+/// device behind its volume read and its shard read, and the armed restart issues one start ahead of both reads
+/// and then every request and command of the unarmed restart in their order, its start behind the reads among
+/// them, with the unarmed restart's result, shard record and log writes.
+#[test]
+fn the_planted_early_start_precedes_the_record_reads_and_the_whole_unarmed_restart() {
+    use crate::storage::store::sim::Request;
+    let run = || restart_over_a_tally(shard_record(4), &[], false, false);
+    let unarmed = run();
+    let armed = with_plant(Plant::StartBeforeRecords, run);
+    assert!(unarmed.result.is_ok(), "{:?}", unarmed.result);
+    let start = Request::Device("start");
+    assert_eq!(
+        unarmed.requests[..3],
+        [
+            Request::Read(Key::Volume(volume_id())),
+            Request::Read(Key::Shard(shard())),
+            start.clone(),
+        ],
+        "the unarmed restart starts its device behind its volume read and its shard read"
+    );
+    assert_eq!(unarmed.commands, FULL);
+    let mut expected = unarmed;
+    expected.requests.insert(0, start);
+    expected.commands.insert(0, "start");
+    assert_eq!(
+        armed, expected,
+        "the armed restart is one start and then the unarmed restart"
+    );
+}
+
 /// The record `volume_record` becomes once the own entry 0 ended, its pair dropped, the entry went gone and another
 /// host attached at entry 1 with its instance bound, the history a successor's tenure writes; with `shed` the gone
 /// entry has also left the record. Each step is a successor of the one before.
