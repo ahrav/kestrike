@@ -181,9 +181,11 @@ a level that cannot be read, otherwise than as a missing entry, or whose path le
 links nested one in another, is refused by its variable as well. A reserved entry that cannot be read, a
 device directory that stands and cannot be listed among them, refuses the run by KESTRIKE_CELL_STATE.
 Under its guard and ahead of that lock, the run compares each shared input and fio's program in the same way
-with the entry at bind.lock in the state directory, the owner lock's file, whose mode the lock's acquisition
-sets to 0600: an input that is that entry or is reached through it is refused by its variable, fio's program
-by KESTRIKE_CELL_FIO, with exit 2, with no lock taken and the entry's mode as it stood.
+with the entry at bind.lock in the state directory, the owner lock's file: an input that is that entry or is
+reached through it is refused by its variable, fio's program by KESTRIKE_CELL_FIO, with exit 2, with no lock
+taken and the entry's mode as it stood. In a candidate's executor the lock's acquisition sets that file's mode
+to 0600; in the baseline's executor, over the start form of the cell, it sets no mode on a lock file that
+stands.
 The run writes the volume: fio's first job fills the first sizes.volume_gib GiB, and the jobs of two more
 sections write there.
 It starts two commands of the sealed tools, each under the command's limit:

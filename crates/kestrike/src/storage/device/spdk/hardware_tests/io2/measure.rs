@@ -67,8 +67,10 @@ takes its RESULT for a measure only where that measure exited 0 and its MEASURE 
 A clearing of the state directory or of its identity record from outside the cell's commands during a run is
 not guarded. Behind its admission a run reads the identity record and its identity claim once, behind the
 tenure and ahead of the publication of its samples: a clearing ahead of that read withholds the run's own
-output, while the run's tenure retires and zeroes in that directory, and a clearing of the record or of the
-directory's entries behind that read withholds nothing.
+output, while the run's tenure retires and zeroes in that directory, and a clearing of the identity record
+behind that read withholds nothing. A clearing of the directory's other entries behind that read is not
+guarded: the run still publishes both samples files and its record into that directory behind the read and
+judges no samples without their sealed copy, so an entry cleared there can withhold the run's output.
 Over the start form of the cell, whose own measure takes no lifecycle lock, the one guard is that an operator
 runs one command at a time on a state directory.
 Beside the checks of an input's spelling, a run compares the device and inode of each level of each input
@@ -88,9 +90,10 @@ whose path leads through more than forty links nested one in another, is refused
 reserved entry that cannot be read, a device directory that stands and cannot be listed among them, refuses
 the run by KESTRIKE_CELL_STATE.
 Under its guard and ahead of every lock, a run compares each input in the same way with the entry at
-bind.lock in the state directory, the owner lock's file, whose mode the lock's acquisition sets to 0600: an
-input that is that entry or is reached through it is refused by its variable with exit 2, with no lock taken
-and the entry's mode as it stood.
+bind.lock in the state directory, the owner lock's file: an input that is that entry or is reached through it
+is refused by its variable with exit 2, with no lock taken and the entry's mode as it stood. In a candidate's
+executor the lock's acquisition sets that file's mode to 0600; in the baseline's executor, over the start form
+of the cell, it sets no mode on a lock file that stands.
 The judge runs on the first samples file, and behind its exit 0 on the
 capture samples where the pass stood in flight for 95 percent or more of each capture span and released for
 none of either, ran to its end with its cut proven intact, and the capture samples were published. Each judge
