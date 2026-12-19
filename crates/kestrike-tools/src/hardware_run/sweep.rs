@@ -56,7 +56,26 @@ const USAGE: &str = "usage: hardware-lane sweep [options]";
 const HELP: &str = "usage: hardware-lane sweep [options]\n\n\
 Run the roles this host is provisioned for, profile by profile.\n\n\
 Options: -h, --help; --manifest PATH; --artifacts DIR; --custody DIR;\n\
-         --budget-seconds SECONDS; --cargo PROGRAM; --platform ROW\n";
+         --budget-seconds SECONDS; --cargo PROGRAM; --platform ROW\n\n\
+Environment:\n\
+KESTRIKE_HARDWARE_PLATFORM: the host's platform row, where --platform is absent.\n\
+KESTRIKE_HARDWARE_ROLES: the roles this host runs, separated by white space, each\n\
+PROFILE/ROLE or PROFILE/ROLE=FILE. FILE is an absolute path whose lines read\n\
+NAME=VALUE with NAME of the form KESTRIKE_[A-Z0-9_]+. It holds each name of the\n\
+role's env and each input the role's cases declare, the two channel inputs apart.\n\
+A role with no FILE takes its inputs from the sweep's environment.\n\
+KESTRIKE_EPISODE: the episode's name. Without it the name is GITHUB_RUN_ID, a\n\
+hyphen, GITHUB_RUN_ATTEMPT (1 where unset), a hyphen and the row; without\n\
+GITHUB_RUN_ID it is local-<pid>-<nanoseconds>.\n\
+KESTRIKE_HARDWARE_OBSERVER: the observer directory, <artifacts>/observer by default.\n\
+KESTRIKE_HARDWARE_CONTROLLER: the containment controller's command, which each\n\
+role takes as --controller.\n\n\
+Exit status: 2 where a check of the sweep's own refuses its input, and 4 where\n\
+that check finds custody held or another sweep or FIS controller on the host.\n\
+Past the checks: 4 where custody is held or unknown or a kill was sent; else 5\n\
+where SIGTERM or SIGINT reached the sweep; else the largest exit of the roles,\n\
+where a credited role exits 0, a role not credited 1, a role with rejected input\n\
+2 and an interrupted role 5.\n";
 
 /// The sweep's first line once its own checks passed.
 const OPERATORS_BIND: &str = "- the bind each mappings file records, and the read ahead of it \

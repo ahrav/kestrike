@@ -1612,7 +1612,9 @@ so with the checked-in manifest the matrix is covered once the campaigns on
 hosts of each mode together leave every profile with a HELD receipt. The
 module comments of `crates/kestrike-tools/src/hardware_run/` and
 `crates/kestrike-tools/src/hardware_host/`
-state its envelope, custody markers, exit codes, and operator procedure.
+state its envelope, custody markers and exit codes, and
+[A hardware host's variables, markers and holds](#a-hardware-hosts-variables-markers-and-holds)
+states what a person who provisions a host or meets a held one reads and does.
 
 The FIS controller's `episode` exits 0 for HELD, 1 for DISPROVEN or
 INCONCLUSIVE, 2 for INVALID or rejected input, 4 when the case left custody
@@ -2131,6 +2133,83 @@ the repository does not hold. The receipt is a recommendation, and its reader
 is the named human who authorizes each writable wave in a separate artifact.
 The module documentation of `crates/kestrike-tools/src/readiness/mod.rs` states the inputs and the
 grade rules.
+
+### A hardware host's variables, markers and holds
+
+`hardware-lane sweep` takes a host's provisioning from its environment, and
+`bash scripts/tool.sh hardware-lane sweep --help` prints the same list.
+
+- `KESTRIKE_HARDWARE_PLATFORM` names the host's row of the manifest where `--platform` is absent.
+- `KESTRIKE_HARDWARE_ROLES` names the roles the host runs, separated by white space, each
+  `<profile>/<role>` or `<profile>/<role>=<file>`. `<file>` is the absolute path of a regular file whose
+  lines read `NAME=VALUE` with `NAME` of the form `KESTRIKE_[A-Z0-9_]+`. A blank line is passed over, a
+  name on two lines takes the later value, and of two entries for one role the later file is read. The
+  file holds each name of the role's `env` and each input the role's cases declare, the channel inputs
+  `KESTRIKE_CONTROLLER_REQUESTS` and `KESTRIKE_CONTROLLER_ACKS` apart, or the sweep refuses it. A role
+  with no file takes its inputs from the sweep's environment.
+- `KESTRIKE_EPISODE` names the episode. Without it the name is `GITHUB_RUN_ID`, a hyphen,
+  `GITHUB_RUN_ATTEMPT` (1 where unset), a hyphen and the row, and without `GITHUB_RUN_ID` it is
+  `local-<pid>-<nanoseconds>`. An episode whose observer log stands is refused.
+- `KESTRIKE_HARDWARE_OBSERVER` names the observer directory, `<artifacts>/observer` by default.
+- `KESTRIKE_HARDWARE_CONTROLLER` is the containment controller's command, which each role takes as
+  `--controller`. On a host with none, a case that outlives its deadline and its grace has its process
+  group stopped and kept, and the case's entry in the receipt reads `"answer": "no controller"` under
+  `containment`.
+
+The sweep writes its refusals and its roles' lines to standard output, and the usage of a command line
+of another form to standard error. Ahead of its first role it refuses a manifest that fails its check,
+a platform row the manifest lacks, a defect of the roles variable or of an environment file, a custody
+directory it cannot use, a budget below the roles' need and an episode name of another form, each in one
+line that opens `rejected input: `, with exit 2. A role checks the rest behind its test build: an input
+that neither its file nor the environment holds, the mappings file `KESTRIKE_MAPPINGS` names (an
+absolute path of a readable file of format 4) and the PCI functions that file binds against the row's
+`devices`. On a cold target directory that build ran 6 min 56 s in one hand run on a 32-CPU Neoverse V2
+host, and about a tenth of a second once built.
+
+A role on an unsupported row ends `not credited: Inconclusive: platform row unsupported: <row>`, and a
+role on a row whose envelope differs from the host names the first field that differs, as `the host's
+<field> <value> is not the envelope's <value>`. Either receipt holds what the lane read from the host
+under `hardware.host`, in the envelope's names: `instance_type`, `cpu_features`, `cpu_family`, `kernel`,
+`firmware`, `vfio`, `numa_nodes`, `page_size`, `hugepage_size` and `devices`, the last for the functions
+the row's envelope names, each as `<vendor>:<device>` in the form `0x1d0f:0x8061`. A platform owner can
+fill a row from that receipt.
+
+The custody directory, `--custody` or `/var/tmp/kestrike-hardware-custody`, holds the host's reservation
+and one JSON marker for each thing that holds the host, the FIS controller's marker among them:
+
+- `fis.lock` is the host's reservation. A sweep holds its lock from its checks to its end, and each
+  role it starts holds it as well, so a role that outlives a killed sweep keeps the host until the role
+  ends. A second sweep then answers `another sweep or FIS controller holds this host through
+  <custody>/fis.lock` and exits 4.
+- `<pgid>.json` is the marker of one case's process group, written at the case's start and removed at
+  its clean end. Its `custody` reads `running: ` while the case runs and `held: process group <pgid>
+  stopped until an operator contains it` once the role stopped the group and kept it. The marker
+  covers the group: a process that left the case's session runs on outside it, and a case that passes
+  is credited beside it.
+- `supervisor-<pid>.json` is the sweep's marker for a role that a signal ended, with `pgid` null.
+- `starting-<pid>.json` is the sentinel a role writes ahead of a case's start, and
+  `controller-<episode>-<pgid>.json`, with `pgid` null, the marker of a containment controller that gave
+  no answer inside its window (`hardware_host/marker.rs`, `hardware_run/controller.rs`).
+
+A sweep's first act under the reservation is to judge the markers. It removes the marker of another
+boot, and a group's marker once every process the marker records has ended; both removals are silent.
+Every other marker holds the host: the sweep exits 4 with the one line `custody held on this
+host: [...]; contain the groups and remove their markers under <custody> before any role runs here`,
+whose list names each group with its profile, role and episode, and the file of a supervisor's marker
+and of one it cannot read. A marker with a null `pgid` and one that cannot be read stay until a person
+removes the named file. The run that made a hold prints `custody held: process group <pgid> stopped
+until an operator contains it; contain it before releasing its memory` behind the role's line, lists
+every later role as `unrun; custody is held or unknown`, and exits 4.
+
+A stopped group still holds its memory, which the hold's line says to release once the group is
+contained. The lane judges a marker by the processes the marker records. Contain the group first, under
+the authority the row's `containment_authority` records, then end the group, and leave its marker to
+the next sweep. A marker removed by hand while its group stands lets the next sweep run its roles
+beside that group.
+
+The lane script reports each nonzero exit of the sweep with one sentence, `a provisioned hardware role
+was not credited; see hardware.txt`. The exit tells them apart: 1 for a role that was not credited, 2
+for rejected input, 4 for a held or reserved host, and 5 for an interrupted sweep.
 
 ### The game-day judge
 

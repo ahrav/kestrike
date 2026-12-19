@@ -939,6 +939,50 @@ fn help_and_a_usage_fault_end_the_sweep_ahead_of_its_checks() {
     assert_eq!(call(&["extra"]), refused("unrecognized arguments: extra"));
 }
 
+/// The documentation test treats matching quote-delimited text in `sweep.rs` as
+/// environment-variable names.
+fn variable_names() -> Vec<&'static str> {
+    let mut names: Vec<&str> = include_str!("sweep.rs")
+        .split('"')
+        .filter(|word| word.starts_with("KESTRIKE_") || word.starts_with("GITHUB_"))
+        .filter(|word| {
+            word.bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte == b'_')
+        })
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+#[test]
+fn the_help_and_the_guide_name_every_variable_the_sweep_names() {
+    let names = variable_names();
+    let known = [
+        "GITHUB_RUN_ATTEMPT",
+        "GITHUB_RUN_ID",
+        "KESTRIKE_EPISODE",
+        "KESTRIKE_HARDWARE_CONTROLLER",
+        "KESTRIKE_HARDWARE_OBSERVER",
+        "KESTRIKE_HARDWARE_PLATFORM",
+        "KESTRIKE_HARDWARE_ROLES",
+    ];
+    assert_eq!(names, known, "the variable names in sweep.rs");
+    let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/agents/ci.md");
+    let guide = fs::read_to_string(&guide).expect("the guide reads");
+    let (_, section) = guide
+        .split_once("\n### A hardware host's variables, markers and holds\n")
+        .expect("the guide holds the section");
+    let section = section.split("\n##").next().expect("the section has text");
+    for name in names {
+        assert!(HELP.contains(name), "the sweep's help names {name}");
+        assert!(
+            section.contains(&format!("`{name}`")),
+            "the guide's section on a hardware host names {name}"
+        );
+    }
+}
+
 /// `in_child` lays `row` in a new place and runs the case `name` again in a test process of its
 /// own, whose environment holds the row's variables in place of the caller's sweep variables and
 /// names the place. That process claims the start and calls `body` with the place.
