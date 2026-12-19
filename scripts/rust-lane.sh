@@ -197,7 +197,7 @@ LIBRARY_TEST_UNITS=16
 # schedule uses, whose service gives a job a four-CPU quota and a 12 GiB memory maximum: the lane's seconds from
 # its start to the end of its judgment, which a job's record holds as the seconds of the lane's step. A run that
 # its limit stopped counts at that limit. The lane's allowance, which it counts from its start, holds twice the
-# measure, as a build step's deadline holds twice its build. A tenth above the measure is no margin for this lane:
+# measure. A tenth above the measure is no margin for this lane:
 # one set of cases takes a tenth longer on one night than on another, and each case the profile gains adds its
 # seconds. The lane's `tlc-lane took` line states each run's figure, the lane's seconds from its start to the end of
 # its judgment, beside the allowance; the line `tlc took` above it states the model check's part alone, beside the
@@ -1069,7 +1069,7 @@ workspace() {
   # dependencies, the library and the worker, whose source is the crate's module tree under `cfg(test)`. From
   # an empty directory at two Cargo jobs on an m8g.4xlarge aarch64 host (Neoverse V2, 16 CPUs) the step took
   # 275 s, 264 s of them the compile, at a peak of 5.1 GiB resident in its largest process. The step's deadline
-  # holds twice that, as the build's holds twice the build. A run that selects no case exits 0, so the lane
+  # holds twice that. A run that selects no case exits 0, so the lane
   # also requires the case's passing line. The workspace receipt binds contract.txt, and credit requires the
   # same whole line there, as `contract_passed` of the tool `verify-receipts` reads it.
   step contract deadline 10m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="--cfg protocol_contract" \
@@ -1154,7 +1154,7 @@ workspace() {
   # From an empty lab directory, behind `lab-test`, at two Cargo jobs on four CPUs of an aarch64 host (Neoverse
   # V2, 16 CPUs) with no memory maximum, `lab-owner` took 50 s, the middle of 48 to 51 s in five runs, `lab-line`
   # at most 1 s and each refused build at most 3 s. The deadline of `lab-owner` holds twice its build and at most
-  # three times it, as a build step's does, and each of the other four is one minute, the least whole minute that
+  # three times it, and each of the other four is one minute, the least whole minute that
   # holds twice its command's run. Those four were read with each command started under its deadline alone; the
   # tool `lane-probe` now starts it, behind the launcher's check of the built tools, inside the step's minute.
   # These figures are an aarch64 host's as the step's are, and the `took` lines of
