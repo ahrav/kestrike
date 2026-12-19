@@ -200,10 +200,11 @@
   which is the request's admission and is recorded as its decision, with the action's target (Evidence). That
   read reads `TBD - BLOCKS EXECUTION`, and the lock stays held until it shows: a restart of the loop alone, a
   later `Closed` or `Full` and elapsed time end nothing.
-  A responder who leaves the procedure there hands the run to the `{oncall}` who takes it, by the submission's
-  request id and this run's records, with no release of `{directory_lock}` between the two holds, and escalates
-  to `{escalation_owner}`. The act that passes a held `{directory_lock}` to another holder reads
-  `TBD - BLOCKS EXECUTION`.
+  A responder who leaves the procedure while a submission of this run is unaccounted for, before that bound or
+  past it, hands the run to the `{oncall}` who takes it, by the submission's request id and this run's records,
+  with no release of `{directory_lock}` between the two holds, and escalates to `{escalation_owner}`. The
+  `{oncall}` who takes the run reads its last record before any act. The act that passes a held
+  `{directory_lock}` to another holder reads `TBD - BLOCKS EXECUTION`.
 - **Retry or reconcile:** a delivery error leaves the action in the gate, which resends the same operation under a
   new sequence (UNKNOWN-DELIVERY); do not submit a second handoff for the shard.
   A resend follows a read, never elapsed time alone. Where the Deviation has the responder wait and send again,
@@ -221,8 +222,8 @@
   another standby at the same `(g, E)`; steps 3 and 4 compare against that target. A handoff that must reach the
   step 1 standby reads `TBD - BLOCKS EXECUTION`, because the command cannot refuse a changed standby. A record
   that no read showed is written as not read, and stays so until a read shows it. Each submission's entry is
-  opened ahead of the call that sends it (Action). Each hand-over of the run is
-  recorded with both persons, its time and the holder of `{directory_lock}` behind it.
+  opened ahead of the call that sends it (Action). Each hand-over of the run is recorded with both persons, its
+  time, the step and the branch the run stands at and the holder of `{directory_lock}` behind it.
 
 ### Step 3: Watch the exit
 
