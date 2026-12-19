@@ -881,8 +881,8 @@
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "Witness",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn displacement(", "digest": "9d547a3d5a804f975a3f7d8a45ee099d319a0b5d762a00b5886832da8fe1995d"},
-        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence(", "digest": "4eb411f0d8e26a2070951f0bde5cc5d964927994b82c46074cf156852830d62b"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn displacement(", "digest": "ba6aad82c79bed386d75eed11c5c3e5b19f57deed3eda2582fc2d2bfe3f075f8"},
+        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence(", "digest": "eea14ee204dc3e0b75848488176f837fa3a666f8834efe303e3f18b4e39d16da"},
         {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "fn renewed(", "digest": "552fee52dd4962e33b3724058c98116630d7adfa7c3e8a5b94ef2cc76574f7a1"},
         {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn stamp(", "digest": "eb44d06972243b63a586bad59d342e773fa0b276d47a80ae230719529661e1ff"}
       ],
@@ -891,7 +891,7 @@
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "Wait",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn unconfirmed(", "digest": "de7e67fd10d413ffe05a65b3c4569f1919a808f5af5e1413a419a9858bf1c8d4"},
+        {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn unconfirmed(", "digest": "5d8818e4b11cd45c9da4c4ada8843a0aa74dd439777b0d213724106b7b731140"},
         {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence_restaged(", "digest": "21225795213647c31027f5c88dbfd698d30d6dfb169e2ddf81cbf4b9521ca529"},
         {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence_overdue(", "digest": "a85d906468b3bdacb512a92e8d40580380c42f63425333e805f95d3db5e2a8cf"}
       ],
@@ -900,17 +900,17 @@
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "Bar",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence_bar_due(", "digest": "081cbecbc72dcc3d65114be66ed080442a09954a626d2812f306e805ca1ad48a"},
+        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence_bar_due(", "digest": "45ce6194a442ff04b53425906be5f8e4214d66f1ba4128013c646e9946cf5a99"},
         {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn bar(", "digest": "6aeceaaca451c1fda02fa03a6f51c6783db94e5842e2b999d1c7b9ed8ded2bf7"},
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn bar(", "digest": "03c95e943c5869d5d6300f415812fba066b49f145954968d6cbe73d1130df722"}
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn bar(", "digest": "f5eb0b0a568196194cb974bd24ae98071180d76bcc4c4644217f46681a381cc8"}
       ],
       "note": "`fence_bar_due` holds the barrier owed on the first step after a detach request returned, and `ZoneLoop::bar` calls `Reconciler::bar`, which writes the shard record back unchanged at the witness's version and then the unheld receipt at the witness's version, and returns the witness with the two new versions (`fence_barred`). A refused or unknown write-back sends nothing; the model's refusal ends the survey and raises `Fence` on an overdue fence, as `bar`'s `stopped` does."
     },
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "Detach",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn promote(", "digest": "cd73e9f4eb45af3bf1cd7c8bcb3cd97e34d287c85a954971de6e95f03bcd5b28"},
-        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence(", "digest": "4eb411f0d8e26a2070951f0bde5cc5d964927994b82c46074cf156852830d62b"},
+        {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn promote(", "digest": "a28113f4a129263f58736dccbc956c857631502ad4f42797490a7e878cca268f"},
+        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence(", "digest": "eea14ee204dc3e0b75848488176f837fa3a666f8834efe303e3f18b4e39d16da"},
         {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence_sent(", "digest": "a73f03168fab9d90f81084c269d18dc16462bb9fd6c4622509aa265a202cb620"}
       ],
       "note": "On `Fenced::Listed`, `ZoneLoop::promote` writes the barrier through `bar` and, behind its acknowledged write-backs, sends the detach of each due bound instance, which `fence_sent` records as the fence's last request. The model detaches every listed bound instance in one request and sends one each survey; `fence_turns` spaces repeat requests by the settle period, one survey at the model's settle period of one tick."
@@ -918,24 +918,24 @@
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "Foreign",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence(", "digest": "4eb411f0d8e26a2070951f0bde5cc5d964927994b82c46074cf156852830d62b"}
+        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence(", "digest": "eea14ee204dc3e0b75848488176f837fa3a666f8834efe303e3f18b4e39d16da"}
       ],
       "note": "`ZoneLoop::fence` alarms `Foreign` for a readable listed instance the witness binds no entry for, drops the first listing and sends nothing. The model lists exactly: a failed or unreadable listing, which waits `Unlisted` and keeps the first listing, has no step."
     },
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "Keep",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence(", "digest": "4eb411f0d8e26a2070951f0bde5cc5d964927994b82c46074cf156852830d62b"},
-        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence_requested(", "digest": "a82e21fa61d0b98646fe32c55058b0c763cb81e453005f3593ebb5944aec14e2"}
+        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence(", "digest": "eea14ee204dc3e0b75848488176f837fa3a666f8834efe303e3f18b4e39d16da"},
+        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence_requested(", "digest": "8031542b4abc813d3c5495f2e72c0e2c321ef3d9cca0ea36f80b4b1b308da5f4"}
       ],
       "note": "A clean listing taken `detach_settle_us` after the origin becomes the first kept listing; the origin is the later of `fence_requested`'s returns and the fence's stored origin. A fence made fresh takes the making survey's `surveyed_us` plus `tick_us` as its origin (`Fencing::of`), which the model's `Made` and `Floor` hold. The model's origin counts this loop's own detach returns, the moved-version rule and that floor; the reclaim detaches and attach requests of the witness's bindings that `fence_requested` also counts have no step, and the loop's start floor (`started_us` plus a tick) is outside the model."
     },
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "Flip",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn promote(", "digest": "cd73e9f4eb45af3bf1cd7c8bcb3cd97e34d287c85a954971de6e95f03bcd5b28"},
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn flip_to(", "digest": "a05e1a686de5e72215de17f7b3b2852c902d12ac83d59c5e6a5439b0db166204"},
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn flip_over(", "digest": "3c772db0f4dd618e88cef988510f847b30fc632f0adae8bda03a623401d46327"}
+        {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn promote(", "digest": "a28113f4a129263f58736dccbc956c857631502ad4f42797490a7e878cca268f"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn flip_to(", "digest": "3486a819481ad5c1bd8299188e857a153c1b1a15817dcdaa5decf6690efd39d5"},
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "fn flip_over(", "digest": "62003c9ac754f4db76a609affa09de3e9831ffe5c395237f67ea2a360fc19b86"}
       ],
       "note": "On `Fenced::Settled`, `promote` calls `Reconciler::flip_to`, which refuses a shard or receipt read at another version than the witness's, a held receipt, and in `flip_over` bound entries other than the witness's; `flip_over` then writes the spare's record and the displaced record (the mark, an exact-version write at its own read) and sends the shard commit conditioned on the witness's shard read. The model writes the mark and sends the commit in this step; the receipt write-back behind the mark guards a later replacement and has no step. A commit still in flight at a current read stands for the repeated one."
     },
@@ -954,28 +954,28 @@
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "Elapse",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "fn overdue(", "digest": "476eb13fa9ecc79ff012d79772f227de3fe19fa5b0a9be20814d677d3ea96bfb"}
+        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "fn overdue(", "digest": "8d4693ee4ae8e31caa2058dfe70e441aa58158e728d7871742b24d792e8dce5c"}
       ],
       "note": "`Fencing::overdue` reads the bound of `FENCE_PERIODS` settle periods from the fence's start. The model abstracts the bound's passage into this step, apart from the settle clock."
     },
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "BRead",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "058fbcd5c95fa0c3f2e001f8f9873f6208d64d68a970bdb9a67e4bce061f4f7b"}
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "180c934b0ef1578375609cab8fbca6578a6022414016db28d45ff519c4d8eddc"}
       ],
       "note": "`Reconciler::record_standby` reads the displaced (active) volume's record and then the shard record, whose tenure (`standing`) must still name the volume."
     },
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "BWrite",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "058fbcd5c95fa0c3f2e001f8f9873f6208d64d68a970bdb9a67e4bce061f4f7b"}
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "180c934b0ef1578375609cab8fbca6578a6022414016db28d45ff519c4d8eddc"}
       ],
       "note": "`record_standby`'s exact-version write of the volume record appends the standby's attach entry bound to its instance; a refused write returns the store's refusal and sends no attach request."
     },
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "BBack",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "058fbcd5c95fa0c3f2e001f8f9873f6208d64d68a970bdb9a67e4bce061f4f7b"}
+        {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn record_standby(", "digest": "180c934b0ef1578375609cab8fbca6578a6022414016db28d45ff519c4d8eddc"}
       ],
       "note": "`record_standby` writes the shard record back unchanged at the version of its first read behind its volume write; a refused write-back returns `Conflict` and the caller sends no attach request. The model sends the attach request in the step whose write-back commits."
     },
