@@ -106,8 +106,9 @@ pub(super) struct Driven {
 }
 
 impl Driven {
-    /// What the figures and the record read of the file.
-    pub(super) fn run(&self, population: u64) -> Run {
+    /// What the figures and the record read of the file, whose run name and members move into
+    /// the run.
+    pub(super) fn run(self, population: u64) -> Run {
         let staged = || Stage::ALL.into_iter().zip(&self.spans);
         let rows = self.spans.iter().map(|span| span.entries.len()).sum();
         let mut requests = Vec::with_capacity(rows);
@@ -125,16 +126,15 @@ impl Driven {
                 end_us: entry.end_us,
             })
         }));
+        let spans = staged();
+        let spans = spans.map(|(stage, span)| (stage, span.begin_us, span.end_us));
+        let spans = spans.collect();
         Run {
-            form: Form::Driven {
-                name: self.name.clone(),
-            },
+            form: Form::Driven { name: self.name },
             seed: self.seed,
             zero_unix_us: u128::from(self.zero_unix_us),
-            members: self.members.clone(),
-            spans: staged()
-                .map(|(stage, span)| (stage, span.begin_us, span.end_us))
-                .collect(),
+            members: self.members,
+            spans,
             requests,
         }
     }
