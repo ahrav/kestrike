@@ -113,6 +113,7 @@
   (`ZoneLoop::deployed` in `failover/zone_loop/deploy.rs`), and the queue is the open phase's own memory
   (`Deploy` in the same file), so a loop that starts again decides none of it. Such a submission stays
   unaccounted for, and the escalation of the Deviation is its only exit.
+  The read that would end such a hold reads `TBD - BLOCKS EXECUTION` (Deviation).
 - **Deviation:** the command's decision reads `Refused` with a reason (the decision, not the published `gate`): read
   it and stop. A refusal other than `unknown` shows that the gate admitted no action under this id. `unknown`
   shows the opposite: the gate already holds an action under this id, and it is not this handoff of this shard at
@@ -191,8 +192,15 @@
   (Action). Behind either, escalate to `{escalation_owner}` with the result.
   A submission is unaccounted for (no read shows its decision or a confirmed non-enqueue): keep
   `{directory_lock}` and keep reading for the decision. Past the bound of the decision wait (Timeout), escalate
-  to `{escalation_owner}` with the request's id and its enqueue result, and keep the lock and keep reading. A
-  responder who leaves the procedure there hands the run to the `{oncall}` who takes it, by the submission's
+  to `{escalation_owner}` with the request's id and its enqueue result, and keep the lock and keep reading.
+  Where the loop that queued the request has started again, no tick decides it and no decision will be read
+  (Timeout). It then stays unaccounted for until a read shows what became of it: that no queue holds the
+  request and the gate, once it has rebuilt from the controller's log, holds no action under its id, which is
+  recorded in the decision's place and accounts for the submission; or that the gate holds such an action,
+  which is the request's admission and is recorded as its decision, with the action's target (Evidence). That
+  read reads `TBD - BLOCKS EXECUTION`, and the lock stays held until it shows: a restart of the loop alone, a
+  later `Closed` or `Full` and elapsed time end nothing.
+  A responder who leaves the procedure there hands the run to the `{oncall}` who takes it, by the submission's
   request id and this run's records, with no release of `{directory_lock}` between the two holds, and escalates
   to `{escalation_owner}`. The act that passes a held `{directory_lock}` to another holder reads
   `TBD - BLOCKS EXECUTION`.
