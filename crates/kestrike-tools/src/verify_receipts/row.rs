@@ -18,7 +18,8 @@
 //! change and, among the sources of a package that the admission reads there, no entry that
 //! Git does not track, and the ledger, the project file and the row's two files are read as that commit
 //! holds them; the one write of a run is the receipt at the place `--receipt` names, and a run
-//! that took one such place and ends at exit 2 leaves no file there. A place that the run
+//! that took one such place and ends at exit 2 leaves no file there, nor does a run that a
+//! signal ends as incomplete where its closing comparison of the checkout did not pass. A place that the run
 //! refuses is left as it stood. Words that the tool's argument reader refuses stand ahead of
 //! the run: no place is known then and no file is touched, so a receipt of an earlier run
 //! stays.
@@ -803,7 +804,11 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// credited live verdict's detail is held to [`keyed`] ahead of the mutant's run, whose own
 /// detail takes its place. A
 /// signal recorded by the end of a judgment that credited or rejected ends the run as
-/// incomplete, ahead of the mutant's copy and ahead of the verdict. A mutant run writes its
+/// incomplete, ahead of the mutant's copy and ahead of the verdict. A closing comparison of
+/// the checkout that fails with a signal recorded ends the run as incomplete as well, with
+/// the comparison's failure beside the signal and with no receipt: a signal that reaches the
+/// command can end a Git child of the comparison, and no comparison then holds the checkout
+/// to the commit that a receipt would name. A mutant run writes its
 /// receipt only behind the arm's run of the mutant, so none stands for a line that was never
 /// applied. Git reads the judged commit with replace refs off, so the commit's id binds the
 /// bytes judged, and with no work tree or index named in the environment, so the checkout it
@@ -830,7 +835,8 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// lane's run reports under no one name, by [`reported`]; under
 /// `--mutant` a target no frozen path covers, an old text that does not stand once, and a
 /// selection the arm cannot rerun; a verdict whose detail holds an absolute path; a checkout
-/// whose head moved or that gained a tracked change during the run; and the
+/// whose head moved or that gained a tracked change during the run, or whose closing
+/// comparison fails otherwise, with no signal recorded; and the
 /// refusals of the arm's runs.
 fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> {
     let (started, clock) = (stamp_now(), Instant::now());
@@ -1032,12 +1038,16 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         };
     }
     // A signal recorded by now ends the run as incomplete and not as the verdict it
-    // interrupted. The record is read twice: ahead of the closing comparison, and behind it
-    // where it passed, since that comparison reads the checkout's every entry and takes the
-    // time in which a signal can arrive. A comparison that fails ends the run as its own
-    // refusal, whatever the record holds. Beside it the sources that the admission read are
-    // asked once more for an entry that Git does not track: one that entered during the run
-    // and stands at its end gives no receipt.
+    // interrupted. The record is read twice: ahead of the closing comparison, and behind it,
+    // since that comparison reads the checkout's every entry and takes the time in which a
+    // signal can arrive. Beside it the sources that the admission read are asked once more
+    // for an entry that Git does not track: one that entered during the run and stands at its
+    // end gives no receipt. Where the comparison or that listing fails and a signal is
+    // recorded, the run ends as incomplete, with the failure beside the signal: a signal that
+    // reaches the command reaches its Git children as well, as a terminal's interrupt does,
+    // and ends a comparison that way. Such a run writes no receipt, since no comparison held
+    // the checkout to the commit that a receipt would name. With no signal recorded the
+    // failure ends the run as its own refusal.
     let settled = |judged: Verdict| match (judged.outcome, INTERRUPT.recorded()) {
         (Outcome::Credited | Outcome::Mismatch, Some(signal)) => {
             let reason = format!("signal {signal} ahead of the verdict");
@@ -1046,16 +1056,28 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         _ => judged,
     };
     let mut judged = settled(judged);
+    let mut compared = false;
     if judged.outcome != Outcome::Failure {
         keyed(id, &one_line(&judged.detail))?;
-        unmoved(top, environ, &commit)?;
-        unnamed(top, environ)?;
-        judged = settled(judged);
+        let closing = unmoved(top, environ, &commit).and_then(|()| unnamed(top, environ));
+        judged = match (closing, INTERRUPT.recorded()) {
+            (Ok(()), _) => {
+                compared = true;
+                settled(judged)
+            }
+            (Err(fault), Some(signal)) => {
+                let reason = format!(
+                    "signal {signal} ahead of the verdict, and the closing comparison of the checkout did not pass: {}",
+                    fault.reason()
+                );
+                Verdict::ended(&asked, Outcome::Incomplete, "interrupted", &reason)
+            }
+            (Err(fault), None) => return Err(fault),
+        };
     }
     let (outcome, detail) = (judged.outcome, one_line(&judged.detail));
     let mode = if mutated { "mutant" } else { "live" };
-    let kept = outcome != Outcome::Failure;
-    let place = place.filter(|_| kept && applied == mutated);
+    let place = place.filter(|_| compared && applied == mutated);
     if let Some(place) = &place {
         let receipt = Receipt {
             row: id,

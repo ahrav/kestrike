@@ -166,7 +166,10 @@ block device.
   `DPDK_COMMIT` of the native install; a workflow that states one of them in
   no form the reader takes is exit 2. The pins that are places of a host stay
   the caller's: `SPDK_PKG_CONFIG_PATH`, `RUSTUP_HOME` and `CARGO_HOME`. It exits 0 for a credited row, 1 for a mismatch, 3 for
-  an incomplete run and 2 for a tool failure. `--receipt FILE` names the one
+  an incomplete run and 2 for a tool failure. A run that a signal interrupts
+  is an incomplete one; where its closing comparison of the checkout then
+  fails, as under a signal that also ends that comparison's Git, it is exit
+  3 still and writes no receipt. `--receipt FILE` names the one
   file it writes, outside the tree and in a directory that the caller alone
   controls, by the rule of `TMPDIR`: a receipt in or below a directory that
   another user owns or can write is exit 2, and so is a receipt whose

@@ -17,8 +17,10 @@
 //! copy, the directory `verify-receipts-row-*` under the temporary directory with its entry in
 //! the worktree list, and no later run clears it; `git worktree remove --force --force
 //! <directory>/tree` and the directory's removal do. A signal that also reaches a Git child of
-//! the run, as a terminal's interrupt does, ends the run as a refusal where that Git fails,
-//! with the copy removed. A child runs as the leader of a session and of a group of its own;
+//! a copy, as a terminal's interrupt does, ends the run as a refusal where that Git fails,
+//! with the copy removed. The closing comparison of the checkout is the command's own, behind
+//! every copy: a Git child of it that fails behind a recorded signal ends the run as
+//! incomplete. A child runs as the leader of a session and of a group of its own;
 //! the run awaits the leader and stops that group alone. A child that started a session of
 //! its own is outside it: a grandchild still running ten seconds behind its SIGTERM loses its
 //! supervisor and can outlive the copy. So is a process in another group of the child's own

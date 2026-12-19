@@ -306,7 +306,8 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// a file in the receipts' directory that says so; with `ROW_STANDIN=interrupt` it sends
 /// SIGTERM to the command that started the lane's step, the parent of the `timeout` that runs
 /// this script, and waits to be stopped, and with `ROW_STANDIN=edit-interrupt` it first adds a
-/// line to the lane's script of the copy it runs in; with `ROW_STANDIN=kill-lane` it writes
+/// line to the lane's script of the copy it runs in, and with `ROW_STANDIN=move-head-interrupt`
+/// it first adds an empty commit to the checkout that the command judges; with `ROW_STANDIN=kill-lane` it writes
 /// the evidence and then ends its own shell with SIGKILL, a signal that the command neither
 /// sent nor recorded; with `ROW_STANDIN=link-tmp` it writes the evidence and puts a link to
 /// another directory in the place of its temporary directory, and the lane's next step then
@@ -341,6 +342,12 @@ case "${1-}:${ROW_STANDIN-}" in
     sleep 600 ;;
   workspace:edit-interrupt)
     printf '# a line behind the judged commit\n' >> scripts/rust-lane.sh || exit 1
+    read -r _ _ _ judge _ < "/proc/$PPID/stat"
+    kill -TERM "$judge"
+    sleep 600 ;;
+  workspace:move-head-interrupt)
+    git -C "${PWD%/tmp/verify-receipts-row-*/tree}/checkout" -c user.name=lane -c user.email=lane@example.invalid \
+      commit -q --allow-empty -m "a commit behind the run's start" || exit 1
     read -r _ _ _ judge _ < "/proc/$PPID/stat"
     kill -TERM "$judge"
     sleep 600 ;;
@@ -413,7 +420,11 @@ esac
 /// alone, where the lane's recipe makes its home; with `ROW_STANDIN=interrupt-closing` it
 /// sends the SIGTERM at the second reading of the index's marks, which is the closing
 /// comparison's: the first leaves a directory in the temporary directory, and the second
-/// takes it away.
+/// takes it away. At that second reading `ROW_STANDIN=cut-closing` sends the SIGTERM to the
+/// command and then to the stand-in itself, which so ends as a Git that the same signal
+/// reached, with no entry read, and `ROW_STANDIN=fail-closing` sends none and ends at exit 1.
+/// `ROW_STANDIN=cut-listing` does what `cut-closing` does at the second listing of the
+/// entries that Git does not track, which is the closing one.
 const GIT: &str = r#"#!/bin/sh
 git=$(PATH=/usr/bin:/bin command -v git)
 [ -z "${BASH_ENV-}${ENV-}" ] || : > "${0%/work/bin/git}/out/git-held-a-start-up-file"
@@ -432,6 +443,10 @@ case "${ROW_STANDIN-}: $* " in
     exit 0 ;;
   interrupt-closing:*" ls-files -v "*)
     mkdir "$TMPDIR/closing" 2> /dev/null || { rmdir "$TMPDIR/closing"; kill -TERM "$PPID"; } ;;
+  cut-closing:*" ls-files -v "* | cut-listing:*" ls-files --others "*)
+    mkdir "$TMPDIR/closing" 2> /dev/null || { rmdir "$TMPDIR/closing"; kill -TERM "$PPID"; kill -TERM "$$"; } ;;
+  fail-closing:*" ls-files -v "*)
+    mkdir "$TMPDIR/closing" 2> /dev/null || { rmdir "$TMPDIR/closing"; exit 1; } ;;
 esac
 exec "$git" "$@"
 "#;
@@ -1566,6 +1581,17 @@ const CASES: &[Case] = &[
         shows: "an interrupted run: the closing comparison reads the checkout's every entry, and a signal recorded during it is read behind it, ahead of the detail and the receipt: the run ends as incomplete and not as the verdict it interrupted; exit 3",
         row: UNITS, standin: "interrupt-closing", exit: 3,
         said: "replay lib: workspace interrupted: signal 15 ahead of the verdict", leaves: "incomplete", ..GOOD },
+    Case { name: "a signal that also ends the Git child of the closing comparison",
+        shows: "an interrupted run: a signal that reaches the command and the Git child of its closing comparison, as a terminal's interrupt reaches both, ends that child with no entry read, so no comparison holds the checkout to the judged commit: the run ends as incomplete, with the comparison's failure beside the signal, and not as a tool failure; exit 3 and no receipt, which would name a commit that no comparison held. The row above is the signal that reaches the command alone, and the row below the same failed read with no signal",
+        row: UNITS, standin: "cut-closing", exit: 3,
+        said: "replay lib: workspace interrupted: signal 15 ahead of the verdict, and the closing comparison of the checkout did not pass: git --work-tree=. ls-files -v failed", leaves: "", ..GOOD },
+    Case { name: "a closing comparison whose Git child fails with no signal recorded",
+        shows: "a tool failure stays one: the Git child of the closing comparison ends unsuccessfully and the command recorded no signal, so the run ends as the comparison's own refusal; exit 2 and no receipt",
+        row: UNITS, standin: "fail-closing", said: "git --work-tree=. ls-files -v failed", ..REFUSED },
+    Case { name: "a signal that also ends the Git child of the closing listing of untracked sources",
+        shows: "an interrupted run: the closing comparison ends with a listing of the entries that Git does not track among a package's sources, and a signal that ends that listing's Git child ends the run as it ends one inside the comparison of the commit's entries; exit 3 and no receipt",
+        row: UNITS, standin: "cut-listing", exit: 3,
+        said: "replay lib: workspace interrupted: signal 15 ahead of the verdict, and the closing comparison of the checkout did not pass: git --work-tree=. -c core.fsmonitor=false -c core.untrackedCache=false --no-optional-locks ls-files --others -- crates failed", leaves: "", ..GOOD },
     Case { name: "a temporary directory inside the stored evidence directory",
         shows: "the receipt is the one write: a file written into the stored evidence: the admission's census makes its directory under the process's temporary directory and writes two files there on every run, so a temporary directory inside the tree, its Git directories or the stored evidence is refused ahead of the census; exit 2 with no receipt and nothing made there. Every stored row of the table is the control with a temporary directory outside",
         standin: "tmp-in-evidence", said: "stands inside", ..REFUSED },
@@ -2023,6 +2049,10 @@ const SCRATCH: &[Case] = &[
     Case { name: "a checkout whose head moves during the lane's run",
         shows: "one full commit: the checkout's head is held to the judged commit behind the run as ahead of it; exit 2",
         stored: false, standin: "move-head", said: "HEAD names another commit than at the run's start", ..REFUSED },
+    Case { name: "a checkout whose head moves during a lane's run that a signal interrupts",
+        shows: "one full commit: an interrupted run whose closing comparison finds the checkout at another commit is no run that names the judged commit: it ends as incomplete, with what the comparison found beside the signal, and leaves no receipt, where a comparison that passed leaves an incomplete one; exit 3. The row above is the same finding with no signal; exit 2",
+        stored: false, standin: "move-head-interrupt", exit: 3,
+        said: "unit-one: workspace interrupted: signal 15 ahead of the verdict, and the closing comparison of the checkout did not pass: HEAD names another commit than at the run's start", leaves: "", ..GOOD },
     Case { name: "a scratch copy whose head moves during the lane's run",
         shows: "one full commit: the copy's head is held to the judged commit behind the lane's steps, with its files as they stood; exit 2",
         stored: false, standin: "move-copy-head", said: "the scratch copy's HEAD names", ..REFUSED },
