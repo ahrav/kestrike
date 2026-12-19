@@ -4703,19 +4703,27 @@ fn a_suffix_read_of_a_pending_read_s_range_waits_for_that_read_s_terminal() {
         let start = range.start() as usize;
         reader.complete(range, &bytes[start..start + range.byte_len() as usize]);
     }
-    assert_eq!(
-        reader.next_read(),
-        None,
-        "the later suffix's read of {last:?} waits while the earlier read of it is pending"
-    );
+    for _ in 0..WINDOWS {
+        assert_eq!(
+            reader.next_read(),
+            None,
+            "the later suffix's read of {last:?} waits while the earlier read of it is pending"
+        );
+    }
     reader.fail_read(last);
     assert_eq!(
         reader.next_read(),
         Some(last),
         "the later suffix reads the range once the earlier read ended"
     );
-    let start = last.start() as usize;
-    reader.complete(last, &bytes[start..start + last.byte_len() as usize]);
+    let beside = reader.next_read();
+    let beside = beside.expect(
+        "the waits held no window, so a further read issues beside the later suffix's read",
+    );
+    for range in [last, beside] {
+        let start = range.start() as usize;
+        reader.complete(range, &bytes[start..start + range.byte_len() as usize]);
+    }
     while let Some(range) = reader.next_read() {
         let start = range.start() as usize;
         reader.complete(range, &bytes[start..start + range.byte_len() as usize]);

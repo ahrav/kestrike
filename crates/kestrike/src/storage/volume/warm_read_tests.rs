@@ -1497,6 +1497,7 @@ struct Aliased {
     damage: u32,
     installed: u64,
     resident: usize,
+    served: Vec<u8>,
 }
 
 /// `aliased_open` holds the first read starting at `shared` for four ticks and injects `Fault::CorruptSuccess` into
@@ -1547,12 +1548,26 @@ fn aliased_open(
         }
         assert!(first.is_some(), "the open reads the shared range");
         let report = volume.recovery_report().warm;
+        let outcome = volume.metadata_outcome();
+        let served = if outcome == MetadataOutcome::Open {
+            live(storage, volume);
+            let mut reader = storage.register().unwrap();
+            let served = (1..=3).filter(|&n| match lookup(&mut reader, &key(n), 4) {
+                Ok(_) => true,
+                Err(LookupError::Missing) => false,
+                Err(other) => panic!("key {n}: {other:?}"),
+            });
+            served.collect()
+        } else {
+            Vec::new()
+        };
         let open = Aliased {
-            outcome: volume.metadata_outcome(),
+            outcome,
             tails: report.suffix_tails,
             damage: report.suffix_damage,
             installed: report.installed,
             resident: resident(storage),
+            served,
         };
         (open, most)
     })
@@ -1602,6 +1617,7 @@ fn two_suffixes_reading_one_block_end_a_four_buffer_open_as_a_one_buffer_open_do
             damage: 0,
             installed: 2,
             resident: 2,
+            served: vec![1, 3],
         },
         "the corrupt read is the earlier suffix's uncertified block, and the later suffix's block removes key 2"
     );
