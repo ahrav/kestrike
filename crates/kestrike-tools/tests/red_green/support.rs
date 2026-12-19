@@ -162,25 +162,30 @@ fn role() {
         spawn: &spawner,
         interrupt: &INTERRUPT,
     };
-    restored(3, 1);
+    // SAFETY: this process claimed the token of its start, so the wrapper of `Fixture::start` started
+    // it and opened descriptor 3, which nothing else in the process owns, as the caller's standard
+    // output.
+    unsafe { restored(3, 1) };
     let code = run_with(Path::new(top), rest, &facts);
     std::process::exit(i32::from(code));
 }
 
-/// `restored` puts the descriptor `handed` on the descriptor `own` and closes `handed`. A role calls
-/// it for a stream of its caller that the role's wrapper handed over as `handed`, while libtest wrote
-/// its own lines to `/dev/null` on `own`.
-pub fn restored(handed: i32, own: i32) {
-    // SAFETY: the wrapper opened `handed` for this process, and nothing else in it owns that
-    // descriptor; `dup2` and `close` take integers.
-    unsafe {
-        assert_eq!(
-            libc::dup2(handed, own),
-            own,
-            "the caller's stream is descriptor {handed}"
-        );
-        assert_eq!(libc::close(handed), 0);
-    }
+/// `restored` puts the descriptor `handed` on the descriptor `own`, which closes what `own` named, and
+/// closes `handed`. A role calls it for a stream of its caller that the role's wrapper handed over as
+/// `handed`, while libtest wrote its own lines to `/dev/null` on `own`.
+///
+/// # Safety
+///
+/// `handed` is an open descriptor that no `File`, `OwnedFd` or other owner in this process holds, and
+/// `own` is this process's standard output or standard error, which the caller means to replace for
+/// the whole process.
+pub unsafe fn restored(handed: i32, own: i32) {
+    // SAFETY: `dup2` takes two integers, and the caller's contract covers both descriptors.
+    let put = unsafe { libc::dup2(handed, own) };
+    assert_eq!(put, own, "the caller's stream is descriptor {handed}");
+    // SAFETY: `close` takes an integer, and by the caller's contract nothing else owns `handed`.
+    let closed = unsafe { libc::close(handed) };
+    assert_eq!(closed, 0, "descriptor {handed} closes");
 }
 
 /// `me` is this process's real user ID.

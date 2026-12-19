@@ -285,6 +285,17 @@ fn a_sigterm_during_an_attempt_stops_the_leg_and_removes_the_worktrees() {
         assert!(status.success());
         assert!(alive.exists(), "the probe sees the running runner");
         fs::remove_file(&alive).expect("the probe's mark is removed");
+        let attempt = pid_in(&fx.state.join("supervised.pid"));
+        let ignored = read(&PathBuf::from(format!("/proc/{attempt}/status")))
+            .lines()
+            .find_map(|line| line.strip_prefix("SigIgn:"))
+            .map(|mask| u64::from_str_radix(mask.trim(), 16).expect("a SigIgn mask is hexadecimal"))
+            .expect("the status names SigIgn");
+        assert_ne!(
+            ignored & (1 << (libc::SIGTERM - 1)),
+            0,
+            "the attempt ignores SIGTERM: {ignored:x}"
+        );
     };
     interrupt(
         &fx,
@@ -704,12 +715,12 @@ fn a_signal_by_a_stand_in_s_record_reaches_the_parent_the_kernel_names_and_no_ot
     let status = starter.let_go("the refused parent");
     assert!(status.success(), "the refused parent ended with {status}");
 
-    let late = format!(
-        "/bin/sh -c 'i=0; while [ ! -e go ]; do [ $i -lt 600 ] || exit 1; sleep 0.05; \
-         i=$((i + 1)); done; {}' \"$0\" \"$1\" & exit 0",
+    let waiting = format!(
+        "i=0; while [ ! -e go ]; do [ $i -lt 600 ] || exit 1; sleep 0.05; i=$((i + 1)); done; {}",
         recorder_exec()
     );
-    let status = Shell::start(&fx, &late, &["orphan"]).ended("the late starter");
+    let late = "/bin/sh -c \"$2\" \"$0\" \"$1\" & exit 0";
+    let status = Shell::start(&fx, late, &["orphan", &waiting]).ended("the late starter");
     assert!(status.success(), "the starter ended with {status}");
     write(&fx.state.join("go"), "");
     let (standin, recorded) = record("orphan");

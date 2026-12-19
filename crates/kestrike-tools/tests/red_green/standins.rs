@@ -10,10 +10,11 @@
 //! output and error before they act, so each of them and each child it starts holds the streams the
 //! stand-in was started with.
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
@@ -25,9 +26,14 @@ use kestrike_tools::json::{self, Integer, Object, Value};
 use kestrike_tools::python::truthy;
 use kestrike_tools::text::Text;
 
-use super::support::{BINARY, EXPECT, FAILED, PASSED, append, executable, read, restored, write};
+use super::support::{
+    BINARY, EXPECT, FAILED, Fixture, PASSED, append, chmod, executable, members, private_dir, read,
+    restored, write,
+};
+use crate::fis_support::role_aws::{object, string};
 use crate::restart::{
     Start, TOKEN, role_needs_its_token, shell_token, shell_word, started_again, started_by_shell,
+    without_token_with,
 };
 
 /// The variable that names the directory of the starts' tokens to the role of each stand-in a fixture
@@ -72,33 +78,42 @@ fn recorder_start() -> String {
 /// `recorder_child` is shell text for a shell whose `$0` is this test executable and whose environment
 /// names the directory of the starts in [`STANDIN_STARTS`]. The shell writes its own id there as the
 /// token of one start, which no later redirection replaces while it stands, and starts the recorder
-/// for the leg `$1` as its child, for which it does not wait.
+/// for the leg `$1` as its child, for which it does not wait. It exits 125 where the variable names no
+/// absolute path, as the text of [`shell_token`] does.
 pub fn recorder_child() -> String {
     format!(
-        "(set -C; printf %s \"$$\" > \"${STANDIN_STARTS}/{TOKEN}\") || exit 125; {} &",
+        "case \"${STANDIN_STARTS}\" in /*) (set -C; printf %s \"$$\" > \"${STANDIN_STARTS}/{TOKEN}\") \
+         || exit 125 ;; *) exit 125 ;; esac; {} &",
         recorder_start()
     )
 }
 
 /// `recorder_exec` is shell text for such a shell, which takes the token of its own id and becomes
-/// the recorder for the leg `$1`. The text holds no single quote, so a caller can quote it whole.
+/// the recorder for the leg `$1`.
 pub fn recorder_exec() -> String {
     format!("{}exec {}", shell_token(STANDIN_STARTS), recorder_start())
 }
 
 /// `begun` is the start of a role behind its token: the fixture's state directory and the stand-in's
-/// words. It puts the caller's standard output and error, which the stand-in's `sh` text handed over
-/// as descriptors 3 and 4, back on descriptors 1 and 2. From then on a panic prints its message on that
-/// standard error and ends the process with exit 1: libtest writes no result line into the stand-in's
-/// output, so a stand-in that fails an expectation of its own reads as no outcome of a test.
+/// words. It reads the state first, so a claimed start with no environment of a fixture ends as a
+/// failure of libtest's own, with exit 101 and nothing on the caller's streams. It then puts the
+/// caller's standard error and standard output, which the stand-in's `sh` text handed over as
+/// descriptors 4 and 3, back on descriptors 2 and 1. From the standard error on, a panic prints its
+/// message there and ends the process with exit 1, and the standard output goes back behind that: no
+/// result line of libtest's reaches the stand-in's output, so a stand-in that fails an expectation of
+/// its own never reads as a test that failed.
 fn begun() -> (PathBuf, Vec<String>) {
     let state = PathBuf::from(std::env::var_os("FAKE_STATE").expect("the stand-in has its state"));
-    restored(3, 1);
-    restored(4, 2);
+    // SAFETY: each caller claimed the token of its start first, so the `sh` text that holds
+    // [`HANDED`] started this process and opened descriptor 4, which nothing else in the process
+    // owns, as the caller's standard error.
+    unsafe { restored(4, 2) };
     std::panic::set_hook(Box::new(|panic| {
         let _ = writeln!(io::stderr(), "{panic}");
         std::process::exit(1);
     }));
+    // SAFETY: as for descriptor 4 above; descriptor 3 is the caller's standard output.
+    unsafe { restored(3, 1) };
     let words = std::env::args()
         .skip_while(|arg| arg != "--")
         .skip(1)
@@ -143,7 +158,7 @@ fn record_parent(state: &Path, leg: &OsStr) {
 }
 
 /// `hung` writes this process's id to `supervised.pid`, starts a `sleep` of 600 s that holds this
-/// process's streams and ignores each signal this process ignores, publishes that child's id in
+/// process's streams and ignores SIGTERM where this process does, publishes that child's id in
 /// `grandchild.pid`, and sleeps 600 s itself.
 fn hung(state: &Path) {
     write(
@@ -159,18 +174,12 @@ fn hung(state: &Path) {
     std::thread::sleep(Duration::from_secs(600));
 }
 
-/// `object` is the JSON object of `members` in their order.
-fn object<const N: usize>(members: [(&str, Value); N]) -> Value {
-    let mut object = Object::new();
-    for (key, value) in members {
-        object.insert(key, value);
-    }
-    Value::Object(object)
-}
-
-/// `string` is `text` as a JSON string.
-fn string(text: &str) -> Value {
-    Value::String(Text::from(text))
+/// `input` is this process's standard input as a file: a second descriptor of the one open file. A
+/// read through it fails where the caller handed over a descriptor that cannot be read, and a lock
+/// dropped through it is the lock the caller's descriptor holds.
+fn input() -> File {
+    let duplicate = io::stdin().as_fd().try_clone_to_owned();
+    File::from(duplicate.expect("standard input has a second descriptor"))
 }
 
 /// `path_text` is `path` as JSON text, each byte outside UTF-8 as the surrogate [`Text::from_os`]
@@ -203,11 +212,6 @@ impl Leg {
             Some(other) => panic!("the plan of the leg is no object: {other:?}"),
         };
         Self { tree, name, plan }
-    }
-
-    /// `file` is the path in `state` of this leg's file with `suffix` behind the leg's name.
-    fn file(&self, state: &Path, suffix: &str) -> PathBuf {
-        named(state, &self.name, suffix)
     }
 
     /// Whether the plan sets `key` to a value that holds as [`truthy`] reads it.
@@ -301,25 +305,30 @@ fn plant(state: &Path, outcome: &str) {
 /// report with the panic message the outcome names, the expected text where it names no other, and for
 /// the three `should_panic` outcomes that kind behind the test's name.
 fn failed(test: &str, outcome: &str) -> String {
-    let text = match outcome {
-        "other-text" | "stderr-text" => "assertion failed: the counters moved",
-        "should-panic" => {
+    let should_panic = " - should panic";
+    let (kind, text) = match outcome {
+        "other-text" | "stderr-text" => ("", "assertion failed: the counters moved"),
+        "should-panic" => (
+            should_panic,
             "note: panic did not contain expected string\n      panic message: \"the counters moved\"\n \
-             expected substring: \"zzz\""
-        }
-        "non-string" => {
+             expected substring: \"zzz\"",
+        ),
+        "non-string" => (
+            should_panic,
             "Box<dyn Any>\nnote: expected panic with string value,\n found non-string value: \
-             `TypeId(0x1)`\n     expected substring: \"zzz\""
-        }
-        "test-message" => "test fixture lost a completion",
-        "adjacent" => "first payload line\nsecond payload line",
-        "split" => "first payload line\nnote: run with the payload split\nsecond payload line",
-        "no-panic" => "note: test did not panic as expected at table_tests.rs:9:5",
-        _ => EXPECT,
-    };
-    let kind = match outcome {
-        "should-panic" | "non-string" | "no-panic" => " - should panic",
-        _ => "",
+             `TypeId(0x1)`\n     expected substring: \"zzz\"",
+        ),
+        "test-message" => ("", "test fixture lost a completion"),
+        "adjacent" => ("", "first payload line\nsecond payload line"),
+        "split" => (
+            "",
+            "first payload line\nnote: run with the payload split\nsecond payload line",
+        ),
+        "no-panic" => (
+            should_panic,
+            "note: test did not panic as expected at table_tests.rs:9:5",
+        ),
+        _ => ("", EXPECT),
     };
     format!(
         "test {test}{kind} ... FAILED\n\nfailures:\n\n---- {test} stdout ----\n\n\
@@ -352,7 +361,7 @@ fn test_executable() {
     record_parent(&state, &leg.name);
     if has("--list") {
         write(
-            &leg.file(&state, "-tree.json"),
+            &named(&state, &leg.name, "-tree.json"),
             json::line(&snapshot(&leg.tree)),
         );
         let listed = leg.tree.join("table_tests.rs").exists() && !has("--ignored");
@@ -378,7 +387,7 @@ fn test_executable() {
         hung(&state);
     }
     if outcome == "crash" {
-        crash(&leg.file(&state, ".dumpable"));
+        crash(&named(&state, &leg.name, ".dumpable"));
     }
     if outcome.ends_with("-receipt") {
         plant(&state, &outcome);
@@ -403,12 +412,7 @@ fn test_executable() {
 
 #[test]
 fn the_test_executable_acts_only_where_it_claims_its_token() {
-    role_needs_its_token(
-        EXECUTABLE_ROLE,
-        &[STANDIN_STARTS],
-        STANDIN_STARTS,
-        "the stand-in has its state",
-    );
+    guarded(EXECUTABLE_ROLE);
 }
 
 /// `lock_held` opens the build lock in `target` as the run names it and reports whether another open
@@ -433,14 +437,14 @@ fn build(leg: &Leg, words: &[String], held: bool) -> Value {
     let variable = |name: &str| {
         std::env::var_os(name).map_or(Value::Null, |value| Value::String(Text::from_os(&value)))
     };
-    let mut input = Vec::new();
-    io::stdin()
-        .read_to_end(&mut input)
+    let mut input_bytes = Vec::new();
+    input()
+        .read_to_end(&mut input_bytes)
         .expect("the build's standard input reads");
     // SAFETY: `getppid` takes no argument and `getsid` an integer; neither touches memory.
     let session = unsafe { libc::getsid(libc::getppid()) };
     let session = u64::try_from(session).expect("the runner has a session");
-    object([
+    object(vec![
         ("leg", Value::String(Text::from_os(&leg.name))),
         (
             "argv",
@@ -449,7 +453,7 @@ fn build(leg: &Leg, words: &[String], held: bool) -> Value {
         ("lock_held", Value::Bool(held)),
         (
             "stdin",
-            Value::String(Text::from_os(OsStr::from_bytes(&input))),
+            Value::String(Text::from_os(OsStr::from_bytes(&input_bytes))),
         ),
         ("runner_session", Value::Integer(Integer::from(session))),
         ("target_dir", variable("CARGO_TARGET_DIR")),
@@ -465,14 +469,14 @@ fn artifact(state: &Path, words: &[String]) -> Value {
         Some(at) => (words[at + 1].as_str(), "test"),
         None => ("kestrike", "lib"),
     };
-    let target = object([
+    let target = object(vec![
         ("name", string(name)),
         ("kind", Value::Array(vec![string(kind)])),
     ]);
-    object([
+    object(vec![
         ("reason", string("compiler-artifact")),
         ("target", target),
-        ("profile", object([("test", Value::Bool(true))])),
+        ("profile", object(vec![("test", Value::Bool(true))])),
         ("executable", path_text(&state.join("kestrike"))),
     ])
 }
@@ -498,13 +502,13 @@ fn cargo() {
     if words.first().is_some_and(|word| word == "metadata") {
         let manifest = path_text(&leg.tree.join("Cargo.toml"));
         let packages = ["kestrike", "fixture-pkg"].map(|name| {
-            object([
+            object(vec![
                 ("name", string(name)),
                 ("version", string("0.1.0")),
                 ("manifest_path", manifest.clone()),
             ])
         });
-        let metadata = object([("packages", Value::Array(packages.into()))]);
+        let metadata = object(vec![("packages", Value::Array(packages.into()))]);
         say(io::stdout(), &format!("{}\n", json::line(&metadata)));
         std::process::exit(leg.code("metadata_exit"));
     }
@@ -522,9 +526,9 @@ fn cargo() {
         std::os::unix::fs::symlink(aim, temp).expect("the link takes its place");
     }
     if leg.sets("unlock") {
-        // SAFETY: `flock` takes two integers; descriptor 0 is the standard input of this process.
-        let unlocked = unsafe { libc::flock(0, libc::LOCK_UN) };
-        assert_eq!(unlocked, 0, "the build's standard input is unlocked");
+        input()
+            .unlock()
+            .expect("the build's standard input is unlocked");
         write(&state.join("unlocked-held"), lock_held(&target).to_string());
     }
     if leg.sets("build_hang") {
@@ -541,12 +545,7 @@ fn cargo() {
 
 #[test]
 fn the_cargo_acts_only_where_it_claims_its_token() {
-    role_needs_its_token(
-        CARGO_ROLE,
-        &[STANDIN_STARTS],
-        STANDIN_STARTS,
-        "the stand-in has its state",
-    );
+    guarded(CARGO_ROLE);
 }
 
 /// The recorder records its parent for the leg its first word names, as each program of a leg does at
@@ -566,12 +565,85 @@ fn recorder() {
 
 #[test]
 fn the_recorder_acts_only_where_it_claims_its_token() {
-    role_needs_its_token(
-        RECORDER_ROLE,
-        &[STANDIN_STARTS],
-        STANDIN_STARTS,
-        "the stand-in has its state",
+    guarded(RECORDER_ROLE);
+}
+
+/// `guarded` holds the role `case` to its token. With the directory of starts empty the role returns,
+/// and behind a token of the shell's kind and no environment of a fixture it fails on the state it
+/// lacks: [`role_needs_its_token`] asserts both. With no token and a fixture's state named to it, the
+/// role returns as well and leaves that state as it stood.
+fn guarded(case: &str) {
+    let lacks = "the stand-in has its state";
+    role_needs_its_token(case, &[STANDIN_STARTS], STANDIN_STARTS, lacks);
+    let fx = Fixture::new();
+    let listed = || {
+        let entries = fs::read_dir(&fx.state).expect("the state lists");
+        let mut names: Vec<OsString> = entries
+            .map(|entry| entry.expect("an entry lists").file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = listed();
+    let state = fx.state.to_str().expect("a scratch path is UTF-8");
+    without_token_with(case, &[STANDIN_STARTS], &[("FAKE_STATE", state)]).passed();
+    assert_eq!(listed(), before, "the role acted on a state with no token");
+}
+
+/// A role that fails an expectation of its own, here a plan that is no object, ends with exit 1 and
+/// its words on standard error alone. A result line of libtest's on its standard output, with
+/// libtest's exit 101, would read to the runner as a test that failed.
+#[test]
+fn a_role_that_fails_an_expectation_of_its_own_exits_1_and_prints_no_result_line() {
+    let fx = Fixture::new();
+    fx.plan("[]");
+    let ran = Command::new(fx.state.join("kestrike"))
+        .args(["--exact", "a::test"])
+        .current_dir(&fx.repo)
+        .env_clear()
+        .envs(fx.env.iter().cloned())
+        .stdin(Stdio::null())
+        .output()
+        .expect("the stand-in runs");
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&ran.stdout),
+        String::from_utf8_lossy(&ran.stderr),
     );
+    let shown = format!("{}\n{stdout}{stderr}", ran.status);
+    assert_eq!(ran.status.code(), Some(1), "{shown}");
+    assert_eq!(stdout, "", "{shown}");
+    assert!(stderr.contains("the plan is no JSON object"), "{shown}");
+}
+
+/// The snapshot holds each file below the tree by its path and as text, `\r\n` and `\r` read as `\n`.
+/// It holds no file named `.git`, enters no link to a directory, and takes nothing from a directory it
+/// cannot list; a user who can list every directory, as root can, lists that one too.
+#[test]
+fn a_snapshot_reads_each_file_as_text_and_enters_no_linked_or_unlistable_directory() {
+    let fx = Fixture::new();
+    let tree = fx.root.join("tree");
+    for directory in [&tree, &tree.join("sub"), &tree.join("sealed")] {
+        private_dir(directory);
+    }
+    for (path, content) in [
+        ("returns.txt", "a\r\nb\rc\n"),
+        (".git", "gitdir: elsewhere\n"),
+        ("sub/inner.rs", "inner\n"),
+        ("sealed/hidden.rs", "hidden\n"),
+    ] {
+        write(&tree.join(path), content);
+    }
+    std::os::unix::fs::symlink(tree.join("sub"), tree.join("linked")).expect("the link is made");
+    chmod(&tree.join("sealed"), 0o000);
+    let mut expected = vec![("returns.txt", "a\nb\nc\n"), ("sub/inner.rs", "inner\n")];
+    if fs::read_dir(tree.join("sealed")).is_ok() {
+        expected.push(("sealed/hidden.rs", "hidden\n"));
+    }
+    let expected: BTreeMap<String, String> = expected
+        .into_iter()
+        .map(|(path, content)| (path.to_owned(), content.to_owned()))
+        .collect();
+    assert_eq!(members(&snapshot(&tree)), expected);
 }
 
 const STUB_STARTS: &str = "RED_GREEN_STUB_STARTS";
