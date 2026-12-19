@@ -1534,6 +1534,47 @@ fn a_device_hold_on_both_sides_of_a_takeover_plans_no_standby() {
     assert_eq!(reserves(&own.plan()), [(1, 12)]);
 }
 
+#[test]
+fn a_predecessor_s_device_hold_behind_the_fence_s_mark_keeps_the_guard_while_the_successor_holds() {
+    let fenced = |predecessor: bool| {
+        let mut scene = guard_scene(true, predecessor);
+        let active = &mut scene.shards[0].active;
+        let (seq, _) = active.latest(host(12)).expect("host 12's entry");
+        let entry = active.events.iter_mut().find(|event| event.seq == seq);
+        let entry = entry.expect("host 12's entry");
+        entry.kind = EventKind::Ended;
+        entry.instance = entry
+            .instance
+            .or(Some(crate::failover::takeover::tests::instance_of(host(
+                12,
+            ))));
+        let era = entry.era;
+        active.push(EventKind::Detach, host(12), era).unwrap();
+        let active = &scene.shards[0].active;
+        assert_eq!(
+            active.live(host(12)),
+            None,
+            "the fence ended host 12's attach"
+        );
+        assert!(
+            active.deposed(host(12)).is_some(),
+            "the fence's mark stands"
+        );
+        scene.plan()
+    };
+    let held = fenced(true);
+    assert!(
+        guarded(&held),
+        "the deposed predecessor's device hold keeps the guard, and the plan reserves no standby for the held \
+         successor: {:?}",
+        held.steps
+    );
+    assert!(
+        !reserves(&fenced(false)).is_empty(),
+        "a deposed predecessor with no device hold leaves the guard off"
+    );
+}
+
 /// With a serving owner, a slot host that reports the device-failure hold on the shard's active volume retains its
 /// slot and counts as one in-flight unit. The hold blocks `Attach` in `Recorded` and `Designate` in `Enrolled`.
 #[test]

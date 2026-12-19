@@ -5,6 +5,7 @@ pub(crate) mod deploy;
 mod detach_guard;
 pub(crate) mod directory;
 mod evidence;
+mod fence_steps;
 mod fresh_first;
 mod held;
 mod loss;

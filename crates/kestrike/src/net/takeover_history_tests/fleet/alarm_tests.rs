@@ -794,7 +794,12 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
     let unrecorded = planted_set(config, Plant::HeldNoRecovery, hosts::FAULTED);
     assert_eq!(unrecorded, "missing [\"hold-device\"] extra []");
     let listed = planted_set(config, Plant::LostListedHealthy, hosts::FAULTED);
-    assert_eq!(listed, "missing [\"volume-lost\"] extra []");
+    assert_eq!(
+        listed, "missing [\"volume-lost\"] extra [\"shard-silent\"]",
+        "the zone lists the lost volume healthy, so the loop replaces nothing: behind the takeover fence's End, \
+         Detach and mark of H3, H0's takeover holds on the lost device for the rest of the run, and s3 has no live \
+         owner past six statuses"
+    );
 }
 
 /// The correlated loss fires its stated set: s3's volume is lost while s4's reads impaired, so the zone loop holds

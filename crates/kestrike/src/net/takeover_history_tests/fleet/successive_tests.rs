@@ -908,9 +908,44 @@ pub(super) fn third_host_on(root: u64) {
     assert_eq!(warm(&report), [H5, third]);
     let all = of_shard(&report);
     assert!(
-        all.iter().all(|of| of.takeover && served(of).is_some()),
+        all.iter()
+            .all(|of| of.takeover && (of.host == H5 || of.host == third)),
         "{all:?}"
     );
+    let serving: Vec<u64> = (all.iter())
+        .filter(|of| served(of).is_some())
+        .map(|of| of.host)
+        .collect();
+    assert_eq!(serving, [H5, third], "{all:?}");
+    let marked = |predecessor: u64| {
+        (report.recon.outcomes.iter())
+            .find(|row| {
+                use crate::failover::zone_loop::plan::Step;
+                let fenced = matches!(row.step, Step::ReleaseAttach { shard, host } if (shard.get(), host.get()) == (SHARD, predecessor));
+                fenced && row.advanced()
+            })
+            .map(|row| row.round)
+            .expect("the fence's mark of the predecessor's entry on s2")
+    };
+    for (predecessor, successor) in [(H0, H5), (H5, third)] {
+        let marked = marked(predecessor);
+        let of_successor: Vec<&Incarnation> = (all.iter().copied())
+            .filter(|of| of.host == successor)
+            .collect();
+        let (taken, waited) = of_successor
+            .split_last()
+            .expect("the successor's takeovers");
+        assert!(
+            !waited.is_empty()
+                && waited.iter().all(|of| {
+                    of.round <= marked && matches!(of.ending, Ending::Refused { .. })
+                })
+                && served(taken).is_some()
+                && taken.round > marked,
+            "host {successor}'s takeovers of s2 end with no tenure while its step 1 waits for the fence's mark of host \
+             {predecessor}'s entry at round {marked}, and the takeover after the mark serves: {of_successor:?}"
+        );
+    }
     let owners: Vec<u64> = owners(&report).iter().map(|(owner, _)| *owner).collect();
     let mut changes = owners.clone();
     changes.dedup();
@@ -3614,9 +3649,9 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         let incarnations = hollow.degraded.restarts.incarnations.iter_mut();
         let taken = incarnations
             .into_iter()
-            .filter(|of| of.shard == SHARD && of.takeover)
+            .filter(|of| of.shard == SHARD && of.takeover && served(of).is_some())
             .nth(at)
-            .expect("a takeover of s2");
+            .expect("a serving takeover of s2, behind H5's takeovers stopped while its step 1 waits for the fence's mark of H0's entry");
         taken.commands.clear();
         taken.returned = None;
         for (key, sent) in &mut taken.sent {
@@ -3645,8 +3680,8 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
     let crashed = third.hosts.fired[1].expect("the crash of H5");
     let mut late = third.clone();
     let mut takeovers = late.degraded.restarts.incarnations.iter_mut();
-    let first = takeovers.find(|of| of.shard == SHARD && of.takeover);
-    let first = first.expect("H5's takeover of s2");
+    let first = takeovers.find(|of| of.shard == SHARD && of.takeover && served(of).is_some());
+    let first = first.expect("H5's serving takeover of s2, behind its takeovers stopped while its step 1 waits for the fence's mark of H0's entry");
     assert!(first.round <= crashed);
     first.round = crashed + 1;
     assert_eq!(unrun(&late), Some(hosts::THIRD_HOST));

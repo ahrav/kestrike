@@ -29,8 +29,29 @@ pub(crate) const ROUNDS: usize = 16;
 pub(crate) const FIRST_ROUND: u64 = 100;
 pub(crate) const SPAN_ROUNDS: u64 = 400;
 pub(crate) const LOSS_ROUNDS: u64 = 120;
-pub(crate) const SLOTS_PER_HOST: usize = 10;
-pub(crate) const RERUN_SLOTS: usize = 2;
+pub(crate) const SLOTS_PER_HOST: usize = 12;
+pub(crate) const RERUN_SLOTS: usize = 4;
+const _: () = assert!(
+    RERUN_SLOTS >= most_owned(&Placing::LARGE),
+    "while a nominated standby waits for the zone loop's mark, each tenure of the owner whose attach the loop ended reruns and parks on a tenure slot of its own, so the slots held out of the draw cover the shards a host owns at boot"
+);
+
+const fn most_owned(layout: &[(usize, usize)]) -> usize {
+    let (mut most, mut i) = (0, 0);
+    while i < layout.len() {
+        let (mut owned, mut j) = (0, 0);
+        while j < layout.len() {
+            owned += (layout[j].0 == layout[i].0) as usize;
+            j += 1;
+        }
+        if owned > most {
+            most = owned;
+        }
+        i += 1;
+    }
+    most
+}
+
 /// The rounds a drawn window of device errors lasts.
 pub(crate) const ERROR_ROUNDS: u64 = 8;
 /// The rounds a drawn link drop or delay lasts.

@@ -475,21 +475,34 @@ pub const NAME_GUARD: &str =
     "HOSTS.contains(h), h != rec.owner, rec.standby != h, live(h), paired(attachKey(h)),";
 pub const NO_END: Replacement = (ENDABLE, "val endable = false");
 pub const STALE_REGISTER: [Replacement; 2] = [
-    ("rc' = if (liveKey(q.key)) withRegister(q.key) else rc,", "rc' = withRegister(q.key),"),
-    ("fencing' = if (liveKey(q.key)) fencing.union(Set(p)) else fencing", "fencing' = fencing.union(Set(p))"),
+    (
+        "rc' = if (liveKey(q.key)) withRegister(q.key) else rc,",
+        "rc' = withRegister(q.key),",
+    ),
+    (
+        "fencing' = if (liveKey(q.key)) fencing.union(Set(p)) else fencing",
+        "fencing' = fencing.union(Set(p))",
+    ),
 ];
 pub const UNFENCED: [Replacement; 1] = [(
     "def deposed(h: str): bool = newest(h) > 0 and",
     "def deposed(h: str): bool = true or newest(h) > 0 and",
 )];
 pub fn stale_register() -> Vec<(String, String)> {
-    STALE_REGISTER.iter().map(|&(old, new)| (old.into(), new.into())).collect()
+    STALE_REGISTER
+        .iter()
+        .map(|&(old, new)| (old.into(), new.into()))
+        .collect()
 }
 pub fn unfenced() -> Vec<(String, String)> {
-    UNFENCED.iter().map(|&(old, new)| (old.into(), new.into())).collect()
+    UNFENCED
+        .iter()
+        .map(|&(old, new)| (old.into(), new.into()))
+        .collect()
 }
 pub const FENCEABLE: &str = "def fenceable: bool = rec.e > 0 and";
-pub const FENCEABLE_STANDBY: &str = "live(rec.standby) and paired(attachKey(rec.standby))\n    and not(";
+pub const FENCEABLE_STANDBY: &str =
+    "live(rec.standby) and paired(attachKey(rec.standby))\n    and not(";
 pub const NO_FENCE: Replacement = (FENCEABLE, "def fenceable: bool = false and rec.e > 0 and");
 pub static REFUSES_ENDED_HOLDER: LazyLock<Replacement> = LazyLock::new(|| {
     let refuses = format!("{TAKEOVER_HOLDER} and not(endedKey(holder))");

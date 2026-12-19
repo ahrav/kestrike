@@ -31,6 +31,11 @@
 //!   shows the entry's instance, and the attach and detach steps drop it when their own listing of the volume shows
 //!   the instance; a release later in that call waits `Moved`, and the next qualifying absence starts the pair
 //!   again. A failed listing leaves the kept listing in place.
+//! - ATTACH-OUTSIDE-DESIRED-STATE at the owner's release step: the mark's two listings hold only instances that an
+//!   attach or ended entry of the surveyed volume record binds, as `Reconciler::mark_deposed` asks of them, an
+//!   entry that binds none taking the instance the directory lists for its host. A survey listing or a listing
+//!   of the step's own call that shows any other instance drops the entry's kept listing and alarms `Foreign`,
+//!   as the loss flip's fence does, and the pair starts again once the instance is gone.
 //!
 //! The loop keeps request times and listings in process memory. It drops a listing when its shard reads another active
 //! volume or leaves the directory.
@@ -40,7 +45,7 @@ use std::collections::BTreeMap;
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
 use crate::failover::loss::Phase;
 use crate::failover::reconcile::{
-    Deposition, Displacement, Listing, ReconcileError, Settle, StandbyGate,
+    Deposition, Displacement, Listing, ReconcileError, Settle, StandbyGate, admits,
     bound as bound_instance, end_binds,
 };
 use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId, VolumeRecord};
@@ -487,6 +492,22 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if fresh.clone().any(|id| InstanceId::new(id).is_none()) {
             return (self.fencing(tick, owner, entry, Reason::Unlisted), None);
         }
+        // The directory's instance of each zone host, which binds an entry that binds none. The rule is the
+        // owner's alone, so a release of any other host reads no row.
+        let directory = tick.view.directory.zone_hosts().filter(|_| owner);
+        let peers: Vec<Peer> = directory
+            .map(|entry| Peer {
+                host: entry.host,
+                instance: entry.instance,
+            })
+            .collect();
+        let unrecorded = |id: &String| {
+            InstanceId::new(id).is_some_and(|listed| !admits(&records.active, &peers, listed))
+        };
+        if owner && ids.iter().chain(fresh).any(unrecorded) {
+            self.clean.remove(&(volume, seq));
+            return (Verdict::Alarm(Reason::Foreign), None);
+        }
         let Some(kept) = self.clean.get(&(volume, seq)) else {
             let kept = Kept {
                 shard,
@@ -505,7 +526,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 gate,
                 &record,
                 (seq, instance),
-                (at, ids),
+                (at, ids, &peers),
                 (requested, budget),
             );
         }
@@ -588,7 +609,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         record: &ShardRecord,
         (seq, instance): (u32, InstanceId),
-        (at, ids): (u64, &[String]),
+        (at, ids, peers): (u64, &[String], &[Peer]),
         (requested, budget): (u64, &mut Budget),
     ) -> (Verdict, Option<Reclaim>) {
         let volume = record.active;
@@ -617,7 +638,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             requested,
             settle: self.bounds.config().detach_settle_us,
         };
-        match (self.reconciler).mark_deposed(gate, &witness, &listings, timing) {
+        match (self.reconciler).mark_deposed(gate, &witness, peers, &listings, timing) {
             Ok(()) => {
                 self.clean.remove(&(volume, seq));
                 self.deposing.remove(&(volume, seq));
