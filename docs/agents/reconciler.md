@@ -478,8 +478,11 @@ names each volume in one form, the test behind `complete.volumes` of a tick
 (`one_form` in `crates/kestrike/src/failover/zone_loop/observe.rs`). A
 listing names a volume in one form when every row it holds for the volume
 states the same state and status, the same attachment entries in any order,
-the same capacity and the same layout; rows that repeat one form count as
-one volume, and two rows that differ name the volume in two forms. `<k>` is
+the same capacity and the same layout. An attachment entry is the
+`instanceId` text of one attachment record of the volume and nothing else of
+the record: its state, device and time are no part of the entry. Rows that
+repeat one form count as one volume, and two rows that differ name the
+volume in two forms. `<k>` is
 the number of consecutive complete observations of state `error` with a
 status value that the loop needs ahead of `Lost`, `loss_run` of the
 `loss_ticks` the command loaded
