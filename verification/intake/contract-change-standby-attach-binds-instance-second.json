@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standby-attach-binds-instance-second",
+  "kind": "contract-change",
+  "changed": "The invariant of standby-attach-binds-instance states Reconciler::record_standby's retry over the host's live entry bound to the same instance as a shard write-back. The record had that retry write nothing and return its witness from reads alone, so the witness of a call whose write-back got no reply carried no move of the shard version. The retry now writes no entry, writes the shard record back at the version it read and rechecks serving before it returns the witness (failover/reconcile.rs, Reconciler::confirm_standby), under the test-only StandbyGate.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-attach-binds-instance",
+    "reason": "The invariant states the change in the clause \"a retry over the host's live entry bound to the same instance writes no entry, writes the shard record back at the version it read (SHARD-BARRIER) and returns the witness behind that write-back\". failover::reconcile_tests::a_binder_retry_behind_a_lost_write_back_moves_the_shard_version_ahead_of_a_parked_flip asserts the retry's witness, its one shard commit and the parked flip's lost condition, and fails at the retry that wrote nothing."
+  }
+}

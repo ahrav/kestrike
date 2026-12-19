@@ -232,20 +232,22 @@ module standbys {
   /// record names that volume active, and another owner at `E > 0`.
   pure def tenured(p: Proc): bool = p.rec.g == p.vgen and p.rec.owner != p.h and p.rec.e > 0
   /// The checks of `record_standby` before its write: a shard record that fails STANDBY-TENURE and a volume record
-  /// that admits no new attach refuse, both the code's `Conflict`. The attach record starts only for a host with no
-  /// live attach, so the code's witness of an existing attach is outside the model.
+  /// that admits no new attach refuse, both the code's `Conflict`. A retry whose volume read shows the host's attach
+  /// live skips the volume write and goes on to the shard write-back, as the code's retry over its recorded entry does.
   pure def recordChecks(p: Proc): Proc =
     if (not(tenured(p))) ended(p, "notServing")
+    else if (p.live) {...p, pc: p.pc + 1}
     else if (not(p.open)) ended(p, "attachClosed")
     else p
   /// The checks of `enroll_standby` before its write: `Tenure`, then `Enrollment(Unattached)` for a host whose
   /// attach the volume record does not show live. An end that lands on the owner leaves such a host: the owner keeps
-  /// its attachment, and a later takeover leaves it a host with a completed attach and no live attach. The
-  /// enrollment starts only once the host's attach completed and while it has no pair, so the code's return of an
-  /// enrolled pair is outside the model.
+  /// its attachment, and a later takeover leaves it a host with a completed attach and no live attach. A retry whose
+  /// volume read shows the host's pair enrolled skips the volume write and goes on to the shard write-back, as the
+  /// code's retry over its enrolled pair does.
   pure def enrollChecks(p: Proc): Proc =
     if (not(tenured(p))) ended(p, "tenure")
     else if (not(p.live)) ended(p, "unattached")
+    else if (p.enrolled) {...p, pc: p.pc + 1}
     else p
   /// The shard write-back after an attach record's or an enrollment's write, an exact-version write at the shard
   /// version the operation read: the operation returns where it commits, and refuses as STANDBY-TENURE does where
@@ -425,8 +427,10 @@ module standbys {
   /// shard `s` for host `h` that the reconciler's evidence does not hold lost, a release of shard `s`, the designation
   /// of the slot the reconciler holds, the attach record of that slot for a host with no live attach while the census,
   /// read in this step, lists the slot and no release's decided drop of it is unsent or held, or host `h`'s enrollment
-  /// on shard `s` once its attach completed and while it has no pair. The loop's candidate filter excludes a host that
-  /// gains a role at the host role limit, with no request, over the census this step's read returns.
+  /// on shard `s` once its attach completed and while it has no pair. An attach record of a host whose attach a record
+  /// wrote, and an enrollment of such a host with its pair enrolled, start as retries. The loop's candidate filter
+  /// excludes a host that gains a role at the host role limit, with no request, over the census this step's read
+  /// returns.
   action begin(r: int, op: str, s: int, h: int): bool = {
     val p = procs.get(r)
     val started = {...IDLE, op: op, s: s, h: if (op == "release") 0 else h,
@@ -440,8 +444,9 @@ module standbys {
       op == "designate" implies (p.ss == s and p.slot.host == h),
       op == "record" implies (p.ss == s and p.slot.host == h and e == p.slot),
       op == "record" implies not(dropping(st, procs, s, p.slot)),
-      op == "record" implies not(st.volumes.get(s).live.contains(h)),
-      op == "enroll" implies (st.attached.contains((s, h)) and not(st.volumes.get(s).enrolled.contains(h))),
+      op == "record" implies (not(st.volumes.get(s).live.contains(h)) or st.recorded.contains((s, h))),
+      op == "enroll" implies ((st.attached.contains((s, h)) and not(st.volumes.get(s).enrolled.contains(h)))
+        or (st.attached.contains((s, h)) and st.recorded.contains((s, h)))),
       st' = st, en' = refusedClosed(en, after), procs' = procs.set(r, settled(after)),
       ev' = event(if (excluded) "plan" else "read", if (excluded) "" else keyOf(started), r, started, after.res, "")
     }

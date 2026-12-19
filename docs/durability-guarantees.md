@@ -6,7 +6,7 @@ and a published checkpoint keep across a crash, a host loss and a planned handof
 recorded removal, the losses with their recorded causes, the eligible membership, five recovery events and
 the limit of a tenure's captures. A row restates what its cited places say and decides nothing: it adds no
 promise that the places do not make.
-The cited places were read at commit `a73f6c1373601927902bfb386286198f2488ef09`, for the device kind `ebs`.
+The cited places were read at commit `be30f64eb34cd5c1df511b3daa3e421bcfbcdaf6`, for the device kind `ebs`.
 One change adds this record, `docs/storage-assumptions.md` and the section of decisions that names them, so a
 citation of one of the three resolves in the tree that holds the citing text, and every other place resolves
 at the commit above. `bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
@@ -60,7 +60,7 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   "HOST-LOSS-KEEPS-VOLUME: no exit authorizes a replacement. [`Exit::Retire`] alone carries a flip request,"
   "which no automatic step serves"). The shard's active volume changes by a flip of the reconciler, and the
   reconciler has two (`crates/kestrike/src/failover/reconcile.rs`, the module's documentation:
-  "removal; the gated generation flips: the flip to a replacement after actual volume loss ([`Reconciler::flip`])"
+  "removal; the gated generation flips: the flip to a replacement after actual volume loss (`Reconciler::flip`)"
   "and the flip that serves a host's retirement request under an operator's release ([`Reconciler::flip_for`]);").
   The first is the loss route. The reconciler names a replacement volume only on the control plane's evidence
   of the loss (`crates/kestrike/src/failover/loss.rs`, the module's documentation:
@@ -71,7 +71,7 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   caller: the caller invokes the flip only under the replacement receipt started on that loss. The gate
   authorizes the call and does not establish the loss, and the flip itself checks the tenure, the spare and
   the hold (`crates/kestrike/src/failover/reconcile.rs`, the documentation of `StandbyGate`:
-  "[`Reconciler::flip`] activates a replacement after actual volume loss. Its caller invokes it only under the"
+  "`Reconciler::flip` activates a replacement after actual volume loss. Its caller invokes it only under the"
   "replacement receipt started on that loss: the gate authorizes the step, and the receipt records the loss"
   decision; `Reconciler::flip`:
   "hold the replacement receipt started on that loss; this step checks the tenure, the spare and the hold.").
@@ -874,7 +874,8 @@ decision; the later wording of the close clause does not move it. At the end of 
 admission closed under the gate, `reusable` in `crates/kestrike/src/storage/recovery/durable.rs` admitted a
 retired slot at any position exactly when it held no rights; on 2026-12-16 the base branch took the close
 clause that EXCLUSION-BEFORE-REUSE quotes from `crates/kestrike/src/storage/recovery/mod.rs` and later reached
-`399ab7e0`, `d0e27e47` and `a73f6c1373601927902bfb386286198f2488ef09`, the commit both records cite. Under the provisional
+`399ab7e0`, `d0e27e47`, `a73f6c1373601927902bfb386286198f2488ef09` and
+`be30f64eb34cd5c1df511b3daa3e421bcfbcdaf6`, the commit both records cite. Under the provisional
 decision, the completed, undamaged handoff load is compared with the withdrawal membership less live-only
 bindings, versions excluded by fenced coverage, and permanently expired pairs. For expiry, the stored deadline
 must be at or below the earliest bound, reduced by one second to a floor of zero on a stepped scale.
@@ -1011,7 +1012,7 @@ object's absence is accounted to it.
   "The pure checkpoint-slot placement check, which refuses a capture before any unit is submitted when every slot is unavailable or the entry count exceeds `N_max`.").
   One refusal covers three causes, and the limit is the third
   (`crates/kestrike/src/storage/recovery/capture.rs`, `CaptureError::NoFreeCheckpointSlot`:
-  "a stage holds the reservation, the layout fails its" "floor, or every slot is possibly named or quarantined.").
+  "a stage holds the reservation, the layout" "fails its floor, or every slot is possibly named or quarantined.").
   The duties count the refused start and report it to the roll, the owner-raised same-host restart at a
   tenure bound (`crates/kestrike/src/host/duties_capture.rs`, `Duties::captures`:
   "`refused` counts refused starts"; `bound_refused`:

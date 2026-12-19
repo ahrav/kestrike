@@ -51,7 +51,9 @@ use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::poll::Holder;
-use crate::failover::reconcile::{StandbyGate, enroll_standby, records_admit_standby};
+use crate::failover::reconcile::{
+    StandbyGate, StandbyRefusal, enroll_standby, records_admit_standby,
+};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::Host;
 use crate::failover::records::{
@@ -798,9 +800,10 @@ where
         cell: status,
         last: Cell::new(None),
     };
+    let unsettled = Cell::new(false);
     let unenrolled = |volume: &VolumeRecord, shard: &ShardRecord| {
         volume.live(holder.host).is_some()
-            && volume.enrolled(holder.host).is_none()
+            && (volume.enrolled(holder.host).is_none() || unsettled.get())
             && records_admit_standby(shard, volume, holder.host)
     };
     // A witness that arrives within a view period ends the period, so the role read and the takeover follow while
@@ -840,8 +843,10 @@ where
                 if unenrolled(&volume, &shard) =>
             {
                 // A refusal keeps the wait. The call may have committed its enrollment or withdrawn the client, so
-                // the next view period's role read decides whether the arm calls again, waits or ends.
-                let _ = enroll_standby(
+                // the next view period's role read determines whether `stand_by` retries `enroll_standby`, keeps
+                // waiting, or exits. While `unsettled` is true, `stand_by` can retry `enroll_standby` even if
+                // `volume` already lists `holder.host` as enrolled.
+                let enrolled = enroll_standby(
                     standby,
                     inputs.shard(),
                     &holder,
@@ -849,6 +854,11 @@ where
                     client,
                     &mut persist,
                 );
+                match enrolled {
+                    Err(StandbyRefusal::Write(_)) => unsettled.set(true),
+                    Err(StandbyRefusal::Records(_)) => {}
+                    Ok(_) | Err(_) => unsettled.set(false),
+                }
                 None
             }
             Ok((Role::Unnamed, ..)) => None,
