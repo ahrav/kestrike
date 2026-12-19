@@ -1,7 +1,8 @@
 //! Replay compares each case directory with the recorded file inventory.
 
 use std::os::unix::fs::PermissionsExt;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use super::super::super::run::Runner;
 use super::*;
@@ -105,16 +106,78 @@ fn observed_files(directory: &Path, mask: &impl Fn(&str) -> String) -> Object {
     }
     files
 }
-fn signal_when_ready(log: &Path, interrupt: &Interrupt, signal: i32) -> bool {
-    let bound = Instant::now() + Duration::from_secs(4);
-    while Instant::now() < bound {
-        if fs::read_to_string(log).is_ok_and(|found| found.lines().any(|l| l == "signal-ready")) {
-            interrupt.record(signal);
-            return true;
+
+const ABSENT: &str = "the run ended with no ready line in its log";
+const LATE: &str = "the run ended ahead of the waiter's reading of its ready line";
+
+fn signal_at_marker(
+    mut read: impl FnMut() -> std::io::Result<Vec<u8>>,
+    interrupt: &Interrupt,
+    signal: i32,
+    run: &mpsc::Receiver<()>,
+) -> Result<(), String> {
+    let ready = |held: Vec<u8>| {
+        held.split_inclusive(|&byte| byte == b'\n')
+            .any(|line| line == b"signal-ready\n")
+    };
+    loop {
+        let ended = run.try_recv() != Err(mpsc::TryRecvError::Empty);
+        let held = match read().map(ready) {
+            Ok(held) => held,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(format!("the log is no readable marker: {error}")),
+        };
+        match (held, ended) {
+            (true, false) => {
+                interrupt.record(signal);
+                return Ok(());
+            }
+            (true, true) => return Err(LATE.into()),
+            (false, true) => return Err(ABSENT.into()),
+            (false, false) => {
+                let _ = run.recv_timeout(Duration::from_millis(2));
+            }
         }
-        std::thread::sleep(Duration::from_millis(2));
     }
-    false
+}
+
+pub(super) fn signal_of(probe: &str) -> Option<i32> {
+    match probe {
+        "signal-TERM" => Some(libc::SIGTERM),
+        "signal-INT" => Some(libc::SIGINT),
+        _ => None,
+    }
+}
+
+const WAITER: Duration = Duration::from_secs(30);
+
+pub(super) fn signaled_at_marker<T>(
+    log: &Path,
+    interrupt: &Arc<Interrupt>,
+    signal: Option<i32>,
+    call: impl FnOnce() -> T,
+) -> (T, Result<(), String>) {
+    let (running, run) = mpsc::channel::<()>();
+    let waiter = signal.map(|signal| {
+        let (gives, given) = mpsc::channel();
+        let (log, interrupt) = (log.to_owned(), Arc::clone(interrupt));
+        std::thread::spawn(move || {
+            let read = || crate::process_support::marker(&log);
+            gives.send(signal_at_marker(read, &interrupt, signal, &run))
+        });
+        given
+    });
+    let returned = call();
+    drop(running);
+    let signaled = waiter.map_or(Ok(()), |given| match given.recv_timeout(WAITER) {
+        Ok(signaled) => signaled,
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
+            "the waiter did not end {} s behind its run's end",
+            WAITER.as_secs()
+        )),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err("the waiter ended with no answer".into()),
+    });
+    (returned, signaled)
 }
 
 fn actual(
@@ -134,7 +197,7 @@ fn actual(
     }
     let binary = root.0.join("quint 'stub");
     let env = fixture(row, document, &root.0);
-    let interrupt = Interrupt::new();
+    let interrupt = Arc::new(Interrupt::new());
     let mut stdout = Vec::new();
     let probe = text(row.get("probe").unwrap());
     let source = top.join("quint");
@@ -143,40 +206,24 @@ fn actual(
     let loaded = substitute.as_ref().unwrap_or(loaded);
     let fault = text(row.get("fault").unwrap());
     let source = dispatch_fixture::fault_source(&case, fault, top, &root.0).unwrap_or(source);
-    let mut runner = Runner::new(&env, &interrupt, &mut stdout).with_bounds(
-        if probe == "deadline" { 1 } else { 10 },
-        Duration::from_secs(1),
-    );
-    let run_case: &mut RunCase<'_> = &mut |loaded, case, source, output, quint, workers| {
-        runner.run_case(loaded, case, source, output, quint, workers)
-    };
+    let signal = signal_of(probe);
+    let seconds = if signal.is_some() { 600 } else { 10 };
+    let mut runner =
+        Runner::new(&env, &interrupt, &mut stdout).with_bounds(seconds, Duration::from_secs(1));
     let log = directory.join("quint.log");
-    let end = std::thread::scope(|scope| {
-        let waiter = match probe {
-            "signal-TERM" => Some(libc::SIGTERM),
-            "signal-INT" => Some(libc::SIGINT),
-            _ => None,
-        }
-        .map(|signal| {
-            let (log, interrupt) = (&log, &interrupt);
-            scope.spawn(move || signal_when_ready(log, interrupt, signal))
-        });
-        let end = run_case(
+    let (end, signaled) = signaled_at_marker(&log, &interrupt, signal, || {
+        runner.run_case(
             loaded,
             &case,
             &source,
             &output,
             binary.as_os_str(),
             &2u64.into(),
-        );
-        if let Some(waiter) = waiter {
-            assert!(
-                waiter.join().unwrap(),
-                "the command reached its signal marker"
-            );
-        }
-        end
+        )
     });
+    if let Err(reason) = signaled {
+        panic!("{}: {reason}: {end:?}", text(row.get("label").unwrap()));
+    }
     let mask = |content: &str| mask(content, &root.0, top);
     let made = directory.exists();
     let mut files = if made {
@@ -312,4 +359,109 @@ fn live_case_replay_rejects_a_changed_child_status() {
         Err("result differs".into())
     );
     compare_evidence(&row, actual).unwrap();
+}
+
+#[test]
+fn a_signal_is_recorded_at_the_ready_line_and_none_once_the_run_has_ended() {
+    let scratch = Scratch::new("quint-run-live-marker");
+    let log = scratch.0.join("quint.log");
+    let ended = || {
+        let (running, run) = mpsc::channel::<()>();
+        drop(running);
+        run
+    };
+    let quiet = Interrupt::new();
+    let waited = |run: &mpsc::Receiver<()>| {
+        let reads = std::cell::Cell::new(0_u32);
+        let read = || {
+            let read = reads.replace(reads.get() + 1);
+            assert_eq!(read, 0, "an ended run gets one reading of its log");
+            crate::process_support::marker(&log)
+        };
+        signal_at_marker(read, &quiet, libc::SIGTERM, run)
+    };
+    let absent = Err(ABSENT.to_owned());
+    assert_eq!(waited(&ended()), absent, "no log stands");
+    fs::write(&log, "probe=signal-ready\nsignal-ready and more\n").unwrap();
+    assert_eq!(waited(&ended()), absent, "no line equals the marker");
+    fs::write(&log, "arg=session.qnt\nsignal-ready").unwrap();
+    assert_eq!(
+        waited(&ended()),
+        absent,
+        "an unterminated marker is no line"
+    );
+    fs::write(&log, "arg=session.qnt\nsignal-ready\n").unwrap();
+    let late = Err(LATE.to_owned());
+    assert_eq!(waited(&ended()), late, "a line read behind the run's end");
+    let (running, run) = mpsc::channel::<()>();
+    let mut running = Some(running);
+    let mut reads = ["arg=session.qnt\n", "arg=session.qnt\nsignal-ready\n"].into_iter();
+    let read = || {
+        running.take();
+        Ok(reads.next().expect("two readings").as_bytes().to_vec())
+    };
+    let missed = signal_at_marker(read, &quiet, libc::SIGTERM, &run);
+    assert_eq!(
+        missed, late,
+        "a run that ends at a miss, with the line behind it"
+    );
+    fs::remove_file(&log).unwrap();
+    fs::create_dir(&log).unwrap();
+    let unread = waited(&ended()).expect_err("a directory is no marker");
+    assert!(
+        unread.starts_with("the log is no readable marker: "),
+        "{unread}"
+    );
+    assert_eq!(quiet.recorded(), None);
+    let interrupt = Interrupt::new();
+    let (running, run) = mpsc::channel::<()>();
+    let mut reads = [
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+        Ok(b"arg=session.qnt\n".to_vec()),
+        Ok(b"arg=session.qnt\nsignal-ready".to_vec()),
+        Ok(b"arg=session.qnt\nsignal-ready\n".to_vec()),
+    ]
+    .into_iter();
+    let read = || {
+        reads
+            .next()
+            .expect("the waiter reads no log behind the line")
+    };
+    let signaled = signal_at_marker(read, &interrupt, libc::SIGINT, &run);
+    assert_eq!(signaled, Ok(()), "the wait lasts while its run is running");
+    assert_eq!(reads.len(), 0, "each reading ahead of the line is a miss");
+    assert_eq!(interrupt.recorded(), Some(libc::SIGINT));
+    drop(running);
+}
+
+#[test]
+fn a_row_s_wait_records_a_line_written_in_its_run_and_ends_at_the_run_s_end() {
+    use crate::gameday::test_support::within_deadline;
+
+    let scratch = Scratch::new("quint-run-live-wait");
+    let log = scratch.0.join("quint.log");
+    let written = log.clone();
+    let (signaled, recorded) = within_deadline("a run that writes its ready line", move || {
+        let interrupt = Arc::new(Interrupt::new());
+        let ((), signaled) = signaled_at_marker(&written, &interrupt, Some(libc::SIGINT), || {
+            fs::write(&written, "arg=session.qnt\nsignal-ready\n").unwrap();
+            let bound = std::time::Instant::now() + Duration::from_secs(20);
+            while interrupt.recorded().is_none() && std::time::Instant::now() < bound {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        (signaled, interrupt.recorded())
+    });
+    assert_eq!(signaled, Ok(()), "a line written in the run is read");
+    assert_eq!(recorded, Some(libc::SIGINT));
+    fs::remove_file(&log).unwrap();
+    let (ended, plain, recorded) = within_deadline("a run with no ready line", move || {
+        let interrupt = Arc::new(Interrupt::new());
+        let ended = signaled_at_marker(&log, &interrupt, Some(libc::SIGTERM), || 7);
+        let plain = signaled_at_marker(&log, &interrupt, None, || 8);
+        (ended, plain, interrupt.recorded())
+    });
+    assert_eq!(ended, (7, Err(ABSENT.to_owned())));
+    assert_eq!(plain, (8, Ok(())));
+    assert_eq!(recorded, None);
 }

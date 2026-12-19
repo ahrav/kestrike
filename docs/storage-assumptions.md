@@ -4,10 +4,12 @@ This record holds each storage assumption that a claim about recovery or about a
 one row a name. After the rows stand the forms of a preempt with the open items on END, the supplies S1 to S4
 and the deployment assumption. A row restates what its cited places say and decides nothing: it adds no
 promise that the places do not make. The cited places were read at commit
-`399ab7e0aeaf7f3ef0cbe5ae0a84754e452f64ac`, for the device kind `ebs`. One change adds this record,
+`a73f6c1373601927902bfb386286198f2488ef09`, for the device kind `ebs`. One change adds this record,
 `docs/durability-guarantees.md` and the section of decisions that names them, so a citation of one of the three
-resolves in the tree that holds the citing text, and every other place resolves at the commit above, except
-that a row which names the commit it was read at resolves at the commit it names. The guarantees that rest on
+resolves in the tree that holds the citing text, and every other place resolves at the commit above.
+`bash scripts/tool.sh record-places pinned` holds each quotation of this record and of
+`docs/durability-guarantees.md` to that rule, and `bash scripts/tool.sh record-places moved` reports each
+quotation that stands on no line of its path in the working tree. The guarantees that rest on
 these rows stand in `docs/durability-guarantees.md`. The decisions that name both records stand in
 `docs/DECISIONS.md` under the heading "Checkpoint and recovery correctness".
 
@@ -26,11 +28,14 @@ claim that rests on EXPIRY-CLOCK rests on them.
   rows take a name in the repository's form, because the repository states the assumption and gives it no
   name: STORE-CONTRACT, SAME-VOLUME, PUBLISH-INTERVAL, STOPPED-ENDS-LANDING and DEPLOYED-COMPOSITION.
 - **Stating places.** A place is a path, a named item and a few of its words in quotation marks. A search of
-  the path for the quoted words finds the place. A quotation never runs past the end of its source line, so
+  the path for the quoted words finds the place. A quotation belongs to the path named last before it in its
+  section. No quotation follows this record's own path: its own line would hold its words, and the tool
+  `record-places` reports one as a fault. A quotation never runs past the end of its source line, so
   two quotations side by side, with only a space between them, are consecutive lines of one passage. Every
-  word outside quotation marks is this record's restatement. No row holds a line number, and no check pins a
-  row to its place, so a reader checks a row by its quoted words, where the head of this record says a
-  citation resolves.
+  word outside quotation marks is this record's restatement. No row holds a line number. The tool
+  `record-places` makes the search for every quotation, where the head of this record says a
+  citation resolves; it reads the quoted words alone, so whether a row restates its places rightly stays
+  with the reader.
 - **Who establishes it.** The party that the cited places name. Where they name none, the cell reads
   "not stated".
 - **Class.** The class words are `proven`, `bounded check`, `simulation result` and `external assumption`.
@@ -55,7 +60,7 @@ claim that rests on EXPIRY-CLOCK rests on them.
 | ONE-SLOT-COUNT | Every tenure that can write or read a volume's retained history runs one effective pool slot count, and that count is at most the volume layout's entry cap. | `crates/kestrike/src/storage/recovery/suffix.rs`, the module's documentation: "ONE-SLOT-COUNT, the deployment's obligation, on which the bound of an inheriting tenure rests". | The deployment. The same place says: "No code enforces either half". | `external assumption` |
 | PUBLISH-INTERVAL | The caller of `publish` keeps every attach, restored install and load commit of the storage from running between its read of the capture epoch and the settlement of the Publish's write. A write of unknown outcome stays unsettled past the call's return, so the interval stays open until the acknowledged success of a later own exact-version write of the shard record settles it. | `crates/kestrike/src/storage/checkpoint.rs`, the documentation of `publish`: "The caller keeps every attach, restored install and load commit of that" "storage from running between that read and the settlement of this Publish's write: the store's acknowledged" "outcome for it, or the acknowledged success of a later own exact-version write, after which it cannot commit. A" "write whose outcome is unknown stays unsettled when this call returns"; a replacement inside the interval lets "the write name a cut taken before the replacement, so the checkpoint may omit live members". The module's documentation names the record of those writes: "capture writes, the Publish and Confirm writes on the shard record, and the named-slot reader." | The caller of `publish`. In the owner composition that caller is the capture pass of the duties, which states how it meets the duty (`crates/kestrike/src/host/duties_capture.rs`: no replacement of the "membership runs between that read and the settlement of the Publish's write"). | `external assumption` |
 | STOPPED-ENDS-LANDING | A write without an observed completion may still land until the driver's quiesce reports `Stopped`, and that report is taken as the end of the landing window. | `crates/kestrike/src/storage/device/profile.rs`, the landing rule of the module's documentation: such a write may still land "until the driver's quiesce reports `QuiesceStatus::Stopped`, an assumed" "end of the landing window". The driver seam states another thing of `Stopped`, the end of device access to host memory (`crates/kestrike/src/storage/device/disk.rs`, the guarantee I6 of the trait `Disk`: "No command accepted before the call can access memory again or be reported afterwards"). | "not stated": the place calls the end assumed and names no party. | `external assumption` |
-| DEPLOYED-COMPOSITION | The deployment assumption: a deployed composition equals the composition its evidence ran. The owner composition is built by test builds alone, behind three gates. | The section on the deployment assumption below gives the places: HOST-GATE, STANDBY-GATE and the test-only constructors of `HostGate`, `StandbyGate` and `OperatorRelease`. | The deployment. The equality clause rests on a decision and on no line of code; the section below marks it. | `external assumption` |
+| DEPLOYED-COMPOSITION | The deployment assumption: a deployed composition equals the composition its evidence ran. The owner composition is built behind three gates. Test builds open each of them, and a build under the lab cfg opens two; no manifest, Cargo configuration, workflow or unit file sets that cfg. | The section on the deployment assumption below gives the places: HOST-GATE, STANDBY-GATE and the constructors of `HostGate`, `StandbyGate` and `OperatorRelease`. The decision of 2026-12-18 in `docs/DECISIONS.md` on the gates' constructors stands: it narrows the decision of 2026-12-15 on the owner composition and the decision of 2026-12-16 on HOST-GATE. | The deployment. The equality clause rests on a decision and on no line of code; the section below marks it. | `external assumption` |
 
 ## END as production reaches it
 
@@ -97,7 +102,10 @@ NEW-EXCLUSION is the premise for a command issued behind the fence.
 
 The repository records four open items on these rows. This record names them and adds no consequence. Of the
 three premises, `quint/README.md` says that "The model states these premises and establishes none of them". Of
-the tests that witness the model's outcomes it says that no "test establishes or relies on END". The readiness
+the tests that witness the model's outcomes it says that no
+"test with a takeover preempt establishes or relies on END", and names one exception, the deposed-commands
+history, whose script ends the one write its deposed tenure holds
+("ends it, which supplies END-foreign there and establishes nothing"). The readiness
 gate `end-contract` of `verification/readiness/failover.json` reads `lifted` false; among its conditions, it
 lifts when "retention across host loss stops resting on an unverified provider premise".
 
@@ -183,30 +191,46 @@ decision takes.
 
 ## The deployment assumption
 
-The stating places of DEPLOYED-COMPOSITION are HOST-GATE, STANDBY-GATE and the test-only constructors of
+The stating places of DEPLOYED-COMPOSITION are HOST-GATE, STANDBY-GATE and the constructors of
 `HostGate`, `StandbyGate` and `OperatorRelease`.
 
 - HOST-GATE. `crates/kestrike/src/host/mod.rs`, the module's invariants:
-  "HOST-GATE: every entry point that drives a device or a store write for an owner process takes a [`HostGate`],"
-  "and only test builds construct one, so no production path reaches the composition".
-  `crates/kestrike/src/host/gate.rs`, the module's documentation: "Crate tests can call `HostGate::qualified`".
+  "HOST-GATE: every entry point that drives a device or a store write for an owner process takes a [`HostGate`]."
+  "Test builds construct one, and so does a build under the lab cfg from a qualification, which names the"
+  instance and the volume of an assignment that verified under the key its caller passed, and
+  "No manifest, Cargo configuration, workflow or unit file sets that cfg, so no"
+  "production path reaches the composition."
+  `crates/kestrike/src/host/gate.rs`, the module's documentation: "Crate tests can call `HostGate::qualified`"
+  and "A build under the lab cfg can call `HostGate::lab`".
 - STANDBY-GATE. `crates/kestrike/src/failover/reconcile.rs`, the documentation of `StandbyGate`:
   "STANDBY-GATE: a `StandbyGate` authorizes the automated writes" of the reconciler and the owner's planned
-  transfer, and only crate tests can authorize a
-  "`Reconciler` flip because `StandbyGate` and `OperatorRelease` have test-only constructors". The documentation
+  transfer, and "Only crate tests and a build under"
+  "the lab cfg can authorize a `Reconciler` flip: `StandbyGate` has a test-only constructor and a lab-only one,"
+  "and `OperatorRelease` a test-only constructor alone." The documentation
   of `OperatorRelease` says that its constructor is "restricted to test builds".
 - The constructors. `HostGate::qualified` (`crates/kestrike/src/host/gate.rs`), `StandbyGate::qualified` and
   `OperatorRelease::diagnosed` (`crates/kestrike/src/failover/reconcile.rs`) each stand under `#[cfg(test)]`,
   with the sentence
   "Public visibility makes `#[cfg(test)]` the access boundary for the external `compile_fail` doctest on"
-  the gate's type.
+  the gate's type. `HostGate::serving` stands under `#[cfg(test)]` beside `HostGate::qualified`.
+  `HostGate::lab` (`crates/kestrike/src/host/gate.rs`) and `StandbyGate::lab`
+  (`crates/kestrike/src/failover/reconcile.rs`) each stand under `#[cfg(kestrike_lab)]`, with the sentence
+  "Public visibility makes `#[cfg(kestrike_lab)]` the access boundary:".
 
-The places differ: `crates/kestrike/src/host/mod.rs` says that "only test builds construct one",
-and `crates/kestrike/src/host/gate.rs` says "Crate tests can call `HostGate::qualified`".
+The places differ: `crates/kestrike/src/host/mod.rs` says that
+"Test builds construct one, and so does a build under the lab cfg",
+`crates/kestrike/src/host/gate.rs` says "Crate tests can call `HostGate::qualified`",
+the decision of 2026-12-15 in `docs/DECISIONS.md` that the last paragraph of this section cites says that the
+composition "is built by test builds alone", and the decision of 2026-12-16 there on HOST-GATE says
+"No build outside the crate's tests constructs a gate". The decision of 2026-12-18 in `docs/DECISIONS.md`
+narrows those two and stands. It opens
+"No shipped build constructs a gate: the gates are constructed in the crate's test build and in a lab build under `kestrike_lab`",
+and it names the one place that sets the cfg: "the lab step of the `workspace` lane in `scripts/rust-lane.sh`".
 
 Scope: the composition of the duties, the store lane and the planned exit. `quint/README.md` states the scope
 for the planned handoff ("`Duties::new` and `Client::transfer` take a"
-"`StandbyGate`, which only test builds construct, so the planned handoff runs" in the crate's tests),
+"`StandbyGate`, which only test builds and a lab build under the lab cfg"
+"construct, so on this tree the planned handoff runs" in the crate's tests),
 `docs/runbooks/failover/RB-unknown-write.md` for the owner process ("On this tree only tests call the two, and no"
 production binary runs an owner process), and `docs/DECISIONS.md` for the cold fallback
 ("The production gates stay closed: every caller of `fall_back` is a case of the crate's test build.").
