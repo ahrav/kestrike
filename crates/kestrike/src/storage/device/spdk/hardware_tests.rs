@@ -1263,6 +1263,10 @@ fn injected_read<'a>(
             eprintln!("application expiry after {:?}", start.elapsed());
         }
         table.poll(&mut out);
+        assert!(
+            !out.is_empty() || !table.recorded_loss(),
+            "the table lost its device with the injected read outstanding"
+        );
     }
     eprintln!("terminal after {:?}: {:?}", start.elapsed(), out[0]);
     let end = match &out[0] {

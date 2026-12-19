@@ -153,7 +153,7 @@ pub(crate) fn recorded_identity(binding: &NvmeBinding) -> Result<AcceptedIdentit
 pub(crate) fn identity_matches<T>(
     serial: &[i8],
     model: &[i8],
-    device: Option<(T, (u16, u16))>,
+    pci: Option<(T, (u16, u16))>,
     expected: &AcceptedIdentity,
 ) -> Result<T, IdentityPart> {
     let text =
@@ -166,7 +166,7 @@ pub(crate) fn identity_matches<T>(
     if model.as_deref() != Some(expected.model.as_str()) {
         return Err(IdentityPart::Model { read: model });
     }
-    match device {
+    match pci {
         Some((handle, ids)) if ids == expected.pci => Ok(handle),
         other => Err(IdentityPart::Pci {
             read: other.map(|(_, ids)| ids),
