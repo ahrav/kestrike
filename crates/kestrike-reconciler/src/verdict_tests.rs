@@ -3,6 +3,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
 use kestrike::failover::attachments::Unlisted;
 use kestrike::failover::records::{Layout, VolumeId};
@@ -51,15 +52,23 @@ fn layout() -> Layout {
     }
 }
 
-/// One run over `answer`: the text it wrote, its exit code and the zones its source was called for. A run whose
-/// clock reads calls the source once, for the configured zone, whatever the answer.
-fn read(service: &Service, answer: Result<Vec<ListedVolume>, Unlisted>) -> (String, u8, Vec<Zone>) {
+/// A reading of the loop's clock, in microseconds, that differs from every other value of a run of these cases:
+/// from each zone's number, each count of a first line and each exit code.
+const NOW_US: u64 = 90_000_000;
+
+/// One run over `answer` whose clock reads `now_us`: the text it wrote, its exit code and the zones its source was
+/// called for. A run whose clock reads calls the source once, for the configured zone, whatever the answer.
+fn read(
+    service: &Service,
+    now_us: u64,
+    answer: Result<Vec<ListedVolume>, Unlisted>,
+) -> (String, u8, Vec<Zone>) {
     let mut volumes = FakeVolumes {
         answer,
         calls: Vec::new(),
     };
     let mut out = Vec::new();
-    let exit = report(&service.bounds, &mut volumes, || Ok(7), &mut out);
+    let exit = report(&service.bounds, &mut volumes, || Ok(now_us), &mut out);
     assert_eq!(volumes.calls, [service.bounds.config().zone]);
     (String::from_utf8(out).unwrap(), exit.code(), volumes.calls)
 }
@@ -74,18 +83,24 @@ fn head(volumes: &str, listed: Option<usize>) -> String {
 }
 
 /// The rows arrive out of ID order and one volume arrives twice in one form, its attachments in another order,
-/// with a stated layout and a capacity the other volumes do not have: the read is complete, each volume prints
-/// once, in the order of `VolumeId` (the shorter ID first, then IDs of one length by their bytes), and the one
-/// call names the configured zone.
+/// with a stated layout, the configured replacement's, and a capacity the other volumes do not have. A further
+/// volume states another layout than the configured one. The read is complete, each volume prints once, in the
+/// order of `VolumeId` (the shorter ID first, then IDs of one length by their bytes), and the one call names the
+/// configured zone.
 #[test]
 fn a_complete_read_prints_the_first_line_and_a_line_for_each_listed_volume_and_ends_0() {
     let scratch = Scratch::new("verdict-complete");
     let service = load(&scratch.config(|_| {})).unwrap();
+    assert_eq!(service.bounds.config().replacement, layout());
     let attached = |order: [&str; 2]| ListedVolume {
         attachments: order.map(str::to_owned).to_vec(),
         units: 128,
         layout: Some(layout()),
         ..volume("vol-0b", ListedVolumeState::InUse, VolumeStatus::Warning)
+    };
+    let other_layout = Layout {
+        entries: 65,
+        ..layout()
     };
     let listing = vec![
         volume(
@@ -94,18 +109,23 @@ fn a_complete_read_prints_the_first_line_and_a_line_for_each_listed_volume_and_e
             VolumeStatus::Impaired,
         ),
         attached(["i-0000000000000000b", "i-0000000000000000c"]),
+        ListedVolume {
+            layout: Some(other_layout),
+            ..volume("vol-0d", ListedVolumeState::InUse, VolumeStatus::Ok)
+        },
         volume("vol-0a", ListedVolumeState::InUse, VolumeStatus::Ok),
         volume("vol-f", ListedVolumeState::Available, VolumeStatus::Ok),
         attached(["i-0000000000000000c", "i-0000000000000000b"]),
     ];
-    let (text, code, calls) = read(&service, Ok(listing));
+    let (text, code, calls) = read(&service, NOW_US, Ok(listing));
     let lines = [
         "volume=vol-f state=Available status=Ok verdict=Available\n",
         "volume=vol-0a state=InUse status=Ok verdict=Available\n",
         "volume=vol-0b state=InUse status=Warning verdict=Impaired\n",
         "volume=vol-0c state=Available status=Impaired verdict=Impaired\n",
+        "volume=vol-0d state=InUse status=Ok verdict=Available\n",
     ];
-    assert_eq!(text, head("complete", Some(4)) + &lines.concat());
+    assert_eq!(text, head("complete", Some(5)) + &lines.concat());
     assert_eq!(code, 0);
     assert_eq!(calls, [Zone(1)]);
 }
@@ -115,7 +135,7 @@ fn a_complete_read_prints_the_first_line_and_a_line_for_each_listed_volume_and_e
 fn a_complete_read_of_no_volume_ends_0_and_the_first_line_names_the_configured_loss_run() {
     let scratch = Scratch::new("verdict-empty");
     let service = load(&scratch.config(|config| config["loss_ticks"] = json!(3))).unwrap();
-    let (text, code, _) = read(&service, Ok(Vec::new()));
+    let (text, code, _) = read(&service, NOW_US, Ok(Vec::new()));
     assert_eq!(
         text,
         "kestrike-reconciler: verdict zone=1 volumes=complete observations=1 loss_run=3 listed=0\n"
@@ -124,7 +144,7 @@ fn a_complete_read_of_no_volume_ends_0_and_the_first_line_names_the_configured_l
 }
 
 /// The source's call and the first line carry the configured zone: a fixture in zone 7, a number no other value
-/// of a run holds, is called for zone 7 and prints `zone=7`.
+/// of a run holds, its clock reading included, is called for zone 7 and prints `zone=7`.
 #[test]
 fn the_source_call_and_the_first_line_carry_the_configured_zone() {
     let scratch = Scratch::new("verdict-zone");
@@ -135,7 +155,7 @@ fn the_source_call_and_the_first_line_carry_the_configured_zone() {
             host["zone"] = json!(7);
         }
     });
-    let (text, code, calls) = read(&load(&config).unwrap(), Ok(Vec::new()));
+    let (text, code, calls) = read(&load(&config).unwrap(), NOW_US, Ok(Vec::new()));
     assert_eq!(
         text,
         "kestrike-reconciler: verdict zone=7 volumes=complete observations=1 loss_run=2 listed=0\n"
@@ -148,7 +168,7 @@ fn the_source_call_and_the_first_line_carry_the_configured_zone() {
 fn a_failed_read_prints_incomplete_and_no_volume_line_and_ends_5() {
     let scratch = Scratch::new("verdict-failed");
     let service = load(&scratch.config(|_| {})).unwrap();
-    let (text, code, calls) = read(&service, Err(Unlisted));
+    let (text, code, calls) = read(&service, NOW_US, Err(Unlisted));
     assert_eq!(text, head("incomplete", None));
     assert_eq!(code, 5);
     assert_eq!(calls, [Zone(1)]);
@@ -165,7 +185,7 @@ fn a_listed_volume_with_no_status_row_prints_insufficient_data_and_no_verdict_in
         ListedVolumeState::InUse,
         VolumeStatus::InsufficientData,
     );
-    let (text, code, _) = read(&service, Ok(vec![unreported]));
+    let (text, code, _) = read(&service, NOW_US, Ok(vec![unreported]));
     let line = "volume=vol-0a state=InUse status=InsufficientData verdict=none\n";
     assert_eq!(text, head("complete", Some(1)) + line);
     assert_eq!(code, 0);
@@ -186,7 +206,7 @@ fn a_volume_in_state_error_prints_impaired_or_none_under_insufficient_data() {
             VolumeStatus::InsufficientData,
         ),
     ];
-    let (text, code, _) = read(&service, Ok(listing));
+    let (text, code, _) = read(&service, NOW_US, Ok(listing));
     let lines = [
         "volume=vol-0a state=Error status=Ok verdict=Impaired\n",
         "volume=vol-0b state=Error status=Warning verdict=Impaired\n",
@@ -210,7 +230,7 @@ fn a_volume_in_a_state_other_than_in_use_or_available_prints_impaired_under_ok()
         ("vol-0d", ListedVolumeState::Available, "Available"),
     ];
     let listing = states.map(|(id, state, _)| volume(id, state, VolumeStatus::Ok));
-    let (text, code, _) = read(&service, Ok(listing.to_vec()));
+    let (text, code, _) = read(&service, NOW_US, Ok(listing.to_vec()));
     let lines = states.map(|(id, _, name)| {
         let verdict = if name == "Available" {
             "Available"
@@ -249,7 +269,7 @@ fn a_volume_named_in_two_forms_reads_incomplete() {
     for second in seconds {
         assert!(!one_form(&[first(), second.clone()]), "{second:?}");
         let other = volume("vol-0b", ListedVolumeState::InUse, VolumeStatus::Ok);
-        let (text, code, calls) = read(&service, Ok(vec![first(), other, second.clone()]));
+        let (text, code, calls) = read(&service, NOW_US, Ok(vec![first(), other, second.clone()]));
         assert_eq!(text, head("incomplete", None), "{second:?}");
         assert_eq!(code, 5, "{second:?}");
         assert_eq!(calls, [Zone(1)], "{second:?}");
@@ -297,7 +317,7 @@ fn the_exit_status_stands_when_the_writer_refuses_the_lines() {
             answer,
             calls: Vec::new(),
         };
-        let exit = report(&service.bounds, &mut volumes, || Ok(7), &mut Refusing);
+        let exit = report(&service.bounds, &mut volumes, || Ok(NOW_US), &mut Refusing);
         assert_eq!(exit.code(), code);
         assert_eq!(volumes.calls, [Zone(1)]);
     }
@@ -306,23 +326,37 @@ fn the_exit_status_stands_when_the_writer_refuses_the_lines() {
 /// No write: the fixture's `state` path names no entry before the runs, and the scratch directory holds the three
 /// fixture files alone. The load, a complete run, an incomplete run, a run whose clock fails and two runs in a
 /// row over one volume in state `error` each leave both so, and leave each fixture file the regular file it was,
-/// with its mode and its bytes. The second run over the `error` row prints `Impaired` as the first does: no count
-/// of the first reaches it. The case reads the scratch directory and no other path.
+/// with its mode, its modification time and its bytes. The case holds each fixture file open from before the
+/// first snapshot to behind the last, so a file put in its place cannot take its inode number, and sets each
+/// one's modification time to a fixed past value first, so a rewrite in place of the same bytes shows. The second
+/// run over the `error` row prints `Impaired` as the first does: no count of the first reaches it. The two read
+/// the clock one tick period apart, the first of them one tick period behind the runs before it: a spacing at
+/// which a volume memory kept between runs would count each listing as the next observation of the volume's
+/// `error` run. What the case holds is the scratch directory: its entries, the three files and the absent `state`
+/// path. A write a run makes outside that directory is outside this case.
 #[test]
 fn a_run_creates_no_entry_at_the_configured_state_path() {
     let scratch = Scratch::new("verdict-no-write");
     let config = scratch.config(|_| {});
     let files = ["config.json", "directory.json", "status.key"];
+    let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let held = files.map(|name| {
+        let file = fs::File::open(scratch.path().join(name)).unwrap();
+        file.set_modified(past).unwrap();
+        file
+    });
     let inputs = || {
         files.map(|name| {
             let path = scratch.path().join(name);
             let entry = fs::symlink_metadata(&path).unwrap();
             assert!(entry.is_file(), "{name} is no regular file");
+            let modified = entry.modified().unwrap();
             let bytes = fs::read(&path).unwrap();
-            (entry.dev(), entry.ino(), entry.mode(), bytes)
+            (entry.dev(), entry.ino(), entry.mode(), modified, bytes)
         })
     };
     let original = inputs();
+    assert!(original.iter().all(|file| file.3 == past));
     let service = load(&config).unwrap();
     let state = scratch.path().join("state");
     assert_eq!(service.state(), state);
@@ -342,9 +376,9 @@ fn a_run_creates_no_entry_at_the_configured_state_path() {
     };
     unchanged("the load");
     let listing = vec![volume("vol-0a", ListedVolumeState::InUse, VolumeStatus::Ok)];
-    assert_eq!(read(&service, Ok(listing)).1, 0);
+    assert_eq!(read(&service, NOW_US, Ok(listing)).1, 0);
     unchanged("a complete run");
-    assert_eq!(read(&service, Err(Unlisted)).1, 5);
+    assert_eq!(read(&service, NOW_US, Err(Unlisted)).1, 5);
     unchanged("an incomplete run");
     let mut volumes = FakeVolumes {
         answer: Ok(Vec::new()),
@@ -357,13 +391,19 @@ fn a_run_creates_no_entry_at_the_configured_state_path() {
     unchanged("a run whose clock fails");
     let errored = volume("vol-0a", ListedVolumeState::Error, VolumeStatus::Ok);
     let line = "volume=vol-0a state=Error status=Ok verdict=Impaired\n";
-    for run in ["a first run over state error", "a second one"] {
+    let tick_us = service.bounds.config().tick_us;
+    let runs = [
+        ("a first run over state error", NOW_US + tick_us),
+        ("a second one", NOW_US + 2 * tick_us),
+    ];
+    for (run, now_us) in runs {
         let service = load(&config).unwrap();
-        let (text, code, _) = read(&service, Ok(vec![errored.clone()]));
+        let (text, code, _) = read(&service, now_us, Ok(vec![errored.clone()]));
         assert_eq!(text, head("complete", Some(1)) + line, "{run}");
         assert_eq!(code, 0, "{run}");
         unchanged(run);
     }
+    drop(held);
 }
 
 /// No write: the command's module names neither the state directory, the store client nor the table, by the
