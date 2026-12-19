@@ -151,24 +151,22 @@ fn arm_part_refuses_a_register_file_the_user_cannot_open() {
     assert!(reason.starts_with(&head), "{reason}");
 }
 
-/// The probe selects `/proc/self/mem` when it opens as a regular file and its initial read fails,
-/// which isolates the read-error path of `arm_part`.
+/// `/proc/self/mem` opens as a regular file and its initial read fails with `EIO`, which isolates
+/// the read-error path of `arm_part`.
 #[test]
 fn arm_part_refuses_a_register_file_whose_read_fails_behind_its_open() {
     let memory = Path::new("/proc/self/mem");
     let fails = fs::File::open(memory).is_ok_and(|mut opened| {
         opened.metadata().is_ok_and(|found| found.is_file()) && opened.read(&mut [0]).is_err()
     });
-    if !fails {
-        eprintln!(
-            "arm_part_refuses_a_register_file_whose_read_fails_behind_its_open: this process \
-             opens no regular file whose read fails, so the row is skipped"
-        );
-        return;
-    }
+    assert!(
+        fails,
+        "this case needs a procfs at /proc whose `self/mem` opens as a regular file and fails a \
+         read at its start"
+    );
     let reason = refusal(memory);
     assert!(
-        reason.starts_with("reading /proc/self/mem failed: "),
+        reason.starts_with("reading /proc/self/mem failed: ") && reason.ends_with("(os error 5)"),
         "{reason}"
     );
 }
