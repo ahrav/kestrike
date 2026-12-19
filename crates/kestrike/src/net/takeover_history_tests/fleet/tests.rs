@@ -4540,9 +4540,15 @@ fn a_reclaim_is_due_by_the_ended_entries_of_the_volume_the_shard_record_names_ac
         let other = fleet.topology.members[fleet.cells[at].placement.owner].host;
         assert!(other != record.owner && record.standby != Some(other));
         let (_, attach) = old
-            .latest(other)
-            .expect("H3's attach of the displaced volume");
-        assert_eq!(attach.kind, EventKind::Attach);
+            .latest_entry(other)
+            .expect("H3's entry on the displaced volume");
+        assert_eq!(
+            attach.kind,
+            EventKind::Ended,
+            "the flip's mark ends H3's entry"
+        );
+        let marked = old.latest(other).map(|(_, event)| event.kind);
+        assert_eq!(marked, Some(EventKind::Detach), "the flip's mark closes H3");
         assert_eq!(
             new.latest(other),
             None,
@@ -4565,10 +4571,7 @@ fn a_reclaim_is_due_by_the_ended_entries_of_the_volume_the_shard_record_names_ac
         commit_shard(fleet, &bumped);
         let on_active = fleet.unwinding();
         commit_volume(fleet, &new);
-        let mut ended = old.clone();
-        let last = ended.events.iter_mut().rfind(|event| event.host == other);
-        last.expect("H3's attach").kind = EventKind::Ended;
-        commit_volume(fleet, &ended);
+        commit_volume(fleet, &old);
         let on_displaced = fleet.unwinding();
         due = Some((before, unbumped, on_active, on_displaced));
         Ok(())
@@ -4602,9 +4605,13 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
         let other = fleet.topology.members[member].host;
         assert!(other != record.owner && record.standby != Some(other));
         let (_, attach) = old
-            .latest(other)
-            .expect("H3's attach of the displaced volume");
-        assert_eq!(attach.kind, EventKind::Attach);
+            .latest_entry(other)
+            .expect("H3's entry on the displaced volume");
+        assert_eq!(
+            attach.kind,
+            EventKind::Ended,
+            "the flip's mark ends H3's entry"
+        );
         assert_eq!(fleet.hosts[member].up, hosts::Up::Running);
         let holding = |kind| {
             let mut held = new.clone();

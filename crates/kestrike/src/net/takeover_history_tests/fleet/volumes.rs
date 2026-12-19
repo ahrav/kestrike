@@ -1511,7 +1511,7 @@ impl Fleet<'_> {
             Boundary::CreateCreated => Aim::Write(receipt, 2),
             Boundary::RecordAttach => Aim::Spare(1),
             Boundary::AddSpare => Aim::Write(record, 0),
-            Boundary::Flip => Aim::Write(record, 1),
+            Boundary::Flip => Aim::Flip(shard),
         })
     }
 
