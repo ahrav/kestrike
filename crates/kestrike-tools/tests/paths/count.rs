@@ -13,13 +13,13 @@
 
 use std::fs;
 use std::io::{ErrorKind, Read as _};
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
 
 use kestrike_tools::chaos_contract::{under, yaml_list};
 use kestrike_tools::json::Text;
 
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, private_dir};
 use crate::pre_push_checks::push::top;
 
 /// The file of the checked helper, below the repository's top.
@@ -295,6 +295,33 @@ fn fixture(label: &str) -> Scratch {
     Scratch::within(parent, label)
 }
 
+/// `made` makes the directory `path` of a fixture by the checked helper's `private_dir`, at mode
+/// 0700 whatever the umask. The directory above it stands.
+fn made(path: &Path) {
+    private_dir(path).expect("the directory is made");
+}
+
+/// `owned` sets the mode of a fixture's file or FIFO to 0600, so that a later open of it by the
+/// case reads whatever the umask took from the mode of its making.
+fn owned(path: &Path) {
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("the mode is set");
+}
+
+/// `written` makes the file `path` of a fixture with `text` and sets its mode as `owned` does.
+fn written(path: &Path, text: &str) {
+    fs::write(path, text).expect("the file is written");
+    owned(path);
+}
+
+/// `piped` makes a FIFO at `path` of a fixture and sets its mode as `owned` does.
+fn piped(path: &Path) {
+    use std::os::unix::ffi::OsStrExt as _;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("no NUL");
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    owned(path);
+}
+
 /// The text of the tag that Cargo writes into a build directory, whole.
 const CARGO_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n\
     # This file is a cache directory tag created by cargo.\n\
@@ -311,17 +338,18 @@ fn the_walk_passes_over_a_name_that_is_no_text_unless_it_is_a_rust_file() {
     use std::os::unix::ffi::OsStrExt as _;
     let scratch = fixture("paths-count-walk");
     let top = scratch.0.as_path();
-    fs::create_dir_all(top.join("crates/plain")).expect("the directories are made");
-    fs::write(top.join("crates/plain/one.rs"), "").expect("the file is written");
-    fs::create_dir(top.join("crates/built")).expect("the directory is made");
-    fs::write(top.join("crates/built/CACHEDIR.TAG"), CARGO_TAG).expect("the tag is written");
-    fs::write(top.join("crates/built/made.rs"), "").expect("the file is written");
+    for directory in ["crates", "crates/plain", "crates/built"] {
+        made(&top.join(directory));
+    }
+    written(&top.join("crates/plain/one.rs"), "");
+    written(&top.join("crates/built/CACHEDIR.TAG"), CARGO_TAG);
+    written(&top.join("crates/built/made.rs"), "");
     let odd = |name: &[u8]| top.join("crates").join(std::ffi::OsStr::from_bytes(name));
-    fs::write(odd(b"odd-\xff.txt"), "").expect("the file is written");
+    written(&odd(b"odd-\xff.txt"), "");
     let mut found = Vec::new();
     rust_files(top, "crates", &mut found);
     assert_eq!(found, ["crates/plain/one.rs"]);
-    fs::write(odd(b"odd-\xff.rs"), "").expect("the file is written");
+    written(&odd(b"odd-\xff.rs"), "");
     let walked = std::panic::catch_unwind(|| rust_files(top, "crates", &mut Vec::new()));
     let payload = walked.expect_err("a Rust file of such a name fails the walk");
     let said = payload
@@ -340,27 +368,25 @@ fn the_walk_passes_over_a_name_that_is_no_text_unless_it_is_a_rust_file() {
 /// seconds, so a walk that waited for a writer of the FIFO would fail the case and not hang it.
 #[test]
 fn the_walk_passes_over_a_directory_for_cargo_s_tag_alone() {
-    use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::symlink;
     let scratch = fixture("paths-count-tag");
     let top = scratch.0.clone();
+    made(&top.join("crates"));
     let tag = |name: &str| {
         let directory = top.join("crates").join(name);
-        fs::create_dir_all(&directory).expect("the directory is made");
-        fs::write(directory.join("planted.rs"), "struct Scratch;\n").expect("the file is written");
+        made(&directory);
+        written(&directory.join("planted.rs"), "struct Scratch;\n");
         directory.join("CACHEDIR.TAG")
     };
-    fs::create_dir(tag("directory")).expect("the directory is made");
+    made(&tag("directory"));
     symlink("absent", tag("dangling")).expect("the link is made");
-    fs::write(top.join("tag"), CARGO_TAG).expect("the file is written");
+    written(&top.join("tag"), CARGO_TAG);
     symlink(top.join("tag"), tag("linked")).expect("the link is made");
-    let name = std::ffi::CString::new(tag("fifo").as_os_str().as_bytes()).expect("no NUL");
-    // SAFETY: `name` is a NUL-terminated path that outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    fs::write(tag("empty"), "").expect("the file is written");
-    fs::write(tag("short"), &CARGO_TAG[..43]).expect("the file is written");
-    fs::write(tag("other"), CARGO_TAG.replacen("8a", "8b", 1)).expect("the file is written");
-    fs::write(tag("built"), CARGO_TAG).expect("the tag is written");
+    piped(&tag("fifo"));
+    written(&tag("empty"), "");
+    written(&tag("short"), &CARGO_TAG[..43]);
+    written(&tag("other"), &CARGO_TAG.replacen("8a", "8b", 1));
+    written(&tag("built"), CARGO_TAG);
     let (answer, walk) = std::sync::mpsc::channel();
     let walked = top.clone();
     std::thread::spawn(move || {
@@ -398,15 +424,11 @@ fn the_walk_passes_over_a_directory_for_cargo_s_tag_alone() {
 /// that waited on the FIFO would fail the case and not hang it.
 #[test]
 fn the_read_of_a_listed_file_refuses_a_link_a_fifo_and_a_file_past_the_bound() {
-    use std::os::unix::ffi::OsStrExt as _;
     let scratch = fixture("paths-count-read");
     let top = scratch.0.clone();
-    fs::write(top.join("plain.rs"), "four").expect("the file is written");
+    written(&top.join("plain.rs"), "four");
     std::os::unix::fs::symlink("plain.rs", top.join("link.rs")).expect("the link is made");
-    let fifo = top.join("fifo.rs");
-    let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("no NUL");
-    // SAFETY: `name` is a NUL-terminated path that outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    piped(&top.join("fifo.rs"));
     let (answer, read) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let refused = |path: &str, limit: u64| {
