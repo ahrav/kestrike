@@ -1,6 +1,6 @@
 use super::outside_arm::{
-    Arm, Command, FLIGHTS, Flight, Job, SPAN, Terms, cell_hits, in_sequence, job, line, merged,
-    reads_alone, run, scattered,
+    Arm, CELL_UNITS, Command, FLIGHTS, Flight, Job, SPAN, Terms, cell_hits, in_sequence, job, line,
+    merged, reads_alone, run, scattered,
 };
 
 fn setting<T: std::str::FromStr>(name: &str, default: T) -> T {
@@ -85,11 +85,31 @@ pub(crate) fn cell() {
     let terms = asked_terms();
     let count: usize = setting("OUTSIDE_ARM_COUNT", 200_000);
     let seed: u64 = setting("OUTSIDE_ARM_SEED", 1);
-    let bytes = (CELL_KEYS / 4 * 69 * 4096) as f64;
+    let asked: String = setting("OUTSIDE_ARM_UNITS", String::new());
+    let mut units = CELL_UNITS;
+    for (at, field) in asked
+        .split(',')
+        .filter(|field| !field.is_empty())
+        .enumerate()
+    {
+        units[at] = field.parse().expect("a count of units");
+    }
+    let bytes = (CELL_KEYS / 4 * units.iter().sum::<u64>() * 4096) as f64;
     for (form, piece) in [("pieces", 16_384), ("whole", 262_144)] {
-        let (commands, ends) = cell_hits(seed, CELL_KEYS, count, piece);
+        let (commands, ends) = cell_hits(seed, CELL_KEYS, count, piece, units);
         for (span, stretch) in [("span", 1.0), ("disk", terms.capacity / bytes)] {
-            for flight in FLIGHTS {
+            let asked: usize = setting("OUTSIDE_ARM_FLIGHT", 0);
+            let alone = Flight {
+                requests: asked,
+                reads: asked,
+                writes: asked,
+                fill: 1,
+            };
+            let flights = match asked {
+                0 => FLIGHTS.to_vec(),
+                _ => vec![alone],
+            };
+            for flight in flights {
                 let ran = run(terms, stretch, flight, &commands, &ends, false);
                 line(
                     &format!("ARM cell span={span} form={form} seed={seed}"),

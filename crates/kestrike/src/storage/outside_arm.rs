@@ -363,23 +363,24 @@ pub(crate) fn in_sequence(bytes: u32, count: usize, write: bool) -> (Vec<Command
     (commands, (1..=count).collect())
 }
 
-const CELL_UNITS: [u64; 4] = [3, 4, 60, 2];
+pub(crate) const CELL_UNITS: [u64; 4] = [3, 4, 60, 2];
 
 pub(crate) fn cell_hits(
     seed: u64,
     keys: u64,
     count: usize,
     piece: u32,
+    units: [u64; 4],
 ) -> (Vec<Command>, Vec<usize>) {
     let mut draws = SplitMix64::new(seed);
-    let group: u64 = CELL_UNITS.iter().sum();
+    let group: u64 = units.iter().sum();
     let (mut commands, mut ends) = (Vec::new(), Vec::with_capacity(count));
     for _ in 0..count {
         let key = draws.next_u64() % keys;
         let class = (key % 4) as usize;
-        let before: u64 = CELL_UNITS[..class].iter().sum();
+        let before: u64 = units[..class].iter().sum();
         let mut start = (key / 4 * group + before) * 4096;
-        let mut left = CELL_UNITS[class] * 4096;
+        let mut left = units[class] * 4096;
         while left > 0 {
             let bytes = left.min(u64::from(piece));
             commands.push(Command {
