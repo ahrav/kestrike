@@ -295,7 +295,8 @@ A reader takes the record by these rules.
   refuses the hold. The replay refuses nothing for an earlier completed write below the held start of a
   fill's state, which may be a payload write or a write of the delta region: the record states no
   layout to tell the two apart. No record of an unedited run holds such a write ahead of a hold.
-- A tenure has one arming. An `unheld` line states that it ended and that the tenure ran on with no hold;
+- A tenure has one arming. An `unheld` line states that it ended and that the tenure ran on with no hold,
+  or, where its `why` is the reuse of the held write's token, that the record latched behind it;
   a reader judges nothing by it. Every other line behind it replays as it does elsewhere, and a torn last
   line behind it reads as absent. A `held` line and a second `unheld` line behind an `unheld` line refuse
   the record.
@@ -375,8 +376,12 @@ the read at the hold is refused or fails, where an earlier write over the held r
 driver at the hold, where the hold's trip record would pass the bytes its readers take, which a write of
 more than about thirty mebibytes gives, where the driver refuses a landed write, where a landed write's completion
 states no whole transfer, and where the driver stops ahead of that completion or its token is submitted
-again behind a submit that unwound, the arming ends behind its `unheld` line with no trip record, and the
-tenure runs on as one that holds nothing; at the first five the write or its completion passes on. A write
+again behind a submit that unwound, the arming ends behind its `unheld` line with no trip record. Behind
+each but the token's reuse the tenure runs on as one that holds nothing; at the first five the write or its
+completion passes on. A command submitted under the token of a write whose submit unwound, the held write's
+or another's, latches the record, as a line that does not sync does: the driver may hold that write, and
+the record keeps its line with no terminal and takes no end of it on the token's reuse. The wrapper refuses
+that command ahead of the device, and the tenure does not count as served. A write
 that passes on behind a read at the hold that failed is submitted as it came and takes its own status from
 the device, which the wrapper hands on unchanged. A status of the read at the hold, a deposing one among
 them, does not latch the record: what the device answers the write reaches the owner by that write's

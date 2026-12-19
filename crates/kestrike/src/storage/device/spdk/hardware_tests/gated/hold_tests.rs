@@ -856,16 +856,18 @@ fn a_refusal_whose_line_does_not_sync_passes_on_and_latches() {
     assert!(stated(&durable, "refused").is_empty(), "{durable:?}");
 }
 
-/// A submit that unwinds in the inner driver leaves the wrapper usable: its line stands, later commands pass and
-/// complete, and a proven stop still ends it. A later write under the token of the write that unwound, of one
-/// that completed or of one the device refused is stated under its own number.
+/// After a submit unwinds in the inner driver, its write line remains in the record, and the wrapper still
+/// passes later writes and hands on their completions. When a later write reuses the token of a completed
+/// or refused write, the wrapper records the later write under a new number. A write under the token of the
+/// write that unwound latches the record, since the driver may hold that write: the wrapper refuses it ahead
+/// of the device, and the record's bytes stay unchanged.
 #[test]
-fn a_submit_that_unwinds_leaves_the_wrapper_usable() {
+fn a_submit_that_unwinds_leaves_the_wrapper_usable_until_its_token_is_submitted_again() {
     let Wrapped {
         mut held,
         control,
         kept,
-        ..
+        writes,
     } = wrapped(config_for(29));
     let arena = arena();
     let buffers: Vec<_> = (0..2)
@@ -884,24 +886,31 @@ fn a_submit_that_unwinds_leaves_the_wrapper_usable() {
         reason: RefusalReason::QueueFull,
         code: Some(7),
     };
-    // The device queued no command of the write that unwound, so its token is free; each later write takes the
-    // token again once the write before it completed or was refused.
     for (at, refused) in (10..).zip([false, true, false]) {
         if refused {
             control.refuse_next(full);
         }
         // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and each accepted write is picked ahead of the next submit.
-        let submitted = unsafe { held.submit_write(token(1), units(at, 1), memory) };
+        let submitted = unsafe { held.submit_write(token(2), units(at, 1), memory) };
         assert_eq!(submitted.is_err(), refused, "{submitted:?}");
         control.tick(64);
         held.pick_completions(&mut CompletionSink::new(&mut out, 4));
     }
     let tokens: Vec<_> = out.iter().map(|completion| completion.token).collect();
-    assert_eq!(tokens, [token(1); 2]);
+    assert_eq!(tokens, [token(2); 2]);
     let durable = kept.durable();
     assert_eq!(stated(&durable, "write").len(), 4, "{durable:?}");
     assert_eq!(stated(&durable, "completed"), [&json!(1), &json!(3)]);
     assert_eq!(stated(&durable, "refused"), [&json!(2)]);
+    assert!(!writes.borrow().latched() && !held.lost());
+    let appended = kept.bytes.borrow().len();
+    let taken = control.accepted(Operation::Write);
+    // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and a refused submit leaves the buffer with the caller.
+    let again = unsafe { held.submit_write(token(1), units(13, 1), memory) };
+    assert_eq!(again, Err(GONE), "the token of the write that unwound");
+    assert!(writes.borrow().latched() && held.lost());
+    assert_eq!(kept.bytes.borrow().len(), appended, "no line");
+    assert_eq!(control.accepted(Operation::Write), taken, "no write");
     control.set_quiesce(QuiesceMode::Reset);
     assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
 }
@@ -1876,8 +1885,9 @@ fn each_state_holds_its_own_write_among_a_tenure_s_writes() {
 
 /// A landed write's arming ends as well where its completion cannot come: at a stop of the driver ahead of
 /// it, and at a later submit under its token behind a submit that unwound. Each leaves its `unheld` line
-/// and no trip record and calls no park, and the read submitted under the token completes and is handed
-/// on with no hold behind it. A pick that unwinds while the read at the hold is outstanding leaves the
+/// and no trip record and calls no park. The read submitted under the token latches the record behind that
+/// line: the wrapper returns `Err(GONE)` before the read reaches the device, because the driver may hold
+/// the write that unwound. A pick that unwinds while the read at the hold is outstanding leaves the
 /// record latched, with no line of a hold.
 #[test]
 fn a_landed_write_s_arming_ends_at_a_stop_and_at_its_token_s_reuse_and_an_unwound_read_latches() {
@@ -1909,8 +1919,10 @@ fn a_landed_write_s_arming_ends_at_a_stop_and_at_its_token_s_reuse_and_an_unwoun
             None => case.stopped(),
             Some((1, _)) => {
                 // SAFETY: as above; the device queued no command of the write that unwound.
-                unsafe { case.held.submit_read(token(1), units(44, 1), memory) }.unwrap();
-                assert_eq!(case.picked(), [1], "{why}: the read's completion");
+                let again = unsafe { case.held.submit_read(token(1), units(44, 1), memory) };
+                assert_eq!(again, Err(GONE), "{why}: the read under the token");
+                assert!(case.writes.borrow().latched(), "{why}");
+                assert_eq!(case.picked(), [0_u64; 0], "{why}");
             }
             Some(_) => {}
         }

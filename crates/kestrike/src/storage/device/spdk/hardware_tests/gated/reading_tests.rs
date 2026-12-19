@@ -48,7 +48,7 @@ use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, ROOT_UNITS, VolumeRecord};
 use crate::storage::device::identify_fixture;
-use crate::storage::device::sim::{Fault as DeviceFault, QuiesceMode, SimControl};
+use crate::storage::device::sim::{Fault as DeviceFault, QuiesceMode, SimControl, Unwind};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Key;
 use crate::storage::volume_fixture::{arena_with, attached, config_for};
@@ -10365,6 +10365,117 @@ fn a_fault_elsewhere_that_a_later_write_repairs_leaves_the_read_at_a_landed_hold
         let (ok, code) = &tenure.printed;
         assert_eq!((*ok, code.as_str()), printed, "lost: {lost}");
         assert_eq!(tenure.fact, lost.then_some(UNSTORED), "lost: {lost}");
+    }
+}
+
+/// A token submitted again over a write whose submit unwound latches the record, so no check passes
+/// behind it. A tenure under `segment-landed` completes a write of the delta region's unit 21, passes
+/// its first payload write on as the held one, and then submits unit 21 again with the bytes the unit
+/// held ahead of the tenure, in a write whose submit unwinds in the driver: its line stays with no
+/// terminal, since the driver may hold it. Where that write's token is then submitted again, for a read
+/// elsewhere, the record latches: the read is refused ahead of the device, the held write's completion
+/// leaves no hold's line and no trip record, and the check reads `check:held-unit`, also over a medium
+/// that lost the completed write and holds the unit's earlier bytes, which the record still admits as
+/// the unwound write's. Where the token stays free, the hold stands and the check passes with the
+/// completed write's bytes in the unit.
+#[test]
+fn a_token_reused_over_a_write_whose_submit_unwound_latches_the_record_and_passes_no_check() {
+    let landed = Instant::SegmentLanded;
+    let (delta, payload, elsewhere) = (21 * UNIT, 32 * UNIT, 44 * UNIT);
+    let unit = |start: u64| DeviceRange::new(start, UNIT as u32).unwrap();
+    let gone = SubmitRefusal {
+        reason: RefusalReason::DeviceGone,
+        code: None,
+    };
+    let arena = arena_with(1, 3);
+    let mut buffers: Vec<_> = (0..3)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let read = arena.acquire(PoolKind::ReadResponse).unwrap();
+    for reused in [true, false] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        tenured(dir, 1);
+        let begun = Header {
+            instant: landed,
+            ..header(1)
+        };
+        let mut writes = Writes::begin(dir, &begun).unwrap();
+        let (disk, control) = attached(config_for(29));
+        let (device, parks) = (control.clone(), Rc::new(Cell::new(0_u32)));
+        let parked = Rc::clone(&parks);
+        let park = Box::new(move || parked.set(parked.get() + 1));
+        let hold = writes.arm(&DELTA_AT_21, park).expect("a hold");
+        hold.turn = Box::new(move || device.tick(64));
+        let writes = Rc::new(RefCell::new(writes));
+        let mut held = hold::HoldAt::new(disk, Rc::clone(&writes));
+        let media = control.shared_media();
+        let place = delta as usize..delta as usize + PIECE;
+        let earlier = media.borrow()[place.clone()].to_vec();
+        let lent = [piece(0xa1), earlier.clone(), piece(0xb2)];
+        assert_ne!(lent[0], earlier, "the first write changes the unit");
+        for (buffer, bytes) in buffers.iter_mut().zip(&lent) {
+            buffer.bytes_mut()[..PIECE].copy_from_slice(bytes);
+        }
+        let memory = |at: usize| buffers[at].range(UNIT as u32).unwrap();
+        let token = CommandToken::from_raw;
+        let mut done = Vec::with_capacity(4);
+        // SAFETY: The simulated device accesses buffers only during driver and control calls on this thread. Each write uses a distinct buffer that outlives `held`.
+        let first = unsafe { held.submit_write(token(1), unit(delta), memory(0)) };
+        assert_eq!(first, Ok(()), "the first write of the delta unit");
+        control.tick(64);
+        held.pick_completions(&mut CompletionSink::new(&mut done, 4));
+        assert_eq!(done.len(), 1, "the first write completes");
+        // SAFETY: As for the first write.
+        let landing = unsafe { held.submit_write(token(3), unit(payload), memory(2)) };
+        assert_eq!(landing, Ok(()), "the hold passes the payload write on");
+        control.unwind_next(Some(Unwind::Submit));
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: As for the first write.
+            unsafe { held.submit_write(token(2), unit(delta), memory(1)) }
+        }));
+        assert!(unwound.is_err(), "the second write of the delta unit");
+        let again = reused.then(|| {
+            let memory = read.range(UNIT as u32).unwrap();
+            // SAFETY: As for the first write, with the read's own buffer.
+            unsafe { held.submit_read(token(2), unit(elsewhere), memory) }
+        });
+        control.tick(64);
+        held.pick_completions(&mut CompletionSink::new(&mut done, 4));
+        if reused {
+            media.borrow_mut()[place.clone()].copy_from_slice(&earlier);
+        }
+        control.set_quiesce(QuiesceMode::Reset);
+        assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+        let stands = {
+            let record = writes.borrow();
+            (record.latched(), record.parked(), parks.get())
+        };
+        let lines = lines_behind(dir);
+        let ended = |line: &Value| line.get("completed").or(line.get("refused")).cloned();
+        let ended: Vec<Value> = lines.iter().filter_map(ended).collect();
+        assert_eq!(ended, [json!(0)], "reused: {reused}: {lines:?}");
+        let held_lines = lines.iter().filter(|line| line.get("held").is_some());
+        let hold = (held_lines.count(), Trip::standing(dir).unwrap().is_some());
+        let medium = media.borrow().clone();
+        started(dir, 2);
+        let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+        let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+        let (result, _) = checked_at(dir, landed, &passing_cell());
+        let printed = if reused {
+            (false, UNHELD)
+        } else {
+            (true, "Warm")
+        };
+        let stood = !reused;
+        assert_eq!(verdict(&result), printed, "reused: {reused}");
+        let refused = reused.then_some(Err(gone));
+        assert_eq!(again, refused, "reused: {reused}: the read");
+        let latch = (true, stood, u32::from(stood));
+        assert_eq!(stands, latch, "reused: {reused}: the latch");
+        assert_eq!(hold, (usize::from(stood), stood), "reused: {reused}");
+        let fact = reused.then_some(UNHELD);
+        assert_eq!(fact_of(dir, &report), fact, "reused: {reused}");
     }
 }
 
