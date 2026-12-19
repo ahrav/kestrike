@@ -59,6 +59,7 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
         kind: "io2".to_owned(),
         seed: 1,
         workload_sha256: "ab".repeat(32),
+        name: "fixture".to_owned(),
         members: Vec::new(),
         zero_unix_us: 0,
         debug_assertions: false,

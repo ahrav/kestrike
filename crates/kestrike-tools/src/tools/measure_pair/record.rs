@@ -3,8 +3,17 @@
 //!
 //! Its members, in this order: `form` (2, or `"hit-gate"`); `workload_sha256`, the digest of
 //! the workload file the command was given, which a driver's header names and the hit gate's
-//! file does not attest: the hit gate's header holds no kind and no digest, so its lines take
-//! their kind, and its large row its size, from that file; `seed`;
+//! file does not attest: the hit gate's header holds no kind and no workload digest, so its
+//! lines take their kind, and its large row its size, from that file; `samples_sha256`, the
+//! SHA-256 of the samples file's bytes as the command read them, in either form, written alike
+//! with `--samples-sha256` and without it: under that flag the command refuses a file whose
+//! bytes have another SHA-256 ahead of the record and creates none, so the member names the
+//! bytes read and does not say that a stated digest was held to them; for a driver's file `run`,
+//! the header's name of the run, and `members`, the header's members, each as the header states
+//! it, where the hit gate's record holds `samples_sha256` alone of the three: by the digest,
+//! the run and the members a reader joins a record to the one file its counts were taken from
+//! and to the records that the run's own programs keep of it, which the command leaves unread;
+//! `seed`;
 //! `zero_unix_us` (for the hit gate's form its header's `started_unix_ms` times 1,000, written
 //! exactly whatever the header's number: a wall reading of whole milliseconds that the cell
 //! takes as its run starts, just behind the start of its sample clock);
@@ -53,7 +62,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::rows::{ROWS, tallies};
-use super::run::{Form, Order, Run, Stage, in_flight, in_flight_most, object, thousandths};
+use super::run::{
+    Form, Order, Run, Stage, in_flight, in_flight_most, numbered, object, thousandths,
+};
 use crate::hit_gate::{QUANTILES, quantile};
 use crate::measure::samples::Outcome;
 use crate::measure::tape::quoted;
@@ -90,7 +101,8 @@ fn figures(latencies: impl Iterator<Item = u64>) -> String {
     )
 }
 
-pub(super) fn text(workload: &Workload, run: &Run) -> String {
+/// The record of `run`, the run of a samples file whose bytes have the SHA-256 `samples_sha256`.
+pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> String {
     let staged = |stage: Stage| {
         run.requests
             .iter()
@@ -133,7 +145,7 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
     // A driver's steady loop admits a later call ahead of one it keeps waiting, and every
     // other loop admits in the rows' order.
     let flown = |stage: Stage| {
-        let order = match (run.form, stage) {
+        let order = match (&run.form, stage) {
             (Form::Driven { .. }, Stage::Steady) => Order::Tape,
             _ => Order::Admission,
         };
@@ -187,6 +199,13 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
     let mut members = vec![
         ("form".to_owned(), form.to_owned()),
         ("workload_sha256".to_owned(), quoted(workload.sha256())),
+        ("samples_sha256".to_owned(), quoted(samples_sha256)),
+    ];
+    if let Form::Driven { name, .. } = &run.form {
+        members.push(("run".to_owned(), quoted(name)));
+        members.push(("members".to_owned(), numbered(&run.members)));
+    }
+    members.extend([
         ("seed".to_owned(), run.seed.to_string()),
         ("zero_unix_us".to_owned(), run.zero_unix_us.to_string()),
         ("outcomes".to_owned(), object(outcomes)),
@@ -202,9 +221,11 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
         ),
         ("rates".to_owned(), object(rates)),
         ("in_flight".to_owned(), by_stage(&flown)),
-    ];
+    ]);
     match run.form {
-        Form::Driven { debug_assertions } => {
+        Form::Driven {
+            debug_assertions, ..
+        } => {
             members.push(("in_flight_most".to_owned(), by_stage(&most)));
             members.push(("in_flight_mean".to_owned(), object(means)));
             let built = debug_assertions.to_string();

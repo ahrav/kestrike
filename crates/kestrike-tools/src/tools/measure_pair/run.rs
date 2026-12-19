@@ -1,8 +1,8 @@
 //! What a samples file of either form gives the figures and the record: one [`Request`] a row,
-//! in the file's order, with the phases the file opens; and five helpers over those rows, the
-//! least and the most count of requests in flight that a file's stamps leave open, the text of
-//! a quotient in thousandths, which a phase's mean count in flight is written as, the ends of
-//! two turns ahead of a GET's first attempt and the text of a JSON object.
+//! in the file's order, with the phases the file opens; and six helpers, the least and the
+//! most count of requests in flight that a file's stamps leave open, the text of a quotient in
+//! thousandths, which a phase's mean count in flight is written as, the ends of two turns
+//! ahead of a GET's first attempt, the text of a JSON object and that of a run's members.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -65,14 +65,19 @@ impl Request {
 }
 
 /// Which form of a samples file a run was read from, with what only that form states.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Form {
-    /// A measuring driver's file, form 2, with its header's word on the driver's build:
-    /// whether the driver ran with debug assertions on. A run whose word is `true` is a
-    /// rehearsal: the driver compares each hit's bytes as it drives and generates the content
-    /// it compares with, a development build slows that work, and no figure of such a run is
-    /// a figure of the kind.
-    Driven { debug_assertions: bool },
+    /// A measuring driver's file, form 2, with two things its header states.
+    Driven {
+        /// The name of the run that its header states as `run`. The record names it, and no
+        /// figure reads it.
+        name: String,
+        /// Its header's word on the driver's build: whether the driver ran with debug
+        /// assertions on. A run whose word is `true` is a rehearsal: the driver compares each
+        /// hit's bytes as it drives and generates the content it compares with, a development
+        /// build slows that work, and no figure of such a run is a figure of the kind.
+        debug_assertions: bool,
+    },
     /// The file of the open-loop hit gate's client cell, with the request slots its header
     /// states. Such a run opens no phase, and each of its requests is a steady GET.
     Gate { slots: u64 },
@@ -92,7 +97,9 @@ pub(super) struct Run {
     /// the cell takes just behind the start of its sample clock. The product of any header's
     /// number fits the type.
     pub(super) zero_unix_us: u128,
-    /// The members each line carries, in the order the run names them.
+    /// The members each line carries, in the order the run names them. A driver's file states
+    /// them in its header, and its record names them as well; the hit gate's run takes them
+    /// from the `--member` words, which its record leaves out.
     pub(super) members: Vec<(String, u64)>,
     /// `begin_us` and `end_us` of each phase the file opens: the three of a driver's file, none
     /// of the hit gate's.
@@ -256,4 +263,11 @@ pub(super) fn object(members: impl IntoIterator<Item = (String, String)>) -> Str
         .map(|(name, value)| format!("{}: {value}", quoted(&name)))
         .collect();
     format!("{{{}}}", members.join(", "))
+}
+
+/// The JSON object of `members`, each a name and its whole number, in the order given, as a
+/// line and a driver's record carry them.
+pub(super) fn numbered(members: &[(String, u64)]) -> String {
+    let members = members.iter();
+    object(members.map(|(name, number)| (name.clone(), number.to_string())))
 }

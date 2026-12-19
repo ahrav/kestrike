@@ -170,7 +170,9 @@ fn lines_within(workload: &Workload, run: &Run, limit: u64) -> Result<Verdict, S
     figures.row_within(&[(large_p99, P99)], large, limit)?;
     let rows: &'static [&'static str] = match run.form {
         Form::Gate { .. } => &ROWS[..4],
-        Form::Driven { debug_assertions } => {
+        Form::Driven {
+            debug_assertions, ..
+        } => {
             figures.row_within(&[(fill_p99, P99)], fills, limit)?;
             if debug_assertions {
                 // A rehearsal is held to the limit of a latency row's samples above, as any

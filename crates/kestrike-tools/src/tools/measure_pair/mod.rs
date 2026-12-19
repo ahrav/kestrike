@@ -1,6 +1,6 @@
-//! `measure-pair lines --workload FILE --samples FILE [--targets FILE] [--record FILE]
-//! [--member NAME=NUMBER]...` reads one samples file of the host pair into the `MEASURE` lines of
-//! its device kind, on standard output, with its notes on standard error.
+//! `measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST] [--targets FILE]
+//! [--record FILE] [--member NAME=NUMBER]...` reads one samples file of the host pair into the
+//! `MEASURE` lines of its device kind, on standard output, with its notes on standard error.
 //!
 //! The file's first line names its form. An object whose `form` is 2 is a measuring driver's
 //! file, which `driven` reads and `schedule` holds to the tape of the workload file and the
@@ -27,8 +27,13 @@
 //! independent draws from one continuous distribution give, and they do not predict the
 //! quantile of the next run. With `--targets` a line is printed only for a row the
 //! targets file holds, and each row left out gives a note. A refused input prints no line.
+//! With `--samples-sha256 DIGEST`, the SHA-256 that the run stated of its samples file, a file
+//! whose bytes have another SHA-256 is refused directly behind the read of the file, ahead of
+//! every refusal of its content, and creates no record. The digest is `measure::sha256`'s, the
+//! measuring programs' own, which gives the workload file's digest as well.
 //! With `--record FILE` the command creates one JSON object of the run's counts at `FILE`, which
-//! no line reads, and refuses an entry that stands there; `record` states its members.
+//! no line reads, and refuses an entry that stands there; `record` states its members, the
+//! SHA-256 of the samples file's bytes among them.
 //!
 //! The tool runs on Linux, where the hit gate's module is built.
 

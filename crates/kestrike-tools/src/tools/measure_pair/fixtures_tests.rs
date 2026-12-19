@@ -151,10 +151,18 @@ impl Desk {
         self.file(&text(samples), more)
     }
 
-    /// The tool's ending on a samples file of the bytes `samples`, with `more` as the words
+    /// The tool's ending on a samples file of the text `samples`, with `more` as the words
     /// behind the two files'.
     pub(crate) fn file(&self, samples: &str, more: &[&str]) -> Ended {
-        let samples = self.put("samples.jsonl", samples);
+        self.bytes(samples.as_bytes(), more)
+    }
+
+    /// The tool's ending on a samples file of the bytes `samples`, which need be no UTF-8, with
+    /// `more` as the words behind the two files'.
+    pub(crate) fn bytes(&self, samples: &[u8], more: &[&str]) -> Ended {
+        let path = self.path("samples.jsonl");
+        fs::write(&path, samples).expect("the fixture file is written");
+        let samples = path;
         let mut args: Vec<OsString> = vec!["lines".into(), "--workload".into()];
         args.extend([
             self.path("workload.json").into(),
@@ -178,7 +186,8 @@ impl Desk {
 }
 
 /// The command's ending on the samples file `lines` with `--record` at the name `name` of
-/// `desk`, which is exit 0, and the record it wrote there, one JSON object. The record's entry
+/// `desk`, which is exit 0, and the record it wrote there, one JSON object that holds no key
+/// twice. The record's entry
 /// holds no permission bit outside 0644: the open asks for that mode and the umask takes from it.
 pub(crate) fn recorded(desk: &Desk, lines: &[String], name: &str) -> (Ended, Value) {
     let path = desk.path(name);
@@ -188,7 +197,8 @@ pub(crate) fn recorded(desk: &Desk, lines: &[String], name: &str) -> (Ended, Val
     let mode = mode.permissions().mode() & 0o7777;
     assert_eq!(mode & !0o644, 0, "the record's mode {mode:o}");
     let record = fs::read_to_string(&path).expect("the record stands");
-    (ended, json::parse(&record).expect("the record is JSON"))
+    let record = json::parse_unique(&record).expect("the record is JSON with no key twice");
+    (ended, record)
 }
 
 /// The member of `value` that the keys of `path` lead to, as one line of JSON.

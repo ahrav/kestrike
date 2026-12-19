@@ -245,7 +245,10 @@ fn a_rehearsal_past_the_sample_limit_is_refused_and_at_the_limit_gives_its_one_n
         end_us: 1_000 * at + 100 + at,
     };
     let driven = |debug_assertions: bool, requests: Vec<Request>| Run {
-        form: Form::Driven { debug_assertions },
+        form: Form::Driven {
+            name: String::new(),
+            debug_assertions,
+        },
         seed: SEED,
         zero_unix_us: 0,
         members: Vec::new(),
