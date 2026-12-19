@@ -4619,6 +4619,44 @@ fn a_held_hit_s_receipt_leaves_ahead_of_the_requests_of_its_turn() {
     assert!(took_of(&probes[0], RECEIPT) >= 3, "a receipt a window");
 }
 
+/// A rate part's turn makes one send of a batch: ahead of its requests in a part of hits, behind them in a
+/// part of fills. The clock keeps at each read how many datagrams the pinger's transport took. Of hits at
+/// depth 3, the transport refuses the third request and the next turn's batch, so two receipts wait, of
+/// eight each, and takes one datagram of the batch behind that: the first receipt leaves, and no request
+/// starts while the second waits. The second leaves at the next read, the refused request at the read
+/// behind it. Of fills at depth 2, of one DATA datagram and of 30, one datagram taken a call, the 30 leave
+/// a read apart at the least, and the next fill's request between two of them, at its batch's read.
+#[test]
+fn a_rate_part_s_turn_sends_one_batch_ahead_of_a_hit_s_requests_and_behind_a_fill_s() {
+    let ((mut near, far), probes) = ends();
+    let far = RefCell::new(far);
+    let reads = RefCell::new(Vec::new());
+    let clock = stepped(|_| {
+        reads.borrow_mut().push(probes[0].sent.borrow().len());
+        far.borrow_mut().answer();
+    });
+    // The clock reads ahead of the send of the pinger's datagram `at`.
+    let read = |at: usize| reads.borrow().iter().filter(|took| **took <= at).count();
+    let took = |at: std::ops::Range<usize>| probes[0].stamps.borrow()[at].to_vec();
+    let mut pinger = Pinger::new(&mut near, vec![241_059, 8076], storage(64));
+    probes[0].caps.borrow_mut().extend([1, 1, 0, 0, 1]);
+    let section = [row(0, 0, 0), row(0, 1, 0), row(0, 2, 1)];
+    pinger.closed(&section, false, 3, 30_000, &clock);
+    assert_eq!(took(0..3), [(HELD, 0, 0), (HELD, 1, 0), (RECEIPT, 0, 8)]);
+    assert_eq!(took(3..5), [(RECEIPT, 1, 8), (HELD, 2, 0)]);
+    assert_eq!((read(3), read(4)), (read(2) + 1, read(2) + 2));
+    let from = probes[0].sent.borrow().len();
+    probes[0].caps.borrow_mut().extend([1; 64]);
+    pinger.closed(&[section[2], section[0]], true, 2, 10_000, &clock);
+    let sent = took(0..probes[0].sent.borrow().len());
+    let large = (from..sent.len()).filter(|at| (sent[*at].0, sent[*at].1) == (DATA, 1));
+    let large: Vec<usize> = large.collect();
+    let apart = large.windows(2).all(|pair| read(pair[0]) < read(pair[1]));
+    assert!(large.len() == 30 && apart, "one DATA datagram a turn");
+    let ahead = |pair: &[usize]| sent[pair[0] + 1].0 == FILL && read(pair[0] + 1) == read(pair[1]);
+    assert!(large.windows(2).any(ahead), "a request, then the batch");
+}
+
 /// One mechanism for both rate parts of a hit: a part at one exchange in flight requests each hit as a held
 /// exchange. Over a clean link each hit of the 30-datagram object sends a receipt for each of its first three
 /// windows, which name 8, 16 and 24, and none at the receive that ends it; the slot's next hit starts with its
