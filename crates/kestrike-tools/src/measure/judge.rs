@@ -491,7 +491,8 @@ impl Tally {
     /// at or above `population_objects` included, and refuses ahead of the vector of keys. A
     /// missing key gives its note whatever else the phase holds. A key acknowledged more than
     /// once gives the other note: one unit's refill acknowledges no key twice, so such a phase is
-    /// not one unit's.
+    /// not one unit's. A time of `refill_cap_s` or longer gives a third note: a refill prints its
+    /// line only where it takes less than the cap.
     ///
     /// The samples name no unit, and this function reads the refill phase alone. Units whose
     /// acknowledged keys are disjoint and together hold every key read as one unit: they get a
@@ -528,6 +529,17 @@ impl Tally {
             .max()
             .unwrap_or(command);
         let value = u128::from(last - command);
+        let cap_s = workload.refill_cap_s();
+        if value >= u128::from(cap_s) * MICROS {
+            self.notes.push(format!(
+                "refill-time: the last acknowledged fill of a key below population_objects ends \
+                 {}.{:06} s behind command_us, at or above refill_cap_s of {cap_s} s; a refill \
+                 that takes the cap or longer prints no line",
+                value / MICROS,
+                value % MICROS
+            ));
+            return Ok(());
+        }
         self.lines.push(Line::clamped(
             "refill-time",
             Unit::MicrosAsSeconds,

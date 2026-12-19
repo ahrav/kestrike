@@ -459,6 +459,34 @@ fn the_row_limit_of_refill_time_refuses_ahead_of_the_note_of_a_key_acknowledged_
     assert_eq!(refill_time(&admitted), (vec![], vec![several(1)]));
 }
 
+/// The note of a refill of the made workload that takes `seconds`, its cap of 60 s or longer.
+fn capped(seconds: &str) -> String {
+    format!(
+        "refill-time: the last acknowledged fill of a key below population_objects ends \
+         {seconds} s behind command_us, at or above refill_cap_s of 60 s; a refill that takes the \
+         cap or longer prints no line"
+    )
+}
+
+#[test]
+fn a_refill_that_takes_refill_cap_s_or_longer_prints_no_refill_line_and_one_note() {
+    let cap_us = 12_000_040 + 60_000_000;
+    let judged = |end: u64| {
+        let mut made = made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6]);
+        made.phases[4].2 = r#"{"phase":"refill","end_us":80000000}"#.to_owned();
+        made.rows(4)
+            .push(row(12_000_100, end, "fill", 7, LARGE, "acked"));
+        refill_time(&made.verdict().expect("judged"))
+    };
+    let found = [judged(cap_us - 1), judged(cap_us), judged(cap_us + 1)];
+    let expected = [
+        (vec![refill_line("59.999999")], vec![]),
+        (vec![], vec![capped("60.000000")]),
+        (vec![], vec![capped("60.000001")]),
+    ];
+    assert_eq!(found, expected);
+}
+
 #[test]
 fn a_restart_span_with_no_recovered_hit_reads_restart_span_s_three_times() {
     let mut made = made();
