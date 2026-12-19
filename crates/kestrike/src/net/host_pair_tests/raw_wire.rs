@@ -50,8 +50,11 @@
 //! on the way, and a dropped datagram ends its exchange as a row `lost`. So a rate part of a hit, where the
 //! responder sends and the pinger's host receives, runs held exchanges, as the rules EXCHANGE and WINDOW state
 //! them: the responder sends an exchange's DATA datagrams only as far ahead of what the pinger reports
-//! received as the window allows, and the part measures what the receiving side admits. A rate part of a
-//! fill is not held: there the pinger sends, and its own host's allowance stands at the sender. A transport
+//! received as the window allows, and the part measures what the receiving side admits. The hold is a limit
+//! of its own: a rate part of hits at `d` exchanges in flight moves at most `8 * d` DATA datagrams for each
+//! round trip of a receipt, so an object of `n` DATA datagrams takes `ceil(n / 8) - 1` such round trips
+//! inside its row. A rate part of a fill is not held: there the pinger sends, its own host's allowance stands
+//! at the sender, and nothing bounds the DATA datagrams it has on the way to the responder. A transport
 //! that
 //! fails a send or a receive panics inside the turn, ahead of the ordered teardown: the case fails, and the
 //! port's drop stops the port on the unwind.
@@ -96,19 +99,23 @@
 //!   pinger takes a datagram only under its own word, its slot's sequence and object bytes and the kind its
 //!   slot awaits. A hit of a rate part is a held exchange, which its request says by its kind. The responder
 //!   sends a held exchange's DATA datagrams only while the ones it sent, less the greatest count a receipt
-//!   named, stand under [`WINDOW`]. The pinger sends a receipt on each turn whose receive counted a DATA
-//!   datagram of a held exchange that the datagram did not end: a header alone under the exchange's slot,
-//!   sequence, object bytes and word, which names how many of the exchange's DATA datagrams the pinger has
-//!   counted when the receipt leaves. A receipt moves the responder's count only where it is a header alone
+//!   named, stand under [`WINDOW`]. The pinger owes a receipt from each receive that counted a DATA datagram
+//!   of a held exchange and did not end it, and sends it with the next batch its transport takes: a header
+//!   alone under the exchange's slot, sequence, object bytes and word, which names how many of the exchange's
+//!   DATA datagrams the pinger has counted when the receipt leaves, so one receipt stands for every receive
+//!   up to then, and an exchange that ends first sends none. A receipt moves the responder's count only
+//!   where it is a header alone
 //!   under the slot's exchange and names more than the greatest count heard and no more than the DATA
 //!   datagrams the run sent: a receipt of another sequence, pinger or object bytes, a longer one, a second
 //!   copy, one the path delivered behind a later one and one that counts datagrams that never left move
-//!   nothing. No receipt is sent a second time. A lost receipt is covered by the exchange's next one, and
-//!   where none follows, the exchange ends as a row `lost` [`LOST_US`] behind its send, by the pinger's loss
-//!   scan, and its slot's next request replaces the held run. A responder's turn still makes one send: it
+//!   nothing. No receipt is sent a second time. A lost receipt is covered by the exchange's next one. Where
+//!   none follows and the run stands at its window, the exchange ends as a row `lost` [`LOST_US`] behind its
+//!   send, by the pinger's loss scan, and its slot's next request replaces the held run; until one arrives
+//!   the run keeps its place in the responder's sending order, and each turn passes over it. A responder's
+//!   turn still makes one send: it
 //!   passes over a held run at its window, which keeps its place, and keeps the order of the other runs. A
-//!   request of the open part and every datagram of a fill are not held and read as they would with no held
-//!   exchange: the open part times one request and the object's DATA datagrams back at the tape's rate, and a
+//!   request of the open part and every datagram of a fill are not held: the open part times one request and
+//!   the object's DATA datagrams back at the tape's rate, and a
 //!   receipt inside that exchange would add a round trip to the latency it gives.
 //! - WINDOW: a held exchange keeps at most [`WINDOW`] DATA datagrams sent and not heard received, 8 of them,
 //!   as many as one call of the transport moves. The bound this gives a rate part of hits at `d` exchanges in
@@ -123,10 +130,14 @@
 //!   yet heard received, and a pinger's turn adds at most `d + 8`, so the responder's ring holds them where
 //!   `d + 8 * d <= 511`. Both inequalities hold up to 56 exchanges in flight and the second ends there,
 //!   `9 * 56 = 504 <= 511 < 513 = 9 * 57`: above that depth a part can lose a request or a receipt at the
-//!   responder's ring, and its rows then end `lost`. The bound takes three things as given and checks none
-//!   of them: the ring's count, which binds as the port's startup report prints it; that a ring hands its
-//!   datagrams over in the order they arrived; and how much the receiving host's allowance queues before it
-//!   drops, for which the host's provider names no depth.
+//!   responder's ring, and from 64 exchanges in flight, `8 * 64 = 512`, a DATA datagram at the pinger's, and
+//!   its rows then end `lost`. The counts are of the exchanges in flight. The bound takes four things as
+//!   given and checks none of them: the ring's count, which binds as the port's startup report prints it;
+//!   that a ring hands its datagrams over in the order they arrived; how much the receiving host's allowance
+//!   queues before it drops, for which the host's provider names no depth; and that no DATA datagram stays on
+//!   the way for the [`LOST_US`] behind which its exchange ends `lost`, since a request that replaces a held
+//!   run starts the run's count at nothing, so such a datagram would stand beside the next run's, 8 a slot at
+//!   the most.
 //! - PREPARED: every datagram leaves a header buffer that stood before the part: a request its slot's own, and
 //!   a datagram of a queued run, a receipt among them, one of the end's [`BATCH`] batch headers, a copy of its
 //!   slot's header that takes a DATA datagram's place or a receipt's count at the send. A DATA datagram
@@ -150,7 +161,8 @@
 //!   take waits and keeps its intended send. Where [`PATIENCE_US`] pass in the open part with no exchange in
 //!   flight and the due request still not taken, the run ends with that reason, behind its header line alone.
 //!   An exchange that is not complete [`LOST_US`] after its send is a row `lost`: it ends at the turn that found
-//!   it so, by its loss scan or ahead of a send of the fill's queued DATA datagrams, or at the datagram that
+//!   it so, by its loss scan or ahead of a send of its queued datagrams, a fill's DATA datagrams or a held
+//!   hit's receipt, or at the datagram that
 //!   arrives [`LOST_US`] or more behind the send, its last one or a fill's reply, behind which the pinger sends
 //!   none of the fill's DATA datagrams. A row that ends more than `u32::MAX` microseconds behind its send, which
 //!   a row's stamp does not hold, ends the run with its part's name once the part ended, so no row is written
@@ -236,6 +248,9 @@ const WINDOW: u32 = 8;
 // receipts of `WINDOW` DATA datagrams on the way to the responder at the most, which fit the ring at 56
 // exchanges in flight and not at 57.
 const _: () = assert!(56 * (1 + WINDOW) <= 511 && 511 < 57 * (1 + WINDOW));
+// The module's text states the window as the datagrams of one call of the transport, and a turn's part of
+// the bound by that count.
+const _: () = assert!(WINDOW as usize == BATCH);
 /// The rows a rate part reserves for each second it runs, [`PART_ROWS`] at most: the figure the raw volume case
 /// reserves a second for the volume's commands, and no measured bound of the pair's ports. A rate part that
 /// fills the storage ends the run with that reason, so a pair whose ports carry more exchanges a second shows
@@ -699,43 +714,63 @@ struct Slot {
     row: usize,
 }
 
+/// What an arrived datagram of the awaited kind is to its slot's awaited run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Arrival {
+    /// None of the run: it counts for nothing.
+    Stray,
+    /// One of the run, which awaits more.
+    Counted,
+    /// The run's last: the awaited run is whole.
+    Whole,
+}
+
 impl Slot {
     /// Makes the slot await `awaited` datagrams of `kind`, none of them arrived.
     fn await_run(&mut self, kind: u8, awaited: u32) {
         (self.awaits, self.awaited, self.seen) = (kind, awaited, 0);
     }
 
-    /// Counts one arrived datagram of the awaited kind, of `len` bytes, and returns whether the awaited run is
-    /// whole. A datagram counts at its own length alone: a reply and an acknowledgment at a header's, a DATA
+    /// Counts one arrived datagram of the awaited kind, of `len` bytes, and returns what it is to the awaited
+    /// run. A datagram counts at its own length alone: a reply and an acknowledgment at a header's, a DATA
     /// datagram at the header and its place's payload, [`DATA_LEN`] bytes or the object's rest. A DATA datagram
     /// counts once for its place: a second one of a place, and one of a place past the run's datagrams, counts
     /// for nothing. The awaited DATA datagrams are [`STRIPE`] at most, one bit of `seen` each. A slot that has
     /// still to send a datagram of its own run counts none: the awaited run answers that run, a fill's
     /// acknowledgment its DATA datagrams and a fill's DATA datagrams its reply, so a datagram ahead of the
-    /// run's last send is none of the exchange. A held exchange's receipt is no such run: it answers the DATA
-    /// datagrams that arrived and none answers it, so a held slot counts a DATA datagram while its receipt has
+    /// run's last send is none of the exchange. A queued receipt is no such run: it answers the DATA
+    /// datagrams that arrived and none answers it, so a slot counts a DATA datagram while its receipt has
     /// still to leave.
-    fn arrived(&mut self, place: u8, len: usize) -> bool {
-        if self.out > 0 && !self.held {
-            return false;
+    fn arrived(&mut self, place: u8, len: usize) -> Arrival {
+        if self.out > 0 && self.header[KIND] != RECEIPT {
+            return Arrival::Stray;
         }
         let mut payload = 0;
         if self.awaits == DATA {
             let places = (self.awaited + self.seen.count_ones()).min(u64::BITS);
             if u32::from(place) >= places || self.seen & (1 << place) != 0 {
-                return false;
+                return Arrival::Stray;
             }
             let before = u32::from(place) * DATA_LEN;
             payload = self.total.saturating_sub(before).min(DATA_LEN) as usize;
         }
         if len != HEADER_LEN + payload {
-            return false;
+            return Arrival::Stray;
         }
         if self.awaits == DATA {
             self.seen |= 1 << place;
         }
         self.awaited -= 1;
-        self.awaited == 0
+        match self.awaited {
+            0 => Arrival::Whole,
+            _ => Arrival::Counted,
+        }
+    }
+
+    /// The DATA datagrams of the slot's DATA run that the end has sent: the object's, less the ones the run
+    /// has still to send.
+    fn sent(&self) -> u32 {
+        datagrams(self.total).saturating_sub(self.out)
     }
 
     /// The datagrams of the slot's run the end may hand the transport now: all the run has still to send, and
@@ -746,8 +781,8 @@ impl Slot {
         if !self.held || self.header[KIND] != DATA {
             return self.out;
         }
-        let sent = datagrams(self.total).saturating_sub(self.out);
-        self.out.min((self.heard + WINDOW).saturating_sub(sent))
+        self.out
+            .min((self.heard + WINDOW).saturating_sub(self.sent()))
     }
 }
 
@@ -854,7 +889,7 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
                 continue;
             }
             let first = match run.header[KIND] {
-                DATA => datagrams(run.total).saturating_sub(run.out),
+                DATA => run.sent(),
                 RECEIPT => run.seen.count_ones(),
                 _ => 0,
             };
@@ -1001,7 +1036,7 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
                     == (read.pinger, read.sequence, read.total)
                     && run.awaits == DATA
                     && run.awaited > 0
-                    && run.arrived(read.place, lease.bytes().len()) =>
+                    && run.arrived(read.place, lease.bytes().len()) == Arrival::Whole =>
                 {
                     run.awaits = 0;
                     self.queue(read.slot, ACK, 1, 0);
@@ -1015,9 +1050,8 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
                     // The count rises with each receipt that names more than the last, up to the DATA
                     // datagrams the run sent: a second copy, a receipt the path delivered behind a later one
                     // and a count of datagrams that never left move nothing.
-                    let sent = datagrams(run.total).saturating_sub(run.out);
                     let count = u32::from(read.place);
-                    if run.heard < count && count <= sent {
+                    if run.heard < count && count <= run.sent() {
                         run.heard = count;
                     }
                 }
@@ -1059,7 +1093,7 @@ struct Pinger<'e, 'p, 'a, D> {
     /// Whether a row of the part ended at a clock read its stamp does not hold: more than `u32::MAX`
     /// microseconds behind its send, or below its send.
     outlasted: bool,
-    /// Whether the part holds its hits: a rate part, whose hit is requested as a held exchange.
+    /// Whether the part holds its hits: a rate part, whose hits are requested as held exchanges.
     held: bool,
 }
 
@@ -1101,8 +1135,7 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
             return false;
         };
         let (total, sequence) = (self.totals[class], self.sequence + 1);
-        let held = self.held && !fill;
-        let kind = match (fill, held) {
+        let kind = match (fill, self.held) {
             (true, _) => FILL,
             (false, true) => HELD,
             (false, false) => HIT,
@@ -1122,7 +1155,7 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         }
         let run = &mut self.end.slots[slot as usize];
         (run.sequence, run.total, run.row, run.out) = (sequence, total, self.rows.len(), 0);
-        run.held = held;
+        run.held = kind == HELD;
         match fill {
             true => run.await_run(REPLY, 1),
             false => run.await_run(DATA, datagrams(total)),
@@ -1240,14 +1273,17 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
             if stood != named || run.awaited == 0 {
                 continue;
             }
-            let (held, awaited) = (run.held, run.awaited);
-            if !run.arrived(read.place, lease.bytes().len()) {
+            match run.arrived(read.place, lease.bytes().len()) {
+                Arrival::Stray => continue,
                 // A held exchange owes a receipt for a DATA datagram it counted and that is not its last:
-                // one receipt a turn, which names the count at its send.
-                if held && run.awaited < awaited {
-                    self.end.queue(read.slot, RECEIPT, 1, 0);
+                // one receipt for all that its slot has counted when the receipt leaves.
+                Arrival::Counted => {
+                    if run.held {
+                        self.end.queue(read.slot, RECEIPT, 1, 0);
+                    }
+                    continue;
                 }
-                continue;
+                Arrival::Whole => {}
             }
             let late = end_us.saturating_sub(self.rows[run.row].start_us) >= LOST_US;
             if read.kind == REPLY && !late {
@@ -1275,7 +1311,8 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         clock: &impl Fn() -> u64,
     ) -> Result<(u64, u64), String> {
         self.rows.clear();
-        (self.used, self.scan, self.outlasted, self.held) = (0, 0, false, false);
+        (self.used, self.scan, self.outlasted) = (0, 0, false);
+        self.held = false;
         let begin_us = clock();
         let mut next = 0;
         let mut idle_since = None;
@@ -1321,7 +1358,8 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         clock: &impl Fn() -> u64,
     ) -> (u64, u64) {
         self.rows.clear();
-        (self.used, self.scan, self.outlasted, self.held) = (0, 0, false, true);
+        (self.used, self.scan, self.outlasted) = (0, 0, false);
+        self.held = true;
         let begin_us = clock();
         loop {
             let now_us = clock();
