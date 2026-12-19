@@ -49,6 +49,7 @@ macro_rules! unit_test {
 
 mod batch;
 mod cell;
+mod fence_premise;
 mod gated;
 mod io2;
 mod raw_volume;
@@ -65,7 +66,7 @@ use spdk_sys as sys;
 
 use super::super::profile::{PersistenceProfile, UnitSource, completion_is_durable};
 use super::super::torn_write::TornWriteFields;
-use super::disk::{SpdkConfig, SpdkDisk, StopReport};
+use super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk, StopReport};
 use super::disk_tests::{SCRIPT, Scripted, limits};
 use super::native::{Native, Spdk};
 use crate::bind::{Host, Mappings, OwnerLock};
@@ -81,8 +82,8 @@ use crate::storage::writable_tests::bytes;
 use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, Completion, CompletionSink, Decision,
     DeviceRange, DeviceStatus, Disk, EngineBudget, ExtentLease, Operation, PoolKind,
-    QuiesceProgress, QuiesceStatus, Quiesced, ReadEvent, ReadStatus, RefusalReason, Storage,
-    Terminal, TickConfig, Volume, WorkBudget,
+    QuiesceProgress, QuiesceStatus, Quiesced, ReadEvent, ReadStatus, Refusal, RefusalReason,
+    Storage, Terminal, TickConfig, Volume, WorkBudget,
 };
 
 struct Unreachable;
@@ -181,39 +182,157 @@ fn start_under<'a, 'l>(
     config: SpdkConfig,
     policy: DmaPolicy,
 ) -> (ArenaRegistration<'a>, SpdkDisk<'l>) {
-    let mut registration = ArenaRegistration::register(env, arena, policy).unwrap();
-    let mut disk = SpdkDisk::attach_without_authority(
-        &crate::bind::Host::system(),
+    let own = crate::failover::evidence::Pair {
+        exhid: crate::failover::identity::Exhid::new([1; 16]).unwrap(),
+        key: crate::failover::identity::Key::decode((1 << 32) | 1).unwrap(),
+    };
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let attached = attach_as(
         lock,
-        &mut registration,
-        config,
-        crate::failover::evidence::Pair {
-            exhid: crate::failover::identity::Exhid::new([1; 16]).unwrap(),
-            key: crate::failover::identity::Key::decode((1 << 32) | 1).unwrap(),
-        },
-        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
-    )
-    .unwrap();
-    let facts = disk.attach_facts().unwrap();
-    eprintln!(
-        "identify: {:?} {:?}, completion-without-volatile-cache {:?}",
-        facts.identify.decoded(),
-        facts.identify.transfer(),
-        completion_is_durable(facts.identify.raw().record(), &facts.identity)
+        env,
+        arena,
+        (config, policy),
+        (own, limits),
+        Refused::Unwinds,
     );
-    registration.map().unwrap();
-    eprintln!(
-        "startup: {:?} {disk:?} {:?}",
-        registration.verify().unwrap(),
-        disk.geometry()
-    );
-    disk.enable_reservations(&registration).unwrap();
+    let (registration, mut disk) = attached.expect("an attach that unwinds returns no failure");
     let canary = arena.acquire(PoolKind::ReadResponse).unwrap();
     drop(
         disk.canary(&registration, canary, Duration::from_secs(5))
             .unwrap(),
     );
     (registration, disk)
+}
+
+/// What [`attach_as`] does with a step that failed.
+#[derive(Clone, Copy)]
+enum Refused {
+    /// Unwinds at the step, with the driver and the registration as the step left them: the standing hardware
+    /// cases, whose guards follow their attach.
+    Unwinds,
+    /// Returns the failure as a value. An attach that failed and kept its controller attached parks with the
+    /// registration, the arena and the locks live. A step that failed behind the attach ends the driver and its
+    /// registration through the shared proven stop within the patience, which parks with both where the disable
+    /// stays unproven.
+    Stops(Duration),
+}
+
+impl Refused {
+    /// The failure `reason` of a step that left no controller attached.
+    ///
+    /// # Panics
+    ///
+    /// With `reason`, where a failure unwinds.
+    fn clean(self, reason: String) -> String {
+        match self {
+            Self::Unwinds => panic!("{reason}"),
+            Self::Stops(_) => reason,
+        }
+    }
+
+    /// The failure `reason` of a step behind the attach, or of the table over the driver. `held` is the attached
+    /// driver and the registration it leased: the shared proven stop takes both, disables the controller and
+    /// proves it before it unregisters and detaches, and parks with both where the disable stays unproven within
+    /// the patience. Returns `reason`, followed by the stop's own failure where a step behind the proven disable
+    /// failed, so a bring-up that failed never reads as a success.
+    ///
+    /// # Panics
+    ///
+    /// With `reason`, where a failure unwinds: the unwind drops the driver and then its registration, as the
+    /// step's unwrap did.
+    fn stopped<N: Native>(
+        self,
+        reason: String,
+        held: (SpdkDisk<'_, N>, ArenaRegistration<'_>),
+    ) -> String {
+        let Self::Stops(patience) = self else {
+            panic!("{reason}")
+        };
+        let (disk, registration) = held;
+        match super::connect::stop(disk, registration, patience) {
+            Ok(watchdog) => {
+                drop(watchdog);
+                reason
+            }
+            Err(teardown) => format!("{reason}; behind the proven disable, {teardown}"),
+        }
+    }
+}
+
+/// Registers the arena, attaches a driver under `config` as the pair `own`, maps and verifies, and enables the
+/// driver's reservation commands. It issues no medium command: a caller reads the canary or passes a gate value
+/// before its first read or write.
+///
+/// # Errors
+///
+/// In words, the step that failed, where `refused` returns a failure: by then no controller of this attach is
+/// attached with its disable unproven, as [`Refused::Stops`] states.
+fn attach_as<'a, 'l>(
+    lock: &'l OwnerLock,
+    env: &'a Environment,
+    arena: &'a BufferArena<TestPlatform>,
+    (config, policy): (SpdkConfig, DmaPolicy),
+    (own, limits): (
+        crate::failover::evidence::Pair,
+        crate::storage::ReservationLimits,
+    ),
+    refused: Refused,
+) -> Result<(ArenaRegistration<'a>, SpdkDisk<'l>), String> {
+    let registration = ArenaRegistration::register(env, arena, policy)
+        .map_err(|error| refused.clean(format!("register: {error:?}")))?;
+    let host = crate::bind::Host::system();
+    let attach = |registration: &mut ArenaRegistration<'_>| {
+        SpdkDisk::attach_without_authority(&host, lock, registration, config, own, limits)
+    };
+    readied(attach, registration, refused)
+}
+
+/// The attach of [`attach_as`] and the steps behind it, over any native: `attach` leases its device from
+/// `registration`, which is unmapped. Each of the two diagnostics is one write that standard error may refuse,
+/// and a refusal is dropped: an unwind there would end the process with the controller attached. The calling
+/// thread blocks the file size signal ahead of each write and keeps it blocked, so a diagnostic past the file
+/// size limit is such a refusal and no signal, whose default action would end the process the same way. A
+/// thread whose mask call fails writes neither diagnostic. The map, the verification and the enabling run
+/// whatever became of a diagnostic.
+///
+/// # Errors
+///
+/// As [`attach_as`].
+fn readied<'a, 'l, N: Native>(
+    attach: impl FnOnce(&mut ArenaRegistration<'_>) -> Result<SpdkDisk<'l, N>, SpdkAttachError>,
+    mut registration: ArenaRegistration<'a>,
+    refused: Refused,
+) -> Result<(ArenaRegistration<'a>, SpdkDisk<'l, N>), String> {
+    let attached = match refused {
+        Refused::Unwinds => attach(&mut registration),
+        Refused::Stops(_) => super::connect::attach_or_hold(&mut registration, attach),
+    };
+    let mut disk = match attached {
+        Ok(disk) => disk,
+        Err(error) => return Err(refused.clean(format!("attach: {error}"))),
+    };
+    if let Some(facts) = disk.attach_facts() {
+        let durable = completion_is_durable(facts.identify.raw().record(), &facts.identity);
+        let (decoded, transfer) = (facts.identify.decoded(), facts.identify.transfer());
+        crate::soak::complain(format_args!(
+            "identify: {decoded:?} {transfer:?}, completion-without-volatile-cache {durable:?}"
+        ));
+    }
+    let verified = registration.map().and_then(|()| registration.verify());
+    let report = match verified {
+        Ok(report) => report,
+        Err(error) => {
+            let reason = format!("map and verify: {error:?}");
+            return Err(refused.stopped(reason, (disk, registration)));
+        }
+    };
+    let geometry = disk.geometry();
+    crate::soak::complain(format_args!("startup: {report:?} {disk:?} {geometry:?}"));
+    if let Err(error) = disk.enable_reservations(&registration) {
+        let reason = format!("enable reservations: {error:?}");
+        return Err(refused.stopped(reason, (disk, registration)));
+    }
+    Ok((registration, disk))
 }
 
 fn publish<'s>(
@@ -827,12 +946,28 @@ fn dispatch_of<'a, N: Native>(
                 .unwrap()
         })
         .collect();
-    tokens.extend((READS..READS + writes).map(|block| {
-        let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
-        buffer.bytes_mut()[..SPAN as usize].fill(block as u8);
-        table.submit_write(buffer, range(block)).unwrap()
-    }));
+    let fill = |block: u64, bytes: &mut [u8]| bytes.fill(block as u8);
+    let written = dispatch_writes(table, arena, READS..READS + writes, fill);
+    tokens.extend(written.map(Result::unwrap));
     tokens
+}
+
+/// Submits one write of [`SPAN`] bytes at each block of `blocks`, in order, each after `fill` wrote its bytes from
+/// the block's number, and yields each write's token or the table's refusal of it. A write is submitted as its
+/// result is taken, so a caller that stops at a refusal submits no write behind it.
+fn dispatch_writes<'a, D: Disk>(
+    table: &mut CommandTable<'a, D>,
+    arena: &'a BufferArena<TestPlatform>,
+    blocks: impl IntoIterator<Item = u64>,
+    mut fill: impl FnMut(u64, &mut [u8]),
+) -> impl Iterator<Item = Result<CommandToken, Refusal>> {
+    let range = |block: u64| DeviceRange::new(block * u64::from(SPAN), SPAN).unwrap();
+    blocks.into_iter().map(move |block| {
+        let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        fill(block, &mut buffer.bytes_mut()[..SPAN as usize]);
+        let sent = table.submit_write(buffer, range(block));
+        sent.map_err(|rejected| rejected.refusal)
+    })
 }
 
 /// One pick, whose completion poll rings the submission doorbell, so the
