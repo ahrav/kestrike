@@ -21,7 +21,7 @@ the cache's own owner.
 
 - **`wipe`** removes every entry of the state directory: the host-local record `authority`, the cache's other
   entries beside it (a retained refusal `authority-refused-*` among them), the records `cell-writes`, `cell-trip` and
-  `cell-reading`, the cell's own records and the soak store's directory. It runs only once no command or owner
+  `cell-reading`, the mark `cell-trip-pending`, the cell's own records and the soak store's directory. It runs only once no command or owner
   still uses the state directory and the device of an earlier cycle is confirmed handed back, by a `stop` of
   the cell that ended with 0 or by a directory that holds no mappings record; a custody mark of this boot is
   no wipe's to clear, and the cell answers it with a reboot. No command or owner uses the directory where
@@ -353,8 +353,21 @@ buffer, digests what stood there, one SHA-256 for each piece of 4096 bytes, and 
 zero is never assumed, and a unit of the payload has a known old content. A `-write` state then keeps the
 write from the device. A `-landed` state passes it on behind its `write` line, picks its completion and
 withholds it from the cache where it states a whole transfer. Once the hold stands the wrapper appends the
-`held` line, replaces `cell-trip` in one synced act, the cell's publish of a record, and parks: the owner's
-unit stays at the hold until the interruption or a `stop` ends it. The record is latched from the `held`
+`held` line, publishes `cell-trip` as a record whose publish is confirmed, and parks: the owner's
+unit stays at the hold until the interruption or a `stop` ends it. The publish is three steps in their
+order. The wrapper makes the entry `cell-trip-pending` durable, its file and its directory's entry: one
+line that states the tenure as the trip record does, installed only where no entry stands at its name. It
+replaces `cell-trip` in one synced act, the cell's publish of a record. And it takes `cell-trip-pending`
+away, by a removal the directory's sync confirms, once that act returned. The trip record is renamed into
+place only behind the durable mark: where the mark is not proven durable, or an entry of another writer
+stands at its name, which stays, no trip record is installed, and the owner ends 1 with no park. A
+`cell-trip` is a hold's record only beside no `cell-trip-pending`: `start`, the owner's admission, the
+reading and the check each look for the mark behind their look at the trip record, and refuse a trip
+record beside an entry at the mark's name, of any kind, or beside a name that does not read. `start` and
+the owner exit 2, the reading states no unit and its reason, and the check reads `check:reading`, also
+beside a report that an earlier reading made of that trip record. No step takes a mark away but the
+publish that made it, behind its own return, and a wipe; nothing promotes a trip record that stands
+beside one. The record is latched from the `held`
 line on, so no later command reaches the device and no write's completion reaches the cache. The hold owns
 its write's range: while a landed write's completion is outstanding, a later write over that range is
 refused as behind a full queue, ahead of the device and with no line, and the cache submits it again. Where
@@ -387,12 +400,18 @@ that is cut and not removed is no trip record: `start` and the owner refuse it a
 reading refuses the record. Where the failure shows that the entry at the name is not the file this publish
 wrote, that entry stays as it stands. The cut and the removal are both best effort. Where the removal did
 not return, the entry is not proven gone, and where the cut failed as well the whole record may stand at
-its name, with no park behind it: the next `start` of the cycle would take it as the tenure's hold. Wherever
+its name, with no park behind it. The mark `cell-trip-pending` stands beside it, since only a publish that
+returned takes the mark away, so the next `start` of the cycle, the owner, the reading and the check
+refuse the record; the same holds where the owner's process ends between the trip record's rename and the
+publish's return. Wherever
 the entry is not proven gone, an entry that is not this publish's and stays among them, the
 owner says, in a line that names `cell-trip`, that the record must be removed from the state directory
-ahead of the next start, and it ends 1 as behind every trip record that did not publish. That line is the
-whole of the notice: no entry of the state directory marks the case for a start that no operator stands
-ahead of.
+ahead of the next start, and it ends 1 as behind every trip record that did not publish. It writes that
+line at once, past the queue in which the cell's owner keeps its lines until its tenure returns, so an
+owner that is ended inside its tenure has still printed it; the line is a notice that may not reach a
+reader, and the mark is what holds the record out. Where the mark's own removal does not return behind a
+publish that returned, the owner does not park either, ends 1, and says in such a line that `cell-trip`
+and `cell-trip-pending` must both be removed.
 
 `cell-trip` is one line, a JSON object: `record` (`cell-trip`), `form` (1), `run`, `cycle`, `ordinal` and
 `started` as the header of `cell-writes` states them, `authority` (`gated`), `coverage` (`store`), `instant`,
@@ -404,7 +423,8 @@ A cycle arms once. A tenure arms only as the cycle's first, beside no `cell-writ
 driver's attach: the hold counts the writes a driver took from its arming on, so a record whose driver is
 wrapped arms no hold. A later tenure finds the
 record and records and holds nothing; under `control`, and with no instant, nothing is recorded or held. A
-`cell-trip` that stands beside no `cell-writes`, one that does not read as a trip record, and one of another
+`cell-trip` that stands beside no `cell-writes`, one that does not read as a trip record, one that stands
+beside `cell-trip-pending`, and one of another
 tenure than the header of `cell-writes` states, by its run, cycle, start, start record and instant, are
 refused inputs: `start` and the owner exit 2. These refusals stand under a named instant alone: a command
 that names no instant, or runs under `control`, reads neither record. A trip record's line is taken only

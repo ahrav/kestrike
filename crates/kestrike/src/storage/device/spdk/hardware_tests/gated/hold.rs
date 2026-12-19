@@ -49,13 +49,21 @@
 //!   it, and while a landed write's completion is outstanding a later write over its range is refused as
 //!   behind a full queue, ahead of the driver and of any line, so the two images the trip record states
 //!   are the range's content ahead of the held write and that write's own bytes.
-//! - TRIP-BEHIND-HOLD: Once the hold stands the wrapper appends the hold's line, replaces `cell-trip` in one
-//!   synced act ([`Trip`]) and calls the hold's park, in that order. The record is latched from the hold's
+//! - TRIP-BEHIND-HOLD: Once the hold stands the wrapper appends the hold's line, publishes `cell-trip`
+//!   as a record whose publish is confirmed, and calls the hold's park, in that order. The publish makes
+//!   the entry `cell-trip-pending` durable, its file and its directory's entry, replaces `cell-trip` in
+//!   one synced act ([`Trip`]), and takes the mark away once that act returned: the trip record is
+//!   renamed into place only behind the durable mark, and where the mark is not proven durable no trip
+//!   record is installed. A trip record is taken as a hold's only beside no mark ([`Trip::confirmed`]):
+//!   the start, the owner's admission, the reading and the check refuse one beside the mark or beside a
+//!   mark's name that does not read. No step promotes a trip record that a failed publish left, and the
+//!   wrapper removes no mark but its own. The record is latched from the hold's
 //!   line on: no later command reaches the inner driver and no write's completion is handed on, also behind a
 //!   park that returns, as a case's does. A trip record whose publish fails has no park behind it, and the
 //!   wrapper cuts the entry at its name to no byte and removes the name ([`unpublished`]). Where the removal
 //!   does not return, the entry is not proven gone, and where the cut failed as well the whole record may
-//!   stand at its name, where the next start would take it as the cycle's hold: the command says that
+//!   stand at its name, beside the mark, as it does where the owner ends between the rename and the
+//!   publish's return: the command says, past a deferral of its lines, that
 //!   `cell-trip` must be removed ahead of the next start ([`STRANDED`]), and its tenure ends as a failure by
 //!   the record's latch. A read at the hold that the driver refuses or fails, an earlier
 //!   write over the held range that a driver still holds, a held write the
@@ -83,6 +91,7 @@ use super::super::cell::inputs::Base;
 use super::super::cell::ledger;
 use super::super::cell::owner::{CellRig, Refused};
 use super::super::cell::rules::Composition;
+use super::super::cell::said;
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::digest_formed;
@@ -355,7 +364,8 @@ impl Armed {
 /// # Errors
 ///
 /// The reason, as [`standing`] and for a record of another run or cycle or of another instant than `named`;
-/// as [`Trip::standing`], for a trip record that stands beside no writes record, and for one of another
+/// as [`Trip::standing`], a trip record beside the mark of a pending publish among it, for a trip record
+/// that stands beside no writes record, and for one of another
 /// tenure than the writes record's header states, by its run, cycle, start, start record and instant.
 pub(crate) fn armed(
     named: Option<Instant>,
@@ -755,13 +765,126 @@ impl Trip {
         found?.map(stated).transpose()
     }
 
-    /// `standing` is the trip record of `dir`, or `None` where no entry stands at its name.
+    /// `standing` is the trip record of `dir` as a reader takes it, or `None` where no entry stands at
+    /// its name: the record one look at its name gives ([`Trip::found`]), held to the mark of a pending
+    /// publish ([`Trip::confirmed`]).
     ///
     /// # Errors
     ///
-    /// The reason, for an entry that does not read and for one that is no trip record's line.
+    /// The reason, for an entry that does not read, for one that is no trip record's line, and for a
+    /// trip record whose publish is not confirmed.
     pub(crate) fn standing(dir: &Path) -> Result<Option<Self>, String> {
-        Self::stated(Self::found(dir))
+        Self::confirmed(dir, Self::found(dir))
+    }
+
+    /// `confirmed` is the trip record that `found`, one look at the record's name in `dir`, gave
+    /// ([`Trip::stated`]), taken only as a record whose publish is confirmed: no entry stands at the
+    /// name of the pending mark ([`PENDING`]). The wrapper makes that entry durable ahead of the trip
+    /// record's rename and takes it away only behind a publish that returned, so a trip record beside
+    /// it is one whose publish failed, was cut by the owner's end, or is still under way: it is no
+    /// proof of a hold that stands, and the start, the owner's admission, the reading and the check
+    /// each refuse it here. The mark is looked for behind the look that gave `found`: a trip record
+    /// that stood at that look, beside no mark now, is one whose publish returned in between.
+    ///
+    /// # Errors
+    ///
+    /// The reason, as [`Trip::stated`], and for a trip record beside an entry at the mark's name or
+    /// beside a name that does not read: a publish that is not shown as confirmed is taken as pending.
+    pub(crate) fn confirmed(
+        dir: &Path,
+        found: Result<Option<(String, Option<Self>)>, String>,
+    ) -> Result<Option<Self>, String> {
+        let Some(trip) = Self::stated(found)? else {
+            return Ok(None);
+        };
+        match pending(dir) {
+            Ok(false) => Ok(Some(trip)),
+            Ok(true) => Err(format!(
+                "{TRIP} stands beside {PENDING}: its publish is not confirmed, and it is no record \
+                 of a hold that stands"
+            )),
+            Err(why) => Err(format!(
+                "{TRIP} stands and the name of {PENDING} does not read ({why}): its publish is not \
+                 shown as confirmed"
+            )),
+        }
+    }
+}
+
+/// The name of the entry that marks a trip record's publish as pending in the state directory. It
+/// stands from ahead of the trip record's rename until the publish has returned, and behind a publish
+/// that failed or that the owner's end cut: a trip record beside it is none a reader takes
+/// ([`Trip::confirmed`]). A wipe removes it with every entry of the directory.
+pub(crate) const PENDING: &str = "cell-trip-pending";
+
+/// `pending` is whether an entry stands at the name of the pending mark in `dir`, of any kind and
+/// whatever its bytes: the wrapper's own mark, and any other entry there, which no reader can tell from
+/// one.
+///
+/// # Errors
+///
+/// The kind of the error, where the look at the name fails for another cause than that no entry stands.
+pub(crate) fn pending(dir: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(dir.join(PENDING)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("{:?}", error.kind())),
+    }
+}
+
+/// `marked` makes the mark of a pending publish durable in `dir` for the trip record of the tenure
+/// `of`, the file and the directory's entry, and returns whether it stands there as this process's own.
+/// The entry states the tenure as the trip record does, and is installed only where no entry stands at
+/// its name: an entry another writer left there stays as it stands, and the trip record is then not
+/// published. Where the install does not return, the mark may stand or not, and the trip record is not
+/// published either: the caller renames a trip record into place only behind a mark that is proven
+/// durable.
+fn marked(dir: &Path, of: &Header) -> bool {
+    let value = json!({
+        "record": PENDING,
+        "run": of.run,
+        "cycle": of.cycle,
+        "ordinal": of.ordinal,
+        "started": of.started,
+        "instant": of.instant.name(),
+    });
+    match state::lodged_held(dir, PENDING, format!("{value}\n").as_bytes()) {
+        Ok(true) => true,
+        Ok(false) => {
+            told(format_args!(
+                "{TRIP} is not published: an entry stands at the name of {PENDING}, which marks a \
+                 publish as pending, and stays; the owner does not park"
+            ));
+            false
+        }
+        Err(error) => {
+            told(format_args!(
+                "{TRIP} is not published: {PENDING}, which marks its publish as pending, is not \
+                 proven durable: {:?}; the owner does not park",
+                error.kind()
+            ));
+            false
+        }
+    }
+}
+
+/// `unmarked` takes the mark of a pending publish away from `dir`, behind a publish of the trip record
+/// that returned, and returns whether it is gone, by a removal the directory's sync confirmed. It removes
+/// the entry only where it is the file [`marked`] installed in this process. Where the removal does not
+/// return, the trip record stands whole beside a mark that may stand: the owner does not park, and says
+/// at once, past a deferral of its lines, that both entries must be removed ahead of the next start.
+fn unmarked(dir: &Path) -> bool {
+    match state::remove_own(dir, PENDING) {
+        Ok(()) => true,
+        Err(error) => {
+            said::written(&format_args!(
+                "cell: {TRIP} is published and {PENDING} did not come away: {:?}; the owner does not \
+                 park, and a reader refuses a trip record beside that entry: remove {TRIP} and \
+                 {PENDING} from the state directory ahead of the next start",
+                error.kind()
+            ));
+            false
+        }
     }
 }
 
@@ -778,14 +901,15 @@ impl Trip {
 /// foreign entry at the staging name or another file behind the rename, that entry stays as it stands.
 ///
 /// A reader that looks between the rename and this removal sees the record: its name alone is no proof
-/// of a synced publish.
+/// of a synced publish, and the mark of the pending publish beside it says so ([`PENDING`]).
 ///
 /// Both steps are best effort, and the answer `false` covers what they can leave. An entry that was cut
 /// and not removed is no trip record. An entry that is not this publish's stays as it stands. Where the
 /// cut and the removal both failed, the whole record this publish wrote may stand at its name, beside
-/// the synced hold's line and with no park behind it, and the next start of the cycle would take it as
-/// the tenure's hold. The caller says for each of them that `cell-trip` must be removed ahead of the next
-/// start ([`STRANDED`]); the state directory holds no entry that says so to a start with no operator.
+/// the synced hold's line and with no park behind it. The mark of the pending publish stands beside
+/// each of them, which the caller takes away only behind a publish that returned, so no start, reading
+/// or check takes such a record as the tenure's hold ([`Trip::confirmed`]). The caller says as well,
+/// for each of them, that `cell-trip` must be removed ahead of the next start ([`STRANDED`]).
 pub(crate) fn unpublished(dir: &Path, error: &io::Error) -> bool {
     let kind = error.kind();
     let foreign = state::replaced(error) || state::foreign_staging(error);
@@ -806,11 +930,13 @@ pub(crate) fn unpublished(dir: &Path, error: &io::Error) -> bool {
 }
 
 /// What the command says behind a failed publish of a trip record whose entry is not proven gone
-/// ([`unpublished`]), by the record's name.
+/// ([`unpublished`]), by the record's name. The mark of the pending publish stands beside such an
+/// entry, and no reader takes a trip record beside it ([`Trip::confirmed`]).
 pub(crate) const STRANDED: &str = "an entry stands or may stand at the name of cell-trip with no park \
-                                   behind it, and a whole trip record there would be taken as this \
-                                   cycle's hold: remove cell-trip from the state directory ahead of the \
-                                   next start";
+                                   behind it, beside cell-trip-pending, which marks its publish as not \
+                                   confirmed, so the next start, the reading and the check refuse a \
+                                   trip record there: remove cell-trip from the state directory ahead \
+                                   of the next start";
 
 /// `cut` empties the entry at `name` in `dir` to no byte, in place, and syncs it: it opens the entry
 /// through its name, creating nothing and following no link, looks at what it opened, cuts the file to
@@ -1435,15 +1561,23 @@ impl<D: Disk> HoldAt<D> {
     }
 
     /// `tripped` makes the hold of `trip` stand: it appends the hold's line, with the status of a landed
-    /// write's withheld completion, latches the record, replaces the trip record in one synced act, the
-    /// cell's publish, and calls the park. The record is latched from the hold's line on, so no later
+    /// write's withheld completion, latches the record, publishes the trip record as one whose publish
+    /// is confirmed, and calls the park. The publish is three steps in their order: the mark of a
+    /// pending publish is made durable ([`marked`]), the trip record is replaced in one synced act, the
+    /// cell's publish, and the mark is taken away behind that publish's return ([`unmarked`]). A trip
+    /// record is renamed into place only behind a durable mark, and a reader takes one only beside no
+    /// mark ([`Trip::confirmed`]), so a record that a failed publish left, or one that stands where the
+    /// owner ended between the rename and the publish's return, is taken by no start, reading or check.
+    /// The record is latched from the hold's line on, so no later
     /// command reaches the inner driver and no write's completion is handed on, whatever the trip record's
     /// publish gives and also behind a park that returns. A trip record that does not publish leaves a
     /// latched record and no park: the tenure ends as one whose record lacks a line. The cell's publish
     /// renames ahead of its directory sync, so behind a failure the trip record may stand at its name,
     /// whole, with no park behind it: the wrapper then leaves none where it can ([`unpublished`]), and
     /// where the entry is not proven gone it says that the record must be removed ahead of the next
-    /// start ([`STRANDED`]).
+    /// start ([`STRANDED`]). It says so at once, past a deferral of the owner's lines: the cell's owner
+    /// queues its lines until its tenure returns, and an owner that is ended inside its tenure prints no
+    /// queued line.
     fn tripped(&mut self, trip: &Trip, withheld: Option<DeviceStatus>, mut hold: Box<Hold>) {
         let line = json!({ "held": {
             "instant": trip.of.instant.name(),
@@ -1458,10 +1592,16 @@ impl<D: Disk> HoldAt<D> {
                 return;
             }
             writes.latched = true;
+            if !marked(&hold.dir, &trip.of) {
+                return;
+            }
             if let Err(error) = state::publish(&hold.dir, TRIP, trip.line().as_bytes()) {
                 if !unpublished(&hold.dir, &error) {
-                    told(format_args!("{TRIP} did not publish: {STRANDED}"));
+                    said::written(&format_args!("cell: {TRIP} did not publish: {STRANDED}"));
                 }
+                return;
+            }
+            if !unmarked(&hold.dir) {
                 return;
             }
             writes.parked = true;

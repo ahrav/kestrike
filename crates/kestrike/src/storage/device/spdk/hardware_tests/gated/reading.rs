@@ -103,8 +103,10 @@
 //!   that the road read in part stays in the report with the pieces it read and leaves the reading
 //!   unmade; a piece of it that read as other than its hold requires keeps the owner's road from a second
 //!   reading ([`owed`]), whose report would stand in the place of that piece. The trip
-//!   record is taken only as the hold of the tenure the writes record states, and only beside that record's
-//!   last line, which states the same hold ([`tripped`]); a record whose last line states a hold beside no
+//!   record is taken only as the hold of the tenure the writes record states, only beside that record's
+//!   last line, which states the same hold ([`tripped`]), and only beside no mark of a pending publish
+//!   ([`Trip::confirmed`]): a trip record whose publish is not confirmed is none a reading or a check
+//!   takes, and reads `check:reading`; a record whose last line states a hold beside no
 //!   trip record is no cycle that held none, and reads `check:reading`. A landed hold is bound to the
 //!   write whose completion it withheld: the last write the record states at the hold's range has no
 //!   terminal, and its digests are the trip record's new image. The trip record's old image is what the
@@ -1564,7 +1566,8 @@ fn classes(trip: &Trip, seen: &[Seen]) -> Option<(Vec<&'static str>, &'static st
 ///
 /// # Errors
 ///
-/// The reason, as [`Trip::standing`], for a trip record of another tenure than the writes record's header
+/// The reason, as [`Trip::standing`], a trip record beside the mark of a pending publish among it, for
+/// a trip record of another tenure than the writes record's header
 /// states, by its run, cycle, start, start record and instant, for one that states another hold than
 /// the writes record's last line, which the wrapper appends ahead of the trip record, for a landed hold's
 /// whose new image is not, digest for digest, the write whose completion the record lacks
@@ -2757,8 +2760,9 @@ pub(crate) fn taken(
             // The unit a hold left is read by the same road and the same function as the record's
             // pieces, and each piece once: for the reads the plan holds the unit's pieces too, and is
             // the record's again behind them ([`Asked`]). The trip record is the one the reading's one
-            // look at its name gave.
-            let trip = held_to(Trip::stated(found), &replay);
+            // look at its name gave, held to the mark of a pending publish, which is looked for behind
+            // that look: a trip record beside the mark is none this reading takes.
+            let trip = held_to(Trip::confirmed(dir, found), &replay);
             let pieces = trip.iter().flatten().flat_map(unit).collect();
             let asked = Asked::of(&mut replay, pieces);
             // Every piece the record names under a write the device took or may have taken is read: those

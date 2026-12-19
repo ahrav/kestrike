@@ -9841,6 +9841,173 @@ fn a_hold_behind_a_completed_write_that_its_state_names_ahead_of_it_is_no_histor
     }
 }
 
+/// How the publish of a case's trip record ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Published {
+    /// Each step passes, and the mark of the pending publish comes away.
+    Confirmed,
+    /// The trip record's directory sync fails behind its rename, and so does each step that would take
+    /// the record away: the cut, over an entry that gained a second name, and the name's unlink.
+    Stranded,
+    /// The wrapper goes no further behind the trip record's rename, as an owner whose process ends
+    /// between that rename and the publish's return.
+    Cut,
+}
+
+/// A trip record is a hold's only where its publish is confirmed. The first tenure of a cycle under
+/// `segment-write` runs through the wrapper over the simulated disk: a write of the delta region
+/// completes, and the tenure's first payload write is held and kept. Where the trip record's publish
+/// returns, the mark of the pending publish is gone, the cycle's second start and its owner are
+/// admitted, the reading states the held unit and the check passes. Where the publish fails behind its
+/// rename and neither the cut nor the removal takes the record away, and where the wrapper goes no
+/// further behind the rename, the whole trip record stands beside the mark: on tenure records and a
+/// medium that are otherwise those of the passing cycle, and with no look at an error stream, the start
+/// and the owner are refused, the reading states no unit and its reason, and the check reads
+/// `check:reading`. It reads so beside a report that matches the trip record as well: with the mark
+/// set aside the same directory passes, and with the mark back the check refuses the report that
+/// reading left.
+#[test]
+fn a_trip_record_beside_the_mark_of_a_pending_publish_is_refused_by_each_of_its_readers() {
+    use super::hold::{PENDING, pending};
+    let eio = Scripted::Errno(libc::EIO);
+    let (sync, pass) = (RecordStep::DirectorySync, Scripted::Pass);
+    let lent = [piece(0xa1), piece(0xf1)];
+    let arena = arena_with(4, lent.len() as u32);
+    let buffers: Vec<_> = (lent.iter())
+        .map(|bytes| {
+            let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+            buffer.bytes_mut()[..PIECE].copy_from_slice(bytes);
+            buffer
+        })
+        .collect();
+    for ended in [Published::Confirmed, Published::Stranded, Published::Cut] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        tenured(dir, 1);
+        let mut writes = Writes::begin(dir, &header(1)).unwrap();
+        let (disk, control) = attached(config_for(29));
+        let (device, parks) = (control.clone(), Rc::new(Cell::new(0_u32)));
+        let parked = Rc::clone(&parks);
+        let park = Box::new(move || parked.set(parked.get() + 1));
+        let hold = writes.arm(&DELTA_AT_21, park).expect("a hold");
+        hold.turn = Box::new(move || device.tick(64));
+        let mut held = hold::HoldAt::new(disk, Rc::new(RefCell::new(writes)));
+        let submit = |held: &mut hold::HoldAt<_>, number: usize, unit: u64| {
+            let token = CommandToken::from_raw(number as u64 + 1);
+            let range = DeviceRange::new(unit * UNIT, UNIT as u32).unwrap();
+            let memory = buffers[number].range(UNIT as u32).unwrap();
+            // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+            unsafe { held.submit_write(token, range, memory) }
+        };
+        assert_eq!(submit(&mut held, 0, 21), Ok(()), "{ended:?}");
+        control.tick(64);
+        let mut done = Vec::with_capacity(4);
+        held.pick_completions(&mut CompletionSink::new(&mut done, 4));
+        assert_eq!(done.len(), 1, "{ended:?}: the first write's completion");
+        // The script stands behind the first write, so its steps are the hold's publish: behind the
+        // mark's install, whose directory sync passes, the trip record's own directory sync is the
+        // first behind its rename.
+        let (entry, other) = (dir.join(TRIP), dir.join("kept-by-another-name"));
+        let outcomes = match ended {
+            Published::Stranded => vec![(sync, pass), (sync, eio), (RecordStep::Unlink, eio)],
+            Published::Confirmed | Published::Cut => Vec::new(),
+        };
+        let mut renamed = false;
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                let behind = step == sync && std::mem::take(&mut renamed);
+                renamed |= step == RecordStep::Rename;
+                match ended {
+                    Published::Stranded if behind => std::fs::hard_link(&entry, &other).unwrap(),
+                    Published::Cut if behind => std::panic::panic_any("the owner ends here"),
+                    _ => {}
+                }
+            }),
+        }));
+        let kept =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| submit(&mut held, 1, 32)));
+        let reached = SCRIPT.take().expect("the script this row set").reached;
+        let renamed = reached.contains(&(RecordStep::Rename, None));
+        assert!(renamed, "premise: the trip record's rename: {reached:?}");
+        let confirmed = ended == Published::Confirmed;
+        assert_eq!(kept.is_err(), ended == Published::Cut, "{ended:?}");
+        assert_eq!(parks.get(), u32::from(confirmed), "{ended:?}: the park");
+        assert_eq!(pending(dir), Ok(!confirmed), "{ended:?}: the mark");
+        let whole = std::fs::read_to_string(dir.join(TRIP)).unwrap();
+        assert!(Trip::parse(&whole).is_some(), "{ended:?}: the trip record");
+        control.set_quiesce(QuiesceMode::Reset);
+        assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+        let medium = control.shared_media().borrow().clone();
+        started(dir, 2);
+        // The readers of the trip record, each fresh: the start's and the owner's admission, the
+        // reading of the start 2 and the check.
+        let var = words(dir, None);
+        let admissions = || {
+            let start = super::commands::arms(&var, dir, (RUN, CYCLE));
+            (start, admitted(&var, &base(dir), 2))
+        };
+        let read = || {
+            let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+            taken(dir, &start(2), Road::Kernel, stored).unwrap()
+        };
+        let check = || {
+            let (result, _) = checked(dir, None, &passing_cell());
+            let (ok, code) = verdict(&result);
+            (ok, code.to_owned())
+        };
+        let (later, passed) = (Ok(Armed::Later(HELD, 1)), (true, "Warm".to_owned()));
+        if confirmed {
+            let unit = read().held.expect("the held unit");
+            assert_eq!((unit.whole, unit.same), ("old", false));
+            assert_eq!(admissions(), (later.clone(), later), "a confirmed publish");
+            assert_eq!(check(), passed, "a confirmed publish");
+            continue;
+        }
+        let refused = |admission: Result<Armed, String>| {
+            let why = admission.expect_err("a trip record beside the mark");
+            why.contains(PENDING) && why.ends_with(super::instant::WORDS)
+        };
+        let (start, owner) = admissions();
+        assert!(
+            refused(start) && refused(owner),
+            "{ended:?}: the admissions"
+        );
+        let unread = (false, UNREAD.to_owned());
+        let report = read();
+        let why = report.observed.unread.clone().unwrap_or_default();
+        assert!(
+            report.held.is_none() && why.contains(PENDING),
+            "{ended:?}: {why}"
+        );
+        assert_eq!(
+            report.observed.failed, None,
+            "{ended:?}: the completed write reads whole"
+        );
+        assert_eq!(
+            check(),
+            unread,
+            "{ended:?}: beside the report of that reading"
+        );
+        // With the mark set aside the directory is a passing cycle's, and its reading leaves a report
+        // that matches the trip record. With the mark back, the check refuses that report.
+        let aside = dir.join("the-mark-set-aside");
+        std::fs::rename(dir.join(PENDING), &aside).unwrap();
+        let unit = read().held.expect("the held unit");
+        assert_eq!((unit.whole, unit.same), ("old", false), "{ended:?}");
+        assert_eq!(admissions(), (later.clone(), later), "{ended:?}: no mark");
+        assert_eq!(check(), passed, "{ended:?}: no mark");
+        std::fs::rename(&aside, dir.join(PENDING)).unwrap();
+        assert_eq!(check(), unread, "{ended:?}: beside a matching report");
+        let (start, owner) = admissions();
+        assert!(
+            refused(start) && refused(owner),
+            "{ended:?}: the mark again"
+        );
+    }
+}
+
 /// One write of a tenure that a case drives through the wrapper over the simulated disk: the bytes it
 /// lends at the byte `at`, the fault the device answers it with, and whether the device keeps the write
 /// back until every write of the script was submitted.

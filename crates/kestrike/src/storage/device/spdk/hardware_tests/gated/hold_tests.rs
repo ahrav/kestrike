@@ -16,7 +16,8 @@ use super::super::cell::owner::Opened;
 use super::super::cell::tools::sha256_of;
 use super::commands_tests::killed;
 use super::hold::{
-    Header, HoldAt, Journal, PIECE, Recording, STRANDED, TRIP, Trip, WRITES, Writes, standing,
+    Header, HoldAt, Journal, PENDING, PIECE, Recording, STRANDED, TRIP, Trip, WRITES, Writes,
+    pending, standing,
 };
 use super::instant::Instant;
 use super::owner::Inside;
@@ -2170,37 +2171,59 @@ fn a_second_driver_of_the_tenure_neither_ends_nor_trips_a_landed_write_s_hold() 
     case.stopped();
 }
 
-/// The trip record is synced and installed ahead of the park. Over a record that was begun, the publish
-/// reaches its file's sync, its rename and its directory's sync in that order, each passing, each behind
-/// the hold's line and each ahead of the park. A step of the publish that fails leaves no park and no
-/// trip record, whichever step it is; so does a hold's line that does not append, here over a record that
-/// left its name, which leaves no line of a hold either.
+/// The trip record is published behind the mark of a pending publish and ahead of the park. Over a
+/// record that was begun, the wrapper reaches in this order, each passing, each behind the hold's line
+/// and each ahead of the park: the sync of the directory behind the mark's install, the trip record's
+/// file sync, its rename and its directory's sync, and the unlink and the directory's sync of the mark's
+/// removal. The mark stands at the rename, and at the park no entry stands at its name. A step that
+/// fails leaves no park, whichever step it is. Where the mark is not proven durable, no rename is
+/// reached and no trip record is installed. Where a step of the trip record's own publish fails, no
+/// trip record stands and the mark does. Where the mark's removal fails behind a publish that returned,
+/// the trip record stands whole with no park behind it. A hold's line that does not append, here over a
+/// record that left its name, leaves no line of a hold, no mark and no trip record.
 #[test]
 fn the_trip_record_is_synced_and_installed_ahead_of_the_park_and_no_failed_step_parks() {
     let arena = arena();
     let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
     let memory = buffer.range(UNIT as u32).unwrap();
     let eio = Scripted::Errno(libc::EIO);
+    let sync = RecordStep::DirectorySync;
     let steps = [
+        sync,
         RecordStep::FileSync,
         RecordStep::Rename,
-        RecordStep::DirectorySync,
+        sync,
+        RecordStep::Unlink,
+        sync,
     ];
-    for failing in [None, Some(0), Some(1), Some(2)] {
+    for failing in [None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(5)] {
         let mut case = holding(Instant::ActivationWrite);
-        let (parks, record) = (Rc::clone(&case.parks), case.scratch.path().join(WRITES));
+        let dir = case.scratch.path().to_path_buf();
+        let (parks, record) = (Rc::clone(&case.parks), dir.join(WRITES));
         let seen: Rc<RefCell<Vec<(u32, bool)>>> = Rc::default();
-        let noted = Rc::clone(&seen);
-        // The script stands only behind the record's creation, so its steps are the trip record's. At
-        // each step it notes the count of the park's calls and whether the hold's line stands.
+        let marked: Rc<Cell<Option<bool>>> = Rc::default();
+        let (noted, at_rename, mark) = (Rc::clone(&seen), Rc::clone(&marked), dir.join(PENDING));
+        // The script fails the step numbered `failing` at its own occurrence: the occurrences of its
+        // kind ahead of it pass.
+        let outcomes = failing.map_or_else(Vec::new, |at| {
+            let ahead = steps[..at].iter().filter(|step| **step == steps[at]);
+            let passes = ahead.map(|step| (*step, Scripted::Pass));
+            passes.chain([(steps[at], eio)]).collect()
+        });
+        // The script stands only behind the record's creation, so its steps are the hold's publish.
+        // At each step it notes the count of the park's calls and whether the hold's line stands, and
+        // at the rename whether the mark stands.
         SCRIPT.set(Some(Script {
-            outcomes: failing.map(|at| (steps[at], eio)).into_iter().collect(),
+            outcomes,
             reached: Vec::new(),
-            observe: Box::new(move |_| {
+            observe: Box::new(move |step| {
                 let held = std::fs::read_to_string(&record)
                     .unwrap()
                     .contains("\"held\"");
                 noted.borrow_mut().push((parks.get(), held));
+                if step == RecordStep::Rename {
+                    at_rename.set(Some(mark.exists()));
+                }
             }),
         }));
         // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
@@ -2212,18 +2235,42 @@ fn the_trip_record_is_synced_and_installed_ahead_of_the_park_and_no_failed_step_
         let met: Vec<_> = (reached.iter())
             .filter(|(step, _)| steps.contains(step))
             .collect();
+        let renamed = reached.iter().any(|(step, _)| *step == RecordStep::Rename);
+        let at_rename = marked.get();
+        assert_eq!(
+            at_rename,
+            renamed.then_some(true),
+            "{failing:?}: {reached:?}"
+        );
+        let stands = (case.stands(), pending(&dir));
         match failing {
             None => {
                 let passed = steps.map(|step| (step, None));
                 assert_eq!(met, passed.iter().collect::<Vec<_>>(), "{reached:?}");
-                assert_eq!(case.stands(), (true, true, 1));
+                assert_eq!(stands, ((true, true, 1), Ok(false)));
                 assert!(case.trip().is_some());
             }
             Some(at) => {
                 let failed = (steps[at], Some(eio));
                 assert!(met.contains(&&failed), "premise: {reached:?}");
-                assert_eq!(case.stands(), (true, false, 0), "{failing:?}");
-                assert_eq!(case.trip(), None, "{failing:?}: no trip record stands");
+                assert_eq!(stands.0, (true, false, 0), "{failing:?}");
+                // The trip record's rename is reached only behind a mark that is proven durable.
+                assert_eq!(renamed, at > 1, "{failing:?}: {reached:?}");
+                match at {
+                    0 => assert!(!dir.join(TRIP).exists(), "no trip record is installed"),
+                    1..=3 => {
+                        assert_eq!(stands.1, Ok(true), "{failing:?}: the mark stays");
+                        let refused = Trip::standing(&dir);
+                        assert!(!matches!(refused, Ok(Some(_))), "{failing:?}: {refused:?}");
+                        let entry = std::fs::read(dir.join(TRIP)).ok();
+                        assert_eq!(entry, None, "{failing:?}: no trip record stands");
+                    }
+                    _ => {
+                        let whole = std::fs::read_to_string(dir.join(TRIP)).unwrap();
+                        let whole = Trip::parse(&whole);
+                        assert!(whole.is_some(), "{failing:?}: the trip record, whole");
+                    }
+                }
             }
         }
         let lines = case.lines();
@@ -2238,6 +2285,7 @@ fn the_trip_record_is_synced_and_installed_ahead_of_the_park_and_no_failed_step_
     let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
     assert_eq!(kept, Err(GONE), "the hold's line did not append");
     assert_eq!((case.trip(), case.stands()), (None, (true, false, 0)));
+    assert_eq!(pending(&dir), Ok(false), "no mark behind no hold's line");
     let left = std::fs::read_to_string(dir.join("moved")).unwrap();
     assert!(!left.contains("\"held\""), "{left}");
     case.stopped();
@@ -2691,7 +2739,8 @@ fn the_write_s_bytes_stand_in_its_buffer_again_once_an_unwound_read_at_the_hold_
 /// publish renames ahead of its directory sync: where that sync fails the record stands whole behind the
 /// rename, and the wrapper cuts it to no byte and removes its name. Where the removal's own directory
 /// sync fails as well, what stands at the name, if anything stands, is no trip record. In both rows the
-/// hold's line stands, the record is latched and no park is called.
+/// hold's line stands, the record is latched, no park is called, and the mark of the pending publish
+/// stays, since only a publish that returned takes it away.
 #[test]
 fn a_trip_record_whose_publish_failed_behind_its_rename_does_not_stand() {
     let arena = arena();
@@ -2701,9 +2750,12 @@ fn a_trip_record_whose_publish_failed_behind_its_rename_does_not_stand() {
     for removal_fails in [false, true] {
         let mut case = holding(Instant::ActivationWrite);
         let syncs = 1 + usize::from(removal_fails);
-        // The script stands only behind the record's creation, so its steps are the trip record's.
+        // The script stands only behind the record's creation, so its steps are the hold's publish:
+        // the sync behind the mark's install passes, and the trip record's own directory sync fails.
+        let mut outcomes = vec![(RecordStep::DirectorySync, Scripted::Pass)];
+        outcomes.extend(vec![(RecordStep::DirectorySync, eio); syncs]);
         SCRIPT.set(Some(Script {
-            outcomes: vec![(RecordStep::DirectorySync, eio); syncs],
+            outcomes,
             reached: Vec::new(),
             observe: Box::new(|_| {}),
         }));
@@ -2730,6 +2782,8 @@ fn a_trip_record_whose_publish_failed_behind_its_rename_does_not_stand() {
             (record.latched(), record.parked(), case.parks.get())
         };
         assert_eq!(stood, (true, false, 0), "removal fails {removal_fails}");
+        let marked = pending(case.scratch.path());
+        assert_eq!(marked, Ok(true), "the mark of the pending publish stays");
         let lines = case.lines();
         let last = lines.last().and_then(|line| line.get("held"));
         assert!(last.is_some(), "the hold's line stands: {lines:?}");
@@ -2753,24 +2807,35 @@ const STRANDED_CASE: &str = "storage::device::spdk::hardware_tests::gated::hold_
 ///
 /// A hold of the wrapper then meets the first row in a child of the case, whose error stream holds the
 /// owner's lines: the hold's line stands, the record is latched, no park is called, the whole trip
-/// record stands at its name, and the owner says once, by the record's name, that it must be removed
-/// ahead of the next start.
+/// record stands at its name beside the mark of the pending publish, which no reader takes, and the
+/// owner says once, by the record's name, that it must be removed ahead of the next start. The child
+/// holds the cell's deferral of an owner's lines open around the hold, as the cell's owner does around
+/// its tenure, and writes a line of its own ahead of that deferral's end: the owner's notice stands
+/// ahead of that line, written while the deferral was open, and the line that tells the cleanup's
+/// steps, which is queued, stands behind it. An owner that is ended inside its tenure has so printed
+/// the notice and no queued line.
 #[test]
 fn a_trip_record_not_proven_gone_behind_a_failed_publish_is_named_for_removal() {
-    use super::super::cell::state;
+    use super::super::cell::{said, state};
     let eio = Scripted::Errno(libc::EIO);
+    // What the child writes while its deferral is still open.
+    let open = "the deferral of the owner's lines is still open";
     // The script of one row: the publish fails at its directory's sync, where the entry gains a second
-    // name in a linked row, and the removal fails at its unlink in a row that leaves the entry.
-    let scripted = |dir: &Path, linked: bool, left: bool| {
+    // name in a linked row, and the removal fails at its unlink in a row that leaves the entry. Behind a
+    // mark's install, whose directory sync comes first, that sync passes.
+    let scripted = |dir: &Path, marked: bool, linked: bool, left: bool| {
         let (entry, other) = (dir.join(TRIP), dir.join("kept-by-another-name"));
-        let mut outcomes = vec![(RecordStep::DirectorySync, eio)];
+        let mut outcomes = Vec::new();
+        outcomes.extend(marked.then_some((RecordStep::DirectorySync, Scripted::Pass)));
+        outcomes.push((RecordStep::DirectorySync, eio));
         outcomes.extend(left.then_some((RecordStep::Unlink, eio)));
-        let mut link = linked;
+        let (mut link, mut renamed) = (linked, false);
         SCRIPT.set(Some(Script {
             outcomes,
             reached: Vec::new(),
             observe: Box::new(move |step| {
-                if step == RecordStep::DirectorySync && std::mem::take(&mut link) {
+                renamed |= step == RecordStep::Rename;
+                if step == RecordStep::DirectorySync && renamed && std::mem::take(&mut link) {
                     std::fs::hard_link(&entry, &other).unwrap();
                 }
             }),
@@ -2782,25 +2847,30 @@ fn a_trip_record_not_proven_gone_behind_a_failed_publish_is_named_for_removal() 
         renamed.is_some() && renamed < at((RecordStep::DirectorySync, Some(eio)))
     };
     if crate::exact_child::is_child(STRANDED_CASE) {
+        // The cell's owner queues its lines from ahead of its tenure until that tenure returns.
+        let deferred = said::Deferred::begin();
         let arena = arena();
         let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
         let memory = buffer.range(UNIT as u32).unwrap();
         let mut case = holding(Instant::ActivationWrite);
-        scripted(case.scratch.path(), true, true);
+        scripted(case.scratch.path(), true, true, true);
         // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the case proves.
         let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
         let reached = SCRIPT.take().expect("the script this case set").reached;
         assert!(kept.is_err(), "the write is kept behind the hold's line");
         assert!(behind_rename(&reached), "premise: {reached:?}");
-        let stands = Trip::standing(case.scratch.path());
-        assert!(
-            matches!(stands, Ok(Some(_))),
-            "the whole record: {stands:?}"
-        );
+        let dir = case.scratch.path();
+        let whole = std::fs::read_to_string(dir.join(TRIP)).unwrap();
+        assert!(Trip::parse(&whole).is_some(), "the whole record: {whole}");
+        assert_eq!(pending(dir), Ok(true), "the mark of the pending publish");
+        let refused = Trip::standing(dir).expect_err("a trip record beside the mark");
+        assert!(refused.contains(PENDING), "{refused}");
         assert_eq!(case.stands(), (true, false, 0), "latched, and no park");
         let lines = case.lines();
         let last = lines.last().and_then(|line| line.get("held"));
         assert!(last.is_some(), "the hold's line stands: {lines:?}");
+        said::written(&open);
+        drop(deferred);
         case.stopped();
         return;
     }
@@ -2813,7 +2883,7 @@ fn a_trip_record_not_proven_gone_behind_a_failed_publish_is_named_for_removal() 
     for (what, linked, left, stands) in rows {
         let scratch = Scratch::new();
         let dir = scratch.path();
-        scripted(dir, linked, left);
+        scripted(dir, false, linked, left);
         let failed = state::publish(dir, TRIP, line).expect_err("the publish fails");
         let gone = super::hold::unpublished(dir, &failed);
         let reached = SCRIPT.take().expect("the script this row set").reached;
@@ -2842,6 +2912,12 @@ fn a_trip_record_not_proven_gone_behind_a_failed_publish_is_named_for_removal() 
     let steps = "the cut of the entry at the record's name gave Err(InvalidInput) and the removal of \
                  the name Err(";
     assert!(stderr.iter().any(|line| line.contains(steps)), "{stderr:?}");
+    // The notice stands ahead of the child's own line, which it wrote with its deferral open, and the
+    // queued line of the cleanup's steps behind it.
+    let at = |text: &str| stderr.iter().position(|line| line.contains(text));
+    let order = [at(STRANDED), at(open), at(steps)];
+    let ordered = order.iter().all(Option::is_some) && order.is_sorted();
+    assert!(ordered, "{order:?}: {stderr:?}");
 }
 
 /// The hold's regions are the tenure's. The gated owner tells its adapter the layout of the volume record
