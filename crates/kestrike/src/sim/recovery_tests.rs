@@ -9,8 +9,10 @@ use super::choice::{
     Admission, CANDIDATE_LEN, Candidate, ChoiceError, Chooser, Defect, Domain, EventKind, Site,
     TABLE_PREFIX,
 };
-use super::cut::{Unit, registry, registry_hash};
-use super::recovery::{KEYS, Mismatch, Record, RecordError, Recovery, embed, embedded, table_hash};
+use super::cut::{Unit, enumerate, plan, registry, registry_hash};
+use super::recovery::{
+    KEYS, Mismatch, Record, RecordError, Recovery, embed, embedded, supported, table_hash,
+};
 use super::trace::{Capacity, Field, LoadError, Outcome, Recorder, Terminal, Work, admitted, load};
 
 const ROOT: u64 = 0x5EED_0000_0000_0007;
@@ -376,6 +378,29 @@ fn the_loader_admits_reserved_choices_only_under_a_parsed_record() {
             ..
         })
     ));
+}
+
+/// Every recovery profile's table is the plan of its descriptor's enumerated `Submission` cuts whose every landing
+/// word is supported, on a first call and on a later one, and the torn profile's table is no other profile's.
+#[test]
+fn a_profile_s_table_is_the_plan_of_its_supported_submission_cuts_on_every_call() {
+    for profile in [Recovery::Kib16, Recovery::Sector, Recovery::Torn] {
+        let descriptor = profile.descriptor();
+        let cuts: Vec<_> = enumerate(&descriptor)
+            .unwrap()
+            .into_iter()
+            .filter(|cut| {
+                cut.site == super::cut::Site::Submission as u16
+                    && cut.mask.iter().all(|&word| supported(word))
+            })
+            .collect();
+        let planned = plan(&descriptor, &cuts).unwrap();
+        assert!(!planned.is_empty(), "{profile:?}");
+        assert_eq!(profile.table(), planned, "{profile:?}");
+        assert_eq!(profile.table(), planned, "{profile:?} on a later call");
+    }
+    assert_ne!(Recovery::Torn.table(), Recovery::Kib16.table());
+    assert_ne!(Recovery::Torn.table(), Recovery::Sector.table());
 }
 
 /// Every recovery profile's descriptor points, reach entries and cut table stay outside the `UNDECIDED` sites, so credit over them returns no `Gap::Undecided`.
