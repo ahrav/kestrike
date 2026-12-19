@@ -66,15 +66,13 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             limits: None,
         };
         let ended = run.stretch(&mut rig, stretch);
+        self.unstopped = !rig.idle();
         let Spdk {
-            registration,
             authorities,
-            unstopped,
             io,
             started,
             ..
         } = rig;
-        self.unstopped = unstopped || registration.is_some();
         self.io = io.or(self.io.take());
         (self.sessions.drawn, self.started) = (authorities, started);
         ended
