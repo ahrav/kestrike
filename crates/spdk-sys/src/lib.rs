@@ -92,6 +92,21 @@
 //! compiles for `-mcpu=neoverse-v2` and the install's flags name that core, as
 //! on Graviton4. SPDK's own sources compile for `-march=native`.
 //!
+//! # Executable CPU requirements
+//!
+//! An executable that links the archives needs a CPU with the features the
+//! install's code uses. On aarch64 the build script archives the object of
+//! `native/cpu.c` alone and links that archive whole, so every executable
+//! holds it. Ahead of the archives' constructors, which run before `main`,
+//! the object compares the features DPDK's build lists for its core
+//! (`RTE_COMPILE_TIME_CPUFLAGS` of the installed `rte_build_config.h`) with
+//! the kernel's `AT_HWCAP` word. Where the CPU lacks a listed feature, the
+//! executable writes one line on standard error that names the program,
+//! each missing feature and the install's core, and exits with status 126.
+//! A Graviton4 install lists Advanced SIMD, SVE and CRC32; a Graviton2 CPU
+//! has no SVE, so each executable of that install ends at the line there.
+//! The comparison covers the listed features alone.
+//!
 //! The portable x86_64 install targets x86-64-v2 (`-march=x86-64-v2`, with
 //! the `-mrtm` DPDK adds for x86_64 builds). It is configured
 //! with `--prefix=/opt/spdk-v25.05.1-x86-64-v2 --target-arch=x86-64-v2` in
@@ -199,6 +214,9 @@ extern crate std;
 mod layout_table {
     include!(concat!(env!("SPDK_SYS_GENERATED"), "/layout_table.rs"));
 }
+
+#[cfg(all(test, target_arch = "aarch64", target_os = "linux"))]
+mod cpu_tests;
 
 #[cfg(test)]
 mod generated_tests;

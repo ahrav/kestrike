@@ -207,6 +207,7 @@ fn main() {
     publish(&staged, &linked, &out.join("link-plan.txt"), &recorded);
     println!("cargo::rustc-link-search=native={}", out.display());
     println!("cargo::rustc-link-lib=static=spdk_sys_shim");
+    println!("cargo::rustc-link-lib=static:+whole-archive=spdk_sys_cpu");
     println!("cargo::rustc-link-search=native={}", libdir.display());
     // The registry tests link their probes with the rustc that builds this crate.
     let rustc = env::var("RUSTC").unwrap_or_else(|_| fail("RUSTC is unset"));
@@ -307,10 +308,15 @@ const REGISTRY_SOURCE: &str = "registry.c";
 /// The registry tests' probe program, compiled beside the shims to
 /// `OUT_DIR/probe.o` outside the shim archive.
 const PROBE_SOURCE: &str = "probe.c";
+/// `libspdk_sys_cpu.a` contains only the CPU comparison's object, so
+/// whole-archive linking includes that object even when no symbol reference
+/// selects it.
+const CPU_SOURCE: &str = "cpu.c";
 
 /// Starts every source but [`REGISTRY_SOURCE`], reads the PCI bus object's
 /// size while they compile, then starts the registry source and archives
-/// every object but the probe's. Per-function and per-object sections let
+/// the shim objects in `libspdk_sys_shim.a` and the CPU comparison's object
+/// in `libspdk_sys_cpu.a`. Per-function and per-object sections let
 /// the final link drop unused shims, and `-pipe` overlaps each source's
 /// assembly with its compilation. Compiler stderr becomes cargo warnings
 /// only when every source compiles.
@@ -351,7 +357,7 @@ fn compile_shim(
     };
     let mut compiles: Vec<_> = SHIM_SOURCES
         .into_iter()
-        .chain([PROBE_SOURCE])
+        .chain([PROBE_SOURCE, CPU_SOURCE])
         .map(|source| compile(source, None))
         .collect();
     let mut failure = None;
@@ -363,6 +369,7 @@ fn compile_shim(
         Err(reason) => failure = Some(reason),
     }
     let mut objects = Vec::new();
+    let mut cpu = Vec::new();
     let mut warnings = String::new();
     for (source, object, child) in compiles {
         match child.and_then(Child::wait_with_output) {
@@ -377,8 +384,10 @@ fn compile_shim(
                 failure.get_or_insert_with(|| format!("running cc on native/{source}: {e}"));
             }
         }
-        if source != PROBE_SOURCE {
-            objects.push(object);
+        match source {
+            PROBE_SOURCE => {}
+            CPU_SOURCE => cpu.push(object),
+            _ => objects.push(object),
         }
     }
     if let Some(failure) = failure {
@@ -387,13 +396,18 @@ fn compile_shim(
     for line in warnings.lines() {
         println!("cargo::warning={line}");
     }
-    let archive = out.join("libspdk_sys_shim.a");
-    let _ = fs::remove_file(&archive);
+    archive_objects(&out.join("libspdk_sys_shim.a"), &objects)?;
+    archive_objects(&out.join("libspdk_sys_cpu.a"), &cpu)
+}
+
+/// Replaces `archive` with a deterministic archive of `objects`.
+fn archive_objects(archive: &Path, objects: &[PathBuf]) -> Result<(), String> {
+    let _ = fs::remove_file(archive);
     let archived = Command::new("ar")
         .arg(bfd_target())
         .arg("crsD")
-        .arg(&archive)
-        .args(&objects)
+        .arg(archive)
+        .args(objects)
         .output()
         .map_err(|e| format!("running ar: {e}"))?;
     if !archived.status.success() {
