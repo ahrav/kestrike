@@ -1224,7 +1224,7 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
             if now_us.saturating_sub(self.rows[run.row].start_us) >= LOST_US {
                 self.close(slot, now_us, true);
             } else {
-                offered += run.out;
+                offered += run.offers();
                 at += 1;
             }
         }
