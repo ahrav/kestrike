@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 40 |
+| Revision | 41 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -337,7 +337,9 @@ in `status.json` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)).
   when the arm refused after its bump, or at the same `E` when it refused before its bump at a full registrant
   table (`Lineage::Full`).
 - **Action:** read `entries.recovery.kind`, `.check`, `.next` and `.attempts` across reports; compare the record's
-  `E` with the previous read. `entries.registrants` reads null on this entry: the serving authority alone sets
+  `E` with the previous read. If this process kept the volume's recovery status from its standby wait, the
+  count for this boot includes the takeovers that wait started, up to saturation, even those that stopped
+  without advancing `E`. `entries.registrants` reads null on this entry: the serving authority alone sets
   that label, and a refused restart builds none.
 - **Expected invariant:** each rerun whose refusal follows its bump moves `E` by one, and a refusal at a full
   table leaves `E` where it was; no device command follows a refused bump or a moved record.
