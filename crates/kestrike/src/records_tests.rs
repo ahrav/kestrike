@@ -171,3 +171,81 @@ fn ib_record_generation_exhaustion_slot_only_remove_takes_the_replacement() {
     records.remove(second.0);
     assert_eq!((records.live(), records.retired(), drops.get()), (0, 1, 2));
 }
+
+/// From one state, `insert_with` returns the handle `insert` returns and
+/// leaves the same census and high-water mark, with the built record live
+/// under that handle.
+#[test]
+fn insert_with_takes_the_slot_and_generation_insert_takes() {
+    let drops = Rc::new(Cell::new(0));
+    let mut by_value = Records::new(3);
+    let mut by_build = Records::new(3);
+    for records in [&mut by_value, &mut by_build] {
+        let first = records
+            .insert(Counted(Rc::clone(&drops)))
+            .ok()
+            .expect("a free slot");
+        records
+            .insert(Counted(Rc::clone(&drops)))
+            .ok()
+            .expect("a free slot");
+        records.remove(first.0);
+    }
+    let taken = by_value
+        .insert(Counted(Rc::clone(&drops)))
+        .ok()
+        .expect("a free slot");
+    let built = by_build
+        .insert_with(|| Counted(Rc::clone(&drops)))
+        .expect("a free slot");
+    assert_eq!(built, (0, 1), "the freed slot at its next generation");
+    assert_eq!(built, taken);
+    assert!(by_build.get(built.0, built.1).is_some());
+    assert_eq!(census(&by_build), census(&by_value));
+    assert_eq!(by_build.high_water(), by_value.high_water());
+    assert_eq!(drops.get(), 2, "the two removed records");
+}
+
+/// A full array refuses `insert_with` with its constructor uncalled and
+/// its census unchanged.
+#[test]
+fn insert_with_on_a_full_array_leaves_its_constructor_uncalled() {
+    let drops = Rc::new(Cell::new(0));
+    let mut records = Records::new(1);
+    let held = records
+        .insert_with(|| Counted(Rc::clone(&drops)))
+        .expect("a free slot");
+    let calls = Cell::new(0);
+    let refused = records.insert_with(|| {
+        calls.set(calls.get() + 1);
+        Counted(Rc::clone(&drops))
+    });
+    assert!(refused.is_none());
+    assert_eq!(calls.get(), 0);
+    assert_eq!(census(&records), (1, 0, 0));
+    assert!(records.get(held.0, held.1).is_some());
+    assert_eq!(drops.get(), 0);
+}
+
+/// A constructor that unwinds leaves the census and the high-water mark
+/// as they were, and the next insert takes the slot the unwound call chose.
+#[test]
+fn a_constructor_that_unwinds_leaves_the_array_as_it_was() {
+    let drops = Rc::new(Cell::new(0));
+    let mut records: Records<Counted> = Records::new(2);
+    let held = records
+        .insert_with(|| Counted(Rc::clone(&drops)))
+        .expect("a free slot");
+    let before = (census(&records), records.high_water());
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        records.insert_with(|| -> Counted { panic!("the constructor unwinds") })
+    }));
+    assert!(unwound.is_err());
+    assert_eq!((census(&records), records.high_water()), before);
+    assert!(records.get(held.0, held.1).is_some());
+    let next = records
+        .insert_with(|| Counted(Rc::clone(&drops)))
+        .expect("the chosen slot stayed free");
+    assert_eq!(next, (1, 0));
+    assert_eq!(drops.get(), 0);
+}

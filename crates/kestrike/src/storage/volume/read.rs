@@ -391,7 +391,7 @@ pub(super) struct Aheads<'a> {
 impl<'a> Aheads<'a> {
     pub(super) const fn new() -> Self {
         Self {
-            slots: [const { None }; MAX_READ_AHEAD as usize],
+            slots: [None, None, None, None, None, None, None],
             len: 0,
         }
     }

@@ -965,7 +965,7 @@ impl ServeCore {
                 fingerprint,
                 deadline_us,
                 manifest: None,
-                chunks: [const { None }; HELD_CHUNKS],
+                chunks: [None, None, None, None, None, None, None, None, None],
                 held: 0,
                 runs: ZeroRuns::new(),
                 commanded: 0,

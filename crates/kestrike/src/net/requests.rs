@@ -151,16 +151,34 @@ impl<T> RequestTable<T> {
     /// Each returns `state` and changes nothing.
     #[inline]
     pub fn admit(&mut self, peer: PeerId, state: T) -> Result<RequestId, (RequestPressure, T)> {
-        // Checking capacity before building the entry returns `state` on table pressure untouched and guarantees `insert` a free slot.
+        // Checking capacity first returns `state` on pressure untouched and guarantees `admit_with` room.
         if let Err(pressure) = self.room(peer) {
             return Err((pressure, state));
         }
-        let entry = Entry {
+        let Ok(id) = self.admit_with(peer, || state) else {
+            unreachable!("the table has room for the peer")
+        };
+        Ok(id)
+    }
+
+    /// `admit_with` calls `build` only after `room` confirms capacity for `peer`.
+    ///
+    /// # Errors
+    ///
+    /// If [`room`](Self::room) reports pressure, `admit_with` returns that error before calling `build` or modifying the table.
+    #[inline]
+    pub fn admit_with(
+        &mut self,
+        peer: PeerId,
+        build: impl FnOnce() -> T,
+    ) -> Result<RequestId, RequestPressure> {
+        self.room(peer)?;
+        let entry = || Entry {
             peer: peer.0,
             draining: false,
-            state,
+            state: build(),
         };
-        let Ok((slot, generation)) = self.records.insert(entry) else {
+        let Some((slot, generation)) = self.records.insert_with(entry) else {
             unreachable!("a free slot takes the entry")
         };
         debug_assert!(

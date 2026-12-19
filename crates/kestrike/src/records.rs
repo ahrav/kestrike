@@ -75,14 +75,28 @@ impl<T> Records<T> {
     /// Stores `value` in a free slot and returns its handle, or hands `value` back when every slot is live or retired.
     #[inline]
     pub(crate) fn insert(&mut self, value: T) -> Result<(u32, u64), T> {
-        let Some(slot) = self.free.pop() else {
+        if !self.has_free() {
             return Err(value);
+        }
+        let Some(handle) = self.insert_with(|| value) else {
+            unreachable!("a free slot takes the value")
         };
+        Ok(handle)
+    }
+
+    /// Stores the record `build` makes in a free slot and returns its handle; with every slot live or retired it returns `None` and leaves `build` uncalled.
+    ///
+    /// If `build` unwinds, `insert_with` leaves the slot, free list, and counters unchanged.
+    #[inline]
+    pub(crate) fn insert_with(&mut self, build: impl FnOnce() -> T) -> Option<(u32, u64)> {
+        let slot = *self.free.last()?;
         let entry = &mut self.entries[slot as usize];
-        entry.value = Some(value);
+        assert!(entry.value.is_none(), "a free slot holds no record");
+        entry.value = Some(build());
+        self.free.pop();
         self.live += 1;
         self.high_water = self.high_water.max(slot + 1);
-        Ok((slot, entry.generation))
+        Some((slot, entry.generation))
     }
 
     #[inline]

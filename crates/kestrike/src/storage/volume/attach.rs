@@ -1171,7 +1171,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             ),
         };
         // The record is stored with a zero key and the key copied into the entry, which keeps the identity out of a stack temporary.
-        let record = ReadRecord {
+        let reader = self.session();
+        let authority = self.serving_token();
+        let record = || ReadRecord {
             expected: ExpectedHeader {
                 identity: RecordIdentity {
                     key: [0; 32],
@@ -1179,12 +1181,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     session: request.session,
                     version: request.version,
                 },
-                reader: self.session(),
+                reader,
                 position: ExtentPosition::FIRST,
                 len_units,
                 lengths: None,
             },
-            authority: self.serving_token(),
+            authority,
             deadline,
             start_unit,
             end,
@@ -1199,7 +1201,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             right,
             sequence,
         };
-        let Ok((slot, generation)) = self.reads.insert(record) else {
+        let Some((slot, generation)) = self.reads.insert_with(record) else {
             unreachable!("a free record was confirmed before the submit")
         };
         #[cfg(test)]
