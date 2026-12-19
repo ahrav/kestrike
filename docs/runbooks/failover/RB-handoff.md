@@ -300,7 +300,10 @@
   `resumed-*`: read the reason. The gate keeps the action and admits its one retry by itself, with no further
   command, once `{wave_retry_us}` has passed since it read the resume and while the record still names the owner,
   the tenure and the target (`Gate::retry` in `failover/rollout/gate.rs`); until then it reads `Held` with
-  `resumed`, or `moved` when the record changed. From then on the gate checks the retry on each tick, and a
+  `resumed`, or `moved` when the record changed. From then on the gate checks the retry on each tick on which it
+  reaches the retry (`Gate::advance`): a gate that waits for its rebuild, holds a latched halt or stands under a
+  zone hold reaches no retry on that tick, it reaches none for an action whose resume it has not read, and a
+  tick ends at the first retry it admits. A
   late check refuses the retry `inventory` while a fresh report of the owner host or of the target lists a volume
   of a shard the directory omits whose `entries.volume_state` reads neither `retired` nor `deleted`
   (`Gate::check`), and under each other cause of step 2's `inventory`: the volume listing shows the owner host's
@@ -312,7 +315,8 @@
   reads do not clear it ([RB-wave](RB-wave.md) step 4). The published `gate` pair is the zone's one answer for the tick and names no
   action: a latched
   halt and a zone input read ahead of every retry, and of several resumed actions the pair reads the refusal of the first in admission order (`Gate::advance`), or `store` where that refusal waits beside a standing move outside the gate, on a view without the verified inventory of the zone's shard records, so `Held` with `inventory` alone does not show that this
-  handoff's retry was refused. Read it from the gate's record of step 2's action and from nothing else: the
+  handoff's retry was refused. Read whether the gate admitted the retry, and nothing of a refusal, from the
+  gate's record of step 2's action and from nothing else: the
   gate's action list shows that action unreleased, with no retry admitted under the id the gate derives from it
   (`Gate::unreleased` and `retry_identity` in `failover/rollout/gate.rs`); its readback reads
   `TBD - BLOCKS EXECUTION`. The list shows that much of the tick it is read on and no more: it holds no reading
@@ -342,7 +346,8 @@
   was admitted at: the gate refuses the retry `moved` ahead of its other checks where the record names another
   owner, tenure or standby (`Gate::retry`), and that case goes to [RB-wave](RB-wave.md) step 4's `moved` and
   not to this route. Where the record stands as admitted and both reads hold: the action stays unreleased and
-  the gate checks its retry again on each tick, no new `Handoff` is sent, the retry's id below applies once the
+  the gate checks its retry again on each tick on which it reaches the retry, no new `Handoff` is sent, the
+  retry's id below applies once the
   gate admits the retry, and the reports are read and escalated as [RB-wave](RB-wave.md) step 4 states for
   `inventory`, with the escalation naming the refusal as one that no reading shows: a zone hold or another
   refusal of this retry can stand beside the entry. The
