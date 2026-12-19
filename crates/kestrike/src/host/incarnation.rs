@@ -35,7 +35,8 @@
 //!   incarnation that took no custody of a disk and parks hands its transport alone to the stop ahead of its
 //!   park, since a parked process holds no device. Where the caller's stage attached its controller ahead of the
 //!   records and no connect took it, the caller's stop quiesces that controller to its proven stop as well: that
-//!   withheld attach is the one device work ahead of the records, the connect's admin commands on this host's own
+//!   withheld attach is the one device work ahead of the records (the WITHHELD invariant of
+//!   `storage::device::spdk::withheld`), which resets and connects this host's own
 //!   controller, with no host identifier, no reservation command and no read or write. A park follows only a
 //!   stop that returned `Ok`. An
 //!   incarnation that took no custody and does not park, and a role that waits, return the transport in the
@@ -168,9 +169,10 @@ pub enum Begun<'a, P: Platform, D: Disk> {
     /// vetting step refused the records ([`UNVETTED`]) or unwound ([`Rerun::Unwound`]), or [`recover`] ended.
     Ended(Box<Unbegun<'a, D>>),
     /// The records name this host standby or name it in no role. No sequence ran and no device command was
-    /// issued. A controller the caller's stage attached ahead of the records, by the withheld attach (the
-    /// connect's admin commands on this host's own controller, with no host identifier, no reservation command
-    /// and no read or write), is still the caller's, for its stop.
+    /// issued. A controller the caller's stage attached ahead of the records, by the withheld attach (which
+    /// resets and connects this host's own controller, with no host identifier, no reservation command
+    /// and no read or write: the WITHHELD invariant of `storage::device::spdk::withheld`), is still the
+    /// caller's, for its stop.
     Waits(Role),
 }
 
@@ -453,7 +455,9 @@ pub enum Held<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// The transport alone, of an incarnation that took no custody of a disk and whose exit parks. A fencer that
     /// released no disk says nothing of the device behind the transport its caller built, and a parked process
     /// holds no device, so the caller's stop takes the transport ahead of the park, and stops with it a
-    /// controller that the caller's stage attached ahead of the records and no connect took.
+    /// controller that the caller's stage attached ahead of the records and no connect took: the withheld
+    /// attach reset and connected that controller (WITHHELD of `storage::device::spdk::withheld`), and the
+    /// stop disables it again.
     Transport(T),
     /// What is left of a custody whose consuming release unwound. A volume's release behind a drain that quiesced
     /// and an owner's last shutdown close and poll the driver once more, and an unwind there drops the volume or
@@ -984,8 +988,9 @@ pub enum Stopped<Z, T> {
 pub enum Incarnated<S, L, Z, T> {
     /// The records name this host standby or name it in no role: the incarnation published its `Starting` status,
     /// ran no sequence and issued no device command, and returns its store client and its transport. The one
-    /// device work ahead of the records is the withheld attach of the caller's stage, where the caller made one:
-    /// the connect's admin commands on this host's own controller, with no host identifier, no reservation
+    /// device work ahead of the records is the withheld attach of the caller's stage, where the caller made one
+    /// (the WITHHELD invariant of `storage::device::spdk::withheld`): it resets and connects this host's own
+    /// controller, with no host identifier, no reservation
     /// command and no read or write. The wait of such a
     /// role is [`stand_by`](super::recover::stand_by), which the driver does not run. The driver consumed the
     /// incarnation's fencer, its serving clock and the standby's gate, so a caller that meets this variant can

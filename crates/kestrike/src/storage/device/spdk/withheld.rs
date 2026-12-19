@@ -6,7 +6,8 @@
 //! The form is a ruling made in the project owner's place by a panel of three judges: the owner's stage attaches
 //! the storage controller with the medium withheld and with no authority, the ownership sequence's connect
 //! installs the authority on that attachment, once, through the admission the standing attach runs, and the
-//! stop takes its proof ahead of any park.
+//! stop takes its proof ahead of any park. The same panel ruled that the connect's own steps, which WITHHELD
+//! lists, stand inside that form on a host that holds the volume's reservation and on one that does not.
 //!
 //! The module compiles for tests and under the lab cfg alone, and [`lab_withheld_attach`], under the lab cfg
 //! alone, is the one way a binary reaches it. The attaches under an authority (`SpdkDisk::attach`,
@@ -17,11 +18,19 @@
 //! Invariants:
 //!
 //! - WITHHELD: the withheld attach is one controller lease under the owner lock, the device lock and the checked
-//!   inventory. It connects with both host identifiers zero, so SPDK sends no Set Features Host Identifier, and
-//!   it issues the connect's admin commands alone: no reservation command, a Report included, and no read or
-//!   write. It reads no canary and holds no canary buffer. The connect is SPDK's: it disables and enables again
-//!   a controller it finds enabled, identifies the controller and its namespaces, and the driver then creates
-//!   its I/O queue pair, as for every attach of the driver.
+//!   inventory. It resets and connects this host's own controller, the one controller of the locked mappings
+//!   file's entry on this host, and acts on no other. In order: the function is reset where the library opens
+//!   it through VFIO, ahead of the library's initialization; a controller the library finds enabled is disabled
+//!   and enabled again, which ends that controller's outstanding commands and deletes its I/O queues; the
+//!   library sends the admin commands of its own initialization (the Identifies, the Asynchronous Event
+//!   Configuration with its outstanding event requests, the Number of Queues, and Keep Alive where the
+//!   controller asks for it); and the driver creates its one I/O queue pair. Both host identifiers are zero in
+//!   the connect's options, so SPDK sends no Set Features Host Identifier, and the controller holds the
+//!   identifier its reset left until the install. Ahead of the install the driver sends no reservation command,
+//!   a Report included, no read or write, and no command that formats, sanitizes or manages a namespace. It
+//!   reads no canary and holds no canary buffer. The driver binds no controller reset, no subsystem reset and
+//!   no reconnect (`withheld_tests::the_driver_resets_a_controller_at_its_stop_alone`), and its stop disables
+//!   the controller once more, on every role, whether or not this host holds the volume's reservation.
 //! - PENDING-REFUSES: until the install, the attached driver refuses every read and every write `NotVerified`,
 //!   refuses every reservation command `NotVerified` ahead of the native layer, since it holds no pair, and
 //!   `Disk::admit_medium` leaves its medium withheld whatever pair the gate value names. The handle exposes none

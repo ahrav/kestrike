@@ -16,8 +16,10 @@
 //! - RecordsBeforeDevice: no device command precedes the record checks of [`poll::fresh`], the provisioning-path
 //!   origin and lineage none, and the acknowledged bump, so a host that no longer owns the volume, or a spare the
 //!   records or the listing retire, receives nothing from it. The one device work a caller may do ahead of them is
-//!   the withheld attach of its own stage: the connect's admin commands on this host's own controller, with no host
-//!   identifier, no reservation command and no read or write. At `E > 0` the volume belongs to the restart sequence.
+//!   the withheld attach of its own stage (the WITHHELD invariant of `storage::device::spdk::withheld`), which
+//!   resets and connects this host's own controller, with no host identifier, no reservation command and no read
+//!   or write: where a caller made one, this host's own controller may have been reset and connected ahead of a
+//!   refusal. At `E > 0` the volume belongs to the restart sequence.
 //! - NoWriteBeforeFB: [`Fresh::run`] passes [`Device::write`] and [`Device::read`] the FB value minted by its own fresh Report.
 //! - NoEpochReuse: the session comes only from the acknowledged success of the path's own bump. A failed bump, a
 //!   timeout and a lost acknowledgment refuse, and a rerun at `E = 1` takes the restart sequence, whose own bump

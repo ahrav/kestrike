@@ -59,8 +59,9 @@
 //! - Detach runs only on a stopped driver after the registration was undone,
 //!   and a detach SPDK refuses leaves the driver stopped with its address
 //!   reserved.
-//! - For tests and under the lab cfg alone, `withheld` attaches the
-//!   controller under no authority, with both host identifiers zero and the
+//! - For tests and under the lab cfg alone, `withheld` resets and connects
+//!   this host's own controller under no authority, with both host
+//!   identifiers zero and the
 //!   medium withheld, and installs an authority on that attachment through
 //!   the admission the standing attaches run. A default build's one attach
 //!   without an authority is the inspection's, whose handle offers the

@@ -45,8 +45,9 @@ pub enum ConnectError<D> {
 ///
 /// A connect does the device work that precedes the first reservation command: the attach under an authority or,
 /// where the caller's stage attached the controller ahead of the records, the install of the authority on that
-/// attachment. That withheld attach is the one device work ahead of the records: the connect's admin commands on
-/// this host's own controller, with no host identifier, no reservation command and no read or write. A connect
+/// attachment. That withheld attach is the one device work ahead of the records (the WITHHELD invariant of the
+/// `withheld` module): it resets and connects this host's own controller, with no host identifier, no reservation
+/// command and no read or write. A connect
 /// returns `Ok` once the controller
 /// reports ready with the pair's host ID set and confirmed and with every command of the driver ended; for a restart,
 /// `restart::Device::ready` also requires every request of the earlier incarnation to have completed at the card.

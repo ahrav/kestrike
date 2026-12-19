@@ -40,8 +40,9 @@
 //! - ROLE-LICENSES-NOTHING (`NoEpochReuse`, `RecordsBeforeDevice`): the role read issues at most two store reads and
 //!   no store write, and touches no device; its shard read may persist a raised watermark to the client's local log.
 //!   The one device work an owner's composition may do ahead of the role read and of each sequence's records is the
-//!   withheld attach of its dataplane's stage: the connect's admin commands on this host's own controller, with no
-//!   host identifier, no reservation command and no read or write.
+//!   withheld attach of its dataplane's stage (the WITHHELD invariant of `storage::device::spdk::withheld`), which
+//!   resets and connects this host's own controller, with no host identifier, no reservation command and no read
+//!   or write.
 //!   Each sequence rereads its own records at its step 1 and mints its session only from its own acknowledged write,
 //!   so a role that the records stopped supporting refuses at that step.
 //! - READ-ORDER: the role read takes the volume record before the shard record, as every check of
