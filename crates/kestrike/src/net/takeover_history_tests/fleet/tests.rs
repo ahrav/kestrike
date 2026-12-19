@@ -373,7 +373,7 @@ fn a_topology_past_a_limit_is_refused_before_any_draw_or_allocation() {
         partitions: 7,
         hosts: 16,
         shards: 32,
-        tenures: 128,
+        tenures: 144,
         objects: 50,
         reconcilers: 2,
         requests: 2,
