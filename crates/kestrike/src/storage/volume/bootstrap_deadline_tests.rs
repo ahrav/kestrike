@@ -2324,11 +2324,49 @@ fn an_expiry_behind_a_refused_load_leaves_the_cold_fallbacks_decision_a_hold() {
                 && root_reads(before) == 2
                 && volume.metadata.cold_reads
         });
+        let account = |volume: &Successor<'_, '_>| {
+            (
+                volume.recovery_report().warm,
+                volume.report().metadata_failed,
+                volume.warm_decided(),
+            )
+        };
+        let before = account(volume);
+        assert_eq!(
+            (before.0.cause, before.2),
+            (Some(crate::storage::LoadCause::Limit), false),
+            "premise: the refused load records the cause `Limit` and decides no warm load ahead of the held cold-root read: {before:?}"
+        );
         at(storage, Some(T0 + BOUND + 1));
+        spend_picks(1);
+        let spent = decisive(volume, 16);
+        assert_eq!(
+            (
+                spent.picks,
+                spent.delivered,
+                spent.stale,
+                spent.drained,
+                spent.eligible,
+                end(ended(storage, volume))
+            ),
+            (1, 0, 0, false, false, LOADING),
+            "premise: the overdue cold-root read waits behind a pick whose driver word reads false: {spent:?}"
+        );
+        assert_eq!(
+            account(volume),
+            before,
+            "the deferring pick leaves the warm report, the failed count and the warm decision as the refused load left them"
+        );
         ticks(volume, control, 4);
+        assert_eq!(
+            account(volume),
+            before,
+            "the expiry leaves the warm report, the failed count and the warm decision as the refused load left them"
+        );
         let warm = volume.recovery_report().warm;
         (end(ended(storage, volume)), warm.cause, warm.cold_root)
     });
+    spend_picks(0);
     assert!(
         kept,
         "no record version clears the checkpoint and the cold fallback's decision over the ended volume is a hold: {seen:?}"
