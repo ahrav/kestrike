@@ -339,19 +339,32 @@ document holds the zone's fields, among them `tick`, `observed_us`,
 `store_alarm`, `census`, `cap`, `cap_below`, `inflight`, `holds`, `verdicts`,
 `complete`, `unnamed_volumes` and `gate`, and one row per shard under `shards`
 (`shard`, `state` and its fields, `blocker`, `closed`, `target`,
-`exposure_us`, `overdue`). The state and blocker names are those of
+`exposure_us`, `overdue`, `class`). The state and blocker names are those of
 `ShardState` and `Blocker` in
-`crates/kestrike/src/failover/zone_loop/status.rs`. `status.json` prints variant names
-(`StoreUnavailable`, `Halted`, `ProgressUnverified`); the sealed status and the
-alarm rows read the same values as kebab-case labels (`store-unavailable`,
-`halted`, `progress-unverified`). A runbook names a value in the form of the
-field it reads.
+`crates/kestrike/src/failover/zone_loop/status.rs`. A row's `class` is the
+serving class its tick counted for the shard: `Served`, `Recovering`,
+`Withdrawn`, `Blocked`, `Silent`, `Cold` or `Fresh`. The rows of one class
+number what the same tick's sealed status holds for that class under
+`zones.classes`, the count the alarm `shard-blocked` reads for `blocked`. A
+document carries `class` from `"format": 4` on; a document of a lower format
+prints none. `status.json` prints variant names
+(`StoreUnavailable`, `Halted`, `ProgressUnverified`, `Blocked`); the sealed
+status and the alarm rows read the same values as kebab-case labels
+(`store-unavailable`, `halted`, `progress-unverified`, `blocked`). A runbook
+names a value in the form of the field it reads.
 
 ```sh
 sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq .
 sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq '.shards[] | select(.shard == <shard>)'
+sudo -u {reconciler_user} /usr/bin/cat -- {state_dir}/status.json | jq '{format, zone, tick, observed_at_us, blocked: [.shards[] | select(.class == "Blocked")]}'
 journalctl -u kestrike-reconciler --since '{since}'
 ```
+
+The third line selects rows of class `Blocked` with their document's `format`, `zone`, `tick` and
+`observed_at_us`; below format 4 its list is empty. For [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard),
+use the first line once per document for the list, the rows' states, any named row outside the list and the
+document's identity. Below format 4 take `RetirementRequested`, `VolumeImpaired` and `LossUnconfirmed` by state.
+A second read can meet the next tick's document.
 
 The read role's one sudo rule allows exactly `/usr/bin/cat -- {state_dir}/status.json`
 as `{reconciler_user}`; the directory file, the status key file and `watermark`

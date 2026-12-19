@@ -4,7 +4,7 @@ use std::path::Path;
 
 use kestrike::failover::loss::Phase;
 use kestrike::failover::records::{Host, VolumeId};
-use kestrike::failover::report::status::StoreAlarm;
+use kestrike::failover::report::status::{CLASSES, Class, MAX_ROWS, StoreAlarm};
 use kestrike::failover::retire::Target;
 use kestrike::failover::standbys::{Closed, Need};
 use kestrike::failover::zone_loop::config::CapBelowShards;
@@ -32,7 +32,32 @@ fn row(shard: u32, state: ShardState, blocker: Option<Blocker>) -> ShardStatus {
     }
 }
 
-fn context(alarm: StoreAlarm) -> Context {
+/// A class for each row of [`status`], in the rows' order. The writer prints the classes its context holds: the third
+/// row's class, `Fresh`, is one that its state, `Replacing`, does not fix, and it stands ahead of `Silent` here and
+/// behind it in the classes' declared order, so a writer that took a row's class from its state, or that sorted its
+/// context's classes before it paired them, would print another.
+static ROWS: [Class; 6] = [
+    Class::Served,
+    Class::Recovering,
+    Class::Fresh,
+    Class::Silent,
+    Class::Silent,
+    Class::Silent,
+];
+
+/// The name the writer prints for each class, in the order of `CLASSES`.
+const NAMES: [&str; 7] = [
+    "Served",
+    "Recovering",
+    "Withdrawn",
+    "Blocked",
+    "Silent",
+    "Cold",
+    "Fresh",
+];
+
+/// A context for the six rows of [`status`].
+fn context(alarm: StoreAlarm) -> Context<'static> {
     Context {
         zone: 1,
         alarm,
@@ -41,6 +66,7 @@ fn context(alarm: StoreAlarm) -> Context {
         ended_us: 140,
         tick_us: 50,
         wall_us: 1_000,
+        classes: &ROWS,
     }
 }
 
@@ -117,35 +143,37 @@ fn status() -> ZoneStatus {
 }
 
 /// The document carries each shard's state and blocker under the zone status's own variant names, with the
-/// variant's fields beside the name, and the zone values as the survey reported them.
+/// variant's fields beside the name, each shard's class under its variant name as the context holds it, and the
+/// zone values as the survey reported them, in format 4.
 #[test]
 fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     let status = status();
     let rendered = document(&status, &context(StoreAlarm::Clear));
-    let empty = |shard: u32, state: &str| json!({ "shard": shard, "state": state, "blocker": null, "closed": null, "target": null, "exposure_us": null, "overdue": false });
-    let mut no_candidate = empty(1, "NoCandidate");
+    let empty = |shard: u32, state: &str, class: &str| json!({ "shard": shard, "state": state, "blocker": null, "closed": null, "target": null, "exposure_us": null, "overdue": false, "class": class });
+    let mut no_candidate = empty(1, "NoCandidate", "Served");
     no_candidate["blocker"] = json!("CensusFull");
     let enrolling = json!({
         "shard": 2, "state": "Enrolling", "need": "Standby", "phase": "Reserved", "host": 12, "blocker": null,
         "closed": null,
         "target": { "generation": 3, "owner": 11, "attempts": 4 }, "exposure_us": 70, "overdue": true,
+        "class": "Recovering",
     });
-    let mut replacing = empty(3, "Replacing");
+    let mut replacing = empty(3, "Replacing", "Fresh");
     replacing["phase"] = json!("Created");
     replacing["volume"] = json!("vol-0a");
-    let mut directory = empty(4, "Unobserved");
+    let mut directory = empty(4, "Unobserved", "Silent");
     directory["source"] = json!("Directory");
     directory["error"] = Value::Null;
-    let mut store = empty(5, "Unobserved");
+    let mut store = empty(5, "Unobserved", "Silent");
     store["source"] = json!("Store");
     store["error"] = json!("Unavailable");
-    let mut succession = empty(6, "Unobserved");
+    let mut succession = empty(6, "Unobserved", "Silent");
     succession["source"] = json!("Succession");
     succession["error"] = json!("Departed(Host(13))");
     assert_eq!(
         rendered,
         json!({
-            "format": 3, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
+            "format": 4, "zone": 1, "tick": 5, "started_us": 10, "ended_us": 140, "overran": false,
             "observed_us": 90, "observed_at_us": 1_000,
             "directory_version": 7, "client": "Admitted", "store_alarm": "Clear", "census": 2, "cap": 4,
             "cap_below": { "cap": 4, "shards": 5 }, "inflight": 1,
@@ -160,6 +188,161 @@ fn the_document_renders_the_zone_status_states_and_blockers_by_name() {
     let withdrawn = document(&status, &context(StoreAlarm::Regression));
     assert_eq!(withdrawn["client"], json!("ClientWithdrawn"));
     assert_eq!(withdrawn["store_alarm"], json!("Regression"));
+}
+
+/// Each row's `class` is the class the context holds at the row's place, under its variant name. Seven rows of the
+/// state `Initial`, which alone fixes the class `Fresh`, under a context with one of each class, print the seven
+/// names in the classes' order: the context alone decides a row's class, and a writer that asked the row's state
+/// first would print `Fresh` seven times.
+#[test]
+fn each_row_prints_the_class_its_context_holds_for_it_by_name() {
+    let mut status = status();
+    status.shards = (1..=7)
+        .map(|shard| row(shard, ShardState::Initial, None))
+        .collect();
+    let context = Context {
+        classes: CLASSES,
+        ..context(StoreAlarm::Clear)
+    };
+    let rendered = document(&status, &context);
+    let printed: Vec<&str> = (rendered["shards"].as_array().unwrap().iter())
+        .map(|shard| shard["class"].as_str().unwrap())
+        .collect();
+    assert_eq!(printed, NAMES);
+}
+
+/// A row prints the class its context holds at the row's place, whatever state and blocker the row holds and
+/// whatever its shard's number. One row of each state the survey gives, an unread row from each source among them,
+/// under seven contexts that between them put each of the seven classes at each place: every row prints the class at
+/// its place, by name. A writer that classed a row of some state itself, an unread row as `Silent` or an impaired
+/// volume as `Blocked`, would print its own class for that row under six of the seven contexts. The rows' shards
+/// number 2 and up and then 1, each row carrying the next place's number, so a writer that looked a class up by a
+/// shard's number would print the next place's class. The seven contexts run once for each blocker and once with
+/// none, the blockers moving one place a run, so each state meets each blocker and no blocker: a writer that classed
+/// a row by its blocker, a held owner's row as `Blocked`, would print its own class for that row as well.
+#[test]
+fn a_row_of_each_state_prints_the_class_at_its_place_in_the_context() {
+    let host = Host::new(12).unwrap();
+    let enrolling = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Reserved,
+        host,
+    };
+    let replacing = ShardState::Replacing {
+        phase: Phase::Issued,
+    };
+    let departed = SuccessionRefusal::Departed(host);
+    let states = [
+        ShardState::Protected,
+        ShardState::Initial,
+        enrolling,
+        ShardState::NoCandidate,
+        ShardState::Closed,
+        ShardState::StandbyUnknown,
+        ShardState::OwnerUnknown,
+        ShardState::VolumeImpaired,
+        ShardState::LossUnconfirmed,
+        replacing,
+        ShardState::ReplacementHeld,
+        ShardState::ReplacementExhausted,
+        ShardState::RetirementRequested,
+        ShardState::Unobserved(Source::Directory),
+        ShardState::Unobserved(Source::Store(StoreError::Unavailable)),
+        ShardState::Unobserved(Source::Succession(departed)),
+    ];
+    let mut status = status();
+    let numbered = |place: usize| (place + 1) % states.len() + 1;
+    let blockers: Vec<Option<Blocker>> = (std::iter::once(None))
+        .chain(Blocker::ALL.map(Some))
+        .collect();
+    for run in 0..blockers.len() {
+        let blocker = |place: usize| blockers[(place + run) % blockers.len()];
+        status.shards = (states.iter().enumerate())
+            .map(|(place, state)| row(numbered(place) as u32, *state, blocker(place)))
+            .collect();
+        for turn in 0..CLASSES.len() {
+            let held = |place: usize| (place + turn) % CLASSES.len();
+            let classes: Vec<Class> = (0..states.len())
+                .map(|place| CLASSES[held(place)])
+                .collect();
+            let context = Context {
+                classes: &classes,
+                ..context(StoreAlarm::Clear)
+            };
+            let rendered = document(&status, &context);
+            let rows = rendered["shards"].as_array().unwrap();
+            assert_eq!(rows.len(), states.len());
+            for (place, (row, state)) in rows.iter().zip(&states).enumerate() {
+                let class = classes[place];
+                let blocker = blocker(place);
+                assert_eq!(row["shard"], json!(numbered(place)), "{state:?}");
+                let printed = blocker.map(|blocker| format!("{blocker:?}"));
+                assert_eq!(row["blocker"], json!(printed), "{state:?}");
+                assert_eq!(
+                    row["class"],
+                    json!(NAMES[held(place)]),
+                    "a {state:?} row with {blocker:?} under {class:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The document prints every row of its status with the class its context holds for it, past the number of
+/// exception rows a sealed zone part holds as well. Of two rows more than that number, every row holds `Silent`, a
+/// class whose shard takes an exception row, but the first row behind the bound, which alone holds `Blocked`. Rows
+/// of one age stand in a part by shard, so a part of these rows would leave that row out, and no row it kept would
+/// hold its class. The document prints as many rows as the status holds, its rows of class `Blocked` are that one
+/// shard, and every other row prints `Silent`. A writer that cut its rows at the sealed part's bound would drop the
+/// blocked row and print a whole document, and a writer that kept a class for as many rows outside `Served` as a
+/// part has room for, and printed `Served` on the rest, would print no `Blocked` row.
+#[test]
+fn a_blocked_row_past_the_sealed_part_s_row_bound_is_printed() {
+    let rows = MAX_ROWS + 2;
+    let mut status = status();
+    status.shards = (1..=rows as u32)
+        .map(|shard| row(shard, ShardState::Protected, None))
+        .collect();
+    let mut classes = vec![Class::Silent; rows];
+    classes[MAX_ROWS] = Class::Blocked;
+    let context = Context {
+        classes: &classes,
+        ..context(StoreAlarm::Clear)
+    };
+    let rendered = document(&status, &context);
+    let printed = rendered["shards"].as_array().unwrap();
+    assert_eq!(printed.len(), rows);
+    let of = |class: &str| -> Vec<&Value> {
+        (printed.iter())
+            .filter(|row| row["class"] == json!(class))
+            .map(|row| &row["shard"])
+            .collect()
+    };
+    assert_eq!(of("Blocked"), [&json!(MAX_ROWS + 1)]);
+    assert_eq!(of("Silent").len(), rows - 1);
+}
+
+/// The document pairs rows with classes by place, and panics on a context whose class count differs from the
+/// status's row count, fewer or more: such a pairing would name for a shard a class the tick counted for another.
+/// The panic is the count check's own, by its message, so a pairing that ran past a short list does not pass for it.
+#[test]
+fn a_context_with_another_count_of_classes_than_rows_is_refused() {
+    let status = status();
+    for count in [5, 7] {
+        let classes = vec![Class::Silent; count];
+        let context = Context {
+            classes: &classes,
+            ..context(StoreAlarm::Clear)
+        };
+        let refused = std::panic::catch_unwind(|| document(&status, &context)).unwrap_err();
+        let message = (refused.downcast_ref::<String>().map(String::as_str))
+            .or_else(|| refused.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        assert!(
+            message.contains("the context holds one class for each row of the status"),
+            "{count} classes for six rows: {message}"
+        );
+    }
 }
 
 /// A tick whose `ZoneStatus` holds no in-flight count and no verdict counts writes `null` for each, so a reader
@@ -198,7 +381,11 @@ fn a_closed_shard_names_its_cause_and_a_shard_without_one_writes_null() {
         let mut closed = row(1, ShardState::Closed, Some(Blocker::AttachClosed));
         closed.closed = Some(cause);
         status.shards = vec![closed, row(2, ShardState::Protected, None)];
-        let rendered = document(&status, &context(StoreAlarm::Clear));
+        let context = Context {
+            classes: &ROWS[..2],
+            ..context(StoreAlarm::Clear)
+        };
+        let rendered = document(&status, &context);
         let shards = &rendered["shards"];
         assert_eq!(
             (&shards[0]["state"], &shards[0]["closed"]),
@@ -243,7 +430,11 @@ fn a_succession_shard_names_its_refusal_as_its_error() {
             ShardState::Unobserved(Source::Succession(refusal)),
             None,
         )];
-        let rendered = document(&status, &context(StoreAlarm::Clear));
+        let context = Context {
+            classes: &ROWS[..1],
+            ..context(StoreAlarm::Clear)
+        };
+        let rendered = document(&status, &context);
         let shard = &rendered["shards"][0];
         assert_eq!(
             (&shard["state"], &shard["source"], &shard["error"]),
@@ -268,7 +459,11 @@ fn a_replacing_shard_names_its_phase_and_a_null_volume_before_one_is_created() {
     for (phase, label, volume) in phases {
         let mut status = status();
         status.shards = vec![row(1, ShardState::Replacing { phase }, None)];
-        let rendered = document(&status, &context(StoreAlarm::Clear));
+        let context = Context {
+            classes: &ROWS[..1],
+            ..context(StoreAlarm::Clear)
+        };
+        let rendered = document(&status, &context);
         let shard = &rendered["shards"][0];
         assert_eq!(
             (&shard["state"], &shard["phase"], &shard["volume"]),
