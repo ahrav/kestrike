@@ -950,7 +950,7 @@ workspace() {
   echo "classify-atomics build took $((SECONDS - began)) s of its 3m deadline"
   [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
-  step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
+  step clippy deadline 30m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
   # The launcher built the tools' binary at the lane's first `deadline`, ahead of that step's limit, so this step
   # finds the binary built. Exit 0 says that the tool `peak-rss` is registered and started and that its child
   # `true` ended with 0.
@@ -976,8 +976,8 @@ workspace() {
   # A listing still compiles the workspace's doctests: rustdoc builds a crate's doctests each time it lists
   # them and keeps none, so no earlier step can leave them built. That compile is most of a listing: with the
   # workspace's 168 doctests a listing took 5.3 s and without them 0.5 s on an m8g.4xlarge aarch64 host
-  # (Neoverse V2, 16 CPUs), 5.3 s again pinned to one CPU, at a peak under 0.5 GiB resident. The listing's
-  # deadline holds 22 times that and is a listing's: a listing that passes it hangs. On an aarch64 host
+  # (Neoverse V2, 16 CPUs), 5.3 s again pinned to one CPU, at a peak under 0.5 GiB resident. Each listing has a
+  # 1-minute deadline, about 11 times that runtime; reaching the deadline indicates a hang. On an aarch64 host
   # (Neoverse V2, 16 CPUs) at two Cargo jobs, the workflow's count for this lane's step, from an empty target
   # directory, in a cgroup with a runner service's four-CPU quota and 12 GiB memory maximum, each listing took
   # under 8 s. On an aarch64 host of 32 CPUs at two Cargo jobs, from an empty target directory, in such a cgroup
@@ -1018,20 +1018,20 @@ workspace() {
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-failover-peak.txt" \
     "$EVIDENCE/build-storage-peak.txt" "$EVIDENCE/build-cell-peak.txt" "$EVIDENCE/build-library-peak.txt" \
     "$EVIDENCE/build-tools-library-peak.txt" "$EVIDENCE/build-peak.txt"
-  step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
+  step build-worker deadline 9m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   compiler_bound build-worker
-  step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
+  step build-net deadline 14m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
   compiler_bound build-net
-  step build-failover deadline 13m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
+  step build-failover deadline 12m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
   compiler_bound build-failover
   step build-storage deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
   compiler_bound build-storage
-  step build-cell deadline 12m env PEAK_RSS_RECORD="$EVIDENCE/build-cell-peak.txt" "${built[@]}" --test cell_unit
+  step build-cell deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-cell-peak.txt" "${built[@]}" --test cell_unit
   compiler_bound build-cell
   step build-library deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
     "${library[@]}"
   compiler_bound build-library
-  step build-tools-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
+  step build-tools-library deadline 19m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
     --lib "${tools_library[@]}"
   compiler_bound build-tools-library
   step build deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
@@ -1042,7 +1042,7 @@ workspace() {
     || fail "the build record $record was not copied into the evidence"
   summary "- the suite's run of \`weaken-orderings check\` on the checkout is given build-record.d in the evidence, a copy that keeps the time of the build record $record"
   record=$EVIDENCE/build-record.d
-  LIST=(deadline 2m "${STABLE_CARGO[@]}" test --locked --workspace)
+  LIST=(deadline 1m "${STABLE_CARGO[@]}" test --locked --workspace)
   listings --cfg ordinary
   unheld_case
   suite_hold
@@ -1058,7 +1058,7 @@ workspace() {
   RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
     "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
-  judge 120m --cfg ordinary
+  judge 124m --cfg ordinary
   # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
@@ -1099,8 +1099,6 @@ workspace() {
   # target and build directory in the lane's output.
   # From an empty target directory at two Cargo jobs, in a cgroup with a runner service's four-CPU quota and
   # 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16 CPUs), `lab-clippy` took 24 s and `lab-test` 65 s.
-  # The deadline of `lab-clippy` holds five times its run, as those of `check` and `clippy` hold above four times
-  # theirs, and that of `lab-test` holds twice its build and at most three times it, as a build step's does.
   # These two figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
   # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
   # figures these five deadlines are judged by: a step whose run there stands under the multiple its deadline
@@ -1642,7 +1640,7 @@ qemu() {
     > "$EVIDENCE/pins.txt"
   LIST=(deadline 15m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib)
   listings --cfg qemu
-  step build deadline 15m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --no-run --message-format=json-render-diagnostics
+  step build deadline 18m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --no-run --message-format=json-render-diagnostics
   executable=$(bash scripts/tool.sh lane-read test-executable "$EVIDENCE/build.txt")
   [ -n "$executable" ] || fail "the build named no unique kestrike library test executable; see build.txt"
   # The kernel unpacks concatenated archives in order, so the appended executable lands in the guest's root. After

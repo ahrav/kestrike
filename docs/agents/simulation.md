@@ -614,8 +614,11 @@ their own `unit_test!`, those of `host` in `failover_unit` as well, those of
 `storage` in `storage_unit`, but for those of
 the 35 modules a lane names in the library's target, which define their own,
 those of the trees `batch`, `cell` and `gated` below
-`storage/device/spdk/hardware_tests/` in `cell_unit`, but for those of the
-modules of those trees that define their own,
+`storage/device/spdk/hardware_tests/` in `cell_unit`, but for the ignored
+commands that stand directly in the modules of those trees that define
+their own (a module declared above such a module's `unit_test!`, as
+`cell::binding::kinds::tests` and `cell::measure::recovery_tests` are,
+builds in `cell_unit`),
 and those of `net` in `net_unit`, but for the modules
 `net/mod.rs` keeps in the library's target. The library's executable does
 not list such a test, and the tool rejects an ID its target does not list

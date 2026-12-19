@@ -142,7 +142,7 @@ Pull requests and pushes to `main` run, in dependency order:
    `scripts/hardware-profiles.json` among them.
    The fifth target, `cell_unit`, holds the tests of three trees below the
    SPDK hardware tests, `batch`, `cell` and `gated`,
-   each of whose `mod.rs` defines the tree's `unit_test!`. Nine modules of
+   each of whose `mod.rs` defines the tree's `unit_test!`. Eight modules of
    those trees define their own and hand their tests to
    `command_unit_test!`: they hold the 22 ignored commands a cell starts
    by name, `cell::commands::*`, `cell::measure::*`, `cell::merge::merge`,
@@ -333,9 +333,9 @@ Pull requests and pushes to `main` run, in dependency order:
    of a listing. In a hand run on an m8g.4xlarge aarch64 host (Neoverse
    V2, 16 CPUs) a listing took 5.3 seconds with the workspace's 168
    doctests and 0.5 seconds without them, 5.3 seconds again pinned to
-   one CPU, at a peak under 0.5 GiB resident. The listings have 2
-   minutes each, 22 times that, so a listing that reaches its deadline
-   hung. Check has 3 minutes and clippy 31. In a run of the lane's lints
+   one CPU, at a peak under 0.5 GiB resident. The listings have 1
+   minute each, 11 times that, so a listing that reaches its deadline
+   hung. Check has 3 minutes and clippy 30. In a run of the lane's lints
    and build steps on an aarch64 host of 32 CPUs at two Cargo jobs, from
    an empty target directory, in a cgroup
    with a runner service's four-CPU quota and 12 GiB memory maximum and
@@ -351,27 +351,29 @@ Pull requests and pushes to `main` run, in dependency order:
    supervisor library's test compiler, together read 5,304 MiB. That
    run started each step's Cargo with `--timings` and ran outside the
    lane, with no lint ahead of the steps.
-   In a run of the lane's lints and build steps on 2026-12-19, on such a
-   host and in such a cgroup, with the cases of `host` in `failover_unit`,
-   the trees `batch`, `cell` and `gated` in `cell_unit` and each root's own
-   tests under Clippy, `check` took 56 s, `clippy` on its one job 882 s and
-   the eight build steps 258 s, 438 s, 389 s, 340 s, 353 s, 469 s, 585 s
-   and 580 s, and the largest process of clippy read 7,278 MiB and those of
-   the build steps 7,021, 10,629, 9,805, 9,310, 9,684, 10,281, 10,656 and
-   4,629 MiB. That run started its steps outside the lane, by the lane's
-   commands, each through the peak runner but `check`; `check` and
-   `clippy` each started from an empty target directory, and the build
-   steps ran in the lane's order behind `clippy`. Other builds and test
-   runs used the host's other processors, so the seconds are upper
-   readings, and a first start of `build-tools-library` ended on a full
-   disk and was started again. Each build step's deadline holds from 1.85
-   to 2.05 times that run's build of the step and at most three times it:
-   `build-worker` 1.86, `build-net` 2.05, `build-failover` 2.01,
-   `build-storage` 1.94, `build-cell` 2.04, `build-library` 1.92,
-   `build-tools-library` 1.85 and `build` 1.86. The workflow's step of 303
-   minutes leaves the lane's deadlines no minute to give each step twice
-   its build. The deadline of check holds three times its run and that of
-   clippy twice. Each of the six listings
+   In two runs of the lane's commands on 2026-12-19, on such a host and in
+   such a cgroup, with the cases of `host` in `failover_unit`, the trees
+   `batch`, `cell` and `gated` in `cell_unit` and each root's own tests
+   under Clippy, `check` took 56 s, `clippy` on its one job 882 s and
+   the eight build steps 277 s, 441 s, 399 s, 341 s, 348 s, 488 s, 610 s
+   and 593 s, and the largest process of clippy read 7,278 MiB and those of
+   the build steps 7,077, 10,877, 9,892, 9,394, 9,652, 10,468, 10,567 and
+   4,667 MiB. Both runs started their steps outside the lane, each through
+   the peak runner but `check`. In the first, `check` and `clippy` each
+   started from an empty target directory. The second ran the build steps
+   in the lane's order from an empty target directory, at a tree that
+   holds the tests `net`, `bind` and the SPDK hardware tests gained behind
+   the first. Other builds and test runs used the host's other processors,
+   so the seconds are upper readings. Each build step's deadline is the
+   least whole minute that holds 1.8 times that run's build of the step:
+   `build-worker` has 9 minutes, `build-net` 14, `build-failover` 12,
+   `build-storage` 11, `build-cell` 11, `build-library` 15,
+   `build-tools-library` 19 and `build` 18. The deadline of check holds
+   three times its run, and that of clippy is the least whole minute that
+   holds twice its run. The workflow's step of 303 minutes leaves the
+   lane's deadlines no minute to give each build step twice its build,
+   and each minute these rules free stands in the suite's watchdog.
+   Each of the six listings
    of `same_features` has 5 seconds: in the lane's frame the three over
    every edge took at most one second each, and on an aarch64 host of 32
    CPUs outside that frame each of the six took under 0.1 second in three
@@ -394,7 +396,7 @@ Pull requests and pushes to `main` run, in dependency order:
    to judge that deadline by. The census tool's check ahead of `clippy`
    has 3 minutes for the same check and the start of
    `classify-atomics --help`.
-   The suite runs under a watchdog of 120 minutes. In a run on
+   The suite runs under a watchdog of 124 minutes. In a run on
    2026-12-11 on an aarch64 host of 32 CPUs, in a cgroup with a runner
    service's four-CPU quota and 12 GiB memory maximum and no swap, on
    four test threads and from built test binaries, the suite took
@@ -403,12 +405,17 @@ Pull requests and pushes to `main` run, in dependency order:
    the supervisor library's 376, `net_unit` 339, the simulation worker
    197 and the simulation host's `host` executable 189. The `tools`
    executable alone took 1,595, 1,607 and 1,633 seconds in three runs
-   there. The watchdog holds 1.80 times the suite's 3,990 seconds, where
+   there. The watchdog holds 1.86 times the suite's 3,990 seconds, where
    it held 140 minutes and twice them: the workflow's step holds 303
    minutes, its file changes by the chaos contract's route alone, the
-   lab steps behind `lab-test` take 6 of those minutes, and the
-   deadlines of `build-failover`, `build-cell` and `build-library` take 14
-   minutes above the 26 that `build-failover` and `build-library` had. In
+   lab steps behind `lab-test` take 6 of those minutes, and the step
+   `build-cell` and the build steps at 1.8 times their builds take 13
+   more. The watchdog has every minute the listings, `clippy` and the
+   build steps leave of the lane's 298. On 2026-12-19, on such a host
+   and in such a cgroup, on four test threads and from the built test
+   binaries of the first of the two runs above, the lane's suite
+   command took 5,453 seconds outside the lane, and the watchdog holds
+   1.36 times that run. In
    that frame a profile of the `tools` executable read 0.13 percent of
    its processor time in Cargo, 0.09 percent in rustc and 64.6 percent
    in the tools' own binary, which its cases start on fixtures, so its
@@ -468,8 +475,8 @@ Pull requests and pushes to `main` run, in dependency order:
    a job's log holds of a step's time on the runner that ran it. In
    this lane `step` writes the line, and the build of the census tool
    ahead of `clippy` writes its own. The suite runs from `judge`
-   under its 120-minute watchdog, and `judge` writes the suite's line
-   behind it, as `suite took 3990 s of its 120m watchdog`, in this lane
+   under its 124-minute watchdog, and `judge` writes the suite's line
+   behind it, as `suite took 3990 s of its 124m watchdog`, in this lane
    and in each other lane whose suite it runs. The probe of the suite's
    hold runs in `suite_hold` under its 30 seconds and through no
    `step`, so a job's log holds no line for that half minute of the
@@ -5718,9 +5725,12 @@ worker's target, 10,629 MiB for `net_unit`, 9,805 MiB for `failover_unit`,
 library's test target, 10,656 MiB for the tools library's and 4,629 MiB
 for `build`, and the one-job Clippy step read 7,278 MiB, each with no
 kill. The two runs are of two trees, so a step's difference between them
-is the tree's as well as the run's. `net_unit` and the tools library's test target
-then stand 635 and 608 MiB under the bound, and the worker's target, which
-holds the module tree and no unit test, read 1,082 MiB more than on
+is the tree's as well as the run's. With the tests that `net`, `bind` and
+the SPDK hardware tests gained behind that run, the eight steps read
+7,077, 10,877, 9,892, 9,394, 9,652, 10,468, 10,567 and 4,667 MiB in the same order,
+with no kill. `net_unit` and the tools library's test target
+then stand 387 and 697 MiB under the bound, and the worker's target, which
+holds the module tree and no unit test, read 1,138 MiB more than on
 2026-12-11, a growth every whole-tree target carries. The bound reads one
 process. A step's processes together are held by the cgroup's maximum
 itself: each of these runs read the cgroup's count of kills behind every

@@ -1562,7 +1562,7 @@ fn each_build_step_s_deadline_holds_from_1_8_to_3_times_its_recorded_build_and_c
 }
 
 #[test]
-fn the_suite_s_watchdog_holds_from_1_8_to_3_times_and_the_owner_binary_s_lab_build_two_to_three_times_their_recorded_runs()
+fn the_suite_s_watchdog_holds_the_multiple_it_reaches_and_the_owner_binary_s_lab_build_two_to_three_times_their_recorded_runs()
  {
     let script = read(LANE_SCRIPT);
     let lane = function(&script, "workspace");
@@ -1572,13 +1572,13 @@ fn the_suite_s_watchdog_holds_from_1_8_to_3_times_and_the_owner_binary_s_lab_bui
     let watchdog = int(&matched(r"\n  judge (\d+)m --cfg ordinary\n", lane)[1]);
     let build = int(&matched(r"`lab-owner` took (\d+) s,", &comment)[1]);
     let owner = int(&matched(r"\n  step lab-owner deadline (\d+)m ", lane)[1]);
-    for (name, took, minutes, tenths) in [
-        ("the suite's watchdog", suite, watchdog, 18),
-        ("lab-owner", build, owner, 20),
+    for (name, took, minutes, hundredths) in [
+        ("the suite's watchdog", suite, watchdog, 186),
+        ("lab-owner", build, owner, 200),
     ] {
         let limit = times(minutes, 60);
         assert!(
-            times(took, tenths) <= times(limit, 10) && limit <= times(took, 3),
+            times(took, hundredths) <= times(limit, 100) && limit <= times(took, 3),
             "{name} has {limit} s for a run of {took} s"
         );
     }

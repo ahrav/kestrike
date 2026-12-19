@@ -6897,6 +6897,8 @@ fn a_plant_whose_proof_stands_below_a_command_module_names_cell_unit_and_a_comma
             ("a-net", "net::client::tests::a_case", None),
             ("b-nested", NESTED[0], Some("cell_unit")),
             ("c-nested-unnamed", NESTED[1], None),
+            ("c-nested-other", NESTED[1], Some("cell_unit")),
+            ("c-nested-other-unnamed", NESTED[0], None),
             ("d-command", &command, None),
             ("e-command-named", &command, Some("cell_unit")),
         ],
@@ -6904,6 +6906,10 @@ fn a_plant_whose_proof_stands_below_a_command_module_names_cell_unit_and_a_comma
     assert_eq!(
         rule(&scratch, super::plant_targets),
         [
+            format!(
+                "the plant c-nested-other-unnamed names another test target than the one that builds its proof {}",
+                NESTED[0]
+            ),
             format!(
                 "the plant c-nested-unnamed names another test target than the one that builds its proof {}",
                 NESTED[1]
