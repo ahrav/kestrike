@@ -103,21 +103,22 @@
   `{config}` and the listing's deadline, calls it once and prints the result on standard output. It writes
   nothing: it opens neither `{state_dir}` nor the store table and takes no lock, so it runs beside the running
   unit, and it sends `DescribeVolumes` and `DescribeVolumeStatus` alone
-  ([the reconciler guide](../../agents/reconciler.md#verdict-output)). Its first line
-  reads `volumes=complete` with `listed=<n>`, and the command exits 0, where both actions answered whole and
-  named each volume in one form, which is the loop's own test of a volume read. It reads `volumes=incomplete`
-  with no volume line, and the command exits 5, where the listing failed or named a volume in two forms; as in
-  the journal, no cause is kept. An exit 2 is a refused command line or configuration, with the line step 3
-  reads, and an exit 1 a boot clock that failed to read. Behind a complete first line each listed volume has a
-  line `volume=<id> state=<state> status=<status> verdict=<verdict>`, the verdict being the loop's for that
-  volume at one observation: `Available`, `Impaired` or `none`. The lines name every volume of the account in
-  the zone, the cache's and any other. The command has two limits. First, one run is one observation: the loop
-  reads a volume lost only behind at least two consecutive complete `error` observations (`loss_run` of the
-  first line, `zone_loop/evidence.rs`) and the command keeps no count between runs, so a volume in state `error`
-  prints `Impaired`, or `none` under `InsufficientData`, and no run prints `Lost`. Second, `InsufficientData`
-  covers two cases, a status the provider reports so and a listed volume its status listing left out, and the
-  verdict is `none` for both. The command reads no instance, no host report and no store record: it shows
-  nothing of the instance listing and judges no shard.
+  ([the reconciler guide](../../agents/reconciler.md#commands)). Its first line reads `volumes=complete` with
+  `listed=<n>`, and the command exits 0, where both actions answered whole and named each volume in one form,
+  which is the loop's own test of a volume read. It reads `volumes=incomplete` with no volume line, and the
+  command exits 5, where the listing failed or named a volume in two forms; as in the journal, no cause is kept.
+  An exit 2 is a refused command line or configuration, with the line step 3 reads, and an exit 1 a boot clock
+  that failed to read. Behind a complete first line each listed volume has a line
+  `volume=<id> state=<state> status=<status> verdict=<verdict>`, the verdict being the loop's for that volume at
+  one observation: `Available`, `Impaired` or `none`
+  ([the reconciler guide](../../agents/reconciler.md#verdict-output)). The lines name every volume EC2 lists for
+  the account in the zone, the cache's and any other. The command has two limits. First, one run is one
+  observation: the loop reads a volume lost only behind at least two consecutive complete `error` observations
+  (`loss_run` of the first line, `zone_loop/evidence.rs`) and the command keeps no count between runs, so a
+  volume in state `error` prints `Impaired`, or `none` under `InsufficientData`, and no run prints `Lost`.
+  Second, `InsufficientData` covers two cases, a status the provider reports so and a listed volume its status
+  listing left out, and the verdict is `none` for both. The command reads no instance, no host report and no
+  store record: it shows nothing of the instance listing and judges no shard.
 - **Expected invariant:** no shard row changes `target` on control-plane evidence; a shard whose plan needs that
   evidence reads `StandbyUnknown` or `OwnerUnknown`, or carries the blocker `ControlPlaneUnavailable`; a shard
   whose plan needs none keeps its state, such as `Protected` for a live owner with a named standby

@@ -239,7 +239,7 @@ fn a_boot_clock_that_fails_to_read_ends_1_with_no_line_and_no_call() {
     assert!(volumes.calls.is_empty());
 }
 
-/// A writer that refuses every write, as a closed standard output does.
+/// A writer that refuses every write, as a standard output whose reader closed does.
 struct Refusing;
 
 impl Write for Refusing {
@@ -336,10 +336,11 @@ fn the_command_line_takes_the_word_with_its_configuration() {
 }
 
 /// No write: no case may run the binary's `verdict` over a configuration that loads, since it would call the
-/// provider, so this case reads the binary's text. `fn main` hands the word to `fn verdict` and names neither the
-/// state directory, the table nor the service's run. `fn verdict` hands `verdict::report` the zone's bounds, the
-/// volume listing, the boot clock and standard output, returns the run's own exit code, and names neither the
-/// state directory, the table, the service's run nor `init`.
+/// provider, so this case reads the binary's text. `fn main` ends in the dispatch that hands the word to
+/// `fn verdict`, calls each command's function there alone, and names neither the state directory, the table nor
+/// the service's run. `fn verdict` is held whole: it hands `verdict::report` the zone's bounds, the volume
+/// listing, the boot clock and standard output, names a failed clock on standard error and returns the run's own
+/// exit code. An edit of `fn verdict` therefore changes this case with it.
 #[test]
 fn the_binary_hands_the_command_its_bounds_listing_clock_and_standard_output_and_returns_its_code()
 {
@@ -349,23 +350,34 @@ fn the_binary_hands_the_command_its_bounds_listing_clock_and_standard_output_and
         rest.split_once("\n}\n").unwrap().0
     };
     let entry = body("\nfn main() -> ExitCode {\n");
-    assert!(entry.contains("        Command::Verdict { .. } => verdict(&service),\n"));
+    let dispatch = [
+        "    ExitCode::from(match command {",
+        "        Command::Init { .. } => init(&service),",
+        "        Command::Run { .. } => run(&service),",
+        "        Command::Verdict { .. } => verdict(&service),",
+        "    })",
+    ];
+    assert!(entry.ends_with(&dispatch.join("\n")));
+    assert_eq!(entry.matches("(&service)").count(), 3);
     for name in ["State", ".state", "aws::", "run::"] {
         assert!(!entry.contains(name), "fn main: {name}");
     }
-    let command = body("\nfn verdict(service: &Service) -> u8 {\n");
-    for held in [
-        "aws::listings(service)",
-        "verdict::report(",
-        "service.bounds(),",
-        "&mut volumes,",
-        "signal::boot_us,",
-        "&mut std::io::stdout(),",
-    ] {
-        assert!(command.contains(held), "fn verdict: {held}");
-    }
-    assert!(command.ends_with("\n    exit.code()"));
-    for name in ["State", ".state", "aws::table", "run::", "init(", "stderr"] {
-        assert!(!command.contains(name), "fn verdict: {name}");
-    }
+    let command = [
+        "    let (_, mut volumes) =",
+        "        aws::listings(service).expect(\"config::load accepted the zone's listings\");",
+        "    let exit = verdict::report(",
+        "        service.bounds(),",
+        "        &mut volumes,",
+        "        signal::boot_us,",
+        "        &mut std::io::stdout(),",
+        "    );",
+        "    if let verdict::Exit::Clock(error) = &exit {",
+        "        cli::report(format_args!(\"the boot clock: {error}\"));",
+        "    }",
+        "    exit.code()",
+    ];
+    assert_eq!(
+        body("\nfn verdict(service: &Service) -> u8 {\n"),
+        command.join("\n")
+    );
 }

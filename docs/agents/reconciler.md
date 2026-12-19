@@ -496,11 +496,11 @@ where it holds no value. A volume in state `InUse` or `Available` reads
 `Available` under `Ok` and `Impaired` under `Warning` or `Impaired`; a volume
 in any other state reads `Impaired` under each of those three statuses; and
 every state reads `none` under `InsufficientData`. The zone filter selects
-the account's volumes of every workload, so the lines name each volume of
-the account in the zone and not the cache's alone. An incomplete read prints
-the first line and no volume line. The exit status is the read's also where
-standard output refuses a line; `listed=<n>` tells a reader of the output
-whether it holds every volume line.
+the account's volumes of every workload, so the lines name each volume EC2
+lists for the account in the zone and not the cache's alone. An incomplete
+read prints the first line and no volume line. The exit status is the read's
+also where standard output refuses a line; `listed=<n>` tells a reader of
+the output whether it holds every volume line.
 
 The command has two limits:
 
