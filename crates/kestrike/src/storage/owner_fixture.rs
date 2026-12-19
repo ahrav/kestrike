@@ -1030,6 +1030,7 @@ fn storage_keyed(
     body_cap: usize,
     metadata_cap: usize,
     (keys, lease_limit): (usize, usize),
+    (read_ops, read_commands): (u32, u32),
 ) -> Storage<TestPlatform> {
     let (fill_records, limits) = ([4], [keys]);
     let index = IndexConfig {
@@ -1037,8 +1038,8 @@ fn storage_keyed(
         ..index_config(&limits, (1, 1), 1)
     };
     let mut volume = crate::storage::test_volume_with(payload_bytes, metadata_units, 8);
-    volume.read_ops = 4;
-    volume.read_commands = 4;
+    volume.read_ops = read_ops;
+    volume.read_commands = read_commands;
     let mut config = StorageConfig {
         body_cap,
         metadata_cap: Some(metadata_cap),
@@ -1053,8 +1054,29 @@ fn storage_keyed(
     ticked(storage_from(&config, &index, platform))
 }
 
+/// Test storage helpers use `READS` as their default `(read_ops, read_commands)` pair.
+const READS: (u32, u32) = (4, 4);
+
 pub(crate) fn heap_storage_on(payload_bytes: usize, body_cap: usize) -> Storage<TestPlatform> {
     heap_storage_with_metadata_on(payload_bytes, body_cap, 64)
+}
+
+/// `heap_storage_reading_on` uses [`heap_storage_on`]'s configuration with caller-supplied `read_ops` and `read_commands`.
+pub(crate) fn heap_storage_reading_on(
+    payload_bytes: usize,
+    body_cap: usize,
+    (read_ops, read_commands): (u32, u32),
+) -> Storage<TestPlatform> {
+    let platform = TestPlatform::heap(super::publish_tests::PAGE);
+    let limits = (8, storage_config(8).lease_limit);
+    storage_keyed(
+        platform,
+        (payload_bytes, crate::storage::TEST_METADATA_UNITS),
+        body_cap,
+        64,
+        limits,
+        (read_ops, read_commands),
+    )
 }
 
 /// `storage_over` uses [`heap_storage_on`]'s configuration with a supplied
@@ -1071,6 +1093,7 @@ pub(crate) fn storage_over(
         body_cap,
         64,
         limits,
+        READS,
     )
 }
 
@@ -1094,6 +1117,7 @@ pub(crate) fn hardware_storage_on(
         body_cap,
         metadata_cap,
         limits,
+        READS,
     )
 }
 
@@ -1110,6 +1134,7 @@ pub(crate) fn heap_storage_with_metadata_on(
         body_cap,
         metadata_cap,
         limits,
+        READS,
     )
 }
 
@@ -1126,6 +1151,7 @@ pub(crate) fn heap_storage_limited_on(
         body_cap,
         64,
         (keys, lease_limit),
+        READS,
     )
 }
 

@@ -88,7 +88,7 @@ use super::link::{Faults, LinkEnd, Net, TxRelease, network};
 use super::observe::Cuts;
 use super::owner::{Bundle, Keys, Owner, Shutdown};
 use super::owner_tests::{
-    OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload, pool, start,
+    OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload, pool, start, start_admitted,
 };
 use super::packet::PacketPool;
 use super::requests::{RequestId, RequestTable};
@@ -108,12 +108,13 @@ use crate::sim::round::{Act, Actor, round};
 use crate::storage::device::Spdk;
 use crate::storage::device::scripted_reserving;
 use crate::storage::owner_fixture::{
-    SimControl, TestPlatform, arena_on, hardware_storage_on, heap_storage_on,
-    heap_storage_with_metadata_on, reserve,
+    HARDWARE_UNIT, SimControl, TestPlatform, arena_on, hardware_storage_on, heap_storage_on,
+    heap_storage_reading_on, heap_storage_with_metadata_on, reserve,
 };
+use crate::storage::volume_fixture::pools_on;
 use crate::storage::{
-    BufferArena, BufferConfig, Disk, EngineBudget, HugepageSize, NodeMask, PoolKind, QuiesceStatus,
-    SpdkDisk, TickConfig, Volume, WorkBudget,
+    AttachShape, BufferArena, BufferConfig, Disk, EngineBudget, HugepageSize, NodeMask, Operation,
+    PoolKind, QuiesceStatus, SpdkDisk, TickConfig, Volume, WorkBudget,
 };
 
 /// The body and metadata lengths of the served records, keyed `key(n)` for
@@ -1562,6 +1563,61 @@ fn the_client_scenario_passes_over_the_simulated_owner() {
     let id = get(&mut client, 2, pump.turn * TURN_US, SIM_WAIT_US).unwrap();
     let closed = fetch(&mut client, id, &mut pump).outcome;
     assert!(ended_by_stop(closed), "{closed:?}");
+}
+
+#[test]
+fn a_hit_of_one_extent_under_the_ebs_attach_shape_takes_one_read_command() {
+    const SHAPE: AttachShape = AttachShape::EBS;
+    let storage =
+        heap_storage_reading_on(SIM_PAYLOAD, BODY_CAP, (SHAPE.read_ops, SHAPE.read_commands));
+    let buffers = pools_on(
+        TestPlatform::heap(4096),
+        (16, SHAPE.buffer_bytes),
+        (8, SHAPE.buffer_bytes),
+        HARDWARE_UNIT,
+    );
+    let (receive, client_pool) = (pool(), pool());
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let records: Vec<_> = (0..RECORDS.len()).map(record).collect();
+    let published: Vec<_> = records
+        .iter()
+        .enumerate()
+        .map(|(n, bytes)| (key(n as u8 + 1), RECORDS[n].1, bytes.as_slice()))
+        .collect();
+    let (client_end, owner_end, net) = network(64, 8384, SESSION, [Faults::default(); 2]);
+    let ends = vec![owner_end];
+    let (mut owner, control) =
+        start_admitted(&storage, &buffers, &receive, &published, ends, &SHAPE);
+    let corpus = Corpus::written(fills_written(&owner, &control));
+    let mut pump = Simulated {
+        owner: &mut owner,
+        control: &control,
+        net,
+        held: 0,
+        turn: 0,
+        quiet: QuietDrains::default(),
+        corpus,
+    };
+    let mut client = client(
+        0,
+        &client_pool,
+        &releases,
+        Box::default(),
+        client_end,
+        &mut pump,
+    )
+    .map_err(|_| "no session")
+    .expect("the session opened");
+    let reads = control.accepted(Operation::Read);
+    let id = get(&mut client, 2, pump.now_us(), SIM_WAIT_US).unwrap();
+    let fetched = fetch(&mut client, id, &mut pump);
+    assert_eq!(fetched.outcome, Outcome::Complete);
+    assert_eq!(fetched.bytes, records[2], "the record's exact bytes");
+    assert_eq!(
+        control.accepted(Operation::Read) - reads,
+        1,
+        "one read command carries the record's one extent"
+    );
 }
 
 /// The PUT and read-back schedule over the simulated owner: the client on

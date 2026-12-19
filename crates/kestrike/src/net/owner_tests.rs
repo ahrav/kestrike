@@ -353,10 +353,31 @@ fn start_over<'s, 'a, 'm>(
     transport: Mux<'a>,
 ) -> (TestOwner<'s, 'a, 'm>, SimControl) {
     let mut device = Device::new(storage, buffers);
-    for (key, metadata, payload) in objects {
-        publish(storage, &mut device, key, *metadata, payload);
-    }
+    publish_each(storage, &mut device, objects);
     start_on(config, storage, device, receive, transport)
+}
+
+fn publish_each<'s>(
+    storage: &'s Storage<TestPlatform>,
+    device: &mut Device<'s, '_>,
+    objects: &[([u8; 32], usize, &[u8])],
+) {
+    for (key, metadata, payload) in objects {
+        publish(storage, device, key, *metadata, payload);
+    }
+}
+
+pub(super) fn start_admitted<'s, 'a, 'm>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a BufferArena<TestPlatform>,
+    receive: &'m PacketPool<'a>,
+    objects: &[([u8; 32], usize, &[u8])],
+    ends: Vec<LinkEnd<'a>>,
+    shape: &crate::storage::AttachShape,
+) -> (TestOwner<'s, 'a, 'm>, SimControl) {
+    let mut device = Device::admitted(storage, buffers, shape);
+    publish_each(storage, &mut device, objects);
+    start_on(OWNER, storage, device, receive, Mux::new(ends))
 }
 
 /// Starts an owner over `device`, whose volume already holds the test's objects, with `transport`'s ends as its peers.

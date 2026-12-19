@@ -527,7 +527,13 @@ pub(crate) fn attach_sized<'s, 'a>(
     max_transfer: u32,
     capacity: u64,
 ) -> Result<(TestVolume<'s, 'a>, SimControl), super::volume::AttachError> {
-    let (disk, control) = sim_attached(
+    let (disk, control) = disk_sized(depth, max_transfer, capacity);
+    attach_bursting(storage, arena, disk, control, depth)
+}
+
+#[cfg(test)]
+fn disk_sized(depth: u16, max_transfer: u32, capacity: u64) -> (SimDisk, SimControl) {
+    sim_attached(
         SimConfig {
             queue_depth: u32::from(depth),
             capacity,
@@ -535,7 +541,18 @@ pub(crate) fn attach_sized<'s, 'a>(
         },
         media(capacity),
         facts_for(capacity, max_transfer),
-    );
+    )
+}
+
+/// The command table has `depth` slots, and each tick can submit up to `depth` commands and process up to `depth` completions. A successful attach returns a bootstrapped volume.
+#[cfg(test)]
+fn attach_bursting<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    disk: SimDisk,
+    control: SimControl,
+    depth: u16,
+) -> Result<(TestVolume<'s, 'a>, SimControl), super::volume::AttachError> {
     let tick = TickConfig {
         submit_burst: u32::from(depth),
         terminal_burst: u32::from(depth),
@@ -555,6 +572,23 @@ pub(crate) fn attach_sized<'s, 'a>(
     .map_err(|(error, _)| error)?;
     bootstrap(&mut volume, &control);
     Ok((volume, control))
+}
+
+/// `attach_admitted` checks that `shape` admits the same storage, arena, disk, and table depth that it passes to `attach_bursting`.
+#[cfg(test)]
+pub(crate) fn attach_admitted<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    shape: &super::device::AttachShape,
+) -> (TestVolume<'s, 'a>, SimControl) {
+    let depth = shape.table_depth;
+    let (disk, control) = disk_sized(depth, shape.buffer_bytes, MEDIA);
+    assert_eq!(
+        shape.admit(storage, arena, &disk, depth),
+        Ok(()),
+        "the shape admits the storage, the arena, the disk and the depth"
+    );
+    attach_bursting(storage, arena, disk, control, depth).expect("the admitted parts attach")
 }
 
 /// Attaches `storage`'s volume over `store` on a simulated disk under [`record_backed`]'s authority, unbootstrapped, or
@@ -1321,6 +1355,16 @@ impl<'s, 'a> Device<'s, 'a> {
         arena: &'a BufferArena<TestPlatform>,
     ) -> Self {
         let (volume, control) = attach(storage, arena);
+        Self { volume, control }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn admitted(
+        storage: &'s Storage<TestPlatform>,
+        arena: &'a BufferArena<TestPlatform>,
+        shape: &super::device::AttachShape,
+    ) -> Self {
+        let (volume, control) = attach_admitted(storage, arena, shape);
         Self { volume, control }
     }
 
