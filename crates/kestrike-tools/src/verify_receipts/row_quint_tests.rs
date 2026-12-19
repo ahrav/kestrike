@@ -439,6 +439,9 @@ fn the_arm_runs_no_recipe_and_names_the_stored_lane_run_a_row_needs() {
 /// alone are tool failures, so no credit rests on a record the run refused or did not judge.
 /// The detail of an incomplete run and of a tool failure ends at the code, and the reason
 /// stands in what the run says beside it.
+/// When a first-shard mismatch ends a join, the receipt omits shard tool provenance, and the
+/// judgment reports the mismatch. A run of one job with an empty tool provenance is a tool
+/// failure, and a join whose receipt lists a shard's tools is a tool failure.
 /// A credited detail names each record the row assumes, in the row's order, and holds one
 /// entry for a control that the record names twice. Under `--mutant` a case of the record with
 /// no `ok` outcome is a tool failure and no mismatch, so exit 1 of a mutant run is the
@@ -518,6 +521,59 @@ fn a_row_over_a_quint_record_ends_in_each_outcome_by_the_lane_s_judgment() {
         lane(&[], under(passed_over(), failed)),
         &[],
         (Outcome::Mismatch, &detail, ""),
+    );
+    let unnamed = "the receipt names no tool provenance; the lane wrote no pins";
+    let receipt = |completion: &str, inputs: &str, provenance: &str| {
+        let tool = format!(r#"{{"name": "quint", "provenance": [{provenance}]}}"#);
+        let text =
+            format!(r#"{{"completion": "{completion}", "inputs": {{{inputs}}}, "tool": {tool}}}"#);
+        json::parse(&text).expect("a receipt")
+    };
+    let ended_by_a_mismatch = |receipt: Value| {
+        let refusals = vec![
+            refused("selection-refused", None, "the lane's selection"),
+            refused("missing-provenance", None, unnamed),
+            refused("zero-executions", None, "the receipt counts no executions"),
+            refused("missing-result", Some("m-model"), missing),
+        ];
+        Judged {
+            receipt,
+            ..lane(&[], refusals)
+        }
+    };
+    let joined = r#""pins.txt": "0", "quint-shards.json": "1""#;
+    ends(
+        "mismatch, of a join that the mismatch ended in its first shard",
+        ended_by_a_mismatch(receipt("completed", joined, "")),
+        &[],
+        (Outcome::Mismatch, &detail, ""),
+    );
+    let unbound = (
+        Outcome::Failure,
+        "m-model: quint missing-provenance",
+        unnamed,
+    );
+    ends(
+        "tool failure: a run of one job that names no tool provenance",
+        ended_by_a_mismatch(receipt("completed", r#""pins.txt": "0""#, "")),
+        &[],
+        unbound,
+    );
+    ends(
+        "tool failure: a join whose receipt names a shard's tools",
+        ended_by_a_mismatch(receipt(
+            "completed",
+            joined,
+            r#""- Quint shard 0: quint 1""#,
+        )),
+        &[],
+        unbound,
+    );
+    ends(
+        "tool failure: a join with no tool provenance that ended as no mismatch",
+        ended_by_a_mismatch(receipt("tool failure", joined, "")),
+        &[],
+        unbound,
     );
     let stopped = "the lane stopped at its limit";
     ends(

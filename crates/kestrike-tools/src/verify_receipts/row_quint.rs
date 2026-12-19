@@ -47,6 +47,10 @@
 //! for it. A join that lacks the directory of a shard is incomplete by the lane's judge, and
 //! each result it holds states the judged commit.
 //!
+//! When a first-shard mismatch ends a join, the receipt omits shard tool provenance, and
+//! `credit` reports `missing-provenance` ahead of the record's case. [`Arm::passed_over`]
+//! returns `true` for that refusal, so the row reports the mismatch.
+//!
 //! The lane's own run is the mutant's run: a control of a Quint record whose case declares
 //! replacements is run by the lane on a copy of its model with those replacements made, and
 //! its declared outcome is what they cause: a violation of the property they break or, for a
@@ -70,6 +74,7 @@ use std::path::{Path, PathBuf};
 
 use super::admit::{CATALOG, Checkout};
 use super::checker::QUINT;
+use super::credit::Refused;
 use super::fault::Fault;
 use super::pointer::family_model;
 use super::pointer_items::listed_case;
@@ -92,6 +97,10 @@ pub(super) struct Quint;
 const RESULTS: &str = "results.json";
 /// The directory of a join's evidence that holds one directory for each of its shards' runs.
 const SHARDS: &str = "shards";
+const UNNAMED_TOOLS: &str = "missing-provenance";
+/// A join's receipt binds the record of its shards under this input name.
+const SHARD_RECORD: &str = "quint-shards.json";
+const COMPLETED: &str = "completed";
 
 /// `rejection` is the line by which the lane's run rejects the row's mutant: `control <case>:
 /// <declared outcome>`, for the one control of the row's record that is the mutant. A control
@@ -245,6 +254,30 @@ impl Arm for Quint {
                 "the stored lane run states no revision{place}: it holds no {RESULTS} there, which the lane's runner writes at its end, so the run was stopped ahead of it and no receipt names a commit for it"
             ))),
         }
+    }
+
+    fn passed_over(&self, refused: &Refused, receipt: &Value) -> bool {
+        let Value::Object(receipt) = receipt else {
+            return false;
+        };
+        if refused.code != UNNAMED_TOOLS {
+            return false;
+        }
+        let completed = matches!(
+            receipt.get("completion"),
+            Some(Value::String(word)) if word.to_str() == Some(COMPLETED)
+        );
+        let joined = matches!(
+            receipt.get("inputs"),
+            Some(Value::Object(inputs)) if inputs.get(SHARD_RECORD).is_some()
+        );
+        let unnamed = match receipt.get("tool") {
+            Some(Value::Object(tool)) => {
+                matches!(tool.get("provenance"), Some(Value::Array(lines)) if lines.is_empty())
+            }
+            _ => false,
+        };
+        completed && joined && unnamed
     }
 
     /// The arm runs no recipe: the Quint lane's run needs the lane's pinned tools, and no row

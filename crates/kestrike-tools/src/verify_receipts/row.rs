@@ -164,6 +164,7 @@ impl Verdict {
 /// rule holds the lane's comparison. No method of an arm gives a verdict on a lane run: an arm
 /// says which stored run it cannot bind to the judged commit and how its own run stopped, and
 /// its own verdict is the mutant's.
+/// [`Arm::passed_over`] names the refusals a lane-run mismatch causes.
 pub(super) trait Arm {
     /// The jobs the arm serves.
     fn jobs(&self) -> &'static [&'static str];
@@ -180,6 +181,13 @@ pub(super) trait Arm {
     /// to the judged revision.
     fn bound(&self, _evidence: &Path) -> Result<(), Fault> {
         Ok(())
+    }
+
+    /// Returns `true` when `receipt` identifies a mismatch in the lane's run as the cause of
+    /// `refused`. [`verdict`] treats that refusal like [`PASSED_OVER`]; the run remains
+    /// uncredited.
+    fn passed_over(&self, _refused: &Refused, _receipt: &Value) -> bool {
+        false
     }
 
     /// `entry` is the entry of the test or case `name` of a credited selection in the detail
@@ -428,7 +436,8 @@ pub(super) fn verdict(
         _ => false,
     };
     let stands = |refused: &&Refused| {
-        !PASSED_OVER.contains(&refused.code) && (refused.record == Value::Null || names(refused))
+        let passed = PASSED_OVER.contains(&refused.code) || arm.passed_over(refused, &lane.receipt);
+        !passed && (refused.record == Value::Null || names(refused))
     };
     if let Some(decides) = lane.refusals.iter().find(stands) {
         let outcome = match decides.code {
