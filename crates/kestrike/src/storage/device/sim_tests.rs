@@ -9,6 +9,7 @@ use super::super::os::HugepageSize;
 use super::super::placement::NodeMask;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{BUFFER, Unit, device_with};
+use super::loss_pairing;
 use super::sim::{
     Captured, Effect, Event, Fault, Injection, Mode, Origin, QuiesceMode, SCRIPT, ScriptCapacity,
     ScriptKind, ScriptReason, ScriptRefusal, SimConfig, SimControl, SimDisk, Stage, StatusForm,
@@ -2041,6 +2042,46 @@ unsafe impl Disk for LateStore {
         }
         self.disk.quiesce()
     }
+
+    fn lost(&self) -> bool {
+        self.disk.lost()
+    }
+
+    fn loss_word(&self) -> Option<super::LossWord> {
+        self.disk.loss_word()
+    }
+}
+
+fn late_store(
+    disk: SimDisk,
+    control: SimControl,
+    target: CommandToken,
+    late: Late,
+    at_pick: bool,
+) -> LateStore {
+    LateStore {
+        disk,
+        control,
+        at_pick,
+        target,
+        late,
+        memory: None,
+        before: 0,
+        landed: None,
+        completions: 0,
+        reported: false,
+        stored: false,
+    }
+}
+
+#[test]
+fn a_late_store_wrapper_forwards_its_simulated_device_s_loss_and_word() {
+    loss_pairing::reports::<LateStore>(|| {
+        let (disk, control) = sim(config(37, Mode::Direct));
+        let (target, at_pick) = (CommandToken::from_raw(0), false);
+        let disk = late_store(disk, control.clone(), target, Late::AtStop, at_pick);
+        loss_pairing::Subject::simulated(disk, control)
+    });
 }
 
 /// Runs the shared contract over the given device with one late access to
@@ -2057,19 +2098,7 @@ fn late_store_contract(
     let arena = arena();
     control.set_quiesce(QuiesceMode::Reset);
     let count = (disk.geometry().queue_depth as usize).min(4);
-    let mut disk = LateStore {
-        disk,
-        control: control.clone(),
-        at_pick,
-        target,
-        late: late(count),
-        memory: None,
-        before: 0,
-        landed: None,
-        completions: 0,
-        reported: false,
-        stored: false,
-    };
+    let mut disk = late_store(disk, control.clone(), target, late(count), at_pick);
     // SAFETY: the simulated device and the planted store reach the buffers only on this thread inside driver and control calls, so an unwind leaves no access in flight.
     unsafe {
         super::disk_contract::meets_the_disk_contract(&mut disk, &arena, Duration::ZERO, || {
