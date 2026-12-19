@@ -1665,7 +1665,10 @@ The launcher's build, where one is due, runs inside `--wall`, and a
 stop of the supervisor during that build ends `bash` and records the run as
 Held, which takes a disposition. Building the tool before the run
 (`bash scripts/tool.sh fis-controller --help`) leaves the episode's time to the
-controller.
+controller. `campaign hardware --help` prints the command's two forms, and
+[Hardware runs](../../crates/campaign-supervisor/README.md#hardware-runs)
+lists its options, the classes of a run's record with the exit of each, and
+the release of a held run.
 
 The manifest holds three platform rows: `x86_64-nitro-ebs` and one aarch64
 row per `r8gb` size, `aarch64-r8gb-4xlarge-ebs` and

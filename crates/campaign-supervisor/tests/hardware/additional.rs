@@ -1034,3 +1034,58 @@ fn campaign_storage_budget_charges_every_slot_for_hardware_admission() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("artifact_inodes"));
     assert!(!case.dir(1).exists());
 }
+
+#[test]
+fn a_lone_help_word_prints_the_usage_and_each_refusal_beside_it_stands() {
+    let case = Case::new("help");
+    let hardware = |words: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_campaign"))
+            .arg("hardware")
+            .args(words)
+            .current_dir(&case.root)
+            .output()
+            .unwrap()
+    };
+    for words in [&["--help"][..], &["run", "--help"], &["dispose", "--help"]] {
+        let output = hardware(words);
+        let usage = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{words:?}");
+        assert!(output.stderr.is_empty(), "{words:?}");
+        assert!(
+            usage.starts_with("usage: campaign hardware run --state DIR --profile NAME "),
+            "{words:?}: {usage}"
+        );
+        assert!(
+            usage.contains(
+                "\n       campaign hardware dispose --state DIR --run N --evidence TEXT\n"
+            ),
+            "{words:?}: {usage}"
+        );
+        assert!(
+            usage.ends_with("exits 0 with \"recorded\":false.\n"),
+            "{words:?}: {usage}"
+        );
+    }
+    for (words, line) in [
+        (&[][..], "campaign hardware: expected hardware action\n"),
+        (
+            &["help"][..],
+            "campaign hardware: expected run or dispose\n",
+        ),
+        (&["-h"][..], "campaign hardware: expected run or dispose\n"),
+        (
+            &["run", "--state"][..],
+            "campaign hardware: options require values\n",
+        ),
+        (
+            &["run", "--help", "--state"][..],
+            "campaign hardware: unknown or repeated --help\n",
+        ),
+    ] {
+        let output = hardware(words);
+        assert_eq!(output.status.code(), Some(2), "{words:?}");
+        assert!(output.stdout.is_empty(), "{words:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), line, "{words:?}");
+    }
+    assert!(!case.state.join("hardware").exists());
+}

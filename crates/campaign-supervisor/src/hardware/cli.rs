@@ -3,11 +3,35 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
 
-use super::{Error, runs, target, text};
+use super::{Error, runs, target, text, usage};
 use crate::exit::Supervisor;
 use crate::store::{Store, View};
 
+pub(super) const RUN_OPTIONS: &[&str] = &[
+    "--state",
+    "--profile",
+    "--wall",
+    "--grace",
+    "--operator",
+    "--fleet",
+    "--manifest",
+    "--fis-manifest",
+    "--lane",
+    "--fis",
+    "--custody",
+    "--cargo",
+    "--platform",
+];
+
+pub(super) const REPEATED_OPTION: &str = "--environment";
+
+pub(super) const DISPOSE_OPTIONS: &[&str] = &["--state", "--run", "--evidence"];
+
 pub fn run(args: &[OsString]) -> Supervisor {
+    if usage::asked(args) {
+        let _ = writeln!(std::io::stdout(), "{}", usage::text());
+        return Supervisor::Success;
+    }
     match execute(args) {
         Ok((value, exit)) => {
             let _ = writeln!(std::io::stdout(), "{value}");
@@ -29,22 +53,8 @@ pub(super) struct Args {
 impl Args {
     fn parse(command: &str, args: &[OsString]) -> Result<Self, Error> {
         let allowed = match command {
-            "run" => &[
-                "--state",
-                "--profile",
-                "--wall",
-                "--grace",
-                "--operator",
-                "--fleet",
-                "--manifest",
-                "--fis-manifest",
-                "--lane",
-                "--fis",
-                "--custody",
-                "--cargo",
-                "--platform",
-            ][..],
-            "dispose" => &["--state", "--run", "--evidence"][..],
+            "run" => RUN_OPTIONS,
+            "dispose" => DISPOSE_OPTIONS,
             _ => return Err(Error::Rejected("expected run or dispose".into())),
         };
         if !args.len().is_multiple_of(2) {
@@ -76,7 +86,7 @@ impl Args {
                 .filter(|v| !v.is_empty())
                 .ok_or_else(|| Error::Rejected("option requires nonempty text".into()))?;
             text(value)?;
-            if key == "--environment" && command == "run" {
+            if key == REPEATED_OPTION && command == "run" {
                 parsed.environments.push(value.to_owned());
             } else if !allowed.contains(&key)
                 || parsed

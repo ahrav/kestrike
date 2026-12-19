@@ -2133,6 +2133,96 @@ per directory. When a measurement finds a directory nested 64 levels deep
 or fails otherwise, `collect` exits 4, before its deletions for the first
 measurement and after them for the second.
 
+## Hardware runs
+
+`campaign hardware run` starts one hardware sweep or one FIS episode on
+this host under a wall clock and records it under the state directory's
+`hardware/` entry. `campaign hardware dispose` records the disposition a
+held run takes before another run starts. `campaign hardware --help`
+prints both forms. [Hardware and FIS](../../docs/agents/ci.md#hardware-and-fis)
+states what the two children do and what their host needs.
+
+```sh
+# A sweep of the roles of one hardware profile.
+campaign hardware run --state "$STATE" --profile clockbound-host \
+  --wall 300 --grace 30
+# An FIS episode under an operator contract.
+campaign hardware run --state "$STATE" --profile fis-read-latency \
+  --operator "$KESTRIKE_FIS_OPERATOR" --wall 3600
+# The disposition of held run 3.
+campaign hardware dispose --state "$STATE" --run 3 \
+  --evidence "group 4242 ended and its marker removed"
+```
+
+Without `--operator`, `run` starts `bash <--lane> hardware-lane sweep`
+for the profile's roles. With it, `run` starts
+`bash <--fis> fis-controller episode` for an FIS profile. The child
+starts in the caller's working directory, and a relative file resolves
+there.
+
+| Option | Value | Default | Use |
+| --- | --- | --- | --- |
+| `--state` | directory | required | the state directory; `run` makes it and its `hardware/` entry before it reads the other options |
+| `--profile` | name | required | a profile of `--manifest` for a sweep, of `--fis-manifest` for an episode |
+| `--wall` | seconds | required | the time the child may run before `run` sends it SIGTERM; a sweep also takes it as its budget and refuses one below its roles' need |
+| `--grace` | seconds | required for a sweep, 900 for an episode | the time the child has to end behind that signal; an episode also takes it as its kill grace |
+| `--operator` | file | none | the FIS operator contract; its presence makes the run an episode |
+| `--platform` | row | `KESTRIKE_HARDWARE_PLATFORM` | the manifest's platform row for this host |
+| `--manifest` | file | `scripts/hardware-profiles.json` | the hardware manifest |
+| `--fis-manifest` | file | `scripts/fis-profiles.json` | the FIS manifest of an episode |
+| `--lane` | file | `scripts/tool.sh` | the launcher of `hardware-lane` |
+| `--fis` | file | `scripts/tool.sh` | the launcher of `fis-controller` |
+| `--custody` | rooted directory | `/var/tmp/kestrike-hardware-custody` | the custody directory the child uses and `run` reads behind it |
+| `--cargo` | program | `cargo` | a sweep's Cargo |
+| `--environment` | `ROLE=FILE` | none; repeats | the rooted environment file of one role of a sweep |
+| `--fleet` | file | none | refused: the hardware lane holds no fleet command |
+
+A sweep runs every role of the profile. Where `KESTRIKE_HARDWARE_ROLES`
+holds entries, it runs the roles those entries name. `dispose` takes
+`--state`, `--run` with the run's number and `--evidence` with a text of
+printable ASCII.
+
+`run` prints the run's record as one JSON line and keeps it under
+`hardware/runs/<number>/` with the child's `stdout` and `stderr`. The
+record's `class` states the outcome, and `run` exits 4 for a held run and
+0 for every other class. Read the class: exit 0 says that the run is
+recorded.
+
+| Class | The run | Exit of `run` |
+| --- | --- | --- |
+| `gated` | the manifest does not support the platform row on this machine, or the profile does not run on it; no child starts | 0 |
+| `completed` | the child exited 0 | 0 |
+| `uncredited` | the child exited 1 | 0 |
+| `rejected` | the child exited 2 | 0 |
+| `interrupted` | the child exited 5, or exited with a code other than 0, 1 and 4 behind a stop | 0 |
+| `infrastructure` | the child exited with any other code, the 127 of a launcher that is absent included | 0 |
+| `held` | the child exited 4, ended by a signal or had not ended at the grace; or the custody directory holds a `.json` entry or cannot be read behind the run; or the supervisor ended behind the child's start | 4 |
+| `unrun` | the supervisor ended before the child started | none; the next command records it |
+
+While a held run has no disposition, `run` starts no child, exits 4 and
+prints `hardware run <number> requires evidence-backed disposition`
+with the record's reason. A disposition records its text and changes
+nothing on the host, so release the host first:
+
+1. Read `stdout` and `stderr` under the run's directory. A sweep's own
+   line names each stopped process group and says to contain it and to
+   remove its marker from the custody directory. An FIS controller's
+   marker is `fis-<episode>.json` in the custody directory, and the
+   guide's section states when it is removed.
+2. End what the child left. A child that had not ended at the grace
+   still runs, and so does the child of a supervisor that was killed;
+   the record's `argv` is its command line.
+3. Clear the custody directory as the child's text says. While a
+   `.json` entry stands there, each later run is held and takes a
+   disposition of its own.
+4. Run `campaign hardware dispose` with the run's number and what you
+   confirmed.
+
+The first disposition of a run stands; a later one exits 0 with
+`"recorded":false` and keeps the first text. `campaign report` lists each
+run under `hardware` with `disposed`, and the text stands in the run's
+`disposition` file.
+
 ## Runbook
 
 Here `in_flight` is the running-attempt charge from step 3, and `retained`
