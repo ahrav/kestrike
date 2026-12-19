@@ -30,8 +30,8 @@ use rustix::process::{
 };
 
 use super::support::{
-    BINARY, Done, EXPECT, FAILED, Fixture, PASSED, append, chmod, code_of, executable, members,
-    private_dir, read, restored, write,
+    BINARY, Done, EXPECT, FAILED, Fixture, PASSED, append, at, chmod, code_of, executable, members,
+    private_dir, read, restored, text, write,
 };
 use crate::fis_support::role_aws::{object, string};
 use crate::restart::{
@@ -758,6 +758,64 @@ fn a_build_whose_standard_input_cannot_be_read_fails() {
         done.shown()
     );
     assert!(fx.builds().is_empty(), "{}", done.shown());
+}
+
+/// A build's line holds what the build's standard input holds: here the bytes of a file it is handed
+/// for reading. The cases that require an emptied lock file there read this member, and a line that
+/// always held an empty text would meet them over a lock file that was not emptied.
+#[test]
+fn a_build_s_line_holds_what_its_standard_input_holds() {
+    let mut fx = Fixture::new();
+    let held = fx.root.join("held");
+    write(&held, "held\n");
+    let build_directory = fx.root.clone().into_os_string();
+    fx.env.push(("CARGO_TARGET_DIR".into(), build_directory));
+    let input = File::open(&held).expect("the file opens for reading");
+    let done = direct(&fx, "cargo", &["test", "--no-run"], input.into());
+    assert_eq!(done.code, 0, "{}", done.shown());
+    let inputs: Vec<String> = fx
+        .builds()
+        .iter()
+        .map(|build| text(at(build, "stdin")))
+        .collect();
+    assert_eq!(inputs, ["held\n"], "{}", done.shown());
+}
+
+/// Each stand-in ends with the exit code its outcome names: 101 for an attempt that fails, and for the
+/// `cargo` the code its plan gives a `metadata` and a build. Each code here is one that a role's own
+/// failure, which ends with exit 1, does not give.
+#[test]
+fn a_stand_in_ends_with_the_exit_code_its_outcome_names() {
+    let mut fx = Fixture::new();
+    fx.plan(r#"{"repo": {"attempt": "fail", "metadata_exit": 3, "build_exit": 7}}"#);
+    let attempt = direct(&fx, "kestrike", &["--exact", "a::test"], Stdio::null());
+    assert_eq!(attempt.code, 101, "{}", attempt.shown());
+    assert!(
+        attempt
+            .stdout
+            .starts_with("running 1 test\ntest a::test ... FAILED\n")
+            && attempt.stdout.ends_with(&format!("\n{FAILED}\n")),
+        "{}",
+        attempt.shown()
+    );
+    let words = ["metadata", "--format-version", "1"];
+    let metadata = direct(&fx, "cargo", &words, Stdio::null());
+    assert_eq!(metadata.code, 3, "{}", metadata.shown());
+    assert!(
+        metadata.stdout.starts_with(r#"{"packages":"#),
+        "{}",
+        metadata.shown()
+    );
+    let build_directory = fx.root.clone().into_os_string();
+    fx.env.push(("CARGO_TARGET_DIR".into(), build_directory));
+    let build = direct(&fx, "cargo", &["test", "--no-run"], Stdio::null());
+    assert_eq!(build.code, 7, "{}", build.shown());
+    assert_eq!(
+        [build.stdout.as_str(), build.stderr.as_str()],
+        ["", "error: could not compile\n"],
+        "{}",
+        build.shown()
+    );
 }
 
 /// A word that is the name of a case of this executable reaches its stand-in as a word and starts no
