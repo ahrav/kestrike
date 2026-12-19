@@ -1387,7 +1387,8 @@ where
         receive: &receive,
     };
     let link = Rc::new(crate::host::link::Link::default());
-    let (mut discarded, mut recovery) = (std::io::sink(), std::io::sink());
+    let (mut discarded, mut recovery, mut unprinted) =
+        (std::io::sink(), std::io::sink(), std::io::sink());
     let mut budget = EngineBudget::new(planner.budget);
     let mut refusals = Refusals::default();
     let unbound = |_: crate::failover::records::Host| None::<InstanceId>;
@@ -1445,6 +1446,7 @@ where
         stop: &halt,
         record: &mut recovery,
         sink: &mut discarded,
+        opens: &mut unprinted,
         patience_us: gated.patience_us,
     };
     // The tests' hooks at the points inside the incarnation, and what the tenure reads of three of them. Like the
