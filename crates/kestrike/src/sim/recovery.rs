@@ -14,6 +14,8 @@
 //! first turn; a record that fails to parse, or differs from the one the
 //! executable derives for its profile, refuses by its own error.
 
+use std::sync::OnceLock;
+
 use sha2::{Digest, Sha256};
 
 use super::action::Profile;
@@ -407,11 +409,26 @@ impl Recovery {
 
     /// The descriptor's cut table: the plan of every enumerated cut at the
     /// fills' `Submission` site whose every landing word is [`supported`].
+    /// The table is a function of the profile alone, so a process builds
+    /// each profile's once and every call returns a copy of it.
     ///
     /// # Panics
     ///
     /// When the descriptor or the plan refuses, a defect of this fixture.
     pub(crate) fn table(self) -> Vec<Cut> {
+        static KIB16: OnceLock<Vec<Cut>> = OnceLock::new();
+        static SECTOR: OnceLock<Vec<Cut>> = OnceLock::new();
+        static TORN: OnceLock<Vec<Cut>> = OnceLock::new();
+        let built = match self {
+            Self::Kib16 => &KIB16,
+            Self::Sector => &SECTOR,
+            Self::Torn => &TORN,
+        };
+        built.get_or_init(|| self.planned()).clone()
+    }
+
+    /// [`table`](Self::table), built from the descriptor.
+    fn planned(self) -> Vec<Cut> {
         let descriptor = self.descriptor();
         let cuts: Vec<Cut> = enumerate(&descriptor)
             .expect("a recovery profile's descriptor enumerates")
