@@ -105,7 +105,7 @@ pub(crate) struct Fencing {
 }
 
 impl Fencing {
-    fn of(witness: &Displacement) -> Self {
+    fn of(witness: &Displacement, made_us: u64) -> Self {
         Self {
             witness: witness.clone(),
             from_us: None,
@@ -113,7 +113,7 @@ impl Fencing {
             kept: None,
             sent: BTreeMap::new(),
             bar_due: false,
-            origin: 0,
+            origin: made_us,
         }
     }
 
@@ -127,7 +127,7 @@ impl Fencing {
         self.witness == *witness
     }
 
-    fn renewed(&self, witness: &Displacement) -> Self {
+    fn renewed(&self, witness: &Displacement, made_us: u64) -> Self {
         let attempt = |held: &Displacement| (held.request(), held.attempt(), held.volume());
         match attempt(&self.witness) == attempt(witness) {
             true => Self {
@@ -135,7 +135,7 @@ impl Fencing {
                 kept: None,
                 ..self.clone()
             },
-            false => Self::of(witness),
+            false => Self::of(witness, made_us),
         }
     }
 
@@ -646,13 +646,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (settle_us, tick_us) = (config.detach_settle_us, config.tick_us);
         let floor = tick.started_us.saturating_add(tick_us);
         let at = tick.surveyed_us;
+        let made = at.saturating_add(tick_us);
         let fencing = self
             .fences
             .entry(shard)
-            .or_insert_with(|| Fencing::of(witness));
+            .or_insert_with(|| Fencing::of(witness, made));
         if !fencing.fences(witness) {
             let moved = fencing.witness.shard_version() != witness.shard_version();
-            *fencing = fencing.renewed(witness);
+            *fencing = fencing.renewed(witness, made);
             if moved {
                 fencing.origin = fencing.origin.max(at.max(floor));
             }
@@ -842,17 +843,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Ok(witness) = (self.reconciler).displacement(gate, shard, target, spare, &peers) else {
             return;
         };
-        let floor = tick.started_us.saturating_add(self.bounds.config().tick_us);
+        let tick_us = self.bounds.config().tick_us;
+        let floor = tick.started_us.saturating_add(tick_us);
+        let made = tick.surveyed_us.saturating_add(tick_us);
         let fencing = self
             .fences
             .entry(shard)
-            .or_insert_with(|| Fencing::of(&witness));
+            .or_insert_with(|| Fencing::of(&witness, made));
         fencing.reach(tick.surveyed_us.max(floor));
     }
 
     pub(super) fn fence_barred(&mut self, witness: &Displacement) {
         if let Some(fencing) = self.fences.get_mut(&witness.shard()) {
-            *fencing = fencing.renewed(witness);
+            *fencing = fencing.renewed(witness, fencing.origin);
             fencing.bar_due = false;
         }
     }
@@ -880,6 +883,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
 #[cfg(test)]
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
+    pub(crate) fn forget_fence(&mut self, shard: Shard) {
+        self.fences.remove(&shard);
+    }
+
     pub(crate) fn fence_kept(&self, shard: Shard) -> Option<u64> {
         let fencing = self.fences.get(&shard)?;
         fencing.kept.as_ref().map(|(at, _)| *at)

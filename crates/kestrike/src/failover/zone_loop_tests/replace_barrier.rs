@@ -776,6 +776,53 @@ fn a_second_loop_s_detach_of_the_relisted_owner_between_two_listings_holds_the_f
     );
 }
 
+/// The first loop forgets its fence during the second loop's first barrier tick after the detach.
+#[test]
+fn a_fence_made_in_the_tick_of_a_peer_s_barrier_behind_its_detach_holds_the_flip_a_tick_and_two_settle_periods_behind_it()
+ {
+    use super::super::actuate::{After, Faults, Hook};
+    let (mut cell, lost) = lost_zone();
+    let quiet = Faults::default();
+    let (hook, after) = (Hook::default(), After::default());
+    let mut second = Cell::open(&cell.fixture, &quiet, &hook, &after, &cell.bounds);
+    let gate = StandbyGate::qualified();
+    let owner = instance(lost.owner.get());
+    let mut relisted = false;
+    let mut detached = None;
+    for _ in 0..FLIP_TICKS {
+        if !relisted && cell.zone.fence_kept(shard(1)).is_some() {
+            cell.fixture.world.attach(lost.active, owner);
+            relisted = true;
+        }
+        let from = cell.fixture.world.events().len();
+        let directory = Ok(cell.fixture.directory());
+        let theirs = second.survey(directory, &mut cell.fixture.world, cell.now_us);
+        let world = &mut cell.fixture.world;
+        second.actuate(&gate, &theirs, cell.now_us, world).unwrap();
+        let sent = cell.fixture.world.events()[from..].contains(&Event::Detach(lost.active, owner));
+        let at = cell.now_us;
+        turn(&mut cell);
+        if relisted && sent {
+            detached = Some(at);
+            break;
+        }
+    }
+    let detached = detached.expect("the second loop detaches the relisted owner");
+    let directory = Ok(cell.fixture.directory());
+    let theirs = second.survey(directory, &mut cell.fixture.world, cell.now_us);
+    let world = &mut cell.fixture.world;
+    second.actuate(&gate, &theirs, cell.now_us, world).unwrap();
+    cell.zone.forget_fence(shard(1));
+    let turns = turns_to_flip(&mut cell, &lost);
+    let flip_at = turns.last().unwrap().at;
+    assert!(
+        flip_at >= detached + TICK_US + 2 * SETTLE_US,
+        "the flip {} behind the second loop's detach",
+        flip_at.saturating_sub(detached)
+    );
+    flipped_once(&cell, &lost);
+}
+
 fn latch_hold(store: Shared) -> Box<dyn FnOnce()> {
     Box::new(move || {
         let mut client = reconciler_client(&store);
