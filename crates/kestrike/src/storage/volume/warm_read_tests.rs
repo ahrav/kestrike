@@ -528,7 +528,7 @@ struct Table {
 }
 
 /// `held` measures peak outstanding reads at the device; `peak` comes from `recovery_report().warm_reads_peak`.
-/// `served` lists each `n` whose [`wide_key`] a lookup at `Live` finds.
+/// `served` lists each `n` whose [`wide_key`] a lookup at `Live` finds, with the status and bytes of its read.
 #[derive(Debug, PartialEq, Eq)]
 struct Deep {
     held: usize,
@@ -538,7 +538,7 @@ struct Deep {
     units: (u64, u64),
     reads: Vec<(u64, u32)>,
     writes: usize,
-    served: Vec<u16>,
+    served: Vec<(u16, ReadStatus, Vec<u8>)>,
 }
 
 /// The device holds each slot read for at least `HELD_TICKS` ticks after submission.
@@ -606,10 +606,10 @@ fn attached<'s, 'a, D: super::super::super::device::Disk>(
     .expect("attach")
 }
 
-fn held<D: super::super::super::device::Disk>(
-    mut volume: Volume<'_, '_, TestPlatform, D>,
+fn held<'s, D: super::super::super::device::Disk>(
+    mut volume: Volume<'s, '_, TestPlatform, D>,
     control: &SimControl,
-    storage: &Storage<TestPlatform>,
+    storage: &'s Storage<TestPlatform>,
     (share, staggered): (u32, bool),
 ) -> Deep {
     let (mut holds, mut seen, mut held) = (Vec::new(), 0, 0);
@@ -651,9 +651,12 @@ fn held<D: super::super::super::device::Disk>(
     let (resident, units, writes) = (resident(storage), units(storage), writes(control));
     live(storage, &mut volume);
     let mut reader = storage.register().unwrap();
-    let served = (1..=WIDE as u16).filter(|&n| match lookup(&mut reader, &wide_key(n), 4) {
-        Ok(_) => true,
-        Err(LookupError::Missing) => false,
+    let served = (1..=WIDE as u16).filter_map(|n| match lookup(&mut reader, &wide_key(n), 4) {
+        Ok(lease) => {
+            let read = read_back(&mut volume, control, &lease);
+            Some((n, read.status, read.bytes))
+        }
+        Err(LookupError::Missing) => None,
         Err(other) => panic!("key {n}: {other:?}"),
     });
     Deep {
@@ -675,7 +678,8 @@ fn held<D: super::super::super::device::Disk>(
 /// recovery report's peak both equal that minimum, and the reservation share stays free at every tick. The device
 /// holds each read for [`HELD_TICKS`] ticks, so it can hold more reads than each row's least bound. Every tested
 /// open installs the same entries from the same reads as the one-buffer open, even when reads complete out of
-/// submission order: at `Live`, a lookup finds each key the suffix leaves and misses each key a suffix block removes.
+/// submission order: at `Live`, a lookup finds each key the suffix leaves and misses each key a suffix block removes,
+/// and the read of each key it finds completes with the bytes the writer published under it.
 /// A warm open performs only reads on the device.
 #[test]
 fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_what_a_one_buffer_open_does()
@@ -704,7 +708,17 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
         (one.installed, one.resident),
         (kept.len() as u64, kept.len())
     );
-    assert_eq!(one.served, kept, "each key the suffix leaves, and no other");
+    let keys = |deep: &Deep| deep.served.iter().map(|&(n, ..)| n).collect::<Vec<u16>>();
+    assert_eq!(keys(&one), kept, "each key the suffix leaves, and no other");
+    for (n, status, bytes) in &one.served {
+        let published =
+            super::super::super::publication_tests::payload(&wide_key(*n), &[*n as u8; 40]);
+        assert_eq!(
+            (*status, bytes),
+            (ReadStatus::Complete, &published),
+            "key {n}: the bytes the writer published"
+        );
+    }
     assert_eq!((one.reads.len(), one.writes), (reads, 0));
     let deep = Table { depth: 24, ..plain };
     let shared = Table {
@@ -760,7 +774,7 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
             (least, least),
             "{bound} binds at {least}"
         );
-        assert_eq!(deep.served, kept, "{bound}: the keys the suffix leaves");
+        assert_eq!(keys(&deep), kept, "{bound}: the keys the suffix leaves");
         assert_eq!(
             Deep {
                 held: one.held,
