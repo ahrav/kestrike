@@ -4290,10 +4290,12 @@ fn a_held_exchange_whose_receipt_is_lost_ends_lost_a_second_behind_its_send() {
     assert!(pinger.end.sending.is_empty());
     drop(pinger);
     // A rate part at depth 2, two hits of the 30-datagram object for each hit of one datagram, over a path
-    // that drops every receipt.
+    // that drops every receipt. The clock itself holds the part to its end: a part that did not drain
+    // would read it past the duration and the second.
     let ((mut near, far), _probes, net) = wired(64);
     let far = RefCell::new(far);
-    let clock = stepped(|_| {
+    let clock = stepped(|now_us| {
+        assert!(now_us < 1_500_000 + LOST_US + 5000, "read at {now_us}");
         net.borrow_mut()
             .retain(1, |datagram| datagram[KIND] != RECEIPT);
         far.borrow_mut().answer();
