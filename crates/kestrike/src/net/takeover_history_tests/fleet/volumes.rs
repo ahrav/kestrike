@@ -910,6 +910,7 @@ impl Fleet<'_> {
             return Ok(());
         }
         self.log.refused_reruns += 1;
+        (self.log.rerun_shards).push(self.cells[at].placement.shard.get());
         self.cells[at].rerun_from = ended;
         let restarted = if returning {
             self.restarting_return = true;

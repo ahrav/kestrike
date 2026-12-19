@@ -282,15 +282,18 @@
 //!   hold: the start of a held receipt or the latch. A survey whose directory read fails or is refused reports the
 //!   operator hold of the last admitted directory.
 //! - `Zone::fences` plans the owner's `End` only when the record's named standby reads `Live` and the report the loop
-//!   holds for it carries its nomination (`Zone::nominated`): an entry with no tenure, role `Standby`, the shard and
-//!   its active volume, whose last recovery attempt is a takeover that is running or ended in refusal, at a known age
-//!   no older than the zone's silent window. The same nomination requirement applies to `Live`, `Conflict`, `Unknown`
-//!   and `Lost` owners. The `Detach` and the mark follow the ended entry. A deposed host stays out of the shard's
-//!   standby designation while its entry on the active volume reads ended, behind the mark included: `Attach::of`
-//!   reads it `Closed` with `OwnEntry` until reclaim marks it gone, so a shard whose only candidate it is reads
-//!   `Closed` with `AttachClosed`. The invariant (TAKEOVER-FENCE): the loop detaches a predecessor only at its named
-//!   standby's nomination, so a routine designation leaves every serving owner attached, and a running, paused,
-//!   stalled, isolated or lost predecessor reaches the fence once its standby nominates.
+//!   holds for it carries its nomination (`Zone::nominated`): an entry at the record's own tenure `(g, 2E)`, role
+//!   `Standby`, the shard and its active volume, whose last recovery attempt is a takeover that is running or ended
+//!   in refusal, at a known age no older than the zone's silent window. A takeover attempt nominates the record's
+//!   predecessor only when the entry's reported tenure matches `held_tenure(Target::of(record))`, the tenure of the
+//!   `(g, owner, E)` the standby's takeover aimed at. The same nomination requirement applies to `Live`, `Conflict`,
+//!   `Unknown` and `Lost` owners. The `Detach` and the mark follow the ended entry. While the deposed host's entry on
+//!   the active volume reads ended, `Attach::of` classifies the host as `Closed` with `OwnEntry`, including behind
+//!   the mark, until reclaim marks the entry gone, so a shard whose only candidate is the deposed host reads `Closed`
+//!   with `AttachClosed`. The invariant (TAKEOVER-FENCE): the loop detaches a predecessor only at its named standby's
+//!   nomination of that predecessor's own tenure, so a routine designation leaves every serving owner attached. Step
+//!   1 of a takeover waits for the fence for the tenure that takeover preempts (I3). A running, paused, stalled,
+//!   isolated or lost predecessor reaches the fence once its standby nominates.
 
 use core::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -306,7 +309,7 @@ use crate::failover::records::{
 };
 use crate::failover::report::{
     Gauge, Health as HostHealth, HostReport, Metadata, Phase as OwnerPhase, RecordedRole,
-    RecoveryCheck, RecoveryKind, RecoveryOutcome, VolumeEntry, Withdrawal,
+    RecoveryCheck, RecoveryKind, RecoveryOutcome, VolumeEntry, Withdrawal, held_tenure,
 };
 use crate::failover::retire::Target;
 use crate::failover::serving::State as ServingState;
@@ -664,7 +667,7 @@ fn nominates(entry: &VolumeEntry, record: &ShardRecord, bound_us: u64) -> bool {
     );
     entry.shard == record.shard
         && entry.volume == record.active
-        && entry.tenure.is_none()
+        && held_tenure(Target::of(record)).is_some_and(|tenure| entry.tenure == Some(tenure))
         && entry.role == Some(RecordedRole::Standby)
         && attempt.kind == Some(RecoveryKind::Takeover)
         && current

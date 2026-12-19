@@ -270,7 +270,7 @@ pub enum Reason {
     /// record unchanged.
     Store,
     /// `record_standby` returned `Conflict`. Possible causes include an unfenced generation and a volume at its attach
-    /// limit. A `Conflict` from the reread after its write leaves the attach entry recorded.
+    /// limit. A `Conflict` from the shard write-back after its write leaves the attach entry recorded.
     OwnerNotReady,
     /// [`Population::admit`] refused the reservation.
     Population(PopulationRefusal),

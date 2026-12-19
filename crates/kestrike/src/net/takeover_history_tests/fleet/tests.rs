@@ -4545,10 +4545,14 @@ fn a_reclaim_is_due_by_the_ended_entries_of_the_volume_the_shard_record_names_ac
         assert_eq!(
             attach.kind,
             EventKind::Ended,
-            "the flip's mark ends H3's entry"
+            "H3's entry, the holding owner's, reads ended at H0's nomination"
         );
-        let marked = old.latest(other).map(|(_, event)| event.kind);
-        assert_eq!(marked, Some(EventKind::Detach), "the flip's mark closes H3");
+        let closed = old.latest(other).map(|(_, event)| event.kind);
+        assert_eq!(
+            closed,
+            Some(EventKind::Detach),
+            "a Detach closes H3 behind its ended entry"
+        );
         assert_eq!(
             new.latest(other),
             None,
@@ -4610,7 +4614,13 @@ fn the_end_of_a_live_attach_is_due_for_a_down_host_outside_the_shard_record_s_ro
         assert_eq!(
             attach.kind,
             EventKind::Ended,
-            "the flip's mark ends H3's entry"
+            "H3's entry, the holding owner's, reads ended at H0's nomination"
+        );
+        let closed = old.latest(other).map(|(_, event)| event.kind);
+        assert_eq!(
+            closed,
+            Some(EventKind::Detach),
+            "a Detach closes H3 behind its ended entry"
         );
         assert_eq!(fleet.hosts[member].up, hosts::Up::Running);
         let holding = |kind| {
