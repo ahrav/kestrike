@@ -476,6 +476,8 @@ fn a_refill_that_takes_refill_cap_s_or_longer_prints_no_refill_line_and_one_note
         made.phases[4].2 = r#"{"phase":"refill","end_us":80000000}"#.to_owned();
         made.rows(4)
             .push(row(12_000_100, end, "fill", 7, LARGE, "acked"));
+        let outside = row(12_000_100, cap_us + 5, "fill", 8, LARGE, "acked");
+        made.rows(4).push(outside);
         refill_time(&made.verdict().expect("judged"))
     };
     let found = [judged(cap_us - 1), judged(cap_us), judged(cap_us + 1)];
