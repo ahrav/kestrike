@@ -199,6 +199,14 @@ fn each_test_or_fuzzer_function_the_table_defines_is_refused_by_name() {
         ("_ZN6fuzzer6Fuzzer4LoopEv", "libFuzzer's namespace fuzzer"),
         ("_ZNK6fuzzer4Unit4sizeEv", "libFuzzer's namespace fuzzer"),
         (FUZZER, "the crate libfuzzer_sys"),
+        (
+            "_RINvNtCslpfLnFkgLmC_4core3ptr13drop_in_placeNtCsabcdefghij_13libfuzzer_sys4UnitE",
+            "the crate libfuzzer_sys",
+        ),
+        (
+            "_RINvNtCseRusUqf3t16_3std3env10remove_varReECsabcdefghij_13libfuzzer_sys",
+            "the crate libfuzzer_sys",
+        ),
         (CASES, "a path through a test module"),
         (TESTS, "a path through a test module"),
         (GENERIC, "a path through a test module"),
