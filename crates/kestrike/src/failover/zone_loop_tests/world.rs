@@ -167,12 +167,24 @@ impl World {
     /// One attachment listing of `volume`, logged at the end of `log`.
     fn listing(&mut self, volume: VolumeId) -> Result<Vec<String>, Unlisted> {
         self.record(Event::Attachments(volume));
+        let answer = self.next_listing(volume);
+        if answer.is_ok()
+            && let Some(scripted) = self.faults.listings.get_mut(&volume)
+        {
+            scripted.pop_front();
+        }
+        answer
+    }
+
+    /// `next_listing` previews the result of `listing(volume)`, preserving the event log and the scripted reply
+    /// queue.
+    pub(crate) fn next_listing(&self, volume: VolumeId) -> Result<Vec<String>, Unlisted> {
         if self.faults.attachments || self.faults.unlisted.contains(&volume) {
             return Err(Unlisted);
         }
-        let scripted = self.faults.listings.get_mut(&volume);
-        if let Some(scripted) = scripted.and_then(VecDeque::pop_front) {
-            return Ok(scripted);
+        let scripted = self.faults.listings.get(&volume).and_then(VecDeque::front);
+        if let Some(scripted) = scripted {
+            return Ok(scripted.clone());
         }
         let listed = self.volumes.iter().find(|listed| listed.volume == volume);
         listed

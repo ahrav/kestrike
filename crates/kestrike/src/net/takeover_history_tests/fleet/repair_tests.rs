@@ -3463,3 +3463,130 @@ fn a_fleet_with_no_zone_double_reads_no_zone_event_and_no_zone_request() {
     assert_eq!(fleet.zone_requests_of(zone), [0; 3]);
     assert_eq!(fleet.zone_provider_calls(zone), 0);
 }
+
+fn standby_step(step: &Step) -> Option<(u32, u64)> {
+    match *step {
+        Step::Reserve { shard, host, .. }
+        | Step::RecordAttach { shard, host, .. }
+        | Step::Attach { shard, host, .. }
+        | Step::Designate { shard, host, .. } => Some((shard.get(), host.get())),
+        _ => None,
+    }
+}
+
+/// The loop defers s0's standby steps until `ReleaseAttach` marks the deposed owner H0's ended entry gone, and s0's
+/// status reads `AttachClosed` in a blocker run whose start round falls in the inclusive range from the `End` of H0's
+/// attach to that `ReleaseAttach`. After the gone mark the loop returns H0 to s0 as standby through `Reserve`,
+/// `RecordAttach`, `Attach` and `Designate`, in that order.
+#[test]
+fn a_deposed_owner_that_is_its_shards_one_candidate_is_named_standby_once_its_ended_entry_is_gone()
+{
+    use super::degraded::Kind;
+    let report = run_shared(&Config::deposed_candidate(1)).expect("a run inside the limits");
+    let versions = hosts::history_at(&report, 0).expect("s0's record history");
+    let (first, last) = (versions[0], *versions.last().expect("a version"));
+    let (h0, h1) = (first.owner, first.standby.expect("s0's seeded standby"));
+    assert_eq!((h0.get(), h1.get()), (H0, H1));
+    assert_eq!((last.owner, last.standby), (h1, Some(h0)));
+    let shard = first.shard;
+    let outcomes = &report.recon.outcomes;
+    let first_at = |from: u64, wanted: Step| {
+        let rows = outcomes
+            .iter()
+            .filter(|row| row.advanced() && row.round >= from);
+        rows.filter(|row| row.step == wanted)
+            .map(|row| row.round)
+            .next()
+    };
+    let end = first_at(0, Step::End { shard, host: h0 }).expect("the loop ends H0's attach");
+    let gone = first_at(end, Step::ReleaseAttach { shard, host: h0 }).expect("the gone mark");
+    let of_s0 = |row: &&reconcile::Stepped| {
+        standby_step(&row.step).is_some_and(|(of, _)| of == shard.get())
+    };
+    let held: Vec<&reconcile::Stepped> = (outcomes.iter())
+        .filter(of_s0)
+        .filter(|row| (end..=gone).contains(&row.round))
+        .collect();
+    assert_eq!(
+        held,
+        Vec::<&reconcile::Stepped>::new(),
+        "steps of s0's standby from H0's end at round {end} to its gone mark at round {gone}"
+    );
+    let runs: Vec<(Blocker, u64, Option<u64>)> = (report.recon.runs.iter())
+        .filter(|run| run.0 == shard.get())
+        .map(|&(_, blocker, from, to)| (blocker, from, to))
+        .collect();
+    let closed = |&(blocker, from, _): &(Blocker, u64, Option<u64>)| {
+        blocker == Blocker::AttachClosed && (end..=gone).contains(&from)
+    };
+    assert!(runs.iter().any(closed), "{runs:?}");
+    let blockers = [Blocker::PerHostCap, Blocker::AttachClosed];
+    assert!(runs.iter().all(|run| blockers.contains(&run.0)), "{runs:?}");
+    let named: BTreeSet<u64> = (outcomes.iter())
+        .filter(of_s0)
+        .filter_map(|row| standby_step(&row.step))
+        .map(|(_, host)| host)
+        .collect();
+    assert_eq!(named, BTreeSet::from([H0]));
+    let back: Vec<(Kind, u64)> = (outcomes.iter())
+        .filter(|row| row.advanced())
+        .filter(of_s0)
+        .map(|row| (Kind::of(&row.step), row.round))
+        .collect();
+    let kinds: Vec<Kind> = back.iter().map(|(kind, _)| *kind).collect();
+    let order = [
+        Kind::Reserve,
+        Kind::RecordAttach,
+        Kind::Attach,
+        Kind::Designate,
+    ];
+    assert_eq!(kinds, order, "{back:?}");
+    assert!(back.iter().all(|&(_, round)| round > gone), "{back:?}");
+    let phases: Vec<Reclaim> = (report.recon.reclaims.iter())
+        .filter(|&&(of, _, host)| (of, host) == (shard.get(), H0))
+        .map(|&(_, phase, _)| phase)
+        .collect();
+    assert_eq!(phases, [Reclaim::End, Reclaim::Detach, Reclaim::Release]);
+    let volume = report.shards[0].placement.volume;
+    let records = oracles::versions_of(&report.evidence.volume_histories, volume);
+    assert!(
+        oracles::attach_ended(records, h0),
+        "H0's attach ends in place"
+    );
+    assert!(
+        oracles::ended_pair_dropped(records, h0),
+        "H1 drops H0's pair"
+    );
+    assert!(
+        oracles::ended_entry_gone(records, h0),
+        "H0's entry turns gone"
+    );
+    let ended = |record: &VolumeRecord| {
+        let kind = crate::failover::records::EventKind::Ended;
+        (record.events.iter()).any(|event| event.host == h0 && event.kind == kind)
+    };
+    let beside = (records.iter()).find(|(_, record)| record.live(h0).is_some() && ended(record));
+    assert_eq!(
+        beside, None,
+        "a version holds a live attach of H0 beside its ended entry"
+    );
+    let seeded = records[0].1.live(h0).expect("H0's seeded attach");
+    let (_, latest) = records.last().expect("a committed version");
+    let seq = latest.live(h0).expect("H0's new attach");
+    assert!(
+        seq > seeded,
+        "H0's new attach entry {seq}, its seeded one {seeded}"
+    );
+    let pair = latest.enrolled(h0).expect("H0's enrolled pair");
+    assert_eq!(
+        Some(pair.key),
+        crate::failover::records::attachment_key(seq)
+    );
+    assert_eq!(
+        report.credit(),
+        Verdict::Pass,
+        "{}",
+        report.lines().join("\n")
+    );
+    assert_eq!(report.alarms(), Verdict::Pass);
+}

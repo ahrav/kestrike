@@ -5,13 +5,13 @@ use crate::failover::report::{
     held_tenure,
 };
 use crate::failover::retire::Target;
-use crate::storage::store::Key;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
 use crate::failover::zone_loop::config::FENCE_PERIODS;
 use crate::failover::zone_loop::evidence::{HostEvidence, InstanceState};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
+use crate::storage::store::Key;
 
 use super::actuate::{Cell, plant_volume, take_over};
 use super::directory::instance;
@@ -464,7 +464,9 @@ fn a_refused_attempt_at_the_owners_earlier_attempt_count_starts_no_fence_of_its_
     let standby = cell.shard(1).standby.unwrap();
     let earlier = Target::of(&cell.shard(1));
     let mut client = super::actuate::owner(cell.store());
-    let read = client.read::<ShardRecord>(Key::Shard(cell.shard(1).shard)).unwrap();
+    let read = client
+        .read::<ShardRecord>(Key::Shard(cell.shard(1).shard))
+        .unwrap();
     client.bump(&read).unwrap();
     let bumped = cell.shard(1);
     assert_eq!(
