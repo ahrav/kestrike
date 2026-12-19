@@ -165,7 +165,7 @@ fn the_checkout_s_qemu_and_sweep_entries_hold_the_guest_case_and_the_weak_memory
         Some("64".to_owned())
     );
     let kernels = crate::selector::check::names(sweep, &["tests"]);
-    assert_eq!(kernels.len(), 4, "{kernels:?}");
+    assert_eq!(kernels.len(), 6, "{kernels:?}");
     assert!(
         kernels
             .iter()
