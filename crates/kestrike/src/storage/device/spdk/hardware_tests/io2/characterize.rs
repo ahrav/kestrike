@@ -301,9 +301,11 @@ rates.miss_share is 0 is refused by the workload's variable as well: the raw run
 measure. fio-run refuses such a workload, and a path of fio's program through a mount of type proc, before it
 starts fio, with an exit that this entry reads as an end of fio-run that is not proven; so this entry refuses
 both with exit 2 ahead of the state directory's creation, with no mark written and no tool started. fio-run
-refuses in the same way a run whose mount list it cannot read, so this entry refuses KESTRIKE_CELL_FIO with
-exit 2 where its own read of that list fails, with no mark written and no tool started; it reads the list
-ahead of the state directory's creation and once more ahead of its read of fio's program.
+refuses in the same way a run whose mount list it cannot read or reads as longer than 1048576 bytes, so this
+entry refuses KESTRIKE_CELL_FIO with exit 2 where its own read of that list fails, where the list is longer
+than that bound and where the entry at the list's name is no regular file, with no mark written and no tool
+started; it reads the list ahead of the state directory's creation and once more ahead of its read of fio's
+program.
 RECORD states form, the run, the cycle, the kind, the seed, the class, the commit, the digests of the test
 executable, of the sealed tools and of the workload file, rustc, the load averages with their source at the
 start and the end, under working the open-loop rate the tools pace the rated jobs from, the device's node
@@ -358,7 +360,7 @@ pub(super) fn executable_sha256(path: &Path, timely: &mut dyn FnMut() -> bool) -
     sha256_within(&file, meta.len(), timely).ok()
 }
 
-/// fio's program: the absolute path `KESTRIKE_CELL_FIO` names and the SHA-256 of the file there, read under `clock` as the read of fio's file behind `fio-run` is. The variable is refused by its name where it is unset or no absolute path in UTF-8 with no `=` that resolves outside procfs, or where the process's mount list cannot be read ([`fio_named`]), where the path stands at or below a name the cell's run writes in the state directory `state` or that check cannot read, where it stands at or below the name the module's measure case publishes its capture samples under there, which that case's next run removes as an earlier run's output, and where the entry is no regular file with an execute bit of at most [`FIO_BYTES`], grew under the read or cannot be read. A read that the command's limit ends is refused by the limit's variable.
+/// fio's program: the absolute path `KESTRIKE_CELL_FIO` names and the SHA-256 of the file there, read under `clock` as the read of fio's file behind `fio-run` is. The variable is refused by its name where it is unset or no absolute path in UTF-8 with no `=` that resolves outside procfs, or where the process's mount list cannot be read, is longer than the bound of its read or is no regular file ([`fio_named`]), where the path stands at or below a name the cell's run writes in the state directory `state` or that check cannot read, where it stands at or below the name the module's measure case publishes its capture samples under there, which that case's next run removes as an earlier run's output, and where the entry is no regular file with an execute bit of at most [`FIO_BYTES`], grew under the read or cannot be read. A read that the command's limit ends is refused by the limit's variable.
 pub(super) fn fio_of(
     var: &dyn Fn(&str) -> Option<OsString>,
     state: &Path,
@@ -482,7 +484,15 @@ pub(super) fn through_procfs(path: &Path, procfs: &[u64]) -> bool {
 
 /// The driver calls `fio_named` to read `/proc/self/mountinfo` before creating the state directory; [`fio_of`] calls `fio_named` again for a fresh read before reading fio's program.
 pub(super) fn fio_named(var: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
-    fio_listed(var, std::fs::read(MOUNTS))
+    fio_named_by(var, Path::new(MOUNTS))
+}
+
+/// [`fio_named`] with the mount list read at `list`, through the cell's bounded reader of regular files (`regular` of the cell's measure): one open with no link followed at the name and no wait for a FIFO's writer, and at most 1 MiB, the bound that `fio-run` holds its own reads of the list to. A list above that bound, by the length its file states at the open or by the bytes the read returns, an entry of another type than a regular file and a list that cannot be read each refuse `KESTRIKE_CELL_FIO` here, ahead of the state directory and of the mark: `fio-run` refuses such a list behind the mark, with an exit that the driver reads as a writer whose end is not proven.
+pub(super) fn fio_named_by(
+    var: &dyn Fn(&str) -> Option<OsString>,
+    list: &Path,
+) -> Result<PathBuf, String> {
+    fio_listed(var, regular(list))
 }
 
 /// The driver checks `fio-run`'s path requirements before writing its mark because `Writer::Exited` classifies a runner refusal as an unproven writer end. `fio_listed` requires an absolute UTF-8 `KESTRIKE_CELL_FIO` path and a readable mount list. It returns `Err("KESTRIKE_CELL_FIO")` if either requirement fails, the path contains `=` (which `/usr/bin/env` interprets as an assignment), or `through_procfs` encounters a listed `proc` device. A metadata or link read error ends the walk and yields `Ok(path)`.
