@@ -7096,7 +7096,7 @@ fn the_checkout_returns_the_cell_s_moved_test_modules_to_storage_unit() {
 
 #[test]
 fn a_returner_that_loses_its_unit_test_or_misplaces_it_is_a_problem() {
-    const GUARDED: &str = "\nmacro_rules! unit_test {";
+    const GUARDED: &str = "\n#[cfg(test)]\nmacro_rules! unit_test {";
     let rows = [
         (
             UNIT_TEST,
@@ -7121,15 +7121,15 @@ fn a_returner_that_loses_its_unit_test_or_misplaces_it_is_a_problem() {
             format!("the unit_test! of {CELL_ROOT} is one of several in its file"),
         ),
         (
-            "\nmod cap_tests;",
-            "\nemits_a_module!();\nmod cap_tests;".to_owned(),
+            "\n#[cfg(test)]\nmod cap_tests;",
+            "\nemits_a_module!();\n#[cfg(test)]\nmod cap_tests;".to_owned(),
             format!(
                 "{CELL_ROOT} calls the macro emits_a_module below its unit_test!, which can declare a module this check does not read"
             ),
         ),
         (
-            "\nmod cap_tests;",
-            "\n#[test]\nfn late() {}\nmod cap_tests;".to_owned(),
+            "\n#[cfg(test)]\nmod cap_tests;",
+            "\n#[test]\nfn late() {}\n#[cfg(test)]\nmod cap_tests;".to_owned(),
             format!(
                 "{CELL_ROOT} holds a test below its unit_test!, which builds in storage_unit under no module the returner returns"
             ),
@@ -7193,7 +7193,11 @@ fn a_returner_s_list_is_held_to_the_modules_its_source_returns_both_ways() {
             "\nmod tape_tests;\nmod further_tests {}\n",
             vec![unlisted("further_tests")],
         ),
-        ("\nmod tape_tests;\n", "\n", vec![undeclared.clone()]),
+        (
+            "\n#[cfg(test)]\nmod tape_tests;\n",
+            "\n",
+            vec![undeclared.clone()],
+        ),
         (
             "\nmod units_tests;\n",
             "\nmod units_tests;\nmod tape_tests {}\n",
@@ -7205,7 +7209,7 @@ fn a_returner_s_list_is_held_to_the_modules_its_source_returns_both_ways() {
             ],
         ),
         (
-            "\nmod tape_tests;\n",
+            "\n#[cfg(test)]\nmod tape_tests;\n",
             "\n#[cfg(any())]\nmod tape_tests;\n",
             vec![
                 format!(
@@ -7215,7 +7219,7 @@ fn a_returner_s_list_is_held_to_the_modules_its_source_returns_both_ways() {
             ],
         ),
         (
-            "\nmod tape_tests;\n",
+            "\n#[cfg(test)]\nmod tape_tests;\n",
             "\n#[path = \"tape_tests.rs\"]\nmod other_tests;\n",
             vec![
                 format!(
@@ -7414,7 +7418,7 @@ fn a_returner_whose_mount_the_check_does_not_read_is_a_problem() {
         ),
         (
             "device/spdk/mod.rs",
-            "#[cfg(test)]\nmod hardware_tests;\n",
+            "#[cfg(any(test, feature = \"measure\"))]\nmod hardware_tests;\n",
             "#[cfg(any())]\nmod hardware_tests;\n",
             unmounted_in(
                 "storage",
