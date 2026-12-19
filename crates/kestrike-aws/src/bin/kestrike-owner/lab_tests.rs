@@ -10,6 +10,7 @@
 use std::fs::{DirBuilder, File};
 use std::io::{ErrorKind, Read};
 use std::num::NonZeroU32;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -372,7 +373,8 @@ fn behind_an_open(
 /// second call and its directory's removal leave a file of the first as it was. [`own_file`] takes a regular
 /// file with one link and refuses a link to it, the file once it has a second name, a directory and an
 /// absent name, and [`read_own`] reads the file's bytes and opens neither a link to it nor the file once it
-/// has a second name, nor a FIFO, which an open would wait on, and reads no file past its bound. The steps
+/// has a second name, nor a FIFO, which an open would wait on and whose name here is no UTF-8 text, and reads
+/// no file past its bound. The steps
 /// behind an open ([`behind_an_open`]) run nothing beside an open that is not the admitted one, and write
 /// nothing behind a refused second open or over a link or a FIFO in the watermark's place; and behind a
 /// further open that left a link to a sentinel directory at the store's name, or at the name of the directory
@@ -396,11 +398,13 @@ fn fixture_rules() {
     std::os::unix::fs::symlink(&sentinel, &link).expect("a link");
     let own = [&sentinel, &link, &first, &twin].map(|path| own_file(path));
     let read = [&sentinel, &link].map(|path| read_own(path));
-    // A FIFO under a name: the look refuses it and no open waits on it. A file past the bound reads as none.
-    let (fifo, long) = (first.join("fifo"), first.join("long"));
+    // A FIFO under a name: the look refuses it and no open waits on it. Its name holds a byte that is no
+    // UTF-8 text, which the sender's argument carries as it is. A file past the bound reads as none.
+    let fifo = first.join(std::ffi::OsStr::from_bytes(b"fifo-\xff"));
+    let long = first.join("long");
     let made = sent(
         "mkfifo",
-        &[fifo.to_str().expect("a path of text")],
+        &[fifo.as_os_str()],
         Instant::now() + Duration::from_secs(30),
     );
     std::fs::write(&long, vec![0; OWN_BYTES as usize + 1]).expect("a long file");
@@ -728,9 +732,14 @@ const ARMED: &str = "armed";
 
 /// Runs `program` with `args` as this process's own child, its three streams at the null device, polls it
 /// until `deadline`, and kills and reaps it there: the sender is waited for on every path, so none outlives
-/// the call, and nothing it prints reaches a stream of this process or of a supervised child. Returns its
+/// the call, and nothing it prints reaches a stream of this process or of a supervised child. An argument is
+/// an OS string, so a path that is no UTF-8 text reaches the program byte for byte. Returns its
 /// exit status, or the words of what kept it from one.
-fn sent(program: &str, args: &[&str], deadline: Instant) -> Result<ExitStatus, String> {
+fn sent<A: AsRef<std::ffi::OsStr>>(
+    program: &str,
+    args: &[A],
+    deadline: Instant,
+) -> Result<ExitStatus, String> {
     let mut sender = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
