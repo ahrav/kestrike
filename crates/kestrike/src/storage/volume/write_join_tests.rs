@@ -2697,3 +2697,72 @@ fn a_segment_longer_than_the_join_is_refused_on_storage_closed_behind_its_set_s_
         }
     }
 }
+
+/// A refused run saves its refusal under each member's own identity. A member whose slot holds another generation, or whose recorded allocation incarnation differs, is stale: the record in its slot takes no saved refusal and keeps its counts and its right, and the run's other member takes the refusal.
+#[test]
+fn a_refused_run_saves_its_refusal_on_the_sets_its_members_name_and_passes_a_stale_member_by() {
+    for plant in ["generation", "incarnation"] {
+        let storage = joined_storage(JOIN);
+        let arena = arena_with(4, 8);
+        let (mut volume, control, sets) = joined_pair(&storage, &arena);
+        let planted = sets[0].1;
+        let regenerated = if plant == "generation" {
+            let record = (volume.writes)
+                .take(planted.slot, planted.generation)
+                .expect("live");
+            let Ok((slot, generation)) = volume.writes.insert(record) else {
+                panic!("the freed slot takes the record back")
+            };
+            assert_eq!(
+                (slot, generation == planted.generation),
+                (planted.slot, false),
+                "premise: the record returns to its slot under a new generation"
+            );
+            WriteSet { slot, generation }
+        } else {
+            let member = (volume.runs.iter_mut())
+                .filter(|run| run.state == super::write::RunState::Open)
+                .flat_map(|run| run.members.iter_mut())
+                .find(|member| member.set == planted)
+                .expect("premise: the planted set is a member of the open run");
+            member.incarnation = member.incarnation.wrapping_add(1);
+            planted
+        };
+        let held = volume.write_progress(regenerated).expect("live");
+        let stale = volume.report().stale;
+        let refusal = SubmitRefusal {
+            reason: RefusalReason::InvalidRange,
+            code: None,
+        };
+        control.refuse_next(refusal);
+        let mut out = Vec::with_capacity(8);
+        poll(&mut volume, &mut out);
+        assert_eq!(accepted_writes(&control), [], "{plant}");
+        let saved = |volume: &TestVolume<'_, '_>, set: WriteSet| {
+            let record = volume.writes.get(set.slot, set.generation).expect("live");
+            record.flush_refusal
+        };
+        assert_eq!(
+            saved(&volume, regenerated),
+            None,
+            "{plant}: the record the stale member names takes no saved refusal"
+        );
+        assert_eq!(
+            saved(&volume, sets[1].1),
+            Some(Refusal::Device(refusal)),
+            "{plant}: the other member's set takes the run's refusal"
+        );
+        assert_eq!(
+            volume.write_progress(regenerated),
+            Some(held),
+            "{plant}: the planted record keeps its counts"
+        );
+        assert_eq!(slot_refs(&storage, &sets[0].0), 1, "{plant}: and its right");
+        assert_eq!(volume.report().stale, stale + 1, "{plant}");
+        assert_eq!(
+            (volume.open_runs.len(), volume.write_held),
+            (0, 0),
+            "{plant}: the run's slot is released"
+        );
+    }
+}
