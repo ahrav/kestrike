@@ -1150,12 +1150,12 @@ pub(super) fn registered_files(info: &str, counted_under_lock: bool) -> Files {
 ///
 /// A release of 6.15 of a patch level above 0 answers `false` as well
 /// where its text names a candidate, at the same cost. A release names a
-/// candidate where `rc` stands directly ahead of a digit anywhere in its
-/// text, as in `6.15.3-rc1`, so a local version that holds those letters
-/// ahead of a digit reads as a candidate too. The sources of 6.15.1 and
-/// of each later patch level hold what 6.15 holds, and the text alone
-/// does not show that a build which names a candidate has such sources,
-/// so the gate reads it as a candidate's at every patch level.
+/// candidate where `rc` stands directly ahead of an ASCII digit anywhere
+/// in its text, as in `6.15.3-rc1`, so a local version that holds those
+/// letters ahead of such a digit reads as a candidate too. The sources of
+/// 6.15.1 and of each later patch level hold what 6.15 holds, and the
+/// text alone does not show that a build which names a candidate has such
+/// sources, so the gate reads it as a candidate's at every patch level.
 fn counts_under_lock(release: &str) -> bool {
     let number = |part: Option<&str>| -> Option<u32> {
         let part = part?;
