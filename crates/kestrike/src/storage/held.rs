@@ -48,6 +48,17 @@ impl Held {
         }
     }
 
+    /// The units the slot counts in the membership's units: a direct extent's own units, and [`DIRECT_UNITS`], the
+    /// most one extent spans, for each extent of a sequence. A sequence's extents are listed in its arena block,
+    /// which only a holder of the pool gate reads, so a sequence counts `count * DIRECT_UNITS`, an upper bound of the
+    /// units its extents hold.
+    pub(crate) fn units(self) -> u64 {
+        match self {
+            Self::Direct(extent) => u64::from(extent.len_units()),
+            Self::Sequence { count, .. } => u64::from(count) * u64::from(DIRECT_UNITS),
+        }
+    }
+
     /// The locator a slot record stores for this value.
     pub(crate) fn locator(self) -> ExtentLocator {
         match self {

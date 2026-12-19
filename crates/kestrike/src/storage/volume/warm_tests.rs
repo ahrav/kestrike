@@ -1379,6 +1379,10 @@ fn a_covered_or_expired_entry_is_omitted_and_its_units_stay_free() {
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             let warm = volume.metadata.warm.as_ref().unwrap();
             assert_eq!((warm.rows(), warm.omitted), (1, 2));
+            assert_eq!(
+                warm.omitted_units, 2,
+                "the conversion sums the units of both omitted entries, of one unit each"
+            );
             assert_eq!(units(storage).0, writer.0 + 2);
             live(storage, volume);
             let mut reader = storage.register().unwrap();
@@ -2381,18 +2385,21 @@ fn an_unrestorable_entry_refuses_the_attempt_and_frees_no_unit() {
             },
         );
     }
-    let expired: Planted = |entry, _| {
-        entry.extents.push(entry.extents[0]);
+    let expired: Planted = |entry, units| {
+        entry.extents.extend(at(units - 2, 2));
         entry.deadline_ns = u64::from(entry.lifetime_ms) * 1_000_000 + 1;
     };
     let absent: Planted = |entry, _| (entry.deadline_ns, entry.lifetime_ms) = (0, 0);
     let wide: Planted = |entry, units| entry.extents = at(units - 2, 2);
+    // Each omitted entry with the keys its coverage holds and the units of its whole extent slice: two extents, of
+    // one unit and of two units, so that their sum is neither the first extent's units nor a count of extents nor
+    // a product of the two; one extent of one unit; and one extent of two units.
     let omitted = [
-        (expired, &[][..]),
-        (absent, &[][..]),
-        (wide, &[entries[0].key][..]),
+        (expired, &[][..], 3),
+        (absent, &[][..], 1),
+        (wide, &[entries[0].key][..], 2),
     ];
-    for (edit, covered) in omitted {
+    for (edit, covered, units) in omitted {
         let load = planted(edit);
         relaunch_covered(
             &store,
@@ -2403,6 +2410,10 @@ fn an_unrestorable_entry_refuses_the_attempt_and_frees_no_unit() {
                 assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
                 let warm = volume.metadata.warm.as_ref().unwrap();
                 assert_eq!((warm.rows(), warm.omitted), (1, 1));
+                assert_eq!(
+                    warm.omitted_units, units,
+                    "the conversion sums the units of the omitted entry's whole extent slice"
+                );
                 live(storage, volume);
                 let n = entries[1].key[0];
                 assert_eq!(

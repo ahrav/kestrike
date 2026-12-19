@@ -896,7 +896,7 @@ fn a_store_step_under_another_layout_than_the_attach_bound_sends_no_request_and_
                 let durable = storage.with_suffix(|log| {
                     let identity = (Crc32c::detect(), shard());
                     assert!(log.open(identity, (SUFFIX_LIMITS, &logged), mine, 0));
-                    log.inherits(true);
+                    log.inherits(true, false);
                     log.append(1, &remove).unwrap();
                     log.seal_cut();
                     let (lsn, _) = take(log).unwrap();

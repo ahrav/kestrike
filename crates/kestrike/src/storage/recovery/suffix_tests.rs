@@ -108,6 +108,73 @@ fn a_closed_log_refuses_every_append_and_seals_a_zero_cut() {
     assert!(!log.needs_extension(1));
 }
 
+/// The unit bound of an open log, row by row: a log whose load omitted no unit is past no capacity; the units a
+/// publication leaves and the omitted units together are within the capacity up to equality, past it one unit
+/// later, and past it where their sum overflows, also at the largest capacity, where a sum that saturated would
+/// equal the capacity; a log that is not open is past no capacity. A log that charges
+/// no omitted unit does not ask for the units the publication leaves. The omitted units
+/// return to zero when `inherited` is false and `replaced` is true, and stay charged for the other three pairs.
+#[test]
+fn the_unit_bound_charges_the_omitted_units_and_admits_a_sum_at_the_capacity() {
+    const CAPACITY: u64 = 64;
+    // The omitted units, the units a publication leaves, and whether the publication is past the capacity.
+    let rows = [
+        (0, 0, false),
+        (0, CAPACITY + 1, false),
+        (0, u64::MAX, false),
+        (1, CAPACITY - 2, false),
+        (1, CAPACITY - 1, false),
+        (1, CAPACITY, true),
+        (CAPACITY, 0, false),
+        (CAPACITY, 1, true),
+        (CAPACITY + 1, 0, true),
+        (1, u64::MAX, true),
+        (u64::MAX, 1, true),
+    ];
+    for (omitted, units, past) in rows {
+        let row = format!("{omitted} omitted units beside {units}");
+        let mut log = open(0, 8, 16);
+        log.omits(omitted);
+        assert_eq!(log.past_unit_capacity(|| units, CAPACITY), past, "{row}");
+        let mut closed = SuffixLog::default();
+        closed.omits(omitted);
+        assert!(
+            !closed.past_unit_capacity(|| units, CAPACITY),
+            "{row}: a log that is not open"
+        );
+    }
+    // At the largest capacity the last sum that fits equals it, and one unit more overflows and is past it.
+    let mut widest = open(0, 8, 16);
+    widest.omits(1);
+    assert!(!widest.past_unit_capacity(|| u64::MAX - 1, u64::MAX));
+    assert!(widest.past_unit_capacity(|| u64::MAX, u64::MAX));
+    // A log that charges nothing asks for no membership: one that is not open, and an open one whose load omitted
+    // no unit.
+    let unasked =
+        || -> u64 { panic!("a log that charges no omitted unit asked for the membership's units") };
+    let mut closed = SuffixLog::default();
+    closed.omits(1);
+    assert!(!closed.past_unit_capacity(unasked, CAPACITY));
+    assert!(!open(0, 8, 16).past_unit_capacity(unasked, CAPACITY));
+    // The inputs to `inherits`, as `(inherited, replaced)`, and whether the omitted units stay charged.
+    let steps = [
+        ((true, true), true),
+        ((true, false), true),
+        ((false, false), true),
+        ((false, true), false),
+    ];
+    for ((inherited, named), charged) in steps {
+        let mut log = open(0, 8, 16);
+        log.omits(1);
+        log.inherits(inherited, named);
+        assert_eq!(
+            log.past_unit_capacity(|| CAPACITY, CAPACITY),
+            charged,
+            "inherited: {inherited}, replaced: {named}"
+        );
+    }
+}
+
 #[test]
 fn limits_with_no_queue_or_region_or_a_stall_bound_within_the_flush_interval_leave_the_log_closed()
 {

@@ -202,6 +202,12 @@ impl PossiblyNamed {
         self.pending.len()
     }
 
+    /// The slot named at the tenure's start, while the set holds it.
+    #[cfg(test)]
+    pub(crate) fn fenced(&self) -> Option<u32> {
+        self.fenced
+    }
+
     /// The slots no new reservation may take: the set and the quarantine.
     fn unavailable(&self) -> Vec<u32> {
         let mut slots = self.slots();
@@ -846,13 +852,24 @@ pub fn required_history(record: &ShardRecord, layout: &Layout) -> (u64, u64) {
 }
 
 /// `named_slot` returns the first prefix unit of the slot `named` names under `layout` when `named.slot` is below `layout.slots` and `named.units` lies in `1..=layout.slot_units`, and `None` otherwise.
-/// [`SlotReader::with_read_len`] and [`open_suffix`] each refuse a checkpoint for which `named_slot` returns `None`.
+/// [`SlotReader::with_read_len`] and [`open_suffix`] each refuse a checkpoint for which `named_slot` returns `None`, and [`suffix_step`] refuses a held read that names one.
 /// [`reserve_suffix`] checks checkpoint presence and enforces the layout floor before issuing a request.
 fn named_slot(layout: &Layout, named: &NamedCheckpoint) -> Option<u64> {
     let first = layout.prefix_unit(named.slot, 0)?;
     (1..=layout.slot_units)
         .contains(&named.units)
         .then_some(first)
+}
+
+/// Whether the last suffix of `record` is of `session` and ends past its start plus the `J` blocks of `layout`'s
+/// delta region. A replay reads a suffix through those blocks from its start and counts a longer one overlong,
+/// which a warm load refuses; an end at the start plus `J` is within the region. [`open_suffix`] refuses such a
+/// record and [`suffix_step`] a held read of one, so both judge the tenure's own last suffix by this one rule, and
+/// neither judges another suffix of the record by it.
+fn overlong(layout: &Layout, record: &ShardRecord, session: u64) -> bool {
+    let last = record.ancestry.as_slice().last();
+    let own = last.filter(|last| last.session == session);
+    own.is_some_and(|own| own.end > own.start.saturating_add(delta_blocks(layout)))
 }
 
 /// The floor of `record`'s required history: the lowest LSN its replay reads, the cut or the first suffix's start
@@ -865,12 +882,25 @@ fn suffix_floor(record: &ShardRecord) -> u64 {
 /// Whether `record` names a checkpoint or a suffix of another tenure than the one of `session`. A later replay of
 /// such a record can rebuild entries that the membership of the tenure of `session` does not count: those the
 /// conversion of that tenure's warm load omitted, those of a checkpoint unit that failed its checks at that load,
-/// and those of a suffix block that load took for the unflushed tail.
+/// those of a suffix block that load took for the unflushed tail, and those that load's replay found superseded
+/// by an entry that a later removal excludes.
 fn inherited(record: &ShardRecord, session: u64) -> bool {
     record
         .checkpoint
         .is_some_and(|named| named.session != session)
         || (record.ancestry.as_slice().iter()).any(|suffix| suffix.session != session)
+}
+
+/// Whether a read of `record` under the set `possible` may return the units the tenure's warm load omitted to zero
+/// (`SuffixLog::inherits`): `record` names a checkpoint and `possible` holds no starting fence. The set fences the
+/// slot named at the tenure's start until that slot first leaves it, which it does only where the acknowledged
+/// success of an own write that does not name it settles the set, as a Publish of the tenure does; the set takes no
+/// fence again, also where a later reservation names that slot, and a set whose tenure started over no named
+/// checkpoint fences none. While the fence stands, the checkpoint the load read, whose
+/// replay rebuilds the omitted entries, may be the one a later load reads, so a read returns no unit, whatever
+/// session its record's checkpoint carries.
+fn replaced(possible: &PossiblyNamed, record: &ShardRecord) -> bool {
+    record.checkpoint.is_some() && possible.fenced.is_none()
 }
 
 /// The floor the store names once `committed`, an own write's result, settled `possible` to its checkpoint alone:
@@ -1012,7 +1042,7 @@ pub struct SuffixBounds {
 /// It then returns `WriteRefused::Layout` before any store request and any change of the log if `storage.admits_layout(possible.layout())` is `false` or `possible.layout().check_floor()` fails, so the log maps its blocks only by a layout the attached volume admits and that passes its floor.
 /// It then returns `WriteRefused::Manifest` before any store request and any change of the log if the checkpoint `read` names has a slot or a unit count that does not fit `possible.layout()`, so this call reserves and opens a suffix only over a checkpoint whose coordinates fit the layout.
 /// It returns `WriteRefused::Manifest` at the same point if the record's last suffix is of the tenure's session and ends past its start plus the `J` blocks of the layout's delta region: a replay counts such a suffix overlong and a warm load refuses it, so this call reuses a recorded suffix only within the region. A suffix that ends at its start plus `J` is reused.
-/// Over a settled set and a log that never opened, it returns `WriteRefused::Manifest` with the log unplaced, after any certification committed, if the tenure's own last suffix in the record starts below that record's floor, the lowest LSN its replay reads: the log opens at its suffix's start, and a replay reads no record the log takes below the floor. A suffix this call reserves starts at [`suffix_start`], at or above the floor. Over a settled set, a record whose last suffix is of the tenure's session and a log the tenure already opened, this call sets the log's inheritance flag from the record (`SuffixLog::inherits`) as its one change of that log and returns `false`, also where the tenure's own Publish raised the floor past its suffix's start. Over a record that holds no suffix of the tenure's session and a log the tenure already opened, this call returns `false` at the placement and preserves that log's state, its inheritance flag included; a later [`suffix_step`] sets the flag when its set holds its read, it acquires the capture mutex, and the storage's attached pair and the log's pair equal the set's tenure.
+/// Over a settled set and a log that never opened, it returns `WriteRefused::Manifest` with the log unplaced, after any certification committed, if the tenure's own last suffix in the record starts below that record's floor, the lowest LSN its replay reads: the log opens at its suffix's start, and a replay reads no record the log takes below the floor. A suffix this call reserves starts at [`suffix_start`], at or above the floor. Over a settled set, a record whose last suffix is of the tenure's session and a log the tenure already opened, this call sets the log's inheritance flag from the record through `SuffixLog::inherits`, its one call that changes that log, and returns `false`, also where the tenure's own Publish raised the floor past its suffix's start. Where the record names a checkpoint and suffixes of this tenure alone and the set holds no starting fence (`replaced`), that call of `SuffixLog::inherits` also returns the units the tenure's warm load omitted to zero; while the set fences the slot named at the tenure's start the call returns none. Over a record that holds no suffix of the tenure's session and a log the tenure already opened, this call returns `false` at the placement and preserves that log's state, its inheritance flag included; a later [`suffix_step`] sets the flag when its set holds its read, it acquires the capture mutex, and the storage's attached pair and the log's pair equal the set's tenure.
 pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
@@ -1047,8 +1077,7 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     // A replay reads a suffix through the `J` blocks of the delta region from its start and counts a longer one
     // overlong, which a warm load refuses, so the tenure's recorded suffix is reused only where its reserved end
     // lies within those blocks.
-    let region = delta_blocks(possible.layout());
-    if own_last(&read).is_some_and(|own| own.end > own.start.saturating_add(region)) {
+    if overlong(possible.layout(), read.value(), session) {
         return Err(WriteRefused::Manifest);
     }
     let mut read = certify_suffixes(client, possible, (read, own), ends)?;
@@ -1071,6 +1100,7 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
         (Some(floor), Some(suffix)) => {
             let open = (bounds.limits, possible.layout());
             let inherited = inherited(read.value(), session);
+            let replaced = replaced(possible, read.value());
             let tenure = possible.tenure;
             let opened = storage.with_suffix(|log| {
                 // A log opened under a different tenure pair retains its inheritance flag.
@@ -1083,7 +1113,7 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
                 if log.tenure().is_none() && suffix.start < floor {
                     return Err(WriteRefused::Manifest);
                 }
-                log.inherits(inherited);
+                log.inherits(inherited, replaced);
                 Ok(log.open((Crc32c::detect(), shard), open, suffix, floor))
             });
             opened.unwrap_or(Ok(false))?
@@ -1112,7 +1142,10 @@ struct Sampled {
 }
 
 /// One store step of an open suffix, run off the publication path: tells the log whether `read` still names a
-/// checkpoint or a suffix of another tenure (`SuffixLog::inherits`), raises the log's capacity to the floor `read`
+/// checkpoint or a suffix of another tenure and whether it may return the units the tenure's warm load omitted
+/// (`SuffixLog::inherits`, `replaced`), so a read that names a checkpoint and suffixes of this tenure alone, under a
+/// set that holds no starting fence, returns those units to zero,
+/// raises the log's capacity to the floor `read`
 /// settles, records a continuation of the tenure's suffix from the cut when a Publish whose cut reached the reserved
 /// end dropped it and the cut lies below the tenure's bound of `J` blocks from its start, certifies the durable prefix once it passed the certified end, then records a reserved end
 /// `bounds.step` blocks past the head, at most the capacity, once the head lies within `bounds.margin` of the
@@ -1120,8 +1153,8 @@ struct Sampled {
 /// the store records, and a certification never waits on an extension. A dropped suffix whose cut reached the
 /// tenure's bound writes nothing. Returns the last committed read, or the first [`WriteRefused`] with the earlier
 /// writes committed and the log refusing at its reserved and certified ends, beside the signals the log raised before
-/// the writes, which a refusal does not drop. The step returns the signals only when `possible` holds `read` under
-/// `own`, and `None` for them otherwise. A step whose one try of the capture mutex fails, on a held or poisoned
+/// the writes, which a refused write does not drop. The step returns the signals only when `possible` holds `read`
+/// under `own`, and `None` for them otherwise. A step whose one try of the capture mutex fails, on a held or poisoned
 /// mutex or a storage in finalization, samples nothing: it writes nothing and returns `read` with `None` for the
 /// signals. A log that never opened, on a storage attached under the set's tenure, is sampled: the step writes nothing
 /// and returns `read` with the log's signals. On a storage attached under another tenure, or over a log opened under
@@ -1136,6 +1169,15 @@ struct Sampled {
 /// the step asks the store to record by the delta region of the layout it opened over, so a step samples the log,
 /// certifies and reserves only where the attach, the set and an opened log name one layout. A log that never opened
 /// holds no layout and passes under a set the attached volume admits.
+///
+/// Behind the test of the pair and the test of the layout, and ahead of every change of the log and every store
+/// request, a held read whose named checkpoint has a slot or a unit count that does not fit `possible.layout()` is
+/// refused `WriteRefused::Manifest`, as [`open_suffix`] refuses its record, so the log's inheritance flag, its
+/// omitted units and its capacity stay, and the step returns `None` for the signals. At the same point and with the
+/// same result the step refuses a held read whose last suffix is of the tenure's session and ends past its start
+/// plus the `J` blocks of the layout's delta region, by the rule [`open_suffix`] holds its record to (`overlong`): a
+/// warm load refuses such a record, so the step certifies and extends no suffix over it. A suffix that ends at its
+/// start plus `J` is stepped over, and the step judges no other suffix of the read by that rule.
 pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
@@ -1145,10 +1187,18 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
 ) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
     let held = possible.holds(read.value(), own);
     let tenure = possible.tenure;
+    // A warm load reads the named checkpoint at its slot under the layout and counts an own suffix past the delta
+    // region overlong, so a held record whose checkpoint's slot or unit count does not fit the layout, or whose own
+    // last suffix ends past its start plus the region, is unfit: the closure below refuses it behind its two tests.
+    let unread = |named| named_slot(possible.layout(), &named).is_none();
+    let unfit = held
+        && (read.value().checkpoint.is_some_and(unread)
+            || overlong(possible.layout(), read.value(), tenure.1));
     // `suffix_step` updates the log's inheritance flag and capacity only when `possible` holds the read under `own`.
     let update = held.then(|| {
         let floor = settled_floor(possible, read.value());
-        (inherited(read.value(), tenure.1), floor)
+        let replaced = replaced(possible, read.value());
+        ((inherited(read.value(), tenure.1), replaced), floor)
     });
     // The store records what a later recovery replays under the layout the attach bound, and the log bounds what
     // the step asks of the store by the delta region of the layout it opened over.
@@ -1171,10 +1221,15 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         {
             return Some(Err(WriteRefused::Layout));
         }
+        // Behind the pair test and the layout test and ahead of every change of the log, the step tells the log
+        // nothing of an unfit held record and writes nothing over it.
+        if unfit {
+            return Some(Err(WriteRefused::Manifest));
+        }
         // Behind both tests, an unused log packs under the verdict of the storage its tenure is attached to.
         log.seals(write);
-        if let Some((inherited, floor)) = update {
-            log.inherits(inherited);
+        if let Some(((inherited, replaced), floor)) = update {
+            log.inherits(inherited, replaced);
             if let Some(floor) = floor {
                 log.covered(floor);
             }

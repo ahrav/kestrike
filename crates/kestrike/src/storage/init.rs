@@ -614,6 +614,7 @@ pub(crate) fn initialize<P: Platform>(
         capture: std::sync::Mutex::new(super::recovery::Capture::default()),
         eligible: std::sync::atomic::AtomicUsize::new(0),
         member_rows: std::sync::atomic::AtomicU64::new(0),
+        member_units: std::sync::atomic::AtomicU64::new(0),
         insert_step: std::sync::atomic::AtomicU64::new(0),
         suffix_tail: std::sync::atomic::AtomicU64::new(0),
         suffix_due: std::sync::atomic::AtomicU64::new(u64::MAX),

@@ -109,6 +109,12 @@
 //!
 //! Steps and a roll's certifies stop when the owner closes to writes. If a step's or a certify's store error withdraws
 //! the store client, the incarnation ends on the turn that adopts the error, as it does for a Confirm or an Open.
+//! A step the storage refused `WriteRefused::Manifest` ends the incarnation on the turn that adopts it as well, with
+//! [`Rerun::Withdrawn`], as a missing or undecodable view record does: the step's read names a checkpoint or an own
+//! suffix that no warm load reads, the log is open, and a fill's publication reads no state of the duties, so the
+//! serving loop's teardown closes the owner behind that turn and admits no fill behind it. The exit repairs no
+//! record and withdraws no acknowledgment the owner sent ahead of that turn. A step's store error that does not
+//! withdraw the client drops the read, and the next view's read replaces it.
 //!
 //! Invariants:
 //!
@@ -207,7 +213,9 @@ pub enum Open {
     /// differs from the set's layout or its checkpoint from the tenure's, the view shows another tenure or another
     /// active volume, a view record is missing or undecodable, the client withdrew, the chain admits no suffix of the
     /// tenure, the opening returned `WriteRefused::Layout` or `WriteRefused::Manifest`, or the owner withdrew.
-    /// A suffix step ends the open when it returns `WriteRefused::Tenure` or `WriteRefused::Layout`.
+    /// A suffix step ends the open when it returns `WriteRefused::Tenure`, `WriteRefused::Layout` or
+    /// `WriteRefused::Manifest`, and the turn that adopts a step's `Manifest` ends the tenure with
+    /// [`Rerun::Withdrawn`].
     Stopped,
 }
 
@@ -601,7 +609,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// The turn returns [`Exit::Rerun`] with [`Rerun::Unwound`] if the adopted completion is [`Done::Panicked`]; for
     /// an adopted View, the exit of its poll, and otherwise [`Rerun::Withdrawn`] if its reads show the client withdrawn
     /// or a record missing or undecodable; [`Rerun::Withdrawn`] if another adopted completion shows the client
-    /// withdrawn, in any state of the open; the exit of a coverage step that failed, the exit of a capture pass that
+    /// withdrawn, in any state of the open, or is a suffix step the storage refused `WriteRefused::Manifest`; the
+    /// exit of a coverage step that failed, the exit of a capture pass that
     /// ends the tenure, the exit of a planned exit ([`Rerun::Planned`], [`Exit::Stopped`] after an acknowledged
     /// transfer, [`Exit::Deposed`] when the view after a refused or unknown transfer shows a later tenure, or the exit
     /// [`super::serve::ended`] names when an earlier cause withdrew the tenure), and `None` otherwise. A panicked job
@@ -845,7 +854,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 stepped,
                 due,
             } => {
-                let ended = write_withdrew(owner, &stepped, now);
+                // A step refused `Manifest` leaves a record no warm load reads beside a log that is open, and a
+                // fill's publication reads no state of the duties, so the turn that adopts the refusal ends the
+                // tenure as an undecodable view record does: the serving loop's teardown then closes the owner.
+                // The exit repairs no record, and a fill the owner acknowledged ahead of this turn stands.
+                let ended = write_withdrew(owner, &stepped, now)
+                    || matches!(&stepped, Err(WriteRefused::Manifest));
                 self.stepped(possible, stepped, due);
                 if ended {
                     return Some(Exit::Rerun(Rerun::Withdrawn));
@@ -1394,7 +1408,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// open. A due publication holds a capture start due until a Publish commits; duties with no capture policy
     /// cannot publish, so for them, as for a due handoff, it sets [`Duties::roll_due`]. The flag marks the bound for
     /// duties of every build; the roll then starts only for duties with a capture policy and a roll cap (ROLL-START).
-    /// `WriteRefused::Layout` and `WriteRefused::Tenure` both end job submission for the open.
+    /// `WriteRefused::Layout`, `WriteRefused::Tenure` and `WriteRefused::Manifest` each end job submission for the
+    /// open, and the turn that adopts a `Manifest` ends the tenure behind this call.
     fn stepped(
         &mut self,
         possible: PossiblyNamed,
@@ -1413,8 +1428,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 self.read = Some(read);
             }
             Err(WriteRefused::Store(_)) => self.read = None,
-            // Later steps reuse the tenure's `PossiblyNamed::layout`, so a `Layout` refusal persists.
-            Err(WriteRefused::Tenure | WriteRefused::Layout) => self.open = Open::Stopped,
+            // Later steps reuse the tenure's `PossiblyNamed::layout`, so a `Layout` refusal persists. A `Manifest`
+            // refusal persists as well: later steps reuse the read the step refused, and the opening stops the open
+            // for the same cause.
+            Err(WriteRefused::Tenure | WriteRefused::Layout | WriteRefused::Manifest) => {
+                self.open = Open::Stopped;
+            }
             Err(_) => {}
         }
         #[cfg(test)]

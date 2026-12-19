@@ -279,7 +279,7 @@ fn a_removal_walk_panic_during_unwinding_poisons_the_gate_and_capture_serializat
     assert!(s.pool().capture_membership_guard().is_ok());
 }
 
-/// A removal with no pass in flight copies no entry and takes no pool hold: the member leaves the membership through `capture_unpublish` under the capture mutex alone, after its mapping ended. A member whose locator names neither an extent nor a sequence panics there, in `capture_rows`, and the interrupted membership change leaves capture serialization poisoned, on a thread that is not unwinding and in a removal made by a destructor of an unwinding thread, whose mutex guard would release unpoisoned on drop.
+/// A removal with no pass in flight copies no entry and takes no pool hold: the member leaves the membership through `capture_unpublish` under the capture mutex alone, after its mapping ended. A member whose locator names neither an extent nor a sequence panics there, in `capture_held`, and the interrupted membership change leaves capture serialization poisoned, on a thread that is not unwinding and in a removal made by a destructor of an unwinding thread, whose mutex guard would release unpoisoned on drop.
 #[test]
 fn a_removal_unpublish_panic_poisons_capture_serialization_even_during_unwinding() {
     use super::held::{DIRECT_UNITS, Held};
@@ -318,7 +318,7 @@ fn a_removal_unpublish_panic_poisons_capture_serialization_even_during_unwinding
         assert_eq!(outcome.is_err(), unwinding, "premise");
         assert!(
             in_rows.get(),
-            "premise: the removal panics in capture_rows, unwinding={unwinding}"
+            "premise: the removal panics in capture_held, unwinding={unwinding}"
         );
         assert_eq!(
             s.pool().capture_lock().err(),

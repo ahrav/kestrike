@@ -1,8 +1,8 @@
 diff --git a/crates/kestrike/src/storage/volume/warm.rs b/crates/kestrike/src/storage/volume/warm.rs
-index 611cdedc..ee39fa48 100644
+index d74c22535a..441d90e5e5 100644
 --- a/crates/kestrike/src/storage/volume/warm.rs
 +++ b/crates/kestrike/src/storage/volume/warm.rs
-@@ -140,7 +140,7 @@ use super::super::recovery::delta_replay::{SuffixReport, lsns};
+@@ -141,7 +141,7 @@ use super::super::recovery::delta_replay::{SuffixReport, lsns};
  use super::super::recovery::{LoadCause, LoadLimits, LoadRefusal, Session};
  use super::super::reserve::{RestoreRefusal, Restored};
  use super::super::tables::{Folded, Lane, PoolAccess, lane_len};
@@ -11,7 +11,7 @@ index 611cdedc..ee39fa48 100644
  use super::attach::Volume;
  use super::helpers::{Charge, Job, Output, Panicked};
  use super::metadata::{Command, Phase, Target};
-@@ -510,11 +510,7 @@ pub(super) fn convert(job: Convert) -> Converted {
+@@ -536,11 +536,7 @@ pub(super) fn convert(job: Convert) -> Converted {
                  true => Ok(u32::MAX - 1),
                  false => deadline,
              };
@@ -21,6 +21,6 @@ index 611cdedc..ee39fa48 100644
 -                    .excludes(&named.key, CacheVersion(named.version))
 -            {
 +            if deadline == Err(Withheld::Expired) {
-                 out.omitted += 1;
+                 out.omit(extents);
                  continue;
              }

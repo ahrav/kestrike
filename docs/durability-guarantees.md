@@ -173,6 +173,7 @@ tenure began by a takeover or by the lineage arm, both hold beside the list. Whe
 the preservation model or of the suffix model, it rests on the model's END, which is both premises: END-self
 stays on either arm of the restart, and END-foreign holds beside the list. DEPLOYED-COMPOSITION, which the
 head of this record gives to every guarantee, holds beside every list as well.
+So does ONE-UNIT-CAPACITY beside the list of every cell whose recovery loads entries.
 
 - Every recovery reads the medium behind the fence gate, so it rests on GATE-BEFORE-MEDIUM
   (`crates/kestrike/src/storage/volume/warm.rs`, SOURCE-LICENSES:
@@ -187,6 +188,15 @@ head of this record gives to every guarantee, holds beside every list as well.
   volume layout's entry cap). The row EXPIRY-CLOCK of `docs/storage-assumptions.md` names three clock premises
   that the repository does not establish, and the converted deadline is bounded only until the host's first
   suspend.
+- A cell whose recovery loads entries rests on ONE-UNIT-CAPACITY as well, which no cell's list names: before
+  conversion the slot reader's final unit rule, when reached, refuses `Units` on a surviving total above its
+  pool's unit capacity. When a recorded fill of a tenure that inherits reaches the unit check with the log open
+  and the charge for its conversion omissions positive, the check refuses the fill if the projected membership
+  unit count (an upper bound for sequences) and the outstanding charge together pass that capacity or overflow
+  (`crates/kestrike/src/storage/recovery/suffix.rs`, REFUSE-BEFORE-ACK). This code passage came after the cited
+  commit, so it is named without quotation. ONE-UNIT-CAPACITY of `docs/storage-assumptions.md` requires that every
+  "tenure that can write or read a volume's retained history runs one unit capacity: the payload units of its pool less its reserve."
+  No code enforces it.
 - A cell that rests on STORE-CONTRACT rests on RESTORE as well where the store was rolled back.
 - A recovery that follows a takeover or a planned transfer reads the volume that its predecessor wrote, so its
   cell rests on SAME-VOLUME. A cell whose recovery loads a published checkpoint, alone or under a suffix chain,
@@ -325,6 +335,26 @@ such as `suffix-tail`, names a row of the corruption table that stands in
 rows by label and does not copy them. A refusal ahead of an acknowledgment is no loss:
 `crates/kestrike/src/storage/recovery/suffix.rs` states "REFUSE-BEFORE-ACK: every refusal precedes any change",
 so an append or a publication that the suffix refuses was never acknowledged and leaves the membership as it was.
+
+A tenure that inherits, one whose stored record names a checkpoint or a suffix of another tenure, refuses one
+fill more under that rule: a fill that would take a later load of its record past the unit capacity, a pool's
+payload units less its reserve, by the entries its own warm load omitted. This is the risk the unit check addresses, not a measurement of the next load. When a recorded fill reaches
+the check with an open log and a positive charge for this tenure's conversion omissions, REFUSE-BEFORE-ACK adds
+the charge to the projected membership unit count (an upper bound for sequences) and refuses on overflow or a
+sum above capacity. A later replay may keep the omitted entries, so this check can refuse a fill the allocator
+could place; it does not refuse removals or invalidations. The refused fill is no loss: it was
+never acknowledged, nothing of it is recorded or published, and its claims return. The omitted units stay charged
+until, with no checkpoint slot still held from the tenure's start, a store step or suffix opening updates the
+log from a record naming that tenure's checkpoint and no foreign suffix, so a tenure that publishes no
+checkpoint of its own keeps the bound until it ends. The bound rests on
+ONE-UNIT-CAPACITY of `docs/storage-assumptions.md`: every tenure that can write or read a volume's retained
+history runs one unit capacity. It charges
+the entries that the load's conversion omitted and nothing else. An entry in a suffix block that the load read
+as the unflushed tail, and an entry of a checkpoint unit that failed its check, stand outside it: behind either,
+a tenure can still acknowledge a fill that a later load refuses `Units`, under the loss of a refused warm load.
+An entry that an earlier tenure's load omitted and that the tenure's own load found superseded by a later fill
+stands outside it as well: in the registered history that tenure records the fill's removal, runs its pool's service and then acknowledges another key's fill clear of the earlier entry's slot and units. The next load reads the earlier entry from the same checkpoint and the whole removal from the suffix. With no record excluding the earlier entry and no other insert superseding it, its units count before conversion and the load refuses `Units` with the cause `Limit`.
+The entry of 2026-12-18 in `docs/DECISIONS.md` names the evidence for the bound and its class.
 
 | Loss | What is lost | Recorded cause | Stating places |
 | --- | --- | --- | --- |
