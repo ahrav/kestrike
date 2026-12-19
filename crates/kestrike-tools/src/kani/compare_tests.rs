@@ -114,7 +114,7 @@ impl Comparison {
 
     /// `argv` is the lane's recorded command of the run `arm` over `names`.
     fn argv(&self, names: &[&str], arm: &str) -> Vec<String> {
-        let mut argv = words(&["cargo", "kani", "-p", "kestrike", "--exact"]);
+        let mut argv = words(&["cargo", "kani", "-p", "kestrike", "--lib", "--exact"]);
         for name in names {
             argv.extend(words(&["--harness", name]));
         }
@@ -688,6 +688,15 @@ fn a_record_other_than_the_lanes_two_runs_is_a_tool_failure() {
             "compare-with.argv is ",
         ),
         (
+            without
+                .iter()
+                .filter(|word| *word != "--lib")
+                .cloned()
+                .collect(),
+            under.clone(),
+            "compare-without.argv is ",
+        ),
+        (
             without.clone(),
             swapped(&under, "2", "1234567"),
             "compare-with.argv is ",
@@ -716,8 +725,8 @@ fn a_record_other_than_the_lanes_two_runs_is_a_tool_failure() {
     assert_eq!(
         refused(comparison.compared()),
         format!(
-            "compare-with.argv is ['cargo', 'kani', '-p', 'kestrike', '--exact', '--harness']...['-Z', \
-             'unstable-options', '--export-json', '{path}'], not cargo kani -p kestrike --exact with \
+            "compare-with.argv is ['cargo', 'kani', '-p', 'kestrike', '--lib', '--exact', '--harness']...['-Z', \
+             'unstable-options', '--export-json', '{path}'], not cargo kani -p kestrike --lib --exact with \
              its harnesses, -j N, --output-format terse, --target-dir DIR, -Z unstable-options, \
              --export-json {path} and --cbmc-args --max-field-sensitivity-array-size 128"
         )
@@ -946,9 +955,9 @@ fn a_package_with_a_lone_surrogate_matches_no_recorded_word() {
         comparison.arm(arm, &argv, "0", &exported);
     }
     let found = refused(compared_runs(&comparison.evidence, &expected));
-    let head = r"compare-without.argv is ['cargo', 'kani', '-p', '\\ud800', '--exact', ";
+    let head = r"compare-without.argv is ['cargo', 'kani', '-p', '\\ud800', '--lib', '--exact', ";
     assert!(found.starts_with(head), "{found}");
-    let named = r"not cargo kani -p \ud800 --exact with its harnesses";
+    let named = r"not cargo kani -p \ud800 --lib --exact with its harnesses";
     assert!(found.contains(named), "{found}");
 }
 
@@ -997,9 +1006,11 @@ fn a_package_that_is_no_string_matches_no_recorded_word() {
         }
         let found = refused(found);
         let shown = crate::python::repr(&Value::String(crate::text::Text::from(word)));
-        let head = format!("compare-without.argv is ['cargo', 'kani', '-p', {shown}, '--exact', ");
+        let head = format!(
+            "compare-without.argv is ['cargo', 'kani', '-p', {shown}, '--lib', '--exact', "
+        );
         assert!(found.starts_with(&head), "{found}");
-        let named = format!("not cargo kani -p {word} --exact with its harnesses");
+        let named = format!("not cargo kani -p {word} --lib --exact with its harnesses");
         assert!(found.contains(&named), "{found}");
     }
 }

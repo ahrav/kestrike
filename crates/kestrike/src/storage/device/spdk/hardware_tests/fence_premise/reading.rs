@@ -1,0 +1,124 @@
+//! The reading of one side's trial: one function of the plain values the side recorded, the same with and without
+//! hardware. It cites no status the owner publishes.
+
+use serde::ser::{Serialize, SerializeMap, Serializer};
+use serde_json::Value;
+
+use super::reserve::Table;
+use super::writer::Writer;
+
+/// What a trial reads as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Word {
+    /// Neither a pass nor a landing: a step did not end as the trial needs it.
+    Failure,
+    /// The device served a write set up behind the writer's first refused completion.
+    Landing,
+    /// No landing, and no write that ended with success ahead of the fence's meeting, or no witness among the
+    /// writes in flight at the meeting: the trial is counted apart. The witness is a write that the fence aborted
+    /// in the other keys' form, and a write with no end at the controller's disable in the restart's form. Its
+    /// meeting's counts say what the writes in flight ended with: conflicts alone, a success with no abort, no
+    /// end, or none in flight.
+    Apart,
+    /// This host's word alone: on the side's own record it places a success ahead of the round that met the
+    /// fence, and a witness among the writes in flight at the meeting. In the other keys' form the witness is a
+    /// write that the fence aborted. In the restart's form it is a write that had no end when the controller's
+    /// disable met it, which shows no status of the fence. The word is needed for a counted trial and does not
+    /// make one. In the other keys' form, whether a stamped write of the trial completed ahead of the fence's
+    /// start is read over the holder's record and the fencing side's together. In the restart's form one
+    /// process holds the writes and the fence, so no second side's record stands to be read beside this one.
+    Counted,
+}
+
+impl Word {
+    pub(super) const ALL: [Self; 4] = [Self::Counted, Self::Apart, Self::Landing, Self::Failure];
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Failure => "failure",
+            Self::Landing => "landing",
+            Self::Apart => "apart",
+            Self::Counted => "counted",
+        }
+    }
+
+    /// Whether a side that read this word starts no further trial and ends at a status other than 0.
+    pub(super) fn stops(self) -> bool {
+        matches!(self, Self::Landing | Self::Failure)
+    }
+}
+
+/// One trial as one side recorded it. A side that wrote holds `writes`.
+#[derive(Debug)]
+pub(super) struct Trial {
+    pub(super) number: u32,
+    /// The first byte of the trial's region.
+    pub(super) region: u64,
+    /// Each Report the side took, whole, with the step that took it and the time of its return.
+    pub(super) reports: Vec<(&'static str, u64, Table)>,
+    /// What else the side noted of its steps, each with its time.
+    pub(super) notes: Vec<(u64, String)>,
+    pub(super) writes: Option<Writer>,
+    /// The step that failed, or met another table or its deadline, in words.
+    pub(super) fault: Option<String>,
+}
+
+impl Trial {
+    pub(super) fn new(number: u32, region: u64) -> Self {
+        Self {
+            number,
+            region,
+            reports: Vec::new(),
+            notes: Vec::new(),
+            writes: None,
+            fault: None,
+        }
+    }
+
+    /// The trial's word. A landing stands whatever failed behind it. A failure is a faulted step, or a writer the
+    /// fence never met: a writer's trial counts by the meeting its record holds, and none reads `counted` without
+    /// one.
+    pub(super) fn word(&self) -> Word {
+        let writes = self.writes.as_ref();
+        let landed = writes.is_some_and(|writes| writes.served_behind().is_some());
+        let unmet = writes.is_some_and(|writes| writes.met.is_none());
+        let failed = self.fault.is_some() || unmet;
+        let apart = writes.is_some_and(Writer::apart);
+        match (landed, failed, apart) {
+            (true, ..) => Word::Landing,
+            (false, true, _) => Word::Failure,
+            (false, false, true) => Word::Apart,
+            (false, false, false) => Word::Counted,
+        }
+    }
+
+    /// The side's counts of the trial's `TRIAL` line.
+    pub(super) fn counts(&self) -> String {
+        let writes = self.writes.as_ref().map(Writer::counts);
+        writes.into_iter().collect()
+    }
+
+    /// What each `LANDING` line of the trial says behind its form and its number.
+    pub(super) fn landings(&self) -> Vec<String> {
+        let served = self.writes.as_ref().and_then(Writer::landing);
+        served.into_iter().collect()
+    }
+}
+
+/// The trial's line of the record, with its word. A writer's rows are written from its writes as the line is
+/// written, and the members stand in the order of their names.
+impl Serialize for Trial {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let report = |(step, at, table): &(&'static str, u64, Table)| table.json(step, *at);
+        let reports: Vec<Value> = self.reports.iter().map(report).collect();
+        let mut line = serializer.serialize_map(Some(7))?;
+        line.serialize_entry("fault", &self.fault)?;
+        line.serialize_entry("notes", &self.notes)?;
+        line.serialize_entry("region", &self.region)?;
+        line.serialize_entry("reports", &reports)?;
+        line.serialize_entry("trial", &self.number)?;
+        line.serialize_entry("word", self.word().name())?;
+        line.serialize_entry("writes", &self.writes)?;
+        line.end()
+    }
+}
