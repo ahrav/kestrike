@@ -460,6 +460,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         | ZonePaused
         | EarlierFormat { .. }
         | StandbyAcrossFlip
+        | SupervisedKill
         | ColdFallback { .. } => {
             return Expected::NotJudged;
         }

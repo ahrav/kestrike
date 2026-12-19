@@ -424,7 +424,7 @@ struct World {
     /// walked, in observation order ([`World::note_capture`]).
     off_walk: Vec<CutId>,
     /// When each checkpoint slot of the media last took new bytes, which every tenure of the volume samples after
-    /// each turn of its serving duties ([`Serving::note_units`]).
+    /// each turn of its serving duties ([`sample_units`]).
     landed: Rc<RefCell<Landed>>,
     /// Each cut the history recorded with its capture's time: the store version the shard record stood at when the
     /// units of the cut's slot last took new bytes, read when the history recorded the cut ([`World::record_cut`]),
@@ -1698,24 +1698,11 @@ struct Serving<'w> {
     recovery_line: Option<String>,
     /// The world's record of each tenure's entries, which an INVALIDATE's hold changes ([`hold`]).
     members: Rc<RefCell<Members>>,
-    /// The world's record of when each checkpoint slot of the media last took new bytes ([`Serving::note_units`]).
+    /// The world's record of when each checkpoint slot of the media last took new bytes ([`sample_units`]).
     landed: Rc<RefCell<Landed>>,
 }
 
 impl<'w> Serving<'w> {
-    /// Samples the checkpoint slots of the tenure's media at the store version the shard record stands at, read with
-    /// no store request ([`Landed::sample`]). The fleet's actors call it after each turn of the tenure's serving
-    /// duties, so a unit the device wrote in a turn's round lands at the record's version as that turn left it: at
-    /// or past a Publish the same turn committed.
-    fn note_units(&self) {
-        let version = {
-            let store = self.records.0.borrow();
-            let item = store.current(&crate::storage::store::Key::Shard(self.shard));
-            item.map_or(0, |item| item.version.get())
-        };
-        self.landed.borrow_mut().sample(version);
-    }
-
     /// The shard's records as they stand now, for `exit_seen`: the stored shard record's `(g, 2 * attempts)`, read with
     /// no store request, whether a pair other than the tenure's own holds the shared reservation, and the stored
     /// shard record's store version.
@@ -1735,11 +1722,7 @@ impl<'w> Serving<'w> {
 
     /// Whether a takeover's preempt removed the tenure's registration.
     fn deposed(&self) -> bool {
-        let reservation = self.reservation.borrow();
-        !reservation
-            .entries
-            .iter()
-            .any(|entry| entry.pair == self.own)
+        deposed_in(&self.reservation, self.own)
     }
 
     /// The device's round ([`device_round`]), fenced once the tenure is `deposed` while `scripts_conflict` holds.
@@ -1748,9 +1731,10 @@ impl<'w> Serving<'w> {
         device_round(&self.control, &mut self.conflicted, fenced);
     }
 
-    /// The owner's turn at the current time. Once the tenure is deposed, its Report table first takes the shared
-    /// reservation's registrants, so a Report the device answers from then on shows the successor holding.
-    fn turn_owner(&mut self) {
+    /// The device's part of the owner's turn at the current time: once the tenure is deposed, its Report table
+    /// first takes the shared reservation's registrants, so a Report the device answers from then on shows the
+    /// successor holding; then the device's round. Returns whether the tenure is deposed.
+    fn round_device(&mut self) -> bool {
         let deposed = self.deposed();
         // A tenure whose device answers Reports from the volume's shared table already reads its registrants.
         if deposed && !Rc::ptr_eq(&self.registry, &self.reservation) {
@@ -1758,6 +1742,12 @@ impl<'w> Serving<'w> {
             (self.registry.borrow_mut().entries).clone_from(&reservation.entries);
         }
         self.device_round(deposed);
+        deposed
+    }
+
+    /// The owner's turn at the current time, behind the device's part of it ([`Serving::round_device`]).
+    fn turn_owner(&mut self) {
+        let deposed = self.round_device();
         match self.rising {
             Some(_) => {
                 let gate = crate::host::HostGate::qualified();
@@ -1815,12 +1805,7 @@ impl<'w> Serving<'w> {
     /// between turns.
     fn note_withdrawal(&mut self) {
         let state = self.owner.authority_report().state;
-        if !self.withdrawn && state == crate::failover::serving::State::Withdrawn {
-            self.withdrawn = true;
-            self.steps.borrow_mut().list.push(Step::Withdrawn {
-                tenure: self.tenure,
-            });
-        }
+        withdrawal_step(&self.steps, &mut self.withdrawn, self.tenure, state);
     }
 
     /// Emits a `Commands` step and then the tenure's `Withdrawn` step when its authority reads `Withdrawn` and no
@@ -1849,10 +1834,59 @@ impl<'w> Serving<'w> {
         now
     }
 
+    /// One serving turn of the tenure's owner and duties at `now` through `host::incarnation::turn`, the body of
+    /// the serving loop: the owner's poll, the duties' turn, the tenure's one attempt at its recovery line, which
+    /// `recovery_line` keeps, and the exit the owner's state names ahead of the duties' own. `rounded` holds
+    /// whether the tenure is deposed where the poll is the owner's turn of a device round: the turn then emits
+    /// that round's `Commands` step and the tenure's `Withdrawn` step behind its poll and ahead of its duties, as
+    /// [`Serving::turn_owner`] does behind its own poll. With `None` the turn stands between two rounds and emits
+    /// neither. Behind its duties the turn samples the checkpoint slots ([`sample_units`]) and, where the
+    /// duties withdrew the authority, emits the tenure's `Commands` and `Withdrawn` steps at once
+    /// ([`Serving::note_late_withdrawal`]). The turn reads no stop request. Returns the turn's exit.
+    ///
+    /// # Panics
+    ///
+    /// When the tenure holds no serving duties or its bring-up still rises: a serving turn advances no bring-up.
+    fn serve_turn(&mut self, now: u64, rounded: Option<bool>) -> Option<crate::host::Exit> {
+        assert!(self.rising.is_none(), "a serving turn of a rising tenure");
+        let gate = crate::host::HostGate::qualified();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let mut recorded = self.recovery_line.is_some();
+        let mut line = Vec::new();
+        let (steps, control, tenure) = (&*self.steps, &self.control, self.tenure);
+        let (records, shard, landed) = (&self.records, self.shard, &*self.landed);
+        let (reservation, own) = (&*self.reservation, self.own);
+        let withdrawn = &mut self.withdrawn;
+        let duties = self.duties.as_mut().expect("the tenure's serving duties");
+        let mut duty = |owner: &mut Owner<'w, 'w, 'w, TestPlatform, Reserving, Mux<'w>>, at| {
+            if let Some(deposed) = rounded {
+                commands_step(steps, control, tenure, deposed);
+                withdrawal_step(steps, withdrawn, tenure, owner.authority_report().state);
+            }
+            let named = duties.turn(owner, at);
+            sample_units(records, shard, landed);
+            let state = owner.authority_report().state;
+            if !*withdrawn && state == crate::failover::serving::State::Withdrawn {
+                commands_step(steps, control, tenure, deposed_in(reservation, own));
+                withdrawal_step(steps, withdrawn, tenure, state);
+            }
+            named
+        };
+        let writing = (&mut recorded, &mut line as &mut dyn std::io::Write);
+        let exit =
+            crate::host::incarnation::turn(&gate, &mut self.owner, &stop, now, &mut duty, writing);
+        if let Ok(mut line) = String::from_utf8(line)
+            && line.ends_with('\n')
+        {
+            line.pop();
+            self.recovery_line = Some(line);
+        }
+        exit
+    }
+
     /// Ends the tenure as `serve` ends it: `serve::teardown` closes the owner and drains it for at most `rounds`
-    /// rounds past the close. Each clock read of the drain is one further round of the tenure's true-time cell and
-    /// device alone: the cell takes the round's time and the device runs its round, fenced as in a serving turn,
-    /// before the close or the poll that the read gates. Once the drain ends, the tenure's last `Commands` step and
+    /// rounds past the close, on the tenure's release clock ([`release_clock`]), whose device round is fenced as
+    /// in a serving turn. Once the drain ends, the tenure's last `Commands` step and
     /// the overflow of its capture are sampled, so the ownership monitor judges the commands the device accepted
     /// while the owner closed. Returns whether the owner shut down with its parts returned.
     fn tear_down(self, rounds: u64) -> bool {
@@ -1865,16 +1899,10 @@ impl<'w> Serving<'w> {
             steps,
             now,
             tenure,
-            mut turn,
+            turn,
             ..
         } = self;
-        let clock = || {
-            let at = turn * ROUND_US;
-            now.set(at);
-            device_round(&control, &mut conflicted, fenced);
-            turn += 1;
-            at
-        };
+        let clock = release_clock((&now, &control), &mut conflicted, turn, fenced);
         let gate = crate::host::HostGate::qualified();
         let shut = crate::host::serve::teardown(&gate, owner, clock, rounds * ROUND_US).is_ok();
         commands_step(&steps, &control, tenure, deposed);
@@ -2164,6 +2192,39 @@ impl<'w> Serving<'w> {
     }
 }
 
+/// Samples the checkpoint slots of a tenure's media at the store version the shard record of `shard` stands at in
+/// `records`, read with no store request ([`Landed::sample`]). A serving turn of the fleet calls it behind the
+/// tenure's duties (`Serving::serve_turn`), so a unit the device wrote in a turn's round lands at the record's
+/// version as that turn left it: at or past a Publish the same turn committed.
+fn sample_units(records: &Shared, shard: crate::net::ownership::Shard, landed: &RefCell<Landed>) {
+    let version = {
+        let store = records.0.borrow();
+        let item = store.current(&crate::storage::store::Key::Shard(shard));
+        item.map_or(0, |item| item.version.get())
+    };
+    landed.borrow_mut().sample(version);
+}
+
+/// Whether no entry of `reservation` is `own`'s: a takeover's preempt removed the tenure's registration.
+fn deposed_in(reservation: &RefCell<Reservation>, own: Pair) -> bool {
+    let reservation = reservation.borrow();
+    !reservation.entries.iter().any(|entry| entry.pair == own)
+}
+
+/// Emits `tenure`'s `Withdrawn` step, once, when its authority's `state` reads `Withdrawn`: `withdrawn` holds
+/// whether the step was emitted.
+fn withdrawal_step(
+    steps: &RefCell<Steps>,
+    withdrawn: &mut bool,
+    tenure: Tenure,
+    state: crate::failover::serving::State,
+) {
+    if !*withdrawn && state == crate::failover::serving::State::Withdrawn {
+        *withdrawn = true;
+        steps.borrow_mut().list.push(Step::Withdrawn { tenure });
+    }
+}
+
 /// One round of a tenure's device. While `fenced`, each medium command the device has not executed completes with
 /// Reservation Conflict; a command an earlier round already gave that conflict keeps it, and any other refusal of
 /// the fault, a command carrying another fault included, fails the test. Then the device ticks.
@@ -2182,6 +2243,24 @@ fn device_round(device: &SimControl, conflicted: &mut Vec<CommandToken>, fenced:
         }
     }
     device.tick(64);
+}
+
+/// The clock a tenure's release reads, from the tenure's round `turn` on. Each read is one further round of the
+/// tenure's true-time cell and device alone: the cell `now` takes the round's time and the device runs its round
+/// ([`device_round`]), ahead of the close or the poll that the read gates.
+fn release_clock<'t>(
+    (now, device): (&'t Cell<u64>, &'t SimControl),
+    conflicted: &'t mut Vec<CommandToken>,
+    mut turn: u64,
+    fenced: bool,
+) -> impl FnMut() -> u64 + 't {
+    move || {
+        let at = turn * ROUND_US;
+        now.set(at);
+        device_round(device, conflicted, fenced);
+        turn += 1;
+        at
+    }
 }
 
 /// The medium commands `device` has accepted over its life, reads and writes.
