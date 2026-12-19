@@ -214,7 +214,11 @@ fn each_refusal_ahead_of_the_start_tree_is_one_line_behind_exit_1_and_writes_not
 }
 
 /// The variable under which the case below starts this test executable again: it names the
-/// directory in which the started process runs the fixture's three Git commands.
+/// directory in which the started process runs the fixture's three Git commands. The variable
+/// alone gives a process no such part: the started process takes it only where it claims the
+/// token its parent left in that directory (`restart::started_again`), so a process that
+/// inherits the variable from another caller runs the case's own rows in scratch space of its
+/// own and writes nothing into the directory the variable names.
 const FIXTURE: &str = "KESTRIKE_TOOLS_BASELINE_EXECUTOR_FIXTURE";
 
 const INHERITED: &str =
@@ -228,13 +232,13 @@ const INHERITED: &str =
 /// index of its own. A Git that inherited the variable would write the entry of the fixture's file
 /// into the sentinel. The cases of this crate are modules of one test executable, so the variable is
 /// set for a child alone, this executable started again for this one case: set in this process,
-/// the Git child of every other case would inherit it.
+/// the Git child of every other case would inherit it. The started process is the one that claims
+/// the token this case leaves in the fixture's directory ahead of the start.
 #[test]
 fn the_fixture_s_git_leaves_an_index_that_the_test_process_inherits_byte_for_byte_as_it_stood() {
-    if let Some(top) = std::env::var_os(FIXTURE) {
-        let top = Path::new(&top);
-        initialized(top);
-        committed(top);
+    if let Some(top) = crate::restart::started_again(FIXTURE) {
+        initialized(&top);
+        committed(&top);
         return;
     }
     let scratch = made();
@@ -255,6 +259,7 @@ fn the_fixture_s_git_leaves_an_index_that_the_test_process_inherits_byte_for_byt
     let before = fs::read(&sentinel).expect("the second repository holds an index");
 
     let case = crate::case_id(module_path!(), INHERITED);
+    crate::restart::expect_child(&top);
     let ran = Command::new(std::env::current_exe().expect("the test executable is known"))
         .args(["--exact", &case, "--test-threads", "1"])
         .env(FIXTURE, &top)
@@ -275,7 +280,22 @@ fn the_fixture_s_git_leaves_an_index_that_the_test_process_inherits_byte_for_byt
         "the started process ran the fixture's three commands:\n{said}"
     );
     assert!(
+        !crate::restart::unclaimed(&top),
+        "the started process claimed the token of the fixture's directory:\n{said}"
+    );
+    assert!(
         top.join(".git/index").is_file(),
         "the fixture's checkout holds its own index"
     );
+}
+
+/// The directory [`FIXTURE`] names holds no token here, as the directory of a caller whose
+/// environment holds the variable for another cause holds none. The started process then runs the
+/// case's own rows, in scratch space of its own, and takes no part of a started child: `passed`
+/// requires one passed test and an empty directory, and a process that ran the fixture's three
+/// Git commands there would leave a repository and the fixture's file in it.
+#[test]
+fn the_fixture_variable_over_a_directory_without_a_token_runs_no_git_in_that_directory() {
+    let case = crate::case_id(module_path!(), INHERITED);
+    crate::restart::without_token(&case, &[FIXTURE]).passed();
 }
