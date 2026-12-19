@@ -20,6 +20,17 @@
 //! node under another name is not reported, and a file elsewhere whose name
 //! is a device's is.
 //!
+//! A slot whose text is `/` and no more shows no last component, and so
+//! does one whose text is `/` and the kernel's mark of a file with no link
+//! left. Through Linux 6.13 the kernel prints the root directory of a file
+//! system as `/`. A kernel that prints paths prints so the reader's own
+//! root directory and what stands at the root of a detached mount, which a
+//! file bound over a node and opened there does once its mount is
+//! detached, whatever the node's name. The pass reads no name from such a
+//! slot and cannot tell a device's node from a directory there, so it
+//! refuses the slot's table as unread: it neither reports the slot's file
+//! nor answers without it.
+//!
 //! The pass finds a ring through a descriptor open on it, so it reports
 //! the files of rings some task holds as a descriptor. A ring whose every
 //! descriptor is closed stays alive while a task holds it registered
@@ -876,8 +887,10 @@ pub(super) enum Table {
     Short,
     /// The record cannot be read as a table: its count does not parse or
     /// passes [`COUNTED`] bytes, the last path component of a slot's text
-    /// passes [`CARRY`] bytes, or the record ends inside a line behind the
-    /// count, where a slot's name may be cut. No later read is owed.
+    /// passes [`CARRY`] bytes, a slot's text is a root alone, `/` with or
+    /// without the [`DELETED`] suffix, which shows no last component, or
+    /// the record ends inside a line behind the count, where a slot's name
+    /// may be cut. No later read is owed.
     Unread,
 }
 
@@ -900,6 +913,12 @@ enum At {
     Slot,
     /// Behind the colon that follows those digits.
     Colon,
+    /// Behind the space that follows the colon, at the first byte of a
+    /// slot's text.
+    Text,
+    /// In a slot's text that began with `/` and holds no other: the carry
+    /// holds what follows that `/`.
+    Root,
     /// In a slot's text: the carry holds what follows its last `/` so far.
     Name,
     /// In a slot's text, in a path component that passed [`CARRY`] bytes:
@@ -920,6 +939,13 @@ enum At {
 /// bytes kept: behind its `/` the scan takes up the next component, and a
 /// line that ends in it reads the record as [`Table::Unread`], since the
 /// scan hands over a slot's last component whole or not at all.
+///
+/// A slot whose text is `/` and no more, or `/` and the [`DELETED`] suffix
+/// alone, is a root. It shows no last component, and its file can be any,
+/// a claimed device's node among them, as the module documentation states.
+/// The scan hands over the empty name it reads behind that `/` and keeps,
+/// to the end of the record, that it read a root: the record then reads as
+/// [`Table::Unread`], whatever else it lists.
 ///
 /// The kernel prints slot lines only when it takes the ring's lock without
 /// waiting, and then prints every slot through Linux 6.13, an empty one as
@@ -945,6 +971,9 @@ struct Scan<'c> {
     empty: Option<bool>,
     /// Whether a slot-shaped line followed the count.
     listed: bool,
+    /// Whether a slot's text was a root alone, `/` with or without the
+    /// [`DELETED`] suffix, which shows no name.
+    rooted: bool,
     carry: &'c mut Vec<u8>,
 }
 
@@ -958,6 +987,7 @@ impl<'c> Scan<'c> {
             counted_under_lock,
             empty: None,
             listed: false,
+            rooted: false,
             carry,
         }
     }
@@ -993,19 +1023,31 @@ impl<'c> Scan<'c> {
                 At::Start | At::Lead => self.lead(byte),
                 At::Slot if byte.is_ascii_digit() => At::Slot,
                 At::Slot if byte == b':' => At::Colon,
-                At::Colon if byte == b' ' => At::Name,
-                At::Name if ends => {
+                At::Colon if byte == b' ' => At::Text,
+                At::Text if byte == b'/' => At::Root,
+                At::Text | At::Root | At::Name if ends => {
                     let name = self.carry.strip_suffix(b"\r").unwrap_or(self.carry);
+                    // A text of `/` alone, or of `/` and the mark of a file
+                    // with no link left, is a root: the name behind its
+                    // `/` is empty and names no file.
+                    if matches!(self.at, At::Root)
+                        && (name.is_empty() || name == DELETED.as_bytes())
+                    {
+                        self.rooted = true;
+                    }
                     keep(name.strip_suffix(DELETED.as_bytes()).unwrap_or(name));
                     self.carry.clear();
                     self.listed = true;
                     At::Start
                 }
-                At::Name if byte == b'/' => {
+                At::Root | At::Name if byte == b'/' => {
                     self.carry.clear();
                     At::Name
                 }
-                At::Name => match self.carried(byte, CARRY) {
+                At::Text | At::Root | At::Name => match self.carried(byte, CARRY) {
+                    // A text that begins with another byte than `/` is a
+                    // name's from that byte on.
+                    ControlFlow::Continue(At::Text) => At::Name,
                     ControlFlow::Continue(at) => at,
                     // The component passes the carry. Behind a `/` it is
                     // no slot's name, so the scan drops what it holds of
@@ -1066,6 +1108,9 @@ impl<'c> Scan<'c> {
     /// What the record showed, once its last piece is read.
     fn end(&self) -> Table {
         match (self.at, self.empty) {
+            // A root's file may be the one a reading asks for, so a record
+            // that holds a root reads as unread, whatever else it showed.
+            _ if self.rooted => Table::Unread,
             (At::Seek(_) | At::Passed, _) => Table::Short,
             (At::Start, Some(empty)) if empty || self.counted_under_lock || self.listed => {
                 Table::Whole

@@ -263,6 +263,59 @@ fn a_bind_whose_closing_wait_the_host_refuses_is_refused_as_unread_and_rolls_bac
     );
 }
 
+/// A ring whose table holds a slot whose text is `/` and no more shows the
+/// check no name for that slot's file, which may be the namespace's node,
+/// so a bind whose second capture meets such a ring refuses under the
+/// rings' unread label and moves no driver. [`HOLDER`] takes the ring
+/// behind the early check, at the second capture's first count of entered
+/// tasks, so the first closing pass of that capture's first ring reading
+/// reads it, with the bind's record published and its device lock held.
+/// The bind rolls back: the record is gone, both locks are free and no
+/// driver file was written. Control: in the same history a ring over
+/// another file leaves the bind to publish its record and write the
+/// driver's files.
+#[test]
+fn a_bind_whose_second_capture_meets_a_slot_that_is_a_root_alone_is_refused_as_unread() {
+    let ringed = |slot: &str| {
+        let fixture = Fixture::new(4096);
+        fixture.process(HOLDER);
+        let sighted = Mutex::new(None);
+        let count = fixture.host.proc.join("stat");
+        let steps = vec![Step::at(&count, "processes 1\n", || {
+            sight(&fixture, &sighted);
+            hold_ring(&fixture, &HOLDER.to_string(), RING, &ring_info(&[slot]));
+        })];
+        let bound = bound(&fixture, steps);
+        (fixture, sighted, bound)
+    };
+    let (fixture, sighted, refused) = ringed("/");
+    let answer =
+        (refused.result.as_ref().map(drop)).map_err(|refusal| format!("kestrike-bind: {refusal}"));
+    println!("a bind whose second capture met a ring's slot `/` answered {answer:?}");
+    assert_eq!(
+        answer,
+        Err("kestrike-bind: identity: unverifiable what=rings-unread".to_owned()),
+        "a bind beside a ring whose slot shows no name"
+    );
+    refused.rolled_back_at_the_second_capture(&fixture, 1, &sighted);
+
+    let (fixture, sighted, bound) = ringed("/dev/null");
+    assert!(
+        bound.result.is_ok(),
+        "control: a bind beside a ring over another file: {:?}",
+        bound.result
+    );
+    assert_eq!(
+        (bound.made, *sighted.lock().unwrap()),
+        (1, Some((true, Err(io::ErrorKind::WouldBlock)))),
+        "control: the ring stood from the second capture's first count, record published"
+    );
+    assert!(
+        mappings_path(&fixture.state_dir()).exists() && !untouched(&bound.binder),
+        "control: the bind kept its record and wrote the driver's files"
+    );
+}
+
 /// The namespace's node and the paths a walk history scripts: the walk's
 /// `uptime`, [`HOLDER`]'s descriptor and its leader's `stat`.
 fn walk_paths(fixture: &Fixture) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
