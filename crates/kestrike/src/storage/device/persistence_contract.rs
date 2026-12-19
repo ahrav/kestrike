@@ -433,6 +433,10 @@ pub(crate) unsafe fn before_stop<P: Platform, D: Disk>(
     progress();
     let mut observed = Vec::with_capacity(3);
     disk.pick_completions(&mut CompletionSink::new(&mut observed, 3));
+    assert!(
+        !disk.lost(),
+        "the device was lost at the pick that issues the outstanding writes"
+    );
     for (_, outstanding) in &mut pairs {
         outstanding.completed = observed.iter().any(|done| {
             done.token == outstanding.token

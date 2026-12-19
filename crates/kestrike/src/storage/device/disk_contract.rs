@@ -348,6 +348,10 @@ pub(crate) unsafe fn meets_the_disk_contract<P: Platform, D: Disk>(
     let mut early = Vec::with_capacity(1);
     disk.pick_completions(&mut CompletionSink::new(&mut early, 1));
     assert!(
+        !disk.lost(),
+        "the device was lost at the pick that issues the outstanding read"
+    );
+    assert!(
         early.iter().all(|done| done.token == last[0]),
         "a pick reported a token that is not outstanding: {early:?}"
     );

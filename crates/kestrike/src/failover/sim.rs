@@ -2491,11 +2491,15 @@ fn mid_tenure_controller_event_reruns_restart() {
         let volume = owner.holder.volume;
         owner.index.insert(6, second);
         owner.index.insert(8, second);
-        assert_eq!(
-            world.media[&volume].get(&8).copied(),
-            expected_held.contains(&8).then_some(Writer::Session(first)),
-            "{event:?}: the ended write lands where the card still held it"
-        );
+        for unit in [6, 8] {
+            assert_eq!(
+                world.media[&volume].get(&unit).copied(),
+                expected_held
+                    .contains(&unit)
+                    .then_some(Writer::Session(first)),
+                "{event:?}: unit {unit} holds the first session's write where the card still held it"
+            );
+        }
         assert_eq!(
             (world.read(6), world.read(8)),
             (Some(false), Some(false)),

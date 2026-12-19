@@ -19,11 +19,11 @@ use std::ptr::NonNull;
 
 use super::super::disk::{CommandToken, CompletionSink, Disk, DmaRange};
 use super::super::geometry::DeviceRange;
-use super::disk::SpdkDisk;
+use super::disk::{PICKS_PER_REMOVAL_READ, SpdkDisk};
 use super::disk_tests::{Call, Scripted, calls, limits};
 
-/// The picks of each phase, each after one accepted read.
-const PICKS: u64 = 4;
+/// Each phase spans one removal-flag read period. Each pick follows one accepted read.
+const PICKS: u64 = PICKS_PER_REMOVAL_READ as u64;
 
 /// One phase of picks: the native calls they logged, how many returned exactly their own read's
 /// completion, and the sequence of the latest reading after the phase.
@@ -124,11 +124,13 @@ fn driven(address: &str, request: bool) -> Seen {
     }
 }
 
+/// `io_only` checks phase-wide call kinds and totals, including exactly one removal-flag read (`Call::Requested`).
 fn io_only(calls: &[Call]) -> bool {
     let count = |kind: Call| calls.iter().filter(|&&call| call == kind).count() as u64;
     calls.iter().copied().all(Call::of_an_io_pick)
         && count(Call::Submit) == PICKS
         && count(Call::Poll) >= PICKS
+        && count(Call::Requested) == 1
 }
 
 /// With a request pending and with the log-page command outstanding, every pick completes its read and

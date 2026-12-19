@@ -357,6 +357,14 @@ fn the_removal_flag_getter_links_with_the_declared_signature() {
 
     let is_removed: unsafe extern "C" fn(*mut spdk_pci_device) -> bool = spdk_pci_device_is_removed;
     let _ = core::hint::black_box(is_removed);
+    for dir in outputs() {
+        let bindings = fs::read_to_string(dir.join("bindings.rs")).unwrap();
+        assert!(
+            !bindings.contains("fn spdk_pci_device_is_removed("),
+            "{} generates the getter, which `lib.rs` declares by hand",
+            dir.display()
+        );
+    }
 }
 
 #[test]

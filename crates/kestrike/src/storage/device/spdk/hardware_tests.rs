@@ -148,17 +148,7 @@ type SpdkVolume<'s, 'a, 'l, N = Spdk> = Volume<'s, 'a, TestPlatform, SpdkDisk<'l
 
 #[cfg(test)]
 fn pick_one(disk: &mut SpdkDisk<'_>) -> Completion {
-    let (start, mut out) = (Instant::now(), Vec::with_capacity(1));
-    while out.is_empty() {
-        assert!(start.elapsed() < PATIENCE, "a completion arrived");
-        disk.pick_completions(&mut CompletionSink::new(&mut out, 1));
-        assert!(
-            !out.is_empty() || !disk.lost(),
-            "the driver lost its device with the command outstanding: {:?}",
-            disk.controller_event()
-        );
-    }
-    out[0]
+    pick_each(disk, 1)[0]
 }
 
 #[cfg(test)]
@@ -348,12 +338,12 @@ fn finish_by(
 ) -> (Vec<u8>, ReadStatus) {
     let (mut bytes, mut out) = (Vec::new(), Vec::with_capacity(8));
     loop {
-        assert!(Instant::now() < deadline, "the read ended");
-        volume.poll_storage(0, &mut out);
         assert!(
-            !out.is_empty() || !volume.table_mut().recorded_loss(),
+            !volume.table_mut().recorded_loss(),
             "the volume lost its device with the read outstanding"
         );
+        assert!(Instant::now() < deadline, "the read ended");
+        volume.poll_storage(0, &mut out);
         for event in out.drain(..) {
             match event {
                 ReadEvent::Chunk { chunk, .. } => {
@@ -667,6 +657,7 @@ fn the_spdk_driver_passes_every_outcome_row_on_the_volume() {
     let held: Vec<_> = (0..geometry.queue_depth)
         .map(|_| arena.acquire(PoolKind::ReadResponse).unwrap())
         .collect();
+    let guard = AbortOnUnwind;
     let first = DeviceRange::new(0, 4096).unwrap();
     for (n, slot) in held.iter().enumerate() {
         // SAFETY: as above.
@@ -743,6 +734,7 @@ fn the_spdk_driver_passes_every_outcome_row_on_the_volume() {
 
     // Quiesced: proven controller disable, then permanent refusal and silence.
     stop(&mut disk);
+    drop(guard);
     // SAFETY: as above.
     let gone = unsafe {
         disk.submit_read(
@@ -844,6 +836,8 @@ enum StopFailure {
         staged: usize,
         delivered: usize,
     },
+    /// The witness pick recorded the device's loss.
+    Lost,
     /// The first stop call found every command returned, or SPDK refused to
     /// start the disable with every command still held.
     NotDraining(QuiesceProgress),
@@ -935,6 +929,9 @@ fn witness<'a, N: Native>(
     out: &mut Vec<Terminal<'a>>,
 ) -> Result<usize, StopFailure> {
     let delivered = table.poll(out).delivered;
+    if table.recorded_loss() {
+        return Err(StopFailure::Lost);
+    }
     let super::DriverWitness {
         accepted, staged, ..
     } = table.driver_witness();
@@ -1692,6 +1689,64 @@ fn an_early_drain_fails_the_outstanding_witness() {
 }
 
 #[test]
+fn a_witness_pick_that_reads_the_set_removal_flag_polls_no_queue_and_earns_no_witness() {
+    let (env, arena) = (
+        Environment::detached(),
+        arena_on(TestPlatform::heap(4096), 16, 5),
+    );
+    let mut registration = registration_tests::ready(&env, &arena);
+    let (mut table, tokens) = scripted(&arena, &mut registration, "scripted:lost-outstanding-stop");
+    let picks = super::disk::PICKS_PER_REMOVAL_READ as usize;
+    SCRIPT.with_borrow_mut(|script| {
+        script
+            .poll
+            .extend(std::iter::repeat_n((0, false), picks - 1));
+    });
+    let mut out = Vec::with_capacity(tokens.len());
+    for pick in 1..picks {
+        assert_eq!(table.poll(&mut out).delivered, 0, "pick {pick}");
+    }
+    let requested = |calls: &[Call]| {
+        calls
+            .iter()
+            .filter(|&&call| call == Call::Requested)
+            .count()
+    };
+    assert_eq!(
+        (requested(&calls()), table.recorded_loss()),
+        (0, false),
+        "premise: the removal read is due on the witness pick"
+    );
+    SCRIPT.with_borrow_mut(|script| script.requested = true);
+    let before = calls().len();
+    assert_eq!(witness(&mut table, &mut out), Err(StopFailure::Lost));
+    assert_eq!(
+        calls()[before..].to_vec(),
+        [Call::Requested],
+        "the witness pick read the set flag and polled no queue"
+    );
+    assert_eq!(
+        census(&table, &arena),
+        (8, 4, 4),
+        "the table keeps every command's buffer"
+    );
+    let stopped = stop_outstanding(&mut table, &arena, &mut out, || true).unwrap();
+    check_stopped(&stopped, &tokens);
+    assert_eq!(
+        (
+            stopped.first_outstanding,
+            stopped.completed.len(),
+            stopped.quiesced_reads.len(),
+            stopped.unknown_writes.len()
+        ),
+        (8, 0, 4, 4),
+        "the proven stop ends each command once"
+    );
+    drop(out);
+    assert_eq!(census(&table, &arena), (0, 0, 0));
+}
+
+#[test]
 fn the_outcome_collection_takes_every_read_at_the_configured_depth() {
     SCRIPT.take();
     let arena = arena_on(TestPlatform::heap(4096), 16, 5);
@@ -1867,6 +1922,10 @@ fn faulted(
         let op = volume.read(lease, u64::MAX).expect("a read");
         let (issued, mut read, mut timed) = (Instant::now(), Vec::new(), false);
         let status = 'read: loop {
+            assert!(
+                !volume.table_mut().recorded_loss(),
+                "the volume lost its device with the read outstanding"
+            );
             assert!(Instant::now() < deadline, "the read reached its terminal");
             volume.poll_storage(0, &mut out);
             for event in out.drain(..) {
@@ -1990,6 +2049,10 @@ fn fill_under_fault<'s, N: Native>(
             taken += count;
         }
         volume.poll_storage(0, &mut out);
+        assert!(
+            !volume.table_mut().recorded_loss(),
+            "the volume lost its device with the fill's writes outstanding"
+        );
         if let (count, Some(cid)) = io_timeouts(volume)
             && !timed
             && count > before
@@ -2510,6 +2573,11 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
     open_polled(&mut volume, 1 << 20);
     let (start, mut out) = (Instant::now(), Vec::with_capacity(8));
     while volume.authority_state() != crate::failover::serving::State::Serving {
+        assert!(
+            !volume.table_mut().recorded_loss(),
+            "the volume lost its device short of Serving: {:?}",
+            volume.authority_report()
+        );
         assert!(
             start.elapsed() < PATIENCE,
             "Serving after Live: {:?}",
