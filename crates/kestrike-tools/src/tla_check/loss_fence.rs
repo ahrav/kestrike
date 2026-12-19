@@ -1,0 +1,85 @@
+//! The safety cases inherit `Loops` and `Settle` from `LossFence.cfg`.
+
+use super::case::{Case, Settings, mutation, owned, pairs, violation};
+
+#[rustfmt::skip]
+pub(super) const LOSS_FENCE_ACTIONS: &[&str] = &["Witness", "Bar", "Detach", "Foreign", "Keep", "Flip", "Land", "Restart",
+                      "BRead", "BWrite", "BBack", "BLand", "Hold", "Relist", "Tick", "Leave"];
+#[rustfmt::skip]
+pub(super) const LOSS_FENCE_LIVE_ACTIONS: &[&str] = &["Witness", "Wait", "Bar", "Detach", "Keep", "Flip", "Land", "Restart",
+                           "Elapse", "End", "Hold", "Relist", "Evidence", "Tick", "Leave"];
+#[rustfmt::skip]
+pub(super) const LOSS_FENCE_LIVE: &[(&str, &str)] = &[("Loops", "{1}"), ("Settle", "0"), ("MaxTime", "0"), ("Binders", "0"),
+                         ("Ends", "1"), ("Turns", "1"), ("Alarms", "1")];
+
+pub(super) fn loss_fence(
+    name: &str,
+    settings: &[(String, String)],
+    coverage: Option<&[&str]>,
+) -> Case {
+    Case {
+        settings: settings.to_vec(),
+        ..Case::new(
+            name,
+            "LossFence.cfg",
+            "LossFenceMC",
+            "LossFence.tla",
+            coverage.unwrap_or(LOSS_FENCE_ACTIONS),
+        )
+    }
+}
+
+/// Each violation case names in `ends` the action that takes its counterexample's last step. The
+/// `write_back` mutant runs twice: against `FlipUnreachable`, whose counterexample ends at `BLand`,
+/// and against `BinderOrFlip`, whose counterexample ends at `Land`.
+#[rustfmt::skip]
+pub(super) fn cases() -> Vec<Case> {
+    let none = Settings::new();
+    let live = pairs(LOSS_FENCE_LIVE);
+    let mut all = vec![
+        loss_fence("loss-fence", &none, None),
+        Case { spec: "FairSpec".to_owned(), liveness: true, invariant: Some("TypeOK".to_owned()),
+               extra: "PROPERTY AlarmAtBound\n".to_owned(), ..loss_fence("loss-fence-live", &live, Some(LOSS_FENCE_LIVE_ACTIONS)) },
+    ];
+    for (case, last) in [("LfNoFlip", "Land"), ("LfNoBoundFlip", "Land")] {
+        all.push(Case { extra: format!("INVARIANT {case}\n"), expected: violation(case), ends: owned(&[last]),
+                        ..loss_fence(case, &none, Some(&[])) });
+    }
+    for (case, last) in [("LfNoLandOverRelisting", "Land"), ("LfNoStaleLanding", "Land"), ("LfNoHeldRefusal", "Detach")] {
+        all.push(Case { extra: format!("PROPERTY {case}\n"),
+                        expected: format!("Error: Action property {case} is violated."), ends: owned(&[last]),
+                        ..loss_fence(case, &none, Some(&[])) });
+    }
+    all.push(Case { invariant: Some("TypeOK".to_owned()), extra: "PROPERTY LfNoRestartedAlarm\n".to_owned(),
+                    expected: "Error: Action property LfNoRestartedAlarm is violated.".to_owned(), ends: owned(&["Wait"]),
+                    ..loss_fence("LfNoRestartedAlarm", &live, Some(&[])) });
+    let write_back = ("       THEN /\\ bph' = \"sent\"\n            /\\ ShardWritten(None)\n",
+                      "       THEN /\\ bph' = \"sent\"\n            /\\ UNCHANGED << cur, pkCur, bcur >>\n");
+    let after_return = ("    /\\ due' = [due EXCEPT ![l] = due[l] \\/ sent[l]]\n", "    /\\ due' = due\n");
+    let mutations: [(&str, &str, &str, (&str, &str)); 6] = [
+        ("binder-without-write-back", "FlipUnreachable", "BLand", write_back),
+        ("binder-commits-beside-flip", "BinderOrFlip", "Land", write_back),
+        ("detach-without-barrier", "FlipUnreachable", "Land",
+         ("    /\\ Barred(l) /\\ seen' = IF flipped THEN seen ELSE seen \\cup att\n",
+          "    /\\ UNCHANGED << cur, pkCur, bcur, rcur >> /\\ seen' = IF flipped THEN seen ELSE seen \\cup att\n")),
+        ("return-without-barrier", "FlipBehindDetaches", "Land", after_return),
+        ("origin-ignores-moved-version", "FlipBehindDetaches", "Land",
+         ("IF moved THEN Max(Stamped(l), now) ELSE Stamped(l)]", "Stamped(l)]")),
+        ("barrier-skips-receipt", "DetachUnheld", "Detach",
+         ("BarReceipt(l) == cur[l] /\\ rcur[l] /\\ ~rheld", "BarReceipt(l) == cur[l]")),
+    ];
+    for (name, invariant, last, (old, new)) in mutations {
+        all.push(Case { invariant: Some(invariant.to_owned()), mutation: mutation(old, new), expected: violation(invariant),
+                        ends: owned(&[last]), ..loss_fence(name, &none, Some(&[])) });
+    }
+    all.push(Case { spec: "FairSpec".to_owned(), liveness: true, invariant: Some("TypeOK".to_owned()),
+                    extra: "PROPERTY AlarmAtBound\n".to_owned(),
+                    mutation: mutation("    /\\ held' = [m \\in Loops |-> held[m] \\/ m = l]\n", "    /\\ held' = held\n"),
+                    expected: "Error: Temporal property AlarmAtBound was violated.".to_owned(),
+                    ..loss_fence("wait-without-restage", &live, Some(&[])) });
+    all
+}
+
+#[cfg(test)]
+#[path = "loss_fence_tests.rs"]
+mod tests;

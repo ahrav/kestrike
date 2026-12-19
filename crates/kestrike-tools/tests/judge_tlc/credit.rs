@@ -99,7 +99,7 @@ fn assert_bounds(bounds: &Value) {
             );
         }
     }
-    assert_eq!(kills, 62);
+    assert_eq!(kills, 68);
     let basis = |name: &str| {
         let held = member(bounds, name);
         (
