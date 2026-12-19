@@ -1140,7 +1140,9 @@ impl LabProvision {
     /// only where a start accepts it (KEPT-LOADS). Returns the line for the caller's
     /// operator: each of the three files, in the order written, with whether it was written or kept.
     ///
-    /// The caller reads `instance` and `boot` in one read of the host's identity. The provision takes them as
+    /// The caller reads `instance` and `boot` in one read of the host's identity, by the reader the binder
+    /// stamps its record by and a start compares it by ([`Host::shown_instance_and_boot`]), ahead of the
+    /// lock. The provision takes them as
     /// given and holds them to the instance and the boot the mappings under `lock` were written on, and to
     /// nothing else: a caller that passed the mappings' own pair would sign for a state directory carried
     /// from another host or left by another boot. The mappings name the volume the assignment is signed for,
