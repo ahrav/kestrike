@@ -596,7 +596,7 @@ A recording whose header holds `again` took the rows it names over a later tree:
 `again.paths` taken from the commit `again.commit`, at the blob that `again.blobs` names, or the
 head's `blobs` where `again` holds none, and each path of `again.changed` written from the
 document that holds its text. The fenced tenure model and its
-23 replay traces were laid this way under the 482 tenure rows of `sweep_listing_recorded.json` and
+23 replay traces were laid this way under the 493 tenure rows of `sweep_listing_recorded.json` and
 of `sweep_recorded.json`, the tenure rows of `traces_recorded.json`, `run_recorded.json` and
 `judge_quint/view_recorded.json`,
 every row of `tests/quint_tenure_replay_recorded.json`, the two tenure rows of
