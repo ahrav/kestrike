@@ -985,11 +985,14 @@ fn a_first_admission_is_stamped_with_the_page_counts_at_its_submission() {
     assert_eq!(fleet.admissions, [earlier]);
 }
 
-/// The preflight checks the tenure slots a run allocates: 32 on `az`, 48 on `small` with a reconciler, and a host
-/// scenario with reconcilers on 32 hosts plans 208 and is refused before any draw.
+/// `LIMITS.tenures` caps the run's planned tenure slots.
 #[test]
 fn a_run_is_refused_before_any_draw_when_its_planned_slots_pass_the_limit() {
-    assert_eq!(Config::zone_loss(1).slots(), 32);
+    assert_eq!(
+        Config::zone_loss(1).slots(),
+        42,
+        "az: one slot per owner and standby role, two more per owned shard and one more per member"
+    );
     assert_eq!(Config::settle(1).slots(), 48);
     assert_eq!(Config::host_loss(1).slots(), 12);
     assert_eq!(Config::six(1).slots(), 12);
