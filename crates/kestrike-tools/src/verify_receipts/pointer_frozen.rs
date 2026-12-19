@@ -7,7 +7,12 @@
 //! therefore takes an opening line with nothing behind the key and items that are paths of a
 //! closed set of characters alone, each at the first item's indentation, and refuses every other
 //! form and a list that reads empty, so
-//! that no comparison runs over a list one of the readers would not give. A top-level line is
+//! that no comparison runs over a list one of the readers would not give. The chaos contract's
+//! reader takes each character of [`spaced`] as a blank ahead of an item's dash, behind it and
+//! at an item's end, where a YAML reader takes a space alone as indentation and reads another
+//! such character as a part of a text, so a line of the list holds no such character but a
+//! space; and that reader gives an item that is a dash alone as the path `-`, where a YAML
+//! reader reads a list inside the list, so no item is one. A top-level line is
 //! taken as a plain key with its colon and in no other form, so that no line spells the list's
 //! key a second time to one reader alone. The same set of
 //! characters keeps an item from being a pattern to Git.
@@ -74,9 +79,16 @@ fn plain_key(line: &str) -> bool {
 /// space other than a space, a top-level line holds a double-quoted key with a backslash, a
 /// top-level line that does not name the key is no [`plain_key`], no
 /// top-level line or several name the key, that line is not the
-/// key alone, the list holds a line that is no item, an item stands at another indentation than
-/// the list's first, an item is no [`plain_item`], or the list
+/// key alone, the list holds a line that is no item, a line of the list, a blank line and a
+/// comment among them, holds white space other than a space, an item stands at another
+/// indentation than the list's first, an item is a dash alone or no [`plain_item`], or the list
 /// reads empty or past the most items.
+///
+/// Beside these it still takes, where a YAML reader gives another list or none: an item that
+/// opens with `@`, which YAML keeps for itself and the chaos contract's reader gives as a
+/// path; and a file in which a form feed, a vertical tab or one of the separators that
+/// [`Text::splitlines`] parts a line at stands inside a line of YAML's, which both of the
+/// list's readers read as two lines.
 pub(super) fn frozen_paths(text: &str) -> Result<Vec<String>, String> {
     let source = Text::from(text);
     let lines = source.splitlines();
@@ -136,6 +148,15 @@ pub(super) fn frozen_paths(text: &str) -> Result<Vec<String>, String> {
     // behind the key's that is not blank and opens with neither a space nor `#`.
     let listed = lines.skip_while(|line| *line != first).skip(1);
     let listed = listed.take_while(|line| line.chars().all(spaced) || line.starts_with([' ', '#']));
+    // A YAML reader takes a space alone as indentation and as the blank behind a dash, and
+    // reads a no-break space as the first character of a text; the chaos contract's reader
+    // takes each as a blank and strips it from an item's end. No line of the list holds one.
+    let marked = |line: &&str| line.chars().any(|c| spaced(c) && c != ' ');
+    if let Some(line) = listed.clone().find(marked) {
+        return Err(format!(
+            "its list's line {line:?} holds white space other than a space, which the list's two readers read differently"
+        ));
+    }
     let mut leads = listed.filter_map(|line| {
         let item = line.trim_start_matches(spaced);
         let lead = &line[..line.len() - item.len()];
@@ -152,6 +173,10 @@ pub(super) fn frozen_paths(text: &str) -> Result<Vec<String>, String> {
         return Err(format!(
             "its list {KEY} reads empty or holds over {most} items"
         ));
+    }
+    if items.iter().any(|item| item.to_str() == Some("-")) {
+        let nested = "its list holds an item that is a dash alone, which one of the list's two readers reads as a list inside the list";
+        return Err(nested.into());
     }
     let path = |item: &Text| match item.to_str().filter(|item| plain_item(item)) {
         Some(item) => Ok(item.to_owned()),

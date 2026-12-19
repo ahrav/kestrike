@@ -751,6 +751,16 @@ const J_TESTS: &str = r#""scripts/tool.sh verify-receipts row --ledger verificat
 const J_TESTS_OTHER: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target shared_it --test unit::one""#;
 const J_TESTS_JOB: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job quint --package replay --target lib --test unit::one""#;
 const J_TESTS_TWICE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target lib --test unit::one --test unit::one""#;
+/// The judge of the same row over exact tests of the library of a package that the inventory
+/// does not list, and over one test of the library of the package it lists.
+const J_TESTS_GHOST: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package ghost --target lib --test unit::one""#;
+const J_TESTS_ONE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target lib --test unit::one""#;
+/// The judge of the same row over a record whose id opens with a slash, and over one whose id
+/// holds a slash behind a colon; and the judge of a row under an id of each form.
+const J_SLASHED: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record /unit-one""#;
+const J_COLONED: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit:/one""#;
+const J_ROW_CACHE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row r:/cache --job workspace --record unit-one""#;
+const J_ROW_GROUP: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row group:/one --job workspace --record unit-one""#;
 const J_PROJECT: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/project.yaml --row e-unit-one-holds --job workspace --record unit-one""#;
 const J_PROJECT_GONE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/other.yaml --row e-unit-one-holds --job workspace --record unit-one""#;
 const J_RENAMED: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-renamed --job workspace --record unit-one""#;
@@ -879,6 +889,29 @@ const CASES: &[Case] = &[
     Case { name: "an open row's mutant expects a text with no white space at its ends",
         falsifier: "PT1: a row whose expected text the command takes is refused for holding a mutant",
         head: &[&[Set(E, "rows/1/mutant", r#"{"expect": "moved by 2"}"#)]], ..ON_E },
+    Case { name: "a credited row selects exact tests of the library of a package that the inventory does not list",
+        falsifier: "PT1: a row passes as credited whose exact tests the command row refuses at every commit: the lane's run reports a library by its executable's name, and the inventory lists no target for the judge's package under which it could",
+        head: &[&[Set(E, JUDGE, J_TESTS_GHOST)], ROW_CREDITED],
+        refused: &[("ledger-link", ROW, "the lane's run names no one target for the judge's ghost lib: scripts/test-inventory.json lists no target for the package ghost that it lists for no other package$")], ..ON_E },
+    Case { name: "a credited row selects exact tests of the library of a package that the inventory lists with a target of its own",
+        falsifier: "PT1: a row of a listed package's library is refused, whose own name is Cargo's to give and not the inventory's",
+        head: &[&[Set("scripts/test-inventory.json", "ordinary/other", r#"{"targets": ["other_it"]}"#), Set(E, JUDGE, J_TESTS_ONE)], ROW_CREDITED], ..ON_E },
+    Case { name: "a row's judge names its record by an id that opens with a slash",
+        falsifier: "PT1: a row passes whose judge the command row refuses at every commit: the command's words hold an absolute path, which no receipt's key holds, and the catalog holds a record of that id under the judge's job",
+        head: &[&[Set(CATALOG, "records/0/id", r#""/unit-one""#), Set(E, JUDGE, J_SLASHED)]],
+        refused: &[("ledger-no-link", ROW, "its judge holds an absolute path, /unit-one, which no receipt's key holds, so the command row gives no verdict on the row$")], ..ON_E },
+    Case { name: "a row's judge names its record by an id with a slash behind a colon",
+        falsifier: "PT1: a row passes whose judge's record the reader of a detail's absolute paths takes as a place outside the tree: that reader cuts a word at a colon",
+        head: &[&[Set(CATALOG, "records/0/id", r#""unit:/one""#), Set(E, JUDGE, J_COLONED)]],
+        refused: &[("ledger-no-link", ROW, "its judge holds an absolute path, unit:/one, which no receipt's key holds, so the command row gives no verdict on the row$")], ..ON_E },
+    Case { name: "a row stands under an id with a slash behind a colon",
+        falsifier: "PT1: a row passes under an id that the command row refuses among its words as an absolute path, so that no run of the row writes a receipt",
+        head: &[&[Set(E, "rows/1/id", r#""r:/cache""#), Set(E, JUDGE, J_ROW_CACHE)]],
+        refused: &[("ledger-no-link", "r:/cache", "its judge holds an absolute path, r:/cache, which no receipt's key holds, so the command row gives no verdict on the row$")], ..ON_E },
+    Case { name: "a row stands under an id of two words with a slash behind their colon",
+        falsifier: "PT1: a row passes under an id whose part behind a colon opens with a slash, which the command row refuses among its words",
+        head: &[&[Set(E, "rows/1/id", r#""group:/one""#), Set(E, JUDGE, J_ROW_GROUP)]],
+        refused: &[("ledger-no-link", "group:/one", "its judge holds an absolute path, group:/one, which no receipt's key holds, so the command row gives no verdict on the row$")], ..ON_E },
     Case { name: "a row's judge names a project file of the tree",
         falsifier: "PT1: a judge that names its project file is refused",
         head: &[&[Set(E, JUDGE, J_PROJECT)]], ..ON_E },
