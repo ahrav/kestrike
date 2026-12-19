@@ -952,7 +952,8 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Counted<D> {
     }
 
     /// FLOW and PREPARED hold for every datagram an end hands over: the wire slot the transport reads is the
-    /// raw header's slot, and a payload is one retained range of the arena, which the device reads in place.
+    /// raw header's slot, a header holds its exchange's fields and every other byte zero, and a payload is one
+    /// retained range of the arena, which the device reads in place.
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         match self.probe.uncertain.get() {
             0 => {}
@@ -973,6 +974,11 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Counted<D> {
             let wire = [datagram.header[REQUEST_AT], datagram.header[REQUEST_AT + 1]];
             let wire = u16::from_be_bytes(wire);
             assert_eq!(u32::from(wire), read.slot, "the wire slot is the raw slot");
+            let mut form = [0; HEADER_LEN];
+            stamp(&mut form, read.kind, read.slot, read.sequence, read.total);
+            form[PLACE] = read.place;
+            form[PINGER_AT..PINGER_AT + 8].copy_from_slice(&read.pinger.to_le_bytes());
+            assert_eq!(datagram.header, form, "a header's fields and no other byte");
             let retained = matches!(datagram.payload[0], Payload::Retained(_));
             let whole = datagram.len() > HEADER_LEN;
             assert_eq!(retained, whole, "a payload is a retained range");
