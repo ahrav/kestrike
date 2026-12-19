@@ -1143,6 +1143,56 @@ fn flip_tick_beside(third: Host) -> (Cell, Lost) {
 }
 
 #[test]
+fn the_mark_binds_the_owner_s_looked_up_instance_and_the_retirement_ends_that_entry() {
+    let (mut cell, lost) = lost_zone();
+    super::super::actuate::plant_record(&cell, lost.active, |held| {
+        let seq = held.live(lost.owner).expect("the owner's live attach");
+        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+        entry.unwrap().instance = None;
+    });
+    assert_eq!(
+        own_events(&record_of(&cell, lost.active), lost.owner),
+        [(EventKind::Attach, None)]
+    );
+    named(&mut cell);
+    let mut kept = None;
+    for _ in 0..FLIP_TICKS {
+        kept = cell.zone.fence_kept(shard(1));
+        if kept.is_some() {
+            break;
+        }
+        turn(&mut cell);
+    }
+    let kept = kept.expect("the fence keeps a first listing");
+    while cell.now_us < kept + SETTLE_US {
+        turn(&mut cell);
+    }
+    park(&cell, Key::Shard(shard(1)));
+    let parked = turn(&mut cell);
+    assert_eq!(verdict(&parked), Some(Verdict::Wait(Reason::Unknown)));
+    let owner = instance(lost.owner.get());
+    assert_eq!(
+        own_events(&record_of(&cell, lost.active), lost.owner),
+        [(EventKind::Attach, Some(owner))],
+        "the mark binds the owner's looked-up instance and keeps its entry live"
+    );
+    let released = cell.store().release();
+    assert!(
+        matches!(released[..], [Written::Committed(_)]),
+        "{released:?}"
+    );
+    assert!(flipped(&cell, &lost));
+    turn(&mut cell);
+    let retired = record_of(&cell, lost.active);
+    assert_eq!(retired.state, VolumeState::Retired);
+    assert_eq!(
+        own_events(&retired, lost.owner),
+        [(EventKind::Ended, Some(owner))],
+        "the retirement ends the owner's entry with the instance the mark bound"
+    );
+}
+
+#[test]
 fn a_designation_inside_the_flip_s_step_keeps_the_designated_host_s_entry_live() {
     let third = host(3);
     let (mut cell, lost) = flip_tick_beside(third);

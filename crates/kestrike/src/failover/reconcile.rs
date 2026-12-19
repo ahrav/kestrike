@@ -3037,9 +3037,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         // returns `ReconcileError::Conflict` before writing to `spare`.
         let witness = match witness {
             Some(witness) => {
-                let kept = [Some(owner), standby];
-                let mark =
-                    marked(active.value(), witness, &kept).ok_or(ReconcileError::Conflict)?;
+                let mark = marked(active.value(), witness, owner, &[standby])
+                    .ok_or(ReconcileError::Conflict)?;
                 Some((witness, mark))
             }
             None => None,
@@ -3055,10 +3054,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             let named = reread.value().standby;
             let mut displaced = match named == standby {
                 true => mark,
-                false => {
-                    let kept = [Some(owner), standby, named];
-                    marked(active.value(), witness, &kept).ok_or(ReconcileError::Conflict)?
-                }
+                false => marked(active.value(), witness, owner, &[standby, named])
+                    .ok_or(ReconcileError::Conflict)?,
             };
             displaced.state = displaced.state.max(VolumeState::Active);
             displaced.shard = shard;
@@ -3913,11 +3910,14 @@ fn deposed_end(held: &VolumeRecord, seq: u32, lookup: Option<InstanceId>) -> Opt
 }
 
 /// FLIP-MARK: `marked` returns the record that the loss flip's displaced write stores in place of `held`. Outside
-/// `kept`, `marked` ends `Attach` and `Ended` entries with their bound instance or, for a live unbound `Attach`, the
-/// instance from `witness`. If the ended entry is the host's latest event, `marked` appends one `Detach` for that
-/// host. `kept` holds the owner the flip's shard read names, whose live entry the retirement after the committed
-/// flip ends (RETIRE-ENDS in [`Reconciler::retire`]), so a refused flip leaves no mark of that owner for a takeover
-/// to read. `kept` also holds the standbys that the flip's shard read and the displaced write's own shard read name,
+/// `owner` and `kept`, `marked` ends `Attach` and `Ended` entries with their bound instance or, for a live unbound
+/// `Attach`, the instance from `witness`. If the ended entry is the host's latest event, `marked` appends one `Detach`
+/// for that host. `owner` is the owner the flip's shard read names. `marked` keeps its live entry, which the
+/// retirement after the committed flip ends (RETIRE-ENDS in [`Reconciler::retire`]), so a takeover after a refused
+/// flip still reads the owner's entry as live. If `witness` identifies an instance for the owner's live unbound
+/// entry, `marked` returns `None` if `held` already binds that instance or `given` contains it. Otherwise, `marked`
+/// binds the entry to that instance for retirement. `kept` holds the standbys that the flip's shard read and the
+/// displaced write's own shard read name,
 /// because a same-volume takeover or a designation inside the flip's step makes either named standby the owner or
 /// the standby of this volume. At [`MAX_EVENTS`] entries a `Detach` replaces a gone entry that `removable_gone`
 /// yields for its host; `marked` relies on the caller's successful `fenced` check with two empty listings when it
@@ -3929,6 +3929,7 @@ fn deposed_end(held: &VolumeRecord, seq: u32, lookup: Option<InstanceId>) -> Opt
 fn marked(
     held: &VolumeRecord,
     witness: &Displacement,
+    owner: Host,
     kept: &[Option<Host>],
 ) -> Option<VolumeRecord> {
     let mut next = held.clone();
@@ -3938,9 +3939,23 @@ fn marked(
     };
     let (mut ended, mut given) = (Vec::new(), Vec::new());
     for entry in &mut next.events {
-        if !matches!(entry.kind, EventKind::Attach | EventKind::Ended)
-            || kept.contains(&Some(entry.host))
-        {
+        if !matches!(entry.kind, EventKind::Attach | EventKind::Ended) {
+            continue;
+        }
+        if entry.host == owner {
+            let live = held.live(owner) == Some(entry.seq);
+            if let Some(found) = looked_up(owner, entry.seq).filter(|_| live)
+                && entry.instance.is_none()
+            {
+                if bound(held, found) || given.contains(&found) {
+                    return None;
+                }
+                given.push(found);
+                entry.instance = Some(found);
+            }
+            continue;
+        }
+        if kept.contains(&Some(entry.host)) {
             continue;
         }
         let instance = match entry.instance {
