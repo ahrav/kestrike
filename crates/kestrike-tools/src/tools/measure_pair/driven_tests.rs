@@ -206,6 +206,11 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
             format!("line 6: {steady}"),
         ),
         (
+            "[100,100,160,\"get\",0,8192,\"hit\",8240,100,0]",
+            "[100,100,160,\"get\",0,8192,\"mismatched\",null,100,0]",
+            format!("line 6: {steady}"),
+        ),
+        (
             "\"fill\",1,8192,\"acked\",null,1800,0]",
             "\"fill\",1,8192,\"miss\",null,1800,0]",
             format!("line 8: {steady}"),

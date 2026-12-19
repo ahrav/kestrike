@@ -45,9 +45,15 @@ fn each_qualified_lane_credits_only_its_rows_passed_by_exact_id() {
             &Value::Integer(selection.len().into()),
             "{job}: {credit:?}"
         );
+        // The credit lists the lane's records in the catalog's order, so both lists are compared
+        // in the order of their ids' bytes.
+        let in_byte_order = |mut ids: Vec<String>| {
+            ids.sort_unstable();
+            ids
+        };
         assert_eq!(
-            words(member(&credit, "obligations")),
-            fixture.obligations(),
+            in_byte_order(words(member(&credit, "obligations"))),
+            in_byte_order(fixture.obligations()),
             "{job}"
         );
         let calls = lane.read("cargo-calls.txt");
