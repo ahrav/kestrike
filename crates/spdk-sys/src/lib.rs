@@ -181,6 +181,13 @@ mod bindings {
 
 pub use bindings::*;
 
+unsafe extern "C" {
+    /// # Safety
+    ///
+    /// The caller must keep `dev` valid for the duration of the call.
+    pub fn spdk_pci_device_is_removed(dev: *mut spdk_pci_device) -> bool;
+}
+
 /// The native build this crate links: the SPDK and bundled DPDK versions
 /// and commits, the digest of the installed headers and the digest of the
 /// generator files, each under its own label. The build checked the header

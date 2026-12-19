@@ -14,7 +14,7 @@ use spdk_sys as sys;
 use super::super::disk::{CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus};
 use super::super::geometry::DeviceRange;
 use super::super::status::DeviceStatus;
-use super::disk::{CanaryError, SpdkDisk, attached};
+use super::disk::{CanaryError, SCRIPTED_DEVICE, SpdkDisk, attached};
 use super::limits::{Limits, NamespaceFacts, completion_cap};
 use super::native::Native;
 use super::statistics::StatisticsFailure;
@@ -52,6 +52,7 @@ pub(crate) enum Call {
     Detach,
     LogPage,
     GetFeature,
+    Requested,
 }
 
 /// One I/O-queue submit as the driver called it: the operation, the namespace, qpair and host pointer it passed, the sector address and count, the callback and its argument, and the result the script answered. A reservation command logs as a non-write with a zero sector range.
@@ -153,6 +154,7 @@ pub(super) struct Script {
     pub(super) finished: VecDeque<usize>,
     /// Answers for the next failure-flag reads; an empty queue answers false.
     pub(super) failed: VecDeque<bool>,
+    pub(super) requested: bool,
     /// Results for the next disconnects; an empty queue answers 0.
     pub(super) disconnect: VecDeque<i32>,
     /// CC and CSTS words for the next register reads; an empty queue reads a disabled controller.
@@ -612,9 +614,17 @@ unsafe impl Native for Scripted {
         })
     }
 
-    unsafe fn pci_ids(ctrlr: *mut sys::spdk_nvme_ctrlr) -> Option<(u16, u16)> {
+    unsafe fn pci_device(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+    ) -> Option<(NonNull<sys::spdk_pci_device>, (u16, u16))> {
         record(Call::Pci, ctrlr.addr());
-        SCRIPT.with_borrow(|script| script.pci)
+        let device = NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_DEVICE))?;
+        SCRIPT.with_borrow(|script| script.pci.map(|ids| (device, ids)))
+    }
+
+    unsafe fn release_requested(device: *mut sys::spdk_pci_device) -> bool {
+        record(Call::Requested, device.addr());
+        SCRIPT.with_borrow(|script| script.requested)
     }
 
     unsafe fn first_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u32 {
@@ -1074,10 +1084,19 @@ fn picks_poll_only_the_io_qpair() {
     }
     let calls = calls();
     assert!(
+        calls.iter().all(|call| matches!(
+            call,
+            Call::Submit | Call::Poll | Call::Failed | Call::Requested
+        )),
+        "{calls:?}"
+    );
+    assert_eq!(
         calls
             .iter()
-            .all(|call| matches!(call, Call::Submit | Call::Poll | Call::Failed)),
-        "{calls:?}"
+            .filter(|&&call| call == Call::Requested)
+            .count(),
+        4 * 64 / super::disk::PICKS_PER_REMOVAL_READ as usize,
+        "the removal-flag reads of 256 picks"
     );
 }
 

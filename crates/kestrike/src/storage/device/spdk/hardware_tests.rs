@@ -86,9 +86,9 @@ use super::super::profile::{PersistenceProfile, UnitSource, completion_is_durabl
 use super::super::torn_write::TornWriteFields;
 use super::disk::SpdkConfig;
 #[cfg(test)]
-use super::disk::{SpdkDisk, StopReport};
+use super::disk::{SpdkDisk, StopReport, attached};
 #[cfg(test)]
-use super::disk_tests::{SCRIPT, Scripted, limits};
+use super::disk_tests::{Call, SCRIPT, Scripted, calls, limits};
 #[cfg(test)]
 use super::native::{Native, Spdk};
 #[cfg(test)]
@@ -2199,6 +2199,123 @@ fn refilling_one_key_past_its_fill_records_and_raw_capacity_publishes_every_fill
         assert!(!timed, "the scripted driver reports no timeout");
         drop(lease);
     }
+}
+
+#[cfg(test)]
+fn written_fill<'s, 'a, N: Native>(
+    storage: &'s Storage<TestPlatform>,
+    volume: &mut SpdkVolume<'s, 'a, '_, N>,
+    key: &[u8; 32],
+    payload: &[u8],
+) -> crate::storage::WritableFill<'s, 'a, TestPlatform> {
+    let mut budget = WorkBudget::new(1 << 16);
+    let attempt = storage
+        .begin_fill(key, crate::storage::CacheVersion(0), 4, &mut budget)
+        .expect("an attempt");
+    let Decision::Admit(admit) = storage.decide_admission(Some(40), Some(payload.len() - 40))
+    else {
+        panic!("an open storage admits the fill");
+    };
+    let mut fill = attempt
+        .reserve_storage(admit, Some(40), Some(payload.len() - 40), 4, &mut budget)
+        .expect("a reservation");
+    let (deadline, mut taken) = (Instant::now() + PATIENCE, 0);
+    let mut out = Vec::with_capacity(8);
+    while !fill.is_ready(volume) {
+        assert!(Instant::now() < deadline, "the fill's writes finished");
+        if let Ok(count) = fill.receive(
+            volume,
+            &payload[taken..],
+            &mut WorkBudget::with_io(0, usize::MAX, usize::MAX),
+        ) {
+            taken += count;
+        }
+        volume.poll_storage(0, &mut out);
+    }
+    fill
+}
+
+#[test]
+fn a_device_request_ends_serving_and_publication_ahead_of_the_controller_s_release() {
+    use super::disk::PICKS_PER_REMOVAL_READ;
+    use crate::storage::{ControllerEvent, FillPublishError, ReadRefusal, Readiness};
+    const ADDRESS: &str = "scripted:device-request-volume";
+    let (env, arena) = (
+        Environment::detached(),
+        arena_on(TestPlatform::heap(4096), 16, 5),
+    );
+    let mut registration = registration_tests::ready(&env, &arena);
+    let storage = heap_storage_on(RAW, 3 * 16384);
+    let mut volume = scripted_volume(&storage, &arena, &mut registration, ADDRESS, |_| {});
+    let mut budget = WorkBudget::new(1 << 16);
+    let published = written_fill(&storage, &mut volume, &[8; 32], &bytes(40 + 16384, 1))
+        .publish(&mut volume, u64::MAX, 4, &mut budget)
+        .expect("premise: the serving volume publishes a record");
+    let written = written_fill(&storage, &mut volume, &[9; 32], &bytes(40 + 16384, 2));
+    assert_eq!(
+        (volume.is_lost(), volume.readiness()),
+        (false, Readiness::Live),
+        "premise: the volume serves"
+    );
+
+    SCRIPT.with_borrow_mut(|script| script.requested = true);
+    let mut out = Vec::with_capacity(8);
+    let mut polls = 0;
+    while !volume.is_lost() {
+        assert!(
+            polls < PICKS_PER_REMOVAL_READ,
+            "the volume reads the loss within one count of picks"
+        );
+        volume.poll_storage(0, &mut out);
+        polls += 1;
+    }
+    assert_eq!(
+        volume.table_mut().driver().controller_event(),
+        Some(ControllerEvent::DeviceRequest),
+        "the driver's event names the request"
+    );
+    assert_eq!(volume.readiness(), Readiness::Withheld);
+    let Err(refused) = volume.read(published, u64::MAX) else {
+        panic!("a lost volume starts no read");
+    };
+    assert_eq!(refused.refusal, ReadRefusal::Lost);
+    drop(refused);
+    assert_eq!(
+        written.publish(&mut volume, u64::MAX, 4, &mut budget).err(),
+        Some(FillPublishError::Lost),
+        "a lost volume publishes no record"
+    );
+    let stop_calls = [Call::Disconnect, Call::Free, Call::Detach];
+    assert!(
+        attached().contains(ADDRESS) && !calls().iter().any(|call| stop_calls.contains(call)),
+        "serving and publication ended with the controller attached and enabled: {:?}",
+        calls()
+    );
+
+    let ended = calls().len();
+    let start = Instant::now();
+    let (_, mut disk) = close_and_release(
+        volume,
+        |_| start.elapsed() < PATIENCE,
+        |volume| {
+            let _ = volume.poll_storage(0, &mut out);
+            out.clear();
+        },
+    );
+    stop(&mut disk);
+    teardown(registration, disk);
+    assert_eq!(
+        calls()[ended..].to_vec(),
+        [
+            Call::Disconnect,
+            Call::Admin,
+            Call::Registers,
+            Call::Free,
+            Call::Detach
+        ],
+        "the stop proves the disable and the detach closes the device"
+    );
+    assert!(!attached().contains(ADDRESS));
 }
 
 /// A table whose commands have ended quiesces as `AllReturned` while its

@@ -76,6 +76,8 @@ pub enum ControllerEvent {
     Abort,
     /// A command completed with status Command Aborted due to SQ Deletion (generic 0x08).
     QueueDelete,
+    /// The kernel asked the process to release the controller's device.
+    DeviceRequest,
 }
 
 impl ControllerEvent {

@@ -62,6 +62,8 @@ use crate::native::{
 #[cfg(any(test, feature = "measure"))]
 const CANARY: CommandToken = CommandToken::from_raw(u64::MAX);
 
+pub(super) const PICKS_PER_REMOVAL_READ: u32 = 64;
+
 /// Controller addresses a driver in this process attached. SPDK hands a
 /// second connect to an attached controller the same controller, so a
 /// second driver would share its queues and reset; attach refuses it.
@@ -237,6 +239,8 @@ pub(crate) const SCRIPTED_CTRLR: usize = 0x1000;
 pub(crate) const SCRIPTED_NS: usize = 0x2000;
 #[cfg(test)]
 pub(crate) const SCRIPTED_QPAIR: usize = 0x3000;
+#[cfg(test)]
+pub(crate) const SCRIPTED_DEVICE: usize = 0x4000;
 
 #[cfg(test)]
 thread_local! {
@@ -296,6 +300,9 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
     ns: NonNull<sys::spdk_nvme_ns>,
     qpair: NonNull<sys::spdk_nvme_qpair>,
+    /// The controller's PCI device, which SPDK keeps allocated until the controller detaches.
+    pci: NonNull<sys::spdk_pci_device>,
+    picks_to_removal_read: u32,
     slots: Option<Slots>,
     limits: Limits,
     reservation_limits: Option<ReservationLimits>,
@@ -951,6 +958,7 @@ struct Configured {
     ns: NonNull<sys::spdk_nvme_ns>,
     limits: Limits,
     qpair: NonNull<sys::spdk_nvme_qpair>,
+    pci: NonNull<sys::spdk_pci_device>,
     slots: Slots,
     facts: AttachFacts,
     acceptance: DeviceAcceptance,
@@ -1047,6 +1055,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             ctrlr,
             ns: configured.ns,
             qpair: configured.qpair,
+            pci: configured.pci,
+            picks_to_removal_read: PICKS_PER_REMOVAL_READ - 1,
             slots: Some(configured.slots),
             limits: configured.limits,
             reservation_limits: reservation_limits.filter(|_| reserves(kind, expected.pci)),
@@ -1110,15 +1120,17 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         use SpdkAttachError::Identity;
         // SAFETY: the controller's identity data and namespace live as long as it stays attached, and no admin completion runs in this block, so nothing writes either structure during the copy.
         // The caller must keep the controller exclusive from `N::first_active_namespace` through `N::namespace`: the walk reads the namespace tree, and `N::namespace` can insert a node for an in-range ID.
-        let (ns, raw) = unsafe {
+        let (ns, raw, pci) = unsafe {
             let data = N::controller_data(ctrlr.as_ptr());
             let identity = data.as_ref().ok_or(Identity(IdentityPart::Controller))?;
-            let pci = N::pci_ids(ctrlr.as_ptr());
+            let device = N::pci_device(ctrlr.as_ptr());
             let ns = active_namespace_handle::<N>(ctrlr, expected.nsid)
                 .ok_or(Identity(IdentityPart::Namespace))?;
-            identity_matches(&identity.sn, &identity.mn, pci, expected).map_err(Identity)?;
+            let ids = device.map(|(_, ids)| ids);
+            identity_matches(&identity.sn, &identity.mn, ids, expected).map_err(Identity)?;
+            let (pci, _) = device.ok_or(Identity(IdentityPart::Pci { read: None }))?;
             let raw = IdentifyRaw::capture(identity, N::namespace_data(ns.as_ptr()), expected.nsid);
-            (ns, raw)
+            (ns, raw, pci)
         };
         let raw = raw.ok_or(SpdkAttachError::Capture)?;
         let reserves = reserves(kind, expected.pci);
@@ -1221,6 +1233,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             ns,
             limits,
             qpair,
+            pci,
             slots,
             facts: attach_facts,
             acceptance,
@@ -1416,6 +1429,8 @@ impl<N: Native> SpdkDisk<'_, N> {
             ctrlr: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_CTRLR)).unwrap(),
             ns: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_NS)).unwrap(),
             qpair: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_QPAIR)).unwrap(),
+            pci: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_DEVICE)).unwrap(),
+            picks_to_removal_read: PICKS_PER_REMOVAL_READ - 1,
             slots: Some(Slots::new(limits.depth)),
             limits,
             reservation_limits: None,
@@ -1676,9 +1691,8 @@ impl<N: Native> SpdkDisk<'_, N> {
         self.failed(ControllerEvent::Reset, None);
     }
 
-    /// `failed` records the first incarnation-ending `event` from a controller or queue failure, a terminal outside a
-    /// healthy poll, or a completion status. A running driver, or one gone without a code, turns gone with `code`, so
-    /// every later submit refuses.
+    /// `failed` records the first incarnation-ending `event`. A running driver, or one gone without a code, turns gone
+    /// with `code`, so the driver refuses every later submit.
     fn failed(&mut self, event: ControllerEvent, code: Option<i32>) {
         self.event.get_or_insert(event);
         match self.state {
@@ -1889,6 +1903,16 @@ impl<N: Native> SpdkDisk<'_, N> {
         });
     }
 
+    #[cold]
+    #[inline(never)]
+    fn read_removal_flag(&mut self) {
+        self.picks_to_removal_read = PICKS_PER_REMOVAL_READ - 1;
+        // SAFETY: While `self.state == State::Running`, the controller remains attached and `self.pci` points to its PCI device.
+        if self.state == State::Running && unsafe { N::release_requested(self.pci.as_ptr()) } {
+            self.failed(ControllerEvent::DeviceRequest, None);
+        }
+    }
+
     /// A staged controller event fails the controller even while its completion awaits delivery.
     fn latch_staged_event(&mut self) {
         if let Some(event) = self.staging().event {
@@ -1896,7 +1920,7 @@ impl<N: Native> SpdkDisk<'_, N> {
         }
     }
 
-    /// The first mid-tenure controller event the driver observed: a failed controller or queue, or a completion with an abort or queue-deletion status. The event ends the incarnation, so the driver refuses every later submit; the owner quiesces it, discards the index and runs the restart sequence again.
+    /// The first mid-tenure [`ControllerEvent`] the driver observed. The event ends the incarnation, so the driver refuses every later submit; the owner quiesces it, discards the index and runs the restart sequence again.
     pub fn controller_event(&self) -> Option<ControllerEvent> {
         self.event
     }
@@ -2159,6 +2183,11 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         self.drained = false;
         if sink.remaining() == 0 || self.state == State::Detached {
             return;
+        }
+        if self.picks_to_removal_read == 0 {
+            self.read_removal_flag();
+        } else {
+            self.picks_to_removal_read -= 1;
         }
         if self.staging().certified() > 0 {
             self.deliver(sink);

@@ -64,6 +64,10 @@ uint32_t spdk_sys_nvme_csts_rdy_mask(void)
 	return csts.raw;
 }
 
+_Static_assert(__builtin_types_compatible_p(__typeof__(spdk_pci_device_is_removed),
+					    bool(struct spdk_pci_device *)),
+	       "src/lib.rs declares spdk_pci_device_is_removed as bool(struct spdk_pci_device *)");
+
 #include "layout.inc"
 
 const struct spdk_sys_layout *spdk_sys_layout_table(size_t *count)

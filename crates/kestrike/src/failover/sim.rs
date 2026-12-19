@@ -2449,7 +2449,7 @@ fn mid_tenure_controller_event_reruns_restart() {
             "{event:?}: the index was discarded"
         );
         let expected_held: &[u32] = match event {
-            ControllerEvent::Reset => &[6, 8],
+            ControllerEvent::Reset | ControllerEvent::DeviceRequest => &[6, 8],
             ControllerEvent::Abort | ControllerEvent::QueueDelete => &[6],
         };
         assert_eq!(

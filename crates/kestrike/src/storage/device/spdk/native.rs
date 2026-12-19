@@ -5,6 +5,7 @@
 //! connect takes.
 
 use std::ffi::c_void;
+use std::ptr::NonNull;
 
 use spdk_sys as sys;
 
@@ -103,13 +104,22 @@ pub unsafe trait Native {
     unsafe fn controller_data(ctrlr: *mut sys::spdk_nvme_ctrlr)
     -> *const sys::spdk_nvme_ctrlr_data;
 
-    /// The PCI vendor and device IDs of `spdk_nvme_ctrlr_get_pci_device`'s
-    /// device, or `None` when the controller reports no PCI device.
+    /// The device of `spdk_nvme_ctrlr_get_pci_device` with its PCI vendor and device IDs, or `None` when the
+    /// controller reports no PCI device.
     ///
     /// # Safety
     ///
     /// The caller meets the named SPDK functions' requirements.
-    unsafe fn pci_ids(ctrlr: *mut sys::spdk_nvme_ctrlr) -> Option<(u16, u16)>;
+    unsafe fn pci_device(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+    ) -> Option<(NonNull<sys::spdk_pci_device>, (u16, u16))>;
+
+    /// `spdk_pci_device_is_removed`.
+    ///
+    /// # Safety
+    ///
+    /// `device` is the device [`pci_device`](Self::pci_device) returned for a controller that has not detached.
+    unsafe fn release_requested(device: *mut sys::spdk_pci_device) -> bool;
 
     /// `spdk_nvme_ctrlr_get_first_active_ns`.
     ///
@@ -385,17 +395,24 @@ unsafe impl Native for Spdk {
         unsafe { sys::spdk_nvme_ctrlr_get_data(ctrlr) }
     }
 
-    unsafe fn pci_ids(ctrlr: *mut sys::spdk_nvme_ctrlr) -> Option<(u16, u16)> {
+    unsafe fn pci_device(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+    ) -> Option<(NonNull<sys::spdk_pci_device>, (u16, u16))> {
         // SAFETY: the caller meets the SPDK functions' requirements, and the device is read only when SPDK returned one.
         unsafe {
-            let device = sys::spdk_nvme_ctrlr_get_pci_device(ctrlr);
-            (!device.is_null()).then(|| {
-                (
-                    sys::spdk_pci_device_get_vendor_id(device),
-                    sys::spdk_pci_device_get_device_id(device),
-                )
-            })
+            let device = NonNull::new(sys::spdk_nvme_ctrlr_get_pci_device(ctrlr))?;
+            let ids = (
+                sys::spdk_pci_device_get_vendor_id(device.as_ptr()),
+                sys::spdk_pci_device_get_device_id(device.as_ptr()),
+            );
+            Some((device, ids))
         }
+    }
+
+    #[inline(always)]
+    unsafe fn release_requested(device: *mut sys::spdk_pci_device) -> bool {
+        // SAFETY: the caller supplies the `device` that `pci_device` returned for a still-attached controller.
+        unsafe { sys::spdk_pci_device_is_removed(device) }
     }
 
     unsafe fn first_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u32 {
