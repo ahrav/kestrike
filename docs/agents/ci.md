@@ -245,19 +245,14 @@ Pull requests and pushes to `main` run, in dependency order:
    none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
-   target directory holds none. The steps have deadlines of 8, 15, 13, 11,
-   12, 15, 18 and 18
+   target directory holds none. The steps have deadlines of 9, 14, 12, 11,
+   11, 15, 19 and 18
    minutes and write `build-worker.txt`, `build-net.txt`,
    `build-failover.txt`, `build-storage.txt`, `build-cell.txt`, `build-library.txt`,
    `build-tools-library.txt` and
-   `build.txt` in the evidence. `build-storage`'s 11 minutes are twice
-   the 325 s that step took behind the steps ahead of it in one target
-   directory, rounded up to whole minutes, the 13, 12 and 15 minutes of
-   `build-failover`, `build-cell` and `build-library` are twice their 383,
-   349 and 421 s of the run of 2026-12-19 below, rounded up, and
-   the 18 minutes of each of
-   `build-tools-library` and `build` are twice the
-   534 and 530 s of the run of 2026-12-11 below, rounded up; the lane's
+   `build.txt` in the evidence. Each deadline is the least whole minute
+   that holds 1.8 times the step's build in the second run of 2026-12-19
+   below; the lane's
    deadlines sum to
    298 minutes, and the workflow's step holds 303 and the job 323. The two listings behind them name
    the same selection, so Cargo compiles no crate in them.

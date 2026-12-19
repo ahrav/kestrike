@@ -1159,7 +1159,7 @@ of `cell_unit` reads `cell_unit::storage::`. The 22 ignored commands of
 those trees build in both the library's test executable, which a cell and
 its recipe run, and `cell_unit`, where the trees' cases start them in a
 child of their own executable. The workspace lane builds the target in its
-step `build-cell`, with a deadline of 12 minutes.
+step `build-cell`, with a deadline of 11 minutes.
 
 After a change to `KNOWN` or to a history a row pins, also run the
 protocol contract case. It compiles only under its own cfg, so build it in
