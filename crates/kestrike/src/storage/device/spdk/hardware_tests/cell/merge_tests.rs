@@ -1439,6 +1439,32 @@ fn a_run_directory_given_through_a_link_under_another_spelling_is_a_usage_refusa
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
 }
 
+/// A unit's samples file whose get ended `mismatched` is read with that row among its phase's rows and outside its hit bytes, as the same get written `error` is. A fill that reads `mismatched` is no row of the form.
+#[test]
+fn a_get_that_ended_mismatched_is_a_row_of_a_unit_s_samples_and_a_fill_that_did_is_none() {
+    let golden = parts(SAMPLES, &header()).unwrap();
+    let hit = "[7000000,7000004,7000284,\"get\",0,1048576,\"hit\"]\n";
+    assert_eq!(SAMPLES.matches(hit).count(), 1);
+    let written = |word: &str| SAMPLES.replacen(hit, &hit.replace("\"hit\"", word), 1);
+    let figures = |parts: &[Part]| -> Vec<(u64, u64, u64)> {
+        let figures = parts.iter();
+        figures
+            .map(|part| (part.rows, part.hit_bytes, part.fill_bytes))
+            .collect()
+    };
+    let mut less = figures(&golden);
+    less[1].1 -= 1_048_576;
+    for word in ["\"mismatched\"", "\"error\""] {
+        let read = parts(&written(word), &header()).unwrap();
+        assert_eq!(figures(&read), less, "{word}");
+    }
+    let fill = "[6333333,6333627,6334517,\"fill\",8,1048576,\"acked\"]\n";
+    assert_eq!(SAMPLES.matches(fill).count(), 1);
+    let filled = SAMPLES.replacen(fill, &fill.replace("\"acked\"", "\"mismatched\""), 1);
+    let unread = "the samples file holds no whole steady in its place".to_owned();
+    assert_eq!(parts(&filled, &header()).map(drop), Err(unread));
+}
+
 #[test]
 fn a_samples_line_of_4096_bytes_is_read_and_one_of_4097_bytes_is_refused() {
     let rest = &SAMPLES[SAMPLES.find('\n').unwrap()..];

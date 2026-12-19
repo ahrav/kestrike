@@ -67,6 +67,22 @@ struct Script {
 }
 thread_local! { static SCRIPT: RefCell<Option<Script>> = const { RefCell::new(None) }; }
 struct Installed;
+impl Installed {
+    /// Installs a script that answers this thread's draws with `pending`, in
+    /// order, and returns the guard whose drop removes it. The thread must
+    /// hold no script.
+    fn script(pending: impl Into<VecDeque<Answer>>) -> Self {
+        SCRIPT.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            assert!(slot.is_none(), "the thread holds a script");
+            *slot = Some(Script {
+                pending: pending.into(),
+                reached: vec![],
+            });
+        });
+        Self
+    }
+}
 impl Drop for Installed {
     fn drop(&mut self) {
         SCRIPT.with(|slot| *slot.borrow_mut() = None);
@@ -115,6 +131,22 @@ fn delivered(answer: &Answer) -> (isize, i32) {
         answer.result
     };
     (result, libc::EBUSY)
+}
+/// Runs `run` with a script on this thread that answers each draw with a
+/// complete fill of `fill`, and returns `run`'s value beside the number of
+/// draws `run` made. A case of another module counts a path's draws through
+/// it. The script holds eight answers, and a ninth draw panics as an
+/// exhausted script does.
+pub(crate) fn counted<T>(fill: [u8; 16], run: impl FnOnce() -> T) -> (T, usize) {
+    let answer = Answer {
+        result: 16,
+        errno: libc::EBUSY,
+        prefix: fill.to_vec(),
+    };
+    let _installed = Installed::script(vec![answer; 8]);
+    let value = run();
+    let draws = SCRIPT.with(|slot| slot.borrow().as_ref().unwrap().reached.len());
+    (value, draws)
 }
 fn run(name: &str) {
     let begun = Instant::now();
@@ -197,14 +229,7 @@ fn run(name: &str) {
         errno: 0,
         prefix: vec![0xff; 16],
     });
-    SCRIPT.with(|slot| {
-        assert!(slot.borrow().is_none());
-        *slot.borrow_mut() = Some(Script {
-            pending: answers.into(),
-            reached: vec![],
-        });
-    });
-    let _installed = Installed;
+    let _installed = Installed::script(answers);
     let observed = boot_nonce();
     SCRIPT.with(|slot| {
         let slot = slot.borrow();
@@ -244,17 +269,11 @@ fn run(name: &str) {
     );
 }
 fn exhausted() {
-    SCRIPT.with(|slot| {
-        *slot.borrow_mut() = Some(Script {
-            pending: VecDeque::from([Answer {
-                result: -1,
-                errno: libc::EINTR,
-                prefix: vec![9; 5],
-            }]),
-            reached: vec![],
-        })
-    });
-    let _installed = Installed;
+    let _installed = Installed::script([Answer {
+        result: -1,
+        errno: libc::EINTR,
+        prefix: vec![9; 5],
+    }]);
     let panic = std::panic::catch_unwind(boot_nonce).unwrap_err();
     let text = panic
         .downcast_ref::<String>()

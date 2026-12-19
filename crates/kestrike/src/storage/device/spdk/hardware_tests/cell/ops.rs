@@ -22,6 +22,7 @@ pub(crate) enum Op {
     Invalidate,
 }
 
+/// `Mismatched` ends a get whose read handed off a chunk that differs from the pattern or more bytes than its class holds, or completed with another key, version, split or length. `Error` ends any other operation that did not complete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Hit,
@@ -29,6 +30,7 @@ pub(crate) enum Outcome {
     Acked,
     Refused,
     Error,
+    Mismatched,
 }
 
 impl Op {
@@ -49,6 +51,7 @@ impl Outcome {
             Self::Acked => "acked",
             Self::Refused => "refused",
             Self::Error => "error",
+            Self::Mismatched => "mismatched",
         }
     }
 }
@@ -261,7 +264,7 @@ impl Reading {
     }
 }
 
-/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
+/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled while the volume is live and its metadata is open, and once the volume is lost, its readiness leaves `Live` or the metadata ends, each pending fill and invalidation reads `Error`. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key. A `Done` of any status behind a chunk that differs from the pattern, or behind more bytes than the requested class holds, reads `Mismatched`, as does a `Done { Complete }` with another key, version, split or length. Every other `Done` reads `Error`. `start` passes a get to `Volume::read` and asks for up to `read_ahead` grants in the same call.
 pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     rig: &'t mut R,
     storage: &'s Storage<TestPlatform>,
@@ -618,25 +621,29 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 }
 
+/// `judge` returns `Mismatched` for a chunk mismatch or a byte count above `metadata + body`, even on a failed read. When `reading.pattern` is `Some`, a `Hit` also requires its version to match `identity.version`.
 fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
+    let Class { metadata, body } = reading.class;
+    if !reading.matched || reading.seen > metadata + body {
+        return Outcome::Mismatched;
+    }
     let Some(info) = info.filter(|_| status == ReadStatus::Complete) else {
         return Outcome::Error;
     };
     let identity = info.identity();
     let version =
         (reading.pattern.as_ref()).is_none_or(|(version, _)| *version == identity.version);
-    let Class { metadata, body } = reading.class;
     let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
-    let whole = reading.matched && split && reading.seen == metadata + body;
+    let whole = split && reading.seen == metadata + body;
     if identity.key == key_bytes(reading.key) && version && whole {
         Outcome::Hit
     } else {
-        Outcome::Error
+        Outcome::Mismatched
     }
 }
 
 fn journaled(storage: &Storage<TestPlatform>) -> Option<bool> {
-    let capture = storage.pool().capture_membership_lock().ok()?;
+    let capture = super::binding::membership(storage).ok()?;
     Some(capture.suffix.is_open())
 }
 

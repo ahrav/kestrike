@@ -349,7 +349,7 @@ fn row(line: &str) -> Option<(&str, &str, u64)> {
         .try_for_each(|field| number(field).map(drop))?;
     let (op, outcome, bytes) = (quoted(op)?, quoted(outcome)?, number(bytes)?);
     let known = match op {
-        "get" => matches!(outcome, "hit" | "miss" | "refused" | "error"),
+        "get" => matches!(outcome, "hit" | "miss" | "refused" | "error" | "mismatched"),
         "fill" => matches!(outcome, "acked" | "refused" | "error"),
         _ => false,
     };

@@ -221,6 +221,21 @@ pub(crate) fn area(
     Area::new(profile, units, facts.block_write)
 }
 
+/// The authority a cold open attaches under, which carries `layout` to the attach in a tree whose attach binds a layout.
+pub(crate) fn cold_authority(
+    authority: crate::storage::ServingAuthority,
+    layout: crate::failover::records::Layout,
+) -> crate::storage::ServingAuthority {
+    authority.laid_out(layout)
+}
+
+/// One try at the capture mutex for a membership change, with a poisoned mutex settled.
+pub(crate) fn membership(
+    storage: &Storage<TestPlatform>,
+) -> Result<MutexGuard<'_, crate::storage::recovery::Capture>, crate::storage::GateError> {
+    storage.pool().capture_membership_guard()
+}
+
 pub(crate) fn joined(volume: &mut crate::storage::VolumeConfig, join: u32) -> Result<(), String> {
     volume.write_join = join;
     Ok(())
@@ -337,10 +352,15 @@ mod verdict_tests {
     }
 }
 
-macro_rules! forward_reach_and_loss {
+/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_single_reach!`.
+macro_rules! forward_single_reach {
     () => {
         fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
             self.disk.single_reach()
+        }
+
+        fn drained(&self) -> bool {
+            self.disk.drained()
         }
 
         fn lost(&self) -> bool {
@@ -352,117 +372,9 @@ macro_rules! forward_reach_and_loss {
         }
     };
 }
-pub(crate) use forward_reach_and_loss;
+pub(crate) use forward_single_reach;
 
-mod reach_tests {
-    use super::super::cap::Capped;
-    use crate::storage::volume_fixture::{attached, config_for};
-    use crate::storage::{Disk, IO_UNIT, gate_fixture};
-
-    #[test]
-    fn the_capped_driver_returns_the_single_reach_statement_of_the_inner_driver() {
-        let (disk, control) = attached(config_for(7));
-        let cap = disk.geometry().capacity - IO_UNIT as u64;
-        let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
-        assert!(capped.single_reach().is_none());
-        control.state_single_reach(
-            gate_fixture::own(),
-            crate::failover::records::Reach::Instance,
-        );
-        let reach = capped.single_reach().map(|reach| reach.own());
-        assert_eq!(reach, Some(gate_fixture::own()));
-    }
-}
-
-mod loss_tests {
-    use super::super::cap::Capped;
-    use super::super::ops::{Op, Outcome};
-    use super::super::owner::{Opened, Shape, Storages, open, stop};
-    use super::super::owner_tests::{KEYS, Scratch, all, clean_stop, drive, shape};
-    use super::super::shape::Record;
-    use super::super::sim::Sim;
-    use super::super::state;
-    use crate::storage::device::sim::Captured;
-    use crate::storage::owner_fixture::TestPlatform;
-    use crate::storage::volume_fixture::{attached, config_for};
-    use crate::storage::{Classification, Disk, IO_UNIT, Operation};
-
-    #[test]
-    fn the_capped_driver_reports_the_loss_the_inner_driver_latched_and_shares_its_loss_word() {
-        let (disk, control) = attached(config_for(7));
-        let cap = disk.geometry().capacity - IO_UNIT as u64;
-        let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
-        let word = capped.loss_word().expect("the inner driver's loss word");
-        assert!(!capped.lost() && !word.is_lost());
-        control.set_gone();
-        assert!(capped.lost() && word.is_lost());
-    }
-
-    #[test]
-    fn a_clean_stop_whose_last_run_lands_in_the_pick_that_latches_the_loss_leaves_no_owner_file() {
-        let text = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1,"write_join":16384}"#;
-        let record = Record::parse(text.as_bytes()).unwrap();
-        let shape = Shape {
-            record: Some(record),
-            ..shape()
-        };
-        let scratch = Scratch::new();
-        let dir = scratch.path();
-        let arena = shape.arena(TestPlatform::heap(4096));
-        let mut rig = Sim::new(&arena, shape.bytes);
-        let storages = Storages::default();
-        let (first, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
-        assert_eq!(first.open, Opened::Cold, "{first:?}");
-        let mut tenure = tenure.unwrap();
-        let filled = drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
-        assert_eq!(filled, vec![Outcome::Acked; KEYS as usize]);
-        let run = tenure.volume().checkpoint_run() * IO_UNIT as u32;
-        let control = rig.control().unwrap().clone();
-        control.clear_capture();
-        control.latch_gone_at_pick();
-        let stopped = clean_stop(&mut rig, tenure);
-        let prefix = shape.layout().unwrap().units * IO_UNIT as u64;
-        let capture = control.capture();
-        let mut writes = capture.events.iter().filter_map(|event| match event {
-            Captured::Submitted {
-                token,
-                operation: Operation::Write,
-                device,
-                ..
-            } if device.start() < prefix => Some((*token, device.byte_len())),
-            _ => None,
-        });
-        let (token, len) = writes.next().expect("the stop's checkpoint-unit write");
-        assert_eq!(writes.next(), None, "premise: the stop submits one write");
-        assert!(len < run, "premise: the stage's units end the run: {len}");
-        let delivered = capture.events.iter().find_map(|event| match event {
-            Captured::Delivered { token: at, status } if *at == token => Some(*status),
-            _ => None,
-        });
-        assert_eq!(
-            delivered.map(|status| status.classify(len)),
-            Some(Classification::Success),
-            "premise: the device delivers the write's success"
-        );
-        assert!(control.gone(), "premise: that pick latches the loss");
-        assert_eq!(
-            state::read(dir, state::OWNER).unwrap(),
-            None,
-            "a run whose success lands with the device lost publishes no owner file"
-        );
-        assert_eq!(state::read(dir, state::SCOPE).unwrap(), None);
-        let cut = stopped.unwrap_err();
-        let failed = format!(
-            "checkpoint-unit Some(Failed {{ slot: 0, unit: 0, count: {} }})",
-            len / IO_UNIT as u32
-        );
-        assert_eq!(cut.what, failed);
-        let storages = Storages::default();
-        let (second, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
-        assert_eq!(second.open, Opened::Cold, "{second:?}");
-        stop(&mut rig, tenure.unwrap()).unwrap();
-    }
-}
+mod forward_tests;
 
 macro_rules! refusal_cases {
     ($($case:item)*) => {
@@ -880,8 +792,8 @@ fn mappings_serial(
     }
 }
 
-/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
-/// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.
+/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state`, and `Err` for a record whose stored boot ID fails `boot_id` or whose stored instance ID fails `instance_id`.
+/// It returns `Ok(Some(serial))` for a format 4 record that `standing` admits or a valid format 3 record, and `Err` for every other record.
 pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, |mappings| {
         if !boot_id(&mappings.boot) {
@@ -894,7 +806,7 @@ pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
     })
 }
 
-/// `exercised` returns the serial of a format 4 record that `volume_alone` admits under a stored boot ID `boot_id` accepts. A record of kind `ebs` or `hdd` holds the serial of its volume ID. A record of kind `nvme` holds a serial of the form `bind::is_serial` accepts, the one an entry of that kind takes its stated serial in, under any cache name.
+/// `exercised` returns `Err` if the stored boot ID fails `boot_id` or the stored instance ID fails `instance_id`. When both IDs pass, `exercised` returns the serial of a format 4 record that `volume_alone` admits. An `ebs` or `hdd` record holds the serial of its volume ID. For any cache name, an `nvme` record holds its stated serial in the form `bind::is_serial` accepts.
 fn exercised(mappings: &Mappings) -> Result<String, String> {
     if !boot_id(&mappings.boot) {
         return Err("the mappings record: a stored boot ID that is empty or malformed".to_owned());

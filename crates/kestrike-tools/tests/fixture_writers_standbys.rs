@@ -9,7 +9,8 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::quint_check::{standbys, verify_fixtures};
 
-use crate::fixture_writers::{Scratch, run, top, write_script};
+use crate::fixture_writers::{run, top, write_script};
+use crate::paths::tests::Scratch;
 
 const TOOL: &str = "standbys_fixtures";
 static RECORD: LazyLock<Value> = LazyLock::new(|| {
@@ -60,9 +61,11 @@ fn write(quint: &OsStr, output: &Path, jobs: &str) -> std::process::Output {
     )
 }
 
+/// With an empty `PATH`, the writer resolves a bare `q` relative to the job's trace directory.
 #[test]
 fn empty_path_refuses_a_bare_quint_even_when_the_working_directory_has_it() {
-    let scratch = Scratch::new();
+    const FIRST: &str = "run_capRefusesSecond";
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     write_script(
         &scratch.0.join("q"),
@@ -87,11 +90,28 @@ fn empty_path_refuses_a_bare_quint_even_when_the_working_directory_has_it() {
         .unwrap();
     assert_eq!(refused.status.code(), Some(1));
     assert!(refused.stdout.is_empty());
-    assert_eq!(
-        refused.stderr,
-        b"standbys_fixtures: q: no executable of that name on PATH\n"
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    let start = format!("standbys_fixtures: {FIRST}: Quint did not start: ");
+    assert!(stderr.starts_with(&start), "{stderr}");
+    assert!(
+        !stderr.contains("ran-local-q"),
+        "the writer's own q ran: {stderr}"
     );
-    assert!(!output.try_exists().unwrap());
+    assert!(
+        !output.join(format!("{FIRST}.itf.json")).exists(),
+        "the writer published a trace"
+    );
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            stderr,
+            format!("{start}No such file or directory (os error 2)\n")
+        );
+        let entries: Vec<_> = fs::read_dir(&output)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, [FIRST]);
+    }
 }
 
 const STAND_IN: &str = r#"#!/bin/sh
@@ -106,7 +126,7 @@ cat "$root/$name.reply" > quint.itf.json
 
 #[test]
 fn every_recorded_standbys_call_places_the_exact_trace_and_binds_it() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let output = scratch.0.join("out");
     let stub = scratch.0.join("stub");
     let traces = list(field(&RECORD, "traces"));
@@ -225,7 +245,7 @@ fn recorded_standbys_refusals_keep_the_exit_and_leave_top_level_traces_intact() 
         if name == "equal" {
             continue;
         }
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let stub = scratch.0.join("stub");
         let output = scratch.0.join("out");
         fs::create_dir(&output).unwrap();
@@ -307,7 +327,7 @@ fn recorded_standbys_refusals_keep_the_exit_and_leave_top_level_traces_intact() 
             .replace(output.to_str().unwrap(), "{out}");
         let recorded = text(field(row, "stderr"));
         let expected = match name {
-            "missing-path" => {
+            "missing-path" | "missing-name" => {
                 "standbys_fixtures: run_capRefusesSecond: Quint did not start: No such file or directory"
             }
             "taken-directory" => "standbys_fixtures: {out}/run_capRefusesSecond: File exists",
@@ -316,6 +336,9 @@ fn recorded_standbys_refusals_keep_the_exit_and_leave_top_level_traces_intact() 
                 "standbys_fixtures: run_capRefusesSecond: Quint wrote no readable trace: No such file or directory"
             }
             "nonzero" => "standbys_fixtures: run_capRefusesSecond: Quint ended with exit status: 4",
+            "timeout" if cfg!(target_os = "linux") => {
+                "standbys_fixtures: run_capRefusesSecond: Quint ran past 1 seconds; its process group was stopped"
+            }
             "timeout" => {
                 "standbys_fixtures: run_capRefusesSecond: Quint ran past 1 seconds and was sent SIGKILL"
             }
@@ -355,7 +378,7 @@ fn recorded_standbys_refusals_keep_the_exit_and_leave_top_level_traces_intact() 
 
 #[test]
 fn equal_state_sequences_with_reordered_keys_refuse_the_batch() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let stub = scratch.0.join("stub");
     let output = scratch.0.join("out");
     fs::create_dir(&output).unwrap();
@@ -444,7 +467,7 @@ fn the_standbys_fixture_declaration_refuses_the_recorded_binding_defects() {
             panic!("bad binding row")
         };
         let name = text(name);
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("test");
         let directory = scratch.0.join(declaration.directory());
         fs::create_dir_all(&directory).unwrap();
         let source = scratch.0.join("quint");
@@ -501,7 +524,7 @@ fn the_standbys_fixture_declaration_refuses_the_recorded_binding_defects() {
 }
 #[test]
 fn a_later_failed_job_leaves_the_successful_jobs_unpublished() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("test");
     let stub = scratch.0.join("stub");
     let output = scratch.0.join("out");
     fs::create_dir(&output).unwrap();

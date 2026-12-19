@@ -66,6 +66,7 @@
 //! drivers.
 
 mod hit_gate;
+mod raw_wire;
 
 use std::cell::RefCell;
 use std::net::Ipv4Addr;

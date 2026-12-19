@@ -219,6 +219,22 @@ pub(crate) fn area(
     Area::new(profile, units)
 }
 
+/// The authority a cold open attaches under, which carries `layout` to the attach in a tree whose attach binds a layout.
+pub(crate) fn cold_authority(
+    authority: crate::storage::ServingAuthority,
+    layout: crate::failover::records::Layout,
+) -> crate::storage::ServingAuthority {
+    let _ = layout;
+    authority
+}
+
+/// One try at the capture mutex for a membership change, with a poisoned mutex settled.
+pub(crate) fn membership(
+    storage: &Storage<TestPlatform>,
+) -> Result<MutexGuard<'_, crate::storage::recovery::Capture>, crate::storage::GateError> {
+    storage.pool().capture_membership_lock()
+}
+
 pub(crate) fn joined(volume: &mut crate::storage::VolumeConfig, join: u32) -> Result<(), String> {
     let _ = volume;
     match join {
@@ -259,10 +275,10 @@ pub(crate) fn payload_written(report: &crate::storage::VolumeReport) -> (u64, u6
     (report.writes_submitted, report.writes_submitted)
 }
 
-macro_rules! forward_reach_and_loss {
+macro_rules! forward_single_reach {
     () => {};
 }
-pub(crate) use forward_reach_and_loss;
+pub(crate) use forward_single_reach;
 
 macro_rules! refusal_cases {
     ($($case:item)*) => {};

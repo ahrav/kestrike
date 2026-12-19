@@ -207,11 +207,15 @@ fn the_asan_lane_credits_the_qualified_domain_from_its_envelope_and_controls() {
     let (lane, credit) = run(&fx, Case::Pass);
     success(&lane);
     refusal_codes(&credit, &[], "ASan pass");
+    // The credit lists the lane's records in the catalog's order; the lane's two ids are compared
+    // in the order of their bytes.
+    let mut credited = strings(member(&credit, "obligations"));
+    credited.sort_unstable();
     assert_eq!(
-        strings(member(&credit, "obligations")),
+        credited,
         [
-            "mc-log-capture-lifetime",
-            "dpdk-chain-judges-refuse-changed-custody"
+            "dpdk-chain-judges-refuse-changed-custody",
+            "mc-log-capture-lifetime"
         ]
     );
     let receipt = parsed(&fx.lane.read("evidence/receipt.json"));

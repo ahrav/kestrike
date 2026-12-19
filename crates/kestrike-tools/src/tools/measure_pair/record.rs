@@ -52,7 +52,10 @@ use crate::measure::samples::Outcome;
 use crate::measure::tape::quoted;
 use crate::measure::workload::Workload;
 
-/// Each outcome with the word a samples row writes for it, in the order of `outcomes`.
+/// Each outcome that a row of a driver's file or of the hit gate's file reads, with the word the
+/// row writes for it, in the order of `outcomes`. Neither file holds a `mismatched` row: a driver
+/// that reads other bytes than a key's content stops with its `failed` line, and the hit gate's
+/// cell gives a GET the stratum `hit` behind its own comparison of the returned bytes.
 const OUTCOMES: [(Outcome, &str); 5] = [
     (Outcome::Hit, "hit"),
     (Outcome::Miss, "miss"),
