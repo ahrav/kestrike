@@ -1017,6 +1017,100 @@ fn a_run_whose_lines_were_not_delivered_reads_judged_cut() {
     }
 }
 
+/// Each recovery figure of the record is a whole count of microseconds from 0 to 2^32 seconds: the whole microseconds nearest to it, over 10^6, give back the stated number. The measure case states a figure of at most six places behind its point, or a whole number, and each such figure passes and is restated: six places, a whole number of seconds, six places directly below 2^32, the bound itself as the record states it, and one microsecond, which the record's writer states with an exponent. A figure of more places is refused, where its nearest microsecond would restate a first hit of 1 ms from a figure below it or a refill of 2 s from one below it. The refusal holds for both figures, at exit 1 as at exit 0, and beside a flag of false or null, where the figure is not restated at all. The entries of `restart` and `refill` state a length that covers each figure here.
+#[test]
+fn a_recovery_figure_that_is_no_whole_count_of_microseconds_is_refused() {
+    let source = include_str!("judged.rs");
+    let usage = "Exit 1 as well, at every exit and whatever seen states, for a record whose first_recovered_hit or refill_time\nis a number that is no time from 0 to 4294967296 seconds, the most the measure case states, or is no whole\ncount of microseconds: the measure case states a figure of at most six places behind its point, and a figure\nof more places would be rounded into the next millisecond of first_hit_ms or the next second of refill_s.";
+    assert_eq!(source.matches(usage).count(), 1, "the usage text");
+
+    let whole = whole();
+    let covered = |record: &mut Value| {
+        for at in [3, 4] {
+            record["spans"][at]["length_us"] = u64::MAX.into();
+        }
+    };
+    let figures = |first: Value, refill: Value| {
+        let mut record = whole.clone();
+        (record["first_recovered_hit"], record["refill_time"]) = (first, refill);
+        covered(&mut record);
+        let read = |result: Value| (result["first_hit_ms"].clone(), result["refill_s"].clone());
+        resulted(&record.to_string(), ("made-run-1", 1), "made").map(read)
+    };
+    let most = relay::MOST_S;
+    assert_eq!(most, 1 << 32, "the relay's bound");
+    let below = 4_294_967_295.999_999_f64;
+    assert_eq!(
+        figures(json!(0.123456), json!(7)),
+        Ok((json!(123), json!(7.0))),
+        "six places, and a whole number of seconds"
+    );
+    assert_eq!(
+        figures(json!(below), json!(most)),
+        Ok((json!(4_294_967_295_999_u64), json!(4_294_967_296.0))),
+        "six places directly below the bound, and the bound"
+    );
+    assert_eq!(
+        figures(json!(most), json!(below)),
+        Ok((json!(4_294_967_296_000_u64), json!(below))),
+        "the bound, and six places directly below it"
+    );
+    assert_eq!(json!(0.000001).to_string(), "1e-6", "the writer's form");
+    assert_eq!(
+        figures(json!(0.000001), json!(0.000001)),
+        Ok((json!(0), json!(0.000001))),
+        "one microsecond"
+    );
+
+    let uncounted = |member: &str| {
+        Err(format!(
+            "the record's {member} is no whole count of microseconds"
+        ))
+    };
+    let stands = || whole["refill_time"].clone();
+    for (first, what) in [
+        (0.123_456_7, "seven places"),
+        (
+            0.000_999_6,
+            "a figure below the millisecond it would restate",
+        ),
+        (60.250_999_4, "a figure a hair above the record's"),
+    ] {
+        let read = figures(json!(first), stands());
+        assert_eq!(read, uncounted("first_recovered_hit"), "{what}");
+    }
+    let read = figures(whole["first_recovered_hit"].clone(), json!(1.999_999_6));
+    assert_eq!(read, uncounted("refill_time"), "a refill below its 2 s");
+    let above = figures(json!(4_294_967_296.000_001_f64), stands());
+    let untimed = "the record's first_recovered_hit is no time in seconds";
+    assert_eq!(above, Err(untimed.to_owned()), "above the bound");
+
+    let dir = holding();
+    let state = dir.path();
+    let unseen = |refill: f64, flag: Value| {
+        figured(state, &|record| {
+            unlisted(record, "made.refill-time");
+            record["refill_time"] = refill.into();
+            record["seen"]["refill_time"] = flag.clone();
+        })
+    };
+    for flag in [json!(false), Value::Null] {
+        let reads = (0, Some((json!(60250), Value::Null)));
+        assert_eq!(unseen(1.999_999, flag.clone()), reads, "six places, {flag}");
+        assert_eq!(unseen(1.999_999_6, flag.clone()), (1, None), "{flag}");
+    }
+    let ended = |first: f64| {
+        figured(state, &|record| {
+            record["exit"] = 1.into();
+            record["undelivered"] = "BrokenPipe".into();
+            record["first_recovered_hit"] = first.into();
+        })
+    };
+    let unstated = (0, Some((Value::Null, Value::Null)));
+    assert_eq!(ended(0.123_456), unstated, "exit 1: six places");
+    assert_eq!(ended(0.123_456_7), (1, None), "exit 1: seven places");
+}
+
 /// The two figures are the record's seconds to the nearest microsecond: the first recovered hit in whole milliseconds, rounded down, and the refill time in seconds. A figure whose product with a thousand falls a hair short in binary still reads its millisecond. The first hit is printed only where the record states its event as seen: a record that states it as not seen, or as null, prints null beside the figure its own member reads. A record states the hit as not seen only beside a figure of whole seconds, 1 or more, as the relay states it where the figure equals the restart span: the flag false is refused beside the whole record's 60.250999 s, beside a fraction, beside 0 and beside null.
 #[test]
 fn the_figures_are_the_record_s_seconds_as_whole_milliseconds_and_as_seconds() {
