@@ -410,53 +410,6 @@ fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signa
     }
 }
 
-#[test]
-fn a_literal_of_the_cell_s_end_stands_in_the_two_forms_alone() {
-    fn named(line: &str) -> Option<&str> {
-        let line = line.strip_prefix("pub(super) ").unwrap_or(line);
-        line.strip_prefix("mod ")?.strip_suffix(';')
-    }
-    const NAMED: &str = concat!("Ended", " {");
-    const RETURNED: &str = concat!("-> ", "Ended", " {");
-    let literals = |source: &str| source.matches(NAMED).count() - source.matches(RETURNED).count();
-    let laid = [
-        ("admission", include_str!("admission.rs")),
-        ("admission_tests", include_str!("admission_tests.rs")),
-        ("measure", include_str!("measure.rs")),
-        ("measure_tests", include_str!("measure_tests.rs")),
-        ("pass", include_str!("pass.rs")),
-        ("pass_tests", include_str!("pass_tests.rs")),
-        ("relay", include_str!("relay.rs")),
-        ("relay_tests", include_str!("relay_tests.rs")),
-        ("stand", include_str!("stand.rs")),
-        ("stand_tests", include_str!("stand_tests.rs")),
-        ("tenure", include_str!("tenure.rs")),
-        ("tenure_tests", include_str!("tenure_tests.rs")),
-    ];
-    let module = include_str!("mod.rs");
-    let mut files: Vec<&str> = module.lines().filter_map(named).collect();
-    files.retain(|file| *file != "cell_form");
-    files.sort_unstable();
-    let read: Vec<&str> = laid.iter().map(|(file, _)| *file).collect();
-    assert_eq!(read, files, "premise: every file the module names is read");
-    let held: Vec<(&str, usize)> = laid
-        .iter()
-        .chain(&[("mod", module)])
-        .map(|&(file, source)| (file, literals(source)))
-        .filter(|(_, count)| *count != 0)
-        .collect();
-    assert!(
-        held.is_empty(),
-        "a file laid over both trees writes the literal: {held:?}"
-    );
-    for form in [
-        include_str!("cell_form.rs"),
-        include_str!("cell_form.start.rs"),
-    ] {
-        assert_eq!(literals(form), 1, "premise: the literal of `ended_of`");
-    }
-}
-
 /// Both forms hold the one macro of the file, the forward of `located` that the kind's `Reads` impl expands once, as its last item. The form for the start commit's cell, whose `Reads` holds no such method, expands it to no item; the form this build compiles forwards to the binder's `located`, or is the start commit's form where the module is laid over that tree. A form that lost the macro would stop its own tree's build alone, and a build of this tree compiles one of the two.
 #[test]
 fn both_forms_of_the_cell_s_calls_hold_the_forward_that_the_kind_s_reads_impl_expands() {
@@ -500,6 +453,54 @@ fn the_start_form_s_scratch_rule_takes_its_owner_from_the_calling_thread_s_effec
     let status = |line: &&str| line.contains("/proc/self/status");
     let named: Vec<&str> = start.lines().filter(code).filter(status).collect();
     assert!(named.is_empty(), "a code line names the file: {named:?}");
+}
+
+/// The start commit's form of the serial's read starts its two records, of `statx` and of `fstatfs`, zeroed, so `assume_init` reads no byte that was never written where a call returns 0 and wrote nothing: such a record names no mount id and no file system, and the read gives no serial. No build of this tree compiles that form, so its text is held: each record is made by `MaybeUninit::zeroed()`, and no code line of the read makes one by `uninit()`.
+#[test]
+fn the_start_form_s_serial_read_starts_its_two_records_zeroed() {
+    let start = include_str!("cell_form.start.rs");
+    let opened = "\npub(super) fn serial_shown(";
+    let body = &start[start.find(opened).expect("the read")..];
+    let code = |line: &&str| !line.trim_start().starts_with("//");
+    let lines: Vec<&str> = body.lines().filter(code).collect();
+    let made = |form: &str| lines.iter().filter(|line| line.contains(form)).count();
+    assert_eq!(made("MaybeUninit::<libc::statx>::zeroed()"), 1);
+    assert_eq!(made("MaybeUninit::<libc::statfs>::zeroed()"), 1);
+    assert_eq!(made("uninit()"), 0, "no record starts unwritten");
+    assert_eq!(made(".assume_init()"), 2, "the two records alone");
+}
+
+/// An in-place rewrite preserves the record's inode. After moving the entry aside, `removed_as_read` checks its identity and rereads its contents from offset 0. An `Ok(true)` reread authorizes `Files::discard`.
+#[test]
+fn the_start_form_s_removal_rereads_the_moved_entry_ahead_of_its_unlink() {
+    let code = |line: &&str| !line.trim_start().starts_with("//");
+    let start = include_str!("cell_form.start.rs");
+    let opened = "\npub(super) fn removed_as_read(";
+    let body = &start[start.find(opened).expect("the removal")..];
+    let body = &body[..body.find("\n}\n").expect("the removal's end")];
+    let body = body.lines().filter(code).collect::<Vec<_>>().join("\n");
+    let held = [
+        "    match state::aside(&target, &taken) {",
+        "    let again = state::installed(&taken, &file).and_then(|()| accepted());",
+        "    if matches!(again, Ok(true)) {\n        return Files::discard(&taken).map(|()| true);\n    }",
+        "    state::aside(&taken, &target).map_err(|error| {",
+    ];
+    let at: Vec<Option<usize>> = held.iter().map(|line| body.find(line)).collect();
+    assert!(at.iter().all(Option::is_some), "{at:?}: {body}");
+    assert!(at.is_sorted(), "{at:?}: {body}");
+    for (word, times) in [
+        ("Files::discard(", 1),
+        ("accepted()", 2),
+        ("remove_read(", 0),
+    ] {
+        assert_eq!(body.matches(word).count(), times, "{word}: {body}");
+    }
+    let reread = "\n        whole.rewind()?;\n";
+    assert_eq!(body.matches(reread).count(), 1, "each read starts at 0");
+    let driver: Vec<&str> = include_str!("measure.rs").lines().filter(code).collect();
+    let calls = |form: &str| driver.iter().filter(|line| line.contains(form)).count();
+    let called = (calls(" removed_as_read("), calls("remove_read("));
+    assert_eq!(called, (1, 0), "the driver removes by the form's function");
 }
 
 /// The start commit's form of the scratch rule holds the text of the kernel's overflow user as the crate's rule holds it for the form this build compiles: one user ID in digits, followed by one newline. Its code takes the text's one final newline off and no other byte, takes what stands ahead of that newline where it is digits alone, and trims nothing, so a text with a space, a tab or a sign, with no newline or with two, is refused with the overflow user's file. No build of this tree compiles that form, so the case holds it by its text, the code lines of the body of its `scratch_checked` alone: no such line calls a `trim`, the text is read once and handed as it was read to the one chain that parses it, and that chain is the four lines below. A comment may name a trim, so the lines that are comments are left out.

@@ -17,7 +17,7 @@ use super::owner::{Cut, Opened, Shape, cpus_of, startable};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
-use super::record::{Provenance, Released, Unjudged, ended, identity, membered};
+use super::record::{Provenance, Released, Unjudged, busy_relayed, ended, identity, membered};
 use super::samples::{FILE_LIMIT, Samples};
 use super::shape::TABLE_DEPTH;
 use super::sim::Sim;
@@ -2438,17 +2438,13 @@ fn the_end_prints_the_relayed_lines_in_order_then_the_record_and_the_record_alon
     ];
     let judge = || Ok::<_, Unjudged>(lines.map(str::to_owned).to_vec());
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
-    let busy = end.busy.clone().expect("the saturation's busy line");
     let mut printed = Vec::new();
     assert_eq!(finished(&inputs, end.clone(), true, &mut printed), 0);
     let [first, second] = [
         r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3, "members": {"warm_install_run": 1048576}}"#,
         r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1, "members": {"warm_install_run": 1048576}}"#,
     ];
-    let expected = format!(
-        "\n{first}\n\n{second}\n\nBUSY {busy}\n\nRECORD {}\n",
-        end.record
-    );
+    let expected = format!("\n{first}\n\n{second}\n\nRECORD {}\n", end.record);
     assert_eq!(String::from_utf8(printed).unwrap(), expected);
 
     state::remove(scratch.path(), "cell-record").unwrap();
@@ -2457,7 +2453,7 @@ fn the_end_prints_the_relayed_lines_in_order_then_the_record_and_the_record_alon
     assert_eq!(finished(&inputs, end, true, &mut printed), 1);
     let printed = String::from_utf8(printed).unwrap();
     let record = printed.strip_prefix("\nRECORD ").unwrap();
-    assert!(!record.contains("MEASURE") && !record.contains("BUSY") && record.ends_with('\n'));
+    assert!(!record.contains("MEASURE") && record.ends_with('\n'));
     let record: serde_json::Value = serde_json::from_str(record).unwrap();
     assert_eq!(
         (&record["exit"], &record["measures"]),
@@ -2909,12 +2905,10 @@ fn each_measure_line_carries_the_install_tick_that_the_record_states() {
             end.record["warm"],
             serde_json::json!({"install_run": install_run})
         );
-        let busy = end.busy.clone().expect("the saturation's busy line");
         let mut out = Vec::new();
         assert_eq!(finished(&inputs, end, true, &mut out), 0);
         let out = String::from_utf8(out).unwrap();
-        let lead = format!("\n{printed}\n\nBUSY {busy}\n\nRECORD ");
-        assert!(out.starts_with(&lead), "{out}");
+        assert!(out.starts_with(&format!("\n{printed}\n\nRECORD ")), "{out}");
         state::remove(scratch.path(), "cell-record").unwrap();
     }
 }
@@ -3884,12 +3878,11 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
         (&record["exit"], &record["measures"]),
         (&0.into(), &1.into())
     );
-    let busy = end.busy.clone().expect("the saturation's busy line");
     let mut printed = Vec::new();
     assert_eq!(finished(&inputs, end, true, &mut printed), 0);
     let printed = String::from_utf8(printed).unwrap();
     let (relayed, last) = printed.split_once("\nRECORD ").unwrap();
-    assert_eq!(relayed, format!("\n{carried}\n\nBUSY {busy}\n"));
+    assert_eq!(relayed, format!("\n{carried}\n"));
     let saved = state::read(scratch.path(), "cell-record").unwrap().unwrap();
     assert_eq!(saved, last);
     let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
@@ -4027,8 +4020,20 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
 
     let judge = || Ok::<_, Unjudged>(vec!["MEASURE {}".to_owned()]);
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
-    let busy = end.busy.as_deref().expect("the saturation's busy line");
-    let busy: serde_json::Value = serde_json::from_str(busy).unwrap();
+    let measure = end.measures[0].clone();
+    assert_eq!(
+        busy_relayed(end.clone(), None),
+        end,
+        "a run that left no count"
+    );
+    let end = busy_relayed(end, Some(&ran));
+    let [_, relayed] = end.measures.as_slice() else {
+        panic!("{:?}", end.measures);
+    };
+    let line = relayed
+        .strip_prefix("BUSY ")
+        .expect("the saturation's busy line");
+    let busy: serde_json::Value = serde_json::from_str(line).unwrap();
     let count = |name: &str| {
         busy[name]
             .as_u64()
@@ -4045,6 +4050,22 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
         assert!(USAGE.contains(name.as_str()), "the usage names {name}");
     }
     let _ = count("idle_turns");
+    assert_eq!(
+        end.record["measures"], 1,
+        "the record counts the MEASURE lines"
+    );
+    let mut printed = Vec::new();
+    let exit = finished(&inputs, end.clone(), true, &mut printed);
+    let printed = String::from_utf8(printed).unwrap();
+    let lead = format!("\n{measure}\n\nBUSY {line}\n\nRECORD ");
+    assert!(exit == 0 && printed.starts_with(&lead), "{exit}: {printed}");
+    state::remove(scratch.path(), "cell-record").unwrap();
+    std::fs::create_dir(scratch.path().join("cell-record")).unwrap();
+    let mut printed = Vec::new();
+    let exit = finished(&inputs, end, true, &mut printed);
+    let printed = String::from_utf8(printed).unwrap();
+    let unsynced = printed.starts_with("\nRECORD ") && !printed.contains("BUSY");
+    assert!(exit == 1 && unsynced, "{exit}: {printed}");
 
     let refused = || Err::<Vec<String>, _>(unjudged("the judge failed".to_owned()));
     let end = ended(
@@ -4054,7 +4075,8 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
         refused,
         provenance(),
     );
-    assert_eq!((end.exit, end.busy), (1, None));
+    let end = busy_relayed(end, Some(&ran));
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
 }
 
 #[test]

@@ -1,13 +1,16 @@
-//! The form of `cell_form.rs` for the cell of the start commit that the baseline's executor is built from. No `mod` line names this file and no build of this tree compiles it: the recipe of that executor copies it over `cell_form.rs` when it lays the module over the start commit's tree. It holds the same functions with the same signatures as `cell_form.rs`. Four take the start commit's form of the cell's item: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, `agreed`, which holds for every numbers over this cell, whose values hold none, and `ended_of`, the cell's value of a run's end, which has three members in this cell. Two call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, state a rule of their own, since the start commit's crate holds neither a selection of that base nor a rule for it. Its form of the macro `forward_located!` expands to no item. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. The file holds nothing of the measure.
+//! The form of `cell_form.rs` for the cell of the start commit that the baseline's executor is built from. No `mod` line names this file and no build of this tree compiles it: the recipe of that executor copies it over `cell_form.rs` when it lays the module over the start commit's tree. It holds the same functions with the same signatures as `cell_form.rs`. Three take the start commit's form of the cell's item: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, and `agreed`, which holds for every numbers over this cell, whose values hold none. A fourth, `serial_shown`, the serial the kernel shows at a sysfs attribute, states the read itself, since the start commit's cell has no item for it; both forms keep it alike, to one signature and one answer for one attribute. A fifth, `removed_as_read`, the removal of an entry as the file whose bytes were read, makes the removal from that cell's steps with a second read between the move aside and the unlink, since that cell's `remove_read` reads once. A sixth, `failed_gets`, the outcomes of a get that the module counts with a span's failed gets, lists the error alone, since that cell ends a get whose read handed off other bytes as an error. Two call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, state a rule of their own, since the start commit's crate holds neither a selection of that base nor a rule for it. A third, `membership`, the pool's one try at the capture mutex for a membership change, calls the start commit's method of the pool for that try, which settles a poisoned mutex itself and returns the guard alone. Its form of the macro `forward_located!` expands to no item. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. The file holds nothing of the measure.
 
 use std::path::Path;
+use std::sync::MutexGuard;
 
-use serde_json::Value;
-
-use super::super::cell::binding::Recorded;
+use super::super::cell::binding::{Files, Recorded};
 use super::super::cell::measure::{self, Steps, Tenures};
+use super::super::cell::ops::Outcome;
 use super::super::cell::owner::Shape;
-use super::super::cell::record::{Ended, Unjudged};
+use super::super::cell::record::Unjudged;
+use super::super::cell::state;
+use crate::storage::Storage;
+use crate::storage::owner_fixture::TestPlatform;
 
 /// The cell's guard of a judge run: `judge` runs only where `kept` says the samples file was published, and its lines stand where the reading of `clock` behind it lies inside `limit_us`. The start commit's cell takes what was kept as a `bool` and states the refusal's words itself.
 pub(super) fn guarded(
@@ -47,11 +50,59 @@ pub(super) fn agreed(of: &Tenures<'_>, admitted: (u64, u64)) -> bool {
     true
 }
 
-pub(super) fn ended_of(exit: i32, measures: Vec<String>, record: Value) -> Ended {
-    Ended {
-        exit,
-        measures,
-        record,
+/// `removed_as_read` returns `Ok(false)` for a missing target and `InvalidData` for an opened nonregular file. It proceeds only if the first read fits within `limit`, `own` accepts the bytes, and the entry matches the open file's device and inode. `TAKING` runs between that identity check and the move. Because `dir/name` can change in that interval, the function rechecks the moved entry's identity. The cell's `remove_read` reads once; `removed_as_read` rereads through the same descriptor and calls `Files::discard` only if the second read also qualifies. If the post-move identity check or reread fails, or the second read does not qualify, the function attempts to restore `dir/name`. A failed restore reports the rename error with the aside path. After restoring the entry and syncing `dir`, the function returns `Ok(false)` for a replacement or rejection and propagates other check or read errors. Sync and discard errors propagate directly.
+pub(super) fn removed_as_read(
+    dir: &Path,
+    name: &str,
+    limit: usize,
+    own: impl Fn(&[u8]) -> bool,
+) -> std::io::Result<bool> {
+    use std::io::{Error, ErrorKind, Read, Seek};
+    use std::os::unix::fs::OpenOptionsExt;
+    let (target, flags) = (dir.join(name), libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let mut options = std::fs::OpenOptions::new();
+    let file = match options.read(true).custom_flags(flags).open(&target) {
+        Ok(file) if file.metadata()?.is_file() => file,
+        Ok(_) => return Err(ErrorKind::InvalidData.into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let accepted = || -> std::io::Result<bool> {
+        let (mut bytes, mut whole) = (Vec::new(), &file);
+        whole.rewind()?;
+        let bound = (limit as u64).saturating_add(1);
+        whole.take(bound).read_to_end(&mut bytes)?;
+        Ok(bytes.len() <= limit && own(&bytes))
+    };
+    if !accepted()? {
+        return Ok(false);
+    }
+    let gone = |error: &Error| error.kind() == ErrorKind::NotFound || state::replaced(error);
+    match state::installed(&target, &file) {
+        Err(error) if gone(&error) => return Ok(false),
+        checked => checked?,
+    }
+    if let Some(between) = state::TAKING.take() {
+        between();
+    }
+    let taken = dir.join(format!("{name}.{}.aside", std::process::id()));
+    match state::aside(&target, &taken) {
+        Err(error) if gone(&error) => return Ok(false),
+        moved => moved?,
+    }
+    let again = state::installed(&taken, &file).and_then(|()| accepted());
+    if matches!(again, Ok(true)) {
+        return Files::discard(&taken).map(|()| true);
+    }
+    state::aside(&taken, &target).map_err(|error| {
+        let (taken, target) = (taken.display(), target.display());
+        let kept = format!("{taken} keeps the entry taken from {target}: {error}");
+        Error::new(error.kind(), kept)
+    })?;
+    state::sync_directory(dir)?;
+    match again {
+        Err(unread) if !state::replaced(&unread) => Err(unread),
+        _ => Ok(false),
     }
 }
 
@@ -93,8 +144,77 @@ pub(super) fn scratch_checked(base: &Path) -> Result<std::path::PathBuf, std::pa
     Ok(canonical)
 }
 
+/// One try at the capture mutex for a membership change, with a poisoned mutex settled.
+pub(super) fn membership(
+    storage: &Storage<TestPlatform>,
+) -> Result<MutexGuard<'_, crate::storage::recovery::Capture>, crate::storage::GateError> {
+    storage.pool().capture_membership_lock()
+}
+
+/// The outcomes of a get that the module counts with a span's failed gets. The start commit's cell ends a get whose read handed off other bytes than the pattern's as an error and holds no outcome of its own for it, so this form lists the error alone, where the form for the head's cell lists that cell's outcome for such a read beside the error.
+pub(super) fn failed_gets() -> &'static [Outcome] {
+    &[Outcome::Error]
+}
+
 /// The forward of `Reads::located`, which the kind's `Reads` impl in `admission.rs` expands as its last item. The start commit's `Reads` ends at `resolved`, which the read behind its release asks for the serial's controller, so this form expands to no item.
 macro_rules! forward_located {
     () => {};
 }
 pub(super) use forward_located;
+
+/// `serial_shown` opens `path` with `O_NOFOLLOW` and reads from the descriptor it verifies as a regular file on the same mount as `sys`. If `sys` is a mount root, the mount must be sysfs. The two records the checks read, of `statx` and of `fstatfs`, start zeroed: a call that returns 0 and wrote nothing leaves a record whose mask names no mount id and whose type is no file system's, so the check fails and nothing unwritten is read. The attribute must contain valid UTF-8 and fit within 4,096 bytes. A failed check or I/O error yields `None`. Callers compare the serial exactly, so `serial_shown` removes one final line feed if present, then trims trailing ASCII spaces.
+pub(super) fn serial_shown(sys: &Path, path: &Path) -> Option<String> {
+    use std::fs::File;
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    /// `mount` returns the mount ID of `file` and whether `file` is the root of that mount.
+    fn mount(file: &File) -> Option<(u64, bool)> {
+        let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
+        let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
+        let (fd, mask) = (file.as_raw_fd(), libc::STATX_MNT_ID);
+        // SAFETY: the path is a NUL-terminated empty string and `found` is writable for one `statx` record.
+        let result = unsafe { libc::statx(fd, c"".as_ptr(), flags, mask, found.as_mut_ptr()) };
+        if result != 0 {
+            return None;
+        }
+        // SAFETY: all-zero bytes are a valid `statx` record, so the zeroed record is initialized whether or not the call wrote to it.
+        let found = unsafe { found.assume_init() };
+        let root = libc::STATX_ATTR_MOUNT_ROOT as u64;
+        let known = found.stx_mask & mask != 0 && found.stx_attributes_mask & root != 0;
+        known.then_some((found.stx_mnt_id, found.stx_attributes & root != 0))
+    }
+    fn on_sysfs(file: &File) -> bool {
+        let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+        // SAFETY: `found` is writable for one `statfs` record.
+        if unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) } != 0 {
+            return false;
+        }
+        // SAFETY: all-zero bytes are a valid `statfs` record, so the zeroed record is initialized whether or not the call wrote to it.
+        let found = unsafe { found.assume_init() };
+        found.f_type == libc::SYSFS_MAGIC
+    }
+    const LIMIT: u64 = 4096;
+    let root = File::open(sys).ok()?;
+    let (base, mounted) = mount(&root)?;
+    if mounted && !on_sysfs(&root) {
+        return None;
+    }
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let mut options = std::fs::OpenOptions::new();
+    let file = options.read(true).custom_flags(flags).open(path).ok()?;
+    if !file.metadata().ok()?.is_file() || mount(&file)?.0 != base {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
+    let mut field = String::from_utf8(bytes).ok()?;
+    if field.ends_with('\n') {
+        field.pop();
+    }
+    field.truncate(field.trim_end_matches(' ').len());
+    Some(field)
+}

@@ -135,12 +135,18 @@ pub(crate) fn busy_text(busy: &Busy) -> String {
     .to_string()
 }
 
+pub(crate) fn busy_relayed(mut ended: Ended, ran: Option<&Ran>) -> Ended {
+    let busy = ran.and_then(|ran| ran.busy_in("saturation"));
+    if let (0, Some(busy)) = (ended.exit, busy) {
+        ended.measures.push(format!("BUSY {}", busy_text(&busy)));
+    }
+    ended
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Ended {
     pub(crate) exit: i32,
     pub(crate) measures: Vec<String>,
-    /// `busy` contains the serialized saturation data where `exit == 0` and `ran.busy_in("saturation")` returns `Some`.
-    pub(crate) busy: Option<String>,
     pub(crate) record: Value,
 }
 
@@ -177,9 +183,6 @@ pub(crate) fn ended(
         _ => Vec::new(),
     };
     let exit = i32::from(!matches!(verdict, Some(Ok(_))));
-    let busy = ran.filter(|_| exit == 0);
-    let busy = busy.and_then(|ran| ran.busy_in("saturation"));
-    let busy = busy.map(|busy| busy_text(&busy));
     let opens: Vec<Value> = ran.map_or(Vec::new(), |ran| {
         ran.opens.iter().map(|open| open.json()).collect()
     });
@@ -237,7 +240,6 @@ pub(crate) fn ended(
     Ended {
         exit,
         measures,
-        busy,
         record,
     }
 }

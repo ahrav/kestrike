@@ -19,7 +19,9 @@ use super::inputs::{Base, Inputs, USAGE, Workload};
 use super::ops::Pattern;
 use super::owner::{Cpus, Shape, cpus, dir_identity, recover_held_store, recover_store, startable};
 use super::phases::{Plan, Ran, Step, gated};
-use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
+use super::record::{
+    Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, busy_relayed, ended, identity,
+};
 use super::samples::Samples;
 use super::shape::{Record, arena_pages};
 use super::state;
@@ -2163,7 +2165,6 @@ pub(crate) fn sealed_by(
     };
     ended.exit = 1;
     ended.measures.clear();
-    ended.busy = None;
     ended.record["exit"] = 1.into();
     ended.record["measures"] = 0.into();
     ended.record["verdict"] = serde_json::Value::Null;
@@ -2205,12 +2206,6 @@ pub(crate) fn finished(inputs: &Inputs, ended: Ended, locked: bool, out: &mut im
         .try_for_each(|measure| {
             let (tag, text) = measure.split_once(' ').unwrap_or((measure, ""));
             tagged(out, tag, text)
-        })
-        .and_then(|()| {
-            ended
-                .busy
-                .iter()
-                .try_for_each(|busy| tagged(out, "BUSY", busy))
         })
         .and_then(|()| tagged(out, "RECORD", &ended.record.to_string()));
     match printed {
@@ -3040,6 +3035,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     );
     let locked = sealing.is_some();
     drop(copy);
+    let ended = busy_relayed(ended, ran.as_ref().ok());
     let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
     // When custody remains, the stop mark belongs in the directory where the driver ran under that lock.
     let stopped_in = stopped_in(custody.as_ref(), &sealed_in.state);
