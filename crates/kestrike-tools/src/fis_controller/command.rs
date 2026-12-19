@@ -22,7 +22,12 @@ const USAGE: &str = "usage: fis-controller [-h] {episode,campaign} ...";
 pub const HELP: &str = "usage: fis-controller [-h] {episode,campaign} ...\n\n\
 Qualify the SPDK driver under one AWS FIS fault.\n\n\
 positional arguments:\n  {episode,campaign}\n\n\
-optional arguments:\n  -h, --help          show this help message and exit\n";
+optional arguments:\n  -h, --help          show this help message and exit\n\n\
+episode runs one profile of the FIS profiles file. campaign runs the profiles\n\
+it is given and lists the file's other profiles as unrun. The help of each\n\
+word names its options and their defaults. docs/agents/ci.md, \"An FIS host\",\n\
+states the operator contract, the calls made in the account, the exit\n\
+statuses and the endings that hold a host.\n";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Word {
@@ -122,28 +127,47 @@ const CAMPAIGN_USAGE: &str = "usage: fis-controller campaign [-h] --operator OPE
 /// columns: a row's help text starts at column 24 or on the line below a longer option.
 const SHARED_OPTIONS: &str = "optional arguments:\n  \
 -h, --help            show this help message and exit\n  \
---operator OPERATOR\n  \
---manifest MANIFEST\n  \
---artifacts ARTIFACTS\n  \
---episode EPISODE\n  \
---observer OBSERVER\n  \
---aws AWS\n  \
---lane LANE\n  \
+--operator OPERATOR   the operator contract: a JSON object of the keys\n                        \
+account, region, role_arn, volumes, attachments,\n                        \
+effect_timeout_seconds and stop_alarms\n  \
+--manifest MANIFEST   the FIS profiles file (default: the checkout's\n                        \
+scripts/fis-profiles.json)\n  \
+--artifacts ARTIFACTS\n                        \
+the directory of the receipts and the case's log\n                        \
+(default: evidence/fis)\n  \
+--episode EPISODE     the episode's name; a campaign appends each profile's\n                        \
+name (default: fis-<process ID>-<nanoseconds>)\n  \
+--observer OBSERVER   the directory of the observer log (default:\n                        \
+evidence/fis/observer)\n  \
+--aws AWS             the AWS CLI's command, split as a shell splits it\n                        \
+(default: aws)\n  \
+--lane LANE           the hardware lane's command, split the same way\n                        \
+(default: bash scripts/tool.sh hardware-lane of the\n                        \
+checkout)\n  \
 --hardware-manifest HARDWARE_MANIFEST\n                        \
 the hardware manifest the case runs under and its\n                        \
-receipt is judged against\n  \
---poll POLL\n  \
---custody CUSTODY\n  \
+receipt is judged against (default: the checkout's\n                        \
+scripts/hardware-profiles.json)\n  \
+--poll POLL           seconds between the calls of a poll (default: 2)\n  \
+--custody CUSTODY     the directory of the host's reservation and its\n                        \
+custody markers (default:\n                        \
+/var/tmp/kestrike-hardware-custody)\n  \
 --kill-grace-seconds KILL_GRACE_SECONDS\n                        \
 the caller's kill grace after a signal, which the\n                        \
-cleanup of every admitted contract fits\n  \
+cleanup of every admitted contract fits (default:\n                        \
+900)\n  \
 --aws-seconds AWS_SECONDS\n                        \
 seconds one AWS CLI call may take; each cleanup window\n                        \
-allows one such call\n";
+allows one such call (default: 60)\n";
 
-const EPISODE_OPTIONS: &str = "  --profile PROFILE\n";
+const EPISODE_OPTIONS: &str =
+    "  --profile PROFILE     the profile of the FIS profiles file to run\n";
 
-const CAMPAIGN_OPTIONS: &str = "  --profiles PROFILES\n  --budget-seconds BUDGET_SECONDS\n";
+const CAMPAIGN_OPTIONS: &str = "  --profiles PROFILES   the profiles to run, separated by white space\n                        \
+(default: the value of KESTRIKE_FIS_PROFILES)\n  \
+--budget-seconds BUDGET_SECONDS\n                        \
+seconds the chosen profiles may need together, by\n                        \
+their bounds (default: 13000)\n";
 
 const WORDS: [(&str, Word, &[Opt], &str, &str); 2] = [
     (

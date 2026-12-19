@@ -1650,7 +1650,9 @@ the case's custody is unknown. A HELD verdict is the episode's result, and a
 held host is one a marker or the reservation holds. The controller reads the
 volumes' attachments at discrete times, so the operator contract's volumes are
 disposable ones that only the controller's role may attach or detach, which the
-account's IAM policy holds through the fault.
+account's IAM policy holds through the fault. [An FIS host](#an-fis-host) states
+the contract's keys, what each volume must be, the calls the controller makes in
+the account, and what a person whose host is held reads and does.
 
 The campaign supervisor's episode starts `bash <--fis> fis-controller episode`
 with the controller's options, so `--fis` names the launcher,
@@ -2680,6 +2682,113 @@ judged record. A failed close of the directory after these steps leaves the outc
 be written leaves exit 2. The descriptor keeps the record in the directory that was checked; it does not stop another
 writer inside that directory.
 ```
+
+### An FIS host
+
+`fis-controller episode` and `fis-controller campaign` take a host's provisioning from the operator
+contract, the environment and their options. `bash scripts/tool.sh fis-controller episode --help`
+names each option and its default.
+
+The operator contract is the file `--operator` names, a JSON object of exactly these seven keys.
+`bash scripts/rust-lane.sh fis` reads its path from `KESTRIKE_FIS_OPERATOR`.
+
+| Key | Form | What the controller does with it |
+|---|---|---|
+| `account` | a string | the account in each target volume's ARN |
+| `region` | a string | the region in each target volume's ARN, and `--region` of every call |
+| `role_arn` | an IAM role ARN, `arn:<partition>:iam::<account>:role/<name>` | the template's `roleArn`; the target ARNs take its partition |
+| `volumes` | a list of volume IDs | the fault's targets |
+| `attachments` | an object from a volume ID to a list of instance IDs | the instances each volume must be attached to, no more and no fewer |
+| `effect_timeout_seconds` | a whole number above zero | the seconds of one effect window, in which a creation, a start, a stop or a deletion with no reply is asked again |
+| `stop_alarms` | a list of strings | one `aws:cloudwatch:alarm` stop condition of the template for each, and the source `none` for an empty list |
+
+```json
+{"account": "111122223333", "region": "us-east-1",
+ "role_arn": "arn:aws:iam::111122223333:role/kestrike-fis",
+ "volumes": ["vol-0123456789abcdef0"],
+ "attachments": {"vol-0123456789abcdef0": ["i-0123456789abcdef0"]},
+ "effect_timeout_seconds": 60, "stop_alarms": []}
+```
+
+A contract of other keys is refused with the keys it holds, `operator contract keys [...]`, and each
+member of another form with the member, the value read and the form above. `account` and `region`
+are held to strings alone, so check both by eye: the provider is the first to read them. An effect
+timeout that takes a chosen profile past its case's seconds, or its cleanup past
+`--kill-grace-seconds`, is refused ahead of every call with `lower effect_timeout_seconds`.
+
+The environment gives the rest. `KESTRIKE_HARDWARE_PLATFORM` names the host's row of the hardware
+manifest. `KESTRIKE_MAPPINGS` names the mappings file, whose one volume every volume of the contract
+must be; another volume ends the episode `INVALID: unexpected targets [...]`. `KESTRIKE_FIS_PROFILES`
+names the profiles of a campaign where `--profiles` is absent. The calls run as children of the
+controller with its environment, so the credentials are those the AWS CLI finds there.
+
+Ahead of every call that changes the account the controller describes the contract's volumes.
+The episode ends `INVALID` at exit 2 with a receipt unless each volume
+
+- is of a type the FIS profiles file lists under `eligible_types` for the profile's action,
+- has every attachment in the state `attached`,
+- carries the tag `disposable` with the value `true`,
+- has Multi-Attach disabled and at most one attachment under a `single` profile, or Multi-Attach
+  enabled and exactly one attachment under a `multi-attach-one` profile,
+- is attached to the instances the contract's `attachments` declare for it, and
+- takes the profile's `latency_ms`, where the profile has one, between its type's floor under
+  `bounds.latency_min_ms` and `bounds.latency_max_ms` of the profiles file.
+
+The controller makes nine kinds of call in the account, each through `--aws` with
+`--region <region> --output json` behind it:
+
+- `ec2 describe-volumes` and `ec2 describe-volume-status`, each with `--volume-ids`;
+- `fis create-experiment-template` with the template as `--cli-input-json` and a client token;
+- `fis start-experiment` with the template's ID, a client token and `--tags request=<start token>`;
+- `fis get-experiment` and `fis stop-experiment`, each with `--id`;
+- `fis list-experiments` with `--experiment-template-id`, and `fis list-experiment-templates`;
+- `fis delete-experiment-template` with `--id`.
+
+The template carries the tags `episode=<episode>` and `request=<creation tag>`. `fis stop-experiment`
+follows a signal, a stop the case proves under the fault or an experiment that outlives its duration,
+and `fis list-experiment-templates` follows a creation or a deletion that got no reply; an episode
+that ends `HELD` under a latency profile makes the other seven.
+
+A call that cannot start, exits other than 0, outlives `--aws-seconds` or answers text that is no JSON
+reads as no reply, and the controller reads the call's standard error and discards it. The episode's
+line names what did not happen:
+
+- `the volumes could not be described`
+- `the experiment template was not created; one tagged <creation tag> may remain`
+- `the experiment did not start`
+
+To read the provider's sentence, make the call by hand with the same words. A creation or a start
+with no reply is asked again through one effect window and then leaves a marker, since the request
+may have reached FIS.
+
+What holds the host is the marker `<custody>/fis-<episode>.json`, or the reservation `fis.lock` while
+a controller, a sweep or a case of theirs runs. An episode that leaves a marker for a fault or a
+template in doubt prints no line about the marker and exits 1, or 5 where a signal interrupted it;
+exit 4 is the case that left custody held and the marker that could not be written or removed. So on
+a night that ends at 1 or 5, read the receipt: its `fis.quarantine` holds the marker's path where the
+host is held. A campaign then lists each later profile as
+`unrun; the previous fault's end is unconfirmed`. The next `episode` or `campaign` exits 4 with
+`custody held on this host: [...]`, which prints the marker's `custody` text and its file, and the
+marker holds the host for a sweep as well.
+
+The `custody` text names what is in doubt, and the marker is removed by hand once each is settled:
+
+- `the FIS fault's end is unconfirmed`: the experiment it names by ID, or the one that carries the tag
+  `request=<start token>` among `aws fis list-experiments`, is in one of the states `completed`,
+  `stopped`, `failed` or `cancelled` (`aws fis get-experiment --id <ID>`, and
+  `aws fis stop-experiment --id <ID>` to end it), and `aws ec2 describe-volume-status --volume-ids
+  <volume>` reads `ok` for each volume of the contract.
+- `the FIS template ... may remain and admits starts`: the template it names by ID is deleted
+  (`aws fis delete-experiment-template --id <ID>`), or no template among
+  `aws fis list-experiment-templates` carries the tag `request=<creation tag>`.
+- `the experiments of the deleted FIS template ... are unconfirmed`: each experiment listed under the
+  template's ID ended with the volume restored.
+
+A start looks for no earlier experiment in the account, so a marker removed before these hold admits
+a second fault beside the first. A controller ended by SIGKILL leaves the marker it wrote ahead of
+the template's creation, which names the creation's tag and the start's token and no ID, and its case
+holds `fis.lock` until the case ends; a start reads `another sweep or FIS controller holds this host
+through <custody>/fis.lock` until then.
 
 ### The host stop controller
 

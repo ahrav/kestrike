@@ -110,32 +110,53 @@ const CAMPAIGN_USAGE: &str = "usage: fis-controller campaign [-h] --operator OPE
 const OPTIONS: &str = "
 optional arguments:
   -h, --help            show this help message and exit
-  --operator OPERATOR
-  --manifest MANIFEST
+  --operator OPERATOR   the operator contract: a JSON object of the keys
+                        account, region, role_arn, volumes, attachments,
+                        effect_timeout_seconds and stop_alarms
+  --manifest MANIFEST   the FIS profiles file (default: the checkout's
+                        scripts/fis-profiles.json)
   --artifacts ARTIFACTS
-  --episode EPISODE
-  --observer OBSERVER
-  --aws AWS
-  --lane LANE
+                        the directory of the receipts and the case's log
+                        (default: evidence/fis)
+  --episode EPISODE     the episode's name; a campaign appends each profile's
+                        name (default: fis-<process ID>-<nanoseconds>)
+  --observer OBSERVER   the directory of the observer log (default:
+                        evidence/fis/observer)
+  --aws AWS             the AWS CLI's command, split as a shell splits it
+                        (default: aws)
+  --lane LANE           the hardware lane's command, split the same way
+                        (default: bash scripts/tool.sh hardware-lane of the
+                        checkout)
   --hardware-manifest HARDWARE_MANIFEST
                         the hardware manifest the case runs under and its
-                        receipt is judged against
-  --poll POLL
-  --custody CUSTODY
+                        receipt is judged against (default: the checkout's
+                        scripts/hardware-profiles.json)
+  --poll POLL           seconds between the calls of a poll (default: 2)
+  --custody CUSTODY     the directory of the host's reservation and its
+                        custody markers (default:
+                        /var/tmp/kestrike-hardware-custody)
   --kill-grace-seconds KILL_GRACE_SECONDS
                         the caller's kill grace after a signal, which the
-                        cleanup of every admitted contract fits
+                        cleanup of every admitted contract fits (default:
+                        900)
   --aws-seconds AWS_SECONDS
                         seconds one AWS CLI call may take; each cleanup window
-                        allows one such call
+                        allows one such call (default: 60)
+";
+
+const EPISODE_ROWS: &str = "  --profile PROFILE     the profile of the FIS profiles file to run\n";
+
+const CAMPAIGN_ROWS: &str = "  --profiles PROFILES   the profiles to run, separated by white space
+                        (default: the value of KESTRIKE_FIS_PROFILES)
+  --budget-seconds BUDGET_SECONDS
+                        seconds the chosen profiles may need together, by
+                        their bounds (default: 13000)
 ";
 
 #[test]
 fn help_behind_a_command_s_word_is_that_word_s_own_usage_and_options() {
-    let episode = format!("{EPISODE_USAGE}{OPTIONS}  --profile PROFILE\n");
-    let campaign = format!(
-        "{CAMPAIGN_USAGE}{OPTIONS}  --profiles PROFILES\n  --budget-seconds BUDGET_SECONDS\n"
-    );
+    let episode = format!("{EPISODE_USAGE}{OPTIONS}{EPISODE_ROWS}");
+    let campaign = format!("{CAMPAIGN_USAGE}{OPTIONS}{CAMPAIGN_ROWS}");
     let rows: [(&[&str], &str); 5] = [
         (&["episode", "--help"], &episode),
         (&["campaign", "-h"], &campaign),
