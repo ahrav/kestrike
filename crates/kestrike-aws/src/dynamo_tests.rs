@@ -24,7 +24,7 @@ use kestrike::storage::store::{
 };
 use serde_json::{Value, json};
 
-use super::{OpenError, Table};
+use super::{OpenError, Table, Unfit};
 use crate::DYNAMODB;
 use crate::client::Stage;
 use crate::config::Config;
@@ -240,7 +240,7 @@ fn open_refuses_a_failed_call_a_coded_reply_and_an_unusable_table_id() {
         let fake = FakeTable::with_id(table_id);
         assert_eq!(
             Table::open(store_client(fake, "fake", DEADLINE), NAME).err(),
-            Some(OpenError::Reply),
+            Some(OpenError::Table(Unfit::TableId)),
             "{table_id}"
         );
     }
@@ -379,7 +379,42 @@ fn open_refuses_an_unusable_reply_or_a_table_keyed_otherwise() {
             table.to_string()
         }),
     ];
-    for (status, body) in replies {
+    let (reply, key, replicas, id) = (
+        OpenError::Reply,
+        OpenError::Table(Unfit::Key),
+        OpenError::Table(Unfit::Replicas),
+        OpenError::Table(Unfit::TableId),
+    );
+    let refusals = [
+        reply.clone(),
+        reply.clone(),
+        reply.clone(),
+        reply.clone(),
+        reply.clone(),
+        reply.clone(),
+        key.clone(),
+        id.clone(),
+        id.clone(),
+        id.clone(),
+        id.clone(),
+        id,
+        key.clone(),
+        key.clone(),
+        key.clone(),
+        key.clone(),
+        key.clone(),
+        key.clone(),
+        key.clone(),
+        key.clone(),
+        key.clone(),
+        key.clone(),
+        key,
+        replicas.clone(),
+        replicas,
+        reply,
+    ];
+    assert_eq!(replies.len(), refusals.len());
+    for ((status, body), refusal) in replies.into_iter().zip(refusals) {
         let fake = FakeTable::new();
         fake.plant(Plant::Reply {
             apply: false,
@@ -389,7 +424,7 @@ fn open_refuses_an_unusable_reply_or_a_table_keyed_otherwise() {
         let opened = Table::open_with(store_client(fake.clone(), "fake", DEADLINE), NAME, || {
             panic!("a refused reply draws no nonce")
         });
-        assert_eq!(opened.err(), Some(OpenError::Reply), "{status} {body}");
+        assert_eq!(opened.err(), Some(refusal), "{status} {body}");
         assert_eq!(fake.requests().len(), 1, "{status} {body}: one request");
     }
     let indexed = described(&json!({

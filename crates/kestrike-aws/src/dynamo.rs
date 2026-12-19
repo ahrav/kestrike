@@ -110,13 +110,41 @@ pub enum OpenError {
     /// `DescribeTable` returned a 4xx or 5xx with this string `__type`,
     /// including any `#` namespace.
     Code(String),
-    /// The reply is not a 4xx or 5xx with a well-formed string `__type`, and
-    /// it fails `open`'s checks: HTTP 200, a JSON object without `__type`
-    /// or another action's result member, a `Table` keyed by one `HASH` key
-    /// `pk` of type `S` with no `Replicas`, and a nonzero UUID at `TableId`.
+    /// `open` returns `Reply` when it cannot classify the response as a coded
+    /// 4xx or 5xx error or a table description. A table description is an
+    /// HTTP 200 whose body is one JSON object with `Table` the only member
+    /// present among `__type` and the action result members.
     Reply,
+    /// The reply describes a table, and `Unfit` names the first requirement
+    /// of `open` that the described table fails.
+    Table(Unfit),
     /// The operating system's entropy failed to supply a write-ID nonce.
     Entropy(EntropyError),
+}
+
+/// The requirements of `Table::open` on a described table. `open` checks
+/// them in the order of the variants and returns the first that fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unfit {
+    /// `open` requires a key schema of exactly one key, the `HASH` key `pk`,
+    /// and exactly one attribute definition of `pk`, of type `S`.
+    Key,
+    /// `open` requires `Replicas` absent or an empty list.
+    Replicas,
+    /// `open` requires a nonzero UUID at `TableId`.
+    TableId,
+}
+
+impl fmt::Display for Unfit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Key => "the table is not keyed by the one HASH key pk of type S",
+            Self::Replicas => {
+                "the table's Replicas is not empty and the store takes a single-Region table"
+            }
+            Self::TableId => "DescribeTable gave no nonzero UUID as the table's TableId",
+        })
+    }
 }
 
 impl fmt::Display for OpenError {
@@ -125,6 +153,7 @@ impl fmt::Display for OpenError {
             Self::Call(fault) => write!(f, "DescribeTable call failed: {fault:?}"),
             Self::Code(code) => write!(f, "DescribeTable returned {code:?}"),
             Self::Reply => f.write_str("DescribeTable reply is unusable"),
+            Self::Table(unfit) => unfit.fmt(f),
             Self::Entropy(error) => write!(f, "write-ID nonce draw failed: {error:?}"),
         }
     }
@@ -180,8 +209,10 @@ impl<W: Wire, C: Clock> Table<W, C> {
     /// # Errors
     ///
     /// `open` returns `OpenError::Call` when the call ends before a reply,
-    /// `OpenError::Code` for a coded 4xx or 5xx reply, `OpenError::Reply`
-    /// for any other unusable reply, key schema, replica list or `TableId`,
+    /// `OpenError::Code` for a coded 4xx or 5xx reply, `OpenError::Table`
+    /// with the first failed requirement for a described table whose key
+    /// schema, replica list or `TableId` fails, `OpenError::Reply` for an
+    /// unclassifiable reply,
     /// and `OpenError::Entropy` when the nonce draw fails.
     pub fn open(client: Client<W, C>, name: &str) -> Result<Self, OpenError> {
         Self::open_with(client, name, boot_nonce)
@@ -199,14 +230,19 @@ impl<W: Wire, C: Clock> Table<W, C> {
             "Table",
             &json!({ "TableName": name }),
         )?;
-        let namespace = reply
-            .get("Table")
-            .filter(|table| keyed_by_pk(table) && single_region(table))
-            .and_then(|table| table.get("TableId"))
+        let table = reply.get("Table").ok_or(OpenError::Reply)?;
+        if !keyed_by_pk(table) {
+            return Err(OpenError::Table(Unfit::Key));
+        }
+        if !single_region(table) {
+            return Err(OpenError::Table(Unfit::Replicas));
+        }
+        let namespace = table
+            .get("TableId")
             .and_then(Value::as_str)
             .and_then(uuid)
             .and_then(Namespace::new)
-            .ok_or(OpenError::Reply)?;
+            .ok_or(OpenError::Table(Unfit::TableId))?;
         let drawn = draw().map_err(OpenError::Entropy)?;
         let mut nonce = [0; 8];
         nonce.copy_from_slice(&drawn[..8]);

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped and the case is escalated with one of two statements. Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -95,8 +95,17 @@
       2, and read `status.json` once a run publishes again. Where the provider's check of this step passes and
       the runs still end so, the store is not the cause: take the last branch.
     - Exit 1 with `store table ...: DescribeTable returned ...` or `DescribeTable reply is unusable`: the
-      service answered with an error code, or with a table that fails the open checks. Escalate to
+      service answered with an error code, or with a reply that describes no table. Escalate to
       `{escalation_store}` with the line and the provider's check of this step, and go on to step 2 for the
+      hosts.
+    - Exit 1 with `store table ...:` and `the table is not keyed by the one HASH key pk of type S`,
+      `the table's Replicas is not empty and the store takes a single-Region table` or
+      `DescribeTable gave no nonzero UUID as the table's TableId`: the name `table` of `{config}` is bound to a
+      table that fails that requirement of the open
+      ([the reconciler guide](../../agents/reconciler.md#the-store-table)), which no outage gives. The
+      provider's check of this step prints the table's `KeySchema`, `AttributeDefinitions`, `TableId` and,
+      where it has any, `Replicas`. Escalate to `{escalation_store}` with the line and that output, and go on to
+      step 2 for the
       hosts.
     - Every other stopped state has a cause of its own, exit 1 with `stage: Credentials` in a
       `DescribeTable call failed` line among them: there the service's read of its instance role's credentials

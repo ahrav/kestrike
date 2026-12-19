@@ -154,7 +154,7 @@ under the unit the streams go to the journal.
 | Code | Meaning |
 | --- | --- |
 | 0 | `init` recorded the watermark, or `run` stopped on SIGTERM or SIGINT after its tick in progress. |
-| 1 | The store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. |
+| 1 | The store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or described a table that fails a requirement of [the store table](#the-store-table), or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. |
 | 2 | The command line, the configuration or a file it names failed a check, or the zone name does not extend the region's name. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
@@ -467,12 +467,42 @@ need an operator: a configuration or state directory to repair, or a
 withdrawn store client to diagnose. A stop waits for the tick in progress,
 up to `TimeoutStopSec` ([Tick timing](#tick-timing)).
 
+### The store table
+
+The store is one DynamoDB table that the deployment makes before the first
+start. The service creates no table. The run's open admits a table with
+three properties and names the first one a table lacks on standard error,
+at exit 1:
+
+- Its key schema is the one `HASH` key `pk`, a string attribute. The line
+  for another key schema, or for `pk` of another type, is
+  `the table is not keyed by the one HASH key pk of type S`.
+- It has no replica in another Region. The line is
+  `the table's Replicas is not empty and the store takes a single-Region table`.
+- `DescribeTable` gives its `TableId`, which the service takes as the
+  store's namespace. The line is
+  `DescribeTable gave no nonzero UUID as the table's TableId`.
+
+This command makes such a table under the name `table` of the
+configuration, with on-demand capacity:
+
+```sh
+aws dynamodb create-table --region <region> --table-name <table> \
+  --attribute-definitions AttributeName=pk,AttributeType=S \
+  --key-schema AttributeName=pk,KeyType=HASH --billing-mode PAY_PER_REQUEST
+```
+
+The capacity mode is the deployment's choice: the open reads the key
+schema, the replicas and the `TableId` alone.
+
 The run opens the store table once, by `DescribeTable`, and reads the
 table its name names for the life of the run. Keep the configured `table`
 bound to one table for that life: stop the service before you delete,
 restore or repoint the table, and start it again after. A restart against a
 restored table whose shard records name the old table's namespace
 withdraws under `Namespace` and exits 3.
+
+### The instance role
 
 The service reads its AWS credentials from the instance role, through
 IMDSv2, and from no other source. Grant the role these actions and no
