@@ -1612,18 +1612,18 @@ fn a_pause_behind_the_cuts_first_clock_reading_refuses_no_start_that_returns_ins
     super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\n");
     let directory = scratch.0.clone();
     let set = move |command: &mut std::process::Command| {
-        thread::sleep(Duration::from_millis(800));
+        thread::sleep(Duration::from_secs(1));
         command.current_dir(&directory).stdout(Stdio::null());
     };
     let paused = std::cell::Cell::new(false);
     let clock = || {
         let read = std::time::Instant::now();
         if !paused.replace(true) {
-            thread::sleep(Duration::from_millis(300));
+            thread::sleep(Duration::from_millis(2500));
         }
         read
     };
-    let limit = Duration::from_secs(1);
+    let limit = Duration::from_secs(3);
     let at = std::time::Instant::now();
     let outcome = super::limited_with(quint.as_os_str(), set, limit, &|| None, &clock);
     let elapsed = at.elapsed();
