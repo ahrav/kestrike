@@ -96,8 +96,10 @@
 //!   (NAME-UNDER-NAMED-SHARD), so the loop's naming of such a replacement refuses `ForeignVolume` the same way on
 //!   every repeat, and the loop neither names it nor flips to it. `flip_to` activates a spare only where its record
 //!   names the shard as well, so a spare that the shard record already names and whose record names no shard is
-//!   neither flipped to nor retired: the flip, the rejection and the abandon each raise `Reason::Step` with
-//!   `ForeignVolume` on every repeat and leave the store unchanged.
+//!   neither flipped to nor retired: the flip, the rejection and the abandon of a spare record short of retired
+//!   each raise `Reason::Step` with `ForeignVolume` on every repeat and leave the store unchanged. A named spare
+//!   whose record already reads retired or deleted can still take the settling shard write of its rejection,
+//!   which removes it from the spare slot, and its step raises `Reason::Foreign`.
 //!   For a replacement short of active that the shard
 //!   record does not name spare, `Reconciler::retire_spare` also reads the shard's receipt and refuses `Conflict`
 //!   with no write while it reads issued (RETIRE-AFTER-ISSUED-CREATE in `failover::reconcile`). The rejection and

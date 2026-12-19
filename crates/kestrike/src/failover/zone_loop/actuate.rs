@@ -191,8 +191,9 @@
 //!   When an enrolled host passes the binding check, the attach step returns `(Verdict::Advance, None)` and `designate`
 //!   names the host standby. The binding check compares the host's live entry with its directory instance, and an
 //!   entry with a matching instance or `None` passes.
-//!   When the replacement receipt records the shard's named spare as created, the attach step waits `Moved`
-//!   ahead of its census read (SPARE-CLOSES-ATTACH in `failover::reconcile`).
+//!   When the replacement receipt records the shard's named spare as created at the generation after the shard
+//!   record's, the attach step waits `Moved` ahead of its census read (SPARE-CLOSES-ATTACH in
+//!   `failover::reconcile`).
 //! - REQUEST-RETURNED: the loop reads a request as returned at the first survey after the call that sent it. The
 //!   attach and detach calls are synchronous and a survey follows the previous `actuate` on the same loop, so a
 //!   survey time that the caller reads at the survey's entry is at or after the request's return or deadline,

@@ -82,19 +82,27 @@
 //!   pair for its live attach, so the named standby's takeover finds its pair, and only at the `(g, owner, E)` of a
 //!   census slot [`Reconciler::reserve`] wrote or read, so the designations of every reconciler stay under the AZ's
 //!   cap (`failover::standbys`, POPULATION-CAP).
-//! - SPARE-CLOSES-ATTACH: a named spare that the shard's replacement receipt records as created closes the active
-//!   volume to new attach entries and attach requests. [`Reconciler::record_standby`] reads the volume record, then
-//!   the shard record, then the replacement receipt if the shard names a spare. For a named spare whose receipt
-//!   records it as created, `record_standby` returns [`ReconcileError::Conflict`] before writing. The zone loop
-//!   defers its attach request while `Reconciler::spare_pending` observes that condition in the shard record and
-//!   the receipt. The receipt leaves the created phase only after a write of the shard record
-//!   (SUPERSESSION-FENCE, RETIRED-IS-FINAL), so the condition holds from the fenced flip's shard read to its
-//!   exact-version shard write. The fenced flip writes the displaced volume's record by exact version between
-//!   the shard read and the shard write. An attach entry that reads the displaced volume before the flip writes
-//!   its record either commits first or loses its version condition. If the entry commits first, the fence's
-//!   witness includes it or the flip fails. If `record_standby` reads the displaced volume after the flip's
-//!   volume write, it returns [`ReconcileError::Conflict`]. The entries of the fence's witness are therefore the
-//!   displaced record's entries at the flip's shard write (FLIP-FENCE).
+//! - SPARE-CLOSES-ATTACH: a named spare that the shard's replacement receipt records as created, at the generation
+//!   after the shard record's, closes the active volume to new attach entries and attach requests within one
+//!   loop's steps; across loops, the barrier on the shard record's version that the fence across loops builds
+//!   closes it. [`Reconciler::record_standby`] reads the volume record, then the shard record, then the replacement
+//!   receipt if the shard names a spare. For a named spare whose receipt records it as created at the generation
+//!   after the shard record's (`Reconciler::spare_pending`), `record_standby` returns [`ReconcileError::Conflict`]
+//!   before writing; a receipt at any other generation names no flip of the tenure and closes nothing. The zone
+//!   loop's `Attach` step waits `Moved` with no request while `spare_pending` observes that condition in the
+//!   shard record and the receipt. A step of another loop that read the records before the naming can still send
+//!   its attach request behind the naming, which the fence of this loop does not see. The receipt leaves the
+//!   created phase only after a write of the shard record (SUPERSESSION-FENCE, RETIRED-IS-FINAL), so the condition
+//!   holds from the fenced flip's shard read to its exact-version shard write. The fenced flip writes the displaced
+//!   volume's record by exact version between the shard read and the shard write. An attach entry that reads the
+//!   displaced volume before the flip writes its record either commits first or loses its version condition. If
+//!   the entry commits first, the fence's witness includes it or the flip fails. If `record_standby` reads the
+//!   displaced volume after the flip's volume write, it returns [`ReconcileError::Conflict`].
+//!   `Reconciler::end_attach_bound` reads no receipt, so it can still give an attach or ended entry that binds no
+//!   instance its directory instance behind the flip's write of the displaced record. The entries of the fence's
+//!   witness are therefore the displaced record's entries at the flip's shard write (FLIP-FENCE), except for such a
+//!   binding, whose instance is the one the witness looked up for the entry's host (`Displacement::looked_up`,
+//!   ONE-IDENTITY in `zone_loop::directory`).
 //! - LISTED-SPARE: the caller flips only to a spare whose control-plane attachment listing holds its standby's
 //!   instance alone ([`check`] against that instance), and retires a spare whose listing shows another attachment
 //!   with [`Reconciler::retire_spare`].
@@ -1203,7 +1211,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// record that fails STANDBY-TENURE or `serving` conflicts, and a failed shard or page 0 read returns its store
     /// error; in both cases the volume record keeps the entry and the step returns no witness.
     /// `record_standby` also returns [`ReconcileError::Conflict`] before its write when the shard record names a
-    /// spare that the replacement receipt records as created.
+    /// spare that the replacement receipt records as created at the generation after the shard record's
+    /// (SPARE-CLOSES-ATTACH).
     #[expect(clippy::too_many_arguments)]
     pub fn record_standby(
         &mut self,

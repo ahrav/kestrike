@@ -1,5 +1,7 @@
-//! When a named spare's volume record has `shard = None`, the rejection, the abandon and the flip each raise
-//! `Reason::Step(ReconcileError::ForeignVolume)` with no store write, and a restarted loop does not flip to it.
+//! When a named spare's volume record has `shard = None` and reads short of retired, the rejection, the abandon
+//! and the flip each raise `Reason::Step(ReconcileError::ForeignVolume)` with no store write, and a restarted loop
+//! does not flip to it. A record that already reads retired or deleted can still take the settling shard write of
+//! the rejection, which raises `Reason::Foreign`.
 
 use crate::failover::loss::Phase;
 use crate::failover::reconcile::ReconcileError;
