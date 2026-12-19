@@ -236,7 +236,7 @@ mod expected_identity_tests;
 mod fake_disk;
 #[cfg(test)]
 mod fault_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) mod fixture;
 #[cfg(test)]
 mod fixture_tests;

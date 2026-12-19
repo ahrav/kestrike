@@ -1026,7 +1026,7 @@ fn open_over<S: Store>(
     let shard = Shard::new(SHARD).expect("nonzero shard");
     let host = Host::new(HOST).expect("nonzero host");
     let mut client = Client::open(store, log).map_err(unopened)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     if reach != Reach::Shared {
         client.admit_single_reach_creates();
     }
@@ -1098,17 +1098,17 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
     volume_open(lock, volume, Reach::Shared).map(|opened| opened.session)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(super) struct Shared(Option<std::sync::Arc<std::sync::Mutex<LocalStore>>>);
 
 /// `SHARED` maps each directory's device and inode to a weak reference to its mutex-protected [`LocalStore`].
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 static SHARED: std::sync::Mutex<Vec<SharedEntry>> = std::sync::Mutex::new(Vec::new());
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 type SharedEntry = ((u64, u64), std::sync::Weak<std::sync::Mutex<LocalStore>>);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 impl Shared {
     /// `over` reuses the live store for `dir` when the device and inode match, and otherwise builds one through
     /// [`LocalStore::over`].
@@ -1142,7 +1142,7 @@ impl Shared {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 impl Drop for Shared {
     fn drop(&mut self) {
         // The last reference drops the `LocalStore`, which unlocks its directory. Holding `SHARED` across that
@@ -1155,7 +1155,7 @@ impl Drop for Shared {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 impl Store for Shared {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.with(|store| store.read(key))
@@ -1180,7 +1180,7 @@ pub(super) fn open_shared(
     shared_opened(lock, nvme).map_err(Unopened::text)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 fn shared_opened(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<Opened<Shared>, Unopened> {
     let volume = attachable(nvme).map_err(Unopened::other)?;
     let (dir, owner) = store_dir(lock).map_err(Unopened::other)?;
@@ -1229,24 +1229,24 @@ pub(crate) fn tenure_authority(lock: &mut OwnerLock) -> crate::storage::ServingA
     tenancy(lock, crate::storage::gate_fixture::own()).authority
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) type Records = crate::host::renewal::Renewal<'static>;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) struct Tenancy {
     pub(crate) authority: crate::storage::ServingAuthority,
     pub(crate) records: Option<Records>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 const TENANCY_WINDOW_US: u64 = 10_000_000;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 const TENANCY_PERIOD_US: u64 = 100_000;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) struct RecordsRefused;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) enum Draw {
     Drawn(Box<Tenancy>),
     Deferred {
@@ -1256,7 +1256,7 @@ pub(crate) enum Draw {
     },
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 impl Draw {
     pub(crate) fn take(self, lock: &OwnerLock) -> Result<Tenancy, String> {
         let (opened, own) = match self {
@@ -1297,7 +1297,7 @@ impl Draw {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -> Draw {
     let nvme = lock
         .mappings()

@@ -454,7 +454,8 @@ pub(crate) const DECLINED: [Candidate; 42] = [
         disposition: Disposition::Declined(
             "no profile enters the function: by the callers in the source, only \
              `LocalStore::over` calls it, once for a store value, and only the soak run's \
-             store open and the crate's tests call that; no profile's plan runs them",
+             store open, the measure build's shared store and the crate's tests call that; \
+             no profile's plan runs them",
         ),
     },
     Candidate {

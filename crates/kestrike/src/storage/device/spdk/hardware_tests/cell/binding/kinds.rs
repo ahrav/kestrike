@@ -17,6 +17,7 @@ use super::super::measure::{
     Ahead, Left, NO_END, Reads, Steps, Unlocated, Untenured, command, located_by, marked, unlisted,
 };
 use super::super::owner::{Cpus, Refused};
+use super::super::subcommands::Kinds;
 use super::super::tools::{children_awaited, limits_as_errors};
 use super::{
     Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Recorded, Resolved, Unbound, Unshown,
@@ -302,6 +303,7 @@ impl Local {
     fn sighted(&self, record: &Recorded, ahead: Ahead<'_>) -> Result<(), (String, bool)> {
         let located = || {
             let read = self.located(record.serial());
+            #[cfg(test)]
             tests::after_resolution();
             read
         };
@@ -586,6 +588,7 @@ impl Local {
     }
 
     /// `released_through` runs the release under `lock` with `kernel` as the seam that carries the product's writes and waits, and `left` as the time its caller has left for the wait behind the release's own bind.
+    #[cfg(test)]
     fn released_through(
         &self,
         lock: OwnerLock,
@@ -893,7 +896,11 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
             self.unended()
                 .map_err(|why| io::Error::new(io::ErrorKind::TimedOut, why))?;
         }
-        match tests::control_write(path, value) {
+        #[cfg(test)]
+        let scripted = tests::control_write(path, value);
+        #[cfg(not(test))]
+        let scripted = None::<io::Result<()>>;
+        match scripted {
             Some(result) => result?,
             None => self.kernel.write(path, value)?,
         }
@@ -1068,9 +1075,26 @@ fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
     std::process::exit(noted(status, case))
 }
 
+#[cfg_attr(
+    test,
+    expect(dead_code, reason = "the cases run each command through its own case")
+)]
+pub(crate) fn kinds_subcommand(kinds: Kinds) -> ! {
+    match kinds {
+        Kinds::Measure => measured(),
+        Kinds::Owner => run("owner", owner_command),
+        Kinds::Start => run("start", start_command),
+        Kinds::Stop => run("stop", stop_command),
+    }
+}
+
 #[test]
 #[ignore = "needs a cell: root, a disposable local NVMe disk, directly attached HDD or st1 volume that is bound or bindable, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme and for a directly attached HDD, which also states KESTRIKE_CELL_KIND=hdd"]
 fn measure() {
+    measured();
+}
+
+fn measured() -> ! {
     super::super::said::entered();
     let _labelled = labelled(&|name| std::env::var_os(name));
     let status = measure_command(&|name| std::env::var_os(name));

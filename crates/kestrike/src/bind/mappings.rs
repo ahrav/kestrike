@@ -655,7 +655,7 @@ impl Mappings {
     /// # Errors
     ///
     /// `discard` can return a [`HeldDirectory::readable`] or sync error after the unlink succeeds.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn discard(path: &Path) -> io::Result<()> {
         let (directory, name) = HeldDirectory::containing(path)?;
         Self::discard_in(&directory, name)
@@ -737,7 +737,7 @@ impl Mappings {
 
     /// `parsed` applies the same parsing rules as [`read`](Self::read), including the conditions for `Version`
     /// and `Format` errors.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn parsed(text: &str) -> Result<Self, MappingsError> {
         Self::parse(text)
     }
