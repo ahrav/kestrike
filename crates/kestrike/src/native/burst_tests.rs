@@ -2535,6 +2535,9 @@ struct StallState {
     /// The worker records each requested `timeout` before blocking on `wake`.
     waits: Mutex<Vec<Duration>>,
     waited: Condvar,
+    /// The worker counts each return from `wake.wait` while holding the watchdog's lock.
+    wakes: Mutex<u32>,
+    crossed: Mutex<bool>,
 }
 
 impl Timer for StallClock {
@@ -2544,13 +2547,19 @@ impl Timer for StallClock {
 
     fn wait<'a>(
         &self,
-        state: MutexGuard<'a, State>,
+        mut state: MutexGuard<'a, State>,
         wake: &Condvar,
         timeout: Duration,
     ) -> MutexGuard<'a, State> {
         self.0.waits.lock().unwrap().push(timeout);
         self.0.waited.notify_all();
-        wake.wait(state).unwrap_or_else(PoisonError::into_inner)
+        loop {
+            state = wake.wait(state).unwrap_or_else(PoisonError::into_inner);
+            *self.0.wakes.lock().unwrap() += 1;
+            if state.decided() || !*self.0.crossed.lock().unwrap() {
+                return state;
+            }
+        }
     }
 }
 
@@ -2565,8 +2574,9 @@ impl StallClock {
         drop(guard);
     }
 
-    /// `cross` changes only the clock reading. The worker holds the watchdog lock from recording `timeout`
-    /// until `wake.wait` releases the lock.
+    /// Once the worker's latest recorded wait equals `deadline`, `cross` sets `crossed` to `true` and `reading`
+    /// to `Some(reading)` under the watchdog's lock. A reader holding that lock observes the two changes
+    /// together.
     pub(super) fn cross(&self, deadline: Duration, reading: Duration) {
         let waits = self.0.waits.lock().unwrap();
         let (waits, timeout) = self
@@ -2578,7 +2588,31 @@ impl StallClock {
             .unwrap();
         assert!(!timeout.timed_out(), "the worker timed the deadline");
         drop(waits);
+        let armed = self.0.armed.lock().unwrap().clone();
+        let shared = armed.expect("the watch started its watchdog");
+        let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *self.0.crossed.lock().unwrap() = true;
         *self.0.reading.lock().unwrap() = Some(reading);
+        drop(guard);
+    }
+
+    /// `wake` models a spurious wake, or the notify of `Rearmable::rearm` when the worker starts waiting between
+    /// that call's unlock and its notify. The clock and the watchdog's state stay unchanged.
+    pub(super) fn wake(&self) {
+        let armed = self.0.armed.lock().unwrap().clone();
+        let shared = armed.expect("the watch started its watchdog");
+        let guard = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = *self.0.wakes.lock().unwrap();
+        shared.1.notify_all();
+        drop(guard);
+        let notified = std::time::Instant::now();
+        while *self.0.wakes.lock().unwrap() == before {
+            assert!(
+                notified.elapsed() < Duration::from_secs(20),
+                "the worker returned from its wait"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     pub(super) fn published(&self) -> bool {

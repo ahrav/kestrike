@@ -104,6 +104,13 @@ pub(crate) struct State {
     armed: Option<Duration>,
 }
 
+#[cfg(test)]
+impl State {
+    pub(crate) fn decided(&self) -> bool {
+        self.expired || self.done
+    }
+}
+
 /// The state and the condvar the owner uses to wake the worker, shared
 /// between the [`Watchdog`] and its thread.
 pub(crate) type Shared = Arc<(Mutex<State>, Condvar)>;

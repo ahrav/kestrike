@@ -8,6 +8,7 @@ struct Left {
     published: Option<bool>,
     report: super::super::burst::BurstReport,
     link: Link,
+    poisoned: bool,
     stages: Vec<RecoveryStage>,
     contained: u32,
 }
@@ -43,15 +44,16 @@ fn episode(late: RecoveryStage, reading: Duration) -> Left {
             }),
         ));
     }
-    f.burst.port_mut().reset = true;
+    quarantine(&mut f);
     f.burst.reclaim();
-    let (report, link) = (f.burst.report(), f.burst.link());
+    let (report, link, poisoned) = (f.burst.report(), f.burst.link(), f.burst.poisoned());
     let stages = f.burst.port_mut().stages.clone();
     drop(f);
     Left {
         published: *published.lock().unwrap(),
         report,
         link,
+        poisoned,
         stages,
         contained: containment.count(),
     }
@@ -68,7 +70,7 @@ fn through(last: RecoveryStage) -> Vec<RecoveryStage> {
 }
 
 /// When a stage returns at `RECOVERY_DEADLINE` with the expiry flag clear, the episode treats the return as
-/// an expiry.
+/// an expiry. A proven stop that returns there leaves the quarantined chain unreconciled.
 #[test]
 fn a_stage_that_returns_at_the_deadline_ahead_of_the_worker_ends_the_episode_contained() {
     for late in RECOVERY_STAGES {
@@ -95,6 +97,19 @@ fn a_stage_that_returns_at_the_deadline_ahead_of_the_worker_ends_the_episode_con
         assert_eq!(left.report.recoveries, 0, "{late:?}");
         assert_eq!(left.report.restart_error, None, "{late:?}");
         assert_eq!(left.contained, 1, "{late:?}: containment requested once");
+        let stop = late == RecoveryStage::Stop;
+        assert_eq!(
+            left.poisoned, stop,
+            "{late:?}: a stop that returns at the deadline leaves the quarantine unreconciled"
+        );
+        assert_eq!(
+            (
+                left.report.quarantine_returned,
+                left.report.quarantine_released
+            ),
+            (u64::from(!stop), 0),
+            "{late:?}: the chain the mock device returned at a stop ahead of the deadline"
+        );
     }
 }
 
@@ -117,7 +132,29 @@ fn a_stage_that_returns_a_nanosecond_short_of_the_deadline_leaves_the_episode_ru
         assert_eq!(left.link, Link::Up, "{late:?}");
         assert_eq!(left.report.recoveries, 1, "{late:?}");
         assert_eq!(left.contained, 0, "{late:?}");
+        assert!(!left.poisoned, "{late:?}: the proven stop reconciled");
+        assert_eq!(
+            (
+                left.report.quarantine_returned,
+                left.report.quarantine_released
+            ),
+            (1, 0),
+            "{late:?}"
+        );
     }
+}
+
+#[test]
+fn a_wake_behind_the_crossing_leaves_the_expiry_to_the_owner_s_reading() {
+    let (clock, containment) = (StallClock::default(), Arc::new(Containment::default()));
+    let mut watch = watch_on(&clock, &containment);
+    assert!(watch.arm());
+    clock.cross(RECOVERY_DEADLINE, RECOVERY_DEADLINE);
+    clock.wake();
+    assert!(!watch.expired(), "the woken worker published no expiry");
+    assert_eq!(containment.count(), 0);
+    assert!(watch.disarm(), "the owner's reading latches the expiry");
+    assert_eq!(containment.count(), 1);
 }
 
 /// At `RECOVERY_DEADLINE`, `disarm` reports expiry even when the expiry flag is clear.
