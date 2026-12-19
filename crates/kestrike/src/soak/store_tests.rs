@@ -1605,6 +1605,127 @@ fn a_failed_directory_sync_refuses_its_key_for_the_store_s_life_and_a_create_cut
 }
 
 #[test]
+fn a_failed_directory_sync_refuses_every_key_whose_create_ended_ahead_of_its_sync() {
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+
+    #[derive(Clone, Copy)]
+    enum Call {
+        Create(u32, &'static str),
+        Read(u32),
+        Exact(u32),
+    }
+    let key = |shard: u32| Key::Shard(Shard::new(shard).unwrap());
+    let create = |shard, text| Call::Create(shard, text);
+    let created = [create(1, "one"), create(2, "two")];
+    let third = create(3, "three");
+    let exacts = [Call::Exact(1), Call::Exact(2)];
+    let mut seen = Vec::new();
+    for (case, cut, calls) in [
+        (
+            "read",
+            2,
+            [
+                &created[..],
+                &[Call::Read(1), third, Call::Read(2)],
+                &exacts,
+            ]
+            .concat(),
+        ),
+        (
+            "create",
+            1,
+            [&created[..], &[third, Call::Read(1)], &exacts].concat(),
+        ),
+    ] {
+        let state = state(&format!("unnamed-keys-{case}"));
+        let fault = sync_fault(&state);
+        let mut outcomes = vec![(RecordStep::Rename, Scripted::Errno(libc::EIO)); cut];
+        outcomes.push((RecordStep::DirectorySync, fault));
+        let staged = |shard: usize| {
+            let name = format!("shard-{shard}");
+            let staging = format!("{name}{}", crate::bind::STAGING_SUFFIX);
+            (state.join(staging), state.join(name))
+        };
+        let mut renames = (1..=cut).map(staged).collect::<Vec<_>>().into_iter();
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == RecordStep::Rename
+                    && let Some((staging, record)) = renames.next()
+                {
+                    fs::rename(&staging, &record).unwrap();
+                }
+            }),
+        }));
+        let mut store = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+        let mut taken = Vec::new();
+        for call in calls {
+            taken.push(match call {
+                Call::Create(shard, text) => {
+                    let write = Write::Create(text.as_bytes().to_vec());
+                    format!("{:?}", store.write(&key(shard), &write))
+                }
+                Call::Read(shard) => {
+                    let text = |item: Item| String::from_utf8(item.value).unwrap();
+                    let read = store.read(&key(shard));
+                    format!("{:?}", read.map(|item| item.map(text)))
+                }
+                Call::Exact(shard) => {
+                    let write = Write::Exact {
+                        expect: Version::FIRST,
+                        value: b"next".to_vec(),
+                    };
+                    format!("{:?}", store.write(&key(shard), &write))
+                }
+            });
+        }
+        let script = SCRIPT.take().expect("the script this case set");
+        let synced = |outcome| {
+            let sync = (RecordStep::DirectorySync, outcome);
+            script.reached.iter().filter(|step| **step == sync).count()
+        };
+        let counts = (synced(Some(fault)), synced(None), script.outcomes.len());
+        seen.push((case, taken, counts));
+        drop(store);
+        remove(&state);
+    }
+    let text =
+        |outcomes: &[&str]| Vec::from_iter(outcomes.iter().map(|outcome| outcome.to_string()));
+    let (unknown, unavailable) = ("Unknown", "Err(Unavailable)");
+    let (committed, unsent) = ("Committed(Version(1))", "NotCommitted(Unsent)");
+    assert_eq!(
+        seen,
+        [
+            (
+                "read",
+                text(&[
+                    unknown,
+                    unknown,
+                    unavailable,
+                    committed,
+                    unavailable,
+                    unsent,
+                    unsent
+                ]),
+                (1, 1, 0)
+            ),
+            (
+                "create",
+                text(&[unknown, unknown, committed, unavailable, unsent, unsent]),
+                (1, 1, 0)
+            ),
+        ],
+        "each case through one store value: the creates of shards 1 and 2, of which the first two (read) or the \
+         first (create) end behind a rename that took effect and reported an error; the one failed sync of the \
+         store directory, in the read of shard 1 or in the create of shard 2; the create of shard 3, whose \
+         directory sync passes; a read of a key whose create ended ahead of its sync, and an exact write to \
+         shards 1 and 2. Then the counts of directory syncs that failed and that passed, and of scripted \
+         outcomes left unreached. Behind the failed sync no key of those creates is read or written again"
+    );
+}
+
+#[test]
 fn a_page_write_that_ends_denied_or_unsent_commits_no_saturated_page() {
     use crate::failover::records::CoveragePage;
     use crate::storage::CacheVersion;

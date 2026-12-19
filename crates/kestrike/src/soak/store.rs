@@ -280,12 +280,14 @@ impl LocalStore {
     ///
     /// # Errors
     ///
-    /// If opening or syncing the directory fails, `named` returns the error and moves the key to `unsynced`.
+    /// If opening or syncing the directory fails, `named` returns the error and moves the key and every key of
+    /// `unnamed` to `unsynced`: one sync covers every entry of the directory.
     fn named(&mut self, key: &Key, path: &Path) -> io::Result<()> {
         if self.unnamed.remove(key)
             && let Err(error) = Mappings::sync_directory_of(path)
         {
             self.unsynced.insert(*key);
+            self.unsynced.append(&mut self.unnamed);
             return Err(error);
         }
         Ok(())
@@ -297,8 +299,9 @@ impl LocalStore {
     /// # Errors
     ///
     /// `created` returns the writer's error and the error of [`LocalStore::admits`]. A writer error that carries
-    /// [`Unsynced`] or [`Unconfirmed::Installed`] puts the key in `unsynced`, and every other writer error puts it
-    /// in `unnamed`.
+    /// [`Unsynced`] or [`Unconfirmed::Installed`] puts the key and every key of `unnamed` in `unsynced`: the
+    /// create's directory sync covers every entry, and the error leaves their durability uncertain. Every other
+    /// writer error puts the key in `unnamed`.
     fn created(&mut self, key: &Key, path: &Path, value: &[u8]) -> io::Result<(u64, Version)> {
         let item = Item {
             version: Version::FIRST,
@@ -308,10 +311,12 @@ impl LocalStore {
             Ok(file) => file,
             Err(error) => {
                 let installed = Unconfirmed::of(&error) == Some(Unconfirmed::Installed);
-                match Unsynced::of(&error) || installed {
-                    true => self.unsynced.insert(*key),
-                    false => self.unnamed.insert(*key),
-                };
+                if Unsynced::of(&error) || installed {
+                    self.unsynced.insert(*key);
+                    self.unsynced.append(&mut self.unnamed);
+                } else {
+                    self.unnamed.insert(*key);
+                }
                 return Err(error);
             }
         };
