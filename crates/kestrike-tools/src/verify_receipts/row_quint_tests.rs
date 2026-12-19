@@ -12,6 +12,7 @@
 //! and the joined model hold a control of the first replacement each.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::super::admit::Checkout;
@@ -277,6 +278,12 @@ const CONTROLS: &[Row] = &[
         "n-model", [MODEL, DROP[0], DROP[1], "violation Safe"], Err("and no other, in quint/m.qnt")),
     ("the control missing: a projection's control is no control of a file of its family's name",
         "join-model", ["quint/join.qnt", DROP[0], DROP[1], "violation Safe"], Err("and no other, in quint/join.qnt")),
+    ("the control missing: a file of the model's name in another directory is not the control's model",
+        "m-model", ["models/m.qnt", DROP[0], DROP[1], "violation Safe"], Err("and no other, in models/m.qnt")),
+    ("the control missing: the mutant's old text with a space behind it is another text",
+        "m-model", [MODEL, "keep(x) ", DROP[1], "violation Safe"], Err("no control of the record m-model declares the replacement")),
+    ("the control missing: the mutant's new text with a space ahead of it is another text",
+        "m-model", [MODEL, DROP[0], " drop(x)", "violation Safe"], Err("no control of the record m-model declares the replacement")),
     ("the control doubled: two controls of the record declare the replacement",
         "m-doubled", [MODEL, DROP[0], DROP[1], "violation Safe"],
         Err("2 controls of the record m-doubled declare the mutant's replacement in quint/m.qnt, m-mutant-drop and m-mutant-drop-again among them")),
@@ -290,6 +297,8 @@ const CONTROLS: &[Row] = &[
         "m-unnamed", [MODEL, DROP[0], DROP[1], "violation Safe"], Err("a control of the record m-unnamed names no case")),
     ("an expected text that the rejection's line does not hold",
         "m-model", [MODEL, DROP[0], DROP[1], "violation Order"], Err("does not stand in the line by which the lane's run rejects the mutant: control m-mutant-drop: violation Safe")),
+    ("an expected text that differs from the rejection's line in a letter's case",
+        "m-model", [MODEL, DROP[0], DROP[1], "Violation Safe"], Err("does not stand in the line by which the lane's run rejects the mutant: control m-mutant-drop: violation Safe")),
     ("an expected text that the control's name alone holds",
         "m-model", [MODEL, DROP[0], DROP[1], "m-mutant-drop"], Err("does not hold the declared outcome of the mutant's control whole, so it does not state the outcome by which the lane's run rejects the mutant: control m-mutant-drop: violation Safe")),
     ("an expected text that is the word ahead of the control's name",
@@ -430,6 +439,11 @@ fn the_arm_runs_no_recipe_and_names_the_stored_lane_run_a_row_needs() {
 /// alone are tool failures, so no credit rests on a record the run refused or did not judge.
 /// The detail of an incomplete run and of a tool failure ends at the code, and the reason
 /// stands in what the run says beside it.
+/// A credited detail names each record the row assumes, in the row's order, and holds one
+/// entry for a control that the record names twice. Under `--mutant` a case of the record with
+/// no `ok` outcome is a tool failure and no mismatch, so exit 1 of a mutant run is the
+/// mutant's rejection alone, and a credited judgment stays credited, behind which the arm
+/// gives the mutant its verdict.
 /// A credited record with a case that the command's image does not list has no detail.
 #[test]
 fn a_row_over_a_quint_record_ends_in_each_outcome_by_the_lane_s_judgment() {
@@ -487,6 +501,16 @@ fn a_row_over_a_quint_record_ends_in_each_outcome_by_the_lane_s_judgment() {
             "",
         ),
     );
+    ends(
+        "credited, with two assumed records in the row's order",
+        lane(&["m-bare", "m-model", "n-model"], Vec::new()),
+        &["n-model", "m-bare"],
+        (
+            Outcome::Credited,
+            &format!("{credited}; assumes n-model; assumes m-bare"),
+            "",
+        ),
+    );
     let failed = refused("missing-result", Some("m-model"), missing);
     let detail = format!("m-model: quint missing-result: {missing}");
     ends(
@@ -523,6 +547,42 @@ fn a_row_over_a_quint_record_ends_in_each_outcome_by_the_lane_s_judgment() {
         lane(&["m-model"], vec![other]),
         &[],
         (Outcome::Failure, "m-model: quint missing-result", &said),
+    );
+    let judged_as = |shows: &str, run: &Run<'_>, lane: Judged, mutated: bool| {
+        let ended = verdict(run, &Quint, &lane, &[], mutated);
+        let ended = ended.unwrap_or_else(|fault| panic!("{shows}: {}", fault.reason()));
+        (ended.outcome, ended.detail, ended.said)
+    };
+    let failed = refused("missing-result", Some("m-model"), missing);
+    assert_eq!(
+        judged_as("under --mutant", &own, lane(&[], vec![failed]), true),
+        (
+            Outcome::Failure,
+            "m-model: quint missing-result".to_owned(),
+            missing.to_owned()
+        ),
+        "a case with no ok outcome under --mutant is no mismatch"
+    );
+    assert_eq!(
+        judged_as("under --mutant", &own, lane(&["m-model"], Vec::new()), true),
+        (Outcome::Credited, credited.clone(), String::new()),
+        "a credited judgment under --mutant"
+    );
+    let twice = self::judge(Selection::Record("m-named-twice"));
+    let twice = self::run(&checkout, &environ, &twice, mutant);
+    assert_eq!(
+        judged_as(
+            "named twice",
+            &twice,
+            lane(&["m-named-twice"], Vec::new()),
+            false
+        ),
+        (
+            Outcome::Credited,
+            credited.replacen("m-model", "m-named-twice", 1),
+            String::new()
+        ),
+        "a control that the record names twice has one entry"
     );
     let judge = self::judge(Selection::Record("m-unlisted"));
     let run = self::run(
@@ -613,7 +673,9 @@ fn the_tree_s_cases_read_as_the_lane_pins_them_and_its_reach_control_rejects() {
 /// that name no place of the evidence but the shard, so no receipt names a commit for a run
 /// that states no revision. A join whose `shards` lists no shard holds no results at all and
 /// is refused as well, where a join of one shard with its results is taken: the lane's judge
-/// compares what stands. The arm reads nothing of the results.
+/// compares what stands. Results among a run's cases, in its `quint` directory, are not the
+/// run's own, and a `shards` that cannot be listed is refused. The arm reads nothing of the
+/// results.
 #[test]
 fn a_stored_run_that_states_no_revision_is_refused() {
     let scratch = Scratch::new("row-quint-bound");
@@ -670,4 +732,27 @@ fn a_stored_run_that_states_no_revision_is_refused() {
     let directory = made("directory");
     fs::create_dir(directory.join("results.json")).expect("a directory of the results' name");
     assert!(bound(&directory).is_err(), "a directory is no results");
+    let deep = made("deep");
+    results(&made("deep/quint"));
+    assert!(
+        bound(&deep).is_err(),
+        "results among the run's cases are none of the run's own"
+    );
+    // A directory of no mode lists for no one but a privileged user, who reads the join by its
+    // shard as before.
+    let (locked, shards) = (made("locked"), made("locked/shards"));
+    results(&made("locked/shards/first"));
+    let mode = |mode| fs::set_permissions(&shards, fs::Permissions::from_mode(mode));
+    mode(0o000).expect("the mode is taken");
+    let (lists, taken) = (fs::read_dir(&shards).is_ok(), bound(&locked));
+    mode(0o700).expect("the mode is given back");
+    match lists {
+        true => assert_eq!(taken, Ok(())),
+        false => {
+            let refused = taken.expect_err("shards that cannot be listed");
+            let unlisted = "the shards of the stored lane run cannot be listed: ";
+            assert!(refused.starts_with(unlisted), "{refused}");
+            assert!(!refused.contains("row-quint-bound"), "{refused}");
+        }
+    }
 }

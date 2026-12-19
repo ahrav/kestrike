@@ -1107,7 +1107,8 @@ const EARLIER: &str = "1111111111111111111111111111111111111111";
 /// `stopped` is the recorded row of a single run of two cases with the runner's exit `exit` in
 /// its `quint.exit` and, by `results`, its `results.json` rewritten or left out: `None` leaves
 /// the run with no results, and a pair replaces the judged revision by the first text and the
-/// null failure by the second.
+/// null failure by the second. An empty first text leaves the results with no `revision`
+/// member: the member stands under another name.
 fn stopped(exit: &str, results: Option<(&str, &str)>) -> Object {
     let recorded = result_rows()
         .find(|row| string(get(row, "change")) == "a single run of two cases")
@@ -1124,9 +1125,11 @@ fn stopped(exit: &str, results: Option<(&str, &str)>) -> Object {
                 let text = string(get(&entry, "text"));
                 let (judged, null) = (format!("\"{JUDGED}\""), "\"failure\": null");
                 assert!(text.contains(&judged) && text.contains(null), "{text}");
-                let text = text
-                    .replace(&judged, &format!("\"{revision}\""))
-                    .replace(null, &format!("\"failure\": {failure}"));
+                let text = match revision {
+                    "" => text.replace("\"revision\"", "\"revised\""),
+                    revision => text.replace(&judged, &format!("\"{revision}\"")),
+                };
+                let text = text.replace(null, &format!("\"failure\": {failure}"));
                 entry.insert("text", text_value(text));
             }
             _ => {}
@@ -1150,7 +1153,8 @@ type Stopped<'a> = (
 /// A run that was interrupted or that failed is held to the judged revision wherever its runner
 /// wrote `results.json`: results of another revision are the tool failure of a run of mixed
 /// commits, ahead of the incomplete refusal and of the mismatch, so no judgment of such a run
-/// names a commit the run was not made at. With the judged revision in its results the run ends
+/// names a commit the run was not made at. Results that state no revision are such results:
+/// an absent member is no judged revision. With the judged revision in its results the run ends
 /// as the lane files alone end it, and so does a run that was stopped ahead of its results,
 /// which states no revision. Each row also holds the judgment to its reads: `results.json` is
 /// read where it stands, an interrupted run's as well.
@@ -1158,10 +1162,23 @@ type Stopped<'a> = (
 fn an_interrupted_or_a_failed_run_is_held_to_the_judged_revision_where_its_results_stand() {
     let refused = r#"{"case": "made-a", "reason": "its outcome"}"#;
     let mixed = format!("runner revision '{EARLIER}' differs from receipt revision '{JUDGED}'");
+    let unstated = format!("runner revision None differs from receipt revision '{JUDGED}'");
     let interrupted = "the run was interrupted (exit 124)";
     let failed = "the runner exited 1: it refused made-a by its outcome: its outcome";
     let unrecorded = "the runner exited 1 before recording a case outcome";
-    let rows: [Stopped<'_>; 8] = [
+    let rows: [Stopped<'_>; 10] = [
+        (
+            "an interrupted run whose results state no revision",
+            "124",
+            Some(("", "null")),
+            (2, "tool failure", &unstated),
+        ),
+        (
+            "a failed run whose results state no revision",
+            "1",
+            Some(("", refused)),
+            (2, "tool failure", &unstated),
+        ),
         (
             "an interrupted run with results of another revision",
             "124",
