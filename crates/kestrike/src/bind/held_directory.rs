@@ -29,7 +29,8 @@ pub(crate) struct Place {
 
 #[cfg(test)]
 thread_local! {
-    /// [`Place::of`] clears these mask bits from each `statx` answer it reads on the calling thread.
+    /// [`Place::of`] and the identity readers' `statx` clear these mask bits from each answer they read on the
+    /// calling thread.
     pub(crate) static UNREPORTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// [`HeldDirectory::openat`] simulates `EINTR` for the calling thread's next `INTERRUPTED` attempts.
     /// A simulated attempt returns `EINTR` before the `openat` system call.

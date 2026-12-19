@@ -1,0 +1,27 @@
+//! The tool `lane-probe` runs a command for a lane and holds its ending to two values the lane
+//! gives: the command's exit status, and the first line of its standard error that starts with a
+//! prefix.
+//!
+//! ```sh
+//! bash scripts/tool.sh lane-probe STATUS PREFIX LINE COMMAND [ARGUMENT ...]
+//! ```
+//!
+//! The command reads the tool's standard input, and its standard output goes to the null device.
+//! The tool reads the command's standard error from a pipe and writes each byte to its own
+//! standard error as it arrives, so its verdict rests on the bytes the command wrote and on no
+//! file that a name reaches. It exits 0 where the command exited with `STATUS` and the first line
+//! of its standard error that starts with `PREFIX` is `LINE`, whole and by its bytes; an empty
+//! `PREFIX` takes the first line. Every other ending exits 1 with one line behind the command's
+//! own, which names each fault, or 120 where that line cannot be written; words the tool cannot
+//! read exit 2 with the usage. The tool sets no limit: the caller runs it under one, and the tool
+//! reads the command's standard error to its end, so a process that holds that stream open behind
+//! the command's exit holds the tool until the limit.
+//!
+//! `first.rs` reads the line, and `command.rs` starts the command and states the verdict.
+
+pub const NAME: &str = "lane-probe";
+
+mod command;
+mod first;
+
+pub use command::{USAGE, run};
