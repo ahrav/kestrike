@@ -2,7 +2,7 @@ use super::*;
 use crate::failover::records::UNIT_ENTRIES;
 use crate::storage::checkpoint::UnitDamage;
 
-const WIDE: u8 = 48;
+pub(super) const WIDE: u8 = 48;
 
 const GROW: Plan = Plan {
     keys: WIDE,
@@ -10,7 +10,7 @@ const GROW: Plan = Plan {
     ..Plan::of(3_000, 150)
 };
 
-const READ: Plan = Plan {
+pub(super) const READ: Plan = Plan {
     keys: WIDE,
     ..VERIFY
 };
@@ -45,13 +45,13 @@ fn wide(seed: u64) -> (World, Ever) {
     panic!("no building tenure of seed {seed} left a slot of two data units");
 }
 
-struct Roomy {
-    world: World,
-    ever: Ever,
-    slot: [u64; 3],
+pub(super) struct Roomy {
+    pub(super) world: World,
+    pub(super) ever: Ever,
+    pub(super) slot: [u64; 3],
 }
 
-fn roomy(seed: u64) -> Roomy {
+pub(super) fn roomy(seed: u64) -> Roomy {
     let (mut world, mut ever) = wide(seed);
     let held = world.held.clone();
     let prep = world.incarnate(Identity::owner(), READ, None);

@@ -502,7 +502,7 @@ pub(crate) fn staged_unsettled_as<R>(
     staged_unsettled_by(
         (registry, identity.pair, false),
         volume,
-        (|| storage(1), 0, TRUSTED),
+        (stage_storage, 0, TRUSTED),
         move |disk, arena, fencing_clock, serving| {
             tenure(crate::host::recover_tests::restarted_as(
                 identity,
@@ -1998,4 +1998,12 @@ fn the_exit_reading_of_a_withdrawn_tenure_takes_no_clock_reading() {
             assert!(stage.teardown(owner).is_ok());
         });
     }
+}
+
+fn stage_storage() -> Storage<TestPlatform> {
+    let room = crate::storage::volume_fixture::RECOVERY_ROOM.with(Cell::get);
+    crate::storage::warm_sim::storage_changed(move |config| {
+        config.volume.recovery.input_bytes *= room;
+        config.volume.recovery.output_bytes *= room;
+    })
 }

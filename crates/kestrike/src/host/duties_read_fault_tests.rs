@@ -64,6 +64,7 @@ enum Bad {
     Failed,
     Lying,
     Other(u64),
+    Short,
 }
 
 impl Bad {
@@ -74,8 +75,31 @@ impl Bad {
             Self::Other(unit) => Fault::MisdirectedRead {
                 source: unit * UNIT,
             },
+            Self::Short => Fault::Short { units: 0 },
         }
     }
+}
+
+/// Under `Submitted`, the device controls read completion timing. Under `Reversed` and `Drawn`, [`Tap::observe`] holds
+/// each slot or journal read the device agrees to hold. If the held set is nonempty and the call saw zero new slot or
+/// journal reads, or the held count is at least [`HELD_CAP`], the call releases one held read: `Reversed` releases the
+/// newest, and `Drawn` releases the one its seed selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Order {
+    #[default]
+    Submitted,
+    Reversed,
+    Drawn(u64),
+}
+
+const HELD_CAP: usize = 16;
+
+type Fire = Box<dyn FnOnce()>;
+
+thread_local! {
+    static ORDER: Cell<Order> = const { Cell::new(Order::Submitted) };
+    static PREEMPT: RefCell<Option<(u64, Fire)>> = const { RefCell::new(None) };
+    static ALSO: Cell<Option<ReadFault>> = const { Cell::new(None) };
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -109,6 +133,11 @@ struct Tap {
     failed: [u64; 2],
     missed: u64,
     storm: Option<Storm>,
+    held: Vec<crate::storage::device::CommandToken>,
+    peak: usize,
+    drawn: Option<Choices>,
+    also_applied: u64,
+    loaded: u64,
 }
 
 /// `read_fail`, `read_lie` and `write_fail` express per-command probabilities in ten-thousandths. Every call to
@@ -150,6 +179,8 @@ impl Tap {
     fn observe(&mut self, control: &SimControl) {
         let capture = control.capture();
         self.overflow |= capture.overflow;
+        let order = ORDER.with(Cell::get);
+        let mut fresh = 0;
         for event in &capture.events {
             let Captured::Submitted {
                 token,
@@ -195,8 +226,47 @@ impl Tap {
             {
                 self.applied += 1;
             }
+            let also = (ALSO.with(Cell::get))
+                .filter(|fault| due.is_none() && (unit..unit + units).contains(&fault.unit))
+                .filter(|fault| self.also_applied < fault.times);
+            if let Some(fault) = also
+                && control.try_fault(token, fault.bad.fault()).is_ok()
+            {
+                self.also_applied += 1;
+            }
+            if matches!(class_of(unit), Class::Unit | Class::Journal) {
+                fresh += 1;
+                self.loaded += 1;
+                if order != Order::Submitted && control.try_hold(token).is_ok() {
+                    self.held.push(token);
+                }
+            }
         }
         control.clear_capture();
+        let due = PREEMPT.with(|preempt| {
+            let mut preempt = preempt.borrow_mut();
+            let due = preempt.as_ref().is_some_and(|(at, _)| self.loaded >= *at);
+            if due { preempt.take() } else { None }
+        });
+        if let Some((_, fire)) = due {
+            fire();
+        }
+        if order == Order::Submitted {
+            self.peak = self.peak.max(fresh);
+            return;
+        }
+        self.peak = self.peak.max(self.held.len());
+        if self.held.is_empty() || (fresh > 0 && self.held.len() < HELD_CAP) {
+            return;
+        }
+        let at = match order {
+            Order::Drawn(seed) => {
+                let choices = self.drawn.get_or_insert_with(|| Choices::of(seed));
+                choices.next(self.held.len() as u64) as usize
+            }
+            Order::Submitted | Order::Reversed => self.held.len() - 1,
+        };
+        control.release(self.held.remove(at));
     }
 }
 
@@ -320,6 +390,8 @@ struct Inc {
     writes: Vec<u64>,
     failed: [u64; 2],
     missed: u64,
+    peak: usize,
+    also: u64,
 }
 
 fn body(n: u8, fill: u64) -> Vec<u8> {
@@ -823,6 +895,8 @@ impl World {
             writes: tap.writes.clone(),
             failed: tap.failed,
             missed: tap.missed,
+            peak: tap.peak,
+            also: tap.also_applied,
         }
     }
 
@@ -1351,3 +1425,6 @@ mod local_loss;
 
 #[path = "duties_storm_tests.rs"]
 mod storm;
+
+#[path = "duties_warm_depth_tests.rs"]
+mod warm_depth;
