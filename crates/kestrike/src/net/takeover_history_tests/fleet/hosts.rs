@@ -148,7 +148,7 @@ pub(crate) enum Scenario {
     CorrelatedLate,
     /// s0's volume is lost on `tiny` and reconciler 0 crashes at the cell's write.
     Replace(super::volumes::ReplaceCell),
-    /// On `tiny`, H0 crashes once every shard has booted and returns [`DEPOSED_DOWN_ROUNDS`] rounds later.
+    /// On `tiny`, H0 crashes once every shard has booted and returns [`CANDIDATE_DOWN_ROUNDS`] rounds later.
     DeposedCandidate,
     /// Every host of zone 1 of `az` stops for [`ZONE_DOWN_ROUNDS`] rounds and returns.
     ZoneLoss,
@@ -407,7 +407,7 @@ pub(crate) const QUORUM_DOWN_ROUNDS: u64 = 60;
 /// The cell of s2, whose standby [`Scenario::QuorumLoss`] leaves without a quorum while H4 is down.
 pub(crate) const QUORUM_CELL: usize = 2;
 /// The rounds H0 stays down in [`Scenario::DeposedCandidate`].
-pub(crate) const DEPOSED_DOWN_ROUNDS: u64 = 40;
+pub(crate) const CANDIDATE_DOWN_ROUNDS: u64 = 40;
 
 impl Scenario {
     /// The scenario's identity bytes: its code and a crash-table cell's code.
@@ -1054,7 +1054,7 @@ impl Scenario {
             ],
             Self::Replace(_) => vec![volume(Action::LoseVolume(0), None)],
             Self::DeposedCandidate => vec![Episode {
-                heal: Some(DEPOSED_DOWN_ROUNDS),
+                heal: Some(CANDIDATE_DOWN_ROUNDS),
                 ..crash(vec![0], Trigger::When(booted))
             }],
             Self::Handoff | Self::HandoffEnded => vec![Episode {
