@@ -279,6 +279,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         (self.write_commands + unclaimed).saturating_sub(self.write_held)
     }
 
+    /// Whether the volume joins payload segments into runs: `write_join` is nonzero.
+    pub(crate) fn joins_writes(&self) -> bool {
+        self.write_join > 0
+    }
+
     /// The runs that wait for a flush, whichever call or turn added their members. A flush gives each run at most one submit attempt: the run goes out as one write command, waits behind a full table or device queue on a live device, or ends unwritten on a closed volume, a lost device or another refusal.
     pub(crate) fn waiting_runs(&self) -> u32 {
         self.open_runs.len() as u32

@@ -13513,3 +13513,82 @@ fn an_upload_whose_run_the_flush_ends_unwritten_answers_the_cause_the_flush_save
         });
     }
 }
+
+/// At `put.commands` 1 and a join of the segment's size, a caller offers a local fill's next segment before every poll, and each segment it stages opens a run that reserves the next turn's one command. A remote PUT whose fragment arrives meanwhile is a peer below its share that finds no command, so the owner refuses the local fill `TableFull` until the PUT took one: the PUT's write command is counted within two turns of its fragment, while the local fill still has segments to stage.
+#[test]
+fn a_remote_put_takes_its_command_within_two_turns_beside_a_local_fill_that_stages_a_run_every_poll()
+ {
+    let unit = crate::storage::IO_UNIT as u32;
+    assert_eq!(
+        crate::storage::volume_fixture::BUFFER,
+        4 * unit,
+        "premise: a segment of four units"
+    );
+    let storage = crate::storage::owner_fixture::storage_joining(4 * unit);
+    let config = OwnerConfig {
+        put: PutConfig {
+            commands: 1,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    scene_over(storage, config, &PRINCIPALS, |mut scene| {
+        let at = request(1, 1);
+        let object = payload(1000, 41);
+        let serial = ready_upload_from(&mut scene, 1, at, 7, &object);
+        let body = payload(44_000, 43);
+        let mut local = crate::storage::owner_fixture::reserve_at(
+            scene.storage,
+            &key(5),
+            crate::storage::CacheVersion(4),
+            0,
+            body.len(),
+        )
+        .unwrap();
+        let (mut taken, mut refused) = (0, 0);
+        // One command a call: each admitted call stages at most one segment, which fills a run of its own.
+        macro_rules! offer {
+            () => {{
+                let mut one = WorkBudget::with_io(0, 1, usize::MAX);
+                match (scene.owner).receive_fill(&mut local, &body[taken..], &mut one) {
+                    Ok(count) => taken += count,
+                    Err(crate::storage::ReceiveError::TableFull) => refused += 1,
+                    Err(crate::storage::ReceiveError::Budget(_)) => {}
+                    Err(error) => panic!("the local fill: {error:?}"),
+                }
+            }};
+        }
+        let before = scene.owner.put_report().write_commands;
+        let (header, fragment) = scene.fragment_from(1, at, serial, 7, &object, 0);
+        scene.inject_edited(1, &header, &fragment, |_| {});
+        let mut served = None;
+        for turn in 1..=6u32 {
+            offer!();
+            scene.turns(1);
+            if served.is_none() && scene.owner.put_report().write_commands > before {
+                served = Some((turn, scene.owner.fill_progress(&local)));
+            }
+        }
+        let (turn, staged) = served.expect("the PUT took its command");
+        assert!(
+            turn <= 2,
+            "the PUT's command is counted in the turn behind the one its fragment arrives in: turn {turn}, the local fill {staged:?}, refused {refused}"
+        );
+        assert!(
+            staged.submitted_units > 0 && staged.submitted_units < staged.len_units,
+            "premise: the local fill staged a run ahead of the PUT and has segments left to stage: {staged:?}"
+        );
+        assert!(
+            refused > 0,
+            "the owner held the local fill back while the PUT waited"
+        );
+        scene.turns(20);
+        let errors: Vec<_> = (scene.replies(1).iter())
+            .filter(|reply| reply.request == at)
+            .filter_map(error)
+            .collect();
+        assert_eq!(errors, [], "the upload meets no error");
+        assert!(scene.visible(7), "the PUT's object publishes");
+        local.abort();
+    });
+}

@@ -963,6 +963,11 @@ impl<'m> PutCore<'m> {
         self.copy = WorkBudget::with_io(0, usize::MAX, self.config.copy_bytes);
     }
 
+    /// Whether a PUT of a peer below its share found no write command it may take in the last turn, as [`wait_for_command`](Self::wait_for_command) notes it; the next [`begin_turn`](Self::begin_turn) clears the note.
+    pub(super) fn waits_for_command(&self) -> bool {
+        self.short
+    }
+
     pub(super) fn take_released(&mut self) -> bool {
         std::mem::take(&mut self.released)
     }
