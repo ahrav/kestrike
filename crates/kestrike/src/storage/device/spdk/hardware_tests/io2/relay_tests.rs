@@ -497,7 +497,7 @@ fn driven(saturation: Option<Saturated>, install_run: usize) -> Driven {
     }
 }
 
-/// The five closed spans a run's driver counts from samples whose judge prints a line of each measure of the arm "none" and of the two recovery events: an acknowledged fill in `load`, a hit and an acknowledged fill in `steady`, a hit in `saturation`, a hit in `restart` and an acknowledged fill in `refill`. The restart span is `restart_us` long and the refill span `refill_us`, and each of the others a second.
+/// The five closed spans a run's driver counts from samples whose judge prints a line of each measure of the arm "none" and of the two recovery events: an acknowledged fill in `load`, a hit and a get that missed with its acknowledged fill in `steady`, a hit in `saturation`, a hit in `restart` and an acknowledged fill in `refill`. The restart span is `restart_us` long and the refill span `refill_us`, and each of the others a second.
 fn closed(restart_us: u64, refill_us: u64) -> Vec<Phased> {
     let span = |phase: &'static str, length_us: u64, (completed, hits): (u64, u64)| Phased {
         phase,
@@ -510,7 +510,7 @@ fn closed(restart_us: u64, refill_us: u64) -> Vec<Phased> {
     };
     vec![
         span("load", 1_000_000, (1, 0)),
-        span("steady", 1_000_000, (2, 1)),
+        span("steady", 1_000_000, (3, 1)),
         span("saturation", 1_000_000, (1, 1)),
         span("restart", restart_us, (1, 1)),
         span("refill", refill_us, (1, 0)),
