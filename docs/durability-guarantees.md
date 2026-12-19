@@ -195,8 +195,8 @@ So does ONE-UNIT-CAPACITY beside the list of every cell whose recovery loads ent
   unit count (an upper bound for sequences) and the outstanding charge together pass that capacity or overflow
   (`crates/kestrike/src/storage/recovery/suffix.rs`, REFUSE-BEFORE-ACK). This code passage came after the cited
   commit, so it is named without quotation. ONE-UNIT-CAPACITY of `docs/storage-assumptions.md` requires that every
-  "tenure that can write or read a volume's retained history runs one unit capacity: the payload units of its pool"
-  "less its reserve." No code enforces it.
+  "tenure that can write or read a volume's retained history runs one unit capacity: the payload units of its pool less its reserve."
+  No code enforces it.
 - A cell that rests on STORE-CONTRACT rests on RESTORE as well where the store was rolled back.
 - A recovery that follows a takeover or a planned transfer reads the volume that its predecessor wrote, so its
   cell rests on SAME-VOLUME. A cell whose recovery loads a published checkpoint, alone or under a suffix chain,
