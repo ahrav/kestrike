@@ -369,12 +369,14 @@ fn free_slots(storage: &Storage<TestPlatform>) -> usize {
 /// ninety visits: after every step each zone's bound and the volume's lie
 /// at or below the deadlines of their residents, and at the end a funded
 /// loop that runs until the sweep rests leaves no resident whose deadline
-/// the sample has reached.
+/// the sample has reached. The tables hold three zones and a short one, a
+/// zone and one slot, two whole zones, and one zone.
 #[test]
 fn generated_histories_keep_the_bounds_below_their_residents_and_a_funded_loop_removes_the_expired()
 {
-    for seed in 1..=64u64 {
-        let storage = roomy(SLOTS);
+    let tables = [SLOTS, DEADLINE_ZONE + 1, 2 * DEADLINE_ZONE, DEADLINE_ZONE];
+    for (seed, slots) in (1..=64u64).flat_map(|seed| tables.map(|slots| (seed, slots))) {
+        let storage = roomy(slots);
         let mut draws = Draws(seed);
         let (mut now, mut keys) = (10u64, 0u32);
         ticks(&storage, &[Some(now)]);
@@ -401,7 +403,10 @@ fn generated_histories_keep_the_bounds_below_their_residents_and_a_funded_loop_r
                     expire_funded(&storage, 1 + draws.below(90) as usize);
                 }
             }
-            assert_bounds_hold(&storage, &format!("seed {seed} step {step}"));
+            assert_bounds_hold(
+                &storage,
+                &format!("seed {seed}, {slots} slots, step {step}"),
+            );
         }
         now += 5;
         ticks(&storage, &[Some(now)]);
@@ -412,14 +417,24 @@ fn generated_histories_keep_the_bounds_below_their_residents_and_a_funded_loop_r
                 break;
             }
             calls += 1;
-            assert!(calls < 4 * SLOTS, "seed {seed}: the sweep does not rest");
-            assert_bounds_hold(&storage, &format!("seed {seed} call {calls}"));
+            assert!(
+                calls < 4 * slots,
+                "seed {seed}, {slots} slots: the sweep does not rest"
+            );
+            assert_bounds_hold(
+                &storage,
+                &format!("seed {seed}, {slots} slots, call {calls}"),
+            );
         }
         let late: Vec<(usize, u32)> = residents(&storage)
             .into_iter()
             .filter(|&(_, deadline)| u64::from(deadline) <= now)
             .collect();
-        assert_eq!(late, [], "seed {seed}: residents the funded loop left");
+        assert_eq!(
+            late,
+            [],
+            "seed {seed}, {slots} slots: residents the funded loop left"
+        );
         drain(&storage);
     }
 }
