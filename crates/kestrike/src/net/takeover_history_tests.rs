@@ -1534,6 +1534,9 @@ impl World {
                     }
                     Answer::Missing | Answer::Refused => continue,
                 },
+                // A witness names the object of its next `Publish`, and that row is refused above where the
+                // world does not list the object.
+                Event::Untrusted { .. } => continue,
                 Event::Cut { .. }
                 | Event::Damaged { .. }
                 | Event::VolumeLost
