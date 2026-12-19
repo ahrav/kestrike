@@ -1994,11 +1994,11 @@ fn a_record_whose_spans_is_absent_or_is_no_list_is_refused_at_every_exit() {
     }
 }
 
-/// A `refill` entry of the record's `spans` holds a true `seen.refill_time` to fills that were all acknowledged, at exit 0 and at exit 1: a `completed` of 1 or more, a `fills_refused` of 0 and a `fills_failed` of 0, each an unsigned whole number. The judge prints the refill's time only where acknowledged fills hold every key of the population, and the refill fills each key below the population once, so a refused or a failed fill leaves a key that no acknowledgment holds. The fixture's entry, one acknowledged fill for each key and no other row, stands, and so does a span of six fills and of one fill with none refused or failed; a span with one fill refused or failed beside acknowledged ones, with no fill, with every fill refused or failed, with a count that is no unsigned whole number or with no count is refused, also where the counts state the most a `u64` holds.
+/// A `refill` entry of the record's `spans` holds a true `seen.refill_time` to fills that were all acknowledged, at exit 0 and at exit 1: a `completed` of 1 or more, a `fills_refused` of 0 and a `fills_failed` of 0, each an unsigned whole number. The judge prints the refill's time only where acknowledged fills hold every key of the population, and the refill fills each key below the population once, so a refused or a failed fill leaves a key that no acknowledgment holds. The fixture's entry, one acknowledged fill for each key and no other row, stands, and so does a span of six fills and of one fill with none refused or failed beside a load of the same count; a span with one fill refused or failed beside acknowledged ones, with no fill, with every fill refused or failed, with a count that is no unsigned whole number or with no count is refused, also where the counts state the most a `u64` holds. Each changed record states the refill's `completed` for its load as well, so that the load's count, which a seen refill is held to in a case of its own, refuses none of them.
 #[test]
 fn a_refill_seen_beside_a_refill_span_of_no_acknowledged_fill_is_refused() {
     let source = include_str!("judged.rs");
-    let usage = "number, and a seen.refill_time of true beside an entry whose phase is refill and that does not state a\ncompleted of 1 or more, a fills_refused of 0 and a fills_failed of 0, each an unsigned whole number.";
+    let usage = "number, and a seen.refill_time of true beside an entry whose phase is refill and that does not state a\ncompleted of 1 or more and a hits, a refused, a failed, a fills_refused and a fills_failed of 0, each an\nunsigned whole number,";
     let dir = holding();
     let state = dir.path();
     let fixture = &whole()["spans"][4];
@@ -2009,6 +2009,8 @@ fn a_refill_seen_beside_a_refill_span_of_no_acknowledged_fill_is_refused() {
             restarted(record, 1);
             assert_eq!(record["spans"][4]["phase"], "refill");
             let [completed, refused, failed] = counts.clone();
+            assert_eq!(record["spans"][0]["phase"], "load");
+            record["spans"][0]["completed"] = completed.clone();
             let span = &mut record["spans"][4];
             (span["completed"], span["fills_refused"]) = (completed, refused);
             span["fills_failed"] = failed;
@@ -2090,6 +2092,145 @@ fn a_refill_seen_beside_a_refill_span_of_no_acknowledged_fill_is_refused() {
     assert_eq!(source.matches(usage).count(), 1, "the usage text");
     let old = "whose completed is not above";
     assert_eq!(source.matches(old).count(), 0, "the rule's earlier words");
+}
+
+/// The checker over `base` as a case changed it: at an exit other than 0 the record states that exit beside an `undelivered`, then `change` is applied, and the count of lines follows the arms' relayed ids ([`recounted`]). Returns the checker's exit and the `(ok, reason_code)` of its `RESULT` line, or `None` where it printed none.
+fn read_of(state: &Path, base: &Value, exit: u64, change: Change) -> (i32, Option<(Value, Value)>) {
+    let mut record = base.clone();
+    let stood = record["measures"].clone();
+    if exit != 0 {
+        record["exit"] = exit.into();
+        record["undelivered"] = "BrokenPipe".into();
+    }
+    change(&mut record);
+    recounted(&mut record, &stood);
+    std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
+    let (exit, result) = checked(state);
+    let read = |result: Value| (result["ok"].clone(), result["reason_code"].clone());
+    (exit, result.map(read))
+}
+
+/// Holds each change of `refused` to a refusal of `base`, exit 1 and no `RESULT` line, at the record's exit 0 and at its exit 1 ([`read_of`]), and returns a line for every change whose record the checker read instead. A case asserts the list empty behind its last record, so that one run names each record a missing rule lets through.
+fn unrefused(state: &Path, base: &Value, refused: &[(&str, Change)]) -> Vec<String> {
+    let mut read = Vec::new();
+    for exit in [0, 1] {
+        for (what, change) in refused {
+            let result = read_of(state, base, exit, change);
+            if result != (1, None) {
+                read.push(format!("exit {exit}: {what}: {result:?}"));
+            }
+        }
+    }
+    read
+}
+
+/// At exit 0 and at exit 1 a true `seen.refill_time` stands beside exactly one `load` entry of the record's `spans`, and that entry and the refill's state the same acknowledged fills and no other row: a `completed` of 1 or more, equal in both, and a `hits`, a `refused`, a `failed`, a `fills_refused` and a `fills_failed` of 0. The refill replays the tape's load, each row once, and neither phase issues a get; the load is cut at its first fill that is not acknowledged, and the judge prints the refill's time only where every key is acknowledged and all five phases stand. The fixture's record passes, a load and a refill of eight fills, and so do a load and a refill of six, of one and of the most a `u64` holds. Refused, each by one member of the fixture's record: a refill of one, of six and of nine beside the load of eight; a refill of eight with a hit, with a refused get and with a failed get; a load with a failed fill, with a refused fill and with a get; and a refill whose `hits` is null or that states no `refused`. A record of a run whose judge printed no `fill-throughput`, which no relayed row holds to a `load` entry, is refused with that entry taken out, with it stated twice, with a `completed` there that is no unsigned whole number and with no `fills_failed` there, and reads its line with the entry taken out beside a `seen.refill_time` of false and of null.
+#[test]
+fn a_refill_seen_stands_beside_one_load_entry_of_the_refill_s_count_and_beside_no_get() {
+    let source = include_str!("judged.rs");
+    let usage = "unsigned whole number, or beside no entry whose phase is load, beside two, or beside a load entry that does\nnot state the same counts with a completed equal to the refill entry's.";
+    let whole = whole();
+    let phases = [0, 4].map(|at| &whole["spans"][at]["phase"]);
+    assert_eq!(phases, ["load", "refill"], "{whole}");
+    let fills = [0, 4].map(|at| &whole["spans"][at]["completed"]);
+    assert_eq!(fills, [&json!(8), &json!(8)], "{whole}");
+    assert_eq!(whole["seen"]["refill_time"], true, "{whole}");
+    let dir = Dir::new();
+    let state = dir.path();
+    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let cut = (0, Some((json!(false), json!("judged:cut"))));
+    let lines = (0, Some((json!(false), json!("judged:lines"))));
+    let most = u64::MAX;
+    for (exit, reads) in [(0, &ok), (1, &cut)] {
+        let formed = read_of(state, &whole, exit, &|_| {});
+        assert_eq!(&formed, reads, "exit {exit}: the fixture's record");
+        for fills in [6, 1, most] {
+            let both = read_of(state, &whole, exit, &|record| {
+                record["spans"][0]["completed"] = fills.into();
+                record["spans"][4]["completed"] = fills.into();
+            });
+            assert_eq!(&both, reads, "exit {exit}: a load and a refill of {fills}");
+        }
+    }
+    let refused: [(&str, Change); 11] = [
+        ("a refill of 1 beside a load of 8", &|record: &mut Value| {
+            record["spans"][4]["completed"] = 1.into()
+        }),
+        ("a refill of 6 beside a load of 8", &|record: &mut Value| {
+            record["spans"][4]["completed"] = 6.into()
+        }),
+        ("a refill of 9 beside a load of 8", &|record: &mut Value| {
+            record["spans"][4]["completed"] = 9.into()
+        }),
+        ("a refill of 8 with a hit", &|record: &mut Value| {
+            record["spans"][4]["hits"] = 1.into()
+        }),
+        ("a refill of 8 with a refused get", &|record: &mut Value| {
+            record["spans"][4]["refused"] = 1.into()
+        }),
+        ("a refill of 8 with a failed get", &|record: &mut Value| {
+            record["spans"][4]["failed"] = 1.into()
+        }),
+        ("a load with a failed fill", &|record: &mut Value| {
+            record["spans"][0]["fills_failed"] = 1.into()
+        }),
+        ("a load with a refused fill", &|record: &mut Value| {
+            record["spans"][0]["fills_refused"] = 1.into()
+        }),
+        ("a load with a hit", &|record: &mut Value| {
+            record["spans"][0]["hits"] = 1.into()
+        }),
+        ("a refill with hits of null", &|record: &mut Value| {
+            record["spans"][4]["hits"] = Value::Null
+        }),
+        ("a refill with no refused", &|record: &mut Value| {
+            let span = record["spans"][4].as_object_mut().unwrap();
+            span.remove("refused");
+        }),
+    ];
+    let mut read = unrefused(state, &whole, &refused);
+
+    // A run whose judge printed no `fill-throughput`: no relayed row holds its record to a `load` entry.
+    let unfilled = run_of(&[NONE[0], NONE[1], NONE[2], NONE[3], NONE[5], NONE[6]]);
+    assert_eq!(unfilled["seen"]["refill_time"], true, "{unfilled}");
+    let relayed = unfilled["arms"]["none"]["targets"].as_array().unwrap();
+    assert!(!relayed.contains(&json!(NONE_IDS[4])), "{unfilled}");
+    assert_eq!(unfilled["spans"][0]["phase"], "load", "{unfilled}");
+    let unloaded: [(&str, Change); 5] = [
+        ("no load entry", &|record: &mut Value| {
+            record["spans"].as_array_mut().unwrap().remove(0);
+        }),
+        ("a load of 8.0", &|record: &mut Value| {
+            record["spans"][0]["completed"] = json!(8.0)
+        }),
+        ("a load of the text 8", &|record: &mut Value| {
+            record["spans"][0]["completed"] = "8".into()
+        }),
+        ("two load entries", &|record: &mut Value| {
+            let spans = record["spans"].as_array_mut().unwrap();
+            spans.insert(0, spans[0].clone());
+        }),
+        ("a load with no fills_failed", &|record: &mut Value| {
+            let span = record["spans"][0].as_object_mut().unwrap();
+            span.remove("fills_failed");
+        }),
+    ];
+    read.extend(unrefused(state, &unfilled, &unloaded));
+    assert!(read.is_empty(), "read and not refused: {read:#?}");
+    for (exit, reads) in [(0, &lines), (1, &cut)] {
+        let formed = read_of(state, &unfilled, exit, &|_| {});
+        assert_eq!(&formed, reads, "exit {exit}: no fill-throughput relayed");
+        for flag in [json!(false), Value::Null] {
+            let unseen = read_of(state, &unfilled, exit, &|record| {
+                record["spans"].as_array_mut().unwrap().remove(0);
+                unlisted(record, NONE_IDS[6]);
+                record["refill_time"] = Value::Null;
+                record["seen"]["refill_time"] = flag.clone();
+            });
+            assert_eq!(&unseen, reads, "exit {exit}: no load, a flag of {flag}");
+        }
+    }
+    assert_eq!(source.matches(usage).count(), 1, "the usage text");
 }
 
 /// At exit 0 and at exit 1 a flag of `seen` that is true stands beside exactly one entry of the record's `spans` of its phase, `restart` for the first recovered hit and `refill` for the refill, whose `length_us` is at or above the flag's figure in whole microseconds. The passing record is a run's own: its restart span and its refill span each open at their command and close at the end of the row their figure reads, so each length equals its figure; the fixture's record, whose two spans are longer than the figures, passes as well. Refused, for each flag: no entry of its phase, an empty `spans` among them; two entries of its phase; a length one microsecond below the figure; and a length that is not stated or is no unsigned whole number. A flag of null asks for no entry: the record of a run cut ahead of its samples states an empty `spans` beside two flags of null and reads `judged:cut`. The case of a `spans` that is no list holds the empty list beside a flag of false.
@@ -3173,7 +3314,7 @@ fn run_of(lines: &[&str]) -> Value {
     published(&inputs, run.ended(&inputs, Ok(&run.none), true))
 }
 
-/// At exit 0 and at exit 1 each row of the kind that an arm states as relayed stands beside exactly one entry of the row's phase that counts a row the judge can have measured: a hit for the hit rows, and for the two fill rows a row that the entry's five other counts leave. The arm "none"'s entries are the record's `spans` and the capture arm's those of `capture.spans`. The passing record is a run's own, whose steady span holds one hit and one acknowledged fill and whose saturation span holds one hit, so each entry counts one row of each measure it carries and no more; the fixture's record passes as well. Refused, each by one change of that record: a steady entry of no hit, a saturation entry of no hit, a steady entry and a load entry whose `completed` equals the five other counts together, no entry of a row's phase and two of them, a count that is not stated or is no unsigned whole number, and for the capture arm a steady and a saturation entry of no hit and, at exit 1, no entry and two. A measure that the table does not name is held to no entry: a record that relays `hit-latency-p90` and none of the rows of `steady` and `load` reads its line with those two entries taken out, where the same record with `hit-latency-p50` relayed is refused.
+/// At exit 0 and at exit 1 each row of the kind that an arm states as relayed stands beside exactly one entry of the row's phase that counts a row the judge can have measured: a hit for the hit rows, and for the two fill rows a row that the entry's five other counts leave. The arm "none"'s entries are the record's `spans` and the capture arm's those of `capture.spans`. The passing record is a run's own, whose steady span holds one hit and one acknowledged fill and whose saturation span holds one hit, so each entry counts one row of each measure it carries and no more; the fixture's record passes as well. Refused, each by one change of that record: a steady entry of no hit, a saturation entry of no hit, a steady entry and a load entry whose `completed` equals the five other counts together, no entry of a row's phase and two of them, a count that is not stated or is no unsigned whole number, and for the capture arm a steady and a saturation entry of no hit and, at exit 1, no entry and two. A measure that the table does not name is held to no entry: a record that relays `hit-latency-p90`, none of the rows of `steady` and `load` and no `refill-time`, whose seen refill would ask for the `load` entry, reads its line with those two entries taken out, where the same record with `hit-latency-p50` relayed is refused.
 #[test]
 fn a_relayed_row_of_the_kind_stands_beside_one_entry_of_its_phase_that_counts_a_row_of_its_measure()
 {
@@ -3354,13 +3495,9 @@ fn a_relayed_row_of_the_kind_stands_beside_one_entry_of_its_phase_that_counts_a_
     }
 
     // A line of the judge that the table does not name asks for no entry.
-    let other = run_of(&[NONE[2], P90, NONE[5], NONE[6]]);
-    let relayed = [
-        NONE_IDS[2],
-        "made.hit-latency-p90",
-        NONE_IDS[5],
-        NONE_IDS[6],
-    ];
+    let other = run_of(&[NONE[2], P90, NONE[5]]);
+    let relayed = [NONE_IDS[2], "made.hit-latency-p90", NONE_IDS[5]];
+    assert_eq!(other["seen"]["refill_time"], false, "{other}");
     let none = arm_stated(None, &relayed, Some(&OWED_NONE));
     assert_eq!(other["arms"]["none"], none, "{other}");
     let lines = (0, Some((json!(false), json!("judged:lines"))));
