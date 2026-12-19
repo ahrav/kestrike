@@ -1723,13 +1723,13 @@ fn volume_rows_that_differ_in_capacity_or_layout_tag_are_two_forms() {
 /// A reader of one listing outside the loop composes the loop's volume completeness from public pieces: a whole
 /// source result that passes [`one_form`], and `VolumeMemory::observe` over its conditions. For a failed listing,
 /// a listing that repeats a row in one form, its attachment entries in the same order or in another, and a
-/// listing that names a volume in two forms by its state, its status, its attachments, its capacity or its layout
-/// tag, that composition gives the tick's `complete.volumes`, and [`one_form`] alone tells the second row's form
-/// from the first's.
+/// listing that names a volume in two forms by its state, its status, its attachments (one entry more, or
+/// another entry at the same count), its capacity or its layout tag, that composition gives the tick's
+/// `complete.volumes`, and [`one_form`] alone tells the second row's form from the first's.
 #[test]
 fn one_form_and_the_volume_memory_give_the_ticks_volume_completeness() {
     type Change = fn(&mut ListedVolume, &mut ListedVolume);
-    let cases: [(&str, bool, Option<Change>); 8] = [
+    let cases: [(&str, bool, Option<Change>); 9] = [
         ("a failed listing", false, None),
         ("a row repeated in one form", true, Some(|_, _| {})),
         (
@@ -1755,6 +1755,14 @@ fn one_form_and_the_volume_memory_give_the_ticks_volume_completeness() {
             "the attachments",
             false,
             Some(|_, row| row.attachments.push(instance(2).as_str().to_owned())),
+        ),
+        (
+            "one attachment entry swapped for another",
+            false,
+            Some(|first, second| {
+                first.attachments = vec![instance(1).as_str().to_owned()];
+                second.attachments = vec![instance(2).as_str().to_owned()];
+            }),
         ),
         ("the capacity", false, Some(|_, row| row.units += 1)),
         (
