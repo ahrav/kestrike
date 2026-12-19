@@ -281,8 +281,9 @@ fn a_bind_whose_closing_wait_the_host_refuses_is_refused_as_unread_and_rolls_bac
 /// it refuses in that pass, with its record published and its device lock
 /// held, and rolls back: the record is gone, both locks are free, no
 /// driver file was written and no device call was made. Control: in the
-/// same history a ring over another file leaves the bind to take the
-/// second count, publish its record and write the driver's files.
+/// same history a ring over another file leaves the bind, its record
+/// published and its device lock held at the first count as well, to take
+/// the second count, keep its record and write the driver's files.
 #[test]
 fn a_bind_whose_second_capture_meets_a_slot_that_is_a_root_alone_is_refused_as_unread() {
     let ringed = |slot: &str| {
