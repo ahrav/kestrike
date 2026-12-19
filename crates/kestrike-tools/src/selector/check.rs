@@ -689,6 +689,8 @@ fn cell_rows(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 *cfg,
                 " row of ",
                 *id,
+                " in ",
+                *target,
                 " is not cell-privileged"
             ));
         }
@@ -699,6 +701,8 @@ fn cell_rows(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 *cfg,
                 " row of ",
                 *id,
+                " in ",
+                *target,
                 " names no module"
             ));
             continue;
@@ -709,6 +713,8 @@ fn cell_rows(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 *cfg,
                 " row of ",
                 *id,
+                " in ",
+                *target,
                 " names no module file"
             ));
             continue;
@@ -725,6 +731,8 @@ fn cell_rows(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 *cfg,
                 " row of ",
                 *id,
+                " in ",
+                *target,
                 " does not repeat its fn's one ignore cause"
             ));
         }
@@ -2272,16 +2280,13 @@ fn module_below(path: &Path, start: usize) -> Result<bool, Error> {
     }))
 }
 
-fn command_refusals(item: &UnitTest, placed: bool) -> Vec<&'static str> {
-    let build = match item.form {
-        Ok(build) => build,
-        Err(words) => return vec![words],
-    };
+/// `command_refusals` returns the words of each rule of a command module that `item` breaks, in the order
+/// the check reports them. Its caller passes an `item` whose form [`unit_tests`] accepts.
+fn command_refusals(item: &UnitTest) -> Vec<&'static str> {
     [
         (item.rules != handing("command_unit_test"), OTHER_COMMAND),
-        (!placed || item.module.is_some(), OTHER_PLACE),
+        (item.module.is_some(), OTHER_PLACE),
         (item.after_test, BEHIND_TEST),
-        (build != Build::Ordinary, OTHER_BUILD),
     ]
     .into_iter()
     .filter_map(|(broken, words)| broken.then_some(words))
@@ -3214,12 +3219,9 @@ impl Split {
 
     /// - `mod.rs` passes its tests to the dedicated target's macro and places its `unit_test!`
     ///   before all module declarations.
-    /// - The files that define their own `unit_test!` are the files in `library`.
     /// - Each module test in `named`, the names a lane selects in the library target, starts with a
     ///   `library` prefix.
     /// - Each `library` prefix starts a test in `named`.
-    /// - The workspace job's records cite a test the dedicated target builds, and the target's
-    ///   `tests` in the committed inventory list every such cited test.
     fn routing(
         &self,
         loaded: &Loaded,
@@ -3284,7 +3286,7 @@ impl Split {
                 .is_none_or(|name| *prefix == format!("{module}::{own}::{name}::"));
             let counted = self.counted(file);
             let refusals = if self.commands {
-                command_refusals(item, placed)
+                command_refusals(item)
             } else {
                 keeper_refusals(item, placed, counted)
             };

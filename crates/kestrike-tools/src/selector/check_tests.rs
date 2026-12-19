@@ -529,13 +529,25 @@ fn a_missing_cell_row_and_swapped_cell_causes_are_problems() {
         }
     });
     let found = rule(&scratch, super::cell_rows);
-    assert_eq!(found.len(), 6, "{found:?}");
-    assert!(
-        found
-            .iter()
-            .all(|problem| problem.ends_with("does not repeat its fn's one ignore cause")),
-        "{found:?}"
-    );
+    let mut expected: Vec<String> = pair
+        .iter()
+        .flat_map(|id| {
+            [
+                ("miri", "kestrike"),
+                ("ordinary", "kestrike"),
+                ("ordinary", "cell_unit"),
+            ]
+            .map(|(cfg, target)| {
+                format!(
+                    "the cell commands' {cfg} row of {id} in {target} does not repeat its fn's one ignore cause"
+                )
+            })
+        })
+        .collect();
+    expected.sort_unstable();
+    let mut found = found;
+    found.sort_unstable();
+    assert_eq!(found, expected);
 }
 
 fn records(catalog: &mut Value) -> &mut Vec<Value> {
@@ -1442,11 +1454,18 @@ fn a_lost_holder_and_another_registry_row_are_problems() {
             "{recipe} no longer names the measure tick's variable"
         )]
     );
-    let other = [probe.to_owned(), "a::stray".to_owned()];
+    let other = [probe.to_owned(), probe.to_owned(), "a::stray".to_owned()];
     assert_eq!(
         shown(&super::measure_problems(&both, &none, &other)),
         [format!(
-            "the registry rows that name the measure tick's variable are ['{probe}', 'a::stray'], not the probe's three"
+            "the registry rows that name the measure tick's variable are ['{probe}', '{probe}', 'a::stray'], not the probe's three"
+        )]
+    );
+    let short = [probe.to_owned(), probe.to_owned()];
+    assert_eq!(
+        shown(&super::measure_problems(&both, &none, &short)),
+        [format!(
+            "the registry rows that name the measure tick's variable are ['{probe}', '{probe}'], not the probe's three"
         )]
     );
 }
@@ -6829,7 +6848,7 @@ const NESTED: [&str; 2] = [
 ];
 
 #[test]
-fn a_test_in_a_module_below_a_command_module_is_cell_unit_s_and_a_command_is_the_library_s() {
+fn a_citation_of_a_test_in_a_module_below_a_command_module_is_cell_unit_s() {
     const INVENTORY: &str = "scripts/test-inventory.json";
     let library = ["ordinary", "kestrike", "required", "kestrike", "tests"];
     for nested in NESTED {
@@ -6866,6 +6885,10 @@ fn a_test_in_a_module_below_a_command_module_is_cell_unit_s_and_a_command_is_the
             )]
         );
     }
+}
+
+#[test]
+fn a_plant_whose_proof_stands_below_a_command_module_names_cell_unit_and_a_command_s_names_none() {
     let command = format!("{CELL_MODULE}::measure::measure");
     let scratch = Top::new();
     write_plants(
@@ -6906,6 +6929,43 @@ fn a_mod_item_below_a_command_module_s_unit_test_is_a_problem() {
             "the unit_test! of {SHOWN_TREES}/cell/commands.rs stands above a mod item, whose tests the library's target and cell_unit would both build"
         )]
     );
+}
+
+#[test]
+fn a_command_module_s_unit_test_behind_a_test_or_in_an_inline_module_is_a_problem() {
+    const ROOT: &str = "#[cfg(test)]\nmacro_rules! unit_test {\n    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };\n}\n";
+    let inline = |attribute: &str| {
+        format!(
+            "#[{attribute}]\nmod inner {{\n    macro_rules! unit_test {{\n        ($($test:tt)*) => {{ $crate::command_unit_test! {{ $($test)* }} }};\n    }}\n}}\n"
+        )
+    };
+    let rows = [
+        (
+            format!("#[test]\nfn a_test_above_the_macro() {{}}\n{ROOT}"),
+            " stands behind a test of its module",
+        ),
+        (
+            inline("cfg(test)"),
+            " stands in another module than the one whose tests it keeps",
+        ),
+        (
+            inline("cfg(all(test, loom))"),
+            " stands in another module than the one whose tests it keeps",
+        ),
+    ];
+    for (planted, words) in rows {
+        let scratch = Top::new();
+        let trees = with_storage(&scratch).join(CELL_TREES);
+        assert_eq!(rule(&scratch, super::cell_unit_cited), [""; 0]);
+        replace_in(&trees.join("cell/commands.rs"), ROOT, &planted);
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            [format!(
+                "the unit_test! of {SHOWN_TREES}/cell/commands.rs{words}"
+            )],
+            "{planted}"
+        );
+    }
 }
 
 #[test]

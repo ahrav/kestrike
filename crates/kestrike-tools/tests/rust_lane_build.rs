@@ -75,6 +75,17 @@ fn the_compiler_bound_fails_a_build_step_on_two_jobs_and_states_its_figure_on_an
     );
     let at = mib << 10;
     let remedy_line = first(r#"(?m)^COMPILER_REMEDY="([^"\n]+)"$"#, &script);
+    for named in [
+        "a module tree's unit tests",
+        "a test target",
+        "a build step of their own",
+    ] {
+        assert!(
+            remedy_line[1].contains(named),
+            "the remedy names {named}: {}",
+            &remedy_line[1]
+        );
+    }
     let remedy = format!("; {}", &remedy_line[1]);
     let remedy_line = remedy_line[0].to_owned();
     let row = |kib: u64| format!("cargo\texit 0\t{kib}\n");

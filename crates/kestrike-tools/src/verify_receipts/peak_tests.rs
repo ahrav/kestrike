@@ -84,44 +84,28 @@ fn a_process_without_a_row_and_a_row_cut_short_are_gaps() {
 }
 
 #[test]
-fn the_process_of_storage_unit_past_the_bound_or_without_a_row_is_a_gap() {
-    let over = WITHIN.replace(
-        "storage_unit-3d\texited\t4096",
-        "storage_unit-3d\texited\t4194305",
-    );
-    assert_eq!(
-        gap("peak-storage-above", &over, &over),
-        Some(format!(
-            "{GAP}: the library's test process storage_unit-3d (exited) peaked at 4097 MiB \
-             resident, above its bound of 4096 MiB"
-        ))
-    );
-    let absent = WITHIN.replace("storage_unit-3d\texited\t4096\n", "");
-    assert_eq!(
-        gap("peak-storage-absent", &absent, &absent),
-        Some(format!(
-            "{GAP}: no peak resident memory recorded for a test process named \
-             storage_unit-[0-9a-f]+ in peak-rss.txt"
-        ))
-    );
-}
-
-#[test]
-fn the_process_of_cell_unit_past_the_bound_or_without_a_row_is_a_gap() {
-    let over = WITHIN.replace("cell_unit-4c\texited\t512", "cell_unit-4c\texited\t4194305");
-    assert_eq!(
-        gap("peak-cell-above", &over, &over),
-        Some(format!(
-            "{GAP}: the library's test process cell_unit-4c (exited) peaked at 4097 MiB \
-             resident, above its bound of 4096 MiB"
-        ))
-    );
-    let absent = WITHIN.replace("cell_unit-4c\texited\t512\n", "");
-    assert_eq!(
-        gap("peak-cell-absent", &absent, &absent),
-        Some(format!(
-            "{GAP}: no peak resident memory recorded for a test process named \
-             cell_unit-[0-9a-f]+ in peak-rss.txt"
-        ))
-    );
+fn the_process_of_storage_unit_or_of_cell_unit_past_the_bound_or_without_a_row_is_a_gap() {
+    for (target, process, within) in [
+        ("storage_unit", "storage_unit-3d", "4096"),
+        ("cell_unit", "cell_unit-4c", "512"),
+    ] {
+        let row = format!("{process}\texited\t{within}");
+        assert_eq!(WITHIN.matches(&row).count(), 1, "{row}");
+        let over = WITHIN.replace(&row, &format!("{process}\texited\t4194305"));
+        assert_eq!(
+            gap(&format!("peak-{target}-above"), &over, &over),
+            Some(format!(
+                "{GAP}: the library's test process {process} (exited) peaked at 4097 MiB \
+                 resident, above its bound of 4096 MiB"
+            ))
+        );
+        let absent = WITHIN.replace(&format!("{row}\n"), "");
+        assert_eq!(
+            gap(&format!("peak-{target}-absent"), &absent, &absent),
+            Some(format!(
+                "{GAP}: no peak resident memory recorded for a test process named \
+                 {target}-[0-9a-f]+ in peak-rss.txt"
+            ))
+        );
+    }
 }
