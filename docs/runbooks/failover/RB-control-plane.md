@@ -102,11 +102,12 @@
   other reads stand without it. The command builds the volume listing as the service does, with the `pages` of
   `{config}` and the listing's deadline, calls it once and prints the result on standard output. It writes
   nothing: it opens neither `{state_dir}` nor the store table and takes no lock, so it runs beside the running
-  unit, and it sends `DescribeVolumes` and `DescribeVolumeStatus` alone
-  ([the reconciler guide](../../agents/reconciler.md#commands)). Its first line reads `volumes=complete` with
-  `listed=<n>`, and the command exits 0, where both actions answered whole and named each volume in one form,
-  which is the loop's own test of a volume read. It reads `volumes=incomplete` with no volume line, and the
-  command exits 5, where the listing failed or named a volume in two forms; as in the journal, no cause is kept.
+  unit, and it sends `DescribeVolumes` and `DescribeVolumeStatus` alone (the reconciler guide's
+  [commands](../../agents/reconciler.md#commands) and [deployment](../../agents/reconciler.md#deployment)). Its
+  first line reads `volumes=complete` with `listed=<n>`, and the command exits 0, where both actions answered
+  whole and named each volume in one form, which is the loop's own test of a volume read. It reads
+  `volumes=incomplete` with no volume line, and the command exits 5, where the listing failed or named a volume
+  in two forms; as in the journal, no cause is kept.
   An exit 2 is a refused command line or configuration, with the line step 3 reads, and an exit 1 a boot clock
   that failed to read. Behind a complete first line each listed volume has a line
   `volume=<id> state=<state> status=<status> verdict=<verdict>`, the verdict being the loop's for that volume at

@@ -7,7 +7,9 @@
 //!
 //! `verdict` constructs the zone listings, which sends no request, and hands `verdict::report` the zone's bounds,
 //! the volume listing, the boot clock and standard output, and nothing else. It sends only `DescribeVolumes` and
-//! `DescribeVolumeStatus`, and it opens neither the state directory nor the store table.
+//! `DescribeVolumeStatus`, and it opens neither the state directory nor the store table. No test runs that path
+//! to its end, since it calls the provider, so a case of the `verdict` module holds the body of `fn verdict`
+//! whole and the dispatch that ends `fn main`: an edit of either changes that case with it.
 
 use std::io::Write;
 use std::process::ExitCode;
