@@ -4029,11 +4029,13 @@ fn a_held_part_loses_no_row_over_a_ring_that_drops_an_unheld_exchange_s_datagram
 }
 
 /// EXCHANGE and WINDOW at the responder: a held hit of 30 DATA datagrams sends its first eight and, with none
-/// heard received, no further one on any later turn. A turn passes over the held run at its window and sends
-/// the runs queued behind it in their order, two hits that nothing holds, a batch a turn and each whole with
-/// no receipt, while the held run keeps its place. A receipt of `n` opens `n`: behind one that names three of
-/// the eight the run sends three, behind one that names the eleven it then sent it sends eight, and so to its
-/// last datagram, where it leaves the sending order.
+/// heard received, no further one on any later turn. A receipt of `n` opens `n`. Behind a receipt that names
+/// three, with two hits that nothing holds queued behind the held run, the next batch holds the three the
+/// receipt opens and the first five of the run behind; the transport takes four of it, and each run moves by
+/// what was taken of it. The turns then pass over the held run at its window and send the runs behind it in
+/// their order, a batch a turn and each whole with no receipt, while every run keeps its place. Behind a
+/// receipt that names the eleven the held run sent it sends eight, and so to its last datagram, where it
+/// leaves the sending order.
 #[test]
 fn a_held_run_stops_at_its_window_and_a_receipt_of_n_opens_n() {
     let total = 241_059;
@@ -4063,15 +4065,30 @@ fn a_held_run_stops_at_its_window_and_a_receipt_of_n_opens_n() {
     );
     bare(&mut near, (HIT, 1, 1), (total, 0));
     bare(&mut near, (HIT, 2, 1), (8240, 0));
-    for first in [0, 8, 16] {
+    bare(&mut near, (RECEIPT, 0, 1), (total, 3));
+    probes[1].caps.borrow_mut().push_back(4);
+    far.answer();
+    let mixed = [places(0, 8..11), places(1, 0..1)].concat();
+    assert_eq!(
+        data(),
+        mixed,
+        "four taken of the three opened and five behind"
+    );
+    assert_eq!(
+        (far.slots[0].out, far.slots[1].out),
+        (19, 29),
+        "each run moved by what the transport took of it"
+    );
+    for first in [1, 9, 17] {
         far.answer();
         assert_eq!(data(), places(1, first..first + 8), "past the held run");
+        assert_eq!(far.sending, [0, 1, 2], "every run keeps its place");
     }
     far.answer();
-    let last = [places(1, 24..30), places(2, 0..2)].concat();
+    let last = [places(1, 25..30), places(2, 0..2)].concat();
     assert_eq!(data(), last, "the runs behind the held one, in their order");
     assert_eq!(far.sending, [0], "the held run keeps its place");
-    for (named, opened) in [(3, 8..11), (11, 11..19), (19, 19..27), (27, 27..30)] {
+    for (named, opened) in [(11, 11..19), (19, 19..27), (27, 27..30)] {
         bare(&mut near, (RECEIPT, 0, 1), (total, named));
         far.answer();
         assert_eq!(data(), places(0, opened), "behind a receipt of {named}");
@@ -4196,6 +4213,16 @@ fn a_held_exchange_whose_receipt_is_lost_ends_lost_a_second_behind_its_send() {
     assert_eq!((held.heard, held.out, counted.awaited), (8, 14, 14));
     assert_eq!(receipts(), [8, 16], "no receipt a second time");
     assert!(pinger.end.sending.is_empty() && held.queued);
+    // A second copy of a counted place and a place past the object's count for nothing and owe no receipt.
+    bare(&mut far, (DATA, 0, 1), (241_059, 0));
+    bare(&mut far, (DATA, 0, 1), (241_059, 64));
+    turned(&mut pinger, &mut far, &clock, 2);
+    assert_eq!(
+        receipts(),
+        [8, 16],
+        "no receipt for a datagram that counts for nothing"
+    );
+    assert_eq!(pinger.end.slots[0].awaited, 14);
     pinger.expire(LOST_US - 1);
     assert_eq!(pinger.live, 1, "a microsecond short of the second");
     pinger.expire(LOST_US);
@@ -4333,7 +4360,8 @@ fn took_of(probe: &Probe, kind: u8) -> usize {
 /// when it leaves. The slot goes on counting while its receipt has still to leave, so one receipt names the
 /// count of two receives where the transport took none between them. A hit that ends at its receive owes no
 /// receipt, and one that ends while its receipt waits sends none. A rate part of held hits, its receipts
-/// among its datagrams, allocates nothing on either end.
+/// among its datagrams, allocates nothing on either end, over a link that holds one window and takes the
+/// sends of two in part.
 #[test]
 fn a_held_request_and_a_receipt_leave_prepared_headers_on_their_exchange_s_flow() {
     let (total, word) = (241_059, 0x1112_1314_1516_1718_u64);
@@ -4394,7 +4422,7 @@ fn a_held_request_and_a_receipt_leave_prepared_headers_on_their_exchange_s_flow(
     pinger.flush(0);
     assert_eq!(took_of(&probes[0], RECEIPT), 1, "the long hit's one");
     drop(pinger);
-    let ((mut near, far), probes) = ends_over(16);
+    let ((mut near, far), probes) = ends_over(8);
     for probe in &probes {
         probe.sent.borrow_mut().reserve(1 << 16);
         probe.stamps.borrow_mut().reserve(1 << 16);
@@ -4408,4 +4436,86 @@ fn a_held_request_and_a_receipt_leave_prepared_headers_on_their_exchange_s_flow(
     assert_eq!(allocated, 0, "allocations inside the held part");
     assert!(pinger.rows.len() > 2 && pinger.rows.iter().all(|row| !row.lost));
     assert!(took_of(&probes[0], RECEIPT) > 0 && took_of(&probes[0], HIT) == 0);
+}
+
+/// EXCHANGE and SPAN: a held hit that loses a DATA datagram on the way is sent whole and ends as a row `lost`
+/// a second behind its send. A receipt names the datagrams its pinger counted, seven of the first eight and
+/// not the place of the last one, so the responder's window stands one narrower from there on: it sends
+/// seven for each receipt, its last datagram alone, and leaves the sending order with its run sent, while
+/// the pinger still awaits the place that never arrived.
+#[test]
+fn a_held_exchange_whose_data_datagram_is_lost_is_sent_whole_and_ends_lost() {
+    let ((mut near, mut far), probes, net) = wired(64);
+    let mut pinger = Pinger::new(&mut near, vec![241_059], storage(8));
+    pinger.held = true;
+    let now = Cell::new(0);
+    let clock = || now.get();
+    assert!(pinger.start(false, 0, &clock), "a held hit sent at 0");
+    far.answer();
+    net.borrow_mut().retain(0, |datagram| datagram[PLACE] != 2);
+    turned(&mut pinger, &mut far, &clock, 12);
+    let sent = probes[0].stamps.borrow();
+    let receipts = sent.iter().filter(|sent| sent.0 == RECEIPT);
+    let receipts: Vec<u8> = receipts.map(|sent| sent.2).collect();
+    assert_eq!(receipts, [7, 14, 21, 28, 29], "the datagrams counted");
+    let (run, counted) = (far.slots[0], pinger.end.slots[0]);
+    assert_eq!(
+        (run.out, run.queued, counted.awaited),
+        (0, false, 1),
+        "the run sent whole and one place never counted"
+    );
+    assert_eq!(took_of(&probes[1], DATA), 30);
+    pinger.expire(LOST_US);
+    assert_eq!(
+        (pinger.rows[0].span_us, pinger.rows[0].lost, pinger.live),
+        (1_000_000, true, 0)
+    );
+}
+
+/// WINDOW at 32 exchanges in flight, over a link that holds what both ends put on it and drops nothing, with
+/// a responder that takes four turns or more for each clock read of the pinger. A rate part of hits of the
+/// 30-datagram object never has more than `8 * 32` DATA datagrams on the way to the pinger, nor more than
+/// `32 + 8 * 32` requests and receipts on the way to the responder, and loses no row. With the pinger taking
+/// no turn, 32 held hits put exactly their 32 windows on the way, over any number of the responder's turns.
+#[test]
+fn a_held_part_at_depth_32_keeps_what_is_on_the_way_within_the_window_s_bound() {
+    const DEPTH: usize = 32;
+    let ((mut near, far), _probes, net) = wired(1024);
+    let far = RefCell::new(far);
+    let (to_pinger, to_responder) = (Cell::new(0), Cell::new(0));
+    let clock = stepped(|_| {
+        to_responder.set(to_responder.get().max(net.borrow().pending(1)));
+        for _ in 0..4 {
+            far.borrow_mut().answer();
+            to_pinger.set(to_pinger.get().max(net.borrow().pending(0)));
+        }
+    });
+    let mut pinger = Pinger::new(&mut near, vec![241_059], storage(4096));
+    pinger.closed(&[row(0, 0, 0)], false, DEPTH, 300_000, &clock);
+    let rows = pinger.rows.len();
+    assert!(
+        rows > DEPTH && pinger.rows.iter().all(|row| !row.lost),
+        "{rows} rows"
+    );
+    let (data, receipts) = (to_pinger.replace(0), to_responder.get());
+    assert!(
+        DEPTH < data && data <= 8 * DEPTH,
+        "{data} DATA datagrams on the way to the pinger at the most"
+    );
+    assert!(
+        receipts <= DEPTH + 8 * DEPTH,
+        "{receipts} requests and receipts on the way to the responder at the most"
+    );
+    for _ in 0..DEPTH {
+        assert!(pinger.start(false, 0, &clock));
+    }
+    for _ in 0..8 {
+        clock();
+    }
+    let waiting = net.borrow().pending(0);
+    assert_eq!(
+        (waiting, to_pinger.get()),
+        (8 * DEPTH, 8 * DEPTH),
+        "32 windows on the way and no datagram past them"
+    );
 }
