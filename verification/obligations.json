@@ -14140,6 +14140,7 @@
       "job": "workspace",
       "tests": [
         "net::put_tests::owner_turns_stay_within_their_command_copy_verification_maintenance_and_wake_allowances",
+        "net::put_tests::owner_turns_stay_within_their_allowances_when_a_later_turn_submits_a_run",
         "storage::volume::volume_tests::one_tick_applies_a_whole_terminal_burst_and_submits_a_whole_submit_burst",
         "storage::volume::volume_tests::one_tick_stays_within_every_burst_and_the_byte_budget_and_allocates_nothing",
         "storage::volume::volume_tests::a_full_device_queue_ends_the_ticks_submit_attempts",

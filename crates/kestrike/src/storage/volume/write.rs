@@ -200,6 +200,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         (self.write_commands + unclaimed).saturating_sub(self.write_held)
     }
 
+    /// A flush submits one write command per open run, regardless of which call or turn added its members.
+    pub(crate) fn waiting_runs(&self) -> u32 {
+        self.open_runs.len() as u32
+    }
+
     /// Write commands that ended since attach, by an applied terminal or by the proven stop failing a submit whose driver call unwound. [`write_outstanding`](Self::write_outstanding) of a set falls only when this rises, so a caller that read every set it follows at one value of this count, and reads a set again after each submit it makes on it, holds exact counts for as long as the value stands.
     pub(crate) fn write_ends(&self) -> u64 {
         self.write_ends

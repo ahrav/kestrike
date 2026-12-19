@@ -2583,6 +2583,7 @@
             "net::put_tests::negative_control_a_lower_copy_threshold_fails_in_the_binding_turn",
             "net::put_tests::negative_control_a_lower_wake_threshold_fails_in_the_binding_turn",
             "net::put_tests::negative_control_an_invalidate_on_a_cold_owner_fails_the_contended_refusal",
+            "net::put_tests::owner_turns_stay_within_their_allowances_when_a_later_turn_submits_a_run",
             "net::put_tests::owner_turns_stay_within_their_command_copy_verification_maintenance_and_wake_allowances",
             "net::put_tests::session_replacement_retires_put_evidence",
             "net::put_tests::stale_frames_of_a_released_upload_reach_no_successor_on_the_same_wire_slot",

@@ -7157,8 +7157,10 @@ fn checked_turn(scene: &mut Scene<'_, '_>, limits: Allowances, bound: &mut Bound
 /// The verification allowance stays at or below its limit and is slack here, since the burst only writes; the volume tick tests show it and the tick bursts binding.
 /// The loop caps guard against a hang; the bounds are the per-turn assertions.
 /// `lower` maps the configured allowances to the thresholds each turn is checked against; the identity keeps them.
-fn allowances_over_a_burst(lower: impl FnOnce(Allowances) -> Allowances) {
-    let storage = storage(8);
+fn allowances_over_a_burst(
+    storage: Storage<TestPlatform>,
+    lower: impl FnOnce(Allowances) -> Allowances,
+) {
     let minimum = storage.maintain_minimum();
     let config = OwnerConfig {
         put: PutConfig {
@@ -7310,14 +7312,27 @@ fn allowances_over_a_burst(lower: impl FnOnce(Allowances) -> Allowances) {
 
 #[test]
 fn owner_turns_stay_within_their_command_copy_verification_maintenance_and_wake_allowances() {
-    allowances_over_a_burst(|configured| configured);
+    allowances_over_a_burst(storage(8), |configured| configured);
+}
+
+/// Each object's last segment joins a run at a two-unit `write_join`. The turn whose flush submits that run spends its one write command on it.
+#[test]
+fn owner_turns_stay_within_their_allowances_when_a_later_turn_submits_a_run() {
+    let unit = crate::storage::IO_UNIT as u32;
+    assert_eq!(
+        crate::storage::volume_fixture::BUFFER,
+        4 * unit,
+        "premise: a segment of four units"
+    );
+    let storage = crate::storage::owner_fixture::storage_joining(2 * unit);
+    allowances_over_a_burst(storage, |configured| configured);
 }
 
 /// The planted lower threshold: one write command below the configured allowance fails the same check in the first turn whose fill spends the whole budget.
 #[test]
 #[should_panic(expected = "turn 9: 1 write commands above 0")]
 fn negative_control_a_lower_command_threshold_fails_in_the_binding_turn() {
-    allowances_over_a_burst(|configured| Allowances {
+    allowances_over_a_burst(storage(8), |configured| Allowances {
         commands: configured.commands - 1,
         ..configured
     });
@@ -7327,7 +7342,7 @@ fn negative_control_a_lower_command_threshold_fails_in_the_binding_turn() {
 #[test]
 #[should_panic(expected = "turn 8: 1 wake visits above 0")]
 fn negative_control_a_lower_wake_threshold_fails_in_the_binding_turn() {
-    allowances_over_a_burst(|configured| Allowances {
+    allowances_over_a_burst(storage(8), |configured| Allowances {
         wake: configured.wake - 1,
         ..configured
     });
@@ -7337,7 +7352,7 @@ fn negative_control_a_lower_wake_threshold_fails_in_the_binding_turn() {
 #[test]
 #[should_panic(expected = "turn 8: 16768 copy bytes above 16767")]
 fn negative_control_a_lower_copy_threshold_fails_in_the_binding_turn() {
-    allowances_over_a_burst(|configured| Allowances {
+    allowances_over_a_burst(storage(8), |configured| Allowances {
         copy_bytes: configured.copy_bytes - 1,
         ..configured
     });
