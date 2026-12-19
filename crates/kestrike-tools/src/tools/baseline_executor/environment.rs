@@ -2,8 +2,10 @@
 //!
 //! A child of the tool, Git, Cargo with the compiler it starts, `cp` and the built executable alike,
 //! starts with the variables of [`children`] and no other: `PATH`, `HOME` and `TMPDIR` of the caller,
-//! and `LANG` and `GIT_NO_REPLACE_OBJECTS` as the tool sets them. The build adds [`TICK`]. So no
-//! variable of the caller's reaches a build but those three, whatever [`refused`] names.
+//! and `LANG`, `GIT_NO_REPLACE_OBJECTS` and the variables of [`GIT_APART`] as the tool sets them. The
+//! build adds [`TICK`]. So no variable of the caller's reaches a build but those three, whatever
+//! [`refused`] names, and a Git child reads no configuration and no attributes file outside the
+//! checkout it is started on.
 
 use std::ffi::OsString;
 
@@ -12,6 +14,23 @@ use crate::git::git;
 
 /// The variables a child takes from the caller's environment, each where the caller holds it.
 const KEPT: [&str; 2] = ["PATH", "HOME"];
+
+/// The variables that keep a Git child apart from each file outside the checkout that sets its
+/// configuration or its attributes: the system's configuration, the configuration under the
+/// caller's home, the system's attributes file, and, by one configuration value of the environment,
+/// the attributes file under the caller's home, which Git reads by default with no configuration
+/// that names it. Such a file would convert tracked files of the start tree at its checkout, and the
+/// overlay's checks read the tree through the same conversion. Git reads `GIT_CONFIG_GLOBAL` from
+/// its release 2.32 on and the three variables of a configuration value from 2.31 on. The
+/// checkout's own configuration, attributes and exclude rules are read as they stand.
+pub(super) const GIT_APART: [(&str, &str); 6] = [
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_ATTR_NOSYSTEM", "1"),
+    ("GIT_CONFIG_COUNT", "1"),
+    ("GIT_CONFIG_KEY_0", "core.attributesFile"),
+    ("GIT_CONFIG_VALUE_0", "/dev/null"),
+];
 
 /// The variable and the value that make a test build compile the install tick a shipped build
 /// compiles.
@@ -48,7 +67,7 @@ const BUILD_FAMILIES: [(&str, &str); 4] = [
 
 /// `children` returns the environment each child of the tool starts with: `PATH` and `HOME` where
 /// `caller` holds them, `TMPDIR` as `caller` holds it or `/tmp` where it holds none or an empty one,
-/// `LANG=C.UTF-8` and `GIT_NO_REPLACE_OBJECTS=1`.
+/// `LANG=C.UTF-8`, `GIT_NO_REPLACE_OBJECTS=1` and the variables of [`GIT_APART`].
 pub(super) fn children(caller: &Environ) -> Environ {
     let mut environ: Environ = KEPT
         .iter()
@@ -61,6 +80,7 @@ pub(super) fn children(caller: &Environ) -> Environ {
     ));
     environ.push(("LANG".into(), "C.UTF-8".into()));
     environ.push(("GIT_NO_REPLACE_OBJECTS".into(), "1".into()));
+    environ.extend(GIT_APART.map(|(name, value)| (name.into(), value.into())));
     environ
 }
 

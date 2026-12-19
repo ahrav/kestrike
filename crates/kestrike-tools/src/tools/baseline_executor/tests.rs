@@ -355,6 +355,12 @@ fn the_build_starts_in_the_start_tree_with_the_tick_at_shipped_and_three_variabl
         format!("{name}={}", value.to_str().unwrap())
     };
     let mut expected = vec![
+        "GIT_ATTR_NOSYSTEM=1".to_owned(),
+        "GIT_CONFIG_COUNT=1".to_owned(),
+        "GIT_CONFIG_GLOBAL=/dev/null".to_owned(),
+        "GIT_CONFIG_KEY_0=core.attributesFile".to_owned(),
+        "GIT_CONFIG_NOSYSTEM=1".to_owned(),
+        "GIT_CONFIG_VALUE_0=/dev/null".to_owned(),
         "GIT_NO_REPLACE_OBJECTS=1".to_owned(),
         kept("HOME"),
         "KESTRIKE_MEASURE_INSTALL_RUN=shipped".to_owned(),
@@ -381,6 +387,12 @@ fn a_caller_with_no_scratch_directory_gives_its_children_the_shared_one() {
             scratch,
             "LANG=C.UTF-8",
             "GIT_NO_REPLACE_OBJECTS=1",
+            "GIT_CONFIG_NOSYSTEM=1",
+            "GIT_CONFIG_GLOBAL=/dev/null",
+            "GIT_ATTR_NOSYSTEM=1",
+            "GIT_CONFIG_COUNT=1",
+            "GIT_CONFIG_KEY_0=core.attributesFile",
+            "GIT_CONFIG_VALUE_0=/dev/null",
         ]
     };
     assert_eq!(named(&children(&caller)), with("TMPDIR=/tmp"));
@@ -637,6 +649,33 @@ fn a_start_tree_that_is_not_the_start_commit_with_the_overlay_is_refused_by_its_
         "a file outside the module"
     );
     fs::remove_file(in_tree("beside.rs")).unwrap();
+    // An exclude rule of the checkout covers the directory of Cargo's configuration. A file there is
+    // one Cargo would read in the start tree, and a status read without its ignored entries passes
+    // it by: the check's read lists it, and the tree is refused as for the untracked file.
+    let info = fixture.top.join(".git/info");
+    fs::create_dir_all(&info).unwrap();
+    fs::write(info.join("exclude"), ".cargo/\n").unwrap();
+    fs::create_dir(in_tree(".cargo")).unwrap();
+    let flags = "[build]\nrustflags = [\"-C\", \"codegen-units=16\"]\n";
+    fs::write(in_tree(".cargo/config.toml"), flags).unwrap();
+    let tree = fixture.tree.to_str().expect("the tree's path is UTF-8");
+    let unlisted = fixture.git(&["-C", tree, "status", "--porcelain", "--untracked-files=all"]);
+    assert_eq!(
+        unlisted,
+        " M src/tests.rs\n?? src/kind/deep/part.rs\n?? src/kind/form.rs\n?? src/kind/form.start.rs\n?? src/kind/measure.rs\n?? src/kind/mod.rs\n",
+        "the premise: a status without its ignored entries does not list the file"
+    );
+    assert_eq!(
+        checked_as(&fixture.kind()),
+        status,
+        "an ignored file that Cargo would read"
+    );
+    fs::remove_dir_all(in_tree(".cargo")).unwrap();
+    assert_eq!(
+        checked_as(&fixture.kind()),
+        Ok(()),
+        "the rule alone refuses nothing"
+    );
     fs::remove_file(in_tree("src/kind/deep/part.rs")).unwrap();
     assert_eq!(checked_as(&fixture.kind()), status, "a file less");
     fs::write(in_tree("src/kind/deep/part.rs"), MODULE[0].1).unwrap();
@@ -706,6 +745,105 @@ fn an_overlay_the_start_commit_or_the_module_cannot_take_is_refused_behind_the_s
         fs::symlink_metadata(&fixture.tree).is_err(),
         "no start tree"
     );
+}
+
+/// The start tree is made with no hook. A `post-checkout` hook of the checkout runs where a worktree
+/// is added by hand, and it could write a file into the new tree that Cargo reads and an exclude
+/// rule hides; at the tool's making of the start tree it does not run.
+#[test]
+fn the_start_tree_is_made_with_no_hook_of_the_checkout_run() {
+    let fixture = Fixture::new();
+    let hooks = fixture.top.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let ran = fixture.root.join("hook-ran");
+    let hook = format!("#!/bin/sh\necho ran > '{}'\n", ran.display());
+    installed(&hooks.join("post-checkout"), &hook);
+    let by_hand = fixture.root.join("by-hand");
+    let by_hand = by_hand.to_str().expect("the path is UTF-8");
+    fixture.git(&["worktree", "add", "--detach", by_hand, &fixture.start]);
+    assert!(
+        ran.is_file(),
+        "the premise: Git runs the hook at a worktree's checkout"
+    );
+    fs::remove_file(&ran).unwrap();
+
+    let (result, _) = fixture.run();
+    assert!(result.is_ok(), "{result:?}");
+    assert!(
+        fs::symlink_metadata(&ran).is_err(),
+        "no hook ran at the start tree's making"
+    );
+}
+
+/// `converting` runs Git in the fixture's checkout as a caller's shell would: with the caller's
+/// `PATH` and `HOME`, and with none of the variables that keep the tool's Git apart from the files
+/// under that home.
+fn converting(fixture: &Fixture, args: &[&str]) {
+    let kept =
+        |name: &str| crate::environ::get(&fixture.caller, name).expect("the caller holds it");
+    let ran = Command::new(host_git())
+        .arg("-C")
+        .arg(&fixture.top)
+        .args(args)
+        .env_clear()
+        .env("PATH", kept("PATH"))
+        .env("HOME", kept("HOME"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("git starts");
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "git {args:?}: {said}");
+}
+
+/// `unconverted` plants `text` at `at` under the caller's home of a fixture and holds two things. A
+/// worktree added by hand under that home checks `src/cell.rs` out with other line endings, so a
+/// Git that reads the planted file converts a tracked file of the start commit. The tool's start
+/// tree then holds that file and the file of test modules as the start commit and the overlay give
+/// them.
+#[track_caller]
+fn unconverted(at: &str, text: &str) {
+    let fixture = Fixture::new();
+    let planted = fixture.root.join("home").join(at);
+    fs::create_dir_all(planted.parent().expect("a file has a directory")).unwrap();
+    fs::write(&planted, text).unwrap();
+    let by_hand = fixture.root.join("by-hand");
+    let added = by_hand.to_str().expect("the path is UTF-8");
+    converting(
+        &fixture,
+        &["worktree", "add", "--detach", added, &fixture.start],
+    );
+    assert_eq!(
+        fs::read_to_string(by_hand.join("src/cell.rs")).unwrap(),
+        "the start commit's cell\r\n",
+        "{at}: the premise: a Git that reads the file converts at checkout"
+    );
+
+    let (result, _) = fixture.run();
+    assert!(result.is_ok(), "{at}: {result:?}");
+    let tree = |path: &str| fs::read_to_string(fixture.tree.join(path)).unwrap();
+    assert_eq!(tree("src/cell.rs"), "the start commit's cell\n", "{at}");
+    let declared = TESTS.replace("mod gated;\n", "mod gated;\nmod kind;\n");
+    assert_eq!(tree("src/tests.rs"), declared, "{at}");
+}
+
+/// A Git child of the tool reads no attributes file under the caller's home. Git reads the file
+/// at `.config/git/attributes` there by default, with no configuration that names it, and the one
+/// planted here gives one tracked file of the start commit other line endings at its checkout. The
+/// four checks would pass such a tree, since they read it through the same conversion. The tool's
+/// start tree holds the file as the start commit does.
+#[test]
+fn an_attributes_file_under_the_caller_s_home_converts_no_tracked_file_of_the_start_tree() {
+    unconverted(".config/git/attributes", "src/cell.rs text eol=crlf\n");
+}
+
+/// A Git child of the tool reads no configuration under the caller's home, at either of its two
+/// places: one that converts the line endings of every text file at a checkout leaves the tool's
+/// start tree as the start commit holds it.
+#[test]
+fn a_configuration_under_the_caller_s_home_converts_no_tracked_file_of_the_start_tree() {
+    for at in [".gitconfig", ".config/git/config"] {
+        unconverted(at, "[core]\n\tautocrlf = true\n");
+    }
 }
 
 /// The compiler line of the library's test target in the forms the reader meets: `settings` stands

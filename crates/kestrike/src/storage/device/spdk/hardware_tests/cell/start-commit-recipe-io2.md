@@ -140,11 +140,24 @@ in this file or beside it.
   `GIT_NO_REPLACE_OBJECTS=1`, so a ref under `refs/replace/` changes no read, in the checkout and in the
   start tree alike, and it names the directory of each read to Git by `-C`. Ahead of its first read of the
   repository the tool refuses each variable that `git rev-parse --local-env-vars` lists and the caller's
-  environment holds.
+  environment holds. Every Git of the tool also starts with `GIT_CONFIG_NOSYSTEM=1`,
+  `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_ATTR_NOSYSTEM=1` and one configuration value of the environment,
+  `core.attributesFile=/dev/null`, as `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0` and `GIT_CONFIG_VALUE_0`. So
+  it reads no configuration and no attributes file outside the checkout: an attributes file under the
+  caller's home would otherwise convert tracked files of the start tree at its checkout, and the tool's
+  checks would read the tree through the same conversion. Git reads `GIT_CONFIG_GLOBAL` from its release
+  2.32 on, and the tool holds its Git to no release. The tool makes the start tree with
+  `-c core.hooksPath=/dev/null`, so no hook runs at its checkout, and it reads the start tree's status with
+  its ignored entries, so a file that an exclude rule covers refuses the tree as an untracked file does.
+  The checkout's own configuration, attributes and exclude rules are read as they stand, and two things
+  there are the operator's: a checkout filter that they name converts tracked files of the start tree,
+  which the checks read through the same filter, and an exclude rule that covers a file of the overlay
+  makes the status check refuse.
 - Each child of the tool, Git, Cargo with the compiler it starts, `cp`, `rustc --version` and the staged
   executable, starts with these variables and no other: `PATH` and `HOME` as the caller holds them, `TMPDIR`
-  as the caller holds it, or `/tmp` where the caller holds none or an empty one, `LANG=C.UTF-8` and
-  `GIT_NO_REPLACE_OBJECTS=1`. The build's Cargo also starts with `KESTRIKE_MEASURE_INSTALL_RUN=shipped`.
+  as the caller holds it, or `/tmp` where the caller holds none or an empty one, `LANG=C.UTF-8`,
+  `GIT_NO_REPLACE_OBJECTS=1` and the six variables of the bullet above that keep a Git from the files
+  outside the checkout. The build's Cargo also starts with `KESTRIKE_MEASURE_INSTALL_RUN=shipped`.
   So no variable of the caller's environment reaches a build but those three, and the command line needs
   no `env -i`: the launcher starts the tool in the caller's environment and sets no variable of its own
   for it, and the environment the tool gives its children is what holds every other variable out. The

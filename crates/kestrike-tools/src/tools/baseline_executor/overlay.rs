@@ -1,9 +1,13 @@
 //! The start tree and what is laid over it. [`laid`] makes the start tree as a worktree of the checkout
-//! at the kind's start commit, writes each file that `head` holds under the kind's module into it,
-//! copies the start form over the cell's form and adds the one line that declares the module. It then
-//! holds the tree to four checks, so a tree that passes is the start commit with the overlay and
-//! nothing else: the tree's commit, the one changed file with its one added line, the tree's status,
-//! and each file of the module as `head`'s blob.
+//! at the kind's start commit, with no hook run, writes each file that `head` holds under the kind's
+//! module into it, copies the start form over the cell's form and adds the one line that declares the
+//! module. It then holds the tree to four checks: the tree's commit, the one changed file with its one
+//! added line, the tree's status with its ignored entries, and each file of the module as `head`'s
+//! blob. A tree that passes is the start commit with the overlay and nothing else, as the checkout's
+//! own Git reads it. Two things inside the checkout stay the operator's: a checkout filter that the
+//! checkout's configuration and attributes name converts tracked files at the worktree's making, and
+//! the checks read the tree through the same filter; and an exclude rule of the checkout that covers
+//! a file of the overlay makes the status check refuse.
 
 use std::ffi::OsStr;
 use std::fs::{self, Permissions};
@@ -94,7 +98,9 @@ fn declared(kind: &Kind<'_>, tree: &Path) -> Result<(), String> {
 /// tree is at another commit`, `the tests' file gained another change than the one line`, `the added
 /// line is not the module's`, `the start tree's status is not the overlay's`, and `PATH is not head's
 /// blob of FROM` for a file of the module whose bytes are not the blob `head` holds at `FROM`, which
-/// is the start form for the cell's form and `PATH` for every other file.
+/// is the start form for the cell's form and `PATH` for every other file. The status is read with
+/// its ignored entries, each file by itself, so a file that an exclude rule covers refuses the tree
+/// as an untracked one does: Cargo reads such a file where it stands in the tree.
 pub(super) fn checked(
     kind: &Kind<'_>,
     top: &Path,
@@ -116,7 +122,13 @@ pub(super) fn checked(
     if !changed.lines().any(|line| line == added) {
         return Err("the added line is not the module's".to_owned());
     }
-    let read = words(["status", "--porcelain", "--untracked-files=all", "-z"]);
+    let read = words([
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--ignored",
+        "-z",
+    ]);
     let status = text(children, tree, &read)?;
     let mut found: Vec<&str> = status.split_terminator('\0').collect();
     found.sort_unstable();
@@ -147,7 +159,8 @@ pub(super) fn checked(
 
 /// `laid` makes `tree` as a worktree of the checkout at `top`, at the kind's start commit, lays the
 /// overlay of `head` over it and holds the tree to the four checks of [`checked`]. `tree` names no
-/// entry, which the caller has read.
+/// entry, which the caller has read. The worktree is made with the hooks' path at `/dev/null`, so
+/// no hook of the checkout or of the caller runs at its checkout and writes into the tree.
 ///
 /// # Errors
 ///
@@ -161,7 +174,13 @@ pub(super) fn laid(
     tree: &Path,
     children: &Environ,
 ) -> Result<(), String> {
-    let add = words(["worktree", "add", "--detach"]);
+    let add = words([
+        "-c",
+        "core.hooksPath=/dev/null",
+        "worktree",
+        "add",
+        "--detach",
+    ]);
     let made = [&add[..], &[tree.as_os_str(), OsStr::new(kind.start)]].concat();
     bytes(children, top, &made)?;
     let listed = listed(kind, top, head, children)?;

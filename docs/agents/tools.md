@@ -3150,9 +3150,14 @@ prints the usage line on standard error and exits 2, and a standard stream that 
 `baseline-executor: error: the run needs Linux`.
 
 Each child of the tool starts with `PATH` and `HOME` as the caller holds them, `TMPDIR` as the caller
-holds it or `/tmp`, `LANG=C.UTF-8` and `GIT_NO_REPLACE_OBJECTS=1`, and the build's Cargo with the tick's
-variable beside them (`children` and `TICK` of `environment.rs`); no other variable of the caller's
-reaches a child. The test selector's check (`bash scripts/tool.sh select-tests check`) holds the tracked
+holds it or `/tmp`, `LANG=C.UTF-8`, `GIT_NO_REPLACE_OBJECTS=1` and six variables that keep a Git child
+from each file outside the checkout that sets its configuration or its attributes
+(`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_ATTR_NOSYSTEM=1`, and
+`core.attributesFile=/dev/null` as `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0` and `GIT_CONFIG_VALUE_0`),
+and the build's Cargo with the tick's variable beside them (`children`, `GIT_APART` and `TICK` of
+`environment.rs`); no other variable of the caller's reaches a child. The checkout's own configuration,
+attributes and exclude rules are read as they stand, and the recipe states what of them is the
+operator's. The test selector's check (`bash scripts/tool.sh select-tests check`) holds the tracked
 files that name the tick's variable to its places: it admits each file of this tool's directory beside the
 seam, the measurement cell's directory, the registry, the lane script's clearing lines and their texts,
 and it reports `environment.rs` of this directory where that file no longer names the variable, since a
@@ -3166,9 +3171,11 @@ The cases of `cargo test -p kestrike-tools --lib -- tools::baseline_executor::` 
 `built` of `executor.rs`, which takes a kind's constants as a value, over a scratch checkout of two
 commits with stand-ins for Cargo, the compiler and the built executable on the children's `PATH`: a pass
 with its line, its copy and its start tree, what the build's Cargo is started with, each refusal ahead of
-the first write, the four checks of the overlay, the reader of the compiler's line and the reader of the
-executable's line over tables, each refusal of the build and of the staged file with no staged file left,
-and the publication over a name that stands. The cases need `git`, `cp`, `sh`, `env`, `cat`, `mkdir` and
+the first write, the four checks of the overlay, an ignored file among them, the start tree's making with
+no hook run and with no file under the caller's home read, the reader of the compiler's line and the
+reader of the executable's line over tables, each refusal of the build and of the staged file with no
+staged file left, and the publication over a name that stands. The cases need `git`, `cp`, `sh`, `env`,
+`cat`, `mkdir` and
 `chmod` of the host. The cases of `cargo test -p kestrike-tools --test tools -- baseline_executor::` start
 the built tool for its usage fault and for each refusal that needs neither the start commit nor a build.
 No case starts a real Cargo or builds the start commit: the built tool's one kind names a start commit
