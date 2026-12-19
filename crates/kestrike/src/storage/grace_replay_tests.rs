@@ -162,7 +162,7 @@ fn modelled(model: &Value, i: usize) -> Result<Held, String> {
 ///
 /// # Errors
 ///
-/// A trace that fails to parse or whose model digest or length is wrong, its length being one state for `init` and one for each recorded step; a trace whose first state is another action than `init`; a state whose pin rows name other readers than 0 and then 1 or whose pass records a negative smallest pin; a release whose state records a negative stamp; a step whose field the replay cannot read, that names an unknown action, or that visits or completes outside a pass; otherwise the first step whose action name, production return or words differ from the model's event and state, or whose caller's act changed the words, named with its index.
+/// A trace that fails to parse or whose model digest or length is wrong, its length being one state for `init` and one for each recorded step; a trace whose first state is another action than `init`; a state whose pin rows name other readers than 0 and then 1 or whose pass records a negative smallest pin; a state with no array of pin rows, a pin row whose era is no integer, or a pass with no flag; a release whose state records a negative stamp; a step whose event's action or outcome, or whose `mbt::actionTaken`, is missing or is not text, whose closing flag is missing or is not a boolean, that names an unknown action, or that visits or completes outside a pass; otherwise the first step whose action name, production return or words differ from the model's event and state, or whose caller's act changed the words, named with its index. The numbers the replay reads through [`n`] return no error: a missing one, or one that is not an integer, panics, and the next paragraph lists them.
 ///
 /// # Panics
 ///

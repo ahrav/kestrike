@@ -219,11 +219,11 @@ fn modelled(model: &Value, i: usize) -> Result<Held, String> {
 ///
 /// # Errors
 ///
-/// A trace that fails to parse or whose model digest or length is wrong, its length being one state for `init` and one for each recorded step; a trace whose first state is another action than `init`; a state whose pin rows name other readers than 0 and then 1, whose incarnation lies outside `u32` or whose pass records a negative smallest pin; a step whose field the replay cannot read or that names an unknown action; otherwise the first step whose action name, production return or storage state differ from the model's event and state, named with its index.
+/// A trace that fails to parse or whose model digest or length is wrong, its length being one state for `init` and one for each recorded step; a trace whose first state is another action than `init`; a state whose pin rows name other readers than 0 and then 1, whose incarnation lies outside `u32` or whose pass records a negative smallest pin; a state with no array of pin rows, a pin row whose era is no unsigned integer, a phase the model does not name, or a missing anchor or pass flag; a step whose event's action or outcome, or whose `mbt::actionTaken`, is missing or is not text, whose released or returned flag is missing or is not a boolean, or that names an unknown action; otherwise the first step whose action name, production return or storage state differ from the model's event and state, named with its index. The numbers the replay reads through [`n`] return no error: a missing one, or one that is not an integer, panics, and the next paragraph lists them.
 ///
 /// # Panics
 ///
-/// If a `#bigint` of the trace holds no text of an `i64`; if a number the replay reads is missing or is not an integer: at every step the event's reader and value and the state's incarnation, rights, era, certified era and smallest pin, for a retired slot its stamp, and in a pass its start and next record; if an enter or an exit names a reader outside `0..=1`; under overflow checks, if a state records -1 rights beside an anchor; or if a step asks for a call the storage's own handles rule out: a lease or an unlease with none held, a retirement with no resident, a republish while the one slot is taken.
+/// If a `#bigint` of the trace holds no text of an `i64`; if a number the replay reads is missing or is not an integer: at every step the event's reader and value and the state's incarnation, rights, era, certified era and smallest pin, for a retired slot its stamp, and in a pass its start and next record; if an enter or an exit names a reader outside `0..=1`; under overflow checks, if a state records -1 rights beside an anchor; or if a step asks for a call the storage's own handles rule out: a lease or an unlease with none held, a lease with one held whose duplicate the storage refuses, as it does at the object's limit of rights, a retirement with no resident, a republish while the one slot is taken.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let digest: String = Sha256::digest(MODEL)
@@ -529,15 +529,22 @@ fn negative_control_a_trace_altered_in_a_recorded_event_fails_at_its_step() {
     }
 }
 
-/// A state altered in one of the members the replay compares fails the replay at that state, through the comparison of the storage with the model's state: the era, a pin, the slot's incarnation, its count, a retired slot's stamp, the pass's flag, an active pass's recorded start, smallest pin and next record, and what is outstanding. Each row changes what one member of that comparison reads and no other: the anchor's flag cleared beside one right lowers the count and leaves it above zero, and one more right with the anchor's flag cleared keeps the count and raises the leases outstanding.
+/// A state altered in one member the replay compares fails the replay at that state, through the comparison of the storage with the model's state. The rows alter the era, reader 0's pin, reader 1's pin, the slot's incarnation, its count, a retired slot's stamp, the pass's flag, an active pass's recorded start, smallest pin and next record, and the leases outstanding. Each row changes what one of these reads and no other: the anchor's flag cleared beside one right lowers the count and leaves it above zero, and one more right with the anchor's flag cleared keeps the count and raises the leases outstanding. No row alters the slot's phase or another member of what is outstanding, since no member of the model's state changes one of them alone.
 #[test]
 fn negative_control_a_state_altered_in_one_compared_member_fails_at_that_state() {
     let number = |value: i64| serde_json::json!({ "#bigint": value.to_string() });
     let (anchored, cleared) = (Value::from(true), Value::from(false));
-    // State 2 of rightLast is the first certification of a pass over a retired slot: era 2, no pin, incarnation 1, one right beside the anchor, stamp 1, and a pass that started at era 2, has seen no pin and visits record 1 next.
+    // State 2 of rightLast is the first certification of a pass over a retired slot: era 2, neither reader pinned, incarnation 1, one right beside the anchor, stamp 1, and a pass that started at era 2, has seen no pin and visits record 1 next.
     let rows = [
         ("the era", vec![("/era", number(2), number(3))]),
-        ("a pin", vec![("/pins/#map/0/1", number(0), number(1))]),
+        (
+            "reader 0's pin",
+            vec![("/pins/#map/0/1", number(0), number(1))],
+        ),
+        (
+            "reader 1's pin",
+            vec![("/pins/#map/1/1", number(0), number(1))],
+        ),
         ("the incarnation", vec![("/inc", number(1), number(2))]),
         (
             "the count",
@@ -561,7 +568,7 @@ fn negative_control_a_state_altered_in_one_compared_member_fails_at_that_state()
             vec![("/pass/next", number(1), number(0))],
         ),
         (
-            "what is outstanding",
+            "the leases outstanding",
             vec![
                 ("/rights", number(1), number(2)),
                 ("/anchored", anchored, cleared),
