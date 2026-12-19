@@ -610,8 +610,15 @@ bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF
 `kestrike` than the library's takes that target's name in the place of
 `lib`, and the plant's record holds it as `target`: the unit tests of
 `failover` build in `failover_unit`, but for those of the modules that define
-their own `unit_test!`, those of `storage` in `storage_unit`, but for those of
+their own `unit_test!`, those of `host` in `failover_unit` as well, those of
+`storage` in `storage_unit`, but for those of
 the 35 modules a lane names in the library's target, which define their own,
+those of the trees `batch`, `cell` and `gated` below
+`storage/device/spdk/hardware_tests/` in `cell_unit`, but for the ignored
+commands that stand directly in the modules of those trees that define
+their own (a module declared above such a module's `unit_test!`, as
+`cell::binding::kinds::tests` and `cell::measure::recovery_tests` are,
+builds in `cell_unit`),
 and those of `net` in `net_unit`, but for the modules
 `net/mod.rs` keeps in the library's target. The library's executable does
 not list such a test, and the tool rejects an ID its target does not list
@@ -1140,6 +1147,19 @@ the cycle that made the move, on an aarch64 host in a cgroup of 12 GiB with
 no swap and four CPUs, on two Cargo jobs, the library's test compiler read
 9,673 MiB behind the move, against 12,014 MiB before it, and
 `storage_unit`'s 7,689 MiB.
+
+The unit tests of three trees below the SPDK hardware tests, `batch`, `cell` and
+`gated`, build in a fifth unit-test target,
+`cell_unit`, and those of `host` build in `failover_unit`. After a change
+under one of the three trees, run
+`cargo test -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::`;
+after a change under `crates/kestrike/src/host/`, run
+`cargo test -p kestrike --test failover_unit -- host::`. A frame of a test
+of `cell_unit` reads `cell_unit::storage::`. The 22 ignored commands of
+those trees build in both the library's test executable, which a cell and
+its recipe run, and `cell_unit`, where the trees' cases start them in a
+child of their own executable. The workspace lane builds the target in its
+step `build-cell`, with a deadline of 12 minutes.
 
 After a change to `KNOWN` or to a history a row pins, also run the
 protocol contract case. It compiles only under its own cfg, so build it in

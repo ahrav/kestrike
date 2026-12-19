@@ -1,5 +1,13 @@
 //! The ignored case `measure`: inputs, identity and bind, the tape, five phases, release, the judge and `RECORD`.
 
+#[cfg(test)]
+mod recovery_tests;
+
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
+}
+
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -3073,6 +3081,3 @@ pub(crate) fn built_at_the_shipped_tick() {
         "one install tick of a lane of {lane} entries: {installed} installed and {pending} pending"
     );
 }
-
-#[cfg(test)]
-mod recovery_tests;

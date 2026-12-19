@@ -72,6 +72,8 @@ pub(super) const RULES: &[Rule] = &[
     net_unit_cited,
     failover_unit_cited,
     storage_unit_cited,
+    cell_unit_cited,
+    laid_roots,
     plant_targets,
     super::samples::sampled_rows,
     super::samples::sampled_runs,
@@ -391,7 +393,8 @@ fn last_segment(id: &str) -> String {
 /// `registry_causes` compares, as multisets of fn name and cause, the rows of `ordinary`, `loom` and
 /// `asan` with the sources' `#[ignore = "..."]` attributes, and the rows of `miri` with the
 /// interpreter's conditional ignore attributes plus each plain ignore that an `ordinary` row of
-/// `kestrike` repeats, since the interpreter keeps that ignore.
+/// `kestrike` repeats, since the interpreter keeps that ignore. For a command registered under both
+/// `cell_unit` and `kestrike`, the `kestrike` row represents the single source `#[ignore]` attribute.
 fn registry_causes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let mut problems = Vec::new();
     let (mut source_pairs, mut interpreted) = (Vec::new(), Vec::new());
@@ -446,6 +449,7 @@ fn registry_causes(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         let registered = counted(
             rows.iter()
                 .filter(|(row_cfg, ..)| cfgs.contains(&row_cfg.as_str()))
+                .filter(|(_, target, id, _)| !(target == "cell_unit" && cell_command(id)))
                 .map(|(_, _, id, cause)| (last_segment(id), Cause::of(cause))),
         );
         for (name, cause) in excess(&registered, expected) {
@@ -636,7 +640,12 @@ fn cell_rows(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let required: BTreeSet<(String, String, String)> = cell_cases()
         .into_iter()
         .flat_map(|case| {
-            ["miri", "ordinary"].map(|cfg| (cfg.to_owned(), "kestrike".to_owned(), case.clone()))
+            [
+                ("miri", "kestrike"),
+                ("ordinary", "kestrike"),
+                ("ordinary", "cell_unit"),
+            ]
+            .map(|(cfg, target)| (cfg.to_owned(), target.to_owned(), case.clone()))
         })
         .collect();
     let cell: Vec<_> = rows(loaded)
@@ -680,6 +689,8 @@ fn cell_rows(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 *cfg,
                 " row of ",
                 *id,
+                " in ",
+                *target,
                 " is not cell-privileged"
             ));
         }
@@ -690,6 +701,8 @@ fn cell_rows(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 *cfg,
                 " row of ",
                 *id,
+                " in ",
+                *target,
                 " names no module"
             ));
             continue;
@@ -700,6 +713,8 @@ fn cell_rows(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 *cfg,
                 " row of ",
                 *id,
+                " in ",
+                *target,
                 " names no module file"
             ));
             continue;
@@ -716,6 +731,8 @@ fn cell_rows(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 *cfg,
                 " row of ",
                 *id,
+                " in ",
+                *target,
                 " does not repeat its fn's one ignore cause"
             ));
         }
@@ -1093,11 +1110,11 @@ fn measure_problems(
         }
     }
     let probe = format!("{CELL}measure::built_at_the_shipped_tick");
-    if holding != [probe.clone(), probe.clone()] {
+    if holding != [probe.clone(), probe.clone(), probe.clone()] {
         problems.push(text!(
             "the registry rows that name the measure tick's variable are ",
             list_repr(holding),
-            ", not the probe's two"
+            ", not the probe's three"
         ));
     }
     problems
@@ -1150,6 +1167,8 @@ fn strings_value(items: &[&str]) -> Value {
 fn same(left: Option<&Value>, right: &Value) -> bool {
     left.is_some_and(|left| python::equal(left, right))
 }
+
+const ORDINARY_ALONE: [&str; 1] = ["cell_unit"];
 
 fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let declared = &loaded.declared;
@@ -1212,9 +1231,13 @@ fn asan_entry(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     );
     let targets = names(declared, &["asan", "targets"]);
     let unit_tests = names(&loaded.committed, &["ordinary", "kestrike", "unit_tests"]);
-    if targets.get(1..).unwrap_or_default() != unit_tests.as_slice() {
+    let sanitized: Vec<&String> = unit_tests
+        .iter()
+        .filter(|target| !ORDINARY_ALONE.contains(&target.as_str()))
+        .collect();
+    if targets.iter().skip(1).collect::<Vec<_>>() != sanitized {
         problems.push(Text::from(
-            "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets",
+            "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets less cell_unit",
         ));
     }
     let mut ignored = crate::json::Object::new();
@@ -2239,6 +2262,37 @@ fn keeper_refusals(item: &UnitTest, placed: bool, counted: Build) -> Vec<&'stati
     .collect()
 }
 
+const OTHER_COMMAND: &str = " hands its tests to another macro than command_unit_test!";
+const MODULE_BELOW: &str =
+    " stands above a mod item, whose tests the library's target and cell_unit would both build";
+
+fn module_below(path: &Path, start: usize) -> Result<bool, Error> {
+    let text = rust_source(path)?;
+    let tokens = tokens_of(path, &text)?;
+    let entries = siblings(&tokens, None);
+    Ok((0..entries.len()).any(|place| {
+        let (_, entry) = entries[place];
+        entry.range().start > start
+            && word(&text, entry) == "mod"
+            && entries
+                .get(place + 1)
+                .is_some_and(|(_, name)| matches!(name.kind(), Token::Ident { .. }))
+    }))
+}
+
+/// `command_refusals` returns the words of each rule of a command module that `item` breaks, in the order
+/// the check reports them. Its caller passes an `item` whose form [`unit_tests`] accepts.
+fn command_refusals(item: &UnitTest) -> Vec<&'static str> {
+    [
+        (item.rules != handing("command_unit_test"), OTHER_COMMAND),
+        (item.module.is_some(), OTHER_PLACE),
+        (item.after_test, BEHIND_TEST),
+    ]
+    .into_iter()
+    .filter_map(|(broken, words)| broken.then_some(words))
+    .collect()
+}
+
 fn declares_keeper(path: &str, name: &str, words: &str) -> Text {
     text!(path, " declares the keeper ", name, words)
 }
@@ -2349,13 +2403,19 @@ const STORAGE_LIBRARY: [(&str, &str); 35] = [
 ];
 
 /// `Split` partitions a kernel crate module's unit tests between the library and dedicated test
-/// targets. In [`own_unit_tests`] order, `library` pairs each module file that defines its own
-/// `unit_test!` with the test-name prefix the library target keeps.
+/// targets. `module` is the module's path as libtest lists it; its directory below
+/// `crates/kestrike/src` holds the same names with `/` between them. In [`own_unit_tests`] order,
+/// `library` pairs each module file that defines its own `unit_test!` with the test-name prefix
+/// the library target keeps.
 struct Split {
     module: &'static str,
     target: &'static str,
     library: &'static [(&'static str, &'static str)],
     loom: &'static [&'static str],
+    /// `inner` lists the trees below `module` whose tests build in a target of their own.
+    inner: &'static [&'static Split],
+    /// `commands` marks a tree whose `library` files hand their tests to `command_unit_test!`.
+    commands: bool,
 }
 
 const FAILOVER: Split = Split {
@@ -2363,6 +2423,8 @@ const FAILOVER: Split = Split {
     target: "failover_unit",
     library: &FAILOVER_LIBRARY,
     loom: &[],
+    inner: &[],
+    commands: false,
 };
 
 const STORAGE_LOOM: [&str; 14] = [
@@ -2387,7 +2449,90 @@ const STORAGE: Split = Split {
     target: "storage_unit",
     library: &STORAGE_LIBRARY,
     loom: &STORAGE_LOOM,
+    inner: &CELL_UNIT,
+    commands: false,
 };
+
+const CELL_LIBRARY: [(&str, &str); 4] = [
+    (
+        "binding/kinds.rs",
+        "storage::device::spdk::hardware_tests::cell::binding::kinds::",
+    ),
+    (
+        "commands.rs",
+        "storage::device::spdk::hardware_tests::cell::commands::",
+    ),
+    (
+        "measure.rs",
+        "storage::device::spdk::hardware_tests::cell::measure::",
+    ),
+    (
+        "merge.rs",
+        "storage::device::spdk::hardware_tests::cell::merge::",
+    ),
+];
+
+const GATED_LIBRARY: [(&str, &str); 2] = [
+    (
+        "commands.rs",
+        "storage::device::spdk::hardware_tests::gated::commands::",
+    ),
+    (
+        "crash.rs",
+        "storage::device::spdk::hardware_tests::gated::crash::",
+    ),
+];
+
+const CELL_TREE: Split = Split {
+    module: "storage::device::spdk::hardware_tests::cell",
+    target: "cell_unit",
+    library: &CELL_LIBRARY,
+    loom: &[],
+    inner: &[],
+    commands: true,
+};
+
+const GATED_TREE: Split = Split {
+    module: "storage::device::spdk::hardware_tests::gated",
+    target: "cell_unit",
+    library: &GATED_LIBRARY,
+    loom: &[],
+    inner: &[],
+    commands: true,
+};
+
+const BATCH_LIBRARY: [(&str, &str); 2] = [
+    (
+        "judged.rs",
+        "storage::device::spdk::hardware_tests::batch::judged::",
+    ),
+    (
+        "measure.rs",
+        "storage::device::spdk::hardware_tests::batch::measure::",
+    ),
+];
+
+const BATCH_TREE: Split = Split {
+    module: "storage::device::spdk::hardware_tests::batch",
+    target: "cell_unit",
+    library: &BATCH_LIBRARY,
+    loom: &[],
+    inner: &[],
+    commands: true,
+};
+
+const CELL_UNIT: [&Split; 3] = [&BATCH_TREE, &CELL_TREE, &GATED_TREE];
+
+const HOST: Split = Split {
+    module: "host",
+    target: "failover_unit",
+    library: &[],
+    loom: &[],
+    inner: &[],
+    commands: false,
+};
+
+const FAILOVER_UNIT: [&Split; 2] = [&FAILOVER, &HOST];
 
 fn stem(file: &str) -> &str {
     let module = file.strip_suffix(".rs").unwrap_or(file);
@@ -2414,17 +2559,39 @@ struct Routing {
     cited: BTreeSet<Text>,
     /// The dedicated target's `tests` list in the committed inventory.
     declared: Vec<Text>,
+    /// When `commands` is true, each `library` prefix keeps only its module's direct tests.
+    commands: bool,
+}
+
+fn direct(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|rest| !rest.is_empty() && !rest.contains("::"))
 }
 
 impl Routing {
+    fn kept(&self, name: &Text) -> bool {
+        self.library.iter().any(|kept| {
+            if !self.commands {
+                return name.starts_with(kept);
+            }
+            match (name.to_str(), kept.to_str()) {
+                (Some(name), Some(kept)) => direct(name, kept),
+                _ => false,
+            }
+        })
+    }
+
     /// Within `module`, the library target builds tests whose names match a `library` prefix.
     /// `builds` returns true for the remaining tests, which the dedicated target builds.
     fn builds(&self, name: &Text) -> bool {
-        name.starts_with(&self.module) && !self.library.iter().any(|kept| name.starts_with(kept))
+        name.starts_with(&self.module) && !self.kept(name)
     }
 
     fn library_lacks(&self, module: &Text) -> bool {
         let below = text!(module, "::");
+        if self.commands {
+            return below.starts_with(&self.module);
+        }
         below.starts_with(&self.module)
             && !self
                 .library
@@ -2923,6 +3090,58 @@ fn path_mounted(
 }
 
 impl Split {
+    fn directory(&self) -> String {
+        self.module.replace("::", "/")
+    }
+
+    fn below(&self, outer: &Split) -> Option<String> {
+        let rest = self.module.strip_prefix(outer.module)?;
+        Some(rest.strip_prefix("::")?.replace("::", "/"))
+    }
+
+    fn holds(&self, outer: &Split, file: &str) -> bool {
+        self.below(outer)
+            .is_some_and(|below| Path::new(file).starts_with(below))
+    }
+
+    fn mount(&self, outer: &Split, top: &Path) -> Result<Option<Text>, Error> {
+        let shown = format!("crates/kestrike/src/{}/", outer.directory());
+        let Some(module) = self.below(outer) else {
+            return Ok(Some(text!(
+                "the tree ",
+                self.module,
+                " stands outside ",
+                outer.module
+            )));
+        };
+        let directory = top.join("crates/kestrike/src").join(outer.directory());
+        let file = format!("{module}/mod.rs");
+        let bare = |attributes: &[String]| match attributes {
+            [] => None,
+            _ => Some(UNREAD_LINE),
+        };
+        let tree = Tree {
+            directory: &directory,
+            shown: &shown,
+            above: &failover_line,
+            own: &net_line,
+            beside: &bare,
+        };
+        let problem = match chain(&tree, &module, &file, &mut Parents::new())? {
+            Mount::Absent(problem) => Some(problem),
+            Mount::Declared(problem) => problem,
+        };
+        Ok(problem.map(|problem| {
+            text!(
+                "the tree ",
+                shown,
+                file,
+                " has no mount this check reads: ",
+                problem
+            )
+        }))
+    }
+
     fn counted(&self, file: &str) -> Build {
         if self.loom.contains(&file) {
             Build::Loom
@@ -2943,7 +3162,7 @@ impl Split {
         prefix: &str,
         parents: &mut Parents,
     ) -> Result<Option<Text>, Error> {
-        let shown = format!("crates/kestrike/src/{}/", self.module);
+        let shown = format!("crates/kestrike/src/{}/", self.directory());
         let counted = self.counted(file);
         let whole = format!("{}::{}::", self.module, listed_path(file));
         let inside = prefix != whole;
@@ -2953,7 +3172,7 @@ impl Split {
             Build::Loom => (&LOOM_LINES, &ORDINARY_LINES),
         };
         let own = |attributes: &[String]| match attributes {
-            [] if inside => None,
+            [] if inside || self.commands => None,
             [one] if reads.contains(&one.as_str()) => None,
             [one] if other.contains(&one.as_str()) => Some(other_build(counted)),
             _ => Some(UNREAD_LINE),
@@ -3000,30 +3219,32 @@ impl Split {
 
     /// - `mod.rs` passes its tests to the dedicated target's macro and places its `unit_test!`
     ///   before all module declarations.
-    /// - The files that define their own `unit_test!` are the files in `library`.
     /// - Each module test in `named`, the names a lane selects in the library target, starts with a
     ///   `library` prefix.
     /// - Each `library` prefix starts a test in `named`.
-    /// - The workspace job's records cite a test the dedicated target builds, and the target's
-    ///   `tests` in the committed inventory list every such cited test.
     fn routing(
         &self,
         loaded: &Loaded,
         named: &BTreeSet<Text>,
         loom: &BTreeSet<Text>,
     ) -> Result<Result<Routing, Text>, Error> {
-        let directory = loaded.top.join("crates/kestrike/src").join(self.module);
+        let directory = loaded
+            .top
+            .join("crates/kestrike/src")
+            .join(self.directory());
         let root = directory.join("mod.rs");
         let text = rust_source(&root)?;
         let definitions = unit_tests(&root, &text)?;
         let (module, target) = (self.module, self.target);
-        let shown_root = format!("crates/kestrike/src/{module}/mod.rs");
+        let shown_root = format!("crates/kestrike/src/{}/mod.rs", self.directory());
         let marker = match root_marker(&shown_root, &definitions) {
             Ok(marker) => marker,
             Err(problem) => return Ok(Err(problem)),
         };
         let mut problems = root_refusals(&shown_root, marker, &format!("{target}_test"), false);
-        let own = own_unit_tests(&directory, |_| Ok(true))?;
+        let own = own_unit_tests(&directory, |file| {
+            Ok(!self.inner.iter().any(|tree| tree.holds(self, file)))
+        })?;
         let mut parents = Parents::new();
         for (file, prefix) in self.library {
             if own.iter().any(|(held, _)| held == file)
@@ -3045,7 +3266,7 @@ impl Split {
             ));
         }
         for (file, items) in &own {
-            let shown = format!("crates/kestrike/src/{module}/{file}");
+            let shown = format!("crates/kestrike/src/{}/{file}", self.directory());
             let of_file = |words: &str| misplaced(&shown, words);
             let [item] = &items[..] else {
                 problems.push(of_file(SEVERAL));
@@ -3064,11 +3285,15 @@ impl Split {
                 .as_ref()
                 .is_none_or(|name| *prefix == format!("{module}::{own}::{name}::"));
             let counted = self.counted(file);
-            problems.extend(
+            let refusals = if self.commands {
+                command_refusals(item)
+            } else {
                 keeper_refusals(item, placed, counted)
-                    .into_iter()
-                    .map(of_file),
-            );
+            };
+            problems.extend(refusals.into_iter().map(of_file));
+            if self.commands && module_below(&directory.join(file), item.start)? {
+                problems.push(of_file(MODULE_BELOW));
+            }
             if counted == Build::Loom {
                 let prefix = Text::from(*prefix);
                 for test in named
@@ -3098,6 +3323,7 @@ impl Split {
                 &loaded.committed,
                 &["ordinary", "kestrike", "required", target, "tests"],
             )),
+            commands: self.commands,
         };
         let named: Vec<&Text> = named
             .iter()
@@ -3130,13 +3356,6 @@ impl Split {
             .iter()
             .filter(|test| routing.builds(test))
             .collect();
-        if moved.is_empty() {
-            problems.push(text!(
-                "no test of ",
-                target,
-                " is cited by a record of the workspace job"
-            ));
-        }
         let listed: BTreeSet<&Text> = routing.declared.iter().collect();
         for test in moved.iter().filter(|test| !listed.contains(*test)) {
             problems.push(text!(
@@ -3384,27 +3603,73 @@ fn loom_named(loaded: &Loaded) -> BTreeSet<Text> {
 
 fn failover_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let named = library_named(loaded);
-    let routing = match FAILOVER.routing(loaded, &named, &loom_named(loaded))? {
-        Ok(routing) => routing,
-        Err(problem) => return Ok(vec![problem]),
+    let (mut problems, routings) = routed(loaded, &FAILOVER_UNIT, &named)?;
+    if routings.len() == FAILOVER_UNIT.len() {
+        problems.extend(uncited("failover_unit", &routings));
+        problems.extend(entry_problems("failover_unit", &routings));
+    }
+    Ok(problems)
+}
+
+fn routed(
+    loaded: &Loaded,
+    trees: &[&Split],
+    named: &BTreeSet<Text>,
+) -> Result<(Vec<Text>, Vec<Routing>), Error> {
+    let loom = loom_named(loaded);
+    let mut problems = Vec::new();
+    let mut routings = Vec::new();
+    for tree in trees {
+        match tree.routing(loaded, named, &loom)? {
+            Ok(mut routing) => {
+                problems.append(&mut routing.problems);
+                routings.push(routing);
+            }
+            Err(problem) => problems.push(problem),
+        }
+    }
+    Ok((problems, routings))
+}
+
+fn uncited(target: &str, routings: &[Routing]) -> Option<Text> {
+    let cited = routings.iter().any(|routing| {
+        routing
+            .cited
+            .iter()
+            .any(|test| routings.iter().any(|tree| tree.builds(test)))
+    });
+    (!cited).then(|| {
+        text!(
+            "no test of ",
+            target,
+            " is cited by a record of the workspace job"
+        )
+    })
+}
+
+fn entry_problems(target: &str, routings: &[Routing]) -> Vec<Text> {
+    let Some(first) = routings.first() else {
+        return Vec::new();
     };
     let mut problems = Vec::new();
-    for test in &routing.declared {
-        if !routing.builds(test) {
+    for test in &first.declared {
+        if !routings.iter().any(|routing| routing.builds(test)) {
             problems.push(text!(
-                "failover_unit's tests in scripts/test-inventory.json name ",
+                target,
+                "'s tests in scripts/test-inventory.json name ",
                 test,
                 ", which the target does not build"
             ));
-        } else if !routing.cited.contains(test) {
+        } else if !first.cited.contains(test) {
             problems.push(text!(
-                "failover_unit's tests in scripts/test-inventory.json hold ",
+                target,
+                "'s tests in scripts/test-inventory.json hold ",
                 test,
                 ", which no record of the workspace job cites"
             ));
         }
     }
-    Ok([routing.problems, problems].concat())
+    problems
 }
 
 const HARDWARE_PROFILES: &str = "scripts/hardware-profiles.json";
@@ -3704,11 +3969,9 @@ fn ordering_tests(record: &Value) -> Option<Vec<Text>> {
 
 const STORAGE_WITNESSES: [&str; 2] = ["storage", "storage::oracle_custody_tests"];
 
-/// [`Split::routing`] checks `storage` routing for every library test named by a lane, record, or
-/// hardware profile. The rule also requires each library-target registry row, `storage_unit`'s
-/// inventory entry and the library's entry to name only tests their own target builds, and
-/// `storage_unit`'s entry to hold a test beyond the cited ones.
-fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
+/// `storage_named` returns the tests that a lane, a record or a hardware profile names in the
+/// library's target, along with shape diagnostics.
+fn storage_named(loaded: &Loaded) -> Result<(BTreeSet<Text>, Vec<Text>), Error> {
     let inventory = &loaded.committed;
     let mut named = library_named(loaded);
     let mut shapes = Vec::new();
@@ -3771,6 +4034,16 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         )),
     }
     named.extend(script_names(loaded.top)?);
+    Ok((named, shapes))
+}
+
+/// [`Split::routing`] checks `storage` routing for every library test named by a lane, record, or
+/// hardware profile. The rule also requires each library-target registry row, `storage_unit`'s
+/// inventory entry and the library's entry to name only tests their own target builds, and
+/// `storage_unit`'s entry to hold a test beyond the cited ones.
+fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
+    let inventory = &loaded.committed;
+    let (named, shapes) = storage_named(loaded)?;
     let routing = match STORAGE.routing(loaded, &named, &loom_named(loaded))? {
         Ok(routing) => routing,
         Err(problem) => return Ok(vec![problem]),
@@ -3855,7 +4128,175 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             }
         }
     }
-    Ok([routing.problems, shapes, problems].concat())
+    let uncited = uncited("storage_unit", std::slice::from_ref(&routing));
+    let uncited: Vec<Text> = uncited.into_iter().collect();
+    Ok([routing.problems, uncited, shapes, problems].concat())
+}
+
+fn cell_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
+    let inventory = &loaded.committed;
+    let (named, _) = storage_named(loaded)?;
+    let mut problems = Vec::new();
+    for tree in CELL_UNIT {
+        problems.extend(tree.mount(&STORAGE, loaded.top)?);
+    }
+    let (found, routings) = routed(loaded, &CELL_UNIT, &named)?;
+    problems.extend(found);
+    if routings.len() != CELL_UNIT.len() {
+        return Ok(problems);
+    }
+    let builds = |name: &Text| routings.iter().any(|routing| routing.builds(name));
+    problems.extend(uncited("cell_unit", &routings));
+    problems.extend(entry_problems("cell_unit", &routings));
+    problems.extend(twin_problems(loaded));
+    let entry = ["ordinary", "kestrike", "required", "cell_unit", "modules"];
+    let modules = text_list(at(inventory, &entry));
+    let witnesses: Vec<&str> = CELL_UNIT.iter().map(|tree| tree.module).collect();
+    if modules != witnesses {
+        problems.push(text!(
+            "cell_unit's modules in scripts/test-inventory.json are ",
+            list_repr(&modules),
+            ", not ",
+            list_repr(&witnesses)
+        ));
+    }
+    for key in loaded.registry.rows().iter().map(|row| row.key()) {
+        if key.cfg != "ordinary" && key.target == "kestrike" && builds(&key.id) {
+            problems.push(text!(
+                "the registry's ",
+                key.cfg,
+                " row of ",
+                key.id,
+                " binds a test of cell_unit to the library's target"
+            ));
+        }
+    }
+    let library = [
+        (
+            "the library's tests",
+            &["ordinary", "kestrike", "required", "kestrike", "tests"][..],
+        ),
+        (
+            "the library's modules",
+            &["ordinary", "kestrike", "required", "kestrike", "modules"],
+        ),
+        (
+            "the library's asan tests",
+            &["asan", "required", "kestrike", "tests"],
+        ),
+    ];
+    for (list, path) in library {
+        let holder = if path[0] == "asan" {
+            &loaded.declared
+        } else {
+            inventory
+        };
+        for name in text_list(at(holder, path)) {
+            let moved = if path.last() == Some(&"modules") {
+                routings.iter().any(|routing| routing.library_lacks(&name))
+            } else {
+                builds(&text!(name, "::"))
+            };
+            if moved {
+                problems.push(text!(
+                    list,
+                    " in scripts/test-inventory.json name ",
+                    name,
+                    ", which cell_unit builds"
+                ));
+            }
+        }
+    }
+    Ok(problems)
+}
+
+/// `LAID` lists the directories below `crates/kestrike/src` whose files are laid over the tree of the start
+/// commit, where the baseline executor of the device kind `io2` is built.
+const LAID: [&str; 2] = [
+    "storage/device/spdk/hardware_tests/io2",
+    "storage/device/spdk/hardware_tests/io2_journal",
+];
+
+/// `LATER_ROOTS` names the root macros that [`laid_roots`] reports in a laid file.
+const LATER_ROOTS: [&str; 2] = ["cell_unit_test", "command_unit_test"];
+
+/// `laid_roots` reports each Rust file below a directory of [`LAID`] that holds a name of [`LATER_ROOTS`]
+/// as an identifier token. A laid file compiles over the start commit's tree with the root macros that
+/// tree defines.
+fn laid_roots(loaded: &Loaded) -> Result<Vec<Text>, Error> {
+    let source = loaded.top.join("crates/kestrike/src");
+    let mut files = Vec::new();
+    let mut pending: Vec<PathBuf> = LAID.iter().map(|laid| source.join(laid)).collect();
+    while let Some(directory) = pending.pop() {
+        for (path, kind) in listed(&directory)? {
+            if kind.is_dir() {
+                pending.push(path);
+            } else if rust_file(&path) {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    let mut problems = Vec::new();
+    for path in files {
+        let text = rust_source(&path)?;
+        if !LATER_ROOTS.iter().any(|name| text.contains(name)) {
+            continue;
+        }
+        let tokens = tokens_of(&path, &text)?;
+        let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
+        for name in LATER_ROOTS {
+            let named = tokens.entries().iter().any(|entry| {
+                matches!(entry.kind(), Token::Ident { .. }) && unraw(word(&text, entry)) == name
+            });
+            if named {
+                problems.push(text!(
+                    shown.display().to_string(),
+                    " names ",
+                    name,
+                    "!, which the start tree its module is laid over does not define"
+                ));
+            }
+        }
+    }
+    Ok(problems)
+}
+
+fn cell_command(id: &str) -> bool {
+    CELL_UNIT
+        .iter()
+        .flat_map(|tree| tree.library)
+        .any(|(_, prefix)| direct(id, prefix))
+}
+
+fn twin_problems(loaded: &Loaded) -> Vec<Text> {
+    let commands = |target: &str| -> BTreeSet<(String, Option<String>, Cause)> {
+        rows(loaded)
+            .into_iter()
+            .filter(|(cfg, held, id, _)| cfg == "ordinary" && held == target && cell_command(id))
+            .map(|(cfg, held, id, cause)| {
+                let class = row_field(loaded, &cfg, &held, &id, "class");
+                (id, class.as_ref().and_then(string), Cause::of(cause))
+            })
+            .collect()
+    };
+    let (library, target) = (commands("kestrike"), commands("cell_unit"));
+    let mut problems = Vec::new();
+    for (id, ..) in library.difference(&target) {
+        problems.push(text!(
+            "the registry's ordinary row of ",
+            id,
+            " in kestrike has no row of its class and cause in cell_unit"
+        ));
+    }
+    for (id, ..) in target.difference(&library) {
+        problems.push(text!(
+            "the registry's ordinary row of ",
+            id,
+            " in cell_unit has no row of its class and cause in kestrike"
+        ));
+    }
+    problems
 }
 
 fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
@@ -3874,12 +4315,19 @@ fn plant_targets(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             .map(|(_, prefix)| (*prefix).to_owned()),
     );
     let builds_in = |proof: &str| -> Option<&'static str> {
+        if let Some(tree) = CELL_UNIT
+            .iter()
+            .find(|tree| proof.starts_with(&format!("{}::", tree.module)))
+        {
+            let kept = tree.library.iter().any(|(_, prefix)| direct(proof, prefix));
+            return (!kept).then_some(tree.target);
+        }
         if stays.iter().any(|prefix| proof.starts_with(prefix)) {
             return None;
         }
         match proof.split("::").next() {
             Some("net") => Some("net_unit"),
-            Some("failover") => Some("failover_unit"),
+            Some("failover" | "host") => Some("failover_unit"),
             Some("storage") => Some("storage_unit"),
             _ => None,
         }

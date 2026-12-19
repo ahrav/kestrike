@@ -987,7 +987,7 @@ lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test --locked -p kestrike --lib --no-run 2>&1 | built)"
 held="$(sha256sum "$lane")"
 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
-  cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell::
+  cargo test --locked -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::cell::
 sha256sum --quiet -c <<<"$held"
 reads 101 "$lane" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
 
@@ -995,7 +995,7 @@ release="$(cargo test --locked -p kestrike --lib --release --no-run \
   2>&1 | built)"
 held="$(sha256sum "$release")"
 unarmed "$release"
-cargo test --locked -p kestrike --lib --release -- \
+cargo test --locked -p kestrike --test cell_unit --release -- \
   storage::device::spdk::hardware_tests::cell::
 sha256sum --quiet -c <<<"$held"
 reads 101 "$release" 'install_run found 16' 'test result: FAILED\. 0 passed; 1 failed; .*'
@@ -1744,8 +1744,9 @@ as no pair.
   must be equal between the builds of one kind, on one host and on two; a later tree's whole listing reads
   another digest where it holds a named line beyond the kind's listing.
 - Each `--no-run` build prints the path of its test executable, and the block reads the path from that output
-  and ends where it reads none or more than one. The executable built with the lane's values is the one whose
-  plain cases run with the checks on. The measure build writes the path the `--release` build wrote, so when a
+  and ends where it reads none or more than one. In the start block the executable built with the lane's values
+  is the one whose plain cases run with the checks on; the later block runs the plain cases of `cell/` in
+  `cell_unit`, which Cargo builds with the same values. The measure build writes the path the `--release` build wrote, so when a
   block ends the target directory's `--release` test executable is the measure build's, and a later ordinary
   `--release` build there compiles the crate again. The block copies the measure executable into `$kind` under
   a fresh name and probes the file it holds on descriptor 7, through `/dev/fd/7`. A block that ends ahead of the rename removes the file it staged at the staging name, so a refused
@@ -1920,5 +1921,10 @@ as no pair.
 - The `cell::` cases pass in both builds of the start checkout, and the listing of the ignored cases names
   eight: `commands::check`, `commands::fill`, `commands::owner`, `commands::start`, `commands::stop`,
   `measure::built_at_the_shipped_tick`, `measure::measure` and `merge::merge`. A later tree's ignored listing
-  may hold cases the start form lacks. The test files of `cell/` name the binding file's
+  may hold cases the start form lacks. This tree builds the commands
+  of `cell/` in the library's executable and every case of `cell/`, the commands among them, in `cell_unit`,
+  so the later block runs the `cell::` cases with `--test cell_unit` in both builds, and its `--lib` builds
+  give the executables it probes and copies. The start tree has no such target and builds every case of
+  `cell/` in the library's executable, so the start block runs them with `--lib`.
+  The test files of `cell/` name the binding file's
   own items, so the same text runs over either form.

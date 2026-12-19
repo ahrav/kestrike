@@ -56,6 +56,11 @@
 //!   `Rerun::RoleChanged` with no second attempt; the others end the process, and its next incarnation derives its
 //!   role again.
 
+#[cfg(test)]
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::failover_unit_test! { $($test)* } };
+}
+
 pub mod agent;
 pub mod cause;
 pub mod config;

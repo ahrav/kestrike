@@ -97,3 +97,7 @@ path = "src/failover_unit.rs"
 [[test]]
 name = "storage_unit"
 path = "src/storage_unit.rs"
+
+[[test]]
+name = "cell_unit"
+path = "src/cell_unit.rs"

@@ -39,11 +39,12 @@ const FEATURES: [&str; 3] = [
      kept-threads --exclude kestrike-aws --exclude sim-host --exclude spdk-sys --exclude unit-test-attribute",
 ];
 
-const BUILDS: [&str; 7] = [
+const BUILDS: [&str; 8] = [
     "test --locked --workspace --no-run --test sim_worker",
     "test --locked --workspace --no-run --test net_unit",
     "test --locked --workspace --no-run --test failover_unit",
     "test --locked --workspace --no-run --test storage_unit",
+    "test --locked --workspace --no-run --test cell_unit",
     "test --locked --workspace --no-run --lib --exclude campaign-supervisor --exclude kept-threads \
      --exclude kestrike-aws --exclude kestrike-tools --exclude sim-host --exclude source-anchors \
      --exclude spdk-sys --exclude unit-test-attribute",
@@ -73,6 +74,20 @@ fn the_compiler_bound_fails_a_build_step_on_two_jobs_and_states_its_figure_on_an
         "the bound stands under a build runner's memory maximum of 12 GiB"
     );
     let at = mib << 10;
+    let remedy_line = first(r#"(?m)^COMPILER_REMEDY="([^"\n]+)"$"#, &script);
+    for named in [
+        "a module tree's unit tests",
+        "a test target",
+        "a build step of their own",
+    ] {
+        assert!(
+            remedy_line[1].contains(named),
+            "the remedy names {named}: {}",
+            &remedy_line[1]
+        );
+    }
+    let remedy = format!("; {}", &remedy_line[1]);
+    let remedy_line = remedy_line[0].to_owned();
     let row = |kib: u64| format!("cargo\texit 0\t{kib}\n");
     let said = |step: &str, figure: u64, word: &str| {
         format!(
@@ -131,7 +146,7 @@ fn the_compiler_bound_fails_a_build_step_on_two_jobs_and_states_its_figure_on_an
             }
             let program = format!(
                 "fail() {{ echo \"$1\"; exit 1; }}\nsummary() {{ echo \"summary: ${{1#- }}\"; }}\n\
-                 EVIDENCE={}\nCOMPILER_PEAK_MIB={mib}\ncompiler_bound() {{{bound}\n}}\ncompiler_bound first second\n",
+                 EVIDENCE={}\nCOMPILER_PEAK_MIB={mib}\n{remedy_line}\ncompiler_bound() {{{bound}\n}}\ncompiler_bound first second\n",
                 shell_word(&evidence)
             );
             let mut command = bash(&lane, &program);
@@ -182,8 +197,19 @@ fn the_compiler_bound_fails_a_build_step_on_two_jobs_and_states_its_figure_on_an
             for (line, (expected, fails)) in logged.iter().zip(read) {
                 assert!(line.starts_with(expected.as_str()), "{shown}");
                 assert_eq!(line.ends_with(&ran), *fails && jobs != Some("2"), "{shown}");
+                let stated = line.strip_suffix(&ran).unwrap_or(line);
+                let above = expected.contains(" above its bound of ");
+                assert_eq!(
+                    stated.ends_with(&remedy),
+                    above && jobs == Some("2"),
+                    "{shown}"
+                );
                 if !expected.ends_with(": ") {
-                    assert_eq!(line.strip_suffix(&ran).unwrap_or(line), expected, "{shown}");
+                    assert_eq!(
+                        stated.strip_suffix(&remedy).unwrap_or(stated),
+                        expected,
+                        "{shown}"
+                    );
                 }
             }
         }
@@ -775,7 +801,11 @@ fn listing_lane(compile: u64, hang: bool) -> Option<Listed> {
         let minutes: u64 = found[1].parse().expect("the minutes are a count");
         format!("deadline {}s ", minutes * LISTING_MINUTE)
     });
-    let bound = first(r"(?m)^COMPILER_PEAK_MIB=\d+$", &script)[0].to_owned();
+    let bound = first(
+        r#"(?m)^COMPILER_PEAK_MIB=\d+\nCOMPILER_REMEDY="[^"\n]+"$"#,
+        &script,
+    )[0]
+    .to_owned();
     let program = format!(
         "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nSTABLE_CARGO=(cargo \"+$STABLE\")\n{bound}\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n\
          trap 'echo \"$SECONDS\" > \"$EVIDENCE/../seconds\"' EXIT\n{cut}trap on_signal TERM INT\n{scaled}\
@@ -863,6 +893,7 @@ fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listin
         "build-net",
         "build-failover",
         "build-storage",
+        "build-cell",
         "build-library",
         "build-tools-library",
         "build",
@@ -871,6 +902,7 @@ fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listin
     .map(|step| listed.evidence(&format!("{step}.txt")))
     .collect();
     let expected = [
+        finished.to_owned(),
         finished.to_owned(),
         finished.to_owned(),
         finished.to_owned(),
@@ -891,6 +923,7 @@ fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listin
         "build-net",
         "build-failover",
         "build-storage",
+        "build-cell",
         "build-library",
         "build-tools-library",
         "build",
@@ -902,7 +935,7 @@ fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listin
     }
     let record = record(lane);
     let summary = format!(
-        r"\A(- the largest process of the build(-worker|-net|-failover|-storage|-library|-tools-library)? step, cargo \(exit 0\) peaked at \d+ MiB resident, within its bound of \d+ MiB\n){{7}}- the suite's run of `weaken-orderings check` on the checkout is given build-record\.d in the evidence, a copy that keeps the time of the build record {}\n\z",
+        r"\A(- the largest process of the build(-worker|-net|-failover|-storage|-cell|-library|-tools-library)? step, cargo \(exit 0\) peaked at \d+ MiB resident, within its bound of \d+ MiB\n){{8}}- the suite's run of `weaken-orderings check` on the checkout is given build-record\.d in the evidence, a copy that keeps the time of the build record {}\n\z",
         regex::escape(&record.display().to_string())
     );
     first(&summary, &lane.read("summary.md"));
@@ -1054,6 +1087,7 @@ fn the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took
             "build-net",
             "build-failover",
             "build-storage",
+            "build-cell",
             "build-library",
             "build-tools-library",
             "build",
@@ -1142,7 +1176,7 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     let lane_text = body(&script, "workspace");
     let run = "\n  runner_variable\n  RUN=(env \"$RUNNER=$BUILT . peak-rss run\" PEAK_RSS_RECORD=\"$EVIDENCE/peak-rss.txt\" \
                WEAKEN_BUILD_RECORD=\"$record\" \"${HELD[@]}\"\n    \"${STABLE_CARGO[@]}\" test --locked --workspace \
-               --no-fail-fast)\n  rm -f \"$EVIDENCE/peak-rss.txt\"\n  judge 134m --cfg ordinary\n";
+               --no-fail-fast)\n  rm -f \"$EVIDENCE/peak-rss.txt\"\n  judge 124m --cfg ordinary\n";
     assert!(lane_text.contains(run), "{lane_text}");
     first(
         r"\n  suite_hold\n(?:  #[^\n]*\n)*  runner_variable\n",
@@ -1212,7 +1246,7 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     );
     first(r"\nLIBRARY_PEAK_MIB=\d+\n", &script);
     first(
-        r"\nUNIT_TEST_PROCESSES=\('kestrike-\[0-9a-f\]\+' 'net_unit-\[0-9a-f\]\+' 'failover_unit-\[0-9a-f\]\+' 'storage_unit-\[0-9a-f\]\+'\)\n",
+        r"\nUNIT_TEST_PROCESSES=\('kestrike-\[0-9a-f\]\+' 'net_unit-\[0-9a-f\]\+' 'failover_unit-\[0-9a-f\]\+' 'storage_unit-\[0-9a-f\]\+' 'cell_unit-\[0-9a-f\]\+'\)\n",
         &script,
     );
     let bound = body(&script, "peak_bound");

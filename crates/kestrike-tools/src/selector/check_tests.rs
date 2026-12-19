@@ -499,9 +499,10 @@ fn a_missing_cell_row_and_swapped_cell_causes_are_problems() {
     let found = rule(&scratch, super::cell_rows);
     assert_eq!(
         found,
-        [format!(
-            "the cell commands' registry lacks the ordinary row of {measure} in kestrike"
-        )]
+        [
+            format!("the cell commands' registry lacks the ordinary row of {measure} in cell_unit"),
+            format!("the cell commands' registry lacks the ordinary row of {measure} in kestrike"),
+        ]
     );
 
     let scratch = Top::new();
@@ -528,13 +529,25 @@ fn a_missing_cell_row_and_swapped_cell_causes_are_problems() {
         }
     });
     let found = rule(&scratch, super::cell_rows);
-    assert_eq!(found.len(), 4, "{found:?}");
-    assert!(
-        found
-            .iter()
-            .all(|problem| problem.ends_with("does not repeat its fn's one ignore cause")),
-        "{found:?}"
-    );
+    let mut expected: Vec<String> = pair
+        .iter()
+        .flat_map(|id| {
+            [
+                ("miri", "kestrike"),
+                ("ordinary", "kestrike"),
+                ("ordinary", "cell_unit"),
+            ]
+            .map(|(cfg, target)| {
+                format!(
+                    "the cell commands' {cfg} row of {id} in {target} does not repeat its fn's one ignore cause"
+                )
+            })
+        })
+        .collect();
+    expected.sort_unstable();
+    let mut found = found;
+    found.sort_unstable();
+    assert_eq!(found, expected);
 }
 
 fn records(catalog: &mut Value) -> &mut Vec<Value> {
@@ -979,6 +992,12 @@ fn with_module(scratch: &Top, module: &str) -> PathBuf {
     fs::create_dir_all(&source).expect("the source directory is made");
     let copy = source.join(module);
     copy_tree(&top().join("crates/kestrike/src").join(module), &copy);
+    if module == "failover" {
+        copy_tree(
+            &top().join("crates/kestrike/src/host"),
+            &source.join("host"),
+        );
+    }
     let keyops = "crates/kestrike-tools/src/quint_check/keyops.rs";
     fs::create_dir_all(crates.join("kestrike-tools/src/quint_check"))
         .expect("the directory is made");
@@ -1296,7 +1315,11 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
         "{found:?}"
     );
     let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
-    let found = super::measure_problems(&found, &setting, &[probe.to_owned(), probe.to_owned()]);
+    let found = super::measure_problems(
+        &found,
+        &setting,
+        &[probe.to_owned(), probe.to_owned(), probe.to_owned()],
+    );
     assert_eq!(
         shown(&found),
         [
@@ -1388,7 +1411,7 @@ fn a_lost_holder_and_another_registry_row_are_problems() {
     let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
     let both: std::collections::BTreeSet<String> = [warm.clone(), recipe.to_owned()].into();
     let none = std::collections::BTreeSet::new();
-    let probes = [probe.to_owned(), probe.to_owned()];
+    let probes = [probe.to_owned(), probe.to_owned(), probe.to_owned()];
     assert_eq!(
         shown(&super::measure_problems(&both, &none, &probes)),
         Vec::<String>::new()
@@ -1431,11 +1454,18 @@ fn a_lost_holder_and_another_registry_row_are_problems() {
             "{recipe} no longer names the measure tick's variable"
         )]
     );
-    let other = [probe.to_owned(), "a::stray".to_owned()];
+    let other = [probe.to_owned(), probe.to_owned(), "a::stray".to_owned()];
     assert_eq!(
         shown(&super::measure_problems(&both, &none, &other)),
         [format!(
-            "the registry rows that name the measure tick's variable are ['{probe}', 'a::stray'], not the probe's two"
+            "the registry rows that name the measure tick's variable are ['{probe}', '{probe}', 'a::stray'], not the probe's three"
+        )]
+    );
+    let short = [probe.to_owned(), probe.to_owned()];
+    assert_eq!(
+        shown(&super::measure_problems(&both, &none, &short)),
+        [format!(
+            "the registry rows that name the measure tick's variable are ['{probe}', '{probe}'], not the probe's three"
         )]
     );
 }
@@ -6327,4 +6357,708 @@ fn shown_forms(text: &str) -> Vec<Form> {
         .into_iter()
         .map(|(_, form, _)| form)
         .collect()
+}
+
+const CELL_TREES: &str = "device/spdk/hardware_tests";
+const SHOWN_TREES: &str = "crates/kestrike/src/storage/device/spdk/hardware_tests";
+const CELL_MODULE: &str = "storage::device::spdk::hardware_tests::cell";
+const GATED_MODULE: &str = "storage::device::spdk::hardware_tests::gated";
+const BATCH_MODULE: &str = "storage::device::spdk::hardware_tests::batch";
+const CELL_UNIT_TESTS: [&str; 5] = ["ordinary", "kestrike", "required", "cell_unit", "tests"];
+
+/// `MOVED_CELL` names a synthetic test in `cell::state_tests`, which `cell_unit` builds.
+const MOVED_CELL: &str =
+    "storage::device::spdk::hardware_tests::cell::state_tests::a_case_no_source_defines";
+
+/// `KEPT_GATED` names a synthetic test in `gated::crash`, which the library's target keeps.
+const KEPT_GATED: &str =
+    "storage::device::spdk::hardware_tests::gated::crash::a_case_no_record_names";
+
+#[test]
+fn a_tree_of_cell_unit_that_loses_its_unit_test_or_hands_it_elsewhere_is_a_problem() {
+    let scratch = Top::new();
+    let trees = with_storage(&scratch).join(CELL_TREES);
+    assert_eq!(rule(&scratch, super::cell_unit_cited), [""; 0]);
+    replace_in(
+        &trees.join("cell/mod.rs"),
+        "$crate::cell_unit_test! {",
+        "$crate::library_unit_test! {",
+    );
+    replace_in(
+        &trees.join("gated/mod.rs"),
+        UNIT_TEST,
+        "macro_rules! other_test {",
+    );
+    assert_eq!(
+        rule(&scratch, super::cell_unit_cited),
+        [
+            format!(
+                "the unit_test! of {SHOWN_TREES}/cell/mod.rs hands its tests to another macro than cell_unit_test!"
+            ),
+            format!(
+                "{SHOWN_TREES}/gated/mod.rs defines no unit_test! of the modules declared below it"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_keeper_of_cell_unit_s_trees_that_hands_elsewhere_or_leaves_its_list_is_a_problem() {
+    let scratch = Top::new();
+    let trees = with_storage(&scratch).join(CELL_TREES);
+    replace_in(
+        &trees.join("cell/commands.rs"),
+        "$crate::command_unit_test! {",
+        "$crate::cell_unit_test! {",
+    );
+    replace_in(
+        &trees.join("gated/crash.rs"),
+        UNIT_TEST,
+        "macro_rules! other_test {",
+    );
+    let state = trees.join("cell/state_tests.rs");
+    let source = fs::read_to_string(&state).expect("the source reads");
+    fs::write(&state, format!("{KEEPER}{source}")).expect("the source is written");
+    let found = rule(&scratch, super::cell_unit_cited);
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert_eq!(
+        found[0],
+        format!(
+            "the modules of {CELL_MODULE} that define their own unit_test! are ['binding/kinds.rs', 'commands.rs', 'measure.rs', 'merge.rs', 'state_tests.rs'], not ['binding/kinds.rs', 'commands.rs', 'measure.rs', 'merge.rs']"
+        )
+    );
+    assert_eq!(
+        found[1],
+        format!(
+            "the unit_test! of {SHOWN_TREES}/cell/commands.rs hands its tests to another macro than command_unit_test!"
+        )
+    );
+    assert_eq!(
+        found[2],
+        format!(
+            "the modules of {GATED_MODULE} that define their own unit_test! are ['commands.rs'], not ['commands.rs', 'crash.rs']"
+        )
+    );
+}
+
+#[test]
+fn a_unit_test_beside_the_trees_of_cell_unit_is_a_problem_of_storage_unit_s_rule() {
+    let scratch = Top::new();
+    let trees = with_storage(&scratch).join(CELL_TREES);
+    assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0]);
+    let beside = trees.join("warm_cycle.rs");
+    let source = fs::read_to_string(&beside).expect("the source reads");
+    fs::write(&beside, format!("{KEEPER}{source}")).expect("the source is written");
+    let found = rule(&scratch, super::storage_unit_cited);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let (held, expected) = found[0]
+        .split_once(", not ")
+        .expect("the problem names both lists");
+    assert!(
+        held.contains("'device/spdk/hardware_tests/warm_cycle.rs'")
+            && !expected.contains("warm_cycle.rs")
+            && !found[0].contains("hardware_tests/cell/")
+            && !found[0].contains("hardware_tests/gated/"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_tree_of_cell_unit_whose_mod_line_is_gone_or_gated_is_a_problem() {
+    let scratch = Top::new();
+    let holder = with_storage(&scratch).join("device/spdk/hardware_tests.rs");
+    replace_in(&holder, "\nmod cell;\n", "\n#[cfg(loom)]\nmod cell;\n");
+    replace_in(&holder, "\n#[cfg(test)]\nmod gated;\n", "\n");
+    assert_eq!(
+        rule(&scratch, super::cell_unit_cited),
+        [
+            format!(
+                "the tree {SHOWN_TREES}/cell/mod.rs has no mount this check reads: {SHOWN_TREES}.rs declares the keeper cell under attributes outside the forms this check reads"
+            ),
+            format!(
+                "the tree {SHOWN_TREES}/gated/mod.rs has no mount this check reads: {SHOWN_TREES}.rs holds no mod line of the keeper gated"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_name_that_reaches_a_test_of_cell_unit_in_another_target_than_its_own_is_a_problem() {
+    const INVENTORY: &str = "scripts/test-inventory.json";
+    type Change = fn(&mut Value);
+    let witness = format!("{GATED_MODULE}::relay_tests");
+    let rows: [(&str, Change, String); 8] = [
+        (
+            INVENTORY,
+            |inventory| {
+                let path = ["asan", "required", "kestrike", "tests"];
+                push_name(inventory, &path, MOVED_CELL);
+            },
+            format!(
+                "the library's asan tests in scripts/test-inventory.json name {MOVED_CELL}, which cell_unit builds"
+            ),
+        ),
+        (
+            "scripts/test-registry.json",
+            |registry| {
+                let mut row = first_row(registry, "miri", "kestrike").clone();
+                set(&mut row, "id", MOVED_CELL);
+                rows(registry).push(row);
+            },
+            format!(
+                "the registry's miri row of {MOVED_CELL} binds a test of cell_unit to the library's target"
+            ),
+        ),
+        (
+            INVENTORY,
+            |inventory| push_name(inventory, &CELL_UNIT_TESTS, KEPT_GATED),
+            format!(
+                "cell_unit's tests in scripts/test-inventory.json name {KEPT_GATED}, which the target does not build"
+            ),
+        ),
+        (
+            INVENTORY,
+            |inventory| push_name(inventory, &CELL_UNIT_TESTS, MOVED_CELL),
+            format!(
+                "cell_unit's tests in scripts/test-inventory.json hold {MOVED_CELL}, which no record of the workspace job cites"
+            ),
+        ),
+        (
+            INVENTORY,
+            |inventory| {
+                let path = ["ordinary", "kestrike", "required", "kestrike", "tests"];
+                push_name(inventory, &path, MOVED_CELL);
+            },
+            format!(
+                "the library's tests in scripts/test-inventory.json name {MOVED_CELL}, which cell_unit builds"
+            ),
+        ),
+        (
+            INVENTORY,
+            |inventory| {
+                let path = ["ordinary", "kestrike", "required", "kestrike", "modules"];
+                push_name(inventory, &path, &format!("{GATED_MODULE}::relay_tests"));
+            },
+            format!(
+                "the library's modules in scripts/test-inventory.json name {witness}, which cell_unit builds"
+            ),
+        ),
+        (
+            INVENTORY,
+            |inventory| {
+                let path = ["ordinary", "kestrike", "required", "cell_unit", "modules"];
+                push_name(inventory, &path, "storage");
+            },
+            format!(
+                "cell_unit's modules in scripts/test-inventory.json are ['{BATCH_MODULE}', '{CELL_MODULE}', '{GATED_MODULE}', 'storage'], not ['{BATCH_MODULE}', '{CELL_MODULE}', '{GATED_MODULE}']"
+            ),
+        ),
+        (
+            INVENTORY,
+            |inventory| push_name(inventory, &["miri_sweep", "tests"], MOVED_CELL),
+            format!(
+                "the test {MOVED_CELL} of {CELL_MODULE} that a lane runs in the library's target by name builds in cell_unit"
+            ),
+        ),
+    ];
+    for (file, change, problem) in rows {
+        let scratch = Top::new();
+        scratch.edit(file, change);
+        assert_eq!(rule(&scratch, super::cell_unit_cited), [problem]);
+    }
+}
+
+#[test]
+fn a_cited_test_of_cell_unit_missing_from_its_entry_is_a_problem() {
+    let scratch = Top::new();
+    let cited = super::cited(&scratch.loaded());
+    let dropped = committed_names(&CELL_UNIT_TESTS)
+        .into_iter()
+        .find(|test| cited.contains(&Text::from(test.as_str())))
+        .expect("a cited cell_unit test");
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        if let Value::Array(tests) = at_mut(inventory, &CELL_UNIT_TESTS) {
+            tests.retain(|test| !matches!(test, Value::String(name) if *name == dropped.as_str()));
+        }
+    });
+    assert_eq!(
+        rule(&scratch, super::cell_unit_cited),
+        [format!(
+            "the cited test {dropped} of cell_unit is missing from cell_unit's tests in scripts/test-inventory.json"
+        )]
+    );
+}
+
+#[test]
+fn a_catalog_that_cites_no_test_of_cell_unit_is_a_problem() {
+    let scratch = Top::new();
+    scratch.edit("verification/obligations.json", |catalog| {
+        records(catalog).retain(|record| {
+            !json::indented_in_order(record).contains("::hardware_tests::gated::")
+        });
+    });
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        if let Value::Array(tests) = at_mut(inventory, &CELL_UNIT_TESTS) {
+            tests.clear();
+        }
+        push_name(inventory, &CELL_UNIT_TESTS, MOVED_CELL);
+    });
+    assert_eq!(
+        rule(&scratch, super::cell_unit_cited),
+        [
+            "no test of cell_unit is cited by a record of the workspace job".to_owned(),
+            format!(
+                "cell_unit's tests in scripts/test-inventory.json hold {MOVED_CELL}, which no record of the workspace job cites"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_command_s_row_of_cell_unit_that_is_gone_or_differs_from_its_row_of_kestrike_is_a_problem() {
+    let owner = format!("{CELL_MODULE}::commands::owner");
+    let twin = |row: &Value| {
+        field(row, "cfg") == "ordinary"
+            && field(row, "target") == "cell_unit"
+            && field(row, "id") == owner
+    };
+    let gone = format!(
+        "the registry's ordinary row of {owner} in kestrike has no row of its class and cause in cell_unit"
+    );
+    let stray = format!(
+        "the registry's ordinary row of {owner} in cell_unit has no row of its class and cause in kestrike"
+    );
+    let scratch = Top::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        rows(registry).retain(|row| !twin(row));
+    });
+    assert_eq!(
+        rule(&scratch, super::cell_unit_cited),
+        std::slice::from_ref(&gone)
+    );
+    for member in ["class", "cause"] {
+        let scratch = Top::new();
+        scratch.edit("scripts/test-registry.json", |registry| {
+            let row = rows(registry)
+                .iter_mut()
+                .find(|row| twin(row))
+                .expect("the command's row of cell_unit");
+            let other = if member == "class" {
+                "hardware-privileged"
+            } else {
+                "another cause"
+            };
+            set(row, member, other);
+        });
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            [gone.clone(), stray.clone()],
+            "{member}"
+        );
+    }
+    assert_eq!(rule(&Top::new(), super::registry_causes), [""; 0]);
+}
+
+#[test]
+fn a_plant_whose_proof_cell_unit_builds_names_that_target() {
+    let scratch = Top::new();
+    let moved = format!("{GATED_MODULE}::relay_tests::a_case");
+    let command = format!("{CELL_MODULE}::commands::a_case");
+    let kept = format!("{GATED_MODULE}::crash::a_case");
+    write_plants(
+        &scratch,
+        &[
+            ("a-net", "net::client::tests::a_case", None),
+            ("b-cell", MOVED_CELL, Some("cell_unit")),
+            ("c-unnamed", &moved, None),
+            ("d-command", &command, Some("cell_unit")),
+            ("e-kept", &kept, None),
+            ("f-storage", MOVED_CELL, Some("storage_unit")),
+        ],
+    );
+    assert_eq!(
+        rule(&scratch, super::plant_targets),
+        [
+            format!(
+                "the plant c-unnamed names another test target than the one that builds its proof {moved}"
+            ),
+            format!(
+                "the plant d-command names another test target than the one that builds its proof {command}"
+            ),
+            format!(
+                "the plant f-storage names another test target than the one that builds its proof {MOVED_CELL}"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_asan_entry_whose_targets_differ_from_the_sanitized_unit_test_targets_is_a_problem() {
+    const PAST: &str = "the asan entry's targets past spdk_sys are other than Kestrike's unit-test targets less cell_unit";
+    let scratch = Top::new();
+    assert_eq!(rule(&scratch, super::asan_entry), [""; 0]);
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_name(inventory, &["asan", "targets"], "cell_unit");
+        let witness = at_mut(inventory, &["asan", "required", "storage_unit"]).clone();
+        match at_mut(inventory, &["asan", "required"]) {
+            Value::Object(required) => required.insert("cell_unit", witness),
+            other => panic!("{other:?} is no object"),
+        };
+    });
+    let found = rule(&scratch, super::asan_entry);
+    assert!(found.iter().any(|problem| problem == PAST), "{found:?}");
+    let scratch = Top::new();
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        let path = ["ordinary", "kestrike", "unit_tests"];
+        if let Value::Array(targets) = at_mut(inventory, &path) {
+            targets
+                .retain(|target| !matches!(target, Value::String(name) if *name == "storage_unit"));
+        }
+    });
+    assert_eq!(rule(&scratch, super::asan_entry), [PAST]);
+}
+
+/// `MOVED_HOST` names a synthetic test in `host::exit_tests`, which `failover_unit` builds.
+const MOVED_HOST: &str = "host::exit_tests::a_case_no_source_defines";
+
+#[test]
+fn the_host_tree_that_loses_its_unit_test_or_hands_it_elsewhere_is_a_problem_of_failover_unit() {
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    let host = failover.with_file_name("host").join("mod.rs");
+    assert_eq!(rule(&scratch, super::failover_unit_cited), [""; 0]);
+    replace_in(
+        &host,
+        "$crate::failover_unit_test! {",
+        "$crate::library_unit_test! {",
+    );
+    assert_eq!(
+        rule(&scratch, super::failover_unit_cited),
+        [
+            "the unit_test! of crates/kestrike/src/host/mod.rs hands its tests to another macro than failover_unit_test!"
+        ]
+    );
+    replace_in(&host, UNIT_TEST, "macro_rules! other_test {");
+    assert_eq!(
+        rule(&scratch, super::failover_unit_cited),
+        ["crates/kestrike/src/host/mod.rs defines no unit_test! of the modules declared below it"]
+    );
+}
+
+#[test]
+fn a_module_of_host_that_defines_its_own_unit_test_is_a_problem_of_failover_unit() {
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    let exit = failover.with_file_name("host").join("exit_tests.rs");
+    let source = fs::read_to_string(&exit).expect("the source reads");
+    fs::write(&exit, format!("{KEEPER}{source}")).expect("the source is written");
+    assert_eq!(
+        rule(&scratch, super::failover_unit_cited),
+        ["the modules of host that define their own unit_test! are ['exit_tests.rs'], not []"]
+    );
+}
+
+#[test]
+fn a_name_of_host_in_another_target_s_list_than_failover_unit_s_is_a_problem() {
+    const INVENTORY: &str = "scripts/test-inventory.json";
+    const FAILOVER_UNIT_TESTS: [&str; 5] =
+        ["ordinary", "kestrike", "required", "failover_unit", "tests"];
+    let scratch = Top::new();
+    scratch.edit(INVENTORY, |inventory| {
+        push_name(inventory, &FAILOVER_UNIT_TESTS, MOVED_HOST);
+    });
+    assert_eq!(
+        rule(&scratch, super::failover_unit_cited),
+        [format!(
+            "failover_unit's tests in scripts/test-inventory.json hold {MOVED_HOST}, which no record of the workspace job cites"
+        )]
+    );
+    let scratch = Top::new();
+    let cited = super::cited(&scratch.loaded());
+    let dropped = committed_names(&FAILOVER_UNIT_TESTS)
+        .into_iter()
+        .find(|test| test.starts_with("host::") && cited.contains(&Text::from(test.as_str())))
+        .expect("a cited test of host");
+    scratch.edit(INVENTORY, |inventory| {
+        if let Value::Array(tests) = at_mut(inventory, &FAILOVER_UNIT_TESTS) {
+            tests.retain(|test| !matches!(test, Value::String(name) if *name == dropped.as_str()));
+        }
+    });
+    assert_eq!(
+        rule(&scratch, super::failover_unit_cited),
+        [format!(
+            "the cited test {dropped} of failover_unit is missing from failover_unit's tests in scripts/test-inventory.json"
+        )]
+    );
+    let scratch = Top::new();
+    scratch.edit("scripts/test-registry.json", |registry| {
+        let mut row = first_row(registry, "ordinary", "kestrike").clone();
+        set(&mut row, "id", MOVED_HOST);
+        rows(registry).push(row);
+    });
+    assert_eq!(
+        rule(&scratch, super::failover_unit_cited),
+        [format!(
+            "the test {MOVED_HOST} of host that a lane runs in the library's target by name builds in failover_unit"
+        )]
+    );
+}
+
+#[test]
+fn a_plant_whose_proof_is_a_test_of_host_names_failover_unit() {
+    let scratch = Top::new();
+    write_plants(
+        &scratch,
+        &[
+            ("a-net", "net::client::tests::a_case", None),
+            ("b-host", MOVED_HOST, Some("failover_unit")),
+            ("c-unnamed", "host::exit_tests::another_case", None),
+        ],
+    );
+    assert_eq!(
+        rule(&scratch, super::plant_targets),
+        [
+            "the plant c-unnamed names another test target than the one that builds its proof host::exit_tests::another_case"
+        ]
+    );
+}
+
+#[test]
+fn a_command_module_of_the_batch_or_gated_tree_no_lane_names_is_a_problem() {
+    for (module, keeper) in [(BATCH_MODULE, "judged"), (GATED_MODULE, "crash")] {
+        let scratch = Top::new();
+        scratch.edit("scripts/test-registry.json", |registry| {
+            let kept = format!("{module}::{keeper}::");
+            rows(registry).retain(|row| {
+                !(field(row, "cfg") == "ordinary" && field(row, "id").starts_with(&kept))
+            });
+        });
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            [format!(
+                "the module {module}::{keeper}:: of {module} keeps its tests in the library's target and no lane names one there"
+            )]
+        );
+    }
+}
+
+const NESTED: [&str; 2] = [
+    "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::a_case_no_source_defines",
+    "storage::device::spdk::hardware_tests::cell::measure::recovery_tests::a_case_no_source_defines",
+];
+
+#[test]
+fn a_citation_of_a_test_in_a_module_below_a_command_module_is_cell_unit_s() {
+    const INVENTORY: &str = "scripts/test-inventory.json";
+    let library = ["ordinary", "kestrike", "required", "kestrike", "tests"];
+    for nested in NESTED {
+        let scratch = Top::new();
+        scratch.edit(INVENTORY, |inventory| {
+            push_name(inventory, &CELL_UNIT_TESTS, nested);
+        });
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            [format!(
+                "cell_unit's tests in scripts/test-inventory.json hold {nested}, which no record of the workspace job cites"
+            )]
+        );
+        let scratch = Top::new();
+        scratch.edit(INVENTORY, |inventory| {
+            push_name(inventory, &library, nested);
+        });
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            [format!(
+                "the library's tests in scripts/test-inventory.json name {nested}, which cell_unit builds"
+            )]
+        );
+        let scratch = Top::new();
+        scratch.edit("scripts/test-registry.json", |registry| {
+            let mut row = first_row(registry, "miri", "kestrike").clone();
+            set(&mut row, "id", nested);
+            rows(registry).push(row);
+        });
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            [format!(
+                "the registry's miri row of {nested} binds a test of cell_unit to the library's target"
+            )]
+        );
+    }
+}
+
+#[test]
+fn a_plant_whose_proof_stands_below_a_command_module_names_cell_unit_and_a_command_s_names_none() {
+    let command = format!("{CELL_MODULE}::measure::measure");
+    let scratch = Top::new();
+    write_plants(
+        &scratch,
+        &[
+            ("a-net", "net::client::tests::a_case", None),
+            ("b-nested", NESTED[0], Some("cell_unit")),
+            ("c-nested-unnamed", NESTED[1], None),
+            ("c-nested-other", NESTED[1], Some("cell_unit")),
+            ("c-nested-other-unnamed", NESTED[0], None),
+            ("d-command", &command, None),
+            ("e-command-named", &command, Some("cell_unit")),
+        ],
+    );
+    assert_eq!(
+        rule(&scratch, super::plant_targets),
+        [
+            format!(
+                "the plant c-nested-other-unnamed names another test target than the one that builds its proof {}",
+                NESTED[0]
+            ),
+            format!(
+                "the plant c-nested-unnamed names another test target than the one that builds its proof {}",
+                NESTED[1]
+            ),
+            format!(
+                "the plant e-command-named names another test target than the one that builds its proof {command}"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_mod_item_below_a_command_module_s_unit_test_is_a_problem() {
+    let scratch = Top::new();
+    let trees = with_storage(&scratch).join(CELL_TREES);
+    assert_eq!(rule(&scratch, super::cell_unit_cited), [""; 0]);
+    let commands = trees.join("cell/commands.rs");
+    let source = fs::read_to_string(&commands).expect("the source reads");
+    fs::write(&commands, format!("{source}\nmod stray_tests;\n")).expect("the source is written");
+    assert_eq!(
+        rule(&scratch, super::cell_unit_cited),
+        [format!(
+            "the unit_test! of {SHOWN_TREES}/cell/commands.rs stands above a mod item, whose tests the library's target and cell_unit would both build"
+        )]
+    );
+}
+
+#[test]
+fn a_command_module_s_unit_test_behind_a_test_or_in_an_inline_module_is_a_problem() {
+    const ROOT: &str = "#[cfg(test)]\nmacro_rules! unit_test {\n    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };\n}\n";
+    let inline = |attribute: &str| {
+        format!(
+            "#[{attribute}]\nmod inner {{\n    macro_rules! unit_test {{\n        ($($test:tt)*) => {{ $crate::command_unit_test! {{ $($test)* }} }};\n    }}\n}}\n"
+        )
+    };
+    let rows = [
+        (
+            format!("#[test]\nfn a_test_above_the_macro() {{}}\n{ROOT}"),
+            " stands behind a test of its module",
+        ),
+        (
+            inline("cfg(test)"),
+            " stands in another module than the one whose tests it keeps",
+        ),
+        (
+            inline("cfg(all(test, loom))"),
+            " stands in another module than the one whose tests it keeps",
+        ),
+    ];
+    for (planted, words) in rows {
+        let scratch = Top::new();
+        let trees = with_storage(&scratch).join(CELL_TREES);
+        assert_eq!(rule(&scratch, super::cell_unit_cited), [""; 0]);
+        replace_in(&trees.join("cell/commands.rs"), ROOT, &planted);
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            [format!(
+                "the unit_test! of {SHOWN_TREES}/cell/commands.rs{words}"
+            )],
+            "{planted}"
+        );
+    }
+}
+
+#[test]
+fn a_library_module_witness_at_or_below_a_tree_of_cell_unit_is_a_problem() {
+    let path = ["ordinary", "kestrike", "required", "kestrike", "modules"];
+    for witness in [
+        CELL_MODULE.to_owned(),
+        format!("{CELL_MODULE}::commands"),
+        BATCH_MODULE.to_owned(),
+    ] {
+        let scratch = Top::new();
+        scratch.edit("scripts/test-inventory.json", |inventory| {
+            push_name(inventory, &path, &witness);
+        });
+        assert_eq!(
+            rule(&scratch, super::cell_unit_cited),
+            [format!(
+                "the library's modules in scripts/test-inventory.json name {witness}, which cell_unit builds"
+            )]
+        );
+    }
+    let scratch = Top::new();
+    scratch.edit("scripts/test-inventory.json", |inventory| {
+        push_name(inventory, &path, "storage::device::spdk::hardware_tests");
+    });
+    assert_eq!(rule(&scratch, super::cell_unit_cited), [""; 0]);
+}
+
+#[test]
+fn a_unit_test_in_the_io2_trees_is_a_problem_of_storage_unit_s_rule() {
+    const ROOT: &str = "macro_rules! unit_test {\n    ($($test:tt)*) => { $crate::cell_unit_test! { $($test)* } };\n}\n";
+    for file in ["io2/mod.rs", "io2/measure.rs", "io2_journal/mod.rs"] {
+        let scratch = Top::new();
+        let trees = with_storage(&scratch).join(CELL_TREES);
+        assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0]);
+        let path = trees.join(file);
+        let source = fs::read_to_string(&path).expect("the source reads");
+        assert!(!source.contains(UNIT_TEST), "{file}");
+        fs::write(&path, format!("{ROOT}{source}")).expect("the source is written");
+        let found = rule(&scratch, super::storage_unit_cited);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let (held, expected) = found[0]
+            .split_once(", not ")
+            .expect("the problem names both lists");
+        let shown = format!("'device/spdk/hardware_tests/{file}'");
+        assert!(
+            held.contains(&shown) && !expected.contains(&shown),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_root_macro_of_cell_unit_in_a_file_laid_over_the_start_tree_is_a_problem() {
+    let rows = [
+        ("io2/mod.rs", "cell_unit_test"),
+        ("io2/measure.rs", "command_unit_test"),
+        ("io2/cell_form.start.rs", "command_unit_test"),
+        ("io2_journal/mod.rs", "cell_unit_test"),
+        ("io2_journal/ops_tests.rs", "cell_unit_test"),
+    ];
+    for (file, name) in rows {
+        let scratch = Top::new();
+        let trees = with_storage(&scratch).join(CELL_TREES);
+        assert_eq!(rule(&scratch, super::laid_roots), [""; 0]);
+        let path = trees.join(file);
+        let source = fs::read_to_string(&path).expect("the source reads");
+        let root = format!(
+            "macro_rules! unit_test {{\n    ($($test:tt)*) => {{ $crate::{name}! {{ $($test)* }} }};\n}}\n"
+        );
+        fs::write(&path, format!("{source}\n{root}")).expect("the source is written");
+        assert_eq!(
+            rule(&scratch, super::laid_roots),
+            [format!(
+                "{SHOWN_TREES}/{file} names {name}!, which the start tree its module is laid over does not define"
+            )]
+        );
+    }
+    let scratch = Top::new();
+    let trees = with_storage(&scratch).join(CELL_TREES);
+    let stand = trees.join("io2/stand.rs");
+    let source = fs::read_to_string(&stand).expect("the source reads");
+    let passed = "const NAMED: &str = \"cell_unit_test command_unit_test\";\nmacro_rules! unit_test {\n    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };\n}\n";
+    fs::write(&stand, format!("{source}\n{passed}")).expect("the source is written");
+    let beside = trees.join("warm_cycle.rs");
+    let source = fs::read_to_string(&beside).expect("the source reads");
+    fs::write(&beside, format!("{source}\ncrate::cell_unit_test! {{}}\n"))
+        .expect("the source is written");
+    assert_eq!(rule(&scratch, super::laid_roots), [""; 0]);
 }

@@ -4,11 +4,8 @@
 //! `library_unit_test!`, which the library's test target keeps, and to
 //! `net_unit_test!`, which `net_unit` keeps.
 //!
-//! The dropped tests' fixtures compile here without the tests that use
-//! them, so the target allows the dead code and the unused imports and
-//! macros they leave. Under `cfg(clippy)` the library's target keeps every
-//! test and this one keeps none, so Clippy lints each fixture once, beside
-//! its users.
+//! The target compiles fixtures for a broader test set than it runs, so it
+//! allows dead code, unused imports and unused macros.
 
 #![allow(
     dead_code,
@@ -36,14 +33,8 @@ macro_rules! net_unit_test {
 }
 pub(crate) use net_unit_test;
 
-#[cfg(not(clippy))]
 macro_rules! failover_unit_test {
     ($($test:tt)*) => { #[::core::prelude::v1::test] $($test)* };
-}
-
-#[cfg(clippy)]
-macro_rules! failover_unit_test {
-    ($($test:tt)*) => {};
 }
 pub(crate) use failover_unit_test;
 
@@ -51,3 +42,13 @@ macro_rules! storage_unit_test {
     ($($test:tt)*) => {};
 }
 pub(crate) use storage_unit_test;
+
+macro_rules! cell_unit_test {
+    ($($test:tt)*) => {};
+}
+pub(crate) use cell_unit_test;
+
+macro_rules! command_unit_test {
+    ($($test:tt)*) => {};
+}
+pub(crate) use command_unit_test;

@@ -4,6 +4,10 @@
 //!
 //! The frame's rules are the cell's, since the frame is the cell's: an early tenure runs under the custody mark, a check that unwinds while a driver may reach the arena aborts the process, a driver whose stop is unproven keeps the environment, the arena and the owner lock, and the soak store is advanced past the last session an open took. The frame holds its tenure's lock to the directory the command's admission lock held and keeps the custody mark in the directory that lock holds, by the path of the lock's descriptor. Behind the close the command releases the volume and publishes the run's record, once and only for a run that ran whole.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
+}
+
 use std::fs::File;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
