@@ -47,7 +47,9 @@
 //! sender's 256 payload descriptors, the sending host's bandwidth allowance and the receiving host's bandwidth
 //! allowance. The first two stand at the sender, which an empty descriptor stack or its own host's allowance
 //! holds back. The third stands behind the sender's back: what a sender offers above it is queued or dropped
-//! on the way, and a dropped datagram ends its exchange as a row `lost`. So a rate part of a hit, where the
+//! on the way, and a dropped datagram that its exchange needs ends the exchange as a row `lost`: a request, a
+//! DATA datagram, a reply or an acknowledgment, and a receipt only where no later one covers it. A row `lost`
+//! counts an exchange that did not end whole and no dropped datagram. So a rate part of a hit, where the
 //! responder sends and the pinger's host receives, runs held exchanges, as the rules EXCHANGE and WINDOW state
 //! them: the responder sends an exchange's DATA datagrams only as far ahead of what the pinger reports
 //! received as the window allows, and the part measures what the receiving side admits. The hold is a limit
@@ -134,7 +136,8 @@
 //!   `d + 8 * d <= 448`. Both inequalities hold up to 49 exchanges in flight and the second ends there,
 //!   `9 * 49 = 441 <= 448 < 450 = 9 * 50`: above that depth a part can lose a request or a receipt at the
 //!   responder's ring, and above 56 exchanges in flight, `8 * 56 = 448`, a DATA datagram at the pinger's, and
-//!   its rows then end `lost`. The counts are of the exchanges in flight and of distinct datagrams. The bound
+//!   the rows of the exchanges that needed them then end `lost`. The counts are of the exchanges in flight and
+//!   of distinct datagrams. The bound
 //!   takes five things as
 //!   given and checks none of them: the ring's count and the driver's refill, of which the port's startup
 //!   report prints the first and the pinned driver sets the second, `ENA_REFILL_THRESH_DIVIDER`, 8, in its
