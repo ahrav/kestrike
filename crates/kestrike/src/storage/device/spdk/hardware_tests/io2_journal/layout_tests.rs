@@ -4,9 +4,10 @@ use super::super::cell::binding::filtered;
 use super::super::cell::ops::Class;
 use super::super::cell::owner::{Shape, cpus_of};
 use super::super::cell::shape::Record as Stated;
+use super::super::io2::stand_tests::{block_commented, doubled, form_functions};
 use super::layout::{Planned, arena, blocks};
 use super::tenure_tests::shape;
-use super::volume_form::volume_on;
+use super::volume_form::{join_of, volume_on};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::delta::{Cause, Record, identity_of};
 use crate::storage::recovery::delta_tests::{packed, packed_sectored, wide};
@@ -82,12 +83,12 @@ fn the_plan_counts_the_sequence_arena_as_the_cell_counts_it() {
     assert_eq!(counted(&shape()).0, (0, 0));
 }
 
-/// At the cell's thirty-two delta units the storage that the plan initializes is the cell's cold storage of the shape. The two read alike in their root descriptors, which state the caps, the engine's limit, the lease limit, the object rights and the reader limit, in their command limits, their recovery limits, their record form and their fill records, in their validated index geometry, and in their root and pool images, in which the slots and the sequence arena each size a field and the allocator's search bound stands as a figure of the pool image. The case reads both under the cell's own values, under a record that states other values, under a shape that states its CPU pair, whose recovery limits hold the pair's recovery CPUs in both, and under a shape of fourteen keys at a concurrency of eight. At that shape a changed load ratio, overflow ratio or object-rights term of the plan reads apart from the cell's, where the other shapes' twenty-five slots and concurrency of two round such a change away, and the case states its base buckets, overflow buckets and object rights.
+/// Both storage paths preserve `write_join` at 6144 bytes, midway between 4096-byte boundaries. With 14 keys and concurrency 8, the case exposes differences in load ratio, overflow ratio or object rights that rounding masks in the other shapes.
 #[test]
 fn at_the_cells_delta_units_the_plans_storage_is_the_cells_cold_storage() {
-    let stated = br#"{"read_ops":5,"read_commands":6,"read_ahead":2,"buffer_bytes":32768,"table_depth":12,"metadata_commands":2}"#;
+    let stated = r#"{"read_ops":5,"read_commands":6,"read_ahead":2,"buffer_bytes":32768,"table_depth":12,"metadata_commands":2}"#;
     let recorded = Shape {
-        record: Some(Stated::parse(stated).unwrap()),
+        record: Some(Stated::parse(stated.as_bytes()).unwrap()),
         ..shape()
     };
     let pair = cpus_of(Ok(CpuSet::from_cpus(&[0, 1, 2]).unwrap()), Ok(5)).unwrap();
@@ -100,6 +101,20 @@ fn at_the_cells_delta_units_the_plans_storage_is_the_cells_cold_storage() {
         concurrency: 8,
         ..shape()
     };
+    let head = include_str!("volume_form.rs") != include_str!("volume_form.start.rs");
+    let mut shapes = vec![(shape(), 0), (recorded, 0), (paired, 0), (apart, 0)];
+    for join in [16384_u32, 6144] {
+        let text = format!("{},\"write_join\":{join}}}", &stated[..stated.len() - 1]);
+        match Stated::parse(text.as_bytes()) {
+            Ok(record) => {
+                assert!(head, "the start tree's record parse admits a join");
+                let record = Some(record);
+                shapes.push((Shape { record, ..shape() }, join));
+            }
+            Err(why) => assert!(!head && why.contains("write_join"), "{why}"),
+        }
+    }
+    assert_eq!(shapes.len(), if head { 6 } else { 4 }, "the shapes read");
     let read = |storage: Storage<TestPlatform>| {
         let root = storage.root_descriptor().expect("a live storage");
         let index = storage.index_geometry().cloned();
@@ -107,9 +122,10 @@ fn at_the_cells_delta_units_the_plans_storage_is_the_cells_cold_storage() {
         let metadata = (storage.metadata_commands, storage.metadata_retries);
         let images = format!("{:?} {:?}", storage.root_image, storage.pool.image);
         let limits = (storage.recovery, storage.record, storage.fill_records);
-        (root, commands, metadata, limits, images, index)
+        let join = join_of(&storage);
+        (root, commands, metadata, limits, images, index, join)
     };
-    for shape in [shape(), recorded, paired, apart] {
+    for (shape, join) in shapes {
         let plan = Planned::new(&shape, 32).unwrap();
         assert_eq!(plan.layout, shape.layout().unwrap());
         let own = read(plan.storage().unwrap());
@@ -117,8 +133,9 @@ fn at_the_cells_delta_units_the_plans_storage_is_the_cells_cold_storage() {
         let (keys, concurrency) = (shape.keys, shape.concurrency);
         assert!(
             own == cells,
-            "{keys} keys at concurrency {concurrency}:\n{own:?}\n{cells:?}"
+            "{keys} keys at concurrency {concurrency}, join {join}:\n{own:?}\n{cells:?}"
         );
+        assert_eq!(own.6, join, "the storage's checkpoint-unit write join");
         if (keys, concurrency) == (14, 8) {
             let index = own.5.as_ref().expect("an index");
             let buckets = (index.shards()[0].base, index.shards()[0].overflow);
@@ -148,39 +165,116 @@ fn the_volume_on_a_cpu_set_is_the_fixtures_volume_on_the_threads_cpus() {
     }
 }
 
-/// The overlay installs `volume_form.start.rs` as `volume_form.rs` in the start-commit tree, so callers use the same `volume_on` signature in both trees.
 #[test]
 fn the_two_forms_of_the_plan_s_volume_hold_one_function_with_one_signature() {
-    fn signatures(source: &str) -> Vec<String> {
-        let (mut rest, mut found) = (source, Vec::new());
-        while let Some(at) = rest.find("\npub(super) fn ") {
-            let item = &rest[at + 1..];
-            let end = item.find(" {\n").expect("a function's body");
-            let words: Vec<&str> = item[..end].split_whitespace().collect();
-            found.push(words.join(" "));
-            rest = &item[end..];
+    let agreed = |compiled: &str, start: &str| -> Result<Vec<(String, String)>, String> {
+        let (compiled, start) = (form_functions(compiled)?, form_functions(start)?);
+        for (form, found) in [("compiled", &compiled), ("start", &start)] {
+            let ons = (found.iter())
+                .filter(|(name, _)| name == "volume_on")
+                .count();
+            if ons != 1 {
+                return Err(format!("the {form} form holds {ons} functions `volume_on`"));
+            }
         }
-        found
-    }
-    let forms = [
+        match compiled == start {
+            true => Ok(compiled),
+            false => Err(format!("the forms differ:\n{compiled:?}\n{start:?}")),
+        }
+    };
+    let [compiled, start] = [
         include_str!("volume_form.rs"),
         include_str!("volume_form.start.rs"),
     ];
-    let [head, start] = forms.map(signatures);
-    let signature = "pub(super) fn volume_on(cpus: CpuSet, payload: usize, units: u64, slots: usize) -> VolumeConfig";
-    assert_eq!(head, [signature]);
-    assert_eq!(head, start);
-    for form in forms {
-        assert!(!form.contains("#[cfg") && !form.contains("cfg!("));
-        assert!(!form.contains("CpuSet::current"));
-        let items = form.matches("\nfn ").count() + form.matches("\npub(crate) fn ").count();
-        assert_eq!(items, 0, "each function is the module's own");
+    let functions = agreed(compiled, start).unwrap_or_else(|why| panic!("{why}"));
+    let names: Vec<&str> = functions.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["volume_on", "joined", "join_of"]);
+    let signature =
+        "fn volume_on(cpus: CpuSet, payload: usize, units: u64, slots: usize) -> VolumeConfig";
+    assert_eq!(functions[0].1, signature);
+    let commented = agreed(compiled, &block_commented(start, "volume_on"));
+    let second = agreed(compiled, &doubled(start, "volume_on"));
+    let refused = |count: usize| {
+        Err(format!(
+            "the start form holds {count} functions `volume_on`"
+        ))
+    };
+    assert_eq!(
+        (commented, second),
+        (refused(0), refused(2)),
+        "the controls"
+    );
+    let named = |source: &str, function: Option<&str>| {
+        let (mut paths, mut idents) = (Vec::new(), Vec::new());
+        let file = syn::parse_file(source).expect("the form parses");
+        for item in &file.items {
+            if let syn::Item::Fn(item) = item
+                && function.is_none_or(|name| item.sig.ident == name)
+            {
+                let (found, read) = names_in(&item.block);
+                paths.extend(found);
+                idents.extend(read);
+            }
+        }
+        (paths, idents)
+    };
+    for form in [compiled, start] {
+        let (paths, _) = named(form, None);
+        let current = paths.iter().find(|path| path.ends_with("CpuSet::current"));
+        assert_eq!(current, None, "a read of the thread's affinity");
     }
-    let [compiled, start] = forms;
-    let fixture = "\n    crate::storage::test_volume_on(cpus, payload, units, slots)\n";
-    assert!(compiled.contains(fixture) || compiled == start);
-    assert!(start.contains("\n    VolumeConfig {\n"));
-    assert!(!start.contains("write_join") && !start.contains("test_volume"));
+    if compiled != start {
+        let (paths, _) = named(compiled, Some("volume_on"));
+        let fixture = [
+            "crate::storage::test_volume_on",
+            "cpus",
+            "payload",
+            "units",
+            "slots",
+        ];
+        assert_eq!(paths, fixture, "the compiled form's volume");
+        let (paths, _) = named(compiled, Some("joined"));
+        assert_eq!(paths[0], "super::super::cell::binding::joined");
+    }
+    let (paths, idents) = named(start, None);
+    assert!(
+        !idents.iter().any(|ident| ident == "write_join"),
+        "{idents:?}"
+    );
+    let fixture = paths.iter().find(|path| path.contains("test_volume"));
+    assert_eq!(fixture, None, "the start form's volume is written out");
+    let file = syn::parse_file(start).expect("the start form parses");
+    let built = (file.items.iter()).find_map(|item| match item {
+        syn::Item::Fn(item) if item.sig.ident == "volume_on" => match &item.block.stmts[..] {
+            [syn::Stmt::Expr(syn::Expr::Struct(built), None)] => Some(built),
+            _ => None,
+        },
+        _ => None,
+    });
+    let built = built.expect("the start form's volume_on is one struct expression");
+    assert!(built.path.is_ident("VolumeConfig") && built.rest.is_none());
+}
+
+/// `names_in` returns paths and identifiers from `block` in separate vectors, each in visitor order. It joins path segments with `::`.
+fn names_in(block: &syn::Block) -> (Vec<String>, Vec<String>) {
+    use syn::visit::Visit;
+    #[derive(Default)]
+    struct Names(Vec<String>, Vec<String>);
+    impl<'ast> Visit<'ast> for Names {
+        fn visit_path(&mut self, path: &'ast syn::Path) {
+            let segments: Vec<String> = (path.segments.iter())
+                .map(|segment| segment.ident.to_string())
+                .collect();
+            self.0.push(segments.join("::"));
+            syn::visit::visit_path(self, path);
+        }
+        fn visit_ident(&mut self, ident: &'ast proc_macro2::Ident) {
+            self.1.push(ident.to_string());
+        }
+    }
+    let mut names = Names::default();
+    names.visit_block(block);
+    (names.0, names.1)
 }
 
 /// Installs on the calling thread, for the rest of its life, a filter that answers each read of a thread's affinity with `EINVAL` and admits every other call, and returns the error number that a read behind it gives.

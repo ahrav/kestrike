@@ -16,7 +16,7 @@ use crate::storage::{
     EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig, ValidatedConfig,
 };
 
-use super::volume_form::volume_on;
+use super::volume_form::{joined, volume_on};
 
 /// The bytes of a REMOVE body and of an INSERT body ahead of its extent words, as the delta codec writes them. A fill that displaces a member, the visible object of its key's fingerprint, appends both in one REPLACE, the widest record of a fill; a fill that displaces none appends the INSERT alone. Working values: a case holds [`blocks`] to the product's packing of REPLACE records.
 const REMOVE_BYTES: usize = 57;
@@ -123,7 +123,7 @@ impl Planned {
     ///
     /// # Errors
     ///
-    /// The cell's refusal of the shape's payload or of its largest class, `keys: past usize`, the refusal of [`arena`], `storage config` or `index config` with the product's refusal of that configuration, or `storage` with the refusal of the engine's charge.
+    /// `configs` propagates errors from `shape.payload`, `shape.largest`, [`joined`] and [`arena`]. It returns `keys: past usize` when `shape.keys` exceeds `usize::MAX`. It labels storage and index configuration errors `storage config` and `index config`, and engine charge errors `storage`.
     pub(super) fn configs(&self) -> Result<(ValidatedConfig, ValidatedIndex), String> {
         let (shape, layout) = (&self.shape, self.layout);
         let payload = shape.payload(&layout)?;
@@ -142,6 +142,7 @@ impl Planned {
         volume.read_commands = values.read_commands;
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
+        joined(&mut volume, values)?;
         volume.block_roots = arena(largest, slots, payload)?;
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);

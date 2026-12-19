@@ -1,8 +1,10 @@
 //! The baseline executor's build overlay installs this file as `volume_form.rs` in the start commit's tree.
 
+use super::super::cell::shape::Values;
+use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
-    CpuSet, HostShare, IO_UNIT, NodeMask, RecordConfig, RecoveryLimits, TEST_CLOCK, TEST_FEED,
-    VolumeConfig,
+    CpuSet, HostShare, IO_UNIT, NodeMask, RecordConfig, RecoveryLimits, Storage, TEST_CLOCK,
+    TEST_FEED, VolumeConfig,
 };
 
 /// `volume_on` preserves the start commit's test-volume settings while using the caller's `cpus` for recovery helpers.
@@ -38,4 +40,15 @@ pub(super) fn volume_on(cpus: CpuSet, payload: usize, units: u64, slots: usize) 
             },
         },
     }
+}
+
+/// The baseline overlay uses 0 as its fixed write join.
+pub(super) fn joined(volume: &mut VolumeConfig, values: Values) -> Result<(), String> {
+    let _ = (volume, values);
+    Ok(())
+}
+
+pub(super) fn join_of(storage: &Storage<TestPlatform>) -> u32 {
+    let _ = storage;
+    0
 }
