@@ -61,7 +61,10 @@ The files of a lab host, which a lab build's `init` reads and writes: `init` rea
 configuration at the path it is given and never writes it. It writes the principal key file that the
 configuration's `keys` line names, then the host key, then the assignment, each only where absent, each created
 exclusively and closed to group and others ahead of its first byte, synced, and published by one rename whose
-directory is synced. That rename replaces no entry: where a file took the name between `init`'s look and the
+directory is synced. Ahead of that rename `init` sets the staged file's mode to 0600 through a descriptor of
+it and reads the mode back, so a file it publishes reads 0600 whatever the process's mask or the directory's
+default access rules took from the mode at the file's creation; where the mode cannot be set or does not
+read back, it publishes nothing. That rename replaces no entry: where a file took the name between `init`'s look and the
 publication, `init` ends with status 1, says that a file took the name during the run and is kept, leaves it
 byte for byte as it stood and leaves no staging file, and writes nothing behind it. It refuses a configuration whose own path or whose `keys` line names, in the owner's
 state directory, a name the owner uses there (the lock's file, the host key, the assignment, the authority

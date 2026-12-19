@@ -69,8 +69,9 @@
 //!   file with the loader's own refusal and writes nothing, so a run that ends with every file written or kept
 //!   left three files a start loads.
 //! - ONE-WRITER: each file goes through the bind module's record writer: a staging file beside its place,
-//!   created exclusively and closed to group and others ahead of its first byte, synced, renamed into place
-//!   only where its name links nothing, and the directory synced behind the rename. The principal key file
+//!   created exclusively and closed to group and others ahead of its first byte, synced, held to mode 0600
+//!   through a descriptor of it ahead of the rename, whatever the creation left of that mode, renamed into
+//!   place only where its name links nothing, and the directory synced behind the rename. The principal key file
 //!   is written first.
 //! - WHAT-STANDS: a write that failed is reported by what its name links behind it. A name that links nothing is
 //!   a file not written. A name that links a file is a file that stands behind a failed write, and whose it is

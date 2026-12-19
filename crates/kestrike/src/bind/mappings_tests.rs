@@ -1308,3 +1308,85 @@ fn a_create_only_write_takes_an_absent_name_and_leaves_a_standing_entry_as_it_st
         );
     }
 }
+
+/// The create-only write publishes a file of mode 0600 whatever the process's mask took from the staging
+/// file at its creation: the form sets the staging file's mode through a descriptor of it and reads it back
+/// ahead of its rename. Under a mask that takes the owner's write bit, and under one that takes the owner's
+/// read bit, each form's published file reads 0600 with the written bytes and no staging file stays, while
+/// the replacing write beside them, whose steps are the shared body's alone, publishes the mode the mask
+/// left, which shows that the mask took the bit. Under a mask that takes both of the owner's bits the
+/// staging file opens for a privileged caller alone: the form then publishes mode 0600 as well, and for any
+/// other caller it ends with the open's refusal and publishes nothing. The body runs in a child of its own,
+/// since the mask is the whole process's.
+#[test]
+fn a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_at_creation() {
+    crate::exact_child::run(
+        "bind::mappings_tests::a_create_only_write_publishes_mode_0600_under_a_mask_that_takes_an_owner_bit_at_creation",
+        std::time::Duration::from_secs(60),
+        || {
+            use super::held_directory::HeldDirectory;
+            use std::os::unix::fs::MetadataExt;
+            const WRITTEN: &[u8] = b"the written record";
+            let names = |dir: &std::path::Path| -> Vec<std::ffi::OsString> {
+                let listed = fs::read_dir(dir).unwrap();
+                let mut names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+                names.sort();
+                names
+            };
+            for mask in [0o200, 0o400, 0o600] {
+                let dir = scratch(&format!("create-mode-{mask:o}"));
+                let held = HeldDirectory::open(&dir).unwrap();
+                // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees
+                // the changed mask.
+                let earlier = unsafe { libc::umask(mask) };
+                let created = [
+                    Mappings::create_bytes(&dir.join("by-path"), WRITTEN),
+                    Mappings::create_bytes_in(&held, "in-held".as_ref(), WRITTEN),
+                ];
+                let replaced = Mappings::write_bytes(&dir.join("replaced"), WRITTEN);
+                // SAFETY: as above.
+                unsafe { libc::umask(earlier) };
+                let mode = |name: &str| {
+                    let found = fs::metadata(dir.join(name)).ok();
+                    found.map(|found| format!("{:o}", found.mode() & 0o7777))
+                };
+                replaced.expect("the replacing write");
+                let left = format!("{:o}", 0o600 & !mask);
+                assert_eq!(
+                    mode("replaced"),
+                    Some(left),
+                    "mask {mask:o}: the mask takes its bits at the staging file's creation"
+                );
+                for (name, created) in ["by-path", "in-held"].into_iter().zip(created) {
+                    match created {
+                        Ok(()) => {
+                            assert_eq!(
+                                mode(name),
+                                Some("600".to_owned()),
+                                "mask {mask:o}, {name}: the published file's mode"
+                            );
+                            assert_eq!(fs::read(dir.join(name)).unwrap(), WRITTEN);
+                        }
+                        // A staging file with neither of its owner's bits opens for no unprivileged caller.
+                        Err(refused) => {
+                            assert_eq!(
+                                (mask, refused.kind()),
+                                (0o600, std::io::ErrorKind::PermissionDenied),
+                                "{name}: {refused}"
+                            );
+                            assert_eq!(mode(name), None, "{name}: nothing is published");
+                        }
+                    }
+                }
+                let left = names(&dir);
+                let staged = |name: &std::ffi::OsString| name.to_string_lossy().ends_with(".tmp");
+                assert!(
+                    !left.iter().any(staged),
+                    "mask {mask:o}: no staging file stays: {left:?}"
+                );
+                drop(held);
+                fs::remove_dir_all(dir).unwrap();
+            }
+        },
+    );
+}

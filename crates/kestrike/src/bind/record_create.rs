@@ -1,13 +1,22 @@
 //! The record writer's create-only form: a record write that takes its record's name only where the name
 //! links nothing and replaces no entry, for a caller that writes a record only when it is absent. It takes
 //! every step of the replacing write ([`Mappings::write_kept`], [`Mappings::write_bytes_in`]) through the
-//! writer's shared body ([`Mappings::published_in`]) and differs in the rename alone, which is
-//! [`HeldDirectory::rename_noreplace`]. The staging file's mode is the writer's.
+//! writer's shared body ([`Mappings::published_in`]) and differs in its publication alone: ahead of the
+//! rename it holds the staging file to the mode a record's reader asks, and the rename is
+//! [`HeldDirectory::rename_noreplace`].
+//!
+//! - PUBLISHED-PRIVATE: a file this form publishes has mode 0600 when its name first links it. The shared
+//!   body asks that mode at the staging file's creation, and the creation gives what the process's mask
+//!   and the directory's default access rules leave of it. So the publication opens the staging entry with
+//!   no link followed, sets a regular file there to 0600 through that descriptor and reads the mode back,
+//!   and renames only behind a mode that reads 0600; where it cannot, the write ends with that error ahead
+//!   of the rename, and nothing is published.
 //!
 //! The module compiles where the form has a caller, which its declaration in the parent module states.
 
 use std::ffi::OsStr;
 use std::io;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use super::held_directory::HeldDirectory;
@@ -43,13 +52,15 @@ impl std::error::Error for Taken {}
 
 impl Mappings {
     /// Writes `bytes` at `path` only where its name links nothing: the staging file, the write, the file
-    /// sync and the match of [`write_kept`](Self::write_kept), published by a rename that leaves a standing
+    /// sync and the match of [`write_kept`](Self::write_kept), published with mode 0600 (PUBLISHED-PRIVATE)
+    /// by a rename that leaves a standing
     /// entry ([`HeldDirectory::rename_noreplace`]), with the look at the record's name and the directory sync
     /// behind it. It replaces no entry and has no replacing fallback.
     ///
     /// # Errors
     ///
-    /// The errors of [`write_kept`](Self::write_kept). Where the record's name links an entry at the
+    /// The errors of [`write_kept`](Self::write_kept), and ahead of the rename those of the staging file's
+    /// change of mode ([`closed`]), with no rename made. Where the record's name links an entry at the
     /// publication, a file, a link or a directory, whether it stood before the call or took the name during
     /// it, the write refuses with an error that carries [`Taken`]: that entry stands as it stood and the
     /// staging file is unlinked. Where the directory's file system refuses the rename's flag (`EINVAL` on one
@@ -81,13 +92,51 @@ impl Mappings {
     }
 }
 
-/// The create-only publication: [`HeldDirectory::rename_noreplace`], whose refusal of a name that links an
-/// entry is reported as [`Taken`]. Every other error is the rename's own, the `EINVAL` of a file system
-/// without the flag among them, and no replacing rename follows one.
+/// The create-only publication: the staging file `from` is held to mode 0600 ([`closed`], PUBLISHED-PRIVATE)
+/// and then renamed by [`HeldDirectory::rename_noreplace`], whose refusal of a name that links an
+/// entry is reported as [`Taken`]. Every other error is the mode's or the rename's own, the `EINVAL` of a
+/// file system without the flag among them, and no replacing rename follows one.
 fn left_standing(directory: &HeldDirectory, from: &OsStr, to: &OsStr) -> io::Result<()> {
+    closed(directory, from)?;
     let renamed = directory.rename_noreplace(from, to);
     renamed.map_err(|error| match error.kind() {
         io::ErrorKind::AlreadyExists => Taken::error(),
         _ => error,
     })
+}
+
+/// The mode a record's reader asks of the file: its owner's read and write, and no other bit.
+const PRIVATE: u32 = 0o600;
+
+/// PUBLISHED-PRIVATE: sets the staging file `staging` of `directory` to [`PRIVATE`] through a descriptor of
+/// it and reads the mode back. The descriptor is opened by the staging name with no link followed, for
+/// reading and, where the mode the creation left withholds that from its owner, for writing: a change of
+/// mode needs a descriptor that names an open file, and the shared body keeps the one it created the file
+/// through. The shared body matched the staging name to the file it wrote just ahead of this call, and the
+/// caller's look behind the rename holds the record's name to that file, so an entry that the directory's
+/// user or root exchanged under the staging name between the two is closed to group and others here and
+/// then refused there.
+///
+/// # Errors
+///
+/// The open's error, a mode the creation left with neither bit for its owner among its causes;
+/// `InvalidData` for an entry that is no regular file, whose mode stays as it is; the error of the change of
+/// mode or of the read behind it; and `PermissionDenied` for a mode that does not read back as [`PRIVATE`],
+/// as on a file system that takes no mode.
+fn closed(directory: &HeldDirectory, staging: &OsStr) -> io::Result<()> {
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let opened = directory
+        .entry(staging, libc::O_RDONLY | flags, 0)
+        .or_else(|_| directory.entry(staging, libc::O_WRONLY | flags, 0))?;
+    if !opened.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    opened.set_permissions(std::fs::Permissions::from_mode(PRIVATE))?;
+    match opened.metadata()?.mode() & 0o7777 {
+        PRIVATE => Ok(()),
+        _ => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the staging file's mode does not read back as its owner's alone",
+        )),
+    }
 }
