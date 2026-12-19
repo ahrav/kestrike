@@ -800,6 +800,7 @@
             "failover::report::alarm_tests::interleaved_boots_and_tenures_keep_their_own_baselines",
             "failover::report::alarm_tests::no_row_with_an_assumed_number_is_evaluated_above_ticket",
             "failover::report::alarm_tests::the_counters_follow_each_contract_resets_table",
+            "failover::report::alarm_tests::the_lsn_budget_row_holds_its_siblings_form",
             "failover::report::alarm_tests::the_paging_rows_are_the_listed_ones_and_none_pages_on_missing_data",
             "failover::report::alarm_tests::the_shipped_catalog_validates",
             "failover::report::alarm_tests::the_withdrawal_filters_name_their_causes",

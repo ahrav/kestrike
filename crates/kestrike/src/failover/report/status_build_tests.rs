@@ -1754,10 +1754,13 @@ fn the_budgets_read_the_highest_attempt_and_generation() {
 /// When the tick reads zero shard records, `attempts`, `generation` and `lsn` all report `Members::Unavailable`.
 /// A record with an empty suffix chain and a cut of 0 contributes a next LSN of 0.
 /// When a suffix chain ends at `LSN_LIMIT + 1`, the LSN budget reports that value and the part seals.
+/// The builder takes independent maxima for attempts, generation and next LSN across the shard records read.
+/// A record contributes its next LSN under every survey state, with a blocker or a receipt, and at each reach.
 #[test]
 fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
-    use crate::failover::records::{Ancestry, NamedCheckpoint, Suffix};
-    use crate::net::ownership::session_of;
+    use crate::failover::flip;
+    use crate::failover::records::{Ancestry, ERA, NamedCheckpoint, Reach, Suffix};
+    use crate::net::ownership::{ShardGeneration, session_of};
     use crate::storage::LSN_LIMIT;
     let session = |epoch: u32| session_of(u32::try_from(record().generation.get()).unwrap(), epoch);
     let shard_at = |number: u32, cut: u64, ends: &[u64]| {
@@ -1827,13 +1830,105 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
     }
     for shards in [
         [empty.clone(), chain.clone(), cut.clone(), unread.clone()],
-        [unread, cut, chain, empty],
+        [unread, cut.clone(), chain.clone(), empty.clone()],
     ] {
         assert_eq!(
             budgets(&shards).lsn,
             known(90, limit),
             "the highest of the records read"
         );
+    }
+    type Edit<'a> = &'a dyn Fn(&mut ShardStatus, &mut ShardRecords);
+    let edited = |mut shard: (ShardStatus, Option<ShardRecords>), edit: Edit<'_>| {
+        let records = shard.1.as_mut().unwrap();
+        edit(&mut shard.0, records);
+        let r = &records.record;
+        assert_eq!(ShardRecord::decode(&r.encode()).as_ref(), Ok(r));
+        shard
+    };
+    let generation = record().generation.get();
+    let most_attempts = edited(cut.clone(), &|_, r| r.record.attempts = 9);
+    let last_generation = edited(empty, &|_, r| {
+        r.record.generation = ShardGeneration::new(generation + 1).unwrap();
+    });
+    for shards in [
+        [
+            most_attempts.clone(),
+            chain.clone(),
+            last_generation.clone(),
+        ],
+        [last_generation, chain.clone(), most_attempts],
+    ] {
+        assert_eq!(
+            budgets(&shards),
+            Budgets {
+                attempts: known(9, u64::from(ATTEMPTS_MAX)),
+                generation: known(generation + 1, GENERATION_MAX),
+                lsn: known(90, limit),
+            },
+            "each budget's highest value stands in a record of its own"
+        );
+    }
+    let forms: [(&str, Edit<'_>); 13] = [
+        ("an initial shard", &|s, _| s.state = ShardState::Initial),
+        ("a shard with no candidate", &|s, _| {
+            s.state = ShardState::NoCandidate
+        }),
+        ("a closed shard", &|s, _| s.state = ShardState::Closed),
+        ("an unknown standby", &|s, _| {
+            s.state = ShardState::StandbyUnknown
+        }),
+        ("an impaired volume", &|s, _| {
+            s.state = ShardState::VolumeImpaired
+        }),
+        ("an unconfirmed loss", &|s, _| {
+            s.state = ShardState::LossUnconfirmed
+        }),
+        ("an exhausted replacement", &|s, _| {
+            s.state = ShardState::ReplacementExhausted
+        }),
+        ("a requested retirement", &|s, _| {
+            s.state = ShardState::RetirementRequested
+        }),
+        ("a survey blocker", &|s, _| {
+            s.blocker = Some(Blocker::CensusFull)
+        }),
+        ("a receipt of a later generation", &|_, r| {
+            r.receipt = Some(crate::failover::loss::tests::receipt())
+        }),
+        ("an owner whose attach ended", &|_, r| {
+            let owner = r.record.owner;
+            r.active.push(EventKind::Attach, owner, ERA);
+            r.active.push(EventKind::Ended, owner, ERA);
+            assert!(r.active.ended(owner));
+        }),
+        ("instance reach", &|_, r| {
+            r.record = instance_reach(r.record)
+        }),
+        ("attached reach", &|_, r| {
+            r.record = ShardRecord {
+                reach: Reach::Attached,
+                ..instance_reach(r.record)
+            }
+        }),
+    ];
+    for (why, edit) in forms {
+        let shards = [cut.clone(), edited(chain.clone(), edit)];
+        assert_eq!(budgets(&shards).lsn, known(90, limit), "{why}");
+    }
+    let held = ShardRecord {
+        spare: record().spare,
+        ..chain.1.as_ref().unwrap().record
+    };
+    let target = crate::failover::retire::Target::of(&held);
+    let flipped = flip::flipped(&held).unwrap();
+    let dropped = flip::dropped(&held, target, held.checkpoint.unwrap()).unwrap();
+    for (made, why) in [
+        (flipped, "a record just flipped"),
+        (dropped, "a record just dropped"),
+    ] {
+        let shard = edited(chain.clone(), &|_, r| r.record = made);
+        assert_eq!(budgets(&[shard]).lsn, known(0, limit), "{why}");
     }
     let spent = [shard_at(5, 40, &[limit])];
     let part = build(&[], &spent, &mut Memory::default(), &wide(), 5);

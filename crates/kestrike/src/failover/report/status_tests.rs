@@ -362,6 +362,18 @@ fn status_fields_and_fixtures() {
     ] {
         assert_eq!(layout[name], value, "{name}");
     }
+    assert_eq!(
+        layout["bound"],
+        format!(
+            "a status is {} + sum over its parts of ({PART_LEN} + {ROW_LEN} * rows) bytes; at {MAX_ZONES} parts of \
+             {MAX_ROWS} rows it is {},{:03} bytes, within {} KiB",
+            48 + 32,
+            MAX_LEN / 1000,
+            MAX_LEN % 1000,
+            MAX_LEN.div_ceil(1024)
+        ),
+        "the bound text states the layout constants"
+    );
     assert_eq!(contract["labels"], tables());
     let widths = |part: &str| -> usize {
         let rows = contract["wire"][part].as_array().unwrap();
@@ -392,6 +404,28 @@ fn status_fields_and_fixtures() {
         .filter(|path| !units.contains_key(*path))
         .collect();
     assert!(missing.is_empty(), "fields without a unit: {missing:?}");
+    for (budget, limit) in [
+        ("attempts", u64::from(ATTEMPTS_MAX)),
+        ("generation", u64::from(u32::MAX) - 1),
+        ("lsn", LSN_LIMIT + 1),
+    ] {
+        let unit = units[&format!("zones.budgets.{budget}.limit")].as_str();
+        let stated = unit.and_then(|unit| {
+            let (power, below) = unit
+                .split_once("2^")?
+                .1
+                .split_once(';')?
+                .0
+                .split_once(" - ")?;
+            Some((1u64 << power.parse::<u32>().ok()?) - below.parse::<u64>().ok()?)
+        });
+        assert_eq!(stated, Some(limit), "the limit the unit of {budget} states");
+    }
+    let next = "per shard record the end of its last suffix, or its cut where it holds none";
+    assert!(
+        (units["zones.budgets.lsn"].as_str()).is_some_and(|unit| unit.contains(next)),
+        "the unit of zones.budgets.lsn states a record's next LSN"
+    );
     for (name, refusal) in contract["refusals"].as_object().unwrap() {
         let bytes = unhex(refusal["bytes"].as_str().unwrap());
         let error = StatusReader::default().accept(&bytes, key_of).unwrap_err();
@@ -640,6 +674,29 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
     let mut more = zones.clone();
     more.push(sample(17, 0));
     assert_eq!(writer().seal(&more, SEALED, 0), Err(SealError::Entries));
+    let one_more = |sealed_zones: u16| {
+        let small: Vec<ZonePart> = (1..=sealed_zones).map(|zone| sample(zone, 3)).collect();
+        let mut bytes = sealed(&small);
+        let (each, body) = (PART_LEN + 3 * ROW_LEN, bytes.len() - 32);
+        let mut part = bytes[body - each..body].to_vec();
+        part[..2].copy_from_slice(&(sealed_zones + 1).to_be_bytes());
+        bytes.splice(body..body, part);
+        bytes[46] += 1;
+        assert!(bytes.len() < MAX_LEN);
+        StatusReader::default()
+            .accept(&retagged(bytes), key_of)
+            .map(|status| status.zones.len())
+    };
+    assert_eq!(
+        one_more(15),
+        Ok(MAX_ZONES),
+        "a sixteenth part under a valid tag"
+    );
+    assert_eq!(
+        one_more(16),
+        Err(ReportError::Length),
+        "a seventeenth part under a valid tag"
+    );
     let mut long = zones;
     long[3].rows.push(ExceptionRow {
         shard: shard(9),

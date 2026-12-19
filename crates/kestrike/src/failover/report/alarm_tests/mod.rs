@@ -1560,6 +1560,28 @@ fn the_shipped_catalog_validates() {
     assert_eq!(routes.len(), 9, "nine route classes");
 }
 
+/// `budget-lsn`, `budget-attempts` and `budget-generation` share one row form parameterized by `id`, `signal`,
+/// `control` and `clean`.
+#[test]
+fn the_lsn_budget_row_holds_its_siblings_form() {
+    let catalog = catalog();
+    let lsn = row(&catalog, "budget-lsn");
+    for (id, budget) in [
+        ("budget-attempts", "attempts"),
+        ("budget-generation", "generation"),
+    ] {
+        let mut sibling = row(&catalog, id);
+        assert_eq!(sibling["signal"], format!("zones.budgets.{budget}"));
+        assert_eq!(sibling["control"], format!("budget_{budget}"));
+        assert_eq!(sibling["clean"], format!("budget_{budget}.clean"));
+        sibling["id"] = "budget-lsn".into();
+        sibling["signal"] = "zones.budgets.lsn".into();
+        sibling["control"] = "budget_lsn".into();
+        sibling["clean"] = "budget_lsn.clean".into();
+        assert_eq!(sibling, lsn, "{id}");
+    }
+}
+
 /// The rows that page, a chosen subset of the protocol events whose numbers are all derived; the other such rows
 /// ship at `ticket`. A row a later change adds as a paging row joins this list.
 const PAGING: &[&str] = &[
@@ -3821,10 +3843,17 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         complete(&mut control);
         let mut gap = vec![controls::history(row, row["clean"].as_str().unwrap()).remove(0)];
         complete(&mut gap);
+        let whole = gap.clone();
         let controls::Step::Status(parts) = &mut gap[0] else {
             panic!("a status row")
         };
         parts[0].flags.store = false;
+        let ended = [control.clone(), whole, control.clone()].concat();
+        assert_eq!(
+            fired(row, &ended).len(),
+            2,
+            "{signal}: a clean tick that read its store ends the run"
+        );
         let steps = [control.clone(), gap, control.clone()].concat();
         assert_eq!(fired(row, &steps).len(), 1, "{signal}");
         let mut unguarded = row.clone();

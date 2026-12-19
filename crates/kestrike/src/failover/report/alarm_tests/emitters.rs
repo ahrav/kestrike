@@ -1251,12 +1251,14 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
         row.shard = record.shard;
         (row, Some(records))
     };
-    let part = |highest: u64| {
+    let part = |ends: &[u64]| {
         let mut memory = Memory::default();
         Tick {
             status: survey::zone(Some(0)),
             hosts: vec![(survey::view(11, HostEvidence::Live, None), false)],
-            shards: vec![shard_at(1, edge - 1_000), shard_at(2, highest)],
+            shards: (ends.iter().zip(1..))
+                .map(|(&end, number)| shard_at(number, end))
+                .collect(),
             store: (
                 crate::storage::store::Alarm::Clear,
                 crate::storage::store::Tally::default(),
@@ -1266,13 +1268,31 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
         }
         .part()
     };
-    let (fault, clean) = (part(edge), part(edge - 1));
+    let (fault, clean) = (part(&[edge - 1_000, edge]), part(&[edge - 1_000, edge - 1]));
     assert_eq!(
         twin(fault.budgets.lsn, clean.budgets.lsn),
         controls::budget_lsn()
     );
-    assert_eq!(super::fired_on_parts("budget-lsn", &[fault]), 1);
-    assert_eq!(super::fired_on_parts("budget-lsn", &[clean]), 0);
+    let fired = |parts: &[ZonePart]| super::fired_on_parts("budget-lsn", parts);
+    assert_eq!(fired(std::slice::from_ref(&fault)), 1, "at the edge");
+    assert_eq!(fired(std::slice::from_ref(&clean)), 0, "one LSN below");
+    let unread = part(&[]);
+    assert_eq!(
+        unread.budgets.lsn,
+        crate::failover::report::Members::Unavailable,
+        "a tick that read no record reads the budget unavailable"
+    );
+    assert_eq!(
+        fired(std::slice::from_ref(&unread)),
+        0,
+        "an unavailable budget leaves the row silent"
+    );
+    let again = [fault.clone(), unread, fault.clone(), clean, fault];
+    assert_eq!(
+        fired(&again),
+        3,
+        "an unavailable tick and a tick below the edge each end a run"
+    );
 }
 
 /// `store-unknown-rate-reconciler`: three writes whose replies the store double loses raise the reconciler client's
