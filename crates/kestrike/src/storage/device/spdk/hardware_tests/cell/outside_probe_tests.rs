@@ -1412,7 +1412,7 @@ fn outside_probe_runs_a_tape_over_a_disk_that_answers_late() {
     }
 }
 
-/// A tape of 600 gets in 0.3 s over 64 keys on the cell's composition, each get with a deadline of 5 ms, on a disk that never answers the first `stuck_reads` read commands and the first `stuck_writes` write commands.
+/// A tape of 2,000 gets in 1 s over 64 keys on the cell's composition, each get with a deadline of 5 ms, on a disk that never answers the first `stuck_reads` read commands and the first `stuck_writes` write commands. With `unloaded` above 0, that many keys are left unloaded and every fourth get asks for one of them.
 fn stuck(stuck_reads: u64, stuck_writes: u64, unloaded: u64) -> Seen {
     late_tape(Tape {
         shape: "cell",
@@ -1471,7 +1471,7 @@ fn outside_probe_four_reads_the_device_never_answers_end_every_later_hit() {
     assert!(hits >= 1900, "{three:?}");
 }
 
-/// Four write commands the device never answers take the storage's fill slots: every later fill is refused with `FillSlotsFull` and the gets of loaded keys hit. With three such commands the other fills are acknowledged.
+/// Four unanswered write commands occupy all fill slots and block every subsequent fill acknowledgment. With three unanswered writes, the storage retains fill capacity and acknowledges later fills.
 #[test]
 fn outside_probe_four_writes_the_device_never_answers_end_every_later_fill() {
     let four = stuck(0, 4, 32);
