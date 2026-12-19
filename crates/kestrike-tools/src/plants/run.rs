@@ -33,6 +33,11 @@ use crate::process::Interrupt;
 use crate::stream::{SLICE, writable};
 use crate::text::{Text, text};
 
+/// The variable by which a caller gives Cargo another lock file than the one beside the workspace's
+/// manifest. A runner that builds in a tree of its own takes the caller's value out, so that Cargo
+/// resolves from that tree's lock file or from the one the runner names.
+pub(crate) const LOCKFILE_PATH: &str = "CARGO_RESOLVER_LOCKFILE_PATH";
+
 /// One run's checked inputs, its signal record, its worktrees, the proof's state and the base archive.
 pub struct Run<'a> {
     pub(super) inputs: &'a Inputs,
@@ -244,13 +249,9 @@ impl<'a> Run<'a> {
         ];
         all.extend_from_slice(settings);
         let mut env = self.env_with(&all);
-        env.retain(|(name, _)| name != "CARGO_RESOLVER_LOCKFILE_PATH");
+        env.retain(|(name, _)| name != LOCKFILE_PATH);
         if let Some(lockfile) = lockfile {
-            set(
-                &mut env,
-                "CARGO_RESOLVER_LOCKFILE_PATH",
-                lockfile.as_os_str().to_os_string(),
-            );
+            set(&mut env, LOCKFILE_PATH, lockfile.as_os_str().to_os_string());
         }
         env
     }
