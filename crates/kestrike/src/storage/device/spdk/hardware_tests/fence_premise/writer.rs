@@ -93,7 +93,7 @@ impl Write {
     }
 }
 
-/// The fence as it met the writer, at its first refused completion.
+/// The fence as it met the writer: at its first refused completion, or at the controller disable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Met {
     pub(super) at: u64,
@@ -507,5 +507,37 @@ impl Serialize for Writer {
         line.serialize_entry("rows", &Rows(&self.writes))?;
         line.serialize_entry("served_behind", &served)?;
         line.end()
+    }
+}
+
+impl Writer {
+    /// Takes what a proven stop with writes outstanding left in `terminals`: the writes that ended ahead of the
+    /// disable, then, as in flight at the disable, each write the stop ended. The disable is the meeting of the
+    /// restart's form, and its count is taken from the stop alone. `at` is the time read ahead of the stop's call,
+    /// so the disable was written no sooner, and the terminals the stop's first poll delivered ended no later than
+    /// that poll.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`take`](Self::take), and, in words, a refused completion that met the writer ahead of the
+    /// disable: the count in flight is then that completion's and not the disable's, so the trial is none of this
+    /// form. Every terminal is taken ahead of that error.
+    pub(super) fn stopped(&mut self, terminals: Vec<Terminal<'_>>, at: u64) -> Result<(), String> {
+        let by_stop = |terminal: &Terminal<'_>| matches!(terminal, Terminal::Quiesced { .. });
+        let (stopped, ended): (Vec<_>, Vec<_>) = terminals.into_iter().partition(by_stop);
+        for terminal in ended {
+            self.take(terminal, at)?;
+        }
+        let refused = self.met.is_some();
+        if !refused {
+            self.meet(at, None);
+        }
+        for terminal in stopped {
+            self.take(terminal, at)?;
+        }
+        if refused {
+            return Err("a refused completion met the writer ahead of its disable".to_owned());
+        }
+        Ok(())
     }
 }

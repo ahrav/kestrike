@@ -1,37 +1,52 @@
 //! The premise of the cache's fence, put to a shared Multi-Attach io2 volume: a completed Preempt-and-Abort ends
-//! every earlier write attempt of the registrations it names. This module holds the writer's side: the case that
-//! keeps stamped writes in flight at a fence another host sends, and the record of what became of each write. It
-//! delivers a record and its reading, and no verdict on the premise.
+//! every earlier write attempt of the registrations it names. Each case keeps stamped writes in flight at a fence
+//! and reads the region behind it for a landing, a block that differs between two ordered scans behind the
+//! fence's end. The cases deliver a record and its reading, and no verdict on the premise.
 //!
-//! `holder` is the writer of the other keys' form, on one host of a pair. It takes the reservation under its own
-//! pair and keeps stamped writes in flight over the trial's region. It stops at its first refused completion,
-//! which is where the fence of the pair's other host meets it, collects every terminal, and takes the
-//! reservation back for the next trial, no sooner than the window and five seconds later. Its stop follows its
-//! last meeting by no less than the window and five seconds as well, on the holder's own clock. The stop writes
-//! a controller disable, and a reset of the deposed host inside the fencing side's window would be a second act
-//! on the write attempts the fence is to end, so a run with no landing would speak for the fence and the reset
-//! together. The wait is counted from the holder's meeting and not from the fence's end, which the fencing side
-//! alone sees: it keeps the stop out of that side's window only where the fence ended within five seconds of
-//! the meeting, and the holder's record does not show whether it did. The record shows the wait alone, on the
-//! side's one clock: its end line, written ahead of the stop of the driver, holds `end.clocks.monotonic_ns`,
-//! and the last trial's line holds the meeting as `writes.fence_met.at`.
+//! `holder` and `issuer` are the other keys' form, on the two hosts of a pair. The holder takes the reservation
+//! under its own pair and keeps stamped writes in flight over the trial's region. The issuer waits a seeded 1.0
+//! to 3.0 seconds from the first Report that shows the holder holding, registers, sends the Preempt-and-Abort of
+//! the holder's key, and scans the region through the window behind a Report that shows it as the one holder.
+//! The holder stops at its first refused completion, collects every terminal, and takes the reservation back for
+//! the next trial, no sooner than the window and five seconds later and only behind the issuer's word on the
+//! trial just ended. Its stop follows its last trial the same way: no sooner than the window and five seconds
+//! behind its last meeting, and only behind the issuer's word on that trial, or behind the word's margin where
+//! none comes. The stop writes a controller disable, and a reset of the deposed host inside the issuer's window
+//! would be a second act on the write attempts the fence is to end, so a run with no landing would speak for
+//! the fence and the reset together. The issuer saves its word behind its window's scans, so a stop behind the
+//! word follows the issuer's window, whenever the issuer saw its fence end. The word stands ahead of the
+//! issuer's closing scans, and nothing is claimed of them. The holder's record shows the order on that side's
+//! one clock: the line that holds the word it found, then its end line, which is written ahead of the stop of
+//! the driver.
 //!
-//! The case starts as root, alone in its process, by its exact name, in a boot of its host in which no attach
+//! `restart` is the restart's form, in one process on one host, behind the production attach case on the same
+//! binding, with the pair's other host idle and unregistered. An earlier incarnation writes as the holder does
+//! and ends by a proven controller disable with its writes outstanding; its successor runs the same-host restart
+//! through the host's fencer, whose self Preempt-and-Abort is the fence, and scans through the released driver.
+//! The cache has no barrier inside a tenure, so this form is a fence the owner sends against its own key: it
+//! sends its self-preempt with the writes its earlier incarnation left outstanding at its disable, and the run
+//! does not observe whether any of them was still pending at the provider at the self-preempt. The witness of
+//! a counted trial differs with the form. In the other keys' form it is a write in flight at the fence's
+//! meeting that the fence aborted. In this form the meeting is the earlier incarnation's disable, which ends
+//! the writes in flight with no status, so the witness is a write with no end there: it shows a write that
+//! was outstanding at the disable, and no status of the fence.
+//!
+//! Each case starts as root, alone in its process, by its exact name, in a boot of its host in which no attach
 //! under another host identifier came first: a host keeps the host identifier of its first attach for a boot, so
 //! the two forms run in separate boots. It reads `KESTRIKE_MAPPINGS` and these variables, the same on both
 //! hosts: `KESTRIKE_FENCE_RECORD`, a directory for the side's record; `KESTRIKE_FENCE_REGION`, the first byte of
 //! trial 0's region, each later trial's lying two region lengths further; `KESTRIKE_FENCE_SEED`, a whole number
-//! that enters each side's nonce; and, with defaults, `KESTRIKE_FENCE_REGION_BYTES` (1,048,576), the bytes of
-//! each trial's region, at most 268,435,456, since a scanning side keeps two scans of a region in memory;
-//! `KESTRIKE_FENCE_TRIALS` (1); `KESTRIKE_FENCE_WINDOW_MS` (120,000), the time behind a
-//! fence through which the fencing side scans, which sets how long the holder waits for its fence, the window
-//! and a minute, and how soon its next trial or its stop follows, the window and five seconds behind the fence's
-//! meeting;
-//! and `KESTRIKE_FENCE_INTERVAL_MS` (100), the time between two planned scans. A trial's window holds at most
-//! 65,536 slots, the window over the interval and one. A window that is no multiple of the interval is taken:
-//! its last planned slot stands the window over the interval, rounded down, intervals behind the fence's end,
-//! ahead of the window's end. A run's trials hold at most 4,194,304 slots together, each trial counted as its
-//! own slots and 256 more, so a run has at most 16,320 trials.
+//! that enters each side's nonce and the issuer's wait; and, with defaults, `KESTRIKE_FENCE_REGION_BYTES`
+//! (1,048,576), the bytes of each trial's region, at most 268,435,456, since a scanning side keeps two scans of
+//! a region in memory; `KESTRIKE_FENCE_TRIALS` (1); `KESTRIKE_FENCE_WINDOW_MS`
+//! (120,000), the time behind a fence through which the fencing side scans, which sets how long the holder waits
+//! for its fence, the window and a minute, and how soon its next trial or its stop follows, the window and five
+//! seconds behind the fence's meeting; `KESTRIKE_FENCE_INTERVAL_MS` (100), the time between two planned
+//! scans; and `KESTRIKE_FENCE_WORD_MS` (60,000), the margin behind the window's end through which the holder
+//! looks for the issuer's word. A trial's window holds at most 65,536 slots, the window over the interval and one. A window that is
+//! no multiple of the interval is taken: its last planned slot stands the window over the interval, rounded
+//! down, intervals behind the fence's end, ahead of the window's end. A run's trials hold at most 4,194,304
+//! slots together, each trial counted as its own slots and 256 more, so a run has at most 16,320 trials.
 //!
 //! Those bounds hold a scanning side's history under the 2,147,483,648 bytes they budget a side, and `session`
 //! states the inequality in code. A slot kept to the run's end costs at most 128 bytes, a row of 64 bytes in a
@@ -51,45 +66,99 @@
 //! and every trial's region lies whole on the volume. A variable that is set to other than a whole number is
 //! refused by its name.
 //!
-//! The side says `READY <form> <trial>` behind its first completed write, `TRIAL <form> <trial> <word>` with its
-//! counts at each trial's end, `LANDING` for a write the device served behind the first refused completion, and a
-//! closing `RESULT` with the four words' counts and the record's SHA-256. Its word speaks for what it recorded,
-//! its own writes. It ends at status 0 only with no landing and no failure; at the first of either it starts no
-//! further trial. A trial that ends with a command still owed its terminal, a write silent past the collection's
-//! thirty seconds among them, is written into the record as it stands under `ahead_of_stop`. The case's stop then
+//! A side says `READY <form> <trial>` behind its first completed write, `TRIAL <form> <trial> <word>` with its
+//! counts at each trial's end, a `LANDING` line for each landing, and a closing `RESULT` with the four words'
+//! counts and the record's SHA-256. A fencing side's `LANDING` holds the block, its stamp and both scans, each
+//! with its times and the name of its image's file, which stands beside the record; a writer's holds the block
+//! and the sequence number of a write the device
+//! served behind the first refused completion. A side's word speaks for what that side recorded, the holder's for
+//! its writes and the issuer's for its fence and its scans: the cell joins the two sides' lines by trial. A side
+//! ends at status 0 only with no landing and no failure; at the first of either it starts no further trial. A
+//! holder's trial that ends with a command still owed its terminal, a write silent past the collection's thirty
+//! seconds among them, is written into the record as it stands under `ahead_of_stop`. The holder's stop then
 //! ends that command within its own thirty seconds, and the trial's line, its `TRIAL` line and `RESULT` hold
 //! what the stop returned: a write set up behind the first refused completion that the device served only there
-//! reads as a landing, and a stop the controller's reset proves gives a write no end. The case sends no clear and
-//! removes no file, and a run leaves the volume reserved by its last holder.
+//! reads as a landing, and a stop the controller's reset proves gives a write no end. No
+//! case sends a clear, removes a file or compares two hosts' clocks, and a run leaves the
+//! volume reserved by its last holder: behind a run the cell releases both bindings, clears the reservation
+//! through the kernel's driver and reads both hosts' Reports with no registrant.
 //!
-//! The holder writes, and keeps every write in memory, until the fence meets it, the window and a minute pass, or
-//! its budget of 8,388,608 writes a trial is spent. It writes its record's header ahead of its attach, and a
-//! reader reads a record's end beside the state of the side's process and its standard error: the record's
-//! shape alone names no cause. A header and an end line of zero counts, with a `RESULT` that counts nothing
-//! and a status other than 0, is a bring-up that failed behind a proven stop or with nothing attached, where
-//! the record's file and the output took those lines: the case's panic names the step that failed. A header
-//! alone under a process that has not ended is a side in its bring-up or in its first trial, whose line is
-//! written at the trial's end, or a park with custody held: the hold's line on standard error tells the park
-//! where standard error took it. A record with no end line under a process that has ended is a side that ended
-//! with no proven stop, by the guard's abort, a signal or an unwind, or a side whose record's file refused a
-//! line. Such a side ends behind its proven stop and then says the refusal on standard error, where standard
-//! error takes it; where the refused line is the end of a failed bring-up, the case's panic names the failed
-//! step and nothing names the refusal. A record that is whole, with its end line and its `RESULT`, does not
-//! show the stop of the driver, since both are written ahead of it.
+//! One thing passes between the two sides of the other keys' form: the issuer's word. A landing or a failure
+//! stops the side that read it and not its peer, and a holder that went on alone would take the reservation
+//! back and write the next trial's region behind a landing the issuer read. So the holder starts a trial behind
+//! its first only behind the issuer's word on the trial before it, for this run. Behind each trial that read
+//! `counted` or `apart` the issuer saves the word as the file `fence-premise.issuer.<nonce>.word-<trial>`
+//! beside its record, the issuer's nonce as sixteen hex digits and the trial as a decimal number, and says the
+//! same line on its output. The file holds one line and its newline:
+//! `WORD other-keys <trial> seed=<hex> holder=<hex>[,<hex>] issuer=<hex> read=<counted|apart>`, each hex number
+//! sixteen digits behind `0x`. `holder=` lists the nonces of the stamps of that trial in the issuer's last
+//! image of the trial's region, at most sixteen: the issuer names the holder's run by what it read from the
+//! volume. The file appears under its name whole, by a rename that replaces nothing, and only behind the
+//! `handoff` line of the issuer's record that holds the word: a word the holder can find is one the issuer's
+//! record holds. Neither side sends it: the cell carries it into the holder's
+//! record directory under the same name, and puts it there whole. The holder looks for it there once its wait
+//! of the window and five seconds has passed, every 10 ms until the window and `KESTRIKE_FENCE_WORD_MS` behind
+//! its meeting, and at least once. It admits the next trial only on a word that names the trial just ended,
+//! its own seed and its own nonce, in a file under the name of the issuer the word names; a file that is
+//! empty, cut short, or of another run, seed or trial holds no word and is read again at the next look. With a
+//! word the holder's record takes an `admitted` line ahead of the next trial's first Report. Without one it
+//! takes an `unadmitted` line, the holder starts no further trial and sends no command, and its side ends at a
+//! status other than 0: a word that is lost or late costs the rest of the run and never starts a trial. Behind
+//! its last trial the holder looks for that trial's word the same way ahead of its stop: with the word its
+//! record takes a `word_ahead_of_stop` line, and without one an `unadmitted` line that names the trial past the
+//! plan's last, behind which the holder still takes its stop and its side ends at a status other than 0. A
+//! trial whose last image holds no stamp of the trial, as one whose fence met the holder ahead of its first
+//! served write, has no word, and the issuer's record says why in its `handoff` line. Behind a word it did not
+//! hand on a trial that is not the last, the issuer fences no further trial, since the holder would start none:
+//! its record takes an `unadmitted` line with the trial it does not fence, it takes its closing scans, and its
+//! side ends at a status other than 0. Both sides' lines hold
+//! both clocks. The word shows an order alone: the issuer's `handoff` line stands ahead of the holder's line
+//! that holds the word. No time between the two reads from the records: each side's monotonic clock counts
+//! from that side's own start, and a difference of the two realtime readings holds the hosts' clock offset,
+//! which no record bounds.
 //!
-//! A line that the record's file or the side's output refuses ends the side at a status other than 0 behind
-//! its proven stop. The record holds a latch for each of the two: the one that refused takes no line behind the
-//! refused one, and the other goes on, so the file holds the side's lines through its stop and its end behind
-//! a line the output refused. No `TRIAL` and no `RESULT` is said behind either refusal. The record's header
-//! states what a run does not show; `session` holds those limits in words.
+//! The issuer starts first: it waits the window and a minute for the holder's pair to hold, and behind its
+//! first trial the margin of its word longer. The holder writes,
+//! and keeps every write in memory, until the fence meets it, the window and a minute pass, or its budget of
+//! 8,388,608 writes a trial is spent. A side writes its record's header ahead of its attach, and a reader
+//! reads a record's end beside the state of the side's process and its standard error: the record's shape
+//! alone names no cause. A header and an end line of zero counts, with a `RESULT` that counts nothing and a
+//! status other than 0, is a holder's or an issuer's bring-up that failed behind a proven stop or with nothing
+//! attached, where the record's file and the output took those lines: the case's panic names the step that
+//! failed. A header alone under a process that has not ended is a side in its bring-up or in its first trial,
+//! whose line is written at the trial's end, or a park with custody held: the hold's line on standard error
+//! tells the park where standard error took it. A record with no end line under a process that has ended is a
+//! side that ended with no proven stop, by the guard's abort, a signal or an unwind, or a side whose record's
+//! file refused a line. Such a side ends behind its proven stop and then says the refusal on standard error,
+//! where standard error takes it; where the refused line is the end of a failed bring-up, the case's panic
+//! names the failed step and nothing names the refusal. A record that is whole, with its end line and its
+//! `RESULT`, does not show the stop of the driver, since both are written ahead of it.
+//! A line that the record's file or the side's output refuses ends the side at a status other than 0 behind its
+//! proven stop. The record holds a latch for each of the two: the one that refused takes no line behind the
+//! refused one, and the other goes on, so the file holds the side's lines through its stop and its end behind a
+//! line the output refused. No `TRIAL` and no `RESULT` is said behind either refusal. The issuer takes its
+//! closing scans only while it holds the
+//! reservation, behind a last trial that took its scans, and the restart's form only through a successor's
+//! driver; a record's end line counts the closing scans its side took and names the trials left unclosed. A
+//! trial that read `counted` or `apart` and had no closing scan keeps its word and its line, and `RESULT` counts
+//! it under no word but in a count of its own, `unclosed`, which a side that scans says behind the four words'
+//! counts. A closing scan compares the region with
+//! the trial's last image as its file holds it, and takes the file only where its SHA-256 is the last scan's:
+//! the record directory is the side's own, and an image that changed in it during a run reads as a closing
+//! failure and never as a landing. The record's header states what a run does not show; `session` holds those
+//! limits in words.
 
 mod cases;
+mod handoff;
+mod issue;
 mod pace;
 mod reading;
 mod record;
 mod reserve;
+mod scan;
 mod session;
 mod stamp;
+pub(super) mod tap;
 mod tests;
 mod writer;
 
@@ -98,4 +167,18 @@ mod writer;
 #[ignore = "needs a cell: root, a bound Multi-Attach io2 volume shared with the issuer's host, a region no other use touches, and KESTRIKE_MAPPINGS and the KESTRIKE_FENCE_* variables of the module documentation"]
 fn holder() {
     cases::holder();
+}
+
+/// The other keys' form's fencer, which scans the region behind its fence.
+#[test]
+#[ignore = "needs a cell: root, a bound Multi-Attach io2 volume shared with the holder's host, a region no other use touches, and KESTRIKE_MAPPINGS and the KESTRIKE_FENCE_* variables of the module documentation"]
+fn issuer() {
+    cases::issuer();
+}
+
+/// The restart's form: both incarnations, the fence and the scans in one process.
+#[test]
+#[ignore = "needs a cell: root, a bound Multi-Attach io2 volume whose own pair holds the reservation behind the production attach case, a region no other use touches, and KESTRIKE_MAPPINGS and the KESTRIKE_FENCE_* variables of the module documentation"]
+fn restart() {
+    cases::restart();
 }
