@@ -359,13 +359,48 @@ fn reaped(probe: &mut std::process::Child) -> std::process::ExitStatus {
     }
 }
 
+/// Reads a probe's stream to its end on a thread of its own.
+fn drained(mut stream: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).unwrap();
+        bytes
+    })
+}
+
 /// Runs a probe to its end under the bound of [`reaped`] and returns its
-/// output.
+/// output. Both streams are read while the probe runs, so a probe that
+/// writes more than a pipe holds ends as it does with its streams
+/// uncaptured.
 fn ended(probe: &mut Command) -> Output {
     let (output, errors) = (std::process::Stdio::piped(), std::process::Stdio::piped());
     let mut probe = probe.stdout(output).stderr(errors).spawn().unwrap();
-    reaped(&mut probe);
-    probe.wait_with_output().unwrap()
+    let stdout = drained(probe.stdout.take().unwrap());
+    let stderr = drained(probe.stderr.take().unwrap());
+    let status = reaped(&mut probe);
+    Output {
+        status,
+        stdout: stdout.join().unwrap(),
+        stderr: stderr.join().unwrap(),
+    }
+}
+
+/// A pipe of the default size holds 65,536 bytes on a host of 4,096-byte
+/// pages. A probe that writes one byte more to either stream ends with
+/// every byte in its output: a probe whose pipe nothing read would block
+/// in its write until the bound of [`reaped`] killed it.
+#[test]
+fn a_probe_that_writes_more_than_a_pipe_holds_ends_with_its_output() {
+    let _case = Case::new("probe-output");
+    for stream in ["1", "2"] {
+        let output = ended(probe("bash").args(["-c", "printf %65537s >&\"$0\"", stream]));
+        assert!(output.status.success(), "{stream}");
+        let (written, other) = match stream {
+            "1" => (output.stdout, output.stderr),
+            _ => (output.stderr, output.stdout),
+        };
+        assert_eq!((written.len(), other.len()), (65_537, 0), "{stream}");
+    }
 }
 
 /// Every run of the target runs the controller's role case, which is one
@@ -406,6 +441,32 @@ fn the_controllers_role_case_acts_under_a_lanes_start_alone() {
     assert_eq!(started.status.code(), Some(7), "{errors}");
     assert!(started.stdout.is_empty());
     assert!(run.join("ready").exists());
+}
+
+/// The guard's starts of the stand-in set its mode and remove its member
+/// themselves. A harness whose environment holds a lingering mode, and
+/// one whose environment holds a member, each run the guard alone to a
+/// pass inside the bound of [`reaped`]; a start that took either from
+/// its harness would linger, with no wall to end it. Both streams of
+/// each harness go to the null device, so a member that outlived it
+/// would hold no pipe of this case. A harness whose words select no case
+/// passes as well, so the guard's name is read in this file first.
+#[test]
+fn the_guard_ends_under_a_harness_that_inherits_a_mode_or_a_member() {
+    let _case = Case::new("role-guard-inherited");
+    let guard = "the_controllers_role_case_acts_under_a_lanes_start_alone";
+    let named = format!("\nfn {guard}() {{\n");
+    assert!(include_str!("hardware.rs").contains(&named), "{guard}");
+    for (name, value) in [("FAKE_MODE", "linger"), ("FAKE_MEMBER", "1")] {
+        let mut harness = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", guard])
+            .env(name, value)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(reaped(&mut harness).success(), "{name}={value}");
+    }
 }
 
 /// Gives `command` a hook that asks, in the forked child and ahead of the
