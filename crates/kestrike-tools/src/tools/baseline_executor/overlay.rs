@@ -24,7 +24,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use super::kind::Kind;
-use super::repository::{bytes, text, words};
+use super::repository::{bytes, text, whole, words};
 use crate::environ::Environ;
 
 /// A regular file that `head` holds under the kind's module.
@@ -106,7 +106,9 @@ fn declared(kind: &Kind<'_>, tree: &Path) -> Result<(), String> {
 ///
 /// Git's refusal of a read, the refusal of [`listed`], and one refusal for each check: `the start
 /// tree is at another commit`, `the tests' file gained another change than the one line`, `the added
-/// line is not the module's`, `the start tree's status is not the overlay's`, `PATH is no regular
+/// line is not the module's`, the status read's command with Git's words where Git warns beside its
+/// answer, as of a directory it could not open, since such a status lists less than the tree holds,
+/// `the start tree's status is not the overlay's`, `PATH is no regular
 /// file of the start tree` for a file of the module whose entry in the start tree is a link or
 /// another entry than a regular file, read with no link followed, and `PATH is not head's
 /// blob of FROM` for a file of the module whose bytes are not the blob `head` holds at `FROM`, which
@@ -143,7 +145,7 @@ pub(super) fn checked(
         "--ignored",
         "-z",
     ]);
-    let status = text(children, tree, &read)?;
+    let status = whole(children, tree, &read)?;
     let mut found: Vec<&str> = status.split_terminator('\0').collect();
     found.sort_unstable();
     let mut expected = vec![format!(" M {}", kind.tests)];

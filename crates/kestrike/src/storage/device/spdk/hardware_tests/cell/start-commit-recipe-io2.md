@@ -213,7 +213,8 @@ in this file or beside it.
   an entry at the module's path, a link among the directories above that path, a directory there that
   cannot be read, or a file of test modules that is no regular file or has a second name, each read with
   no link followed and ahead of the overlay's first write, where a file of `head`'s module is no regular file, where the start tree stands at
-  another commit or holds another change than the overlay, where a file of the module is no regular file
+  another commit or holds another change than the overlay, where Git warns beside its status of the start
+  tree, as of a directory it could not open, where a file of the module is no regular file
   in the start tree, a link at its path among them, or is not `head`'s
   blob, where the build fails or does not show one compiler line that sets one codegen unit once, where
   the build names no one executable, where `rustc --version` prints no one line in the start tree, where
@@ -237,7 +238,10 @@ in this file or beside it.
   the caller's `PATH`; it reads no Cargo configuration file outside the tree, in a directory above it or
   in Cargo's home, which is the operator's to keep empty; it holds `into` against no other writer; it
   bounds no child by a time limit; and it does not sync the copy. The caller runs it in a checkout made
-  for that run that no other process writes, with an `into` that no other process writes. A candidate's
+  for that run that no other process writes, with an `into` that no other process writes, and with a
+  `tree` under a directory that only the caller writes: from before the tool starts until it returns no
+  other process changes that path or a directory above it, or writes into the tree, since the tool makes
+  the tree, writes the overlay and checks it by each path's name. A candidate's
   executor is built in its own tree with the same Cargo command at the same tick and the same probe, with
   no overlay.
 - The module's cases run over the start tree with the lane's values, in that tree and with the tick's

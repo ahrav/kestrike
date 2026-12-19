@@ -765,6 +765,29 @@ fn a_start_tree_that_is_not_the_start_commit_with_the_overlay_is_refused_by_its_
     fs::write(in_tree("src/kind/deep/part.rs"), MODULE[0].1).unwrap();
     assert_eq!(checked_as(&fixture.kind()), Ok(()), "the tree put back");
 
+    // A directory that the status read can search and cannot list: Git warns, lists nothing of it and
+    // exits with success, and a file there that Cargo would read is in no line of the status.
+    let unlisted = in_tree("unlisted");
+    fs::create_dir(&unlisted).unwrap();
+    fs::write(unlisted.join("extra.rs"), "a file the status cannot list\n").unwrap();
+    fs::set_permissions(&unlisted, Permissions::from_mode(0o111)).unwrap();
+    let listable = fs::read_dir(&unlisted).is_ok();
+    let readable = fs::read_to_string(unlisted.join("extra.rs")).is_ok();
+    let warned = checked_as(&fixture.kind());
+    fs::set_permissions(&unlisted, Permissions::from_mode(0o755)).unwrap();
+    fs::remove_dir_all(&unlisted).unwrap();
+    assert!(readable, "the file in the directory is read by its name");
+    // A process that lists every directory, root among them, meets no warning and lists the file.
+    match listable {
+        true => assert_eq!(warned, status, "a listed file more"),
+        false => {
+            let warning = warned.expect_err("a status that warns is refused");
+            let named = warning.contains("status") && warning.contains("unlisted");
+            assert!(named && warning != status.clone().unwrap_err(), "{warning}");
+        }
+    }
+    assert_eq!(checked_as(&fixture.kind()), Ok(()), "the directory removed");
+
     fs::write(in_tree("src/kind/measure.rs"), "another measure case\n").unwrap();
     let blob = "src/kind/measure.rs is not head's blob of src/kind/measure.rs";
     assert_eq!(checked_as(&fixture.kind()), refused(blob));
