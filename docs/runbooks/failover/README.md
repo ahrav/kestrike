@@ -413,6 +413,51 @@ the waits, wave values and controller commands each runbook names. A read step
 runs under a read-only role. A runbook that needs a value the operator file
 does not hold stops at that step.
 
+The operator file is a file a person reads beside a runbook, and this
+repository gives it no form. Two tools read a file of their own under the same
+words: the host stop controller's `--operator` file of one game-day run and
+the FIS controller's operator contract, each with keys of its own
+([the CI guide](../../agents/ci.md) describes both tools). Neither tool reads the
+operator file of this section: a file a tool takes is written for that tool.
+
+The table lists every parameter the runbooks name. `Kept` says where a value
+comes from. `site`: the site fixes it and the operator file holds it. `run`: one
+page or one planned action gives it, and the operator file holds no value for it.
+`record`: it is a reading the operator takes and keeps current. A wait, a
+window, an interval and a deadline are lengths of time, written with their
+unit; a name that ends in `_us` counts microseconds. A value in the operator
+file lifts no `TBD - BLOCKS EXECUTION`: a step that reads so stays blocked
+whatever the file holds.
+
+| Parameter | What it is | Kept |
+| --- | --- | --- |
+| `{oncall}` | The person on call, who requests and executes. | site |
+| `{approver}` | The second person of a two-person step, a person other than the requester. | site |
+| `{runbook_owner}` | The owner of the runbooks, each runbook's row Owner. | site |
+| `{escalation_owner}`, `{escalation_provider}`, `{escalation_store}`, `{escalation_security}`, `{escalation_network}` | The escalation contacts: for the service, the provider, the store, security and the network. | site |
+| `{key_custodian}` | The custodian of the keys, through whom a new key and a key's replacement go. | site |
+| `{reconciler_host}`, `{reconciler_user}` | The host that runs the zone's reconciler service, and the user that service runs as. | site |
+| `{config}` | The reconciler's configuration file, an absolute path ([the reconciler guide](../../agents/reconciler.md#configuration-file)). | site |
+| `{state_dir}`, `{directory_file}`, `{region}`, `{zone_name}`, `{store_table}` | The reconciler's state directory, the fleet directory file, the AWS region, the availability zone's name and the store's table: the fields `state`, `directory`, `region`, `name` and `table` of `{config}`. | site |
+| `{directory_lock}` | The zone's directory lock, held for the whole of an edit of `{directory_file}`. | site |
+| `{store_read_role}`, `{ec2_read_role}` | The read-only roles for the store and for EC2. | site |
+| `{store_read_profile}`, `{ec2_read_profile}` | The AWS CLI profiles that reach those roles, the value of `--profile`. | site |
+| `{evidence_store}` | Where evidence is recorded. | site |
+| `{report_viewer}` | The tool that shows an operator a host report. | site |
+| `{instance_control}` | The control that stops and starts a host's instance. | site |
+| `{origin_rate_source}` | The reader of the origin's request rate. | site |
+| `{deploy_controller}`, `{controller_stop}`, `{controller_abandon}` | The deploy controller, its command that stops a zone's dispatch and its command that abandons an action. | site |
+| `{bind_state_dir}`, `{other_state_dir}`, `{client_state_dir}` | On a host that binds a volume: the bind's state directory (`--state-dir`), each other owner's state directory (`--other-state-dir`) and a client's state directory. | site |
+| `{wc_manifest}`, `{no_iommu_allowlist}`, `{client_unit}` | On the same host: the write-combining manifest (`--wc-manifest`), the list of the hosts that may run with no guest IOMMU, and a client's unit. | site |
+| `{bind_host}`, `{volume_id}`, `{since}` | The host and the volume of one bind, and the time a journal read starts from. | run |
+| `{answer_wait}`, `{bind_wait}`, `{bypass_review_wait}`, `{completion_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{takeover_wait}`, `{warm_up_wait}` | A wait: how long the step that names it waits. | site |
+| `{store_poll}`, `{zone_hold_review}` | An interval: between two reads of the store's fields, and between two reviews of a zone hold. | site |
+| `{handoff_deadline}`, `{stall_window}` | The deadline of a handoff request, and the window of the stall monitor. | site |
+| `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}` | The wave values of [RB-wave](RB-wave.md): the two caps, and the gate's window and bounds. | site |
+| `{stall_stop_max}`, `{return_batch}` | Counts: the most shards a stall's stop may list, and the hosts a zone return starts at a time. | site |
+| `{origin_load_budget}` | The origin request rate a returning zone may add above `{origin_baseline}`. | site |
+| `{origin_baseline}`, `{zone_baseline}` | Two readings from before an outage: the zone's origin request rate with its window, and the zone's shard records. | record |
+
 ## Evidence
 
 Evidence goes to `{evidence_store}`. Record versions, digests, times and the

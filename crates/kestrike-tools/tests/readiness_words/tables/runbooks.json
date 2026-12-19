@@ -1085,5 +1085,12 @@
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "crates/kestrike/src/bind/kind.rs",
    "region": [{"flat": true}],
-   "count": {"kind: kind.unwrap_or(DeviceKind::Ebs),": 1}}
+   "count": {"kind: kind.unwrap_or(DeviceKind::Ebs),": 1}},
+  {"case": "every_parameter_a_committed_runbook_names_stands_in_the_readmes_table_and_no_other",
+   "hand": "parameters",
+   "words": {"directory": "docs/runbooks/failover",
+             "prefix": "RB-",
+             "suffix": ".md",
+             "table": "docs/runbooks/failover/README.md",
+             "region": [{"after": "| Parameter | What it is | Kept |\n"}, {"before": "\n## "}]}}
 ]}

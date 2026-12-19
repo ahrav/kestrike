@@ -59,10 +59,12 @@ const DEPLOY: &str =
 const RECOVERY: &str = "a_committed_recovery_guide_gives_no_roll_and_no_publication_to_an_owner_with_no_capture_policy";
 const NAMED: &str =
     "a_committed_deploy_guide_reads_the_named_standby_behind_a_protected_row_from_a_waiting_entry";
+const PARAMETERS: &str =
+    "every_parameter_a_committed_runbook_names_stands_in_the_readmes_table_and_no_other";
 
 /// `READ` lists `(table, case, label, keys)` for each hand row read by [`words`], with `keys` the
 /// key set of the row's `words`.
-const READ: [(&str, &str, &str, &[&str]); 27] = [
+const READ: [(&str, &str, &str, &[&str]); 28] = [
     (
         "RB-activation",
         RETIRE,
@@ -241,6 +243,12 @@ const READ: [(&str, &str, &str, &[&str]); 27] = [
     ),
     ("runbooks", RECOVERY, "anchor", &["document", "anchor"]),
     ("runbooks", NAMED, "written", &["document", "in"]),
+    (
+        "runbooks",
+        PARAMETERS,
+        "parameters",
+        &["directory", "prefix", "suffix", "table", "region"],
+    ),
 ];
 
 /// `words` is the `words` of the hand row `label` of `case` in `tables/<name>.json`.
@@ -718,6 +726,67 @@ fn a_committed_runbook_cites_a_source_by_its_symbol_and_never_by_a_line_number()
     );
     cited.retain(|_, lines| !lines.is_empty());
     assert!(cited.is_empty(), "line citations: {cited:?}");
+}
+
+/// `parameters` collects runbook placeholders matching `\{[a-z][a-z0-9_]*\}` and skips matches
+/// immediately preceded by `$`.
+fn parameters(text: &str) -> BTreeSet<&str> {
+    let bytes = text.as_bytes();
+    let mut found = BTreeSet::new();
+    for (open, _) in text.match_indices('{') {
+        let name = &bytes[open + 1..];
+        let length = name
+            .iter()
+            .take_while(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || **byte == b'_')
+            .count();
+        let shell = open > 0 && bytes[open - 1] == b'$';
+        if !shell
+            && name.first().is_some_and(u8::is_ascii_lowercase)
+            && name.get(length) == Some(&b'}')
+        {
+            found.insert(&text[open..open + length + 2]);
+        }
+    }
+    found
+}
+
+#[test]
+fn every_parameter_a_committed_runbook_names_stands_in_the_readmes_table_and_no_other() {
+    assert_eq!(
+        parameters("`{a_1}` ${ctrl} {Not} {9x} { slot } {\"k\":1} {escalation_*} {open {b}"),
+        BTreeSet::from(["{a_1}", "{b}"])
+    );
+    let row = words("runbooks", PARAMETERS, "parameters");
+    let directory = string(at(&row, "directory"));
+    let (prefix, suffix) = (mark(at(&row, "prefix")), mark(at(&row, "suffix")));
+    let mut named = BTreeSet::new();
+    let mut runbooks = 0;
+    for name in listed(directory, suffix).unwrap_or_else(|failure| panic!("{failure}")) {
+        if name.starts_with(prefix) {
+            let text = read(&format!("{directory}/{name}"));
+            named.extend(parameters(&text).into_iter().map(str::to_owned));
+            runbooks += 1;
+        }
+    }
+    assert!(
+        runbooks > 0,
+        "{directory}: no runbook {prefix}*{suffix} is read"
+    );
+    let path = string(at(&row, "table"));
+    let table = region_text(&read(path), at(&row, "region"), path);
+    let tabled: BTreeSet<String> = table
+        .lines()
+        .filter_map(|line| line.strip_prefix("| "))
+        .filter_map(|cells| cells.split(" | ").next())
+        .flat_map(parameters)
+        .map(str::to_owned)
+        .collect();
+    let unlisted: Vec<&String> = named.difference(&tabled).collect();
+    let unnamed: Vec<&String> = tabled.difference(&named).collect();
+    assert!(
+        unlisted.is_empty() && unnamed.is_empty(),
+        "{path}: the first cells of the parameter table lack {unlisted:?} and list {unnamed:?}, which no runbook names"
+    );
 }
 
 #[test]
