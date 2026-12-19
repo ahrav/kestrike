@@ -116,7 +116,8 @@ compares each entry it is about to remove, in the store directory and among the 
 configuration and the key file by device and inode, and removes nothing where an entry is one of them under
 another name, as a hard link or a file system's second spelling gives one; a key file that does not stand at
 the reset has no numbers to compare, and for it the rule on the state directory's file system is the one
-protection. On a state
+protection. A configuration that no longer stands at its path at the reset is no such file: it stood there
+when the command read it, so it was moved since, and `reset` ends with status 1 and removes nothing. On a state
 directory that does not fold case, `reset` also removes the regular files whose
 names are an ASCII-case spelling of `authority` or a staged spelling of it (`.tmp` in any ASCII case, with a
 trailing period behind it among them), or that open with

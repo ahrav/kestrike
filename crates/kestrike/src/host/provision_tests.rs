@@ -635,6 +635,45 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
     assert_eq!(reset(&mut lock), Ok(0));
 }
 
+/// A reset refuses where the configuration no longer stands at its path. The loader read it there ahead of
+/// the admission, so a path that links nothing is a configuration moved since, and one moved under a local
+/// record's name is a file the reset would remove with no numbers to tell it by. The reset ends ahead of its
+/// first removal with a line that names the configuration, and the moved file, the store's entry and both
+/// directories stand byte for byte. With the configuration back at its path the reset removes the store's
+/// entry and a record of its own under that name, and the configuration stands. The key file never stood in
+/// this case, which a reset still passes.
+#[test]
+fn a_reset_refuses_where_the_configuration_no_longer_stands_at_its_path() {
+    let rig = Rig::new();
+    let (provision, _) = rig.provision();
+    let config = rig.files.path("owner.conf");
+    let store = rig.state.path("soak-store");
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    fs::write(store.join("watermark"), b"a record").unwrap();
+    let mut lock = rig.lock();
+    // The configuration is moved under a local record's name behind the admission.
+    let moved = rig.state.path("authority-refused-0a1b");
+    let text = fs::read(&config).unwrap();
+    fs::rename(&config, &moved).unwrap();
+    let before = rig.entries();
+    let ended = provision.reset(&mut lock);
+    let absent = io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(
+        ended,
+        Err(format!(
+            "the configuration cannot be read, and nothing is removed: {absent}"
+        ))
+    );
+    assert_eq!(rig.entries(), before, "nothing is removed");
+    assert_eq!(fs::read(&moved).unwrap(), text, "the moved configuration");
+    assert_eq!(fs::read(store.join("watermark")).unwrap(), b"a record");
+    fs::rename(&moved, &config).unwrap();
+    fs::write(&moved, b"a retained refusal").unwrap();
+    assert_eq!(provision.reset(&mut lock), Ok(2));
+    assert_eq!(fs::read(&config).unwrap(), text, "the configuration stands");
+    assert!(!fs::exists(&moved).unwrap(), "the record is removed");
+}
+
 /// ONLY-WHEN-ABSENT under the lock of the admitted state directory alone: under another directory's owner
 /// lock the provision ends ahead of its first write, and both hosts' directories stand as they stood.
 #[test]

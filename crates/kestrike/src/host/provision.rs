@@ -806,24 +806,32 @@ impl Provision {
     }
 
     /// The files a reset keeps, each held by a descriptor with its device and inode numbers as that
-    /// descriptor reads them and the words a refusal names it by: the configuration and the key file, each
-    /// where it stands, opened by its path with links followed, as a path the loader reads. The descriptor
+    /// descriptor reads them and the words a refusal names it by: the configuration, and the key file where
+    /// it stands, each opened by its path with links followed, as a path the loader reads. The descriptor
     /// names the file and reads none of it. It is held, and not only read, because a file system may give an
     /// inode number for the life of the in-core inode alone: while a descriptor holds the file the number is
     /// the same at every read, so an entry that is this file reads these numbers for as long as the caller
-    /// keeps the answer. A key file that does not stand has no numbers to compare an entry with.
+    /// keeps the answer. A key file that does not stand has no numbers to compare an entry with, and `init`
+    /// may not have written it yet, so the reset goes on without it. The configuration is no such file: the
+    /// loader read it at its path ahead of the admission, so a path that links nothing by now is a
+    /// configuration moved since, under a name the reset removes for all the numbers could tell, and the
+    /// reset refuses. That refusal sees a path that links nothing and no more: a configuration moved away
+    /// with another file placed at its path is held as that other file, since the admission keeps no
+    /// descriptor of the file the loader read.
     ///
     /// # Errors
     ///
-    /// As a line for the operator: a file that cannot be opened or read, other than as absent.
+    /// As a line for the operator: a configuration that cannot be opened or read, an absent one among them,
+    /// and a key file that cannot be opened or read other than as absent.
     fn kept(&self) -> Result<Vec<(std::fs::File, Identity, &'static str)>, String> {
         use std::os::unix::fs::OpenOptionsExt;
+        // Each file with whether a reset goes on where it does not stand.
         let files = [
-            (&self.config, "the configuration"),
-            (&self.keys, "the principal key file"),
+            (&self.config, "the configuration", false),
+            (&self.keys, "the principal key file", true),
         ];
         let mut kept = Vec::new();
-        for (path, what) in files {
+        for (path, what, optional) in files {
             let named = std::fs::OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_PATH)
@@ -834,7 +842,7 @@ impl Provision {
             });
             match held {
                 Ok(held) => kept.push(held),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) if optional && error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => {
                     return Err(format!(
                         "{what} cannot be read, and nothing is removed: {error}"
@@ -855,7 +863,8 @@ impl Provision {
     ///
     /// # Errors
     ///
-    /// The line of `Lock` or of `Store`, with nothing removed; a kept file that cannot be read; then the
+    /// The line of `Lock` or of `Store`, with nothing removed; a configuration that does not stand at its
+    /// path, or a kept file that cannot be read, with nothing removed; then the
     /// failures of [`emptied`].
     fn reset(&self, lock: &mut OwnerLock) -> Result<usize, String> {
         self.locked(lock).map_err(|other| other.to_string())?;
@@ -1158,7 +1167,8 @@ impl LabProvision {
     /// # Errors
     ///
     /// As the text its caller prints to its operator: another directory's lock, with nothing removed; another
-    /// store directory than the admitted one under the lock, with nothing removed; then
+    /// store directory than the admitted one under the lock, with nothing removed; a configuration that no
+    /// longer stands at its path, with nothing removed; then
     /// the failures of [`emptied`].
     pub fn reset(self, lock: &mut OwnerLock) -> Result<usize, String> {
         self.0.reset(lock)
