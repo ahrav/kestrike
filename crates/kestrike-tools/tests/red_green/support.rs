@@ -176,9 +176,9 @@ fn role() {
 ///
 /// # Safety
 ///
-/// `handed` is an open descriptor that no `File`, `OwnedFd` or other owner in this process holds, and
-/// `own` is this process's standard output or standard error, which the caller means to replace for
-/// the whole process.
+/// `handed` is an open descriptor above 2 that no `File`, `OwnedFd` or other owner in this process
+/// holds, and `own` is this process's standard output or standard error, which the caller means to
+/// replace for the whole process.
 pub unsafe fn restored(handed: i32, own: i32) {
     // SAFETY: `dup2` takes two integers, and the caller's contract covers both descriptors.
     let put = unsafe { libc::dup2(handed, own) };

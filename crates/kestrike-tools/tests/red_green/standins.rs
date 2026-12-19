@@ -104,9 +104,9 @@ pub fn recorder_exec() -> String {
 /// its own never reads as a test that failed.
 fn begun() -> (PathBuf, Vec<String>) {
     let state = PathBuf::from(std::env::var_os("FAKE_STATE").expect("the stand-in has its state"));
-    // SAFETY: each caller claimed the token of its start first, so the `sh` text that holds
-    // [`HANDED`] started this process and opened descriptor 4, which nothing else in the process
-    // owns, as the caller's standard error.
+    // SAFETY: each caller claimed the token of its start first, and the state read above stands, so
+    // a fixture's stand-in started this process: the `sh` text that holds [`HANDED`] opened
+    // descriptor 4, which nothing else in the process owns, as the caller's standard error.
     unsafe { restored(4, 2) };
     std::panic::set_hook(Box::new(|panic| {
         let _ = writeln!(io::stderr(), "{panic}");
@@ -571,23 +571,48 @@ fn the_recorder_acts_only_where_it_claims_its_token() {
 /// `guarded` holds the role `case` to its token. With the directory of starts empty the role returns,
 /// and behind a token of the shell's kind and no environment of a fixture it fails on the state it
 /// lacks: [`role_needs_its_token`] asserts both. With no token and a fixture's state named to it, the
-/// role returns as well and leaves that state as it stood.
+/// role returns as well and leaves each entry of that state as it stood, by name and by content.
 fn guarded(case: &str) {
     let lacks = "the stand-in has its state";
     role_needs_its_token(case, &[STANDIN_STARTS], STANDIN_STARTS, lacks);
     let fx = Fixture::new();
-    let listed = || {
+    let held = || {
         let entries = fs::read_dir(&fx.state).expect("the state lists");
-        let mut names: Vec<OsString> = entries
-            .map(|entry| entry.expect("an entry lists").file_name())
+        let mut files: Vec<(OsString, Vec<u8>)> = entries
+            .map(|entry| entry.expect("an entry lists"))
+            .map(|entry| {
+                let content = fs::read(entry.path()).expect("an entry of the state reads");
+                (entry.file_name(), content)
+            })
             .collect();
-        names.sort();
-        names
+        files.sort();
+        files
     };
-    let before = listed();
+    let before = held();
     let state = fx.state.to_str().expect("a scratch path is UTF-8");
     without_token_with(case, &[STANDIN_STARTS], &[("FAKE_STATE", state)]).passed();
-    assert_eq!(listed(), before, "the role acted on a state with no token");
+    assert!(held() == before, "the role acted on a state with no token");
+}
+
+/// `direct` starts the fixture's stand-in `program` with `words` in the fixture's repository, with
+/// the fixture's environment and `input` as its standard input, and returns its exit code, its
+/// standard output and its standard error.
+fn direct(
+    fx: &Fixture,
+    program: &str,
+    words: &[&str],
+    input: Stdio,
+) -> (Option<i32>, String, String) {
+    let ran = Command::new(fx.state.join(program))
+        .args(words)
+        .current_dir(&fx.repo)
+        .env_clear()
+        .envs(fx.env.iter().cloned())
+        .stdin(input)
+        .output()
+        .expect("the stand-in runs");
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (ran.status.code(), text(&ran.stdout), text(&ran.stderr))
 }
 
 /// A role that fails an expectation of its own, here a plan that is no object, ends with exit 1 and
@@ -597,22 +622,35 @@ fn guarded(case: &str) {
 fn a_role_that_fails_an_expectation_of_its_own_exits_1_and_prints_no_result_line() {
     let fx = Fixture::new();
     fx.plan("[]");
-    let ran = Command::new(fx.state.join("kestrike"))
-        .args(["--exact", "a::test"])
-        .current_dir(&fx.repo)
-        .env_clear()
-        .envs(fx.env.iter().cloned())
-        .stdin(Stdio::null())
-        .output()
-        .expect("the stand-in runs");
-    let (stdout, stderr) = (
-        String::from_utf8_lossy(&ran.stdout),
-        String::from_utf8_lossy(&ran.stderr),
-    );
-    let shown = format!("{}\n{stdout}{stderr}", ran.status);
-    assert_eq!(ran.status.code(), Some(1), "{shown}");
+    let (code, stdout, stderr) = direct(&fx, "kestrike", &["--exact", "a::test"], Stdio::null());
+    let shown = format!("exit {code:?}\n{stdout}{stderr}");
+    assert_eq!(code, Some(1), "{shown}");
     assert_eq!(stdout, "", "{shown}");
     assert!(stderr.contains("the plan is no JSON object"), "{shown}");
+}
+
+/// A build whose standard input cannot be read fails with exit 1 and adds no line to `builds.txt`.
+/// The cases that require an emptied lock file on a build's standard input rest on that: a read that
+/// took such a descriptor as empty would meet them.
+#[test]
+fn a_build_whose_standard_input_cannot_be_read_fails() {
+    let mut fx = Fixture::new();
+    let unreadable = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(fx.root.join("write-only"))
+        .expect("the file opens for writing alone");
+    let build_directory = fx.root.clone().into_os_string();
+    fx.env.push(("CARGO_TARGET_DIR".into(), build_directory));
+    let (code, stdout, stderr) = direct(&fx, "cargo", &["test", "--no-run"], unreadable.into());
+    let shown = format!("exit {code:?}\n{stdout}{stderr}");
+    assert_eq!(code, Some(1), "{shown}");
+    assert_eq!(stdout, "", "{shown}");
+    assert!(
+        stderr.contains("the build's standard input reads"),
+        "{shown}"
+    );
+    assert!(fx.builds().is_empty(), "{shown}");
 }
 
 /// The snapshot holds each file below the tree by its path and as text, `\r\n` and `\r` read as `\n`.
