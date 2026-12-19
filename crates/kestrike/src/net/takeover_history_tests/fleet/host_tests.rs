@@ -6209,7 +6209,7 @@ fn control_a_store_write_behind_the_reclaim_of_the_lost_host_s_attaches_fails_th
 /// reads unknown and never lost (LOST-NEEDS-TWO-CLASSES in `failover::zone_loop::evidence`), so the loop plans no
 /// end of H0's leftover attaches for the rest of the run. Up to that round the host loop stops a round at a time,
 /// at a horizon of the round it stands in.
-fn played_with_h0_listed_running(config: &Config, script: Vec<Episode>) -> Report {
+fn played_with_h0_listed_running(config: &Config, script: Vec<Episode>, lost: u64) -> Report {
     use crate::failover::zone_loop::evidence::InstanceState;
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
@@ -6218,12 +6218,12 @@ fn played_with_h0_listed_running(config: &Config, script: Vec<Episode>) -> Repor
     fleet.alarms.scripted = true;
     let _guards = super::guards(config);
     let played = fleet.play_script_with(draws, |fleet, live, slots| {
-        let h0 = fleet.hosts.iter().position(|host| host.host.get() == H0);
+        let h0 = fleet.hosts.iter().position(|host| host.host.get() == lost);
         let h0 = h0.expect("H0's member");
         let moved = |fleet: &Fleet<'_>| {
             (0..fleet.cells.len()).all(|at| {
                 let record = fleet.record_now(at);
-                record.owner.get() != H0 && record.standby.is_some_and(|host| host.get() != H0)
+                record.owner.get() != lost && record.standby.is_some_and(|host| host.get() != lost)
             })
         };
         let horizon = fleet.horizon;
@@ -6251,10 +6251,14 @@ fn played_with_h0_listed_running(config: &Config, script: Vec<Episode>) -> Repor
 fn a_store_write_behind_an_attach_of_a_down_host_that_the_loop_never_ends_fails_the_fixpoint_rule()
 {
     let script =
-        lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
+        lost_alone_then_crashes(5, the_replacement_names_a_checkpoint_under_a_standby, None);
     let config = Config::lost_alone(1).hostile(Plant::SettledWrite, 0);
-    let report = played_with_h0_listed_running(&config, script);
-    assert_eq!(reclaims_of_h0(&report), [0, 0, 0]);
+    let report = played_with_h0_listed_running(&config, script, H5);
+    assert_eq!(
+        reclaims_of(&report, H5),
+        [0, 0, 0],
+        "H5, the standby of s2 and s4, owns no shard: its loss brings no nomination and no fence, and the loop, which reads H5's listed instance running, never ends its leftover attaches"
+    );
     let fixpoint = "a settled zone's loop made a store write or a mutating call";
     let failed = Verdict::Fail(fixpoint, "1 writes, 0 calls".into());
     assert_eq!(hosts::expected(&report), failed, "{}", report.summary());
@@ -6269,10 +6273,14 @@ fn a_store_write_behind_an_attach_of_a_down_host_that_the_loop_never_ends_fails_
 fn control_a_loop_that_never_ends_a_down_host_s_attach_and_writes_nothing_meets_the_fixpoint_rule()
 {
     let script =
-        lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint_under_a_standby, None);
-    let report = played_with_h0_listed_running(&Config::lost_alone(1), script);
+        lost_alone_then_crashes(5, the_replacement_names_a_checkpoint_under_a_standby, None);
+    let report = played_with_h0_listed_running(&Config::lost_alone(1), script, H5);
     assert!(!report.planted);
-    assert_eq!(reclaims_of_h0(&report), [0, 0, 0]);
+    assert_eq!(
+        reclaims_of(&report, H5),
+        [0, 0, 0],
+        "H5, the standby of s2 and s4, owns no shard: its loss brings no nomination and no fence, and the loop, which reads H5's listed instance running, never ends its leftover attaches"
+    );
     for (name, verdict) in report.verdicts.named() {
         assert_eq!(verdict, &Verdict::Pass, "{name}");
     }
