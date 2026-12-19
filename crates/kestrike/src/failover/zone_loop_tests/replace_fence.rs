@@ -1034,7 +1034,12 @@ fn flip_tick() -> (Cell, Lost) {
     (cell, lost)
 }
 
-fn before_read(faults: &Faults, key: Key, skip: usize, then: Box<dyn FnOnce()>) {
+pub(in crate::failover::zone_loop::tests) fn before_read(
+    faults: &Faults,
+    key: Key,
+    skip: usize,
+    then: Box<dyn FnOnce()>,
+) {
     let again = faults.clone();
     let armed: Box<dyn FnOnce()> = match skip {
         0 => then,
@@ -1043,7 +1048,12 @@ fn before_read(faults: &Faults, key: Key, skip: usize, then: Box<dyn FnOnce()>) 
     faults.borrow_mut().before = Some((key, armed));
 }
 
-fn reads_of(faults: &Faults, store: Shared, key: Key, count: Rc<std::cell::Cell<usize>>) {
+pub(in crate::failover::zone_loop::tests) fn reads_of(
+    faults: &Faults,
+    store: Shared,
+    key: Key,
+    count: Rc<std::cell::Cell<usize>>,
+) {
     let again = faults.clone();
     let counted = Box::new(move || {
         let unflipped = store.0.borrow().flips.is_empty();
