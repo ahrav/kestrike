@@ -102,7 +102,9 @@
 //!   most. The responder drops a request that is no header alone, one whose sequence is zero or above the rows
 //!   of a run's five parts, and one whose object is empty or longer than [`STRIPE`] DATA datagrams. The
 //!   pinger takes a datagram only under its own word, its slot's sequence and object bytes and the kind its
-//!   slot awaits. A hit of a rate part is a held exchange, which its request says by its kind. The responder
+//!   slot awaits. A hit of a rate part is a held exchange, which its request says by its kind. Both ends of a
+//!   pair run one build of this module and no word of a datagram says which: a responder of a build that
+//!   knows no such kind drops the request, and the exchange ends as a row `lost`. The responder
 //!   sends a held exchange's DATA datagrams only while the ones it sent, less the greatest count a receipt
 //!   named, stand under [`WINDOW`]. The pinger owes a receipt from each receive that counted a DATA datagram
 //!   of a held exchange and did not end it, and sends it in its place of the sending order, with a batch its
