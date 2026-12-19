@@ -539,6 +539,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if asked.is_some() {
             self.asked.set(Sample::NONE);
         }
+        // The flag holds this call's refusals alone: the submit loop below ends at the first submit the device queue refuses as full.
+        self.queue_full = false;
         if self.closed || self.lost || !self.scratch.is_empty() {
             return 0;
         }
@@ -609,7 +611,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let mut submitted = 0;
         for cell in 0..self.metadata.commands.len() {
-            if submitted >= quota {
+            if submitted >= quota || self.queue_full {
                 break;
             }
             let staged = self.metadata.commands[cell]
@@ -757,6 +759,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     self.recovery_io.refund(bytes);
                 }
                 if busy(refusal) {
+                    self.queue_full |= super::tick::queue_full(refusal);
                     command.buffer = Some(buffer);
                     metadata.staged += 1;
                     return 0;

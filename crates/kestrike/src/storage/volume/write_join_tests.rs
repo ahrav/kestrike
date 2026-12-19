@@ -1356,6 +1356,16 @@ fn crowded<'s, 'a>(
     arena: &'a crate::storage::BufferArena<TestPlatform>,
     tick: TickConfig,
 ) -> Crowded<'s, 'a> {
+    crowded_with(storage, arena, tick, true)
+}
+
+/// [`crowded`] with its two open runs when `runs`, and with no open run otherwise.
+fn crowded_with<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a crate::storage::BufferArena<TestPlatform>,
+    tick: TickConfig,
+    runs: bool,
+) -> Crowded<'s, 'a> {
     use super::gate_fixture::{attach_reserving_ticked, bounds_of, limits, ticks};
     let layout = super::placement_tests::default_prefix_layout();
     let authority = crate::storage::ServingAuthority::fixture().laid_out(layout);
@@ -1383,10 +1393,16 @@ fn crowded<'s, 'a>(
         "premise: a unit read stages"
     );
     let sets = adjacent(storage, &mut volume, &[1, 1, 1]);
-    for index in [0, 2] {
-        assert_eq!(segment(&mut volume, arena, sets[index].1, index, 1), Ok(()));
+    if runs {
+        for index in [0, 2] {
+            assert_eq!(segment(&mut volume, arena, sets[index].1, index, 1), Ok(()));
+        }
     }
-    assert_eq!(volume.open_runs.len(), 2, "premise: two runs wait");
+    assert_eq!(
+        volume.open_runs.len(),
+        2 * usize::from(runs),
+        "premise: two runs wait, or none"
+    );
     control.tick(8);
     time.set(bounds_of(limits()).report_period() + 1);
     volume.authority_deadlines();
@@ -1493,6 +1509,79 @@ fn a_full_device_queue_at_the_flush_ends_the_ticks_submit_attempts() {
         assert!(progress.is_ready(), "set {index}: {progress:?}");
     }
     held_matches_census(&volume, "the terminals");
+}
+
+/// The device queue refuses the tick's periodic Report as full, behind the flush that submitted both runs. The tick attempts no further submit: the staged unit read and the reads wait, and the next tick submits the Report, the unit read and the read share's reads.
+#[test]
+fn a_full_device_queue_at_the_report_ends_the_ticks_submit_attempts() {
+    let storage = crowd_storage();
+    let arena = super::gate_fixture::arena_with(8, 8);
+    let (mut volume, control, registry, _sets) = crowded(&storage, &arena, TICK);
+    registry.borrow_mut().refuse = Some(RefusalReason::QueueFull);
+    let (before, refusals) = (
+        crowd_counts(&volume, &control, &registry),
+        registry.borrow().refusals,
+    );
+    let mut out = Vec::with_capacity(16);
+    let report = volume.poll_storage(0, &mut out);
+    assert_eq!(
+        registry.borrow().refusals - refusals,
+        1,
+        "premise: the device queue refused the Report once"
+    );
+    assert_eq!(
+        crowd_submits(&volume, &control, &registry, before),
+        (0, 0, 0, 2),
+        "behind the refused Report the tick submits no unit read and no read"
+    );
+    assert_eq!(report.submitted, 2, "{report:?}");
+    registry.borrow_mut().refuse = None;
+    let report = volume.poll_storage(0, &mut out);
+    assert_eq!(
+        crowd_submits(&volume, &control, &registry, before),
+        (1, 1, READ_SHARE as usize, 2),
+        "the next tick submits the Report, the unit read and the reads"
+    );
+    assert_eq!(report.submitted, 2 + READ_SHARE, "{report:?}");
+    held_matches_census(&volume, "the next tick");
+}
+
+/// The device queue refuses the tick's staged unit read as full, behind its accepted Report. The tick attempts no further submit: the reads wait, and the next tick submits the unit read and the read share's reads.
+#[test]
+fn a_full_device_queue_at_a_metadata_command_ends_the_ticks_submit_attempts() {
+    use super::volume_tests::{queue_full, refused};
+    let storage = crowd_storage();
+    let arena = super::gate_fixture::arena_with(8, 8);
+    let (mut volume, control, registry, _sets) = crowded_with(&storage, &arena, TICK, false);
+    control.refuse_next(queue_full());
+    let (before, refusals, unsent) = (
+        crowd_counts(&volume, &control, &registry),
+        refused(&control),
+        volume.report().metadata_refused,
+    );
+    let mut out = Vec::with_capacity(16);
+    let report = volume.poll_storage(0, &mut out);
+    assert_eq!(
+        (
+            refused(&control) - refusals,
+            volume.report().metadata_refused - unsent
+        ),
+        (1, 1),
+        "premise: the device queue refused the unit read once"
+    );
+    assert_eq!(
+        crowd_submits(&volume, &control, &registry, before),
+        (1, 0, 0, 0),
+        "behind the refused unit read the tick submits no read"
+    );
+    assert_eq!(report.submitted, 1, "{report:?}");
+    let report = volume.poll_storage(0, &mut out);
+    assert_eq!(
+        crowd_submits(&volume, &control, &registry, before),
+        (1, 1, READ_SHARE as usize, 0),
+        "the next tick submits the unit read and the reads"
+    );
+    assert_eq!(report.submitted, 1 + READ_SHARE, "{report:?}");
 }
 
 /// For segments longer than `write_join`, `write_at` samples the serving clock and returns `Err(Refusal::Closed)` at the window end even when the turn's earlier sample still admits the fill.

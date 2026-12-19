@@ -6,6 +6,7 @@
 //! The call preserves the output's capacity; the `volume` module's Tick bounds invariant states the stages that allocate and their per-tick work.
 //! The attach bootstrap folds root blocks into checksums outside that budget: the block of a root probe's terminal, the root positions of an atomic area's root area copy (`elsewhere` in `recovery::root`) and the RESET root the metadata step seals.
 //! After the terminals, the metadata step submits the bootstrap's staged command, also on a tick with no read and no terminal; reads take the rest of the submit burst.
+//! A submit that the device queue refuses as full ends the call's submits: behind a run the flush keeps, a Report, a reservation command of the gate or a metadata command refused so, the stages that follow submit nothing in that call.
 //! An unmapped terminal is counted stale and changes nothing.
 //!
 //! A tick at or past an operation's deadline ends it `TimedOut`, also when its command's terminal arrives in that tick, and cancels its current command and every command ahead it has outstanding while the table holds each pending with admission open or lost; an operation with nothing outstanding frees at once.
@@ -285,16 +286,26 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
         // Metadata submits share the burst ahead of reads, after every terminal of this tick applied.
         let burst = if full { 0 } else { self.tick.submit_burst };
+        self.queue_full = false;
         let reports = if full { 0 } else { self.authority_reports() };
-        let metadata = self.metadata_step(burst - reports);
+        // A Report or a metadata command that the device queue refuses as full ends the tick's submits, as a flush the queue refuses does: the metadata step and the reads behind it submit nothing in this call.
+        let mut refused = std::mem::take(&mut self.queue_full);
+        let quota = if refused { 0 } else { burst - reports };
+        let metadata = self.metadata_step(quota);
+        refused |= std::mem::take(&mut self.queue_full);
         self.observe_recorded_loss();
+        let reads = if refused {
+            0
+        } else {
+            burst - metadata - reports
+        };
         let (submitted, validated_bytes) = if spare(out) >= 2
             && self.reads.live() > 0
             && (taken || self.quiesced || metadata > 0 || self.has_step(now))
         {
             let (count, first) = (self.reads.len(), self.cursor);
             self.cursor = if first + 1 == count { 0 } else { first + 1 };
-            self.serve(now, first, stopped, burst - metadata - reports, out)
+            self.serve(now, first, stopped, reads, out)
         } else {
             (0, 0)
         };
@@ -811,6 +822,17 @@ pub(super) fn busy(refusal: Refusal) -> bool {
                 reason: RefusalReason::QueueFull,
                 ..
             })
+    )
+}
+
+/// Whether `refusal` is the device queue's own: the device holds as many outstanding commands as it can.
+pub(super) fn queue_full(refusal: Refusal) -> bool {
+    matches!(
+        refusal,
+        Refusal::Device(SubmitRefusal {
+            reason: RefusalReason::QueueFull,
+            ..
+        })
     )
 }
 

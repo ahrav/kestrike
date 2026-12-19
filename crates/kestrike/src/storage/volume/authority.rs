@@ -937,7 +937,13 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
         let submitted = self.table.submit_reservation(command(ordinal), ordinal);
         withdrawal.returned();
-        let token = submitted.map_err(Unsent::Refused)?;
+        let token = match submitted {
+            Ok(token) => token,
+            Err(refusal) => {
+                self.queue_full |= super::tick::queue_full(refusal);
+                return Err(Unsent::Refused(refusal));
+            }
+        };
         self.authority.ordinal = ordinal;
         Ok(token)
     }
