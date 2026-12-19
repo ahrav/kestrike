@@ -19,9 +19,12 @@
 //!   up through a descriptor of that directory as the key file's write stages it: the two
 //!   paths then name one file each for the writer and for every start, and a reset removes neither, while the
 //!   paths stay as they were admitted. The places are judged once, here: the admission holds the state
-//!   directory by a descriptor and the store directory by the identity it read of it, which a reset compares
-//!   with the directory under the store's name ahead of its first removal: where a store directory stood at
-//!   the admission, a reset that finds another one under the name removes nothing. The comparison reads the
+//!   directory and, where one stands, the store directory by a descriptor each, and a reset compares the
+//!   directory under the store's name with the held one ahead of its first removal: where a store directory
+//!   stood at the admission, a reset that finds another one under the name removes nothing. While the
+//!   descriptor stands, the admitted store directory's device and inode numbers are given to no other
+//!   directory, so one made under the name behind the admitted one's removal is another one, whatever
+//!   numbers a file system would hand out again. The comparison reads the
 //!   name once, and the removals open it again; a store directory made where none stood at the admission
 //!   passes it, and was judged against no place. A move of the configuration, of the key file's directory or
 //!   of the store directory between the comparison and the removals,
@@ -615,15 +618,16 @@ fn settled(
 }
 
 /// A provision whose places [`Provision::admitted`] accepted: the state directory they were admitted for, held
-/// by a descriptor from the admission on, with its identity as that descriptor read it; the identity of the
-/// store directory the places were judged against, `None` where none stood; the key file's path
+/// by a descriptor from the admission on, with its identity as that descriptor read it; the store directory
+/// the places were judged against, held by a descriptor from the admission on as well, `None` where none
+/// stood; the configuration's path; the key file's path
 /// and its bytes; and the configuration's
 /// clients and PUT grant, under which a key file that stands is loaded.
 #[derive(Debug)]
 struct Provision {
     held: HeldDirectory,
     state: Identity,
-    store: Option<Identity>,
+    store: Option<HeldDirectory>,
     config: PathBuf,
     keys: PathBuf,
     text: Vec<u8>,
@@ -679,18 +683,25 @@ impl Provision {
         let procs = host.proc_mounts().map_err(|_| Unplaced::Host)?;
         let canonical =
             private_canonical_outside_proc(&config.state, user, &procs).map_err(Unplaced::State)?;
-        // Both identities are read once, here. The admitted directory is held from here on: while the
-        // descriptor stands its device and inode numbers are given to no other directory, so the pair the
-        // lock is compared with names this directory alone, whatever is removed or made at its path. A store
-        // directory that is absent is no store yet; one that cannot be read refuses the configuration.
+        // Both directories are read once, here, and held from here on: while a descriptor stands, the device
+        // and inode numbers of its directory are given to no other, so the pair the lock is compared with
+        // names the admitted state directory alone, and the pair a reset compares the store's name with
+        // names the admitted store directory alone, whatever is removed or made at either path. The store
+        // directory is opened through the held state directory with no link followed. One that is absent
+        // is no store yet; an entry there that is no directory, or that cannot be opened or read, refuses
+        // the configuration.
         let unheld = |_| Unplaced::State(canonical.clone());
         let held = HeldDirectory::open(&canonical).map_err(unheld)?;
         let state = held.metadata().map_err(unheld)?;
         let state = (state.dev(), state.ino());
         let named = canonical.join(STORE_DIR);
-        let store = match identity(&named) {
-            Ok(store) => Some(store),
+        let stored = match held.subdirectory(OsStr::new(STORE_DIR)) {
+            Ok(stored) => Some(stored),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => return Err(Unplaced::State(named)),
+        };
+        let store = match stored.as_ref().map(HeldDirectory::metadata).transpose() {
+            Ok(store) => store.map(|store| (store.dev(), store.ino())),
             Err(_) => return Err(Unplaced::State(named)),
         };
         // The key file's staging name, which the key file's write removes first, beside the key file.
@@ -742,7 +753,7 @@ impl Provision {
         Ok(Self {
             held,
             state,
-            store,
+            store: stored,
             config: path.to_path_buf(),
             keys: config.keys.clone(),
             text,
@@ -783,10 +794,13 @@ impl Provision {
         }
     }
 
-    /// Whether the store directory a reset under `lock` empties is the one the places were admitted against,
-    /// by the identity the admission read: the entry under the store's name in the directory `lock` holds,
-    /// read with no link followed. A store directory that took the name since, and one that another view of
-    /// the state directory shows under it, is another directory, whose entries no place was judged against.
+    /// Whether the store directory a reset under `lock` empties is the one the places were admitted against:
+    /// the entry under the store's name in the directory `lock` holds, read with no link followed, against
+    /// the store directory the provision holds from its admission, by the device and inode numbers the held
+    /// descriptor reads now. While that descriptor stands the pair is given to no other directory, so a
+    /// store directory made under the name behind the admitted one's removal is another directory, whatever
+    /// numbers a file system would hand out again, and so is one that took the name since and one that
+    /// another view of the state directory shows under it: no place was judged against its entries.
     /// Where no store stood at the admission no place could stand in one then, and a store directory made
     /// since passes with no place judged against it; where none stands now a reset removes nothing of one.
     /// The look reads the name once: the removals open it again, so a store directory exchanged between
@@ -794,13 +808,15 @@ impl Provision {
     ///
     /// # Errors
     ///
-    /// `Store` for another directory under the store's name and for an entry there that cannot be read.
+    /// `Store` for another directory under the store's name, for an entry there that cannot be read and for
+    /// a held store directory that cannot be read.
     fn stored(&self, lock: &OwnerLock) -> Result<(), Unprovisioned> {
-        let named = lock.directory().link_metadata(OsStr::new(STORE_DIR));
-        match (self.store, named) {
-            (None, _) => Ok(()),
-            (Some(_), Err(error)) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            (Some(admitted), Ok(named)) if (named.dev(), named.ino()) == admitted => Ok(()),
+        let Some(admitted) = &self.store else {
+            return Ok(());
+        };
+        match lock.directory().link_metadata(OsStr::new(STORE_DIR)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Ok(named) if admitted.is(&named).is_ok_and(|same| same) => Ok(()),
             _ => Err(Unprovisioned::Store),
         }
     }
@@ -1146,8 +1162,9 @@ impl LabProvision {
     /// the admission, so the reset removes neither the configuration nor its key file while the paths stay as
     /// they were admitted (PLACES-BEFORE-LOCK). The places are judged once, at the admission: the state
     /// directory is held to the lock, through the descriptor the provision holds of it, and the store
-    /// directory to the identity the admission read of it: where a store directory stood at the admission,
-    /// a reset that finds another one under the store's name removes nothing. The store directory is
+    /// directory, where one stood at the admission, to the descriptor the provision holds of it from then on:
+    /// a reset that finds another directory under the store's name, one made there behind the admitted
+    /// one's removal among them, removes nothing. The store directory is
     /// resolved by its name under the lock, once for that comparison and again by the removals, and the
     /// key file's directory by its path; a store directory made where none stood at the admission was judged
     /// against no place. Whatever was judged, the reset compares each entry it is about to remove, of the

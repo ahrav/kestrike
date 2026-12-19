@@ -545,6 +545,49 @@ fn a_reset_refuses_a_store_directory_that_took_the_name_behind_the_admission() {
     assert_eq!(provision.stored(&lock), Ok(()));
 }
 
+/// The same under a store directory made at the store's name behind the admitted one's removal: the
+/// provision holds the admitted store directory from its admission on, as it holds the state directory, so
+/// that directory's device and inode numbers are given to no later one, and the reset ends ahead of its
+/// first removal with the store's line and the new directory's file standing. A file system that hands a
+/// removed directory's numbers to the next one would otherwise pass the new store directory for the admitted
+/// one; the case holds the provision to the descriptor itself, whichever file system it runs on.
+#[test]
+fn a_store_directory_made_behind_the_admitted_one_s_removal_is_another_directory() {
+    let rig = Rig::new();
+    let store = rig.state.path("soak-store");
+    let private = || {
+        let mut private = fs::DirBuilder::new();
+        private.mode(0o700);
+        private
+    };
+    private().create(&store).unwrap();
+    let admitted = identity(&store).unwrap();
+    let (provision, _) = rig.provision();
+    fs::remove_dir(&store).unwrap();
+    // The removed directory is still the one the provision holds, and no path names it.
+    let held = (provision.store.as_ref())
+        .expect("the provision holds the admitted store directory")
+        .metadata()
+        .unwrap();
+    assert_eq!(((held.dev(), held.ino()), held.nlink()), (admitted, 0));
+    private().create(&store).unwrap();
+    fs::write(store.join("watermark"), b"kept").unwrap();
+    let mut lock = rig.lock();
+    let before = rig.entries();
+    assert_eq!(provision.stored(&lock), Err(Unprovisioned::Store));
+    assert_eq!(
+        provision.reset(&mut lock),
+        Err(Unprovisioned::Store.to_string())
+    );
+    assert_eq!(rig.entries(), before, "nothing is removed");
+    assert_eq!(fs::read(store.join("watermark")).unwrap(), b"kept");
+    assert_ne!(
+        identity(&store).unwrap(),
+        admitted,
+        "the held directory keeps its numbers"
+    );
+}
+
 /// A reset removes no entry that is the key file or the configuration under another name. A hard link stands
 /// in for a second name a file system gives a file: a local record that is the key file's own file, and an
 /// entry of a store directory made behind an admission that read none that is the key file's, or the
