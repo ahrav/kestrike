@@ -3482,7 +3482,7 @@ fn a_relayed_row_of_the_kind_stands_beside_one_entry_of_its_phase_that_counts_a_
             assert_eq!(read(&lean, exit, change), (1, None), "exit {exit}: {what}");
         }
     }
-    // At exit 0 a printed capture arm is held to its two spans by an earlier rule; at exit 1 this rule alone holds its relayed rows to them.
+    // At exit 0 a printed capture arm is held to its two spans by an earlier rule; at exit 1 the rule on the list of an arm's spans refuses each of these four ahead of this rule, which reads a capture arm's relayed rows beside the same two entries.
     let capture_spans: [(&str, Change); 4] = [
         ("no capture steady entry", &|record: &mut Value| {
             removed(record, "capture", 0)

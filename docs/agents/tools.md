@@ -3195,7 +3195,7 @@ with a stand-in Git that prints the version and hands every other command to the
 file's bytes, the refusal ahead of the overlay's first write of a start tree with an entry at the
 module's path, a link above it or a linked file of test modules, over a worktree the case made and
 prepared, the start tree's making with
-no hook run and with no file under the caller's home read, the tool's reads of a stale index entry with
+no hook run and with no configuration and no attributes file under the caller's home read, the tool's reads of a stale index entry with
 no hook run and no index of the checkout written, the reader of the compiler's line and the
 reader of the executable's line over tables, each refusal of the build and of the staged file with no
 staged file left, and the publication over a name that stands. The cases need `git`, `cp`, `sh`, `env`,

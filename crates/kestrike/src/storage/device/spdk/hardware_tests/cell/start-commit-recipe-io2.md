@@ -148,7 +148,10 @@ in this file or beside it.
   it reads no configuration and no attributes file of the system's or under the caller's home: an
   attributes file under the
   caller's home would otherwise convert tracked files of the start tree at its checkout, and the tool's
-  checks would read the tree through the same conversion. Git reads `GIT_CONFIG_GLOBAL` from its release
+  checks would read the tree through the same conversion. Those files hold Git's `safe.directory`
+  exceptions as well, which the tool's Git therefore does not read: the tool runs as the user that owns
+  the checkout, since Git refuses a checkout that it reads as another user's, and the tool then refuses
+  the launcher's top level as no checkout's root. Git reads `GIT_CONFIG_GLOBAL` from its release
   2.32 on and a configuration value of the environment from 2.31 on. So behind its refusals of the
   caller's variables and ahead of its first read of the repository the tool reads the release of the Git
   it starts, by `git version` in the children's environment, and refuses one older than 2.32 and one
