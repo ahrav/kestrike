@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -74,7 +75,7 @@ impl Start {
         );
         let made = Removed::new("start");
         let place = made.0.join(name);
-        fs::create_dir(&place).expect("the named directory is made");
+        crate::paths::tests::private_dir(&place).expect("the named directory is made");
         let own = Own::of(&place);
         expect_child(&place);
         command.env(variable, &place);
@@ -136,10 +137,14 @@ pub(crate) fn role_needs_its_token(case: &str, variables: &[&str], token: &str, 
 pub(super) struct Removed(pub(super) PathBuf);
 
 impl Removed {
+    /// `new` makes the directory and then sets its mode to 0700, which restores the owner bits a
+    /// umask took from the mode of its making.
     pub(super) fn new(label: &str) -> Self {
         let parent = crate::scratch_support::scratch_root();
         let prefix = format!("kestrike-tools-restart-{label}-");
-        Self(make_temp_dir(&prefix, parent).expect("the directory is made"))
+        let made = make_temp_dir(&prefix, parent).expect("the directory is made");
+        fs::set_permissions(&made, fs::Permissions::from_mode(0o700)).expect("the mode is set");
+        Self(made)
     }
 
     fn entries(&self) -> Vec<String> {
