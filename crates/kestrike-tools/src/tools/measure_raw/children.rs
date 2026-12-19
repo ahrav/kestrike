@@ -590,4 +590,4 @@ pub(super) fn ended(
 
 #[cfg(test)]
 #[path = "children_tests.rs"]
-mod tests;
+pub(super) mod tests;

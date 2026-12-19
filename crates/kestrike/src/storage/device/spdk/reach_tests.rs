@@ -3201,9 +3201,29 @@ unsafe impl Disk for Recording<'_> {
         self.0.lost()
     }
 
+    fn loss_word(&self) -> Option<crate::storage::LossWord> {
+        self.0.loss_word()
+    }
+
     fn attach_facts(&self) -> Option<&crate::storage::AttachFacts> {
         self.0.attach_facts()
     }
+}
+
+#[test]
+fn the_recording_wrapper_forwards_its_scripted_driver_s_loss_and_word() {
+    let mut made = 0;
+    crate::storage::device::loss_pairing::reports::<Recording<'_>>(|| {
+        SCRIPT.take();
+        made += 1;
+        let address = format!("scripted:recording-loss-pairing-{made}");
+        let disk = SpdkDisk::<Scripted>::scripted(&address, super::disk_tests::limits(4));
+        crate::storage::device::loss_pairing::Subject::new(
+            Recording(disk),
+            |disk| super::disk_tests::refuse_submit_as_gone(&mut disk.0),
+            |disk| disk.quiesce(),
+        )
+    });
 }
 
 type Cold<'s, 'a, 'l> =

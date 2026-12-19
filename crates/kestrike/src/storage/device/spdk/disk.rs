@@ -33,7 +33,7 @@ use super::super::identify::IDENTIFY_LEN;
 use super::super::identify::{
     AttachFacts, AttachedIdentity, BlockWrite, IdentifyRaw, IdentifySnapshot, TransferLimits,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 use super::super::pool::Buffer;
 use super::super::reservation::{ReservationCommand, ReservationLimits, check_report_identity};
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
@@ -59,7 +59,7 @@ use crate::native::{
 };
 
 /// The canary's token, outside the command table's token space.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 const CANARY: CommandToken = CommandToken::from_raw(u64::MAX);
 
 /// Controller addresses a driver in this process attached. SPDK hands a
@@ -122,7 +122,9 @@ pub enum SpdkAttachError {
     ReservationLimits,
     /// The lock's directory holds no well-formed mappings file.
     Mappings,
-    /// The mappings file was written on another instance or during another boot, or the host's IDs are unreadable.
+    /// The mappings file was written on another instance or during another boot, or the host shows no instance and
+    /// boot to hold it to: an ID's file cannot be read, a mount covers its lookup, or the thread's mount table
+    /// cannot be read or checked.
     Stale,
     /// An earlier attach in this process connected to the recorded address.
     AlreadyAttached,
@@ -187,7 +189,7 @@ pub enum HostIdFailure {
 }
 
 /// Why the startup canary failed; serve nothing after it.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CanaryError {
     /// The registration is not the one that leased this device, has not
@@ -721,7 +723,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         Self::connect_locked(host, lock, registration, config, read, claimed).map(Inspected::new)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn attach_without_authority(
         host: &Host,
         lock: &'l OwnerLock,
@@ -737,8 +739,19 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
 
     /// `connect_locked` connects the controller that the locked mappings file records. With
     /// `Checked::Mapped`, the caller supplies the mapped device entry its admission checked. If the device entry of
-    /// this second read differs from that entry in any field, `connect_locked` returns `AdmissionError::Binding`
-    /// before taking the device lock or connecting, so the check and the connect use one device entry.
+    /// this second read differs from that entry in any field, `connect_locked` returns
+    /// `SpdkAttachError::Authority(AdmissionError::Binding)` before taking the device lock or connecting, so the
+    /// check and the connect use one device entry. Between the file's read and that comparison stand two refusals,
+    /// in this order: `Stale`, as the next paragraph states it, for a file that names another instance or boot and
+    /// for a host that shows no pair, and `SpdkAttachError::Identity(IdentityPart::Record)` for a file that holds
+    /// no device entry.
+    ///
+    /// `connect_locked` holds the file to the running host by the instance and boot the binder stamps
+    /// (`Host::shown_instance_and_boot`). Ahead of the device lock it takes and of the connect, it returns `Stale`
+    /// where the file names another instance or boot and where the host shows no such pair: an ID's file cannot be
+    /// read, a mount covers its lookup, or the thread's mount table cannot be read or checked. With `Checked::Read`
+    /// the comparison with the caller's earlier read stands ahead of that: a file whose instance, boot or device
+    /// entry differs from it returns `SpdkAttachError::Authority(AdmissionError::Binding)`.
     fn connect_locked(
         host: &Host,
         lock: &'l OwnerLock,
@@ -766,7 +779,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
-        let (instance, boot) = host.instance_and_boot().ok_or(SpdkAttachError::Stale)?;
+        let (instance, boot) = host
+            .shown_instance_and_boot()
+            .ok_or(SpdkAttachError::Stale)?;
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| SpdkAttachError::Stale)?;
@@ -916,7 +931,7 @@ enum Checked<'a> {
         boot: &'a str,
         nvme: &'a NvmeBinding,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     Unchecked(Pair),
 }
 
@@ -925,7 +940,7 @@ impl Checked<'_> {
         match self {
             Self::Mapped(authority) => Some(authority.pair()),
             Self::Read { .. } => None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "measure"))]
             Self::Unchecked(own) => Some(own),
         }
     }
@@ -1710,7 +1725,7 @@ impl<N: Native> SpdkDisk<'_, N> {
     ///
     /// [`CanaryError`]. On `Timeout` the device may still write the buffer,
     /// so the driver keeps it for the rest of the process and turns gone.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub fn canary<'b>(
         &mut self,
         registration: &ArenaRegistration<'_>,

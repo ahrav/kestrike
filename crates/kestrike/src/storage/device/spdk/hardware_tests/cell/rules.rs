@@ -190,6 +190,10 @@ impl Opening {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the cases alone answer `Other`")
+)]
 pub(crate) enum Answer {
     Hit(Hit),
     Miss,
@@ -290,10 +294,12 @@ pub(crate) struct Peer<'c> {
 
 /// `Cell` is the name of one of the two cells of a takeover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct Cell<'c>(pub(crate) &'c str);
 
 /// `Tenure` is one cell's open at the exclusion: the cell and its open record's `session`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct Tenure<'c> {
     pub(crate) cell: Cell<'c>,
     pub(crate) session: u64,
@@ -301,6 +307,7 @@ pub(crate) struct Tenure<'c> {
 
 /// One `Takeover` serves cases from either cell. `former` and `successor` identify the tenures at exclusion. `last_seq` records the former ledger's last sequence number at exclusion, and `replies` records the former owner's subsequent reply outcomes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct Takeover<'t> {
     pub(crate) former: Tenure<'t>,
     pub(crate) successor: Tenure<'t>,
@@ -308,12 +315,14 @@ pub(crate) struct Takeover<'t> {
     pub(crate) replies: &'t [(Op, Outcome)],
 }
 
+#[cfg(test)]
 impl<'t> Takeover<'t> {
     /// `boundary` returns the boundary for the case whose own cell is `cell`.
     ///
     /// # Errors
     ///
     /// `boundary` returns `Err` if both tenures name one cell or neither tenure names `cell`.
+    #[cfg(test)]
     pub(crate) fn boundary(&self, cell: Cell<'_>) -> Result<Boundary<'t>, String> {
         if self.former.cell == self.successor.cell {
             return Err("the takeover names one cell as its former and its successor".to_owned());
@@ -364,14 +373,17 @@ impl Boundary<'_> {
 
     fn produced(&self) -> bool {
         (self.replies.iter()).all(|(op, outcome)| match outcome {
-            Outcome::Hit | Outcome::Miss => *op == Op::Get,
+            Outcome::Hit | Outcome::Miss | Outcome::Mismatched => *op == Op::Get,
             Outcome::Acked => *op != Op::Get,
             Outcome::Refused | Outcome::Error => true,
         })
     }
 
+    /// `late` classifies the former owner's replies by reply timing: an `Acked`, `Hit`, or `Mismatched` reply counts as late if it arrives after exclusion.
     pub(crate) fn late(&self) -> bool {
-        (self.replies.iter()).any(|(_, outcome)| matches!(outcome, Outcome::Acked | Outcome::Hit))
+        (self.replies.iter()).any(|(_, outcome)| {
+            matches!(outcome, Outcome::Acked | Outcome::Hit | Outcome::Mismatched)
+        })
     }
 }
 
@@ -382,7 +394,7 @@ pub(crate) enum Six {
     Peer,
     /// Rule 6 requires a takeover boundary to judge the former owner's acts.
     BoundaryAbsent,
-    /// After the boundary, the former ledger records a line, or the former owner acknowledges an operation or returns a hit for `Op::Get`.
+    /// After the boundary, the former ledger records a line, or the former owner acknowledges an operation or ends an `Op::Get` as a hit or a mismatched read.
     Late,
     /// Rule 6 requires former line sessions below the successor's open session, successor line sessions above the former's open session and every former line's session, and hits answered by the successor's cell alone.
     Sessions,
@@ -432,6 +444,7 @@ fn refills(ledger: &Ledger, written: usize) -> bool {
         .all(|line| line.op == Op::Fill && last.get(&line.key) == Some(&(Op::Fill, line.version)))
 }
 
+#[cfg(test)]
 pub(crate) fn follows(pattern: &Pattern, ledger: &Ledger) -> bool {
     refills(ledger, matched(pattern, ledger).0)
 }
@@ -440,10 +453,12 @@ pub(crate) fn unwritten(pattern: &Pattern, ledger: &Ledger) -> Option<Act> {
     matched(pattern, ledger).1.next()
 }
 
+#[cfg(test)]
 pub(crate) fn unjudged(pattern: &Pattern, ledger: &Ledger) -> Option<u64> {
     unwritten(pattern, ledger).map(|act| act.key)
 }
 
+#[cfg(test)]
 pub(crate) fn filled(ledger: &Ledger, key: u64) -> Option<u64> {
     (ledger.last(key)).and_then(|line| (line.op == Op::Fill).then_some(line.version))
 }
@@ -752,10 +767,12 @@ impl Case<'_> {
     /// # Errors
     ///
     /// `successor` propagates errors from `admissible` before evaluating rule 6.
+    #[cfg(test)]
     pub(crate) fn successor(&self) -> Result<Result<(), Six>, String> {
         Ok(self.judged()?.rule_6())
     }
 
+    #[cfg(test)]
     pub(crate) fn verdict(&self) -> Result<Option<&'static str>, String> {
         self.verdict_under(Arm::Event)
     }

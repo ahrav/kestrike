@@ -45,7 +45,10 @@
 //!   the boot, and each bound device's identity, geometry and original
 //!   driver and override, and names its one format; the binder and the
 //!   owner refuse a file naming any other. The owner refuses a file from another
-//!   instance or boot and re-identifies the device before any payload I/O.
+//!   instance or boot and re-identifies the device before any payload I/O. Its
+//!   admission, its restart authority, its fresh records and its storage
+//!   connect hold the file to the host's instance and boot as the binder
+//!   stamps them (`Host::shown_instance_and_boot`).
 //! - The dataplane ENI is the one secondary interface the configured ENI ID
 //!   names in the instance metadata, which lists exactly one IPv4 address
 //!   for it, inside its subnet and on its device. Its permanent MAC names
@@ -233,7 +236,7 @@ mod expected_identity_tests;
 mod fake_disk;
 #[cfg(test)]
 mod fault_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) mod fixture;
 #[cfg(test)]
 mod fixture_tests;
@@ -386,7 +389,7 @@ pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record};
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub(crate) use tool::{Word, raw};
