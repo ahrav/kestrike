@@ -1143,6 +1143,7 @@ struct Tape {
     cap: u64,
     burst: u64,
     seed: u64,
+    large_per_mille: Option<u64>,
     late: Late,
 }
 
@@ -1240,7 +1241,15 @@ fn late_tape(tape: Tape) -> Seen {
     let rows: Vec<Row> = (0..rate * steady_s)
         .map(|at| {
             let offset_us = Some(at * 1_000_000 / rate);
-            let drawn = (draws.next_u64() >> 8) % loaded;
+            let mut drawn = (draws.next_u64() >> 8) % loaded;
+            if let Some(share) = tape.large_per_mille {
+                let large = (draws.next_u64() >> 8) % 1000 < share;
+                let class = match large {
+                    true => 2,
+                    false => [0, 1, 3][((draws.next_u64() >> 8) % 3) as usize],
+                };
+                drawn = (drawn - drawn % 4 + class).min(loaded - 1);
+            }
             let fresh =
                 fresh_every > 0 && loaded < population && at % fresh_every == fresh_every - 1;
             let key = match fresh {
@@ -1378,6 +1387,9 @@ fn outside_probe_runs_a_tape_over_a_disk_that_answers_late() {
         cap: number("OUTSIDE_PROBE_CAP", 0),
         burst: number("OUTSIDE_PROBE_BURST", 1),
         seed: number("OUTSIDE_LATE_SEED", SEED),
+        large_per_mille: std::env::var("OUTSIDE_LATE_LARGE_PER_MILLE")
+            .ok()
+            .and_then(|text| text.parse().ok()),
         late,
     });
     let ms = |values: &mut [u64], share| quantile(values, share) / 1e3;
@@ -1438,6 +1450,7 @@ fn stuck(stuck_reads: u64, stuck_writes: u64, unloaded: u64) -> Seen {
         cap: 0,
         burst: 1,
         seed: SEED,
+        large_per_mille: None,
         late: Late {
             slow_pct: 100,
             stuck: [stuck_reads, stuck_writes],
