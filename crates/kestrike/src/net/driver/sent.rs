@@ -38,6 +38,11 @@ impl Sent {
         }
     }
 
+    /// Whether the index holds no entry: no sent invalidate is pending.
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     /// The entries whose sent invalidate asks `asked`, in the order of their numbers.
     pub(super) fn asking<'a>(
         &'a self,
@@ -49,11 +54,13 @@ impl Sent {
             .take_while(move |&held| asked_at(operations, held) == asked)
     }
 
-    /// Adds `entry`, whose operation became a pending sent invalidate and stands in no place of the index.
+    /// Adds `entry`, whose operation became a pending sent invalidate; an entry the index holds already keeps its one place.
     pub(super) fn insert(&mut self, operations: &Records<Operation>, entry: u32) {
         let place = (asked_at(operations, entry), entry);
         let at = (self.entries).partition_point(|&held| (asked_at(operations, held), held) < place);
-        self.entries.insert(at, entry);
+        if self.entries.get(at) != Some(&entry) {
+            self.entries.insert(at, entry);
+        }
     }
 
     /// Takes out `entry`, whose invalidate ended and whose operation still stands in the table; an entry the index does not hold changes nothing.

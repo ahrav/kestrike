@@ -286,24 +286,25 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         // One the engine has no room for keeps its place; an entry whose operation no longer waits leaves the queue. An invalidate keeps its place unoffered while a sent invalidate of its key and interval is pending, one this pass sent among them, so each such invalidate leaves behind the ending of the one before it. It keeps its place unoffered as well behind an INVALIDATE of this pass that the transport refused or failed: the engine seals each INVALIDATE it offers and spends a send sequence on it, and a transport that took none takes none behind it before a later turn.
         let mut refused = false;
         self.waiting.retain(|&at| {
-            let live = |at| self.operations.get(at, self.operations.generation_of(at)?);
-            let asked = live(at)
-                .filter(|new| new.unsent())
-                .and_then(Operation::asked);
-            let deferred = asked.is_some_and(|asked| {
-                refused || (self.sent.asking(&self.operations, asked)).next().is_some()
-            });
-            if deferred {
-                return true;
+            // Only an invalidate is held back, and only while a sent one is pending or this pass was refused one: a pass with neither reads no operation ahead of its offer.
+            if refused || !self.sent.is_empty() {
+                let live = |at| self.operations.get(at, self.operations.generation_of(at)?);
+                let asked = live(at)
+                    .filter(|new| new.unsent())
+                    .and_then(Operation::asked);
+                let deferred = asked.is_some_and(|asked| {
+                    refused || (self.sent.asking(&self.operations, asked)).next().is_some()
+                });
+                if deferred {
+                    return true;
+                }
             }
             // Whether this offer sent the entry's INVALIDATE, which then joins the index, and whether it left it unsent.
             let (mut joins, mut stays) = (false, false);
             let waits = (self.operations.slot_mut(at)).is_some_and(|(_, operation)| {
-                let sent = operation.invalidation().is_some();
                 let (waits, shown) = operation.offer(&mut self.client, self.limits, turn);
                 stays = operation.unsent();
-                unsent |= stays;
-                joins = !sent && operation.invalidation().is_some();
+                joins = operation.invalidation().is_some();
                 if let Some(shown) = shown {
                     opened |= signal(
                         &self.bounds,
@@ -315,6 +316,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 }
                 waits
             });
+            unsent |= stays;
             if joins {
                 self.sent.insert(&self.operations, at);
             }
