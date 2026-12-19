@@ -474,6 +474,9 @@
   target that owns the shard is no such evidence. Neither is the kind `lineage`, nor the gate's release of the
   action, which rests on that reading (condition 6): two writes give it at `E + 2` (Action). For what an exit
   that read `exited` under this handoff's operation id shows, read the sentence above on how the owner left.
+  One reading of this step does name the write: where the Deviation below reads a takeover from the target's
+  entry, service at `E + 1` or the kind `takeover` at the record's tenure, this step's record names the
+  takeover's write, as the gate's grade reads that entry (`took_over` in `failover/rollout/grade.rs`).
 
   Four readings of the target's entry end the grade before these conditions are read, and halt the gate while the
   action stands unreleased (`took_over` and `unhealthy` in `failover/rollout/grade.rs`, `Gate::action_halt` in
