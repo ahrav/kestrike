@@ -133,6 +133,30 @@ fn the_plan_s_reader_takes_the_one_text_of_a_plan_inside_its_bounds() {
     }
     let unended = PLAN.trim_end();
     assert_eq!(Plan::read(unended), Err(other.to_owned()));
+    // A text out of its bounds in two lines is refused for the earlier one, in the order of the
+    // plan's lines: a digest out of its form is named behind every value ahead of it.
+    for (from, to, refusal) in [
+        (
+            "run case",
+            "run Case",
+            "run is not 1 to 64 bytes of lower-case letters, digits and hyphens".to_owned(),
+        ),
+        (
+            "64 123",
+            "0 123",
+            outside("object_bytes", "1 to 4294967296"),
+        ),
+        (
+            "saturation_s 1",
+            "saturation_s 0",
+            outside("saturation_s", "1 to 86400"),
+        ),
+    ] {
+        let text = PLAN
+            .replacen(from, to, 1)
+            .replacen(digest, &digest[..63], 1);
+        assert_eq!(Plan::read(&text), Err(refusal), "{to} and 63 digits");
+    }
 }
 
 #[test]
@@ -275,6 +299,12 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
     let named = format!(
         "line 1: the header names the workload digest {another}, and the plan names {digest}"
     );
+    // And one with its last digit changed: the two digests are compared whole.
+    let last = if digest.ends_with('0') { "1" } else { "0" };
+    let ending = format!("{}{last}", &digest[..63]);
+    let named_ending = format!(
+        "line 1: the header names the workload digest {ending}, and the plan names {digest}"
+    );
     // The header's digest is held ahead of the sections: a tape of another workload that also
     // holds a load row out of its section's form is refused for its digest.
     let both = written(digest, &another).replacen("[null,\"fill\",1,", "[0,\"fill\",1,", 1);
@@ -284,6 +314,11 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
             "another workload digest than the plan's",
             written(digest, &another),
             named.as_str(),
+        ),
+        (
+            "another workload digest in its last digit alone",
+            written(digest, &ending),
+            named_ending.as_str(),
         ),
         (
             "another workload digest and a load row with a number as its offset",

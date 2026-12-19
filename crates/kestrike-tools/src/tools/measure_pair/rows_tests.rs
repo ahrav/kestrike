@@ -375,11 +375,18 @@ fn printed(out: &str, line: &str) -> bool {
 /// flight, 1, and the most, 2, since each GET starts at the stamp at which the one before it
 /// ends. The rows hold every record size and each ended as a hit, so the bound by record size
 /// passes the phase and its width alone withholds the line. The mean counts a row of every
-/// outcome: with one of the 125 GETs ended in an error the record still states 1.
+/// outcome: with one of the 125 GETs ended in an error the record still states 1. That file
+/// breaks the bound by record size as well, one GET of its size ended otherwise among fewer
+/// than a thousand, and the row gives that bound's note alone, with none for its width. A row
+/// counts in flight from its start and not from its intended send: with each of the 125 GETs
+/// intended at the phase's begin, where the times from the intended sends to the ends would
+/// be a mean of 63, the note and the record still state 1.
 ///
 /// A saturation of 95 turns of four GETs of 10,000 microseconds holds 3,800,000 microseconds
 /// in flight over the second, a mean at the bound: its line stands. With one GET ended a
-/// microsecond sooner the mean stands under the bound, and the row gives its note.
+/// microsecond sooner the mean stands under the bound, and the row gives its note. A mean is
+/// written to its thousandths with each zero among them: 305 such GETs hold 3,050,000
+/// microseconds in flight, and the note and the record state 3.05.
 ///
 /// The load is held the same way. The fixture's fills hold 2,680 microseconds in flight; closed
 /// at 1,000 microseconds in place of its last fill's end, the phase holds a mean of 2.68, and
@@ -429,7 +436,19 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
         assert_eq!(held(&record, &[name, hits.1]), expected, "{name}");
     }
     let failed = errored(&serial, rows(&serial, hits.1).start + 5);
-    let (_, record) = recorded(&desk, &failed, "failed.json");
+    let (ended, record) = recorded(&desk, &failed, "failed.json");
+    assert_eq!(held(&record, &["in_flight_mean", hits.1]), "1.0");
+    let by_size = left_out(&failed, hits.0, hits.1, "\"hit\"");
+    assert_eq!(ended.err, [uncounted(&failed), by_size]);
+    let place = rows(&serial, hits.1);
+    let begin = number(&serial[place.start], 1);
+    let mut early = serial.clone();
+    for line in &mut early[place] {
+        *line = with(line, 0, begin);
+    }
+    let (ended, record) = recorded(&desk, &early, "early.json");
+    assert_eq!(ended.err, [uncounted(&early), under("1.0")]);
+    assert!(!ended.out.contains(hits.0), "{}", ended.out);
     assert_eq!(held(&record, &["in_flight_mean", hits.1]), "1.0");
 
     let bound = resaturated(&base, 380, |j| (j / 4 * 10_000, (j / 4 + 1) * 10_000));
@@ -445,6 +464,10 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
     assert_eq!(ended.code, 0, "{:?}", ended.err);
     assert_eq!(ended.err, [uncounted(&short), under("3.799")]);
     assert!(!ended.out.contains(hits.0), "{}", ended.out);
+    let padded = resaturated(&base, 305, |j| (j / 4 * 10_000, (j / 4 + 1) * 10_000));
+    let (ended, record) = recorded(&desk, &padded, "padded.json");
+    assert_eq!(ended.err, [uncounted(&padded), under("3.05")]);
+    assert_eq!(held(&record, &["in_flight_mean", hits.1]), "3.05");
 
     let closing = rows(&base, "load").end;
     let mut idle = base.clone();
@@ -621,8 +644,10 @@ fn each_throughput_line_holds_its_phase_s_body_bytes_over_its_span() {
 /// 1,000 of them hold, so the row gives its note; a saturation phase of one GET holds no
 /// request of three record sizes of positive weight, and the row gives its note with no
 /// request ended otherwise; and one load fill refused is above one in a thousand of its
-/// record size's fills, so `fill-throughput` gives its note. In each of the three files the
-/// first note counts the rows of every phase that count for no measure.
+/// record size's fills, so `fill-throughput` gives its note. Each of the three files gives two
+/// notes and no third: the first counts the rows of every phase that count for no measure and
+/// the second is the row's. The phase of one GET stands under its width as well and gives the
+/// bound's note alone.
 ///
 /// Under weights that draw the large object once in 3,000,001, no key of the population is of
 /// that record size: neither phase starts a request of it, and both rows give their notes.
@@ -683,9 +708,8 @@ fn a_throughput_row_gives_a_note_past_its_bound_by_record_size() {
     ] {
         let ended = desk.lines(&lines, &[]);
         assert_eq!(ended.code, 0, "{what}: {:?}", ended.err);
-        assert_eq!(ended.err[0], uncounted(&lines), "{what}");
         let note = left_out(&lines, out.0, out.1, expected);
-        assert!(ended.err.contains(&note), "{what}: {note}\n{:?}", ended.err);
+        assert_eq!(ended.err, [uncounted(&lines), note], "{what}");
         assert!(!named(&ended.out, out.0), "{what}: {}", ended.out);
         let line = rate_line(&lines, stands.0, stands.1);
         assert!(printed(&ended.out, &line), "{what}: {}", ended.out);

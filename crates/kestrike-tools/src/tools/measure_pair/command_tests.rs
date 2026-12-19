@@ -632,7 +632,8 @@ fn table(sorted: &[u64]) -> String {
 
 /// `--record` creates one JSON object with the run's counts, its table by object size, its lag,
 /// its closed-loop rates, its counts in flight, each closed-loop phase's mean in flight and the
-/// header's word on the driver's build, changes no line and no note, and refuses an
+/// header's word on the driver's build, its members in the order the record's module states,
+/// changes no line and no note, and refuses an
 /// entry that stands at its path. The hit gate's record states its slots and its byte comparison,
 /// counts each row under its header's source, and counts a GET in flight from its admission,
 /// where the fixture's GETs that wait for a slot make the count from first attempts larger. A
@@ -693,6 +694,32 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
     ] {
         assert_eq!(held(&record, path), expected, "{path:?}");
     }
+    // The members stand in the order the record's module states: a driver's file's three last
+    // stand behind `in_flight`, the most in flight, the mean and the header's word on the build.
+    let Value::Object(members) = &record else {
+        panic!("{record:?} is no object");
+    };
+    let keys: Vec<String> = members.iter().map(|(key, _)| key.to_string()).collect();
+    let ordered = [
+        "form",
+        "workload_sha256",
+        "samples_sha256",
+        "run",
+        "members",
+        "seed",
+        "zero_unix_us",
+        "outcomes",
+        "owners",
+        "sizes",
+        "expected",
+        "lag_us",
+        "rates",
+        "in_flight",
+        "in_flight_most",
+        "in_flight_mean",
+        "debug_assertions",
+    ];
+    assert_eq!(keys, ordered, "the record's members in their order");
 
     let again = desk.lines(&driver, &words);
     assert_eq!((again.code, again.out.as_str()), (1, ""));
