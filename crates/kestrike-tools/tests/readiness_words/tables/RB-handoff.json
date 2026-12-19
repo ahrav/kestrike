@@ -378,7 +378,8 @@
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "2", "field": "Deviation"}],
    "in": ["`Refused` with `spacing`: the gate admitted another action on the owner host, released or not, less than `{wave_spacing_us}` ago; wait out the rest and send again.",
-          "Where the store input read whole and the list shows no move, or the deciding tick's store input cannot be read, the cause is not shown: record that and name no cause from the list alone. Where that tick's store input read whole and the list shows no move, prove step 1 again and send again. Where that tick's store input cannot be read, send again only once a later tick's store input reads whole and the list shows no move, behind a new proof of step 1; while either read shows a blocker, the wait above for that blocker applies."],
+          "Where the store input read whole and the list shows no move, or the deciding tick's store input cannot be read, the cause is not shown: record that and name no cause from the list alone. Where that tick's store input read whole and the list shows no move, prove step 1 again and send again. Where that tick's store input cannot be read, send again only once a later tick's store input reads whole and the list shows no move, behind a new proof of step 1; while either read shows a blocker, the wait above for that blocker applies.",
+          "In both cases the list counts only where it is read from a gate that has rebuilt: a gate ahead of its first rebuild holds none of the controller's standing moves (`Gate::rebuild` in `failover/rollout/gate.rs`), so its empty list shows no end of a move and counts as unread."],
    "out": ["or the deciding tick's store input cannot be read, the cause is not shown: record that, name no cause from the list alone, prove step 1 again and send again"]},
   {"case": "a_committed_handoff_resends_behind_a_read_or_the_spacing_bound_and_edits_no_record_on_a_timer",
    "document": "docs/runbooks/failover/RB-handoff.md",
@@ -435,7 +436,7 @@
   {"case": "a_committed_handoff_records_each_submission_before_its_decision_and_keeps_the_lock_while_one_is_unaccounted_for",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [{"after": "pub fn rebuild("}, {"before": "\n    }\n"}],
-   "count": {"self.actions = actions;": 1, "self.rebuilt = true;": 1}},
+   "count": {"self.actions = actions;": 1, "self.rebuilt = true;": 1, "self.moves.insert(host, Move::lapsed(id));": 1}},
   {"case": "a_committed_handoff_resends_behind_a_read_or_the_spacing_bound_and_edits_no_record_on_a_timer",
    "document": "crates/kestrike/src/failover/rollout/gate.rs",
    "region": [{"after": "fn handoff("}, {"before": "\n    }\n"}],
@@ -443,5 +444,13 @@
   {"case": "a_committed_handoff_resends_behind_a_read_or_the_spacing_bound_and_edits_no_record_on_a_timer",
    "document": "crates/kestrike/src/failover/zone_loop/actuate.rs",
    "region": [{"after": "fn admits("}, {"before": "\n    }\n"}],
-   "count": {"let elapsed = now_us.checked_sub(surveyed_us).ok_or(Discard::Rewound)?;": 1, "if elapsed >= self.bounds.config().tick_us {": 1}}
+   "count": {"let elapsed = now_us.checked_sub(surveyed_us).ok_or(Discard::Rewound)?;": 1, "if elapsed >= self.bounds.config().tick_us {": 1}},
+  {"case": "a_committed_handoff_resends_behind_a_read_or_the_spacing_bound_and_edits_no_record_on_a_timer",
+   "document": "crates/kestrike/src/failover/rollout/gate.rs",
+   "region": [{"after": "pub fn new(bounds: Bounds) -> Self {"}, {"before": "\n    }\n"}],
+   "count": {"moves: BTreeMap::new(),": 1, "actions: Vec::new(),": 1, "rebuilt: false,": 1}},
+  {"case": "a_committed_handoff_resends_behind_a_read_or_the_spacing_bound_and_edits_no_record_on_a_timer",
+   "document": "crates/kestrike/src/failover/rollout/gate.rs",
+   "region": [{"after": "pub fn succeeding("}, {"before": "\n    }\n"}],
+   "count": {"..Self::new(bounds)": 1}}
 ]}

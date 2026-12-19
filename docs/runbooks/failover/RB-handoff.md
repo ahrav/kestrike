@@ -162,6 +162,9 @@
   read whole and the list shows no move, prove step 1 again and send again. Where that tick's store input cannot
   be read, send again only once a later tick's store input reads whole and the list shows no move, behind a new
   proof of step 1; while either read shows a blocker, the wait above for that blocker applies.
+  In both cases the list counts only where it is read from a gate that has rebuilt: a gate ahead of its first
+  rebuild holds none of the controller's standing moves (`Gate::rebuild` in `failover/rollout/gate.rs`), so its
+  empty list shows no end of a move and counts as unread.
   `Refused` with `inventory`: a fresh report of the owner host or of the target lists a volume of a shard
   the directory omits whose `entries.volume_state` reads neither `retired` nor `deleted`, an unread state
   included (`Gate::check`), so the gate cannot read that shard's pair; or the report the loop holds of any zone
