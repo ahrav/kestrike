@@ -16,7 +16,7 @@ mod signals;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 pub use layout::{MIN_HEIGHT, MIN_WIDTH};
@@ -89,19 +89,33 @@ fn body_rect(body: Body) -> Rect {
 }
 
 fn tiny(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
-    let (critical, warnings) = app.derived().map_or((0, 0), |d| (d.critical, d.warnings));
     let worst = app.derived().and_then(|d| d.signals.first());
     let style = worst.map_or(t.success, |signal| t.severity(signal.severity));
-    let mut lines = vec![
-        Line::from(format!(
-            "{} {critical} critical · {} {warnings} warning",
-            marker(Severity::Critical),
-            marker(Severity::Warning)
-        ))
-        .style(style),
-    ];
+    let mut lines = match app.derived() {
+        Some(d) => vec![
+            Line::from(format!(
+                "{} {} critical · {} {} warning",
+                marker(Severity::Critical),
+                d.critical,
+                marker(Severity::Warning),
+                d.warnings
+            ))
+            .style(style),
+        ],
+        None => vec![Line::from("waiting for the first snapshot")],
+    };
     if let Some(signal) = worst {
         lines.push(Line::from(clip(&signal.title, usize::from(area.width) * 2)).style(style));
+    }
+    let mut feed = Vec::new();
+    for span in header::feed(app, t) {
+        if !feed.is_empty() {
+            feed.push(Span::styled(" · ", t.muted));
+        }
+        feed.push(span);
+    }
+    if !feed.is_empty() {
+        lines.push(Line::from(feed));
     }
     let quits = if app.searching() {
         "a search is open; ctrl-c quits"

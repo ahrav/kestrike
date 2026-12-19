@@ -5,7 +5,9 @@ use ratatui::layout::{Constraint, Rect};
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap};
 
-use super::panes::{SELECTED, bound, fill, selection, table_rows, window_note};
+use super::panes::{
+    SELECTED, bound, cut_rows, fill, rows, rows_of, selection, table_rows, window_note,
+};
 use crate::state::{App, Derived, Tab};
 use crate::tui::theme::Theme;
 
@@ -93,36 +95,44 @@ pub(super) fn signals(
                 ))
                 .style(t.muted),
                 Line::from(""),
-                Line::from(signal.detail.clone()),
             ];
-            if !signal.subjects.is_empty() {
-                lines.push(Line::from(""));
-                lines.push(
-                    Line::from(format!("subjects ({}):", signal.subjects.len())).style(t.heading),
-                );
-                let total = signal.subjects.len();
-                let blocks = signal
-                    .subjects
-                    .iter()
-                    .map(|subject| vec![Line::from(format!("  {subject}"))]);
-                let shown = fill(&mut lines, blocks, total, height, width);
-                if shown < total {
+            let notice = "more in `campaign-monitor check --json`";
+            let head = rows_of(&lines, width);
+            let whole = Line::from(signal.detail.clone());
+            let room = height.saturating_sub(head + 1);
+            // The subjects block needs a blank row, its heading, and a row
+            // for one subject or for the count of those it leaves out.
+            let subjects = if signal.subjects.is_empty() { 0 } else { 3 };
+            if room > 0 && head + rows(&whole, width) + subjects > height {
+                lines.push(Line::from(cut_rows(&signal.detail, room, width)));
+                lines.push(Line::from(notice).style(t.muted));
+                Text::from(lines)
+            } else {
+                lines.push(whole);
+                if !signal.subjects.is_empty() {
+                    lines.push(Line::from(""));
                     lines.push(
-                        Line::from(format!(
-                            "  {} more; `campaign-monitor check --json` lists all",
-                            total - shown
-                        ))
-                        .style(t.muted),
+                        Line::from(format!("subjects ({}):", signal.subjects.len()))
+                            .style(t.heading),
                     );
+                    let total = signal.subjects.len();
+                    let blocks = signal
+                        .subjects
+                        .iter()
+                        .map(|subject| vec![Line::from(format!("  {subject}"))]);
+                    let shown = fill(&mut lines, blocks, total, height, width);
+                    if shown < total {
+                        lines.push(
+                            Line::from(format!(
+                                "  {} more; `campaign-monitor check --json` lists all",
+                                total - shown
+                            ))
+                            .style(t.muted),
+                        );
+                    }
                 }
+                Text::from(bound(lines, height, width, notice, t))
             }
-            Text::from(bound(
-                lines,
-                height,
-                width,
-                "more in `campaign-monitor check --json`",
-                t,
-            ))
         }
         None => Text::from("no signals"),
     };

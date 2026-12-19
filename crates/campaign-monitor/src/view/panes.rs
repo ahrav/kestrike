@@ -7,7 +7,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::state::App;
-use crate::tui::text::{clip_left, fit, width};
+use crate::tui::text::{clip, clip_left, fit, width};
 use crate::tui::theme::Theme;
 
 /// Marks the selected row of a table, so the selection shows without
@@ -93,6 +93,29 @@ pub(super) fn fill(
         shown += 1;
     }
     shown
+}
+
+/// `cut_rows` returns `text` whole when it fits in `room` word-wrapped rows
+/// of `width` columns, and otherwise the longest leading part that fits,
+/// ending in `…`. With `room` at 0 it returns an empty string.
+pub(super) fn cut_rows(text: &str, room: usize, width: usize) -> String {
+    let fits = |text: &str| rows(&Line::from(text.to_owned()), width) <= room;
+    if room == 0 {
+        return String::new();
+    }
+    if fits(text) {
+        return text.to_owned();
+    }
+    // Word wrapping can leave cells unused at row ends, so a prefix clipped
+    // to `room * width` columns can still exceed `room` rows.
+    let mut columns = room.saturating_mul(width);
+    loop {
+        let cut = clip(text, columns);
+        if columns <= 1 || fits(&cut) {
+            return cut;
+        }
+        columns -= 1;
+    }
 }
 
 /// `lines` kept within `height` rows of `width` columns. When they take

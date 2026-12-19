@@ -40,6 +40,26 @@ fn cause(app: &App) -> Option<&str> {
     Some(error.strip_prefix(&command).unwrap_or(error))
 }
 
+pub(super) fn feed(app: &App, t: &Theme) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    if let Some((age, stale)) = app.age(std::time::Instant::now()) {
+        let (style, note) = if stale {
+            (t.error, " STALE")
+        } else {
+            (t.text, "")
+        };
+        spans.push(Span::styled(
+            format!("snapshot {} old{note}", age_text(age)),
+            style,
+        ));
+    }
+    if app.paused {
+        let held = if app.holding() { " newer held" } else { "" };
+        spans.push(Span::styled(format!("PAUSED{held}"), t.warning));
+    }
+    spans
+}
+
 /// The summary bar in `room` columns, and whether it shows the fetch
 /// error.
 pub(super) fn summary(app: &App, t: &Theme, room: usize) -> (Line<'static>, bool) {
@@ -56,21 +76,7 @@ pub(super) fn summary(app: &App, t: &Theme, room: usize) -> (Line<'static>, bool
         kept.push(count(Severity::Critical, d.critical, "critical"));
         kept.push(count(Severity::Warning, d.warnings, "warning"));
     }
-    if let Some((age, stale)) = app.age(std::time::Instant::now()) {
-        let (style, note) = if stale {
-            (t.error, " STALE")
-        } else {
-            (t.text, "")
-        };
-        kept.push(Span::styled(
-            format!("snapshot {} old{note}", age_text(age)),
-            style,
-        ));
-    }
-    if app.paused {
-        let held = if app.holding() { " newer held" } else { "" };
-        kept.push(Span::styled(format!("PAUSED{held}"), t.warning));
-    }
+    kept.extend(feed(app, t));
     let mut optional: Vec<(Span<'static>, bool)> = Vec::new();
     if let Some(d) = app.derived() {
         let state = |state: JobState| d.totals.by_state.get(&state).copied().unwrap_or(0);

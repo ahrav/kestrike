@@ -62,7 +62,11 @@ pub fn layout(area: Rect, app: &App) -> Option<Areas> {
             let (list, detail) = findings(body, d.snapshot.failure_groups.len());
             Body::Split { list, detail }
         }
-        (Some(_), Tab::Signals | Tab::Jobs) => {
+        (Some(d), Tab::Signals) => {
+            let (list, detail) = signals(body, d.signals.len());
+            Body::Split { list, detail }
+        }
+        (Some(_), Tab::Jobs) => {
             let [list, detail] =
                 Layout::vertical([Constraint::Percentage(55), Constraint::Percentage(45)])
                     .areas(body);
@@ -116,6 +120,20 @@ pub fn overview(area: Rect, labels: usize) -> OverviewAreas {
         outcomes,
         signals,
     }
+}
+
+/// The table requests two border rows, one header row, and one row per
+/// signal. It caps its request at 55% of the pane height, then applies a
+/// four-row minimum.
+pub fn signals(area: Rect, signals: usize) -> (Rect, Rect) {
+    let listed = u16::try_from(signals).unwrap_or(u16::MAX).saturating_add(3);
+    let most = u16::try_from(u32::from(area.height) * 55 / 100).unwrap_or(u16::MAX);
+    let [table, detail] = Layout::vertical([
+        Constraint::Length(listed.min(most).max(4)),
+        Constraint::Min(4),
+    ])
+    .areas(area);
+    (table, detail)
 }
 
 /// The group table wants its borders, header and a row per one of `groups`,

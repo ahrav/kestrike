@@ -1494,3 +1494,68 @@ fn a_frame_at_ten_to_the_fifth_jobs_costs_at_most_ten_times_the_visible_window()
         );
     }
 }
+
+/// A signal detail that wraps past the detail pane keeps its leading rows
+/// and the pane ends with the notice; a pane with room for the whole
+/// detail lists the subjects below it.
+#[test]
+fn the_signals_detail_keeps_the_leading_rows_of_a_detail_longer_than_its_pane() {
+    let state = format!("/{}", "long-state-directory/".repeat(6));
+    let mut extra = findings();
+    extra["state"] = json!(state);
+    let mut app = app(vec![job(0, "get", "violation")], extra);
+    app.tab = Tab::Signals;
+    let row = app
+        .signals()
+        .iter()
+        .position(|signal| signal.detail.contains("campaign triage"))
+        .unwrap();
+    app.selections[Tab::Signals.index()] = row;
+    let lead: String = app.signals()[row].detail.chars().take(40).collect();
+    let shown = screen(&app, 80, 24);
+    let detail = &shown[shown.find(" detail ").unwrap()..];
+    assert!(detail.contains(&lead), "{detail}");
+    assert!(detail.contains('…'), "the cut is marked: {detail}");
+    assert!(
+        detail.contains("more in `campaign-monitor check --json`"),
+        "{detail}"
+    );
+    let shown = screen(&app, 160, 24);
+    let detail = &shown[shown.find(" detail ").unwrap()..];
+    assert!(detail.contains(&lead), "{detail}");
+    assert!(detail.contains("--evidence <path>`."), "{detail}");
+    assert!(detail.contains("subjects (1):"), "{detail}");
+}
+
+/// The Signals list takes a row per signal up to 55% of the body, so a
+/// short list leaves its rows to the detail.
+#[test]
+fn the_signals_list_leaves_its_unused_rows_to_the_detail() {
+    let body = ratatui::layout::Rect::new(0, 3, 80, 20);
+    let (list, detail) = layout::signals(body, 1);
+    assert_eq!((list.height, detail.height), (4, 16));
+    let (list, detail) = layout::signals(body, 40);
+    assert_eq!((list.height, detail.height), (11, 9));
+    assert_eq!(list.y + list.height, detail.y);
+}
+
+/// Below the minimum size the view says that no snapshot has arrived
+/// instead of counting zero signals, and it marks a stale and a paused
+/// watch.
+#[test]
+fn the_view_below_the_minimum_size_marks_a_waiting_a_stale_and_a_paused_watch() {
+    let waiting = Monitor::new();
+    let shown = screen(&waiting, 80, 11);
+    assert!(shown.contains("waiting for the first snapshot"), "{shown}");
+    assert!(!shown.contains("0 critical"), "{shown}");
+    let mut app = app(vec![job(0, "get", "pass")], json!({}));
+    let shown = screen(&app, 80, 11);
+    assert!(shown.contains("old") && !shown.contains("STALE"), "{shown}");
+    app.fetched_at = std::time::Instant::now().checked_sub(Duration::from_secs(400));
+    assert!(screen(&app, 80, 11).contains("STALE"));
+    crate::state::tests::key(
+        &mut app,
+        ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Char('p')),
+    );
+    assert!(screen(&app, 80, 11).contains("PAUSED"));
+}
