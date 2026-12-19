@@ -1164,8 +1164,10 @@ fn a_second_store_value_over_a_directory_is_refused_while_the_first_lives() {
     fs::rename(&state, &moved).unwrap();
     let renamed = (second(&moved), taken(&moved));
     fs::rename(&moved, &state).unwrap();
+    let kept = first._locked.0.try_clone().unwrap();
     drop(first);
     let behind = [second(&state), over(held)];
+    drop(kept);
     remove(&state);
     let [(other_open, wanted), (same_hold, _)] = beside;
     assert_eq!(
@@ -1173,7 +1175,8 @@ fn a_second_store_value_over_a_directory_is_refused_while_the_first_lives() {
         (wanted.clone(), wanted, renamed.1, [None, None]),
         "a second store value over the directory, while the first lives: through another open, through a clone \
          of the first value's hold, and under the directory's new name; and behind the first value's drop, \
-         through an open and through the hold"
+         through an open and through the hold, while a duplicate of the lock's descriptor stays open, so \
+         the drop's own release frees the lock"
     );
 }
 
@@ -1204,15 +1207,17 @@ fn a_store_value_in_another_process_is_refused_while_this_process_holds_the_dire
     };
     let first = LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
     let beside = child();
+    let kept = first._locked.0.try_clone().unwrap();
     drop(first);
     let behind = child();
+    drop(kept);
     remove(&state);
     let reports = |built: &str| vec![exact_child::entered(ID), built.to_owned()];
     assert_eq!(
         (beside, behind),
         (reports("refused"), reports("built")),
         "the child's construction over the directory while this process holds a store value over it, and \
-         behind that value's drop"
+         behind that value's drop, while this process keeps a duplicate of the lock's descriptor open"
     );
 }
 
