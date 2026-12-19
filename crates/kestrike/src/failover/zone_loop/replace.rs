@@ -1231,6 +1231,36 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    /// SHARD-BARRIER for shards omitted from the tick's `Step::Replace` set, as under an operator's or a zone host's
+    /// hold. `fence_sighted` checks survey attachments and fresh sightings for the displaced volume against the fence
+    /// witness.
+    pub(super) fn unplanned_barriers(
+        &mut self,
+        gate: &StandbyGate,
+        tick: &Tick<'_>,
+        steps: &[crate::failover::zone_loop::plan::Step],
+    ) {
+        use crate::failover::zone_loop::plan::Step;
+        let planned = |shard: Shard| {
+            (steps.iter())
+                .any(|step| matches!(step, Step::Replace { shard: at, .. } if *at == shard))
+        };
+        let shards: Vec<Shard> = (tick.ordered.iter())
+            .map(|view| view.shard)
+            .filter(|&shard| !planned(shard))
+            .collect();
+        for shard in shards {
+            let Some(held) = records(tick.view, shard) else {
+                continue;
+            };
+            let Some(witness) = self.fence_sighted(tick, shard, held) else {
+                continue;
+            };
+            let overdue = self.fence_past(tick, shard);
+            let _ = self.bar(gate, &witness, overdue);
+        }
+    }
+
     fn bar(
         &mut self,
         gate: &StandbyGate,

@@ -177,6 +177,28 @@ fn shard_commits(cell: &Cell) -> usize {
 }
 
 #[test]
+fn a_relisting_under_an_operator_hold_writes_the_barrier_ahead_of_a_parked_flip() {
+    let (mut cell, lost) = flip_tick();
+    park(&cell, Key::Shard(shard(1)));
+    let parked = turn(&mut cell);
+    assert_eq!(verdict(&parked), Some(Verdict::Wait(Reason::Unknown)));
+    let mut held = cell.fixture.listing.clone().unwrap();
+    held.version += 1;
+    held.zone_hold = true;
+    cell.fixture.listing = Some(held);
+    let owner = instance(lost.owner.get());
+    cell.fixture.world.attach(lost.active, owner);
+    let barred = turn(&mut cell);
+    assert_eq!(verdict(&barred), None, "the hold schedules no Replace step");
+    assert_eq!(
+        cell.store().release(),
+        [Written::NotCommitted(Refusal::Condition)],
+        "the parked flip commits behind the relisting under the hold"
+    );
+    assert!(!flipped(&cell, &lost));
+}
+
+#[test]
 fn a_parked_flip_commit_meets_the_relisting_s_barrier_and_the_shard_flips_behind_two_new_listings()
 {
     let (mut cell, lost) = flip_tick();

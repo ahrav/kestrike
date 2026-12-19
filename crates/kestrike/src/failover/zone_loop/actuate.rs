@@ -1007,6 +1007,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced,
             });
         }
+        // `unplanned_barriers` handles SHARD-BARRIER for shards outside the tick's `Step::Replace` set, including
+        // shards under a hold.
+        self.unplanned_barriers(gate, &tick, steps);
         // After the steps, `ZoneLoop::leftovers` uses the remaining calls to detach a retired displaced volume's
         // attachments.
         self.leftovers(gate, &mut tick, &mut budget, effects);
