@@ -2777,3 +2777,77 @@ fn an_arm_relays_ids_of_its_owed_list_alone_but_the_arm_none_with_no_targets_fil
         );
     }
 }
+
+/// The stand-in judge's line of a measure of the kind that no arm owes.
+const P90: &str =
+    r#"MEASURE {"target": "made.hit-latency-p90", "value": 0.420, "low": 0.410, "high": 0.430}"#;
+
+/// At every exit each id an arm states as relayed is the kind's word, a dot and a name of lower-case letters, digits and hyphens, and no id stands twice in its arm's list: the form the cell's `relayed` holds a judge's lines to ahead of the relay. The count of the record's lines follows each changed list, so each refused record is one that the count alone would take: the arm "none" with one of its ids twice, with an id of another kind, with an upper-case letter in a name, with an empty name and with no dot, and the capture arm with one of its owed ids twice. The arm "none" of a run with no targets file stays free of the owed list: a run whose judge also printed the kind's `hit-latency-p90`, which no arm owes, reads `ok` with that id in the list.
+#[test]
+fn an_arm_s_relayed_ids_are_ids_of_measures_of_the_kind_and_none_stands_twice() {
+    let source = include_str!("judged.rs");
+    let usage = "Exit 1 as well, at every exit, for an arm that relays a target that is not the\nkind's word, a dot and a name of lower-case letters, digits and hyphens, or that relays one target twice: the\nmeasure case takes a judge's lines only where each names a measure of the kind and no name stands twice.";
+    assert_eq!(source.matches(usage).count(), 1, "the usage text");
+
+    let dir = holding();
+    let state = dir.path();
+    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let cut = (0, Some((json!(false), json!("judged:cut"))));
+    assert_eq!(changed(state, &|_| {}), ok, "the whole record");
+    let relayed = |exit: u64, arm: &'static str, id: &'static str| {
+        changed(state, &|record| {
+            if exit != 0 {
+                record["exit"] = exit.into();
+                record["undelivered"] = "BrokenPipe".into();
+            }
+            let ids = record["arms"][arm]["targets"].as_array_mut().unwrap();
+            ids.push(id.into());
+        })
+    };
+    let beside = relayed(0, "none", "made.origin-load");
+    assert_eq!(beside, ok, "a further id of the kind, once");
+    for (arm, id, what) in [
+        ("none", "made.hit-throughput", "one of its ids twice"),
+        ("none", "made.refill-time", "a recovery line's id twice"),
+        ("none", "other.hit-latency-p90", "an id of another kind"),
+        ("none", "made.Hit-latency-p90", "an upper-case letter"),
+        ("none", "made.hit_latency", "a byte outside the alphabet"),
+        ("none", "made.", "an empty name"),
+        ("none", "madehit-latency-p90", "no dot"),
+        ("none", "made", "the kind's word alone"),
+        ("capture", OWED_CAPTURE[2], "an owed id twice"),
+    ] {
+        assert_eq!(relayed(0, arm, id), (1, None), "the arm {arm}: {what}");
+    }
+    assert_eq!(
+        changed(state, &|record| {
+            record["exit"] = 1.into();
+            record["undelivered"] = "BrokenPipe".into();
+        }),
+        cut,
+        "premise: a record of exit 1"
+    );
+    for (arm, id) in [
+        ("none", "made.hit-throughput"),
+        ("capture", OWED_CAPTURE[2]),
+    ] {
+        assert_eq!(relayed(1, arm, id), (1, None), "exit 1: the arm {arm}");
+    }
+    assert_eq!(relayed(1, "none", "other.hit-latency-p90"), (1, None));
+
+    let run = run();
+    let inputs = inputs(run.state.path(), false);
+    let lines: Vec<&str> = NONE.iter().copied().chain([P90]).collect();
+    judge_with(&inputs, &lines, 0);
+    let record = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    let ids: Vec<&str> = NONE_IDS
+        .iter()
+        .copied()
+        .chain(["made.hit-latency-p90"])
+        .collect();
+    let none = arm_stated(None, &ids, Some(&OWED_NONE));
+    assert_eq!(record["arms"]["none"], none, "a line the arm does not owe");
+    let (exit, result) = checked(run.state.path());
+    let result = result.expect("a RESULT line");
+    assert_eq!((exit, &result["ok"]), (0, &json!(true)), "{result}");
+}
