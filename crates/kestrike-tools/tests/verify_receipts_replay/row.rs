@@ -706,7 +706,9 @@ struct Case {
     /// `ignored-source` the same file under a rule by which Git ignores it, and
     /// `untracked-beside` a file in the package's directory beside `src`. Under
     /// `move-receipts-inside` the lane moves the receipts' directory into a new directory of
-    /// the checkout and leaves a link to it at its old name.
+    /// the checkout and leaves a link to it at its old name. Under `configured-trace` the
+    /// caller's own Git configuration, in the home directory, names a file of the receipts'
+    /// directory as the target of Git's event trace.
     standin: &'static str,
     /// The row the command names.
     row: &'static str,
@@ -967,6 +969,14 @@ fn ran(case: &Case) -> Ran {
     }
     let git_directory = scratch.join("git");
     let (head, evidence) = fixture(case, &top, &git_directory);
+    // A target of Git's event trace in the caller's own configuration, a file in the receipts'
+    // directory, with no trace variable in the environment: a Git child that reads the
+    // configuration appends its events there.
+    if case.standin == "configured-trace" {
+        let target = out.join("events.json");
+        let target = format!("[trace2]\n\teventTarget = {}\n", target.display());
+        fs::write(home.join(".gitconfig"), target).expect("the caller's configuration");
+    }
     for (standin, directory) in [
         ("shared-tmp", &tmp),
         ("shared-receipts", &out),
@@ -1568,6 +1578,9 @@ const CASES: &[Case] = &[
     Case { name: "a caller whose Git sends its trace to standard error",
         shows: "a trace that names no file stays the caller's: the run is judged as before",
         standin: "git-trace-stderr", said: CREDITED, ..GOOD },
+    Case { name: "a caller whose Git configuration names a file for the event trace",
+        shows: "the receipt is the one write: a file that the command did not ask for: a target of the event trace in the caller's own Git configuration, with no trace variable set, has each Git child append its events to that file; the command's Git children run with the three targets of that trace set off where the caller's environment leaves them unset, so the run writes its receipt and nothing else; exit 0",
+        standin: "configured-trace", said: CREDITED, ..GOOD },
     Case { name: "a tracked change behind an index mark",
         shows: "one full commit: Git's status shows no change of a file the index marks as unchanged; exit 2",
         change: TRACKED, standin: "assume-unchanged", said: "the index marks an entry as other than a plain tracked file", ..REFUSED },
