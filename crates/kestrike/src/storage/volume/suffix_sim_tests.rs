@@ -1700,6 +1700,102 @@ fn an_open_block_wakes_the_tick_once_its_flush_interval_passes_and_no_earlier_ca
     assert_eq!(delta_units(&dev.control), [DELTA, DELTA + 1]);
 }
 
+/// Under a flush interval of five poll ticks, the first wake test of an open block samples the platform clock and the
+/// tests at the four poll ticks behind it read no sample, also once the platform clock passed the flush time. The test
+/// at the fifth tick samples and wakes the tick, which seals and writes the block. A later block's wake time samples
+/// at its first test and rests, and a cut that seals that block changes the wake time: the next test samples below the
+/// rest's end and the block is written at that poll tick.
+#[test]
+fn an_open_block_rests_its_wake_test_for_the_poll_ticks_its_sample_named() {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let limits = SuffixLimits {
+        flush_ns: 5_000,
+        ..SUFFIX_LIMITS
+    };
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let mut log = super::super::super::recovery::suffix::SuffixLog::default();
+    assert!(log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
+    storage.with_suffix(|current| *current = log).unwrap();
+    storage.platform.ticks(&[Some(1)]);
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+    let poll = |dev: &mut Device<'_, '_>, now: u64| {
+        dev.control.tick(64);
+        let mut out = Vec::with_capacity(16);
+        let _ = dev.volume.poll_storage(now, &mut out);
+    };
+    let samples = || storage.platform.samples_taken();
+    let before = samples();
+    poll(&mut dev, 10);
+    assert_eq!(
+        samples(),
+        before + 1,
+        "the first test samples: the flush time lies 5,000 ns ahead"
+    );
+    for now in 11..15 {
+        poll(&mut dev, now);
+    }
+    storage.platform.ticks(&[Some(6_000)]);
+    poll(&mut dev, 14);
+    assert_eq!(
+        samples(),
+        before + 1,
+        "a test below poll tick 15 reads no sample"
+    );
+    assert!(
+        delta_units(&dev.control).is_empty(),
+        "the block stays open below poll tick 15"
+    );
+    for now in 15..32 {
+        poll(&mut dev, now);
+    }
+    assert!(samples() > before + 1, "the test at poll tick 15 samples");
+    assert_eq!(
+        delta_units(&dev.control),
+        [DELTA],
+        "the tick at the rest's end seals and writes the block"
+    );
+    assert!(
+        !dev.volume.metadata_ready(),
+        "an idle log leaves the tick idle"
+    );
+    storage.platform.ticks(&[Some(7_000)]);
+    drop(publish(&storage, &mut dev, &key(2), &[2; 40]).unwrap());
+    let before = samples();
+    poll(&mut dev, 32);
+    assert_eq!(
+        samples(),
+        before + 1,
+        "the second block's wake time samples at its first test"
+    );
+    poll(&mut dev, 33);
+    assert_eq!(
+        samples(),
+        before + 1,
+        "its flush time lies 5,000 ns ahead again"
+    );
+    // A cut seals the open block ahead of its flush time, which changes the wake time.
+    storage.with_suffix(|log| log.seal_cut()).unwrap();
+    for _ in 0..16 {
+        poll(&mut dev, 33);
+    }
+    assert!(
+        samples() > before + 1,
+        "a changed wake time samples below the rest's end"
+    );
+    assert_eq!(
+        delta_units(&dev.control),
+        [DELTA, DELTA + 1],
+        "the sealed block is written at poll tick 33"
+    );
+}
+
 /// The close's drain ends every mapping without recording a removal, so a successor's replay of the suffix keeps
 /// the drained entries: the suffix tail and the log's head stand where they stood, no delta block follows the
 /// drain, and the media's suffix still holds the entry's INSERT and no REMOVE.

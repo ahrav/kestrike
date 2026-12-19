@@ -166,6 +166,9 @@ pub(super) struct Metadata<'a> {
     /// or of the serving table's admission, and the failed writes of the block at the head of the queue. The count
     /// is a `u64`, so it holds `retries + 1` for every `u32` value of `retries`.
     pub(super) delta_retry: (u64, u64),
+    /// The wake time of the delta writer's last early clock sample, and the first poll tick eligible to sample
+    /// that wake time again.
+    pub(super) delta_rest: Cell<(u64, u64)>,
 }
 
 /// `Copies` owns the boxed bytes from the last checkpoint-unit read-back, the root-area copy, and its read marks. Boxing `Copies` preserves the size of `Metadata` and the offsets of its other fields. The attach plan budgets `size_of::<Copies>()` (32 bytes) per attach.
@@ -399,6 +402,7 @@ impl<'a> Metadata<'a> {
             unit_unwound: false,
             delta: None,
             delta_retry: (0, 0),
+            delta_rest: Cell::new((0, 0)),
         }
     }
 

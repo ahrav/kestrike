@@ -42,6 +42,10 @@ pub(crate) use super::helpers::Panicked;
 use super::helpers::{Charge, Helpers, Job, Output};
 use super::metadata::{Command, JOURNAL, Target};
 
+/// Nanoseconds of the platform clock for which a poll's `now` advances one tick or more: a poll's `now` in
+/// microseconds, or in a finer unit, meets it.
+const TICK_NS: u64 = 1_000;
+
 /// A capture pass's whole-cut encode: [`StagedCheckpoint::encode`] of the walk's copy `cut` into the slot
 /// `reservation` holds, which the owner thread reserved in the tenure's possibly-named set before the dispatch. The
 /// `input` bytes the cut holds outside the capture policy's side-list charge, the encoded units and the kept unit
@@ -401,7 +405,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// The delta writer's one wake condition, which the tick's readiness and the writer share: a delta result waits,
     /// or the journal cell is empty and the log's published due time, and any retry time, passed. An idle log costs
-    /// one relaxed load; a waiting one adds one clock sample and no mutex try.
+    /// one relaxed load. For an unchanged wake time, an early platform-clock sample sets the next poll tick eligible
+    /// for sampling. [`stage_delta`](Self::stage_delta) tries the capture mutex only after the wake condition holds.
     pub(super) fn delta_wake(&self) -> bool {
         self.delta_woken().is_some()
     }
@@ -409,6 +414,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// [`delta_wake`](Self::delta_wake) with the clock sample it read: `None` when it does not hold, `Some(None)`
     /// when a delta result waits and no sample was read, and `Some(Some(now))` when the due and retry times passed
     /// at `now`.
+    ///
+    /// For a wake time `d` nanoseconds ahead, `tick.saturating_add(d / TICK_NS)` is the first poll tick eligible to
+    /// resample the unchanged wake time.
     fn delta_woken(&self) -> Option<Option<u64>> {
         if self.metadata.delta.is_some() {
             return Some(None);
@@ -418,9 +426,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if due == u64::MAX || self.metadata.commands[JOURNAL].is_some() {
             return None;
         }
-        (self.storage.platform.now_ticks())
-            .filter(|&now| now >= due.max(self.metadata.delta_retry.0))
-            .map(Some)
+        let wake = due.max(self.metadata.delta_retry.0);
+        let tick = self.recovery.now();
+        let (rested, until) = self.metadata.delta_rest.get();
+        if rested == wake && tick < until {
+            return None;
+        }
+        let now = self.storage.platform.now_ticks()?;
+        if now >= wake {
+            return Some(Some(now));
+        }
+        let rest = tick.saturating_add((wake - now) / TICK_NS);
+        self.metadata.delta_rest.set((wake, rest));
+        None
     }
 
     pub(super) fn stage_delta(&mut self) {

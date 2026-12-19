@@ -68,6 +68,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// The call visits the operations with work, and every live operation at or past `next_deadline`, after a proven stop or once the volume is lost; on a lost volume every call that serves visits the live operations in slot order while two output slots stay spare, so every live operation free to end, one with nothing outstanding or verifying arrived bytes, ends `Lost` within as many calls with room as operations are live.
     /// `now` is a tick value on the timeline of every read's deadline; an operation whose deadline is at or below it ends `TimedOut` before it verifies or submits.
     /// `now` also drains the recovery I/O share's bucket and opens its report windows, both of which `HostShare::interval` counts in its ticks, so every volume on a host polls with one nondecreasing clock of the same unit and rate.
+    /// The delta writer uses `now` to decide when to resample the platform clock for an unchanged wake time. Callers must advance `now` by at least one tick per platform-clock microsecond.
     pub fn poll_storage(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
         self.poll_storage_turn(now, out, true)
     }
