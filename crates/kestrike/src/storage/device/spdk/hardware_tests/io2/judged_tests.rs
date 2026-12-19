@@ -79,6 +79,11 @@ const REFILL_US: u64 = 412_500_000;
 
 /// The arm "none"'s samples of a fixture run: five closed phases whose rows carry the seven lines of [`NONE`], in place of the simulated rig's, whose spans are shorter than the two recovery figures of those lines. The load and the refill each hold one acknowledged fill for each key below the plan's population and no other row; the steady holds two hits and a get of a new key that missed with its acknowledged fill; the saturation holds two hits; and the restart holds one hit that ends [`FIRST_HIT_US`] behind the phase's command. The restart span closes 120 s behind its command, the restart span of the fixture's end, and the refill's last fill ends [`REFILL_US`] behind its command, inside the span.
 fn sampled() -> Samples {
+    sampled_closing(false)
+}
+
+/// [`sampled`], or with `tight` the same rows in a restart span and a refill span that are each as long as their figure and no longer: the span opens at its command, the restart's closes at the end of its hit and the refill's at the end of its last fill.
+fn sampled_closing(tight: bool) -> Samples {
     let tape = Tape::parse(TAPE).unwrap();
     let population = plan().population;
     let mut samples = Samples::bounded(FILE_LIMIT);
@@ -135,15 +140,18 @@ fn sampled() -> Samples {
         (command_us, command_us + FIRST_HIT_US),
         Outcome::Hit,
     );
-    let restart = (9_200_000, Some(command_us), command_us + 120_000_000);
+    let restart = match tight {
+        true => (command_us, Some(command_us), command_us + FIRST_HIT_US),
+        false => (9_200_000, Some(command_us), command_us + 120_000_000),
+    };
     span("restart", restart, vec![recovered]);
     let command_us = 130_000_040;
-    let refill = (130_000_000, Some(command_us), command_us + REFILL_US + 60);
-    span(
-        "refill",
-        refill,
-        fills(command_us + 60, command_us + REFILL_US),
-    );
+    let (begin_us, from_us, end_us) = match tight {
+        true => (command_us, command_us, command_us + REFILL_US),
+        false => (130_000_000, command_us + 60, command_us + REFILL_US + 60),
+    };
+    let refill = (begin_us, Some(command_us), end_us);
+    span("refill", refill, fills(from_us, command_us + REFILL_US));
     samples
 }
 
@@ -1881,7 +1889,7 @@ fn restarted(record: &mut Value, hits: u64) {
     record["spans"][3]["hits"] = hits.into();
 }
 
-/// For record `exit` values 0 and 1, a zero-hit `restart` span contradicts `seen.first_recovered_hit = true`, and so does a `restart` span whose `hits` are no unsigned whole number or are not stated. The checker rejects the record with status 1. The checker accepts the same flag when `spans` is empty and `exit` is 0.
+/// For record `exit` values 0 and 1, a zero-hit `restart` span contradicts `seen.first_recovered_hit = true`, and so does a `restart` span whose `hits` are no unsigned whole number or are not stated. The checker rejects the record with status 1. It rejects the same flag beside an empty `spans` as well: a flag of true stands beside an entry of its phase.
 #[test]
 fn a_first_recovered_hit_seen_beside_a_restart_span_of_no_hit_is_refused() {
     let dir = holding();
@@ -1893,7 +1901,7 @@ fn a_first_recovered_hit_seen_beside_a_restart_span_of_no_hit_is_refused() {
     let read = (0, Some((json!(60250), json!(412.5))));
     assert_eq!(figured(state, &|_| {}), read, "the whole record");
     let unlisted = figured(state, &|record| record["spans"] = json!([]));
-    assert_eq!(unlisted, read, "no entry of spans");
+    assert_eq!(unlisted, (1, None), "no entry of spans");
     let empty = figured(state, &|record| restarted(record, 0));
     assert_eq!(empty, (1, None), "exit 0: a restart span of no hit");
     let exit = figured(state, &|record| {
@@ -1931,7 +1939,7 @@ fn a_first_recovered_hit_seen_beside_a_restart_span_of_no_hit_is_refused() {
     }
 }
 
-/// For records with `exit` 0 or 1, the checker accepts an empty `spans` array regardless of the tested `seen` flags. If `spans` is missing or has a non-array value, the checker exits 1 before emitting `RESULT`.
+/// For records with `exit` 0 or 1, the checker accepts an empty `spans` array beside flags of `seen` that are false and null, and refuses one beside a flag of true, which stands beside an entry of its phase. If `spans` is missing or has a non-array value, the checker exits 1 before emitting `RESULT`, whatever the flags state.
 #[test]
 fn a_record_whose_spans_is_absent_or_is_no_list_is_refused_at_every_exit() {
     let dir = holding();
@@ -1955,12 +1963,11 @@ fn a_record_whose_spans_is_absent_or_is_no_list_is_refused_at_every_exit() {
             };
         })
     };
-    let figures = (0, Some((json!(60250), json!(412.5))));
     let unstated = (0, Some((Value::Null, Value::Null)));
     let stands = [
-        (0, true, figures),
+        (0, true, (1, None)),
         (0, false, unstated.clone()),
-        (1, true, unstated.clone()),
+        (1, true, (1, None)),
         (1, false, unstated),
     ];
     for (exit, seen, reads) in stands {
@@ -2076,6 +2083,98 @@ fn a_refill_seen_beside_a_refill_span_of_no_acknowledged_fill_is_refused() {
     assert_eq!(source.matches(usage).count(), 1, "the usage text");
     let old = "whose completed is not above";
     assert_eq!(source.matches(old).count(), 0, "the rule's earlier words");
+}
+
+/// At exit 0 and at exit 1 a flag of `seen` that is true stands beside exactly one entry of the record's `spans` of its phase, `restart` for the first recovered hit and `refill` for the refill, whose `length_us` is at or above the flag's figure in whole microseconds. The passing record is a run's own: its restart span and its refill span each open at their command and close at the end of the row their figure reads, so each length equals its figure; the fixture's record, whose two spans are longer than the figures, passes as well. Refused, for each flag: no entry of its phase, an empty `spans` among them; two entries of its phase; a length one microsecond below the figure; and a length that is not stated or is no unsigned whole number. A flag of null asks for no entry: the record of a run cut ahead of its samples states an empty `spans` beside two flags of null and reads `judged:cut`. The case of a `spans` that is no list holds the empty list beside a flag of false.
+#[test]
+fn a_seen_flag_of_true_stands_beside_one_entry_of_its_phase_that_is_as_long_as_its_figure() {
+    let source = include_str!("judged.rs");
+    let usage = "under fills_refused or fills_failed beside completed, leaves a key that no acknowledgment holds. A flag of\ntrue stands beside exactly one entry of its phase, restart for seen.first_recovered_hit and refill for\nseen.refill_time, and that entry states a length_us, an unsigned whole number, at or above the flag's figure\nin whole microseconds: a record with no entry of the phase, with two, or with one that is shorter than the\nfigure or states no length ends with exit 1.";
+    let run = Run::sampled(None, sampled_closing(true));
+    let inputs = inputs(run.state.path(), false);
+    judge(&inputs, 0);
+    let formed = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    let both = json!({"first_recovered_hit": true, "refill_time": true});
+    assert_eq!(formed["seen"], both, "{formed}");
+    let phases = [3, 4].map(|at| &formed["spans"][at]["phase"]);
+    assert_eq!(phases, ["restart", "refill"], "{formed}");
+    let lengths = [3, 4].map(|at| formed["spans"][at]["length_us"].as_u64());
+    assert_eq!(lengths, [Some(FIRST_HIT_US), Some(REFILL_US)], "{formed}");
+    let figures = (&formed["first_recovered_hit"], &formed["refill_time"]);
+    assert_eq!(figures, (&json!(60.250999), &json!(412.5)), "{formed}");
+    let reads = (0, Some((json!(60250), json!(412.5))));
+    let longer = holding();
+    assert_eq!(figured(longer.path(), &|_| {}), reads, "the fixture");
+
+    let dir = Dir::new();
+    let state = dir.path();
+    let read = |exit: u64, change: Change| {
+        let mut record = formed.clone();
+        if exit != 0 {
+            record["exit"] = exit.into();
+            record["undelivered"] = "BrokenPipe".into();
+        }
+        change(&mut record);
+        std::fs::write(state.join(RECORD), format!("{record}\n")).unwrap();
+        let (exit, result) = checked(state);
+        let read = |result: Value| (result["first_hit_ms"].clone(), result["refill_s"].clone());
+        (exit, result.map(read))
+    };
+    let unstated = (0, Some((Value::Null, Value::Null)));
+    for (exit, as_formed) in [(0, reads), (1, unstated)] {
+        let equal = read(exit, &|_| {});
+        assert_eq!(equal, as_formed, "exit {exit}: each length is its figure");
+        let empty = read(exit, &|record| record["spans"] = json!([]));
+        assert_eq!(empty, (1, None), "exit {exit}: an empty spans");
+        for (at, phase, figure_us) in [(3, "restart", FIRST_HIT_US), (4, "refill", REFILL_US)] {
+            let absent = read(exit, &|record| {
+                record["spans"].as_array_mut().unwrap().remove(at);
+            });
+            assert_eq!(absent, (1, None), "exit {exit}: no {phase} entry");
+            let twice = read(exit, &|record| {
+                let spans = record["spans"].as_array_mut().unwrap();
+                spans.insert(at, spans[at].clone());
+            });
+            assert_eq!(twice, (1, None), "exit {exit}: two {phase} entries");
+            let short = read(exit, &|record| {
+                record["spans"][at]["length_us"] = (figure_us - 1).into()
+            });
+            let what = "entry one microsecond below its figure";
+            assert_eq!(short, (1, None), "exit {exit}: a {phase} {what}");
+            for (what, length) in [
+                ("null", Value::Null),
+                ("a text", json!(figure_us.to_string())),
+                ("a negative number", json!(-1)),
+                ("a fraction", json!(figure_us as f64 + 0.5)),
+            ] {
+                let unread = read(exit, &|record| {
+                    record["spans"][at]["length_us"] = length.clone()
+                });
+                let what = format!("a {phase} length that is {what}");
+                assert_eq!(unread, (1, None), "exit {exit}: {what}");
+            }
+            let unstated = read(exit, &|record| {
+                let span = record["spans"][at].as_object_mut().unwrap();
+                span.remove("length_us");
+            });
+            assert_eq!(
+                unstated,
+                (1, None),
+                "exit {exit}: a {phase} entry, no length"
+            );
+        }
+    }
+
+    let ended = run.ended(&inputs, Err("the bind: refused".to_owned()), true);
+    let cut = published(&inputs, ended);
+    let neither = json!({"first_recovered_hit": null, "refill_time": null});
+    let stated = (&cut["spans"], &cut["seen"]);
+    assert_eq!(stated, (&json!([]), &neither), "{cut}");
+    let (exit, result) = checked(run.state.path());
+    let result = result.expect("a RESULT line");
+    let read = (&result["ok"], &result["reason_code"]);
+    assert_eq!((exit, read), (0, (&json!(false), &json!("judged:cut"))));
+    assert_eq!(source.matches(usage).count(), 1, "the usage text");
 }
 
 /// At exit 0, the checker prints `first_hit_ms` for a one-hit `restart` span beside `seen.first_recovered_hit = true`; at exit 1 the same record is admitted and both figures are null, as for every record whose exit is not 0. For a zero-hit `restart` span beside `seen.first_recovered_hit = false`, it prints a null `first_hit_ms`.
