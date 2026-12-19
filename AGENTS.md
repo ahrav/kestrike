@@ -40,10 +40,30 @@ block device.
   the receipt verifier (`crates/kestrike-tools/src/verify_receipts/`), run
   `bash scripts/tool.sh select-tests check` and
   `bash scripts/tool.sh verify-receipts admit`. Both must pass; Cargo checks do
-  not exercise these contracts. Run `check` as well before pushing a change
+  not exercise these contracts. The obligation catalog,
+  `verification/obligations.json`, stands in one form: its records in the byte
+  order of their ids, each member and each item on a line of its own with two
+  spaces a level, a record's members in the order the record holds them, each
+  code point above U+007E as an escape, and one final line feed. It holds
+  texts, lists, maps, `true`, `false` and `null`, and no number. After a
+  change to the catalog, or a merge that touched it, run `check` on the
+  changed file first. `check` holds the order and the layout byte for byte:
+  it names the first record out of order or the first line that differs, and
+  its refusal prints one line of `jq`,
+  `LC_ALL=C jq --indent 2 -a '.records |= sort_by(.id)' verification/obligations.json`.
+  Run that line only where the refusal of that same file prints it: write its
+  output into a separate new file that takes the catalog's place once `jq` has
+  exited 0, never onto its own input and with no option that sorts keys, and
+  run `check` again behind the replacement. Where `check` refuses a value
+  with no line (a member that a record holds twice, a number, or a lone
+  surrogate), repair it by hand in the changed text and run no `jq` on it:
+  `jq` keeps the last of two members of one name and exits 0. Beyond such a
+  repair, lay no part of the file out by hand.
+  Run `check` as well before pushing a change
   to a case `id` or a package's `case` of `scripts/hardware-profiles.json`,
   or to a module of `storage`, `failover` or `net` that defines its own
-  `unit_test!`. `check` holds each such case under `storage::` to the
+  `unit_test!`, or to a `mod` item, an inner attribute or a `#[path]` of a
+  file between the `mod.rs` of one of those three and such a module. `check` holds each such case under `storage::` to the
   library's test target, holds the modules of `storage` and of `failover`
   that define their own `unit_test!` to its lists of them, and requires in
   the inventory's entries of `storage_unit`, `failover_unit` and `net_unit`
@@ -67,15 +87,85 @@ block device.
   `bash scripts/tool.sh verify-receipts admit --base origin/main` refuses a
   changed `invariant` that no new `contract-change` row names, as
   [the intake rules](docs/agents/ci.md#intake) state.
+- Before pushing a change to a verification ledger or the formal ledger, to
+  the `project.yaml` beside a verification ledger or a file under its
+  `frozen_paths`, to the list of ledgers `verification/ledgers.txt`, to the
+  record file of a formal property (`records/properties/<id>.json` beside its
+  ledger), or to an obligation record a ledger's entry names, a file at a
+  path of a formal target or the Quint lane's
+  `verification/quint/expected.json`, run
+  `bash scripts/tool.sh verify-receipts admit --base origin/main`. With no
+  `--ledger` it reads each ledger the list names, one path a line, and none
+  while the list is empty; `--ledger <path>`, once for each, names the
+  ledgers it reads in the list's place, as for a ledger the list lacks yet.
+  A run that names its ledgers reads those alone and holds the list to no
+  base, and no run reads a ledger that neither the list nor the command
+  names: a change that adds a ledger adds its path to the list in the same
+  change, and the author's run for it is the one with no `--ledger`. A
+  ledger whose path a later change adds to the list enters with that change,
+  whatever file the base holds there: each of its rows reads `open` and each
+  lane-backed property `unchecked`, or the change is refused.
+  `bash scripts/tool.sh verify-receipts -h` states what the two kinds of
+  ledger hold. The pointer rule refuses, by name, an entry whose link to a
+  record of `verification/obligations.json` does not resolve, a held status
+  of a lane-backed formal property without its target's bounds text, its
+  record file, its check at a commit the head reaches and, among its record's
+  tests, a `tlc` case that the Quint runner lists as expecting `ok` with no
+  mutation, no recipe and no step (the rule reads that declaration and no
+  run of the lane), or over a case of its record that the lane withholds
+  from credit, that the Quint runner does not list or
+  whose expected outcome is not the entry the lane pins for it, a
+  row that reads `credited` over such a case of a `quint` record, a held
+  property one of whose
+  compared items differs from that commit's, a ledger the base holds and the
+  head lacks, and a line the base's list holds and the head's lacks. A
+  commit the head reaches is one its history holds: a commit of the change's
+  own branch is one, and stays one on `main` where the change lands as one
+  merge commit, as the decision under "Landing" in `docs/DECISIONS.md` has
+  it. A landing that makes the branch's commits again, a rebase or a squash,
+  leaves the check's commit out of `main`'s history, and the same tree is
+  then refused with `ledger-held`. Against
+  the merge base it also refuses a change under a standing credit: a
+  `credited` row of which a member other than its `status` or an item of its
+  record differs, unless the head's row reads `open`; a row that comes to
+  read `credited` where its record, or the expected outcome or the block of a
+  case that record names, differs; a changed item under a `held-bounded`
+  property
+  that links its record, unless the head resets it to `unchecked` or brings a
+  check at another commit; a row that reads `credited` where a file under the
+  base's `frozen_paths` is not held as the base holds it (a tracked file that
+  differs by Git's comparison, or by its bytes or its execute bit against
+  the base's entry, whatever a filter or a conversion of line endings makes
+  of them, a link to another target than the base's, a file or a link
+  the base lists under a name the rule reads as no path (no UTF-8, a control
+  character, a `.git` part, more than 4,096 bytes), a file Git
+  does not track, a submodule's entry, a file the index
+  marks as unchanged, skipped or unmerged), where the head's list lacks an
+  entry of the base's as it is written, or where the base's `project.yaml`
+  gives no list to compare, which a repair of the head's file does not lift;
+  a ledger that comes to hold the other kind of entries over an
+  entry under a credit; a row or a lane-backed property that enters above
+  `open` or `unchecked`; and a status that rises beside another edit of an
+  entry of a ledger the run reads. A property with no link is the formal
+  validator's where its `intent.ref` does not name the catalog and its `check`
+  has no lane's form; one that does either is refused. A verification ledger
+  is read with the `project.yaml` beside
+  it, whose `frozen_paths` both of the list's readers must give alike. The
+  hosted admission step runs `admit` with a base and no
+  `--ledger` on every pull request of this repository and every push to
+  `main`, so it reads the listed ledgers. The pre-push hook starts the
+  admission for no change to a ledger or to the list alone, so run it
+  yourself.
 - Before pushing changes to `verification/verus/inventory.json` or any source
   file it names, run `bash scripts/tool.sh judge-verus reconcile`. Resolve stale
   source digests or trust declarations before pushing; do not weaken the
   inventory to make reconciliation pass. With
   `git config --local core.hooksPath .githooks`, the pre-push hook starts the
   tool `pre-push-checks`, which runs these checks on the pushed commits; see
-  [the pre-push checks](docs/agents/ci.md#pre-push-checks). On a host that is
-  not Linux the hook prints the row's line and runs no reconcile, so run the
-  command on a Linux host before the push.
+  [the pre-push checks](docs/agents/ci.md#pre-push-checks). The hook starts its
+  tools through the launcher, which builds on Linux alone: on a host without
+  `/proc`, macOS among them, the hook refuses the push, so run the command and
+  push on a Linux host.
 - Before pushing a change under `chaos/`, the validator, harness or judge libraries
   (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
   `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness or judge build digest, run
@@ -150,10 +240,10 @@ block device.
   `crates/kestrike-tools/tests/links/` and `crates/kestrike-tools/tests/model_links/`,
   run `cargo test -p kestrike-tools --lib --test tools -- links:: model_links::`.
   The pre-push hook runs both on the pushed tips that need them; in a clone
-  without the hook, run them yourself. On a host that is not Linux the hook
-  prints a line for each and runs neither, so run
-  `bash scripts/tool.sh model-links check` and the cases' command on a Linux
-  host before the push.
+  without the hook, run them yourself. On a host without `/proc`, macOS among
+  them, the hook refuses the push, so run
+  `bash scripts/tool.sh model-links check` and the cases' command, and push, on
+  a Linux host.
   When the check reports a changed item,
   read the item and the row, update the row when the pairing changed, and only
   then record the digest it prints. Before you cite a pass as evidence, read
@@ -174,6 +264,14 @@ block device.
   `cargo test -p kestrike-tools --test tools -- host_stop_controller:: host_stop:: host_stop_checks:: host_stop_support::`.
   The pre-push hook runs those cases on the pushed tips that need them, and the
   `workspace` job runs them with every case of the crate.
+- Before pushing a change under
+  `crates/kestrike-tools/tests/cell_start_scan/` or
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`, or to
+  `crates/kestrike/src/exact_child.rs`, run
+  `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::`.
+  The pre-push hook runs those cases on Linux on the pushed tips that need
+  them. Where the hook skips them, as on a host other than Linux, and the tip
+  holds the cases, run the command on the same tree on Linux before pushing.
 - Before pushing a change to the tool `suite-with-selection`, its cases or a
   file they read through the selection judge
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run

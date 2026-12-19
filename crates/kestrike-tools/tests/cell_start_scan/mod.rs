@@ -129,7 +129,7 @@ fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-const CREDITED: [&str; 28] = [
+const CREDITED: [&str; 30] = [
     "binding/held_log_tests.rs a_latch_set_between_a_hold_s_read_and_its_install_gives_no_hold run crate::exact_child",
     "binding/held_log_tests.rs a_hold_begins_under_the_set_latch_once_a_hold_has_installed_the_callback run crate::exact_child",
     "binding/held_log_tests.rs the_drain_ends_an_unterminated_last_line_ahead_of_its_count_and_empties_the_buffer_on_a_refused_write run crate::exact_child",
@@ -137,14 +137,16 @@ const CREDITED: [&str; 28] = [
     "binding/held_log_tests.rs a_second_thread_s_hold_is_refused_under_a_live_hold_that_keeps_the_lines_of_both_threads run crate::exact_child",
     "binding/kinds_tests.rs a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing spawn crate::exact_child",
     "binding_tests.rs a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released .output() _quiet",
-    "binding_tests.rs a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write spawn_under crate::exact_child",
+    "binding_tests.rs in_namespaces spawn_under crate::exact_child",
     "commands_tests.rs stalled_by .spawn() quiet",
     "commands_tests.rs with_private_descriptor_table unshare _quiet",
+    "device_tests.rs a_build_scratch_walk_holds_one_descriptor_a_level_of_its_tree run crate::exact_child",
     "device_tests.rs written_on_each_side_of_a_split_descriptor_table unshare _quiet",
     "device_tests.rs a_writer_through_with_state_whose_root_number_names_another_directory_writes_nothing run crate::exact_child",
     "device_tests.rs written_where_another_directory_holds_the_roots_number unshare _quiet",
     "device_tests.rs dropped_on_a_thread_with_a_descriptor_table_of_its_own unshare _quiet",
     "device_tests.rs a_statx_answer_that_writes_no_record_reads_invalid_data_through_the_real_reader run crate::exact_child",
+    "device_tests.rs the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_environment_the_arena_and_the_lock run crate::exact_child",
     "extend_tests.rs launched .spawn() quiet",
     "measure_steps_tests.rs a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot .output() _quiet",
     "owner_tests.rs removed_on_a_thread_with_a_descriptor_table_of_its_own unshare _quiet",

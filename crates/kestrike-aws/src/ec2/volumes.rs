@@ -59,6 +59,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kestrike::failover::attachments::{ControlPlane, Unlisted};
+use kestrike::failover::loss::ListedLayout;
 use kestrike::failover::records::{Layout, VolumeId};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, VolumeStatus};
@@ -137,19 +138,7 @@ impl<W: Wire, C: Clock> Volumes<W, C> {
 
 impl<W: Wire, C: Clock, Z> ControlPlane for Volumes<W, C, Z> {
     fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
-        let params = [("VolumeId.1", volume.as_str())];
-        let deadline = self.client.deadline_from_now();
-        let document = query::exchange(&mut self.client, DESCRIBE_VOLUMES, &params, deadline)?;
-        if next_token(&document)?.is_some() {
-            return Err(Unlisted);
-        }
-        let [listed] = document.items("volumeSet").ok_or(Unlisted)? else {
-            return Err(Unlisted);
-        };
-        if listed.text_of("volumeId") != Some(volume.as_str()) {
-            return Err(Unlisted);
-        }
-        attachment_entries(listed)
+        one_volume(&mut self.client, volume, attachment_entries)
     }
 }
 
@@ -246,6 +235,30 @@ fn sorted(entries: &[String]) -> Vec<&String> {
     entries
 }
 
+/// Sends one `DescribeVolumes` request for `volume`. `one_volume` calls
+/// `read` only when the exchange succeeds, the reply is the last page, and
+/// `volumeSet` contains exactly one item whose `volumeId` matches `volume`.
+/// Otherwise, `one_volume` returns `Unlisted`.
+pub(crate) fn one_volume<W: Wire, C: Clock, T>(
+    client: &mut Client<W, C>,
+    volume: &VolumeId,
+    read: impl FnOnce(&Element) -> Result<T, Unlisted>,
+) -> Result<T, Unlisted> {
+    let params = [("VolumeId.1", volume.as_str())];
+    let deadline = client.deadline_from_now();
+    let document = query::exchange(client, DESCRIBE_VOLUMES, &params, deadline)?;
+    if next_token(&document)?.is_some() {
+        return Err(Unlisted);
+    }
+    let [listed] = document.items("volumeSet").ok_or(Unlisted)? else {
+        return Err(Unlisted);
+    };
+    if listed.text_of("volumeId") != Some(volume.as_str()) {
+        return Err(Unlisted);
+    }
+    read(listed)
+}
+
 fn attachment_entries(volume: &Element) -> Result<Vec<String>, Unlisted> {
     let records = volume.items("attachmentSet").ok_or(Unlisted)?;
     Ok(records
@@ -309,6 +322,13 @@ fn stated_layout(volume: &Element) -> Result<Tags, Unlisted> {
         reading: settled.then_some(layout),
         unread,
     })
+}
+
+pub(crate) fn listed_layout(volume: &Element) -> Result<ListedLayout, Unlisted> {
+    let units = capacity(volume)?;
+    let tags = stated_layout(volume)?;
+    let layout = (tags.reading.flatten()).filter(|_| !tags.unread);
+    Ok(ListedLayout { units, layout })
 }
 
 fn volume_id(item: &Element) -> Result<VolumeId, Unlisted> {

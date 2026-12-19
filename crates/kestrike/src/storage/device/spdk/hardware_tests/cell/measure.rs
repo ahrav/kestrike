@@ -37,7 +37,7 @@ const NODE_POLL_US: u64 = 50_000;
 pub(crate) const NODE_POLL: Duration = Duration::from_micros(NODE_POLL_US);
 const FILE_BYTES: u64 = 1 << 20;
 const ATTRIBUTE_BYTES: usize = 4096;
-const UNSTOPPED: &str = "cell-unstopped";
+pub(crate) const UNSTOPPED: &str = "cell-unstopped";
 const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: usize = 256;
 pub(crate) const SHIPPED_INSTALL_RUN: usize = 1 << 20;
@@ -1512,6 +1512,18 @@ pub(crate) fn tenures<T>(
     run: impl FnOnce(&mut Bound<'_, '_>) -> T,
     last: impl FnOnce(&T) -> Option<u64>,
 ) -> Result<(T, Stopped), Untenured> {
+    let early = no_iommu_allowed();
+    tenures_by(of, early, |of, bound| {
+        driven(of, io, bound, custody, run, last)
+    })
+}
+
+/// `tenures_by` uses the same [`held_state`](binding::held_state) path to begin and to end the custody mark, even after `drive` takes ownership of the lock.
+pub(crate) fn tenures_by<T>(
+    of: &Tenures<'_>,
+    early: bool,
+    drive: impl FnOnce(&Tenures<'_>, (OwnerLock, Environment)) -> Driven<T>,
+) -> Result<(T, Stopped), Untenured> {
     if !inside(clock_us(), of.limit_us) {
         let late = "the limit passed ahead of the first tenure".to_owned();
         return Err(Untenured::refused(late));
@@ -1527,13 +1539,15 @@ pub(crate) fn tenures<T>(
         state: &held,
         ..*of
     };
-    let early = no_iommu_allowed();
     if let Err(why) = custody_begun(of.state, of.boot, early) {
         return Err(why.behind(unbound(env)));
     }
-    let driven = driven(of, io, (lock, env), custody, run, last);
+    let driven = drive(of, (lock, env));
     closed(of.state, of.boot, early, driven)
 }
+
+/// `None` indicates that the drive transferred the owner lock to another holder.
+pub(crate) type Driven<T> = (Option<OwnerLock>, Result<(T, Stopped), Untenured>);
 
 pub(crate) fn tenure_dir(
     lock: &OwnerLock,
@@ -1555,7 +1569,7 @@ pub(crate) fn closed<T>(
     state: &Path,
     boot: &str,
     early: bool,
-    (held, ended): (Option<OwnerLock>, Result<(T, Stopped), Untenured>),
+    (held, ended): Driven<T>,
 ) -> Result<(T, Stopped), Untenured> {
     let ended = custody_ended(state, boot, early, ended);
     drop(held);
@@ -1570,7 +1584,7 @@ fn driven<T>(
     custody: &mut Option<OwnerLock>,
     run: impl FnOnce(&mut Bound<'_, '_>) -> T,
     last: impl FnOnce(&T) -> Option<u64>,
-) -> (Option<OwnerLock>, Result<(T, Stopped), Untenured>) {
+) -> Driven<T> {
     let unset = |why: String, env| Err(Untenured::refused(why).behind(unbound(env)));
     // In the binding file's head form `held` is the path of the lock's descriptor, and `recover_held_store` resolves every name of the recovery in the directory the lock holds, whatever the lock's state path names by then. In the start form `held` is the lock's state path.
     let held = binding::held_state(&lock);
@@ -2514,7 +2528,7 @@ fn located(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// An owned top-level name reserves its entire subtree under `state`, including when the name carries a `.tmp` suffix.
-fn owned(state: &Path, entry: &Path) -> bool {
+pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     let own = [
         super::record::RECORD,
         super::record::SAMPLES,

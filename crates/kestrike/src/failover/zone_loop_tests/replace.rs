@@ -2446,6 +2446,76 @@ fn a_receipt_behind_one_the_provider_refuses_gets_its_create() {
     assert_eq!(tokens, [second.token()]);
 }
 
+#[test]
+fn the_first_survey_over_a_receipt_the_loop_opened_under_a_refused_layout_gives_its_unit_to_the_next_shard()
+ {
+    let mut cell = Cell::new(4, 2);
+    cell.run_until(80, Cell::designated);
+    assert_eq!(cell.bounds.config().replacements_inflight_max, 1);
+    let before = [cell.shard(1), cell.shard(2)];
+    let held = cell.bounds.config().replacement;
+    let narrow = Layout {
+        units: held.units - 1,
+        ..held
+    };
+    assert_eq!(narrow.check_created(), Ok(()));
+    cell.fixture.world.provider.volume_units = Some(held.units + 1);
+    assert!(cell.fixture.world.admits(&held).is_err());
+    assert_eq!(cell.fixture.world.admits(&narrow), Ok(()));
+    open_with(&mut cell, &before[1], narrow, false);
+    for record in &before {
+        cell.fixture.world.volume(record.active, error());
+    }
+    for _ in 0..40 {
+        cell.tick();
+        let latched = receipt(&cell, 2).is_some_and(|second| second.held);
+        if receipt(&cell, 1).is_some() && latched {
+            break;
+        }
+    }
+    let first = receipt(&cell, 1).expect("the loop starts shard 1's receipt");
+    assert_eq!(
+        (first.phase, first.held, first.layout),
+        (Phase::Open, true, held)
+    );
+    for number in [1, 2] {
+        let request = receipt(&cell, number).unwrap().request;
+        let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), request);
+        assert!(released.unwrap().value().released, "shard {number}");
+    }
+    let survey = cell.survey();
+    let replaces = |number: u32| {
+        (survey.plan().steps.iter())
+            .any(|step| matches!(step, Step::Replace { shard: at, .. } if *at == shard(number)))
+    };
+    assert!(
+        replaces(1),
+        "shard 1's refused receipt keeps its alarm step"
+    );
+    assert!(
+        replaces(2),
+        "shard 1's kept refusal leaves the one unit to shard 2: {:?}",
+        survey.plan().steps
+    );
+    let outcomes = cell.actuate(&survey);
+    let clause = crate::failover::records::LayoutRefusal::TooWide {
+        units: held.units,
+        max: held.units - 1,
+    };
+    let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
+    let of = |number: u32| {
+        (outcomes.iter())
+            .find(|outcome| outcome.step.shard() == shard(number))
+            .map(|outcome| outcome.verdict)
+    };
+    assert_eq!(of(1), Some(alarm));
+    assert_ne!(
+        receipt(&cell, 2).unwrap().phase,
+        Phase::Open,
+        "shard 2's create"
+    );
+}
+
 /// Shard 1's create consumes the tick's only write and call.
 #[test]
 fn a_refused_layout_raises_its_alarm_on_a_tick_whose_budgets_are_spent() {
@@ -6768,6 +6838,36 @@ fn a_second_flip_keeps_the_first_displaced_volume_s_retirement() {
         let listed = (cell.fixture.world.volumes.iter()).find(|row| row.volume == displaced);
         assert!(!listed.unwrap().attachments.is_empty(), "{displaced:?}");
     }
+}
+
+#[test]
+fn a_flip_whose_shard_write_commits_and_whose_step_then_unwinds_keeps_its_retirement_queued() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let (mut cell, lost) = lost_zone();
+    named(&mut cell);
+    let unwind: Box<dyn FnOnce()> = Box::new(|| panic!("the flip's shard write committed"));
+    *cell.after.borrow_mut() = Some((Key::Shard(shard(1)), unwind));
+    let mut unwound = false;
+    for _ in 0..20 {
+        unwound = catch_unwind(AssertUnwindSafe(|| cell.tick())).is_err();
+        if unwound {
+            break;
+        }
+    }
+    assert!(unwound, "the step unwinds behind the flip's shard write");
+    assert!(flipped(&cell, &lost), "the flip's shard write commits");
+    assert_eq!(record_of(&cell, lost.active).state, VolumeState::Active);
+    assert!(
+        (cell.zone.displaced).contains_key(&(shard(1), lost.active)),
+        "the unwound step keeps the displaced volume's retirement queued"
+    );
+    cell.after_actuate();
+    for _ in 0..4 {
+        cell.tick();
+    }
+    assert_eq!(record_of(&cell, lost.active).state, VolumeState::Retired);
+    assert!(cell.zone.displaced.is_empty(), "the retirement settles");
+    replaced_once(&cell, &lost, false).unwrap();
 }
 
 /// Lists shard 1 in the directory the next survey reads, or omits it.

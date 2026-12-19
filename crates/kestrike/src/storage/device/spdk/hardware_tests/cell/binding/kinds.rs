@@ -23,6 +23,8 @@ use super::{
     Binder, Host, KERNEL_DRIVER, Manifest, OwnerLock, Recorded, Resolved, Unbound, discarded,
     handed, handoff_cleared, held_state, state_held,
 };
+#[cfg(test)]
+use super::{Handing, handing};
 use crate::bind::{
     self, BindError, BindRequest, DeviceKind, DeviceRequest, IdentityError, Kernel, Mappings,
     MappingsError, NvmeBinding, SerialRule, Started, SysfsKernel, VfioPosture, format_pci,
@@ -606,6 +608,8 @@ impl Local {
         if !fs::canonicalize(self.state_dir()).is_ok_and(|own| own == lock.0.state_dir()) {
             return Err("release: the owner lock is of another state directory".to_owned());
         }
+        #[cfg(test)]
+        handing(Handing::Checked);
         let (instance, boot) =
             (self.host().instance_and_boot()).ok_or("release: the host's identity")?;
         marked(&state, &boot).map_err(|blocked| format!("release: {blocked}"))?;
@@ -1056,10 +1060,13 @@ release, the owner makes no device step, keeps the record for this entry's stop 
 storage::device::spdk::hardware_tests::cell::binding::kinds::stop, attempts to publish status 1 and
 exits 1. Where the end passes during a release that returns its record, the record is gone and the owner
 attempts to publish status 1 and exits 1 with the block node unread.
-An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its
+An owner that fails ahead of its open hands the device back with seven sixteenths of the limit for its
 release's wait, or with none where the unit's stop is already requested. The block node must answer a
 whole read before a separate limit ends. Resolution runs on the caller; an in-flight resolution can
-outlast that limit. The caller stops waiting for an in-flight node open or read at the limit.";
+outlast that limit. The caller stops waiting for an in-flight node open or read at the limit.
+An owner whose open is refused or whose announcement fails parts as an owner behind its stop does, under a
+parting that ends seven sixteenths of the limit behind its start, and makes no device step where the unit's
+stop is already requested.";
 
 fn note(case: &str) -> String {
     let note = NOTE.replace("<case>", case);

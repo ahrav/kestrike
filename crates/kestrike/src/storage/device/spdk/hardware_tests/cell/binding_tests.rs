@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use super::binding::{
     BOOT, Binder, Check, HANDING, Handing, Host, INSTANCE, Manifest, OwnerLock, Record, RecordStep,
     Recorded, Restoring, SCRIPT, Scripted, admitted_volume, attached, boot_id, controller_of,
-    handoff_cleared_with, handoff_opened, held, mappings_path, moved, output_quiet, private_to,
-    requests_a_volume_alone, reusable, spawn_quiet, without_eni,
+    eio_on, handoff_cleared_with, handoff_opened, held, mappings_path, moved, output_quiet,
+    private_to, requests_a_volume_alone, reusable, spawn_quiet, without_eni,
 };
 use super::device_tests::Opens;
 use super::inputs::Inputs;
@@ -516,6 +516,60 @@ fn the_crate_s_seccomp_module_is_named_in_the_binding_file_alone() {
     assert_eq!(naming, Vec::<&str>::new());
 }
 
+/// The start commit's crate holds no `ServingAuthority` method that carries a layout and no settled try of the capture mutex under the head's name, and its own try returns the guard alone where the head's returns the guard with the poisoned flag. A file of the executor that names one of the three outside the binding file stops the start form's build, so each stands in one form of the binding file and every other file calls `cold_authority` and `membership`.
+#[test]
+fn the_layout_carrier_and_the_capture_mutex_s_try_are_named_in_the_binding_file_alone() {
+    let carrier = concat!("laid", "_out");
+    let tries = [
+        concat!("capture_membership", "_guard"),
+        concat!("capture_membership", "_lock"),
+    ];
+    let names = |text: &str| text.contains(carrier) || tries.iter().any(|name| text.contains(name));
+    for sample in [
+        format!("let volume = cold(rig, storage, authority.{carrier}(layout))?;"),
+        format!("let capture = storage.pool().{}().ok()?;", tries[0]),
+        format!("let (capture, poisoned) = pool.{}()?;", tries[1]),
+    ] {
+        assert!(names(&sample), "{sample}");
+    }
+    for sample in [
+        "let volume = cold(rig, storage, super::binding::cold_authority(authority, layout))?;",
+        "let capture = super::binding::membership(storage).ok()?;",
+    ] {
+        assert!(!names(sample), "{sample}");
+    }
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in ["ops.rs", "owner.rs", "owner_tests.rs", "binding_tests.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let forms = ["binding.rs", "binding_start.rs"];
+    let naming = tree
+        .iter()
+        .filter(|(path, text)| !forms.contains(&path.as_str()) && names(text));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, Vec::<&str>::new());
+    let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
+    for (form, text) in [("binding.rs", head), ("binding_start.rs", start)] {
+        for function in ["fn cold_authority(", "fn membership("] {
+            assert_eq!(text.matches(function).count(), 1, "{form}: {function}");
+        }
+    }
+    let recipe = include_str!("start-commit-recipe.md");
+    for row in ["| `cold_authority` | ", "| `membership` | "] {
+        assert_eq!(recipe.matches(row).count(), 1, "{row}");
+    }
+    if head != start {
+        assert!(head.contains(carrier) && head.contains(tries[0]));
+        assert!(!head.contains(tries[1]));
+        assert!(!start.contains(carrier) && !start.contains(tries[0]));
+        assert!(start.contains(tries[1]));
+    }
+}
+
 #[test]
 fn the_fixture_s_volume_on_a_cpu_set_is_named_in_the_binding_file_alone() {
     let entry = concat!("test_volume", "_on");
@@ -595,13 +649,39 @@ fn the_shim_s_log_functions_and_the_environment_s_latch_are_named_in_the_hold_s_
     assert_eq!(flat.matches(rule).count(), 1, "the recipe's rule");
 }
 
-/// Besides `attach`, the binding forms differ in `forward_single_reach!` so both can share the capped driver's `Disk` impl. The head form expands to a single `single_reach` method that delegates to `self.disk.single_reach()`; the start form expands to an empty token stream.
+/// The arm of `forward_single_reach!` in the head form.
+const FORWARD_HEAD: &str = concat!(
+    "    () => {\n",
+    "        fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {\n",
+    "            self.disk.single_reach()\n",
+    "        }\n",
+    "\n",
+    "        fn drained(&self) -> bool {\n",
+    "            self.disk.drained()\n",
+    "        }\n",
+    "\n",
+    "        fn lost(&self) -> bool {\n",
+    "            self.disk.lost()\n",
+    "        }\n",
+    "\n",
+    "        fn loss_word(&self) -> Option<crate::storage::LossWord> {\n",
+    "            self.disk.loss_word()\n",
+    "        }\n",
+    "    };\n",
+);
+
+/// The arm of `forward_single_reach!` in the start form.
+const FORWARD_START: &str = "    () => {};\n";
+
+/// Besides `attach`, the binding forms differ in `forward_single_reach!` so both can share the capped driver's `Disk` impl. The head form expands to four methods, `single_reach`, `drained`, `lost` and `loss_word`, each of which returns the inner driver's answer; the start form expands to an empty token stream.
 #[test]
 fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_form() {
-    let stated = "macro_rules! forward_single_reach {\n    () => {\n        \
-                  fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {\n            \
-                  self.disk.single_reach()\n        }\n    };\n}\npub(crate) use forward_single_reach;\n";
-    let absent = "macro_rules! forward_single_reach {\n    () => {};\n}\npub(crate) use forward_single_reach;\n";
+    let form = |arm: &str| {
+        format!(
+            "macro_rules! forward_single_reach {{\n{arm}}}\npub(crate) use forward_single_reach;\n"
+        )
+    };
+    let (stated, absent) = (form(FORWARD_HEAD), form(FORWARD_START));
     let forward_of = |source: &'static str| {
         let from = source.find("macro_rules! forward_single_reach {").unwrap();
         let end = "pub(crate) use forward_single_reach;\n";
@@ -609,8 +689,8 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
         &source[from..from + to]
     };
     let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
-        true => absent,
-        false => stated,
+        true => &absent,
+        false => &stated,
     };
     assert_eq!(forward_of(include_str!("binding.rs")), expected);
     assert_eq!(forward_of(include_str!("binding_start.rs")), absent);
@@ -628,6 +708,59 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
     assert!(cap.contains("\n    super::binding::forward_single_reach!();\n"));
 }
 
+/// `braced` returns the lines of `source` between its one `open` line and the next line that holds a closing brace alone.
+fn braced<'a>(source: &'a str, open: &str) -> &'a str {
+    assert_eq!(source.matches(open).count(), 1, "{open:?}");
+    let from = source.find(open).unwrap() + open.len();
+    let closing = from - 1 + source[from - 1..].find("\n}\n").unwrap();
+    &source[from..closing.max(from)]
+}
+
+/// `methods` lists the names of the `fn` and `unsafe fn` items that open a line of `block` behind exactly `indent` blanks.
+fn methods(block: &str, indent: usize) -> Vec<&str> {
+    let pad = " ".repeat(indent);
+    let lines = block.lines().filter_map(|line| line.strip_prefix(&pad));
+    let items = lines.map(|item| item.strip_prefix("unsafe ").unwrap_or(item));
+    let named = items.filter_map(|item| item.strip_prefix("fn "));
+    named
+        .filter_map(|rest| rest.split_once('('))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// The capped driver defines each method of the tree's `Disk` trait once: its impl in `cell/cap.rs` names some and expands the tree's arm of `forward_single_reach!` for the others. Most of the trait's methods have a default, so a method that neither names compiles and answers with its default through the capped driver.
+#[test]
+fn the_capped_driver_defines_each_method_of_the_tree_s_disk_trait() {
+    let sample =
+        "    /// `fn noted(`\n    fn plain(&self);\n    unsafe fn raw(\n        fn nested() {}\n";
+    assert_eq!(methods(sample, 4), ["plain", "raw"]);
+    assert_eq!(methods(sample, 8), ["nested"]);
+    assert_eq!(braced("\nopen {\n}\nopen\n", "\nopen {\n"), "");
+    assert_eq!(
+        braced("\nopen {\n    a\n    }\n}\n", "\nopen {\n"),
+        "    a\n    }"
+    );
+    let declared = include_str!("../../../disk.rs");
+    let mut declared = methods(braced(declared, "\npub unsafe trait Disk {\n"), 4);
+    for required in ["geometry", "pick_completions", "quiesce"] {
+        let held = declared.contains(&required);
+        assert!(held, "premise: the trait declares {required}");
+    }
+    let own = "\nunsafe impl<D: Disk> Disk for Capped<D> {\n";
+    let own = braced(include_str!("cap.rs"), own);
+    let expanded = own.matches("\n    super::binding::forward_single_reach!();\n");
+    assert_eq!(expanded.count(), 1, "premise: the impl expands the macro");
+    let arm = "\nmacro_rules! forward_single_reach {\n";
+    let arm = braced(include_str!("binding.rs"), arm);
+    let mut defined = [methods(own, 4), methods(arm, 8)].concat();
+    declared.sort_unstable();
+    defined.sort_unstable();
+    assert_eq!(
+        defined, declared,
+        "the capped driver's methods, then the trait's"
+    );
+}
+
 const ADAPTER: &str = "adapter";
 const ATTACH: &str = "attach";
 const FORWARD: &str = "forward";
@@ -637,6 +770,7 @@ const SOAK: &str = "soak";
 const INSTALL: &str = "install";
 const FIXTURE: &str = "fixture";
 const HELD: &str = "held";
+const TENURE: &str = "tenure";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -762,8 +896,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`.
-const REPLACEMENTS: [(&str, &str, &str); 53] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name.
+const REPLACEMENTS: [(&str, &str, &str); 55] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -898,6 +1032,16 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
         concat!("    let _ = facts;\n", "    Area::new(profile, units)\n"),
     ),
     (
+        TENURE,
+        concat!("    authority.laid", "_out(layout)\n"),
+        concat!("    let _ = layout;\n", "    authority\n"),
+    ),
+    (
+        TENURE,
+        concat!("    storage.pool().capture_membership", "_guard()\n"),
+        concat!("    storage.pool().capture_membership", "_lock()\n"),
+    ),
+    (
         VERDICT,
         concat!(
             "\n",
@@ -988,46 +1132,11 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
     ),
     (
         FORWARD,
-        "/// `Capped` preserves the inner driver's single-reach statement.\n",
+        "/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_single_reach!`.\n",
         "",
     ),
-    (
-        FORWARD,
-        concat!(
-            "    () => {\n",
-            "        fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {\n",
-            "            self.disk.single_reach()\n",
-            "        }\n",
-            "    };\n",
-        ),
-        "    () => {};\n",
-    ),
-    (
-        FORWARD,
-        concat!(
-            "\n",
-            "mod reach_tests {\n",
-            "    use super::super::cap::Capped;\n",
-            "    use crate::storage::volume_fixture::{attached, config_for};\n",
-            "    use crate::storage::{Disk, IO_UNIT, gate_fixture};\n",
-            "\n",
-            "    #[test]\n",
-            "    fn the_capped_driver_returns_the_single_reach_statement_of_the_inner_driver() {\n",
-            "        let (disk, control) = attached(config_for(7));\n",
-            "        let cap = disk.geometry().capacity - IO_UNIT as u64;\n",
-            "        let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();\n",
-            "        assert!(capped.single_reach().is_none());\n",
-            "        control.state_single_reach(\n",
-            "            gate_fixture::own(),\n",
-            "            crate::failover::records::Reach::Instance,\n",
-            "        );\n",
-            "        let reach = capped.single_reach().map(|reach| reach.own());\n",
-            "        assert_eq!(reach, Some(gate_fixture::own()));\n",
-            "    }\n",
-            "}\n",
-        ),
-        "",
-    ),
+    (FORWARD, FORWARD_HEAD, FORWARD_START),
+    (FORWARD, "\nmod forward_tests;\n", ""),
     (
         REFUSAL,
         concat!(
@@ -1062,14 +1171,20 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
     ),
     (
         ADAPTER,
-        "/// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.\n",
-        "/// format 3 record that `standing` admits. It returns `Err` for every other record.\n",
+        concat!(
+            "/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state`, and `Err` for a record whose stored boot ID fails `boot_id` or whose stored instance ID fails `instance_id`.\n",
+            "/// It returns `Ok(Some(serial))` for a format 4 record that `standing` admits or a valid format 3 record, and `Err` for every other record.\n",
+        ),
+        concat!(
+            "/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a\n",
+            "/// format 3 record that `standing` admits. It returns `Err` for every other record.\n",
+        ),
     ),
     (
         ADAPTER,
         concat!(
             "\n",
-            "/// `exercised` returns the serial of a format 4 record that `volume_alone` admits under a stored boot ID `boot_id` accepts. A record of kind `ebs` or `hdd` holds the serial of its volume ID. A record of kind `nvme` holds a serial of the form `bind::is_serial` accepts, the one an entry of that kind takes its stated serial in, under any cache name.\n",
+            "/// `exercised` returns `Err` if the stored boot ID fails `boot_id` or the stored instance ID fails `instance_id`. When both IDs pass, `exercised` returns the serial of a format 4 record that `volume_alone` admits. An `ebs` or `hdd` record holds the serial of its volume ID. For any cache name, an `nvme` record holds its stated serial in the form `bind::is_serial` accepts.\n",
             "fn exercised(mappings: &Mappings) -> Result<String, String> {\n",
             "    if !boot_id(&mappings.boot) {\n",
             "        return Err(\"the mappings record: a stored boot ID that is empty or malformed\".to_owned());\n",
@@ -5069,9 +5184,15 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
         );
     }
     let limit = concat!(
-        "No run was made with a package from another registry: a row that carries a source in parentheses is ",
-        "refused by that source unless the reviewed set names it, and where Cargo prints no source for a package ",
-        "of another registry, the check reads that package as one of crates.io.",
+        "One run was made with a package from another registry, over a scratch copy of this tree whose ",
+        "`kept-threads` takes `libc` 0.2.191 from a local registry named `local`, a Git index of files that ",
+        "`CARGO_REGISTRIES_LOCAL_INDEX` names and that the copy's `Cargo.lock` records as the source ",
+        "`registry+file://` with the index's path: the `cargo tree` of Cargo 1.99.0 printed that package as ",
+        "``libc v0.2.191 (registry `local`)``, with the registry's name in parentheses, and the check ended with ",
+        "exit 1 and ``depends: Cargo resolves kept-threads with the dependencies: libc v0.2.191 (registry `local`),",
+        "loom v0.7.2``. A row that carries a source in parentheses is refused by that source unless the reviewed ",
+        "set names it; a registry for which Cargo prints no source stands outside the runs made for this text, and ",
+        "the check reads its package as one of crates.io.",
     );
     let recipe = include_str!("start-commit-recipe.md");
     let spaced = recipe.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -9152,6 +9273,7 @@ impl Bound {
         Self::under(Scratch::new(), driver)
     }
 
+    /// `under` sets the state directory to mode 0700, which clears an inherited set-group-ID bit, so `release` creates its handoff directory at mode 0700.
     pub(crate) fn under(scratch: Scratch, driver: &str) -> Self {
         let state = scratch.path().join("state");
         super::owner_tests::private(&scratch.held_at(&state));
@@ -9235,6 +9357,42 @@ fn names(entries: &[&str]) -> Vec<std::ffi::OsString> {
 
 fn overrides(restored: &str, untouched: &str) -> (String, String) {
     (restored.to_owned(), untouched.to_owned())
+}
+
+/// A scratch root made in a set-group-ID directory inherits the bit. The fixture sets its state directory to mode 0700, so `release` creates its handoff directory at mode 0700 and admits it.
+#[test]
+fn a_release_under_a_set_group_id_scratch_root_admits_the_handoff_it_creates() {
+    let _quiet = spawn_quiet();
+    let outer = Scratch::new();
+    let parent = outer.path().join("set-group-id");
+    super::owner_tests::private(&parent);
+    let mode = |dir: &std::path::Path| {
+        let meta = std::fs::symlink_metadata(dir).unwrap();
+        std::os::unix::fs::MetadataExt::mode(&meta) & 0o7777
+    };
+    if mode(&parent) & 0o2000 == 0 {
+        std::fs::set_permissions(&parent, PermissionsExt::from_mode(0o2700)).unwrap();
+    }
+    let bound = Bound::under(Scratch::under(&parent), "nvme");
+    let root = mode(bound.scratch.path());
+    assert_eq!(root, 0o2700, "premise: the scratch root inherits the bit");
+    let created = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (noted, handoff) = (created.clone(), bound.state.join(HANDOFF));
+    let at_the_write = move |reached: Handing| {
+        if reached == Handing::Held {
+            noted.set(Some(mode(&handoff)));
+        }
+    };
+    let binder = bound.binder();
+    let released = handing(at_the_write, || {
+        freed(|| binder.release(SERIAL, None, AMPLE))
+    });
+    assert_eq!(released.as_ref(), Ok(&bound.recorded));
+    assert_eq!(created.get(), Some(0o700), "the handoff directory's mode");
+    assert_eq!(mode(&bound.state), 0o700, "the state directory's mode");
+    assert_eq!(listing(&bound.state), names(&["bind.lock"]));
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    drop(locked(&bound.state));
 }
 
 /// A second cell command finds the owner lock taken at every record step of a release, from the write of the handoff copy behind the admission to the sync behind the removal of the cell's record, so its release and its bind are refused and the record stands as admitted until the release removes it.
@@ -9739,24 +9897,20 @@ fn the_cleanup_leaves_an_entry_that_took_the_handoff_s_name_and_empties_the_held
 
 const UNSHARE: [&str; 3] = ["--user", "--map-root-user", "--mount"];
 
-#[test]
-fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write() {
+/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes.
+pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<(), String>) {
     use crate::exact_child::{Outcome, entered, is_child, report};
-    let id = concat!(
-        "storage::device::spdk::hardware_tests::cell::binding_tests::",
-        "a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write",
-    );
     let passed = format!("passed {id}");
     if is_child(id) {
         report(&entered(id));
-        match a_mounted_handoff_is_refused() {
+        match body() {
             Ok(()) => report(&passed),
             Err(premise) => report(&format!("skipped {premise}")),
         }
         return;
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
-    let skipped = |premise: &str| eprintln!("skipped: a handoff on another mount: {premise}");
+    let skipped = |premise: &str| eprintln!("skipped: {what}: {premise}");
     let mut probe = std::process::Command::new("unshare");
     probe.args(UNSHARE).arg("true");
     match output_quiet(&mut probe) {
@@ -9781,6 +9935,16 @@ fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_w
         }
         _ => panic!("{id} in a namespace child: {outcome:?}"),
     }
+}
+
+#[test]
+fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::binding_tests::",
+        "a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write",
+    );
+    let what = "a handoff on another mount";
+    in_namespaces(id, what, a_mounted_handoff_is_refused);
 }
 
 fn a_mounted_handoff_is_refused() -> Result<(), String> {
@@ -9862,6 +10026,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
         "pub(crate) fn release_under(\n        &self,\n        lock: OwnerLock,",
         "let state = held_state(&lock);",
         "if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == lock.0.state_dir()) {",
+        "handing(Handing::Checked);",
         "marked(&state, &boot)",
         "admitted_record(&lock, (&instance, &boot), serial, whole)",
         "let live = (self.host.shown(serial))",
@@ -9883,6 +10048,14 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
             rest = &rest[at + step.len()..];
         }
         assert_eq!(release.matches("let lock").count(), 1);
+        let saved = "the check is the release's one read of the lock's saved path";
+        assert_eq!(release.matches("lock.0.state_dir()").count(), 1, "{saved}");
+        let named = "the acquire and the check name the release's state paths";
+        assert_eq!(release.matches("state_dir").count(), 3, "{named}");
+        let fields = "the check is the release's one access to the lock's fields";
+        assert_eq!(release.matches("lock.0.").count(), 1, "{fields}");
+        let hooked = "the hook at `Checked` is the release's one hook call";
+        assert_eq!(release.matches("handing(").count(), 1, "{hooked}");
         assert_eq!(release.matches("drop(").count(), 0);
         assert_eq!(source.matches(".release(&[])").count(), 1);
         assert_eq!(source.matches("bind::Binder {").count(), 1);
@@ -9916,6 +10089,11 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
             rest = &rest[at + step.len()..];
         }
         assert_eq!(helpers.matches("held_state(lock)").count(), 1);
+        let unnamed = "the helpers take the state directory from the lock";
+        assert_eq!(helpers.matches("state_dir").count(), 0, "{unnamed}");
+        let reads = "the helpers read the lock through its two record reads";
+        assert_eq!(helpers.matches("lock.0.mappings()").count(), 2, "{reads}");
+        assert_eq!(helpers.matches("lock.0.").count(), 2, "{reads}");
         assert_eq!(helpers.matches(".join(HANDOFF)").count(), 3);
         assert_eq!(
             helpers
@@ -10231,6 +10409,479 @@ fn a_release_under_a_lock_whose_directory_left_the_configured_path_reads_the_loc
         "the directory at the path"
     );
     assert_eq!(bound.overrides(), overrides);
+}
+
+/// After the state-path check, `release` uses the locked directory for the stop-mark read, handoff operations, and record removal. A replacement at the state path retains its entries and contents.
+#[test]
+fn a_state_path_re_pointed_behind_the_release_s_check_hands_off_and_releases_in_the_locked_directory()
+ {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        eprintln!("skipped: the start form hands off and reads the mark by the lock's state path");
+        return;
+    }
+    let _quiet = spawn_quiet();
+    re_pointed_at_the_write();
+    re_pointed_at_the_unlink_with_its_sync_failing();
+    re_pointed_to_a_link_ahead_of_the_mark();
+    re_pointed_ahead_of_the_clear(true, false);
+    re_pointed_ahead_of_the_clear(false, false);
+    re_pointed_ahead_of_the_clear(false, true);
+    re_pointed_at_a_refused_write();
+    re_pointed_at_a_failed_unlink();
+    re_pointed_at_a_failed_unlink_of_an_unread_copy();
+    vacated(Handing::Checked, false);
+    vacated(Handing::Checked, true);
+    vacated(Handing::Created, false);
+}
+
+fn re_point(
+    state: &std::path::Path,
+    aside: &std::path::Path,
+    put: impl Fn(&std::path::Path) + 'static,
+) -> impl FnMut() + 'static {
+    let (state, aside) = (state.to_owned(), aside.to_owned());
+    move || {
+        if !aside.exists() {
+            std::fs::rename(&state, &aside).unwrap();
+            put(&state);
+        }
+    }
+}
+
+fn released_in(bound: &Bound, aside: &std::path::Path) {
+    assert_eq!(
+        listing(aside),
+        names(&["bind.lock"]),
+        "the locked directory"
+    );
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    drop(locked(aside));
+}
+
+fn clearable(bound: &Bound, dir: &std::path::Path) -> Vec<u8> {
+    let copy = bound.other_at(dir);
+    std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).unwrap();
+    copy
+}
+
+const STAGED: &str = "a staging file planted at the path\n";
+const EIO_AT_MAPPINGS: &str =
+    "release: mappings failed: Input/output error (os error 5); device now ";
+
+fn re_pointed_at_the_write() {
+    let bound = Bound::on("nvme");
+    let aside = bound.state.with_file_name("aside");
+    let mut moved = re_point(&bound.state, &aside, super::owner_tests::private);
+    let at_the_write = move |reached: Handing| {
+        if reached == Handing::Held {
+            moved();
+        }
+    };
+    let binder = bound.binder();
+    let released = handing(at_the_write, || {
+        freed(|| binder.release(SERIAL, None, AMPLE))
+    });
+    assert_eq!(released.as_ref(), Ok(&bound.recorded));
+    let at_the_path = listing(&bound.state);
+    assert_eq!(at_the_path, names(&[]), "the directory at the path");
+    released_in(&bound, &aside);
+}
+
+fn re_pointed_at_the_unlink_with_its_sync_failing() {
+    let bound = Bound::on("nvme");
+    let aside = bound.state.with_file_name("aside");
+    let planted = bound.scratch.path().join("planted");
+    let other = clearable(&bound, &planted.join(HANDOFF));
+    let mut moved = re_point(&bound.state, &aside, move |path| {
+        std::fs::rename(&planted, path).unwrap();
+    });
+    let at_the_unlink = move |step: RecordStep| {
+        if step == RecordStep::Unlink {
+            moved();
+        }
+    };
+    let sync = RecordStep::DirectorySync;
+    let handoff = bound.state.join(HANDOFF);
+    let failing = std::rc::Rc::new(std::cell::Cell::new(None));
+    let scripted_for = failing.clone();
+    let at_the_write = move |reached: Handing| {
+        if reached == Handing::Held {
+            let failing = eio_on(&handoff);
+            scripted_for.set(Some(failing));
+            let unsynced = [(sync, Scripted::Pass), (sync, failing)];
+            SCRIPT.with_borrow_mut(|script| {
+                let script = script.as_mut().expect("the row's script");
+                script.outcomes.extend(unsynced);
+            });
+        }
+    };
+    let binder = bound.binder();
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
+    let run = || scripted(Vec::new(), Box::new(at_the_unlink), release);
+    let (released, reached) = handing(at_the_write, run);
+    let refused = released.as_ref().err();
+    assert!(
+        refused.is_some_and(|refused| refused.starts_with(EIO_AT_MAPPINGS)),
+        "the failed sync of the handoff directory: {released:?}"
+    );
+    let unlinks: Vec<usize> = (reached.iter().enumerate())
+        .filter_map(|(at, (step, _))| (*step == RecordStep::Unlink).then_some(at))
+        .collect();
+    let &[product, cell] = unlinks.as_slice() else {
+        panic!("the product's unlink and the cell's: {reached:?}");
+    };
+    let failing = failing.get().expect("the outcome scripted at the write");
+    let unsynced = (reached.iter()).position(|entry| *entry == (sync, Some(failing)));
+    assert!(
+        unsynced.is_some_and(|at| product < at && at < cell),
+        "the handoff directory's failed sync behind the product's unlink: {reached:?}"
+    );
+    let at_the_path = listing(&bound.state);
+    assert_eq!(at_the_path, names(&[HANDOFF]), "the directory at the path");
+    let copy = std::fs::read(mappings_path(&bound.state.join(HANDOFF))).unwrap();
+    assert_eq!(copy, other, "the copy planted at the path");
+    assert_eq!(listing(&bound.state.join(HANDOFF)), names(&["mappings"]));
+    released_in(&bound, &aside);
+}
+
+fn re_pointed_to_a_link_ahead_of_the_mark() {
+    let bound = Bound::on("nvme");
+    let (_, boot) = bound.mappings.pair();
+    std::fs::write(bound.state.join("cell-unstopped"), boot).unwrap();
+    let stale = clearable(&bound, &bound.state.join(HANDOFF));
+    let aside = bound.state.with_file_name("aside");
+    let linked = bound.scratch.path().join("linked");
+    super::owner_tests::private(&linked);
+    let (listed, record, devices) = (listing(&bound.state), bound.record(), bound.overrides());
+    let target = linked.clone();
+    let mut moved = re_point(&bound.state, &aside, move |path| {
+        symlink(&target, path).unwrap();
+    });
+    let at_the_mark = move |reached: Handing| {
+        if reached == Handing::Checked {
+            moved();
+        }
+    };
+    let binder = bound.binder();
+    let release = || freed(|| binder.release(SERIAL, Some(&bound.recorded), AMPLE));
+    let run = || scripted(Vec::new(), Box::new(|_| {}), release);
+    let (released, reached) = handing(at_the_mark, run);
+    let refused = released.unwrap_err();
+    let unproven = "release: a driver's stop was unproven in this boot";
+    assert!(refused.starts_with(unproven), "{refused}");
+    assert_eq!(reached, Vec::new(), "a record step ran");
+    assert!(aside.is_dir(), "the re-point ahead of the mark");
+    assert_eq!(listing(&aside), listed, "the locked directory");
+    assert_eq!(std::fs::read(mappings_path(&aside)).ok(), record);
+    assert_eq!(
+        std::fs::read(aside.join("cell-unstopped")).unwrap(),
+        boot.as_bytes()
+    );
+    let handoff = aside.join(HANDOFF);
+    assert_eq!(listing(&handoff), names(&["mappings"]), "the stale handoff");
+    let copy = std::fs::read(mappings_path(&handoff)).unwrap();
+    assert_eq!(copy, stale, "the stale handoff's copy");
+    assert!(
+        std::fs::symlink_metadata(&bound.state)
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(listing(&linked), names(&[]), "the directory the path links");
+    assert_eq!(bound.overrides(), devices);
+}
+
+fn re_pointed_ahead_of_the_clear(stale: bool, admitted: bool) {
+    let bound = Bound::on("nvme");
+    let (_, boot) = bound.mappings.pair();
+    if stale {
+        clearable(&bound, &bound.state.join(HANDOFF));
+    }
+    let aside = bound.state.with_file_name("aside");
+    let planted = bound.scratch.path().join("planted");
+    super::owner_tests::private(&planted);
+    std::fs::write(planted.join("cell-unstopped"), boot).unwrap();
+    let record = match admitted {
+        true => {
+            bound.mappings.write(&planted);
+            std::fs::read(mappings_path(&planted)).unwrap()
+        }
+        false => bound.other_at(&planted),
+    };
+    let equal = bound.record().as_ref() == Some(&record);
+    assert_eq!(equal, admitted, "premise: the record planted at the path");
+    let other = clearable(&bound, &planted.join(HANDOFF));
+    let mut moved = re_point(&bound.state, &aside, move |path| {
+        std::fs::rename(&planted, path).unwrap();
+    });
+    let ahead_of_the_clear = move |reached: Handing| {
+        if reached == Handing::Checked {
+            moved();
+        }
+    };
+    let binder = bound.binder();
+    let released = handing(ahead_of_the_clear, || {
+        freed(|| binder.release(SERIAL, None, AMPLE))
+    });
+    let row = format!("stale {stale}, admitted {admitted}");
+    assert_eq!(released.as_ref(), Ok(&bound.recorded), "{row}");
+    let at_the_path = listing(&bound.state);
+    let kept = names(&[HANDOFF, "cell-unstopped", "mappings"]);
+    assert_eq!(at_the_path, kept, "at the path, {row}");
+    assert_eq!(
+        bound.record(),
+        Some(record),
+        "the record planted at the path, {row}"
+    );
+    let copy = std::fs::read(mappings_path(&bound.state.join(HANDOFF))).unwrap();
+    assert_eq!(copy, other, "the copy planted at the path");
+    assert_eq!(listing(&bound.state.join(HANDOFF)), names(&["mappings"]));
+    let mark = std::fs::read(bound.state.join("cell-unstopped")).unwrap();
+    assert_eq!(mark, boot.as_bytes(), "the mark planted at the path");
+    released_in(&bound, &aside);
+}
+
+fn re_pointed_at_a_refused_write() {
+    let bound = Bound::on("nvme");
+    let (record, devices) = (bound.record(), bound.overrides());
+    let aside = bound.state.with_file_name("aside");
+    let planted = bound.scratch.path().join("planted");
+    super::owner_tests::private(&planted);
+    let other = clearable(&bound, &planted.join(HANDOFF));
+    written(planted.join(HANDOFF).join("mappings.tmp"), STAGED);
+    let mut moved = re_point(&bound.state, &aside, move |path| {
+        std::fs::rename(&planted, path).unwrap();
+    });
+    let at_the_write = move |reached: Handing| {
+        if reached == Handing::Held {
+            moved();
+        }
+    };
+    let denied = (RecordStep::Rename, Scripted::Errno(libc::EACCES));
+    let binder = bound.binder();
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
+    let run = || scripted(vec![denied], Box::new(|_| {}), release);
+    let (released, reached) = handing(at_the_write, run);
+    let unwritten = "release: the handoff directory: PermissionDenied";
+    assert_eq!(released, Err(unwritten.to_owned()));
+    let refused = (denied.0, Some(denied.1));
+    assert!(
+        reached.contains(&refused),
+        "the refused rename: {reached:?}"
+    );
+    assert!(aside.is_dir(), "the re-point at the write");
+    let locked_names = names(&["bind.lock", "mappings"]);
+    assert_eq!(listing(&aside), locked_names, "the locked directory");
+    assert_eq!(std::fs::read(mappings_path(&aside)).ok(), record);
+    let at_the_path = listing(&bound.state);
+    assert_eq!(at_the_path, names(&[HANDOFF]), "the directory at the path");
+    let entries = names(&["mappings", "mappings.tmp"]);
+    let planted = listing(&bound.state.join(HANDOFF));
+    assert_eq!(planted, entries, "the handoff planted at the path");
+    let copy = std::fs::read(mappings_path(&bound.state.join(HANDOFF))).unwrap();
+    assert_eq!(copy, other, "the copy planted at the path");
+    let staged = std::fs::read(bound.state.join(HANDOFF).join("mappings.tmp")).unwrap();
+    assert_eq!(staged, STAGED.as_bytes(), "the staging file at the path");
+    assert_eq!(bound.overrides(), devices);
+    drop(locked(&aside));
+}
+
+fn re_pointed_at_a_failed_unlink() {
+    let bound = Bound::on("nvme");
+    let record = bound.record();
+    let aside = bound.state.with_file_name("aside");
+    let mut moved = re_point(&bound.state, &aside, super::owner_tests::private);
+    let copied = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (seen, copy) = (copied.clone(), mappings_path(&aside.join(HANDOFF)));
+    let at_the_unlink = move |step: RecordStep| {
+        if step == RecordStep::Unlink {
+            moved();
+            seen.set(copy.is_file());
+        }
+    };
+    let failed = (RecordStep::Unlink, Scripted::Errno(libc::EIO));
+    let binder = bound.binder();
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
+    let (released, reached) = scripted(vec![failed], Box::new(at_the_unlink), release);
+    let refused = released.unwrap_err();
+    assert!(refused.starts_with(EIO_AT_MAPPINGS), "{refused}");
+    let unlinked = (failed.0, Some(failed.1));
+    assert!(
+        reached.contains(&unlinked),
+        "the failed unlink: {reached:?}"
+    );
+    assert!(
+        copied.get(),
+        "the copy in the locked directory at the unlink"
+    );
+    let locked_names = names(&["bind.lock", "mappings"]);
+    assert_eq!(listing(&aside), locked_names, "the locked directory");
+    assert_eq!(std::fs::read(mappings_path(&aside)).ok(), record);
+    let at_the_path = listing(&bound.state);
+    assert_eq!(at_the_path, names(&[]), "the directory at the path");
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    drop(locked(&aside));
+}
+
+/// `Reopened` sets its directory to mode 0700 on drop, so the scratch cleanup can list and remove a directory that an unwinding row left at mode 0o000.
+struct Reopened(PathBuf);
+
+impl Drop for Reopened {
+    fn drop(&mut self) {
+        let reopened = std::fs::set_permissions(&self.0, PermissionsExt::from_mode(0o700));
+        if let Err(error) = reopened.as_ref()
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            use std::io::Write;
+            let at = self.0.display();
+            let _ = writeln!(io::stderr(), "the reopen of {at}: {error}");
+        }
+    }
+}
+
+/// `closed_directories_refuse_lookups` returns whether this process's lookup in a mode-0o000 directory fails with `PermissionDenied`. A process of any UID can bypass the directory's search permission check when its effective `CAP_DAC_READ_SEARCH` or `CAP_DAC_OVERRIDE` covers the directory.
+fn closed_directories_refuse_lookups() -> bool {
+    let scratch = Scratch::new();
+    let closed = scratch.path().join("closed");
+    super::owner_tests::private(&closed);
+    super::owner_tests::put(&closed.join("entry"), b"").unwrap();
+    let _reopened = Reopened(closed.clone());
+    std::fs::set_permissions(&closed, PermissionsExt::from_mode(0o000)).unwrap();
+    match std::fs::symlink_metadata(closed.join("entry")) {
+        Ok(_) => false,
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => true,
+        Err(error) => panic!("the lookup in a directory of mode 0o000: {error}"),
+    }
+}
+
+fn re_pointed_at_a_failed_unlink_of_an_unread_copy() {
+    unread_copy(|_| {});
+}
+
+/// At the unlink, the row's hook sets the handoff directory to mode 0o000, then calls `closed` with its path.
+fn unread_copy(closed: impl Fn(&std::path::Path) + 'static) {
+    if !closed_directories_refuse_lookups() {
+        eprintln!(
+            "not run: the unread copy's row; this process searches a directory of mode 0o000, so its lookup of the copy succeeds"
+        );
+        return;
+    }
+    let bound = Bound::on("nvme");
+    let record = bound.record();
+    let aside = bound.state.with_file_name("aside");
+    let handoff = aside.join(HANDOFF);
+    let _reopened = Reopened(handoff.clone());
+    let mut moved = re_point(&bound.state, &aside, super::owner_tests::private);
+    let looked = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (seen, shut) = (looked.clone(), handoff.clone());
+    let at_the_unlink = move |step: RecordStep| {
+        if step == RecordStep::Unlink {
+            moved();
+            std::fs::set_permissions(&shut, PermissionsExt::from_mode(0o000)).unwrap();
+            let copy = std::fs::symlink_metadata(mappings_path(&shut));
+            seen.set(Some(copy.map(drop).map_err(|error| error.kind())));
+            closed(&shut);
+        }
+    };
+    let failed = (RecordStep::Unlink, Scripted::Errno(libc::EIO));
+    let binder = bound.binder();
+    let release = || freed(|| binder.release(SERIAL, None, AMPLE));
+    let (released, reached) = scripted(vec![failed], Box::new(at_the_unlink), release);
+    std::fs::set_permissions(&handoff, PermissionsExt::from_mode(0o700)).unwrap();
+    assert_eq!(
+        looked.get(),
+        Some(Err(io::ErrorKind::PermissionDenied)),
+        "the lookup of the copy in the closed handoff directory at the unlink"
+    );
+    let refused = released.unwrap_err();
+    assert!(refused.starts_with(EIO_AT_MAPPINGS), "{refused}");
+    let closed = "; the handoff directory behind the product's release: PermissionDenied";
+    assert!(refused.ends_with(closed), "{refused}");
+    let unlinks: Vec<_> = (reached.iter())
+        .filter(|(step, _)| *step == RecordStep::Unlink)
+        .collect();
+    assert_eq!(
+        unlinks,
+        [&(failed.0, Some(failed.1))],
+        "the product's failed unlink alone: {reached:?}"
+    );
+    let locked_names = names(&["bind.lock", HANDOFF, "mappings"]);
+    assert_eq!(listing(&aside), locked_names, "the locked directory");
+    assert_eq!(std::fs::read(mappings_path(&aside)).ok(), record);
+    let held = names(&["bind.lock", "mappings"]);
+    assert_eq!(listing(&handoff), held, "the handoff directory");
+    let copy = std::fs::read(mappings_path(&handoff)).ok();
+    assert_eq!(copy, record, "the copy in the locked directory");
+    let at_the_path = listing(&bound.state);
+    assert_eq!(at_the_path, names(&[]), "the directory at the path");
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    drop(locked(&aside));
+}
+
+/// If the `unread_copy` callback panics with the handoff directory closed, `unread_copy` reopens the directory during unwinding so fixture cleanup can remove the scratch root.
+#[test]
+fn the_unread_copy_s_row_reopens_its_handoff_directory_when_it_unwinds() {
+    if !closed_directories_refuse_lookups() {
+        eprintln!("not run: this process searches a directory of mode 0o000");
+        return;
+    }
+    let _quiet = spawn_quiet();
+    let closed = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let noted = closed.clone();
+    let row = std::panic::AssertUnwindSafe(move || {
+        unread_copy(move |handoff| {
+            *noted.borrow_mut() = Some(handoff.to_owned());
+            panic!("the row unwinds with its handoff directory closed");
+        })
+    });
+    let unwound = std::panic::catch_unwind(row);
+    assert!(unwound.is_err(), "premise: the row unwound");
+    let handoff = closed.take().expect("premise: the row closed its handoff");
+    let root = handoff.parent().and_then(|aside| aside.parent()).unwrap();
+    let left = std::fs::symlink_metadata(root).map(drop);
+    assert_eq!(
+        left.map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotFound),
+        "the scratch root behind the unwound row"
+    );
+}
+
+fn vacated(at: Handing, marked: bool) {
+    let bound = Bound::on("nvme");
+    let (_, boot) = bound.mappings.pair();
+    if marked {
+        std::fs::write(bound.state.join("cell-unstopped"), boot).unwrap();
+    }
+    let stood = marked.then(|| (listing(&bound.state), bound.record(), bound.overrides()));
+    let aside = bound.state.with_file_name("aside");
+    let mut moved = re_point(&bound.state, &aside, |_| {});
+    let vacated = move |reached: Handing| {
+        if reached == at {
+            moved();
+        }
+    };
+    let binder = bound.binder();
+    let released = handing(vacated, || freed(|| binder.release(SERIAL, None, AMPLE)));
+    assert!(aside.is_dir(), "the re-point at {at:?}");
+    let at_the_path = std::fs::symlink_metadata(&bound.state).map(|_| ());
+    let at_the_path = at_the_path.map_err(|error| error.kind());
+    assert_eq!(at_the_path, Err(io::ErrorKind::NotFound), "the path");
+    if !marked {
+        assert_eq!(released.as_ref(), Ok(&bound.recorded));
+        released_in(&bound, &aside);
+        return;
+    }
+    let unproven = "release: a driver's stop was unproven in this boot";
+    let refused = released.as_ref().err();
+    assert!(
+        refused.is_some_and(|refused| refused.starts_with(unproven)),
+        "the locked directory's mark: {released:?}"
+    );
+    let record = std::fs::read(mappings_path(&aside)).ok();
+    let held = (listing(&aside), record, bound.overrides());
+    assert_eq!(Some(held), stood, "the locked directory");
+    let mark = std::fs::read(aside.join("cell-unstopped")).unwrap();
+    assert_eq!(mark, boot.as_bytes(), "the locked directory's mark");
+    drop(locked(&aside));
 }
 
 #[test]
@@ -14293,8 +14944,11 @@ fn the_pairs_reader_holds_its_checkout_and_its_target_and_starts_the_launcher_un
             (Some(0), taken.clone(), 1),
             "a launcher that builds under a umask of {mask}: {output}"
         );
-        let made = std::fs::metadata(&built).unwrap().permissions().mode() & 0o7777;
-        assert_eq!(made, mode, "the build's directory under a umask of {mask}");
+        let bits = |dir: &std::path::Path| std::fs::metadata(dir).unwrap().permissions().mode();
+        let inherited = bits(built.parent().unwrap()) & 0o2000;
+        let made = bits(&built) & 0o7777;
+        let stated = "the build's directory under a umask of";
+        assert_eq!(made, mode | inherited, "{stated} {mask}");
         assert!(
             output.ends_with(copying),
             "the copy runs under the caller's umask of {mask}: {output}"

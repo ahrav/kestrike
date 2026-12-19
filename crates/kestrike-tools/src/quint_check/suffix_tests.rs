@@ -10,8 +10,8 @@ use super::*;
 use crate::json::{Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
-use crate::quint_check::case_tests::{array, count, fields, object, text};
-use crate::quint_check::recorded_tests::{SHORT_REACH_TWINS, other_blob, unmutated};
+use crate::quint_check::case_tests::{array, count, fields, object, text, violation};
+use crate::quint_check::recorded_tests::{other_blob, unmutated};
 use crate::quint_check::{DISPATCH, Refused, SessionModel, judge, recorded_tests};
 
 const RECORDED: &str = include_str!("suffix_recorded.json");
@@ -148,7 +148,7 @@ fn the_cases_are_the_recorded_cases_in_order() {
         .map(|row| format!("suffix-run-{}-reached", row.0))
         .collect();
     assert_eq!(departed, twins);
-    assert_eq!(departed.len(), SHORT_REACH_TWINS);
+    assert_eq!(departed.len(), 26);
 }
 
 #[test]
@@ -619,16 +619,6 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
     }
 }
 
-fn violation(states: usize) -> String {
-    let trace: String = (1..=states)
-        .map(|at| format!("State {at}: <label>\nvalue = {at}\n\n"))
-        .collect();
-    format!(
-        "[violation] Found an issue\nError: Invariant q_inv is violated.\nError: The behavior up to this \
-         point is:\n{trace}64 states generated, 32 distinct states found, 0 states left on queue.\n"
-    )
-}
-
 /// A reach twin's witness includes the initial state and one state per recipe action.
 #[test]
 fn the_judge_passes_a_run_s_twin_on_its_recipe_s_whole_trace_and_refuses_a_shorter_or_longer_one() {
@@ -663,7 +653,7 @@ fn the_judge_passes_a_run_s_twin_on_its_recipe_s_whole_trace_and_refuses_a_short
         }
         twins += 1;
     }
-    assert_eq!(twins, SHORT_REACH_TWINS + HANDOFF_RUNS.len());
+    assert_eq!(twins, 26 + HANDOFF_RUNS.len());
     let tomb_lost = named(&generated, "suffix-run-tombLost-reached");
     assert_eq!(tomb_lost.trace, Some(Integer::from(9u64)));
 }

@@ -3,9 +3,11 @@
 //! outside this crate compiles the driver's own files, beside the siblings they name. The sibling
 //! `content` is the crate's own behind a record of each key it generates, so a case counts the
 //! generations of a fill's content: one for a fill, at its first offer, however many turns the
-//! fill waits for its admission and whatever hits the driver compares meanwhile.
+//! fill waits for its admission and whatever hits the driver compares meanwhile. The generator of a
+//! case can take time on the clock the driver reads, so a case holds a fill's stamps to the clock
+//! at its call, behind the generation of its content.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -23,15 +25,21 @@ enum Event {
 
 thread_local! {
     static TRACE: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+    /// The microseconds the generator of this thread takes for one content, and the microseconds
+    /// it has taken so far: the clock of a [`Timed`] client holds them.
+    static COST_US: Cell<u64> = const { Cell::new(0) };
+    static GENERATED_US: Cell<u64> = const { Cell::new(0) };
 }
 
 mod content {
     pub(super) use super::super::content::difference;
-    use super::{Event, TRACE};
+    use super::{COST_US, Event, GENERATED_US, TRACE};
 
-    /// The crate's generator behind a record of the key and of the buffer it was handed.
+    /// The crate's generator behind a record of the key and of the buffer it was handed, and of
+    /// the time it takes.
     pub(super) fn fill(out: &mut Vec<u8>, key: u64, bytes: usize) {
         TRACE.with_borrow_mut(|trace| trace.push(Event::Generated(key, out.capacity())));
+        GENERATED_US.set(GENERATED_US.get() + COST_US.get());
         super::super::content::fill(out, key, bytes);
     }
 }
@@ -272,4 +280,71 @@ fn the_run_keeps_one_spare_buffer_and_no_buffer_of_an_earlier_backlog() {
     // allocation: the run kept no second buffer of the two it had admitted.
     assert!(handed(next[0]).1 > 0, "the spare buffer serves the first");
     assert_eq!(handed(next[1]).1, 0, "no kept buffer serves the second");
+}
+
+/// The stand-in on a clock the generator moves: it reads the stand-in's clock and the time the
+/// generator of this thread has taken, and records the clock at each PUT.
+#[derive(Default)]
+struct Timed {
+    inner: StandIn,
+    /// Each PUT in the order of the calls: its key and the clock at the call.
+    puts: Vec<(u64, u64)>,
+}
+
+impl Client for Timed {
+    fn get(&mut self, token: u64, key: u64) -> Admission {
+        self.inner.get(token, key)
+    }
+
+    fn put(&mut self, token: u64, key: u64, metadata: &[u8], body: &[u8]) -> Admission {
+        self.puts.push((key, self.now_us()));
+        self.inner.put(token, key, metadata, body)
+    }
+
+    fn poll(&mut self, decided: &mut Vec<Decided>) {
+        self.inner.poll(decided);
+    }
+
+    fn members(&self) -> BTreeMap<String, u64> {
+        self.inner.members()
+    }
+
+    fn now_us(&self) -> u64 {
+        self.inner.now_us() + GENERATED_US.get()
+    }
+
+    fn unix_us(&self) -> u64 {
+        self.inner.unix_us()
+    }
+}
+
+#[test]
+fn a_fill_s_stamps_are_read_behind_the_generation_of_its_content() {
+    // Each content the driver generates takes seven microseconds of the clock the driver reads,
+    // which stands still otherwise between two turns.
+    TRACE.with_borrow_mut(Vec::clear);
+    GENERATED_US.set(0);
+    COST_US.set(7);
+    let mut client = Timed::default();
+    let mut out = Vec::new();
+    let ended = driver::drive(&mut client, &span_tests::tape(), &mut out);
+    assert!(ended.is_ok(), "{ended:?}");
+    let generations = generated(|_| true) as u64;
+    assert_eq!(GENERATED_US.get(), 7 * generations, "the generator moved");
+    // Each fill row in the file's order: its key, its first offer and its admission.
+    let text = String::from_utf8(out).expect("the samples file is UTF-8");
+    let fill = |line: &str| {
+        let values: Vec<&str> = line.trim_matches(['[', ']']).split(',').collect();
+        let number = |at: usize| values[at].parse::<u64>().expect("a number of a row");
+        (number(4), number(8), number(1))
+    };
+    let fills = text.lines().filter(|line| line.contains(",\"fill\","));
+    let fills: Vec<(u64, u64, u64)> = fills.map(fill).collect();
+    assert!(fills.iter().any(|(key, _, _)| new(*key)), "{fills:?}");
+    // The stand-in admits each PUT at its first offer, in the file's order, and the sample clock
+    // is the client's, which read 0 as the run started. A fill's first offer and its admission
+    // are the clock at its call: the generation of its content stands ahead of both stamps.
+    let puts = client.puts.iter();
+    let puts: Vec<(u64, u64, u64)> = puts.map(|(key, at_us)| (*key, *at_us, *at_us)).collect();
+    assert_eq!(fills, puts);
 }

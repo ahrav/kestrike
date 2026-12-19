@@ -135,7 +135,7 @@ bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 2,721 cases from all 45
+pinned Rust toolchain. `quint-check cases` lists the 2,722 cases from all 45
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. A run records each completed case in
@@ -146,12 +146,13 @@ for the runner and judge contracts.
 
 ### Writing replay traces
 
-The trace writers `binder_fixtures`, `burst_fixtures`, `creation_fixtures`,
-`detect_route_fixtures`, `detect_witness_fixtures`, `escrow_fixtures`,
-`extent_fixtures`, `fill_fixtures`, `gate_fixtures`, `grace_fixtures`,
-`keyops_fixtures`, `lookup_fixtures`, `marklog_fixtures`, `pool_fixtures`,
-`put_fixtures`, `read_fixtures`, `reclaim_fixtures`, `register_fixtures`,
-`settle_fixtures`, `visit_fixtures` and `watchdog_fixtures` share the
+The trace writers `binder_fixtures`, `burst_fixtures`, `capture_fixtures`,
+`creation_fixtures`, `detect_route_fixtures`, `detect_witness_fixtures`,
+`escrow_fixtures`, `extent_fixtures`, `fill_fixtures`, `gate_fixtures`,
+`grace_fixtures`, `keyops_fixtures`, `lookup_fixtures`, `marklog_fixtures`,
+`pool_fixtures`, `put_fixtures`, `read_fixtures`, `reclaim_fixtures`,
+`register_fixtures`, `settle_fixtures`, `visit_fixtures` and
+`watchdog_fixtures` share the
 sequential writer of `crates/kestrike-tools/src/fixtures/write.rs`. For each
 trace it makes the work directory `DIR/<name>/`, which must be new, writes
 the model and `case.qnt` there, removes `DIR/<name>.itf.json` and runs Quint
@@ -2014,7 +2015,9 @@ belongs to, are the ones the steps so far name; the attempts whose fencer
 connected are `deviceActs`; the attempts that issued a Register, an Acquire
 or a preempt are the ones `fencing` holds; a restart on the lineage arm
 stands, after its bump's reply, at its Register where the model's process
-holds `registered` false and at its volume reread where it holds it true; a
+holds `registered` false and at its volume reread where it holds it true,
+and the read it waits at there and behind its Register names the volume the
+stored shard record holds as active; a
 sequence that returned its boundary
 value released its driver with no command outstanding; and `admit`, for a
 device read, a fill and a reply on a serving-clock reading that is the
@@ -2112,6 +2115,14 @@ leaves out:
   `freshWrite` stands for no production `admit` call;
 - the table the device keeps: each Report shows the model's, and the table
   the code's commands leave is compared with the model's at no step;
+- the keys of an arm's reads behind the one it waits at: `restartReread`
+  answers them by the key each names and requires none, so an arm that issues
+  no shard reread replays as conforming; the model's `restartReread` is one
+  step with no store key, so the order of the arm's two rereads is
+  `Restart::run`'s alone; no committed trace refuses at an arm's reread, so
+  the traces and the control show which record the arm reads first and
+  nothing of a reread that refuses; and the hosts of the replay share one
+  volume, so no trace shows a read of another volume refused;
 - record versions, which are the store's where the model conditions on
   fields.
 
@@ -2121,9 +2132,12 @@ part of a trace altered alone, the action and each kind of argument a recipe
 names for a step and the recipe's length among them, an arm's Register
 that the model places elsewhere than the code (the process's `registered`
 or `fencing` altered at the bump's reply or at the Register's step, on the
-trace that issues a Register and on the one that issues none), a fencer that connects before its sequence starts, a restart
+trace whose restart issues a Register and on the one whose restart issues none), a fencer that connects before its sequence starts, a restart
 that starts its device before its record reads
-(`Plant::StartBeforeRecords`), a lineage arm that registers before its bump
+(`Plant::StartBeforeRecords`), a lineage arm that rereads its shard record
+before its volume record (`Plant::ShardRereadBeforeVolume`, which fails at
+the read the arm first waits at, on the trace whose restart issues no
+Register and on one whose restart issues it), a lineage arm that registers before its bump
 (`Plant::PreemptBeforeBump`), a release that keeps a command
 (`KEEPS_COMMAND`), an observation that withdraws nothing, and an own-holder
 Report delivered ahead of the last check that the authority is closed, which
@@ -2307,6 +2321,126 @@ the cursor already passed, releasing a live entry before the hook, and, on
 `cxT1`'s recipe, a load that admits nothing and raises no alarm and a load
 that installs each entry under another incarnation (both judged by
 `LoadRetains`). These are finite checks at the stated bounds.
+
+### Replay against a live storage
+
+`crates/kestrike/src/storage/capture_replay_fixtures` holds four directed
+traces of the unchanged model, 43 steps together, one for each recipe the
+unchanged model takes in the capture family's declaration: `reuse` (13 steps,
+the recipe of `cxT1`), `boundExcluded` (9, `capture-bind-start-publish-scan`),
+`overflow` (10, `capture-overflow`) and `visited` (11, the schedule of the
+cursor mutant).
+Each carries its recipe, its step count and the model's SHA-256, and none is
+seeded. `capture_fixtures` writes them.
+
+`crates/kestrike/src/storage/capture_replay_tests.rs` drives a heap `Storage`
+of the model's shape, three slots over four payload units with the one-unit
+reserve, and its capture pass through every recorded step. `bind` points the
+claim cursor at the slot and completes a reservation, `publish` publishes the
+bound owner, `start` starts a pass with a side list of two entries, `remove`
+is the exact removal, `release` certifies once and services until the slot
+returns, `scan` visits one slot, `complete` takes the side list and finishes
+the pass, `crash` keeps the checkpoint's entries through an encode and a
+decode and drops the storage, and `load` is the batch guard, `guarded_load`,
+over those entries. `bind`, `remove`, `release` and `complete` are several
+calls where the model takes one step: a `bind` points the claim cursor,
+reserves, marks the write and completes, and the test removal makes the exact
+removal and records the retirement. The replay makes them back to back, no
+trace places another step between them, and the comparison follows the last
+call. `crash`
+runs no cache code: the encoding is the test build's JSON of the entries, and
+the checkpoint image's own encoding lies outside the replay.
+
+While the storage stands, at the initial state and after each of the 37 steps
+that are neither a `crash` nor a `load`, the replay compares the live, bound
+and retiring entries by slot, the free units through a map from each model
+unit to the extent its reservation took, the free and owned counts of the raw
+ledger, the insert clock, `t0`, the cursor and the side list's length while a
+pass is in flight and not abandoned, the entries emitted so far, at `complete`
+the side list's entries, the abandonment and the checkpoint. An abandoned pass
+refuses the replay's reads of its cursor and side list. Its finish returns the
+entries it still holds, but no committed trace finishes an abandoned pass: at
+the one abandoned state, state 10 of `overflow`, the model's cursor value,
+side-list length and two side entries are not compared. The slots, free units,
+ledger counts, insert clock, abandonment, emitted entries and checkpoint are
+compared there, and `t0` is compared with the start's reading. The storage
+holds no checkpoint:
+the model's stands against the
+entries the scans emitted joined by the replay with the side list `complete`
+took, and the host's own join of a cut lies outside the replay. At the three
+`crash` and three `load` steps no storage stands: the replay compares the
+decoded checkpoint, and at `load` the guard's verdict and the entries it
+admits. A mismatch names the trace, the state's index and the component.
+Wherever the replay compares an entry by value, its insertion step stands
+against the slot word read just after publication for that model id, or
+against zero where no word is recorded. A
+resident slot's tables must hold the entry its reservation took. A value
+outside the model's own domains agrees with nothing: an entry of the live,
+bound and retiring sets whose slot is none of the three or which a second of
+those entries also names, a free unit that is none of the four, a key that
+does not fit the storage key's byte, and a recipe entry that names a slot or
+a unit outside them. A reservation or a completion the storage refuses at a
+`bind` is that state's mismatch. The
+pass itself gives `t0` while it is in flight and not abandoned; at every other
+state while the storage stands the replay uses its reading of the insert clock
+at the `start`, or zero before the first `start`, since `batch(1)` gives no
+`t0` when the pass is abandoned or no pass is in flight. The model's `phase` is read
+through the cursor alone, which no pass gives outside `capture`, its `alarm`
+at `load` alone, and its `snapshot`, `loaded`, `loadTurn` and `turn` nowhere.
+Two mappings stand between the model's sets and a slot's words: a completed
+owner's slot reads resident with a zero step word ahead of its publication,
+and a removal clears the step word where the model's retiring entry keeps its
+insertion step, which stands against the step word its publication gave. A slot's incarnation is compared with the one its reservation
+took, which the model does not name. No step of the four traces disagrees.
+
+Together the traces take each of the nine choices of `step`: `bind` 7 times,
+`publish` 7, `start` 4, `remove` 5, `release` 2, `scan` 9, `complete` 3,
+`crash` 3 and `load` 3. Of the removes three save, one overflows the side
+list and one is of a slot the cursor passed. They do not reach the install of
+a load, so the model's `bound`, `free` and ledger after `load` stand against
+no storage, as its sets, `free` and ledger after `crash` do; a step after
+`load`; or a `remove` with no pass in flight, of a member published after the
+start, or after the abandonment. One scan of the nine emits, from slot 0; no
+emitted set, no side list compared by its entries and no checkpoint holds two
+entries, so the guard judges no pair and its refusal is not reached; and no
+slot is bound twice. No trace completes a pass the storage would publish: on
+each of the three that complete, the membership changes behind the start with
+no suffix record, by a removal of a member of the snapshot on `reuse` and
+`visited` and by a publication on `boundExcluded`, so the storage holds the
+pass released and refuses a unit of its cut, which the replay requires ahead
+of each `complete`. The publication proof, which refuses a cut across a
+change the suffix did not record, a stage's unit writes and the journal lie
+outside the model and the replay.
+
+A driver that drops a `scan` or a `release` fails at that state, each of
+thirty-two edits to a recorded state, made alone, fails its trace at the state
+it changes (among them an entry moved from the bound set to the live set and
+from the live set to the bound set, a side entry at `complete` replaced by the
+state's live entry, an insertion step changed in a retiring, an emitted, a
+saved, a checkpoint and an admitted entry, a slot that the live and the
+retiring set both name, and a slot, a free unit and a key outside the
+model's),
+two recipe entries of `reuse` that name their recorded action with another
+slot or unit each fail at the driver's reading that refuses it (`release(1)`
+at entry 4 by the release's returned-slot check and `bind(1,1)` at entry 5 by
+the unit map's guard at `bind`), a recipe entry that names a slot or a unit
+outside the model's is refused as `recipe`, a trace of another model text is
+refused as
+`fixture model digest`, and a trace whose recorded step count is not its
+recipe's length, or whose state count is not one more than that length, as
+`fixture steps`. Which of the two readings of `t0` the comparison takes
+while a pass is in flight has no committed control: the two are equal on
+every committed trace, and one mutant run, committed nowhere, failed by
+`reuse: state 3: t0`. Two more readings rest on a mutant run each, committed
+nowhere, since only a fault of the storage separates them: the entry a
+resident slot's tables hold, which a key stored one slot low failed by
+`reuse: state 6: slot 1`, and a reservation the storage refuses at a `bind`,
+which a reservation refused two units short of the longest free run failed by
+`overflow: state 5: bind reserve PayloadFull`. The `capture-replay` case
+makes the traces again with `capture_fixtures`, requires each to equal its
+committed fixture byte for byte and replays them, so a changed model fails
+it. The replay is a simulation result: it shows agreement on these four
+schedules and is exhaustive over no bound of the model or of the code.
 
 ## Preservation model
 
@@ -3437,7 +3571,7 @@ reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
 | 1. A removed entry's unit stays held until its REMOVE's block is durable | `suffix-run-tombLost`, `suffix-mutant-release-before-durable` | suffix alone, no allocator |
 | 1. The published cut's membership is the multi-step capture's checkpoint, and the allocator frees no unit the suffix holds | `join-capture-suffix-safety` (`CutIsCapture`, `AllocatorHonorsHold`), mutants `release-ignores-hold`, `pass-published-at-completion` | new: capture with suffix |
 | 1. A recovery from the pass's cut loads every eligible member of S, with abort, refusal and host loss between the boundaries | `join-capture-suffix-safety` (`CheckpointRecovered`); reach `witnessSavedExcluded`, `witnessSavedKept`, `witnessReuseAfterDurable`, `witnessLostMidPass`, `witnessAbandonedRecovered`, `witnessRefusedInPass` | new: capture with suffix |
-| 2. Page CAS monotonicity, fencing, carry-forward and refusal of covered FILLs | `coverage-safety`, `coverage-run-ackBeforeSuccessorFence`, `coverage-run-successorFenceBeforeCover`, `coverage-run-carryAfterConfirm`, `coverage-run-successorRefusesAckedFill` | coverage alone; not rechecked |
+| 2. Page CAS monotonicity, fencing, carry-forward and refusal of covered FILLs | `coverage-safety`, `coverage-run-ackBeforeSuccessorFence`, `coverage-run-successorFenceBeforeCover`, `coverage-run-carryAfterConfirm`, `coverage-run-successorRefusesAckedFill` | coverage alone; not rechecked. `coverage-safety` and the family's other free searches run to `BOUND = 9` steps, and a FILL that tenure 2 decides beside an acknowledgment of tenure 1 takes at least ten steps: from a start with tenure 1 fenced, tenure 2 needs submission, commit and successful reply for each of its two fences, its FILL takes one step, and tenure 1's INVALIDATE needs submission, commit and successful reply. An unfenced start also requires tenure 1 to fence both pages, raising the minimum by six steps to sixteen. At `BOUND = 9` the family's free searches of the unmutated model cannot reach such a FILL. The following seven directed runs schedule one and check safety at each reached turn, with the stated outcome required if the recipe reaches its last turn: `successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`, `carryAfterConfirm`, `fenceLosesRace`, `successorRefusesFillOfAckedResident`, `successorAdmitsUncoveredKey` and `fencedBeforeFirstFill` |
 | 2. Recovery excludes an acknowledged invalidation it reads from the ghost set `acked` | `preserve-safety` (`NoResurrection`, `eligibleIn`) | preservation alone, atomic invalidation |
 | 2. Every invalidation exclusion recovery applies is covered by the successor's fenced coverage and no acknowledged INVALIDATE is reinstated, across CAS commit, failed condition, lost reply and timeout; recovery loads key 1's entry, which no INVALIDATE targets, and key 0's entry when its INVALIDATE failed its condition or committed without an acknowledgment | `join-coverage-preserve-safety` (`ExclusionCovered`, `InvalidationNotReinstated`, preservation's `LossIsFaultLocal` and `Retained`); reach `witnessAckedExcludedRetained`, `witnessSuccessorRefusesAcked`, `witnessFailedCasRetained`, `witnessLostReplyRetained`; mutants `recover-before-page-fence`, `exclusion-at-submission` | new: coverage with preservation |
 | 2. At a successor's drop of the refused checkpoint, which follows its fence of every coverage page and writes none, that tenure's coverage covers every acknowledged invalidation (catalog entry G3 of the cold fallback's specification) | `join-coverage-preserve-safety` (`DropCovered`, `AcksAgree`); reach `witnessFallbackKeepsAcked`; mutant `fallback-before-page-fence` | new: coverage with preservation's fallback; the cold incarnation's own fences and fills need a third coverage tenure and are outside this instance |
@@ -3883,7 +4017,13 @@ steps inside one record write, the content of the two captures, which a
 `bindPreflight` or `secondCapture` input accepts or refuses whole, and the
 kernel's handling of each write, which the replay's fixture stands in for.
 The ENI's network state is one bit for each of its MTU, link state, address
-and route and one for its resolved next hops.
+and route and one for its resolved next hops. A restore's route read between
+its addresses and its routes is no step of the model, and neither are its
+outcomes: a failed or unreadable read, a recorded route that is appended and
+one that already stands and gets no command. The replay's fixture lists no
+route under a recorded key, so every replayed restore writes its route with
+`route replace`, and the cases of `bind::release_same_key_tests` hold the
+other paths.
 
 ## Fill authority model
 
@@ -6350,9 +6490,11 @@ abstractions name the Rust requests the model abstracts.
   held receipt that records its volume, and names the volume spare; a volume
   already named spare skips to the flip, whatever its record names. The flip
   rereads the shard record, reads the spare's record and then the record of
-  the first volume it displaces, and refuses when either names another
-  shard. It raises the spare's record version by the write that names its
-  shard on it (ACTIVATION-FENCE), names its shard on the displaced volume's
+  the first volume it displaces, and refuses when the spare's record names
+  another shard or none, or the displaced volume's names another shard. It
+  raises the spare's record version by a write that changes no field of the
+  record (ACTIVATION-FENCE), so the flip names its shard on no spare, names
+  its shard on the displaced volume's
   record when that record names none, in a write that leaves the record
   active, rereads the receipt, refuses a held
   receipt that records its volume, and flips the shard to generation 2, the
@@ -6407,7 +6549,10 @@ Abstractions:
   either. The abandon step's is one: its volume is the one its shard's
   receipt records, whose record the create under that receipt named. The
   flip's refusal of a spare whose record names another shard decides only in
-  the guarded case below, with the spare naming's judgment taken out. The
+  the guarded case below, with the spare naming's judgment taken out, and so
+  does its refusal of a spare whose record names no shard: the spare naming
+  alone writes a spare slot, and it refuses both records, so no flip of the
+  unchanged model reads either. The
   flip's refusal of a displaced volume whose record names another shard
   decides nowhere: a shard's first volume is named by flips of that shard
   alone. And the create's comparison of the shard on a stored record decides
@@ -6418,7 +6563,10 @@ Abstractions:
   `a_step_judges_a_volume_record_by_the_shard_it_names` of
   `failover/loss_kani.rs` covers both judgments, `belongs` and `nameable`,
   for every named and given shard, and the tests of `failover/reconcile_tests`
-  cover each call. The decision's rule that loss evidence about another volume
+  cover each call. The Rust flip judges its spare by `belongs`; the model
+  writes that judgment as `activates`, a record that names a shard which
+  `nameable` admits, so each change of `nameable` below reaches both of the
+  flip's judgments. The decision's rule that loss evidence about another volume
   than the active one retains is not exercised either, since a shard's
   replacement volume is lost only after its first volume.
 - A step observes every volume at once when it starts. The model has no
@@ -6679,8 +6827,8 @@ flip, and `token-omits-shard`, in which the second shard's create under a
 token without the shard returns the first shard's volume and, with its read
 of the stored record comparing no shard, records it.
 The mutations change one guard or one write each, except
-`token-omits-shard` and `flip-renames-foreign-spare`, which change two, as
-the guarded cases below state. `decide-reads-host-loss`
+`token-omits-shard`, which changes two, and `flip-renames-foreign-spare`,
+which changes three, as the guarded cases below state. `decide-reads-host-loss`
 and `decide-reads-impairment` change the decision's evidence.
 `others-forced-to-zero` passes every step a count of 0 while the control
 plane shows an impaired volume, which is the control "`others` forced to 0
@@ -6715,22 +6863,37 @@ first volume, which that shard names active: the write that
 RETIRE-UNDER-NAMED-SHARD refuses.
 `spare-ignores-shard` takes it out of the spare naming, and a typed flip
 names the other shard's replacement spare. `spare-admits-unnamed` puts the
-flip's judgment in place of the spare naming's, which still refuses that
-replacement, and a typed flip names the other shard's first volume spare
+flip's judgment of the volume it displaces in place of the spare naming's,
+which still refuses that replacement, and a typed flip names the other
+shard's first volume spare
 while its record reads provisioned and names none: the arm of
 `Reconciler::add_spare`'s `belongs` call that refuses a record with no
 shard. `displace-keeps-state` names the shard on the displaced volume and
 leaves its state, so shard 1's flip leaves its first volume reading
 provisioned, an unused record, behind the generation it moved.
 
-Six more cases run under mutations. Four must complete with no violation and
-pin their distinct-state counts as passing cases do; the other two must
-reach the refusal or the ending that keeps the statement.
+Seven more cases run under mutations. Four must complete with no violation
+and pin their distinct-state counts as passing cases do; the other three
+must reach the refusal or the ending that keeps the statement.
 `loss-guard-flip-refuses-foreign-spare` searches the `created` root with the
-spare naming's judgment taken out and keeps `madeKeepsShard`: the flip
-refuses the foreign spare at its read of the spare's record, which
-`loss-guard-flip-refuses-foreign-spare-reached` reaches. With the flip's
-judgment of the spare taken out as well, `flip-renames-foreign-spare`, the
+spare naming's judgment taken out and keeps `madeKeepsShard`. At its read of
+the spare's record the flip there refuses two records, and each refusal has
+a case that reaches it: `loss-guard-flip-refuses-foreign-spare-reached` the
+refusal of a spare whose record names the other shard, that shard's
+replacement, and `loss-guard-flip-refuses-unnamed-spare-reached` the refusal
+of a spare whose record names none, the other shard's first volume. The
+second case holds the clause of `activates` that a record names a shard:
+with `activates` put back to `nameable`, its search of the root completes
+with the refusal unreached and the case fails, while the first case and the
+statement of the guarded search hold, since the fence write names no shard.
+The first case holds the clause that the record names another shard than
+the flip's: with an `activates` that refuses its own shard's name and none
+and admits the other shard's, its search of the root completes with the
+refusal unreached and the case fails, while the second case still reaches
+its refusal.
+With the
+flip's judgment of the spare taken out as well and its fence write naming
+the flip's shard, `flip-renames-foreign-spare`, the
 flip writes its shard over the name of the other shard. The flip's judgment
 therefore decides only behind the spare naming's.
 `loss-guard-record-name-refuses-colliding-token` takes the recipe of
@@ -6741,12 +6904,18 @@ the receipt still issued, which its `-reached` case reaches. With the
 comparison of the shard on the stored record taken out as well, the create
 records that volume, and `token-omits-shard` breaks `createdIsMade`.
 `loss-block-nameable-refuses-own-shard` and
-`loss-block-nameable-refuses-unnamed` each make the flip's judgment refuse
+`loss-block-nameable-refuses-unnamed` each make `nameable` refuse
 one of the two records it admits and must complete the search of the
 `spared` root with a witness unreached, `witnessFlipped` and
 `witnessDisplacedNamed`, which the unchanged model reaches from that root.
+With the record that names the flip's shard refused, `activates` admits no
+spare and no flip passes its read of the spare; with the record that names
+no shard refused, no flip passes its read of a displaced volume that no
+flip named.
 
-The 157 cases took 5,240 case-seconds in one run at eight workers on an
+The 157 cases of the model before the flip judged its spare by `activates`
+took 5,240 case-seconds, the sum of the cases' own times, in one run at
+eight workers on an
 8-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1,
 with that host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1.
 `loss-safety-init` took 398 seconds of them with the host at rest. Compiler
@@ -7105,21 +7274,22 @@ rejects ten, each at the first step where the code leaves the model:
 | `add_spare` without its `belongs` call | `run_typed_shard: read at 18: the operation continues, modeled foreign` |
 | `add_spare` calls `nameable` in place of `belongs`, and so admits a record that names no shard | `run_unused_first_volume: read at 3: the operation continues, modeled foreign` |
 | `add_spare` admits a shard record that names another spare | `replay_typedFlipOverOtherSpare: read at 19: the operation continues, modeled conflict` |
-| `nameable` refuses the flip's own shard and admits another | `replay_abandonNamedSpare: read at 20: the operation ended foreign` |
+| `nameable` refuses the flip's own shard and admits another | `replay_crashedFlips: read at 70: the operation ended foreign` |
 | `create_at` names no shard on the record it stores | `replay_abandonHeld: write at 11`, through the comparison of the stored records: the record of volume 3 names no shard, modeled shard 1 |
 | `flip_read` names no shard on the displaced volume | `replay_abandonNamedSpare: write at 23`, through that comparison: the record of volume 1 names no shard, modeled shard 1 |
 | `flip_read` leaves the displaced volume's state | `replay_abandonNamedSpare: write at 23`, through that comparison: the record of volume 1 reads provisioned, modeled active |
 
 Three pass every trace, as the abstractions above say they must: `flip_read`
-without its `nameable` call on the spare's record, `flip_read` without that
-call on the displaced volume's record, and a `flip_read` that writes the
-spare's record with the shard the record already names. No step of the
+without its `belongs` call on the spare's record, `flip_read` without its
+`nameable` call on the displaced volume's record, and a `flip_read` that
+judges the spare by `nameable` and names its shard in its write of the
+spare's record. No step of the
 model leaves a spare slot or an active slot naming a volume whose record
 names another shard, and every spare of the model is named by its create.
 The tests of `failover/reconcile_tests` and `failover/flip_for_tests`
 reject each: `a_flip_refuses_a_spare_whose_record_names_another_shard_before_any_write`,
 `a_flip_refuses_a_displaced_volume_whose_record_names_another_shard_before_any_write`
-and `a_flip_names_its_shard_on_the_spare_it_activates_and_the_volume_it_displaces`
+and `a_flip_refuses_a_spare_whose_record_names_no_shard_before_any_write`
 among them. The Kani proof of the two judgments rejects the three changes
 to `belongs` and `nameable` at its comparison with the rule.
 
@@ -9196,9 +9366,12 @@ Abstractions:
 [The marklog family](../crates/kestrike-tools/src/quint_check/marklog.rs) checks `safety`, the conjunction of the
 four, and each invariant alone, with the free scheduler at `BOUND = 6`
 steps. Fourteen reachability witnesses, each checked as the inverted
-invariant `not(witness)`, reach every step choice and every outcome of the
-unmutated model: a first mark, an in-place raise that leaves a mark above version 1 and one
-that leaves two, a whole replacement, a batch that raises nothing, slots out of key
+invariant `not(witness)`, reach every step choice and the outcomes this
+sentence lists: a read that raises a mark in place and leaves
+the first slot occupied and the second free, an in-place raise
+that leaves a mark above version 1 and one that leaves at least
+two such marks, a whole replacement, a read of a batch that
+raises nothing, the first two slots occupied and out of key
 order, a crash of an in-place raise that lands nothing, part and all of it,
 one that loses a new mark, a crash of a whole replacement that leaves the
 previous file and one that leaves the new one, the other writer's write, and
@@ -9224,16 +9397,24 @@ its arguments. They are committed under
 `crates/kestrike/src/storage/marklog_replay_fixtures`, each naming the
 model's sha256 and its number of steps; the replay refuses a trace of
 another model text, or one whose state count differs from its named steps
-plus one, before any state replays.
+plus one, before any state replays. It fails a first state whose event is
+not `init`, an `init` at a later state, a state whose call names another
+action than its event's, a state after the first that holds no call, a
+`read` or a `crash` whose batch is empty, and a page that is none of the
+model's pages 1 to 3, in a batch, among a crash's landed pages or named by
+a `write`, each at its state.
 `storage::store_crash_tests::marklog_replay` replays
-them against `Client::read_all` over the simulated store and a `FileLog` on
-a file of the replay's own directory, each replay on one thread. A `read` is one
+the traces against `Client::read_all` over the simulated store and a `FileLog` on
+a file of the replay's own directory, which the replay creates and whose
+low nine mode bits it checks against the requested mode `0o700`, each
+replay on one thread. A `read` is one
 `read_all` of the batch's pages. A `crash` makes the same call and then
 writes the file a crash in its log write leaves, composed from the file's
 bytes before and after the call: the landed pages' slots new and the others
 previous for an in-place raise, and the previous or the new file for a whole
 replacement. The next client opens on that file. After every action the
-replay compares the file's slots with the model's, requires the client's
+replay compares the file's slots with the model's, requires each page slot
+to hold the replay's own shard, requires the client's
 watermark to equal the one the file loads, and requires each page's version
 in the store to equal the model's `store`; after a `read` and a `crash` it
 tells an in-place raise from a whole replacement by the file's inode. The crash images are the ones the

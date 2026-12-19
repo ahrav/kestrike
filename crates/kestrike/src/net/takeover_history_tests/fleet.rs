@@ -138,6 +138,7 @@ pub(crate) mod owners;
 pub(crate) mod plane;
 pub(crate) mod reconcile;
 pub(crate) mod restarting;
+pub(crate) mod roster;
 pub(crate) mod successive;
 pub(crate) mod topology;
 pub(crate) mod volumes;
@@ -173,7 +174,7 @@ mod serving_tests;
 #[cfg(test)]
 mod successive_tests;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 #[cfg(test)]
 mod volume_tests;
 #[cfg(test)]
@@ -4159,8 +4160,8 @@ impl<'c> Fleet<'c> {
             sealers: Default::default(),
         };
         if config.scenario == Scenario::Cycles {
-            let of = (&fleet.topology, config.shape.reconcilers);
-            let (episodes, kinds) = cycles::draw(of, draws, config.drawn)?;
+            let roster = roster::Roster::of(config);
+            let (episodes, kinds) = cycles::draw((&fleet.topology, &roster), draws, config.drawn)?;
             fleet.cycles.script = (episodes.iter())
                 .map(|episode| (episode.action.clone(), Reach::of(episode), episode.heal))
                 .collect();
