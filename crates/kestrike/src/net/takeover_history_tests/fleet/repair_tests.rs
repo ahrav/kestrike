@@ -649,8 +649,8 @@ fn two_reconcilers_statuses_stand_apart_in_the_cap_warning_and_the_hold_count() 
 /// case on root 1, below the host loop's horizon. It is above the round at which the operator retires the lost hosts
 /// with reconciler 1 ticking alone. It is also above the round in which the last recovery's sweep of that run ends:
 /// a sweep's turns run inside one pass of the host loop, which reads its horizon once a pass, so the stall comes in
-/// the first round past this bound.
-const ALONE_HORIZON: u64 = 200;
+/// the first round past this bound. In that run the last sweep ends at round 224.
+const ALONE_HORIZON: u64 = 240;
 
 /// `config` on two reconcilers of its zone with reconciler 0 down from the hosts' start, so that every tick of the
 /// run is reconciler 1's. The settle phase waits for every reconciler to run, so the run never settles: it stops
@@ -674,7 +674,12 @@ fn stalled_on_reconciler_1(mut config: Config) -> Report {
         }
     });
     let past = ("the host scenario's settle", ALONE_HORIZON + 1);
-    assert_eq!(stalled, Some(past), "the stall and its round");
+    assert_eq!(
+        stalled,
+        Some(past),
+        "the stall and its round: each of the three takeovers waits for the fence's mark of its shard, so the \
+         last sweep ends at round 224"
+    );
     report.expect("the stalled fleet's report")
 }
 
