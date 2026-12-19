@@ -43,48 +43,81 @@
 //! driver, with its failed-stop and early-drain controls.
 
 // The modules declared below take this macro, so their tests build in the library's target.
+#[cfg(test)]
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }
 
+#[cfg(test)]
 mod batch;
 mod cell;
+#[cfg(test)]
 mod fence_premise;
+#[cfg(test)]
 mod gated;
+#[cfg(test)]
 mod io2;
+#[cfg(test)]
 mod io2_journal;
+#[cfg(test)]
 mod raw_volume;
+#[cfg(test)]
 mod warm_cycle;
 
+#[cfg(test)]
 pub(crate) use cell::owner::cpus_of;
+#[cfg(all(feature = "measure", not(test)))]
+pub use cell::subcommands::main as measure;
 
+#[cfg(test)]
 use std::path::Path;
+#[cfg(test)]
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
+#[cfg(test)]
 use sha2::{Digest, Sha256};
+#[cfg(test)]
 use spdk_sys as sys;
 
+#[cfg(test)]
 use super::super::profile::{PersistenceProfile, UnitSource, completion_is_durable};
+#[cfg(test)]
 use super::super::torn_write::TornWriteFields;
-use super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk, StopReport};
+use super::disk::SpdkConfig;
+#[cfg(test)]
+use super::disk::{SpdkAttachError, SpdkDisk, StopReport};
+#[cfg(test)]
 use super::disk_tests::{SCRIPT, Scripted, limits};
+#[cfg(test)]
 use super::native::{Native, Spdk};
+#[cfg(test)]
 use crate::bind::{Host, Mappings, OwnerLock};
+#[cfg(test)]
 use crate::native::{
-    ArenaRegistration, DmaPolicy, EnvConfig, Environment, PciAddress, RegistrationStep, Supervisor,
-    Watchdog, registration_tests,
+    ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationStep, Watchdog,
+    registration_tests,
 };
+use crate::native::{PciAddress, Supervisor};
+use crate::storage::TickConfig;
+#[cfg(test)]
 use crate::storage::owner_fixture::{TestPlatform, hardware_storage_on, heap_storage_on};
+#[cfg(test)]
 use crate::storage::record::HeaderMismatch;
+#[cfg(test)]
 use crate::storage::volume::{RawRead, ReadOp};
+#[cfg(test)]
 use crate::storage::volume_fixture::{close_and_release, open_polled};
+#[cfg(test)]
 use crate::storage::writable_tests::bytes;
+#[cfg(test)]
 use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, Completion, CompletionSink, Decision,
     DeviceRange, DeviceStatus, Disk, EngineBudget, ExtentLease, Operation, PoolKind,
     QuiesceProgress, QuiesceStatus, Quiesced, ReadEvent, ReadStatus, Refusal, RefusalReason,
-    Storage, Terminal, TickConfig, Volume, WorkBudget,
+    Storage, Terminal, Volume, WorkBudget,
 };
 
 struct Unreachable;
@@ -100,6 +133,7 @@ const CONFIG: SpdkConfig = SpdkConfig {
     timeout_io_us: 30_000_000,
     timeout_admin_us: 30_000_000,
 };
+#[cfg(test)]
 const RAW: usize = 512 << 10;
 const TICK: TickConfig = TickConfig {
     submit_burst: 8,
@@ -108,10 +142,13 @@ const TICK: TickConfig = TickConfig {
 };
 pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
 /// The smallest FIS test timeout whose half still holds an EBS read at normal latency.
+#[cfg(test)]
 const MIN_FIS_TIMEOUT_US: u64 = 200_000;
 
+#[cfg(test)]
 type SpdkVolume<'s, 'a, 'l, N = Spdk> = Volume<'s, 'a, TestPlatform, SpdkDisk<'l, N>>;
 
+#[cfg(test)]
 fn pick_one(disk: &mut SpdkDisk<'_>) -> Completion {
     let (start, mut out) = (Instant::now(), Vec::with_capacity(1));
     while out.is_empty() {
@@ -121,6 +158,7 @@ fn pick_one(disk: &mut SpdkDisk<'_>) -> Completion {
     out[0]
 }
 
+#[cfg(test)]
 fn pick_each<N: Native>(disk: &mut SpdkDisk<'_, N>, count: usize) -> Vec<Completion> {
     let (start, mut out) = (Instant::now(), Vec::with_capacity(count));
     while out.len() < count {
@@ -133,6 +171,7 @@ fn pick_each<N: Native>(disk: &mut SpdkDisk<'_, N>, count: usize) -> Vec<Complet
 }
 
 /// Quiesces `disk` until it proves the controller disabled.
+#[cfg(test)]
 fn stop<N: Native>(disk: &mut SpdkDisk<'_, N>) {
     let start = Instant::now();
     while disk.quiesce() != QuiesceStatus::Stopped {
@@ -141,6 +180,7 @@ fn stop<N: Native>(disk: &mut SpdkDisk<'_, N>) {
 }
 
 /// Undoes `registration` after `disk` stopped, then detaches the controller.
+#[cfg(test)]
 fn teardown<N: Native>(mut registration: ArenaRegistration<'_>, mut disk: SpdkDisk<'_, N>) {
     registration
         .device_stopped(disk.stop_proof().unwrap())
@@ -150,6 +190,7 @@ fn teardown<N: Native>(mut registration: ArenaRegistration<'_>, mut disk: SpdkDi
     assert!(disk.detach(&undone).is_ok());
 }
 
+#[cfg(test)]
 fn start<'a, 'l>(
     lock: &'l OwnerLock,
     env: &'a Environment,
@@ -159,6 +200,7 @@ fn start<'a, 'l>(
 }
 
 /// Registers the arena, attaches a driver under `config`, maps and verifies, and passes the canary.
+#[cfg(test)]
 fn start_with<'a, 'l>(
     lock: &'l OwnerLock,
     env: &'a Environment,
@@ -176,6 +218,7 @@ fn start_with<'a, 'l>(
     )
 }
 
+#[cfg(test)]
 fn start_under<'a, 'l>(
     lock: &'l OwnerLock,
     env: &'a Environment,
@@ -207,6 +250,7 @@ fn start_under<'a, 'l>(
 
 /// What [`attach_as`] does with a step that failed.
 #[derive(Clone, Copy)]
+#[cfg(test)]
 enum Refused {
     /// Unwinds at the step, with the driver and the registration as the step left them: the standing hardware
     /// cases, whose guards follow their attach.
@@ -218,6 +262,7 @@ enum Refused {
     Stops(Duration),
 }
 
+#[cfg(test)]
 impl Refused {
     /// The failure `reason` of a step that left no controller attached.
     ///
@@ -268,6 +313,7 @@ impl Refused {
 ///
 /// In words, the step that failed, where `refused` returns a failure: by then no controller of this attach is
 /// attached with its disable unproven, as [`Refused::Stops`] states.
+#[cfg(test)]
 fn attach_as<'a, 'l>(
     lock: &'l OwnerLock,
     env: &'a Environment,
@@ -299,6 +345,7 @@ fn attach_as<'a, 'l>(
 /// # Errors
 ///
 /// As [`attach_as`].
+#[cfg(test)]
 fn readied<'a, 'l, N: Native>(
     attach: impl FnOnce(&mut ArenaRegistration<'_>) -> Result<SpdkDisk<'l, N>, SpdkAttachError>,
     mut registration: ArenaRegistration<'a>,
@@ -315,9 +362,11 @@ fn readied<'a, 'l, N: Native>(
     if let Some(facts) = disk.attach_facts() {
         let durable = completion_is_durable(facts.identify.raw().record(), &facts.identity);
         let (decoded, transfer) = (facts.identify.decoded(), facts.identify.transfer());
-        crate::soak::complain(format_args!(
-            "identify: {decoded:?} {transfer:?}, completion-without-volatile-cache {durable:?}"
-        ));
+        if super::connect::file_size_signal_blocked() {
+            crate::soak::complain(format_args!(
+                "identify: {decoded:?} {transfer:?}, completion-without-volatile-cache {durable:?}"
+            ));
+        }
     }
     let verified = registration.map().and_then(|()| registration.verify());
     let report = match verified {
@@ -328,7 +377,9 @@ fn readied<'a, 'l, N: Native>(
         }
     };
     let geometry = disk.geometry();
-    crate::soak::complain(format_args!("startup: {report:?} {disk:?} {geometry:?}"));
+    if super::connect::file_size_signal_blocked() {
+        crate::soak::complain(format_args!("startup: {report:?} {disk:?} {geometry:?}"));
+    }
     if let Err(error) = disk.enable_reservations(&registration) {
         let reason = format!("enable reservations: {error:?}");
         return Err(refused.stopped(reason, (disk, registration)));
@@ -336,6 +387,7 @@ fn readied<'a, 'l, N: Native>(
     Ok((registration, disk))
 }
 
+#[cfg(test)]
 fn publish<'s>(
     storage: &'s Storage<TestPlatform>,
     volume: &mut SpdkVolume<'s, '_, '_>,
@@ -384,10 +436,12 @@ fn publish<'s>(
         .expect("published")
 }
 
+#[cfg(test)]
 fn finish(volume: &mut SpdkVolume<'_, '_, '_>, op: ReadOp) -> (Vec<u8>, ReadStatus) {
     finish_by(volume, op, Instant::now() + PATIENCE)
 }
 
+#[cfg(test)]
 fn finish_by(
     volume: &mut SpdkVolume<'_, '_, '_>,
     op: ReadOp,
@@ -410,6 +464,7 @@ fn finish_by(
 }
 
 /// Publishes a record and reads it back byte for byte, returning what a cold start reads it by.
+#[cfg(test)]
 fn round_trip<'s>(
     storage: &'s Storage<TestPlatform>,
     volume: &mut SpdkVolume<'s, '_, '_>,
@@ -434,6 +489,7 @@ fn round_trip<'s>(
 }
 
 /// Closes `volume` until it quiesced, releases it for its driver, stops the driver, undoes the registration, then detaches.
+#[cfg(test)]
 fn shut(volume: SpdkVolume<'_, '_, '_>, registration: ArenaRegistration<'_>) {
     let (start, mut out) = (Instant::now(), Vec::with_capacity(8));
     let (_, mut disk) = close_and_release(
@@ -459,6 +515,7 @@ fn address(bdf: &str) -> PciAddress {
 }
 
 /// The owner lock over the volume `KESTRIKE_MAPPINGS` names and an environment allowing only its controller.
+#[cfg(test)]
 fn bound() -> (OwnerLock, Environment) {
     let path =
         std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
@@ -864,14 +921,19 @@ fn the_spdk_driver_passes_every_outcome_row_on_the_volume() {
 /// Reads, then writes, the outstanding-stop schedule hands the driver, one
 /// per `SPAN`-byte block from the volume's start; the writes cover the
 /// volume's second 64 KiB.
+#[cfg(test)]
 const READS: u64 = 4;
+#[cfg(test)]
 const WRITES: u64 = 4;
+#[cfg(test)]
 const SPAN: u32 = 16384;
 
+#[cfg(test)]
 type SpdkTable<'a, 'l, N> = CommandTable<'a, SpdkDisk<'l, N>>;
 
 /// Why the outstanding-stop schedule earned no stop credit.
 #[derive(Debug, PartialEq, Eq)]
+#[cfg(test)]
 enum StopFailure {
     /// The witness pick delivered a terminal or left no command at the device.
     Drained {
@@ -895,6 +957,7 @@ enum StopFailure {
 /// commands the first call found outstanding, the terminals the proving
 /// call left to later calls, and each command's one terminal.
 #[derive(Debug)]
+#[cfg(test)]
 struct Stopped {
     reports: Vec<StopReport>,
     first_outstanding: u32,
@@ -907,6 +970,7 @@ struct Stopped {
 }
 
 /// The CC.EN and CSTS.RDY masks.
+#[cfg(test)]
 fn masks() -> (u32, u32) {
     // SAFETY: the mask accessors read native constants.
     unsafe {
@@ -918,6 +982,7 @@ fn masks() -> (u32, u32) {
 }
 
 /// The table's pending commands and the read and write pools' buffers in storage custody.
+#[cfg(test)]
 fn census<N: Native>(
     table: &SpdkTable<'_, '_, N>,
     arena: &BufferArena<TestPlatform>,
@@ -932,6 +997,7 @@ fn census<N: Native>(
 /// Submits `reads` reads from block 0, then `writes` writes of a per-block
 /// pattern from block [`READS`], in submission order; `reads` is at most
 /// [`READS`], so the two ranges stay apart.
+#[cfg(test)]
 fn dispatch_of<'a, N: Native>(
     table: &mut SpdkTable<'a, '_, N>,
     arena: &'a BufferArena<TestPlatform>,
@@ -956,6 +1022,7 @@ fn dispatch_of<'a, N: Native>(
 /// Submits one write of [`SPAN`] bytes at each block of `blocks`, in order, each after `fill` wrote its bytes from
 /// the block's number, and yields each write's token or the table's refusal of it. A write is submitted as its
 /// result is taken, so a caller that stops at a refusal submits no write behind it.
+#[cfg(test)]
 fn dispatch_writes<'a, D: Disk>(
     table: &mut CommandTable<'a, D>,
     arena: &'a BufferArena<TestPlatform>,
@@ -976,6 +1043,7 @@ fn dispatch_writes<'a, D: Disk>(
 /// the witness only when that count is nonzero and the pick delivered
 /// nothing; a submit alone proves host custody, since the doorbell rings
 /// only in a poll.
+#[cfg(test)]
 fn witness<'a, N: Native>(
     table: &mut SpdkTable<'a, '_, N>,
     out: &mut Vec<Terminal<'a>>,
@@ -1005,6 +1073,7 @@ fn witness<'a, N: Native>(
 /// buffer in storage custody; the proof then ends every outstanding command
 /// as `Quiesced`. The first call only starts the disable; each later call
 /// reads the registers once, so each later call's report is a fresh read.
+#[cfg(test)]
 fn stop_outstanding<'a, N: Native>(
     table: &mut SpdkTable<'a, '_, N>,
     arena: &BufferArena<TestPlatform>,
@@ -1067,6 +1136,7 @@ fn stop_outstanding<'a, N: Native>(
     ))
 }
 
+#[cfg(test)]
 impl Stopped {
     /// Sorts the terminals in `out` by how they ended.
     fn sorted(
@@ -1111,6 +1181,7 @@ impl Stopped {
 /// set), the commands the first stop call found outstanding are exactly
 /// the ones the proof ended, since a stopping driver polls no completion,
 /// and every dispatched command returned one terminal.
+#[cfg(test)]
 fn check_stopped(stopped: &Stopped, tokens: &[CommandToken]) {
     let (en, rdy) = masks();
     let certificate = *stopped.reports.last().expect("a register read");
@@ -1142,6 +1213,7 @@ fn check_stopped(stopped: &Stopped, tokens: &[CommandToken]) {
 /// The CPU this thread runs on, the first `model name` in `/proc/cpuinfo`
 /// (empty on AArch64, whose kernels print none), the kernel release, and the
 /// native build.
+#[cfg(test)]
 fn pins() -> String {
     let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
     let cpuinfo = read("/proc/cpuinfo");
@@ -1174,6 +1246,7 @@ fn the_spdk_driver_stops_with_dispatched_reads_and_writes_outstanding() {
 /// Stops the controller with `reads` reads and `writes` writes outstanding,
 /// recording each command's evidence before the stop and checking that the
 /// proof ends exactly those commands, once each.
+#[cfg(test)]
 fn stop_with(reads: u64, writes: u64) {
     let (lock, env) = bound();
     eprintln!("pins: {}", pins());
@@ -1248,12 +1321,15 @@ fn the_spdk_driver_stops_with_a_write_outstanding() {
 }
 
 /// The NVMe read opcode, and the generic internal-error status code an injection writes.
+#[cfg(test)]
 const OPC_READ: u8 = 0x02;
+#[cfg(test)]
 const INTERNAL_ERROR: (u8, u8) = (0, 0x06);
 
 /// What an injected read's run observed: whether an application deadline
 /// detached it first, and its terminal's variant, operation and status.
 #[derive(Debug)]
+#[cfg(test)]
 struct InjectedEnd {
     expired: bool,
     variant: &'static str,
@@ -1265,6 +1341,7 @@ struct InjectedEnd {
 /// over `disk`, and polls until its terminal arrives, cancelling it once
 /// `expire` passes to model an application deadline; then removes the
 /// injection. The expired read must keep its slot and buffer incarnation.
+#[cfg(test)]
 fn injected_read<'a>(
     arena: &'a BufferArena<TestPlatform>,
     disk: SpdkDisk<'a>,
@@ -1327,6 +1404,7 @@ fn injected_read<'a>(
 /// Whether `status` is exactly the status an injection of [`INTERNAL_ERROR`]
 /// writes: its status code type and code, with the CRD, M and DNR bits clear;
 /// a submitted command keeps its device phase bit, the one bit left out.
+#[cfg(test)]
 fn injected(status: Option<DeviceStatus>) -> bool {
     let code = u16::from(INTERNAL_ERROR.1) << 1 | u16::from(INTERNAL_ERROR.0) << 9;
     matches!(status, Some(DeviceStatus::Nvme(raw)) if raw & 0xFFFE == code)
@@ -1383,6 +1461,7 @@ fn a_submitted_read_with_a_rewritten_status_fails_with_that_raw_status() {
     ));
 }
 
+#[cfg(test)]
 fn shut_table<'l, N: Native>(
     mut table: SpdkTable<'_, 'l, N>,
     arena: &BufferArena<TestPlatform>,
@@ -1494,6 +1573,7 @@ fn a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller() {
 /// A scripted table holding the dispatched schedule, its driver leased
 /// from `registration`; its polls complete
 /// every command unless the script queues poll results.
+#[cfg(test)]
 fn scripted<'a>(
     arena: &'a BufferArena<TestPlatform>,
     registration: &mut ArenaRegistration<'_>,
@@ -1517,6 +1597,7 @@ fn scripted<'a>(
 /// Two completion polls without completions, one for the witness pick and
 /// one for the first stop call's pick, then a disable that reads CC.EN
 /// still set `unproven` times before the proving read.
+#[cfg(test)]
 fn script_disable(unproven: usize) {
     let (en, _) = masks();
     SCRIPT.with_borrow_mut(|script| {
@@ -1751,6 +1832,7 @@ fn the_outcome_collection_takes_every_read_at_the_configured_depth() {
 
 /// What a fault row does while the controller's injected fault is in effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 enum Fault {
     Read,
     Write,
@@ -1760,6 +1842,7 @@ enum Fault {
 /// The driver's timeout-callback count and the command ID of its last
 /// report, when that report was on an I/O queue; `(0, None)` when the driver
 /// reported no timeout or its last report was on the admin queue.
+#[cfg(test)]
 fn io_timeouts<N: Native>(volume: &mut SpdkVolume<'_, '_, '_, N>) -> (u64, Option<u16>) {
     match volume.table_mut().driver().timeouts() {
         (count, Some((qpair, cid))) if qpair != 0 => (count, Some(cid)),
@@ -1774,6 +1857,7 @@ fn io_timeouts<N: Native>(volume: &mut SpdkVolume<'_, '_, '_, N>) -> (u64, Optio
 /// and, once the controller marks the fault ended, checks a read or a fill
 /// exact at normal latency. A stop row closes the volume with the read
 /// outstanding; a stop it cannot prove keeps every hold and parks.
+#[cfg(test)]
 fn under_fault(fault: Fault) {
     let (mut lock, env) = bound();
     let arena = arena_on(TestPlatform::linux(), 16, 5);
@@ -1786,6 +1870,7 @@ fn under_fault(fault: Fault) {
     ));
 }
 
+#[cfg(test)]
 fn faulted(
     fault: Fault,
     lock: &mut OwnerLock,
@@ -1954,6 +2039,7 @@ fn faulted(
 
 /// Waits until the controller's mark file at `mark` exists, or returns
 /// `false` once the abandon mark appears first.
+#[cfg(test)]
 fn wait_for(mark: &str, abandoned: &str, deadline: Instant) -> bool {
     while !Path::new(mark).exists() {
         if Path::new(abandoned).exists() {
@@ -1965,6 +2051,7 @@ fn wait_for(mark: &str, abandoned: &str, deadline: Instant) -> bool {
     true
 }
 
+#[cfg(test)]
 fn settle(
     volume: SpdkVolume<'_, '_, '_>,
     registration: ArenaRegistration<'_>,
@@ -1977,6 +2064,7 @@ fn settle(
 /// Replaces `key` with `payload`, polling until its writes finish, and
 /// returns the lease, whether an I/O timeout arrived during the writes, and
 /// how long they took.
+#[cfg(test)]
 fn fill_under_fault<'s, N: Native>(
     storage: &'s Storage<TestPlatform>,
     volume: &mut SpdkVolume<'s, '_, '_, N>,
@@ -2030,6 +2118,7 @@ fn fill_under_fault<'s, N: Native>(
 }
 
 /// Reads `key` until one read completes exact within half the timeout.
+#[cfg(test)]
 fn restored_read<'s>(
     volume: &mut SpdkVolume<'s, '_, '_>,
     reader: &mut crate::storage::Registration<'s, TestPlatform>,
@@ -2067,6 +2156,7 @@ fn restored_read<'s>(
 
 /// Replaces `key` until one fill's writes finish within half the timeout
 /// with no I/O timeout, then reads it back exact.
+#[cfg(test)]
 fn restored_write<'s>(
     storage: &'s Storage<TestPlatform>,
     volume: &mut SpdkVolume<'s, '_, '_>,
@@ -2102,6 +2192,7 @@ fn restored_write<'s>(
 /// Closes the volume while the read stays outstanding under the fault: a
 /// proven stop releases the driver and tears down; an unproven one keeps
 /// every hold and parks until the host is contained.
+#[cfg(test)]
 fn stop_under_fault(
     mut volume: SpdkVolume<'_, '_, '_>,
     registration: ArenaRegistration<'_>,
@@ -2174,6 +2265,7 @@ fn a_stop_under_an_injected_fault_with_a_read_outstanding_is_proven_or_holds_cus
     under_fault(Fault::Stop);
 }
 
+#[cfg(test)]
 fn scripted_volume<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a BufferArena<TestPlatform>,
@@ -2280,6 +2372,7 @@ fn a_drained_table_shuts_to_a_driver_that_proves_its_stop_for_teardown() {
     teardown(registration, disk);
 }
 
+#[cfg(test)]
 fn arena_on<P: crate::storage::Platform>(platform: P, read: u32, receive: u32) -> BufferArena<P> {
     let pools = [
         crate::storage::PoolSpec {

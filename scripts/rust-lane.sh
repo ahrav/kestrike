@@ -2042,8 +2042,8 @@ kani() {
   # file first, so the listing it judges is the one this step wrote.
   [ "$listed" -eq 0 ] || rm -f crates/kestrike/kani-list.json
   [ "$listed" -eq 0 ] \
-    || step list deadline 20m env -C crates/kestrike CARGO_TARGET_DIR="$KANI_TARGET" cargo kani list --format json
-  [ "$listed" -eq 0 ] || [ -f crates/kestrike/kani-list.json ] || fail "cargo kani list wrote no kani-list.json"
+    || step list deadline 20m env -C crates/kestrike CARGO_TARGET_DIR="$KANI_TARGET" cargo kani --lib list --format json
+  [ "$listed" -eq 0 ] || [ -f crates/kestrike/kani-list.json ] || fail "cargo kani --lib list wrote no kani-list.json"
   [ "$listed" -eq 0 ] || mv crates/kestrike/kani-list.json "$EVIDENCE/kani-list.json"
   # A listing whose harnesses differ from the declaration credits no batch, so the run goes to the judgment, which
   # refuses it by name.
@@ -2087,7 +2087,7 @@ kani() {
       break
     fi
     read -ra names <<< "${batches[index]}"
-    argv=(cargo kani -p kestrike --exact)
+    argv=(cargo kani -p kestrike --lib --exact)
     for name in "${names[@]}"; do
       argv+=(--harness "$name")
     done
@@ -2151,7 +2151,7 @@ kani_compare() {
   judged cbmc bash scripts/tool.sh judge-kani arguments
   [ "${#cbmc[@]}" -gt 0 ] || fail "the Kani declaration names no CBMC arguments"
   for arm in without with; do
-    argv=(cargo kani -p kestrike --exact)
+    argv=(cargo kani -p kestrike --lib --exact)
     for name in "$@"; do
       argv+=(--harness "$name")
     done
