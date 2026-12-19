@@ -2463,13 +2463,15 @@ fn the_first_listing_waits_a_settle_time_behind_an_attach_request_of_a_displaced
     while cell.now_us < first.at + SETTLE_US / 2 {
         turn(&mut cell);
     }
+    // The request is sent on the actuation one tick ahead of the next survey, which stamps its return: the send and
+    // the return stand at two clock readings, and the settle counts from the return.
     let sent = cell.now_us;
     let requests = cell.zone.requests.iter_mut();
     let mut entries = requests.filter(|((volume, _), _)| *volume == lost.active);
     let (_, requested) = entries
         .next()
         .expect("the loop keeps an attach request of a displaced entry");
-    (requested.last_us, requested.returned_us) = (sent, None);
+    (requested.last_us, requested.returned_us) = (sent - TICK_US, None);
     let at = kept(&mut cell);
     assert!(at >= sent + SETTLE_US, "{at} {sent}");
     assert!(at < sent + SETTLE_US + TICK_US, "{at} {sent}");
