@@ -954,11 +954,13 @@ pub fn lab_client<'l>(
 /// names by ASCII case resolves it. The state directory has no case folding, which no code checks, so the
 /// spellings by ASCII case are a guard beyond that premise. A directory that gives a name a second spelling
 /// by another rule, a short alias or a fold beyond ASCII, resolves spellings this does not tell and is
-/// outside what a reset tells.
+/// outside what a reset tells. A name that holds a byte outside ASCII is neither: [`staged_record`] reserves
+/// such a name for staging through the bytes it drops, which keeps the record writer and the admission off
+/// it, and a reset removes by the spellings its text lists and not by that wider reservation.
 #[cfg(any(test, kestrike_lab))]
 fn authority(name: &[u8]) -> bool {
     let record = staged_record(name).unwrap_or(name);
-    record.eq_ignore_ascii_case(AUTHORITY_NAME.as_bytes())
+    name.is_ascii() && record.eq_ignore_ascii_case(AUTHORITY_NAME.as_bytes())
 }
 
 /// Whether `name` is one of the volume's local records in the state directory, in any ASCII case: the
@@ -1070,7 +1072,9 @@ fn reset_order(
 /// spelling of it (the staging suffix in any ASCII case, with a trailing period behind it among them), or
 /// that open with a retained record's prefix in any ASCII case. No writer of the owner's
 /// makes such a name, the admission refuses the configuration and the key file under each, and only the
-/// directory's user or root can place one. A sync answers for the
+/// directory's user or root can place one. A name that holds a byte outside ASCII is no spelling of the
+/// authority record's name or of its staged name, whatever the record writer's reservation of staging
+/// names makes of it, and a file under one stands behind a reset. A sync answers for the
 /// removals of its own run: it proves nothing of a removal whose sync an earlier run reported as failed,
 /// which the next mount of the file system shows.
 /// It removes records alone: ahead of the first removal each entry of the store directory and each local

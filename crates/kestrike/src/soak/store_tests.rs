@@ -2429,6 +2429,53 @@ fn a_reset_refuses_an_entry_of_the_store_directory_that_is_no_regular_file_and_r
     remove(&state);
 }
 
+/// A reset removes a staged spelling of the authority record's name only where the name is plain ASCII, as
+/// its text lists the spellings. A regular file whose name holds a byte outside ASCII within the staging
+/// suffix or behind it is no local record: the record writer's reservation of
+/// staging names matches such a name through the bytes it drops, which keeps a writer off it, and the reset
+/// leaves it byte for byte. The authority record, its staging entry and the staged spellings of plain ASCII
+/// beside them go, so a reset that removed no local record at all does not pass.
+#[test]
+fn a_reset_leaves_a_name_with_a_byte_outside_ascii_in_its_staged_spelling_standing() {
+    let state = state("reset-spelled");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let stands = [
+        "authority.tm\u{e9}p",
+        "authority.tmp\u{e9}",
+        "authority.t\u{ad}mp",
+    ];
+    let goes = ["authority", "authority.tmp", "authority.TMP."];
+    for name in stands.iter().chain(&goes) {
+        fs::write(state.join(name), name).unwrap();
+    }
+    // The wider reservation stands for a writer: each of the names is a staging name to it.
+    for name in stands {
+        let reserved = crate::bind::check_record_name(std::ffi::OsStr::new(name));
+        assert!(reserved.is_err(), "{name:?} is reserved for staging");
+    }
+    let store = state.join(STORE_DIR);
+    assert_eq!(names(&store), ["page-1-0", "shard-1", "watermark"]);
+    assert_eq!(
+        emptied(&mut lock, &[]),
+        Ok(6),
+        "three records and three local"
+    );
+    assert_eq!(names(&store), [""; 0]);
+    for name in stands {
+        let bytes = fs::read(state.join(name)).ok();
+        assert_eq!(bytes.as_deref(), Some(name.as_bytes()), "{name:?} stands");
+    }
+    for name in goes {
+        assert!(!state.join(name).exists(), "{name:?} is removed");
+    }
+    drop(lock);
+    for name in stands {
+        fs::remove_file(state.join(name)).unwrap();
+    }
+    remove(&state);
+}
+
 /// Over a store whose shard record stands, a reset leaves that record as the guard of every cut: the
 /// watermark goes first and the shard record last, behind the local records, of which the authority record
 /// goes ahead of what was retained for it. Where no shard record stands, the watermark goes last, which the

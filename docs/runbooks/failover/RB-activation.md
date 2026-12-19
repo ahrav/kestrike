@@ -123,7 +123,9 @@ names are an ASCII-case spelling of `authority` or a staged spelling of it (`.tm
 trailing period behind it among them), or that open with
 `authority-refused-` or `authority-unconfirmed-` in any ASCII case; no writer of the owner's makes such a
 name, the admission refuses the configuration and the key file under each, and only the directory's user or
-root can place one.
+root can place one. A name that holds a byte outside ASCII is no spelling of `authority` or of its staged
+name, and `reset` leaves a file under one, though the admission still refuses the configuration and the key
+file under such a name, as a staging name.
 
 ### Step 1: The supervisor backs off and keeps retrying
 
