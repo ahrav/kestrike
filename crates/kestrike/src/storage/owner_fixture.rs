@@ -1312,3 +1312,17 @@ fn the_fixture_s_root_readers_refuse_a_drained_storage_ahead_of_its_root_mapping
         "registration_records"
     );
 }
+
+/// The whole-second deadline of the object visible under `key`, read under a clock sample of zero so that a member
+/// past its deadline answers too. The clock is left at `now`. `None` where no object is visible under the key.
+pub(crate) fn deadline_of(storage: &Storage<TestPlatform>, key: &Key, now: u64) -> Option<u32> {
+    set_clock(storage, &[Some(0)]);
+    let found = storage.register().ok().and_then(|mut reader| {
+        let mut budget = super::WorkBudget::new(1 << 16);
+        reader.lookup(key, 4, &mut budget).ok()
+    });
+    let deadline =
+        found.map(|lease| storage.pool().records()[lease.id().slot_index()].expires_at_s());
+    set_clock(storage, &[Some(now)]);
+    deadline
+}

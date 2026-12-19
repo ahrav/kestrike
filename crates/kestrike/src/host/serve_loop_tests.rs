@@ -490,8 +490,36 @@ pub(crate) struct Shorted<'w> {
 /// the [`Shorted`] bring-up.
 pub(crate) fn staged_unsettled_as<R>(
     identity: crate::host::recover_tests::Identity,
+    volume: ((Shared, Media), Control),
+    link: &crate::host::link::Link,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Shorted<'w>>) -> R,
+) -> R {
+    staged_unsettled_made_as(identity, volume, link, || storage(1), body)
+}
+
+thread_local! {
+    static PROVIDER: RefCell<Option<Box<dyn crate::storage::PhysicalClock>>> = const { RefCell::new(None) };
+}
+
+/// As in [`staged_unsettled_as`], bring-up restarts `identity`. `make` builds the storage, and the volume reads
+/// `clock` from bring-up onward, so a case can move the physical clock with the tenure's turns.
+pub(crate) fn staged_unsettled_clocked_as<R>(
+    identity: crate::host::recover_tests::Identity,
+    volume: ((Shared, Media), Control),
+    link: &crate::host::link::Link,
+    make: fn() -> Storage<TestPlatform>,
+    clock: Box<dyn crate::storage::PhysicalClock>,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Shorted<'w>>) -> R,
+) -> R {
+    PROVIDER.with(|provider| *provider.borrow_mut() = Some(clock));
+    staged_unsettled_made_as(identity, volume, link, make, body)
+}
+
+fn staged_unsettled_made_as<R>(
+    identity: crate::host::recover_tests::Identity,
     (volume, registry): ((Shared, Media), Control),
     link: &crate::host::link::Link,
+    make: fn() -> Storage<TestPlatform>,
     body: impl for<'w> FnOnce(Result<Stage<'w>, Shorted<'w>>) -> R,
 ) -> R {
     let recovered = volume.0.clone();
@@ -502,7 +530,7 @@ pub(crate) fn staged_unsettled_as<R>(
     staged_unsettled_by(
         (registry, identity.pair, false),
         volume,
-        (|| storage(1), 0, TRUSTED),
+        (make, 0, TRUSTED),
         move |disk, arena, fencing_clock, serving| {
             tenure(crate::host::recover_tests::restarted_as(
                 identity,
@@ -554,6 +582,9 @@ fn staged_unsettled_by<R>(
     let storage = make();
     let (clock, script) = ScriptedClock::with_script();
     script.queue(&[reading]);
+    let clock = PROVIDER
+        .with(|provider| provider.borrow_mut().take())
+        .unwrap_or(clock);
     let wire = Wire::new();
     let receive = wire.pool();
     let client_wire = Wire::new();

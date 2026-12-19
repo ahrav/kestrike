@@ -140,6 +140,17 @@ pub(crate) fn storage_sampled(sample: u64) -> Storage<TestPlatform> {
     storage
 }
 
+pub(crate) fn storage_clocked(
+    clock: super::super::super::portable::ClockContract,
+    sample: u64,
+) -> Storage<TestPlatform> {
+    let storage = storage_shaped(1, None, None, (65, [32, 32]), |config| {
+        config.volume.clock = clock;
+    });
+    storage.platform.ticks(&[Some(sample)]);
+    storage
+}
+
 pub(crate) fn insertion_steps_left(storage: &Storage<TestPlatform>, left: u64) {
     let step = &storage.pool().insert_step;
     step.store(u64::MAX - left, std::sync::atomic::Ordering::Relaxed);

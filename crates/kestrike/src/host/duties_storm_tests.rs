@@ -1,8 +1,12 @@
 use super::*;
 use crate::failover::records::Namespace;
+use crate::host::serve::loop_tests::staged_unsettled_clocked_as;
+use crate::storage::owner_fixture::{deadline_of, set_clock};
+use crate::storage::portable::scripted::TEST_EARLIEST;
+use crate::storage::portable::{Absent, ClockContract, ClockScale, Reading, Trust, Untrusted};
 use crate::storage::store::sim::Arm;
 use crate::storage::store::{Item, Key, Outcome, Refusal, Store, Unavailable, Write};
-use crate::storage::{Decision, FillPublishError, ReceiveError, WritableFill};
+use crate::storage::{Decision, FillPublishError, PhysicalClock, ReceiveError, WritableFill};
 
 const WIDE: u8 = 24;
 
@@ -18,6 +22,381 @@ const PLAIN: Shape = Shape {
     fills: WIDE,
     spans: false,
 };
+
+#[derive(Debug, Clone, Copy)]
+struct HostClock {
+    rate_ppb: i64,
+    low_ns: u64,
+    high_ns: u64,
+    skew_ns: i64,
+    trusted: bool,
+}
+
+struct Dial {
+    now: Cell<u64>,
+    host: Cell<HostClock>,
+}
+
+struct LiveClock(Rc<Dial>);
+
+impl crate::storage::portable::clock_seal::Sealed for LiveClock {}
+
+impl PhysicalClock for LiveClock {
+    fn scale(&self) -> ClockScale {
+        ClockScale::UtcSmeared
+    }
+
+    fn read(&mut self) -> Reading {
+        let host = self.0.host.get();
+        if !host.trusted {
+            return Reading::untrusted(Untrusted::NoSnapshot);
+        }
+        let centre = self.0.now.get().saturating_add_signed(host.skew_ns);
+        Reading {
+            earliest: centre.saturating_sub(host.low_ns),
+            latest: centre.saturating_add(host.high_ns),
+            trust: Trust::Trusted,
+        }
+    }
+}
+
+const BILLION: i128 = 1_000_000_000;
+
+#[derive(Clone)]
+struct Era {
+    dial: Rc<Dial>,
+    truth: u64,
+    mono: u64,
+    lives: u64,
+    contract: ClockContract,
+}
+
+impl Era {
+    fn at(&self, now_us: u64) -> (u64, u64) {
+        let elapsed = now_us * 1_000;
+        let rate = i128::from(self.dial.host.get().rate_ppb);
+        let local = i128::from(elapsed) * (BILLION + rate) / BILLION;
+        (self.truth + elapsed, self.mono + local as u64)
+    }
+
+    fn truth_of(&self, (truth, mono): (u64, u64), local: u64) -> u64 {
+        let rate = i128::from(self.dial.host.get().rate_ppb);
+        let ahead = i128::from(local.saturating_sub(mono));
+        truth + (ahead * BILLION / (BILLION + rate)) as u64
+    }
+
+    fn drift(&self, life: &Life) -> u64 {
+        let rate = u128::from(self.contract.rate_error_ppb);
+        (u128::from(life.ttl) * rate * 41 / 10 / BILLION as u128) as u64
+    }
+
+    fn bound(&self, life: &Life) -> u64 {
+        1_003_000_000 + life.low + self.dial.host.get().high_ns + self.drift(life)
+    }
+}
+
+thread_local! {
+    static MADE: Cell<Option<(ClockContract, u64)>> = const { Cell::new(None) };
+}
+
+fn made() -> Storage<TestPlatform> {
+    let (contract, sample) = MADE.get().expect("a contract for the stage's storage");
+    crate::storage::warm_sim::storage_clocked(contract, sample)
+}
+
+const WIDTH_NS: u64 = 250_000_000;
+const RATE_PPB: u32 = 200_000;
+const SECOND: u64 = 1_000_000_000;
+const DAY: u64 = 86_400 * SECOND;
+
+const TTLS: [u64; 9] = [
+    700_000_000,
+    1_600_000_000,
+    3 * SECOND,
+    8 * SECOND,
+    40 * SECOND,
+    900 * SECOND,
+    6 * 3_600 * SECOND,
+    3 * DAY,
+    30 * DAY,
+];
+
+const GAPS: [u64; 8] = [
+    0,
+    30_000_000,
+    300_000_000,
+    1_100_000_000,
+    4 * SECOND,
+    45 * SECOND,
+    1_500 * SECOND,
+    DAY + DAY / 3,
+];
+
+const AIMS: [i64; 8] = [
+    -2_400_000_000,
+    -1_050_000_000,
+    -600_000_000,
+    -150_000_000,
+    -5_000_000,
+    0,
+    5_000_000,
+    400_000_000,
+];
+
+struct Timeline {
+    contract: ClockContract,
+    truth: u64,
+    rates: [i64; 2],
+    draws: Choices,
+    lives: u64,
+    aimed: u64,
+}
+
+impl Timeline {
+    fn under(seed: u64, (width, rate): (u64, u32)) -> Self {
+        let mut draws = Choices::of(seed ^ 0x7f4a_7c15_51ed);
+        let bound = i64::from(rate);
+        let rates = [bound, -bound, 0, bound / 2, -bound / 2];
+        let rates = [0, 1].map(|_| rates[draws.next(5) as usize]);
+        Self {
+            contract: ClockContract {
+                scale: ClockScale::UtcSmeared,
+                max_uncertainty_ns: width,
+                rate_error_ppb: rate,
+                provenance: 1,
+            },
+            truth: TEST_EARLIEST + 5 * SECOND + draws.next(SECOND),
+            rates,
+            draws,
+            lives: 0,
+            aimed: 0,
+        }
+    }
+
+    fn host(&mut self, standby: bool) -> HostClock {
+        let whole = self.contract.max_uncertainty_ns;
+        let (low_ns, high_ns) = match self.draws.next(5) {
+            0 => (0, whole),
+            1 => (whole, 0),
+            2 => (whole / 2, whole / 2),
+            3 => (0, 0),
+            _ => {
+                let width = self.draws.next(whole + 1);
+                let low = self.draws.next(width + 1);
+                (low, width - low)
+            }
+        };
+        HostClock {
+            rate_ppb: self.rates[usize::from(standby)],
+            low_ns,
+            high_ns,
+            skew_ns: 0,
+            trusted: true,
+        }
+    }
+
+    fn era(&mut self, host: HostClock) -> Era {
+        let mono = SECOND / 2 + self.draws.next(1_000_000 * SECOND);
+        Era {
+            dial: Rc::new(Dial {
+                now: Cell::new(self.truth),
+                host: Cell::new(host),
+            }),
+            truth: self.truth,
+            mono,
+            lives: self.lives,
+            contract: self.contract,
+        }
+    }
+
+    fn pass(&mut self, book: &Book) {
+        let alive: Vec<u64> = (book.held.iter())
+            .filter_map(|(n, version)| book.lives.get(&(*n, *version)))
+            .map(|life| life.dead)
+            .filter(|dead| *dead > self.truth)
+            .collect();
+        if !alive.is_empty() && self.draws.next(3) == 0 {
+            let dead = alive[self.draws.next(alive.len() as u64) as usize];
+            let aim = dead.saturating_add_signed(AIMS[self.draws.next(8) as usize]);
+            if aim > self.truth {
+                self.truth = aim;
+                self.aimed += 1;
+                return;
+            }
+        }
+        self.truth += GAPS[self.draws.next(8) as usize];
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Life {
+    dead: u64,
+    ttl: u64,
+    born: u64,
+    low: u64,
+}
+
+const ABSENT: [Absent; 6] = [
+    Absent::Untrusted,
+    Absent::WidthExceeded,
+    Absent::EarliestZero,
+    Absent::MonotonicUnavailable,
+    Absent::LiveDeadlinePassed,
+    Absent::Overflow,
+];
+
+const BUCKETS: [u64; 7] = [
+    1_000_000,
+    10_000_000,
+    100_000_000,
+    SECOND,
+    2 * SECOND,
+    10 * SECOND,
+    u64::MAX,
+];
+
+#[derive(Debug, Clone, Default)]
+struct Tally {
+    surveys: [u64; 2],
+    returned: [u64; 2],
+    fixed: u64,
+    exact: u64,
+    absent: [u64; 6],
+    bound: u64,
+    expired_at_birth: u64,
+    crossed: [[u64; 7]; 3],
+    worst: u64,
+    over: u64,
+    expired_alive: [u64; 2],
+    absent_alive: [u64; 2],
+    past: [u64; 3],
+    late_gets: u64,
+    gone: Vec<String>,
+}
+
+impl Tally {
+    fn absorb(&mut self, other: &Tally) {
+        for at in [0, 1] {
+            self.surveys[at] += other.surveys[at];
+        }
+        self.exact += other.exact;
+        self.returned[0] += other.returned[0];
+        self.returned[1] = self.returned[1].max(other.returned[1]);
+        self.fixed = self.fixed.max(other.fixed);
+        for (sum, count) in self.absent.iter_mut().zip(other.absent) {
+            *sum += count;
+        }
+        self.bound += other.bound;
+        self.expired_at_birth += other.expired_at_birth;
+        for (sum, row) in self.crossed.iter_mut().zip(other.crossed) {
+            for (sum, count) in sum.iter_mut().zip(row) {
+                *sum += count;
+            }
+        }
+        self.worst = self.worst.max(other.worst);
+        self.over = self.over.max(other.over);
+        for at in [0, 1] {
+            self.expired_alive[at] = match at {
+                0 => self.expired_alive[0] + other.expired_alive[0],
+                _ => self.expired_alive[1].max(other.expired_alive[1]),
+            };
+            self.absent_alive[at] = match at {
+                0 => self.absent_alive[0] + other.absent_alive[0],
+                _ => self.absent_alive[1].max(other.absent_alive[1]),
+            };
+        }
+        for (sum, count) in self.past.iter_mut().zip(other.past) {
+            *sum += count;
+        }
+        self.late_gets += other.late_gets;
+        self.gone.extend(other.gone.iter().cloned());
+    }
+}
+
+fn survey(
+    storage: &Storage<TestPlatform>,
+    (era, at): (&Era, (u64, u64)),
+    (book, first): (&mut Book, &BTreeMap<u8, Option<u64>>),
+    (tally, marks): (&mut Tally, &mut Vec<String>),
+    (label, exact, keys): (&str, bool, u8),
+) {
+    book.back.clear();
+    for n in 1..=keys {
+        let hit = first.get(&n).copied().flatten();
+        let found = deadline_of(storage, &object_key(n), at.1);
+        let local = found.map(|seconds| u64::from(seconds) * SECOND);
+        match (hit, local) {
+            (Some(version), _) => {
+                if let Some(since) = book.dormant.remove(&n) {
+                    tally.returned[0] += 1;
+                    tally.returned[1] = tally.returned[1].max(at.0.saturating_sub(since));
+                    book.back.insert(n);
+                    book.held.insert(n, version);
+                }
+            }
+            (None, Some(local)) if local <= at.1 => {
+                book.dormant.entry(n).or_insert(at.0);
+            }
+            (None, _) => {
+                book.dormant.remove(&n);
+            }
+        }
+        let Some(version) = hit.or(book.held.get(&n).copied().filter(|_| exact)) else {
+            continue;
+        };
+        let Some(life) = book.lives.get(&(n, version)) else {
+            continue;
+        };
+        let crossed = era.lives.saturating_sub(life.born);
+        if crossed == 0 {
+            continue;
+        }
+        let left = life.dead.saturating_sub(at.0);
+        let short = left > era.bound(life);
+        let what = format!("object {n} at version {version}, {crossed} loads behind its FILL");
+        match local {
+            Some(local) if local > at.1 => {
+                let ends = era.truth_of(at, local);
+                if ends > life.dead + 1 {
+                    let past = ends - life.dead;
+                    marks.push(format!(
+                        "LATE {label}: {what}, reads live until {past} ns past its deadline"
+                    ));
+                    continue;
+                }
+                let cost = life.dead.saturating_sub(ends);
+                let bucket = BUCKETS.iter().position(|edge| cost < *edge).unwrap_or(6);
+                tally.crossed[crossed.min(3) as usize - 1][bucket] += 1;
+                tally.bound += 1;
+                tally.worst = tally.worst.max(cost);
+                tally.over = tally.over.max(cost.saturating_sub(era.bound(life)));
+                let fixed = cost.saturating_sub(era.drift(life));
+                tally.fixed = tally.fixed.max(fixed);
+            }
+            Some(_) if left > 0 => {
+                tally.expired_alive[0] += 1;
+                tally.expired_alive[1] = tally.expired_alive[1].max(left);
+                if short {
+                    let gone = format!(
+                        "GONE {label}: {what}, reads expired {left} ns ahead of its deadline"
+                    );
+                    tally.gone.push(gone);
+                }
+            }
+            Some(_) => tally.past[0] += 1,
+            None if left > 0 => {
+                tally.absent_alive[0] += 1;
+                tally.absent_alive[1] = tally.absent_alive[1].max(left);
+                if short {
+                    let gone =
+                        format!("GONE {label}: {what}, is absent {left} ns ahead of its deadline");
+                    tally.gone.push(gone);
+                }
+            }
+            None => tally.past[1] += 1,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Rates {
@@ -108,6 +487,9 @@ struct Book {
     acks: u64,
     saturated_at: Vec<(u64, usize)>,
     barred: BTreeMap<u8, u64>,
+    lives: BTreeMap<(u8, u64), Life>,
+    dormant: BTreeMap<u8, u64>,
+    back: BTreeSet<u8>,
 }
 
 fn span(spans: &mut Vec<(u64, u64)>, (low, high): (u64, u64)) {
@@ -164,6 +546,8 @@ struct Tenure {
     stop_at: Option<u64>,
     cut_at: Option<u64>,
     shape: Shape,
+    swap: Option<(u64, HostClock)>,
+    exact: bool,
 }
 
 const READ: Tenure = Tenure {
@@ -173,6 +557,8 @@ const READ: Tenure = Tenure {
     stop_at: None,
     cut_at: None,
     shape: PLAIN,
+    swap: None,
+    exact: false,
 };
 
 const WORK: Tenure = Tenure {
@@ -197,6 +583,7 @@ struct Counts {
     publications: u64,
     refusals: BTreeMap<String, u64>,
     odd: BTreeMap<String, u64>,
+    clock: Tally,
 }
 
 struct Served {
@@ -210,6 +597,7 @@ struct Served {
     failed: Vec<(u8, String, Vec<u64>)>,
     warm: Option<RecoveryReport>,
     log: Option<(u64, u64)>,
+    opened_at: u64,
 }
 
 struct Flight<'w> {
@@ -221,6 +609,7 @@ struct Flight<'w> {
     turns: u64,
     raced: bool,
     named: bool,
+    ttl: Option<u64>,
 }
 
 fn duties_over<'w>(
@@ -296,6 +685,7 @@ fn ask(
         Ok(Some(_)) => {
             span(asked.entry(n).or_default(), (low, high));
             book.held.remove(&n);
+            book.dormant.remove(&n);
             book.barred.remove(&n);
             counts.asks += 1;
         }
@@ -341,6 +731,7 @@ fn step<'w>(
     asked: &BTreeMap<u8, Vec<(u64, u64)>>,
     mut flight: Flight<'w>,
     (counts, marks): (&mut Counts, &mut Vec<String>),
+    clock: Option<(&Era, (u64, u64))>,
 ) -> Option<Flight<'w>> {
     flight.turns += 1;
     let progress = owner.fill_progress(&flight.fill);
@@ -375,8 +766,19 @@ fn step<'w>(
     }
     let (n, version, named) = (flight.n, flight.version, flight.named);
     let mut budget = WorkBudget::new(1024);
-    match owner.publish_fill(flight.fill, u64::MAX, 2, &mut budget) {
+    let lived = clock.zip(flight.ttl);
+    let expires = lived.map_or(u64::MAX, |((_, (_, mono)), ttl)| mono + ttl);
+    match owner.publish_fill(flight.fill, expires, 2, &mut budget) {
         Ok(_) => {
+            if let Some(((era, at), ttl)) = lived {
+                let life = Life {
+                    dead: era.truth_of(at, expires / SECOND * SECOND),
+                    ttl,
+                    born: era.lives,
+                    low: era.dial.host.get().low_ns,
+                };
+                book.lives.insert((n, version), life);
+            }
             let inside = within(asked.get(&n), version).or(within(book.covered.get(&n), version));
             if let Some((low, high)) = inside {
                 marks.push(format!(
@@ -396,6 +798,7 @@ fn step<'w>(
                 ));
             }
             book.held.insert(n, version);
+            book.dormant.remove(&n);
             counts.fills += 1;
         }
         Err(FillPublishError::Superseded) => {
@@ -405,12 +808,16 @@ fn step<'w>(
                 bump(&mut counts.refusals, "publish Superseded, unnamed");
             }
         }
+        Err(FillPublishError::Expired) => {
+            counts.clock.expired_at_birth += 1;
+            bump(&mut counts.refusals, "publish Expired");
+        }
         Err(refusal) => bump(&mut counts.refusals, format!("publish {refusal:?}")),
     }
     None
 }
 
-type Asked = Option<(u8, RequestId, Vec<u8>, Option<Vec<(u64, u64)>>, usize)>;
+type Asked = Option<(u8, RequestId, Vec<u8>, Option<Vec<(u64, u64)>>, usize, u64)>;
 
 fn serve<'w>(
     mut stage: Stage<'w>,
@@ -419,6 +826,7 @@ fn serve<'w>(
     (book, choices): (&RefCell<Book>, &mut Choices),
     (tenure, label): (Tenure, &str),
     (faulty, tap): (Faulty, &Rc<RefCell<Tap>>),
+    era: Option<&Era>,
 ) -> Served {
     let mut duties = duties_over(&stage, tenure, identity, link, faulty);
     let storage = stage.storage;
@@ -428,7 +836,7 @@ fn serve<'w>(
     let names: BTreeMap<[u8; 32], u8> = keys.iter().map(|n| (object_key(*n), *n)).collect();
     let (answered, ended, seen) = (Cell::new(0_usize), Cell::new(false), Cell::new(0_u64));
     let mut asking: Asked = None;
-    let mut first = BTreeMap::new();
+    let first = RefCell::new(BTreeMap::new());
     let (mut gets, mut odd, mut read_marks) = (0_u64, BTreeMap::new(), Vec::new());
     let mut barred_hits = 0_u64;
     let mut probe = 0_usize;
@@ -440,10 +848,12 @@ fn serve<'w>(
     let mut asked: BTreeMap<u8, Vec<(u64, u64)>> = BTreeMap::new();
     let mut turn = 0_u64;
     let mut fenced = false;
+    let (mut late, mut opened_at) = (Vec::new(), None);
+    let mut pairless = [0_u64; 6];
     let (ending, _) = stage.serve_until(
         |rounds, _, stop| {
             seen.set(seen.get() + 1);
-            if let Some((n, id, bytes, bound, from)) = asking.as_mut()
+            if let Some((n, id, bytes, bound, from, sent)) = asking.as_mut()
                 && let Some(outcome) = rounds.fetched(*id, bytes)
             {
                 let at = format!("{label}, round {}", seen.get());
@@ -461,10 +871,19 @@ fn serve<'w>(
                     }
                 };
                 gets += u64::from(version.is_some());
+                if let Some(version) = version.flatten()
+                    && let Some(life) = book.borrow().lives.get(&(*n, version))
+                    && *sent > life.dead
+                {
+                    let past = *sent - life.dead;
+                    late.push(format!(
+                        "LATE {at}: a GET sent {past} ns past its deadline returned object {n} at version {version}"
+                    ));
+                }
                 let barred = version.flatten().is_some_and(|version| book.borrow().barred.get(n) == Some(&version));
                 barred_hits += u64::from(barred);
                 if answered.get() < keys.len() {
-                    first.extend(version.map(|version| (*n, version)));
+                    first.borrow_mut().extend(version.map(|version| (*n, version)));
                     answered.set(answered.get() + 1);
                 }
                 asking = None;
@@ -483,7 +902,8 @@ fn serve<'w>(
                     && let Ok(id) = rounds.try_get(n)
                 {
                     let bound = book.borrow().covered.get(&n).cloned();
-                    asking = Some((n, id, Vec::new(), bound, tap.borrow().reads.len()));
+                    let sent = era.map_or(0, |era| era.dial.now.get());
+                    asking = Some((n, id, Vec::new(), bound, tap.borrow().reads.len(), sent));
                 }
             }
             if ended.get() || seen.get() > 6_000 {
@@ -496,9 +916,29 @@ fn serve<'w>(
                 let book = book.borrow().clone();
                 cut = Some((copied_store(&store), copied_media(&media), book));
             }
+            let clock = era.map(|era| {
+                if let Some((_, host)) = tenure.swap.filter(|(at, _)| turn >= *at) {
+                    era.dial.host.set(host);
+                }
+                let at = era.at(now);
+                era.dial.now.set(at.0);
+                set_clock(storage, &[Some(at.1)]);
+                (era, at)
+            });
             let exit = duties.turn(owner, now);
-            tick_fills(storage, now);
+            match clock {
+                None => tick_fills(storage, now),
+                Some(_) => {
+                    for shard in 0..2 {
+                        let mut budget = WorkBudget::new(1 << 12);
+                        let shard = crate::index::ShardIndex(shard);
+                        let _ = storage.service_fills(shard, 2, &mut budget);
+                    }
+                }
+            }
             warm.get_or_insert_with(|| owner.recovery_report());
+            let absent = owner.volume_report().clock.absent;
+            pairless = ABSENT.map(|cause| absent.of(cause));
             log = (storage.with_suffix(|log| (log.head(), log.durable()))).ok();
             if let Some(status) = link.status.take() {
                 entries.extend(status.entry);
@@ -543,6 +983,26 @@ fn serve<'w>(
             if !read || ended.get() || exit.is_some() {
                 return exit;
             }
+            if let Some((era, at)) = clock
+                && opened_at.is_none()
+            {
+                opened_at = Some(at.0);
+                let first = first.borrow();
+                let ledger = (&mut *book, &*first);
+                let tallies = (&mut counts.clock, &mut marks);
+                let shape = (label, tenure.exact, tenure.shape.keys);
+                survey(storage, (era, at), ledger, tallies, shape);
+                counts.clock.surveys[usize::from(tenure.exact)] += 1;
+                if tenure.exact {
+                    counts.clock.exact += counts.clock.bound;
+                }
+                if tenure.exact {
+                    marks.append(&mut counts.clock.gone);
+                } else {
+                    let served = first.iter().filter_map(|(n, version)| Some((*n, (*version)?)));
+                    book.held = served.collect();
+                }
+            }
             turn += 1;
             if tenure.stop_at.is_some_and(|at| turn >= at) {
                 ended.set(true);
@@ -566,7 +1026,8 @@ fn serve<'w>(
                     flight = Some(flying);
                 } else {
                     let ledger = (&mut *book, &store);
-                    flight = step(owner, ledger, &asked, flying, (&mut counts, &mut marks));
+                    let tallies = (&mut counts, &mut marks);
+                    flight = step(owner, ledger, &asked, flying, tallies, clock);
                 }
             } else {
                 let n = keys[choices.next(keys.len() as u64) as usize];
@@ -624,6 +1085,7 @@ fn serve<'w>(
                                 turns: 0,
                                 raced: false,
                                 named,
+                                ttl: era.map(|_| TTLS[choices.next(9) as usize]),
                             });
                         }
                         Err(refusal) => bump(&mut counts.refusals, refusal),
@@ -637,7 +1099,11 @@ fn serve<'w>(
     counts.barred_hits = barred_hits;
     counts.odd = odd;
     counts.publications = (duties.capture.as_ref()).map_or(0, |capture| capture.published);
+    counts.clock.late_gets = late.len() as u64;
+    counts.clock.absent = pairless;
+    marks.extend(late);
     marks.extend(read_marks);
+    let first = first.into_inner();
     Served {
         exit: ending.exit,
         whole: first.len() == keys.len(),
@@ -649,6 +1115,7 @@ fn serve<'w>(
         failed,
         warm,
         log,
+        opened_at: opened_at.unwrap_or(0),
     }
 }
 
@@ -685,6 +1152,24 @@ struct Site {
     choices: Choices,
     fault: Option<ReadFault>,
     page_limit: Option<usize>,
+    time: Option<Timeline>,
+    idle: bool,
+    clock: Option<HostClock>,
+}
+
+fn staged<R>(
+    identity: Identity,
+    volume: ((Shared, Media), Control),
+    link: &Link,
+    era: Option<&Era>,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Shorted<'w>>) -> R,
+) -> R {
+    let Some(era) = era else {
+        return staged_unsettled_as(identity, volume, link, body);
+    };
+    MADE.set(Some((era.contract, era.mono)));
+    let clock = Box::new(LiveClock(Rc::clone(&era.dial)));
+    staged_unsettled_clocked_as(identity, volume, link, made, clock, body)
 }
 
 impl Site {
@@ -697,6 +1182,38 @@ impl Site {
             choices: Choices::of(seed),
             fault: None,
             page_limit: None,
+            time: None,
+            idle: false,
+            clock: None,
+        }
+    }
+
+    fn timed(seed: u64) -> Self {
+        Self::clocked(seed, (WIDTH_NS, RATE_PPB))
+    }
+
+    fn clocked(seed: u64, clock: (u64, u32)) -> Self {
+        let mut site = Self {
+            time: Some(Timeline::under(seed, clock)),
+            ..Self::seeded(seed)
+        };
+        let cap = u64::from(u32::MAX) * 1_000_000;
+        let life = Life {
+            dead: TEST_EARLIEST + cap,
+            ttl: cap,
+            born: 0,
+            low: 0,
+        };
+        let warm: Vec<u8> = site.book.held.keys().copied().collect();
+        for n in warm {
+            site.book.lives.insert((n, 0), life);
+        }
+        site
+    }
+
+    fn pass(&mut self) {
+        if let Some(time) = self.time.as_mut() {
+            time.pass(&self.book);
         }
     }
 
@@ -736,23 +1253,42 @@ impl Site {
         let volume = (self.volume.0.clone(), self.volume.1.clone());
         let (registry, store) = (self.registry.clone(), self.volume.0.clone());
         let identity = self.identity();
+        let over = self.clock.take();
+        let standby = self.standby;
+        let era = (self.time.as_mut()).map(|time| {
+            let host = over.unwrap_or_else(|| time.host(standby));
+            time.era(host)
+        });
         let book = RefCell::new(std::mem::take(&mut self.book));
         let ledger = (&book, &mut self.choices);
         let ran = crate::sim::unwind::caught(|| {
             tapped(&tap, || {
                 inline(|| {
-                    staged_unsettled_as(identity, (volume, registry), link, |staged| match staged {
-                        Ok(stage) => {
-                            let run = (tenure, label);
-                            let served = serve(stage, link, identity, ledger, run, (faulty, &tap));
-                            Ended::Live(Box::new(served))
-                        }
-                        Err(shorted) => Ended::Short(Box::new(short(shorted, link, &store))),
-                    })
+                    let volume = (volume, registry);
+                    staged(
+                        identity,
+                        volume,
+                        link,
+                        era.as_ref(),
+                        |staged| match staged {
+                            Ok(stage) => {
+                                let run = (tenure, label);
+                                let faults = (faulty, &tap);
+                                let served =
+                                    serve(stage, link, identity, ledger, run, faults, era.as_ref());
+                                Ended::Live(Box::new(served))
+                            }
+                            Err(shorted) => Ended::Short(Box::new(short(shorted, link, &store))),
+                        },
+                    )
                 })
             })
         });
         self.book = book.into_inner();
+        if let (Some(time), Some(era)) = (self.time.as_mut(), era.as_ref()) {
+            time.truth = time.truth.max(era.dial.now.get());
+            time.lives += u64::from(matches!(ran, Ok(Ended::Live(_))));
+        }
         let record = recorded(&self.volume.0);
         let after = record.checkpoint.is_some();
         let tap = tap.borrow();
@@ -833,6 +1369,7 @@ impl Stats {
                     sum.saturated[at] = sum.saturated[at].max(counts.saturated[at]);
                 }
                 sum.publications += counts.publications;
+                sum.clock.absorb(&counts.clock);
                 for (label, count) in &counts.refusals {
                     *sum.refusals.entry(label.clone()).or_insert(0) += count;
                 }
@@ -868,15 +1405,39 @@ struct Chain {
     marks: Vec<String>,
     starts: u64,
     work: [u64; 4],
+    span: (u64, u64),
 }
 
 fn diff(first: &BTreeMap<u8, Option<u64>>, held: &BTreeMap<u8, u64>, keys: u8) -> Vec<String> {
+    diff_but(first, held, keys, |_, _| false)
+}
+
+fn diff_but(
+    first: &BTreeMap<u8, Option<u64>>,
+    held: &BTreeMap<u8, u64>,
+    keys: u8,
+    ending: impl Fn(u8, u64) -> bool,
+) -> Vec<String> {
     (1..=keys)
         .filter_map(|n| {
             let (got, want) = (first.get(&n).copied().flatten(), held.get(&n).copied());
-            (got != want).then(|| format!("object {n}: served {got:?}, held {want:?}"))
+            let differs = got != want && !(got.is_none() && want.is_some_and(|v| ending(n, v)));
+            differs.then(|| format!("object {n}: served {got:?}, held {want:?}"))
         })
         .collect()
+}
+
+fn diff_at(served: &Served, book: &Book, keys: u8) -> Vec<String> {
+    let ending = |n: u8, version: u64| {
+        let life = book.lives.get(&(n, version));
+        life.is_some_and(|life| life.dead < served.opened_at + 2 * SECOND + life.ttl / 1_000)
+    };
+    let mut differs = diff_but(&served.first, &book.held, keys, ending);
+    differs.retain(|line| {
+        let returned = |n: &u8| line.starts_with(&format!("object {n}: served Some"));
+        !(line.ends_with("held None") && book.back.iter().any(returned))
+    });
+    differs
 }
 
 fn aftermath(
@@ -889,6 +1450,7 @@ fn aftermath(
     let (read, work) = (Tenure { shape, ..READ }, Tenure { shape, ..WORK });
     let (mut opened, mut last) = (None, String::new());
     for start in 1..=3_u64 {
+        site.pass();
         let step = site.incarnate(read, "the first honest tenure", None);
         stats.absorb(&step, marks);
         match step.ended {
@@ -940,7 +1502,12 @@ fn aftermath(
     site.book.held = (served.first.iter())
         .filter_map(|(n, version)| version.map(|version| (*n, version)))
         .collect();
-    let step = site.incarnate(work, "the second honest tenure", None);
+    site.pass();
+    let exact = Tenure {
+        exact: true,
+        ..work
+    };
+    let step = site.incarnate(exact, "the second honest tenure", None);
     stats.absorb(&step, marks);
     let work = match &step.ended {
         Ended::Live(served) => {
@@ -972,11 +1539,16 @@ fn aftermath(
             return (starts, [0; 4]);
         }
     };
-    let step = site.incarnate(read, "the third honest tenure", None);
+    site.pass();
+    let exact = Tenure {
+        exact: true,
+        ..read
+    };
+    let step = site.incarnate(exact, "the third honest tenure", None);
     stats.absorb(&step, marks);
     match &step.ended {
         Ended::Live(served) => {
-            let differs = diff(&served.first, &site.book.held, shape.keys);
+            let differs = diff_at(served, &site.book, shape.keys);
             if !differs.is_empty() || !served.whole {
                 let odd = &served.counts.odd;
                 marks.push(format!(
@@ -1010,7 +1582,9 @@ fn chain_on(mut site: Site, shape: Shape, (seed, rates, steps): (u64, Rates, u64
     let mut draws = Choices::of(seed ^ 0x51ed_270b);
     let stormy =
         rates.read_fail + rates.read_lie + rates.write_fail + rates.store + rates.pages > 0;
+    let mut exact = !stormy;
     for at in 0..steps {
+        site.pass();
         site.volume.0.0.borrow_mut().unschedule();
         if draws.next(6) == 0 {
             site.volume.0.release();
@@ -1033,6 +1607,7 @@ fn chain_on(mut site: Site, shape: Shape, (seed, rates, steps): (u64, Rates, u64
             stats.ahead += 1;
         }
         let end = draws.next(10);
+        let end = if site.idle { end.max(6) } else { end };
         let stop_at = (end < 3).then(|| 1 + draws.next(60));
         let cut_at = (3..6).contains(&end).then(|| draws.next(60));
         let tenure = Tenure {
@@ -1041,8 +1616,10 @@ fn chain_on(mut site: Site, shape: Shape, (seed, rates, steps): (u64, Rates, u64
             stop_at,
             cut_at,
             shape,
+            exact,
             ..WORK
         };
+        exact = !stormy && end >= 6;
         let label = format!("seed {seed}, step {at}");
         let storm = stormy.then_some((rates, seed * 1_000 + at));
         let step = site.incarnate(tenure, &label, storm);
@@ -1056,11 +1633,13 @@ fn chain_on(mut site: Site, shape: Shape, (seed, rates, steps): (u64, Rates, u64
         }
     }
     let (starts, work) = aftermath(&mut site, shape, &mut stats, &mut marks);
+    let span = (site.time.as_ref()).map_or((0, 0), |time| (time.aimed, time.truth - TEST_EARLIEST));
     Chain {
         stats,
         marks,
         starts,
         work,
+        span,
     }
 }
 
@@ -1316,6 +1895,9 @@ fn fork(site: &Site) -> Site {
         choices: Choices::of(77),
         fault: None,
         page_limit: site.page_limit,
+        time: None,
+        idle: false,
+        clock: None,
     }
 }
 
@@ -1436,3 +2018,6 @@ fn an_invalidate_bars_its_versions_from_its_call_through_page_writes_of_unknown_
 
 #[path = "duties_cover_bounds_tests.rs"]
 mod bounds;
+
+#[path = "duties_live_deadline_tests.rs"]
+mod deadline;
