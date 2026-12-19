@@ -11,8 +11,7 @@ const SHT_STRTAB: u32 = 3;
 const SHN_LORESERVE: u16 = 0xFF00;
 const ROW: usize = 24;
 
-/// One defined function row: its name, and whether it is an `STT_FUNC` row whose section index is
-/// below both `SHN_LORESERVE` and the count of headers.
+/// One defined function row. `placed` marks an `STT_FUNC` row of an `SHF_EXECINSTR` section.
 pub(super) struct Row<'i> {
     name: Cow<'i, str>,
     placed: bool,
@@ -32,10 +31,8 @@ impl Row<'_> {
 ///
 /// # Errors
 ///
-/// `defined` reports the first error it meets: zero or several `SHT_SYMTAB` headers, a `link`
-/// outside `headers`, a symbol or string table ending past `image`, a row's name with no NUL byte
-/// ahead of the end of the string table, and name scans that would read more bytes than `image`
-/// holds.
+/// `defined` returns the first validation error it finds in the symbol table, the string table its
+/// `link` names, or the rows' names.
 pub(super) fn defined<'i>(image: &'i [u8], headers: &[Header]) -> Result<Vec<Row<'i>>, String> {
     let tables: Vec<&Header> = (headers.iter())
         .filter(|header| header.kind() == SHT_SYMTAB)

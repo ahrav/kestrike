@@ -352,8 +352,8 @@ libFuzzer's namespace `fuzzer`, local names, qualified members, thunks and threa
 `libfuzzer_sys`; or that is of the crate `kestrike` or `kestrike_measure` through a module `tests` or `*_tests`
 other than the library's `storage::device::spdk::hardware_tests` and `storage::volume::warm::cycle_tests`, each
 read from the crate root through modules. It refuses a table that defines no `main` or no
-function of the two crates, where only an `STT_FUNC` row whose section index names one of the file's section
-headers counts. A symbol that the table names undefined passes, as `bcmp` and `memcmp` stand in a binary that
+function of the two crates, where only an `STT_FUNC` row whose section index names an `SHT_PROGBITS` section header
+with `SHF_EXECINSTR` counts. A symbol that the table names undefined passes, as `bcmp` and `memcmp` stand in a binary that
 takes them from the C library. It reads Rust's v0 mangling, the paths of a name's generic arguments, impl types,
 bounds and instantiating crate included, and the legacy one behind a suffix that opens with `.`, whose last component
 before its hash it reads as the item. It refuses as a
@@ -363,7 +363,7 @@ components or more than 1 MiB of their text, a v0 name with a Punycode identifie
 entries past 500 deep, enters them more than 65,536 times or reads more than 1 MiB of identifiers, of
 constants' digits and of base-62 numbers, its backrefs' reads included. On a pass it prints one line, the
 SHA-256 of the bytes it read, two spaces and `passed`, and exits 0; it prints one line a refusal behind the same
-digest and exits 1, and it writes one line on standard error and exits 2 where it reads no symbol table, where
+digest and exits 1, and it writes one line on standard error and exits 2 where it reads no symbol table of whole rows linked to a string table, where
 the table's names hold more bytes than the file or where its refusal lines would. The block
 ends, with the tool's lines, unless the tool exits 0 and its line is the digest the block took of the copy and
 `passed`.
