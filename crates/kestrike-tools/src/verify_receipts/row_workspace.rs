@@ -3,9 +3,19 @@
 //! the selection's tests in a scratch copy through the tool `reproduce-test`.
 //!
 //! Invariants: every child the arm starts runs in the scratch copy's worktree with its streams
-//! and its build directory beside it. A rerun builds a mutated copy as the lane builds the
+//! and its build directory beside it, and inherits no variable of the caller's whose name
+//! opens with `CARGO_PROFILE_`, by which a caller's environment sets a value of a Cargo
+//! profile. A rerun builds a mutated copy as the lane builds the
 //! judged commit: under the toolchain that the judged commit's workflow states as `STABLE`
-//! and the lane's values of the dev profile. A rerun takes a test in a target of the judged
+//! and the lane's values of the dev profile, the only values of a profile that its
+//! environment holds, and over the workspace's packages, the selection
+//! of the lane's `test --locked --workspace`, so that the rerun's test executable holds each
+//! package with the features that the workspace's members ask of it, and with them the code
+//! that a sibling of the test's package turns on. The command's own two children, the
+//! reading of a package's targets and
+//! the reproducer, run under a home directory of their copy's own, made beside the copy's
+//! worktree for the caller alone, as the lane's steps do, and read the caller's homes of the
+//! toolchain manager and of Cargo. A rerun takes a test in a target of the judged
 //! commit: the judge's own for exact tests, and for a record's test the one target of its
 //! package that Cargo tests and whose test executable bears the name the declared inventory
 //! lists the test under. A mutant run ends as a mismatch only at a selected test
@@ -120,6 +130,17 @@ pub(super) const STARTUP_FILES: [&str; 2] = ["BASH_ENV", "ENV"];
 /// The run id each rerun is given, so that the reproducer's run directory is one plain name
 /// under the artifacts directory beside the copy's worktree.
 const RUN_ID: &str = "row";
+/// The reproducer's option by which a rerun builds its target over the workspace's packages,
+/// as the lane's steps build theirs under `test --locked --workspace`, and not over the one
+/// package of the test, which is the reproducer's own default. Cargo gives a package the
+/// features that the members of a selection ask of it, so the build of one package can leave
+/// out code that a sibling turns on in the lane's run.
+const SELECTION: &str = "--workspace";
+/// The variable that each rerun's environment holds as `1`: under it a case of the product's
+/// tests whose body cannot run on the host, a mount that the host refuses say, fails where
+/// it passes without it, as in the lane's own rerun of its mount cases. A rerun that passes
+/// a case without its body would report a surviving mutant that no check met.
+const REQUIRE_BODY: &str = "KESTRIKE_REQUIRE_BODY";
 /// The names by which Cargo takes the directory of a build's artifacts and the directory of
 /// its intermediate units, where it also keeps the build's lock and the test executables a
 /// rerun starts. Cargo places the second in the first only where neither this name nor a
@@ -129,6 +150,10 @@ const BUILD_DIRECTORIES: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR
 /// home directory that holds it where the name is unset or empty. They name places of the
 /// caller's host.
 const HOMES: [(&str, &str); 2] = [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")];
+/// The opening of each name by which Cargo takes a value of a profile from the environment,
+/// as `CARGO_PROFILE_TEST_DEBUG_ASSERTIONS`: the dev profile's, the test profile's, whose
+/// values Cargo takes over the dev profile's for a test build, and every other profile's.
+const PROFILES: &str = "CARGO_PROFILE_";
 /// The values of the dev profile that the lane's script exports for the builds of the
 /// `workspace` job.
 const PROFILE: [(&str, &str); 3] = [
@@ -670,10 +695,19 @@ fn stored(
 /// `inherited` is the caller's environment as each child of the arm inherits it: `environ`
 /// without [`STEP_FILES`], without [`STARTUP_FILES`], without [`LOCKFILE_PATH`], the variable
 /// by which a caller gives Cargo a lock file outside the copy, which the tool's plant
-/// runner takes out of its builds' environment alike; and without the caller's directory of a
+/// runner takes out of its builds' environment alike; without the caller's directory of a
 /// build's intermediate units, the second of [`BUILD_DIRECTORIES`], under which a child's
-/// Cargo would compile the copy, and start its test executables, outside the copy. The
-/// function takes those variables out and reads no Cargo configuration file. The lane's
+/// Cargo would compile the copy, and start its test executables, outside the copy; and
+/// without each variable whose name opens with [`PROFILES`], the whole family by which a
+/// caller's environment sets a value of a Cargo profile. A value of the test profile decides
+/// a test build over the dev profile's, so a caller's `CARGO_PROFILE_TEST_DEBUG_ASSERTIONS`
+/// would build a rerun without the assertions that the lane builds with, whatever the dev
+/// profile holds, and a compiled check that is off can change what the rerun of a mutant
+/// answers. Behind the removal the lane's script exports its own three values, and [`built`]
+/// sets the same three for a rerun. The
+/// function takes those variables out and reads no Cargo configuration file: a profile that
+/// such a file states, the compiler's flags and a compiler wrapper are no variables of that
+/// family and stay as the caller's host has them. The lane's
 /// steps run under what it returns, behind [`unlocked`], which refuses a configuration file
 /// that names a lock file; the command's own two children hold both names again,
 /// set to their copy's places by [`children`]. A home of
@@ -686,6 +720,7 @@ fn stored(
 /// The caller names a home by a relative path and the working directory cannot be read.
 fn inherited(environ: &Environ) -> Result<Environ, Fault> {
     let mut inherited = environ.clone();
+    inherited.retain(|(name, _)| !name.as_encoded_bytes().starts_with(PROFILES.as_bytes()));
     let names = STEP_FILES.iter().chain(&STARTUP_FILES);
     for name in names.chain([&LOCKFILE_PATH, &BUILD_DIRECTORIES[1]]) {
         environ::remove(&mut inherited, name);
@@ -770,11 +805,23 @@ fn unlocked(environ: &Environ, tree: &Path) -> Result<(), Fault> {
 /// Cargo on another workspace has that Cargo resolve from the copy's lock file as well, and
 /// fails under `--locked`.
 ///
+/// The two children run under a home directory of their copy's own: `HOME` names the
+/// directory `home` beside the copy's worktree, which [`Scratch::fresh`] makes here for the
+/// caller alone and which goes with the copy. What a child or a selected test writes below
+/// its home directory, a state directory or a cache say, so stands beside the copy and not
+/// in the caller's home. The homes of the toolchain manager and of Cargo stay the caller's,
+/// by [`housed`], so both read the caller's installs. The home is a place for a test that
+/// writes where its `HOME` sends it, and no bound on a test's writes: a test that takes its
+/// home from the user database, that follows another variable of the caller's that names a
+/// place, an XDG base directory say, or that names a path itself writes there.
+///
 /// # Errors
 ///
-/// The refusals of [`inherited`] and of [`built`].
+/// The refusals of [`inherited`] and of [`built`]; and an entry stands at the home's name
+/// beside the worktree, or the directory cannot be made.
 fn children(caller: &Environ, workflow: &str, copy: &Scratch<'_>) -> Result<Environ, Fault> {
     let mut environ = inherited(caller)?;
+    housed(&mut environ, caller, &copy.fresh("home")?);
     for name in BUILD_DIRECTORIES {
         environ::set(&mut environ, name, copy.beside("target").into());
     }
@@ -1062,7 +1109,12 @@ fn halt(status: i32) -> Option<&'static str> {
 /// `step` reruns `selected`, the test at `at` of the selection, through the reproducer in the
 /// copy's worktree, its artifacts beside it: a mismatch where the test fails with the row's
 /// expected text in its stored output, and an incomplete run at an interruption or the
-/// reproducer's watchdog. The reproducer's exit for a failed attempt is taken as the selected
+/// reproducer's watchdog. The reproducer is asked for the workspace's selection, by
+/// [`SELECTION`]: it builds the target over the workspace's packages, as the lane's steps
+/// build their targets, and takes the test executable of the selected test's own package and
+/// target among those the build names, by the package's identity in Cargo's metadata of the
+/// copy. The reruns of one run share the copy's build directory, so a later rerun of a target
+/// finds it built. The reproducer's exit for a failed attempt is taken as the selected
 /// test's failure only behind [`failed`], and the stored output is searched only behind that.
 /// A mismatch's detail is `<test id> FAILED: <mutant.expect>`, the row's expected text as the
 /// ledger states it and no word of the test's output, so that two runs of the row at one
@@ -1073,7 +1125,8 @@ fn halt(status: i32) -> Option<&'static str> {
 ///
 /// # Errors
 ///
-/// The reproducer ends with no verdict on the test: a refused request, a build failure or a
+/// The reproducer ends with no verdict on the test: a refused request, a build that names no
+/// one test executable of the package's target, a build failure or a
 /// crash; or its failed attempt is not the selected test's own failure, by [`failed`].
 fn step(
     run: &Run<'_>,
@@ -1099,6 +1152,7 @@ fn step(
         "row",
         "--run-id",
         RUN_ID,
+        SELECTION,
         "--artifacts",
     ];
     let mut argv = vec![OsStr::new(SELF_IMAGE), tree.as_os_str()];
@@ -1145,22 +1199,30 @@ fn step(
 }
 
 /// `rerun` applies the row's mutant in the copy and reruns each of `tests` in order through
-/// the reproducer, with a build directory beside the copy's worktree, under the lane's
-/// compiler and profile, and without the caller's
-/// step files, start-up files, lock file's path, run names and evidence. It ends as a mismatch at
+/// the reproducer, with a build directory and a home directory beside the copy's worktree,
+/// under the lane's
+/// compiler and profile and in the workspace's selection, by [`step`], and without the caller's
+/// step files, start-up files, lock file's path, profile variables, run names and evidence. It ends as a mismatch at
 /// the first failed test whose stored output holds the row's expected text, with the detail
 /// and the line that [`step`] gives it, as credited where
 /// every test passes, a surviving mutant, and as incomplete at an interruption or the
 /// reproducer's watchdog. The copy is held to the judged commit, but for the mutant's one
 /// line, ahead of the first rerun and behind each rerun, ahead of every use of what that
 /// rerun said. A rerun's child that changes tracked bytes or `HEAD` and restores them inside
-/// its own run is not detected.
+/// its own run is not detected. The reruns of one copy share the home directory that
+/// [`children`] made, and that entry is held ahead of each rerun to a directory of the
+/// caller's alone, by [`Scratch::made`], as [`child`] holds the copy's temporary directory: a
+/// test of an earlier rerun can leave a link or another entry at the name, below which a
+/// later test would write outside the copy. Each rerun holds [`REQUIRE_BODY`], so a case
+/// whose body does not run on the host fails, with no text of the row's, and leaves no
+/// verdict.
 ///
 /// # Errors
 ///
 /// The mutant's old text does not stand exactly once in its target; the copy differs from the
 /// judged commit in another file than the target, or its `HEAD` names another commit, ahead
-/// of the first rerun or behind one; the children's environment is refused, by [`children`]; the reproducer
+/// of the first rerun or behind one; the children's environment is refused, by [`children`]; the
+/// entry at the home's name is no directory of the caller's alone ahead of a rerun; the reproducer
 /// gives no verdict on a test; a failed attempt is not the selected test's own failure; or a test fails without the row's expected text and none fails
 /// with it. Each leaves no receipt.
 fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdict, Fault> {
@@ -1180,9 +1242,11 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
         }
     };
     alone()?;
-    let environ = children(run.environ, &workflow(run)?, copy)?;
+    let mut environ = children(run.environ, &workflow(run)?, copy)?;
+    environ::set(&mut environ, REQUIRE_BODY, "1".into());
     let (mut ended, mut unrelated) = (None, None);
     for (at, selected) in tests.iter().enumerate() {
+        copy.made("home")?;
         // The copy is held to the judged commit and the mutant's one line behind each rerun
         // that returned, ahead of any use of what the rerun said: a child that changed the
         // copy for one test, where a later one puts it back, leaves no verdict.
@@ -1302,6 +1366,25 @@ fn built(environ: &mut Environ, workflow: &str) -> Result<(), Fault> {
         environ::set(environ, name, value.into());
     }
     Ok(())
+}
+
+/// `housed` gives `environ` the home directory `home` in the place of the caller's, behind
+/// naming the caller's homes of the toolchain manager and of Cargo in it. Each of [`HOMES`]
+/// that `caller` does not name, or names empty, is set to its directory below the caller's
+/// own `HOME`, where the toolchain manager and Cargo look for it under that caller, so a
+/// child under the new home reads the caller's installs. A home that the caller names stays
+/// as `environ` holds it, which is an absolute path behind [`inherited`]. For a caller whose
+/// `HOME` is unset or empty, a home that the caller does not name is the relative path
+/// `.rustup` or `.cargo`, which a child reads inside the scratch copy's worktree, where no
+/// install stands.
+fn housed(environ: &mut Environ, caller: &Environ, home: &Path) {
+    let stood = environ::get(caller, "HOME").cloned().unwrap_or_default();
+    for (name, below) in HOMES {
+        if environ::get(caller, name).is_none_or(|named| named.is_empty()) {
+            environ::set(environ, name, Path::new(&stood).join(below).into());
+        }
+    }
+    environ::set(environ, "HOME", home.into());
 }
 
 impl Arm for Workspace {
@@ -1459,7 +1542,21 @@ impl Arm for Workspace {
     /// The tests of a record are rerun in the targets that [`worded`] reads of the judged
     /// commit, from Cargo's metadata in the mutant's own copy, ahead of the mutant's line: the
     /// arm's plan read the same commit and hands the run its reported name alone. A signal
-    /// during that reading ends the run as incomplete.
+    /// during that reading ends the run as incomplete. The reading and the reruns are two
+    /// children of one copy, and [`children`] makes the home directory of each anew and takes
+    /// no entry that stands at its name: the reading's home is moved aside here behind the
+    /// reading, to the name `home-of-the-reading` beside the worktree, with what the reading
+    /// left there, so the first rerun starts under a home that holds nothing, and the
+    /// reading's home goes with the copy. One copy holds one reading, so the name is taken
+    /// once. The copy is held to the judged commit behind the reading, ahead of the
+    /// mutant's line: [`rerun`] takes the target as the copy holds it, so a line that the
+    /// reading's child changed there would stand in the text that the mutant is applied to.
+    ///
+    /// # Errors
+    ///
+    /// The refusals of the reading, of [`worded`] and of [`rerun`]; the reading's home cannot
+    /// be moved aside; and the copy's `HEAD` or a file of it differs from the judged commit behind
+    /// the reading.
     fn mutant(&self, run: &Run<'_>) -> Result<Verdict, Fault> {
         let tests = selected(run)?;
         Scratch::within(run.top, run.environ, run.commit, |copy| {
@@ -1473,6 +1570,15 @@ impl Arm for Workspace {
                     return Ok(Verdict::ended(run.judge, outcome, code, &interrupted));
                 }
             };
+            let home = copy.beside("home");
+            let aside = copy.beside("home-of-the-reading");
+            fs::rename(&home, &aside).map_err(|error| Fault::system(&home, &error))?;
+            copy.held()?;
+            if let Some(other) = copy.differs(None)? {
+                return Err(refusal(format!(
+                    "the scratch copy differs from the judged commit at {other}, behind the reading of the package's targets"
+                )));
+            }
             let tests = tests.iter().zip(&words);
             let tests = tests.map(|(rerun, target)| Rerun { target, ..*rerun });
             rerun(run, copy, &tests.collect::<Vec<_>>())

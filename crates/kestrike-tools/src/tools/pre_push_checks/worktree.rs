@@ -3305,7 +3305,8 @@ pub(super) fn scratch() -> Result<(), Exit> {
 /// directory the rule admits, and otherwise the sentence of [`Unusable::line`] behind the name of
 /// the pre-push checks, with `act` as the verb of an advice that sends the run to another place. A
 /// path that names no directory is a refusal: the caller makes its directory in one that stands.
-/// The tool `native-install`, which Linux alone builds, is its one caller.
+/// Its callers are the tool `native-install` and the command `row` of the receipt verifier, which
+/// holds the one temporary directory of a run to it; Linux alone builds both.
 #[cfg(target_os = "linux")]
 pub(crate) fn scratch_refusal(tmpdir: Option<OsString>, act: &str) -> Option<String> {
     let unusable = checked(&chosen(tmpdir)).err()?;

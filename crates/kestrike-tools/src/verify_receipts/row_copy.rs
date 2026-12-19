@@ -1,6 +1,7 @@
 //! The scratch copy of the judged commit: a detached worktree of one commit in a new directory
 //! outside the tree, its comparison with the entries the commit names, the one-line change of a
-//! row's mutant, and the removal.
+//! row's mutant, and the removal; and the check of the one temporary directory under which a
+//! run makes its copies and stages the files of the admission's census, by [`temporary`].
 //!
 //! Invariants: at its making, and at each comparison that a run makes of it, a copy stands
 //! only where its `HEAD` is the judged commit and its files are the commit's, but for the one
@@ -17,8 +18,10 @@
 //! copy, the directory `verify-receipts-row-*` under the temporary directory with its entry in
 //! the worktree list, and no later run clears it; `git worktree remove --force --force
 //! <directory>/tree` and the directory's removal do. A signal that also reaches a Git child of
-//! the run, as a terminal's interrupt does, ends the run as a refusal where that Git fails,
-//! with the copy removed. A child runs as the leader of a session and of a group of its own;
+//! a copy, as a terminal's interrupt does, ends the run as a refusal where that Git fails,
+//! with the copy removed. The closing comparison of the checkout is the command's own, behind
+//! every copy: a Git child of it that fails behind a recorded signal ends the run as
+//! incomplete. A child runs as the leader of a session and of a group of its own;
 //! the run awaits the leader and stops that group alone. A child that started a session of
 //! its own is outside it: a grandchild still running ten seconds behind its SIGTERM loses its
 //! supervisor and can outlive the copy. So is a process in another group of the child's own
@@ -82,6 +85,7 @@ use crate::red_green::tree::{
 };
 use crate::temp_dir::make_temp_dir;
 use crate::text::Text;
+use crate::tools::pre_push_checks::scratch_refusal;
 
 /// `git` is the standard output of `git -C <top> <words>` in `environ` as text, less the white
 /// space at its end, and a refusal that names the words where Git exits other than 0. Git is
@@ -270,6 +274,92 @@ pub(super) fn tethered(top: &Path, environ: &Environ, commit: &str) -> Result<()
     }
 }
 
+/// The directory under which a run makes its own files where its environment names none.
+const SHARED_ROOT: &str = "/tmp";
+
+/// `named_root` is the temporary directory that `environ` names: its `TMPDIR`, and
+/// [`SHARED_ROOT`] where it holds none or an empty one.
+fn named_root(environ: &Environ) -> &Path {
+    let named = environ::get(environ, "TMPDIR").filter(|root| !root.is_empty());
+    named.map_or(Path::new(SHARED_ROOT), |root| Path::new(root))
+}
+
+/// `temporary` is the one directory under which a run makes its own files, resolved and
+/// absolute: the two files that the admission's census stages on every run, a run on a stored
+/// lane run that makes no copy among them, and each scratch copy. `environ` names it, by
+/// [`named_root`], as a scratch copy reads it, and `process` is the temporary directory of
+/// the process, as the standard library reads it, under which a census that is given no
+/// other root stages. The tool's executable takes the command's environment from its
+/// process, so the two are one directory there; a caller of the library gives the command an
+/// environment of its own. The command hands the directory returned here to both writers,
+/// so neither makes a file under a directory that this function did not check. An empty
+/// `process`, which the standard library gives a process whose `TMPDIR` is set and empty,
+/// is read as [`SHARED_ROOT`], as [`named_root`] reads an empty `TMPDIR`, so the two sides
+/// of such a caller name one directory.
+///
+/// The directory's name is one that no other user can replace, by [`scratch_refusal`], the
+/// reader to which the pre-push checks hold the parent of their worktrees and the controlled
+/// native build the parent of its scratch directory: the real user or root owns the directory
+/// and each directory in which its path looks a name up, from the root down and through the
+/// links on the way, and none of them gives its group or others write access without the
+/// sticky bit. In another directory a user who can write there can rename an entry: the
+/// census's own directory is open to its owner alone, which protects its files and not its
+/// name. A directory that others can write with the sticky bit, as a plain `/tmp` that root
+/// owns, passes, since an entry there is renamed by its owner alone. The reader's refusals
+/// are its own: a link on the way that another user owns or that stands on procfs, a mount it
+/// cannot read, an owner that the process's user namespace does not tell from another
+/// account, and a path that names no directory. It also ends where the pre-push checks' own
+/// record holds a signal, which no run of the row command sets. [`Scratch::new`] holds
+/// the root of a worktree to the stronger rule of a directory that the caller alone
+/// controls.
+///
+/// The directories are read once, here: one that an owner of the way, the caller or root,
+/// changes behind this reading is not seen.
+///
+/// # Errors
+///
+/// The two directories resolve to different ones; the directory stands inside one of
+/// `closed`, the checkout's top, its Git directories and the stored evidence; or
+/// [`scratch_refusal`] refuses the directory, whose sentence the refusal carries behind the
+/// directory's name.
+pub(super) fn temporary(
+    environ: &Environ,
+    process: &Path,
+    closed: &[PathBuf],
+) -> Result<PathBuf, Fault> {
+    let named = named_root(environ);
+    let process = match process.as_os_str().is_empty() {
+        true => Path::new(SHARED_ROOT),
+        false => process,
+    };
+    let resolved = |path: &Path| realpath(path).map_err(|error| Fault::system(path, &error));
+    let root = resolved(named)?;
+    if resolved(process)? != root {
+        return Err(refusal(format!(
+            "the command's environment names the temporary directory {}, and its process {}: the command makes its own files under the one directory that both name; give the command the TMPDIR of its process",
+            named.display(),
+            process.display()
+        )));
+    }
+    for inside in closed {
+        let inside = resolved(inside)?;
+        if root.starts_with(&inside) {
+            return Err(refusal(format!(
+                "the temporary directory {} stands inside {}: the command makes its own files outside the tree, its Git directories and the lane's evidence; set TMPDIR to a directory outside them",
+                named.display(),
+                inside.display()
+            )));
+        }
+    }
+    if let Some(sentence) = scratch_refusal(Some(root.clone().into_os_string()), "run") {
+        return Err(refusal(format!(
+            "the temporary directory {}: {sentence}",
+            named.display()
+        )));
+    }
+    Ok(root)
+}
+
 /// A run's scratch directory with the worktree `tree` in it, and the judged commit the
 /// worktree was added at.
 pub(super) struct Scratch<'a> {
@@ -303,16 +393,18 @@ impl<'a> Scratch<'a> {
         closing(work(&copy), copy.close())
     }
 
-    /// `new` makes a directory under the temporary directory `environ` names, `/tmp` where it
-    /// names none, and adds `commit` there as a detached worktree of the repository at `top`,
-    /// with hooks off. The temporary directory is one that the caller alone controls, by the
+    /// `new` makes a directory under the temporary directory `environ` names, by
+    /// [`named_root`], and adds `commit` there as a detached worktree of the repository at `top`,
+    /// with hooks off. The command names there the directory that [`temporary`] returned, so a
+    /// copy stands under the root that the run checked ahead of its first file: a directory
+    /// that is not its own resolution is refused, and no other is taken in its place. The temporary directory is one that the caller alone controls, by the
     /// rule the tool's other worktree runners hold their roots to: a build in the copy reads
     /// the Cargo and rustup configuration of each directory above it, the lane's home
     /// directory stands there, and the removal goes by the copy's name.
     ///
     /// # Errors
     ///
-    /// The temporary directory stands inside `top`, another user owns or can write it, a
+    /// The temporary directory is named by a path that is not its own resolution, stands inside `top`, another user owns or can write it, a
     /// directory above it or a Cargo or rustup configuration entry there, which holds for a
     /// plain `/tmp`, Git lists no tree of `commit`, the commit lists a link whose target leads
     /// or can lead outside it, by [`strays`], the
@@ -320,9 +412,15 @@ impl<'a> Scratch<'a> {
     /// differs from `commit`. What was made by then is removed, and the refusal names a removal
     /// that failed.
     fn new(top: &'a Path, environ: &'a Environ, commit: &str) -> Result<Self, Fault> {
-        let named = environ::get(environ, "TMPDIR").filter(|root| !root.is_empty());
-        let root = named.map_or(Path::new("/tmp"), |root| Path::new(root));
-        let root = realpath(root).map_err(|error| unmade(&error))?;
+        let named = named_root(environ);
+        let root = realpath(named).map_err(|error| unmade(&error))?;
+        if root != named {
+            return Err(unmade(&format!(
+                "the temporary directory {} is not the directory it resolves to, {}: a copy stands under the directory that the run checked, by the name it resolved to",
+                named.display(),
+                root.display()
+            )));
+        }
         if root.starts_with(realpath(top).map_err(|error| unmade(&error))?) {
             return Err(unmade(&"the temporary directory stands inside the tree"));
         }

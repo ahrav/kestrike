@@ -169,7 +169,12 @@ block device.
   the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
   lane's whole time. A scratch copy stands under `TMPDIR`, which names a
   directory that the caller alone controls: one that another user owns or
-  can write, a plain `/tmp` among them, is exit 2. The recipe takes the
+  can write, a plain `/tmp` among them, is exit 2. Every run, one on a stored
+  lane run among them, stages the files of the admission's census under
+  `TMPDIR`, or `/tmp` where it names none: a `TMPDIR` inside the tree, its
+  Git directories or the evidence, or one at or under a directory that
+  a user other than the caller and root owns, or that its group or others
+  can write with no sticky bit, is exit 2. The recipe takes the
   lane's pins that are values from the judged commit's workflow, over what
   the caller's environment holds under their names: the toolchains `STABLE`
   and `NIGHTLY`, and `SPDK_VERSION`, `DPDK_VERSION`, `SPDK_COMMIT` and
@@ -184,7 +189,15 @@ block device.
   `RUSTUP_TOOLCHAIN: ${{ env.STABLE }}` passes by its exact text. The pins
   that are places of a host stay
   the caller's: `SPDK_PKG_CONFIG_PATH`, `RUSTUP_HOME` and `CARGO_HOME`. It exits 0 for a credited row, 1 for a mismatch, 3 for
-  an incomplete run and 2 for a tool failure. `--receipt FILE` names the one
+  an incomplete run and 2 for a tool failure. A clean-tree run, a mutant run
+  and a run of exact tests record a signal that reaches the command: such a
+  run that a signal interrupts is an incomplete one, but for a signal that
+  ends a Git child of a scratch copy, which is exit 2; where its closing
+  comparison of the checkout then
+  fails, as under a signal that also ends that comparison's Git, it is exit
+  3 still and writes no receipt. A run on a stored lane run that judges a
+  record with no mutant records no signal, and a signal ends it as it ends
+  any process. `--receipt FILE` names the one
   file it writes, outside the tree and in a directory that the caller alone
   controls, by the rule of `TMPDIR`: a receipt in or below a directory that
   another user owns or can write is exit 2, and so is a receipt whose
@@ -198,7 +211,14 @@ block device.
   detail, which its receipt's key holds, is `<test id> FAILED: <mutant.expect>`,
   the row's expected text as the ledger states it; the line of the failed
   test's output that holds the text stands in the run's report, as `said`, and
-  on standard error, and in no receipt, so cite that line from the report. The head, the
+  on standard error, and in no receipt, so cite that line from the report. A rerun builds
+  its target over the workspace's packages, as the lane's
+  `cargo test --locked --workspace` does, so its test executable holds each
+  package with the features that the workspace's members ask of it, and it
+  runs the test executable of the test's own package and target: a build
+  that names no one such executable is exit 2. A rerun holds
+  `KESTRIKE_REQUIRE_BODY=1`, under which a case whose body cannot run on
+  the host fails, so such a case gives no verdict. The head, the
   evidence and each scratch copy name one commit, the checkout holds no
   tracked change, and the ledger, the project file and the row's two files
   are read as that commit holds them. The judged commit holds the root

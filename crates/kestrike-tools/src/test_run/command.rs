@@ -32,7 +32,7 @@ const USAGE: &str =
     "usage: reproduce-test [-h] --package PACKAGE --target TARGET --test TEST --attempts ATTEMPTS
                       [--watchdog WATCHDOG] [--artifacts ARTIFACTS]
                       [--run-id RUN_ID] [--lane LANE] [--cargo CARGO]
-                      [--release] [--registry-key]";
+                      [--workspace] [--release] [--registry-key]";
 
 const OPTIONS: &str = "options:
   -h, --help            show this help message and exit
@@ -46,6 +46,9 @@ const OPTIONS: &str = "options:
   --run-id RUN_ID
   --lane LANE
   --cargo CARGO
+  --workspace           build the target over the workspace's packages, as
+                        the workspace lane builds its tests, and run the
+                        test executable of PACKAGE's own target
   --release             build the release profile, as the loom lane does
   --registry-key        print the test registry's key of the test and the
                         reported exits as one JSON object, and run nothing
@@ -63,7 +66,7 @@ const fn value(names: &'static [&'static str], required: bool, check: args::Chec
     }
 }
 
-const TABLE: [Opt; 12] = [
+const TABLE: [Opt; 13] = [
     Opt {
         names: &["-h", "--help"],
         kind: Kind::Help,
@@ -77,6 +80,10 @@ const TABLE: [Opt; 12] = [
     value(&["--run-id"], false, any),
     value(&["--lane"], false, any),
     value(&["--cargo"], false, any),
+    Opt {
+        names: &["--workspace"],
+        kind: Kind::Flag,
+    },
     Opt {
         names: &["--release"],
         kind: Kind::Flag,
@@ -168,7 +175,8 @@ fn rejected() -> Text {
 /// refusal to `err` and returns the reader's code. With `--registry-key` `reproduce` writes one
 /// JSON object and a line feed to `out`, the key and the reported exits that `--help` describes,
 /// and returns 0, or [`STREAM_FAILED`] where the write or the flush fails. Otherwise `reproduce`
-/// runs one reproduction and
+/// runs one reproduction, of the one package's build or with `--workspace` of the build over the
+/// workspace's packages, by [`Run::workspace`], and
 /// returns the exit [`finish`] gives.
 pub fn reproduce(
     args: &[OsString],
@@ -226,6 +234,9 @@ pub fn reproduce(
         process.environ
     };
     let mut run = Run::reproducing(request, reproduction, process.interrupt, environ).locked();
+    if values.flag("--workspace") {
+        run = run.workspace();
+    }
     let stopped = if attempts < Integer::from(1u64) || !(watchdog.is_finite() && watchdog > 0.0) {
         Err(Stop::Refused {
             code: REJECTED,

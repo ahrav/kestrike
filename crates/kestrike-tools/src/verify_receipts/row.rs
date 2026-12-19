@@ -18,7 +18,8 @@
 //! change and, among the sources of a package that the admission reads there, no entry that
 //! Git does not track, and the ledger, the project file and the row's two files are read as that commit
 //! holds them; the one write of a run is the receipt at the place `--receipt` names, and a run
-//! that took one such place and ends at exit 2 leaves no file there. A place that the run
+//! that took one such place and ends at exit 2 leaves no file there, nor does a run that a
+//! signal ends as incomplete where its closing comparison of the checkout did not pass. A place that the run
 //! refuses is left as it stood. Words that the tool's argument reader refuses stand ahead of
 //! the run: no place is known then and no file is touched, so a receipt of an earlier run
 //! stays.
@@ -44,7 +45,7 @@ use super::pointer_links::{
 };
 use super::pointer_sides::{Side, Tree, plain};
 use super::report::{Output, TOOL};
-use super::row_copy::{Scratch, git, git_path, mutated, tethered};
+use super::row_copy::{Scratch, git, git_path, mutated, temporary, tethered};
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
 use super::row_workspace::{STARTUP_FILES, Workspace};
 use super::unheld::LANE_SCRIPT;
@@ -54,7 +55,6 @@ use crate::chaos_judges::core::receipt::stamp_now;
 use crate::environ::{self, Environ};
 use crate::git::REPOSITORY_VARIABLES;
 use crate::json::{self, Integer, Object, Text, Value};
-use crate::paths::realpath;
 use crate::process::{self, INTERRUPT};
 use crate::python::hexdigest;
 use crate::selector::REGISTRY;
@@ -789,7 +789,7 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// words, the one commit, the row of the named ledger, the digests of the row's two files, the
 /// files that the judged commit holds as regular files and the entries among a package's
 /// sources that Git does not track, the
-/// place of the process's temporary directory, the catalog's admission, the project file, the arm's plan, which reads the target of exact
+/// run's one temporary directory, by [`temporary`], the catalog's admission, the project file, the arm's plan, which reads the target of exact
 /// tests of the judged commit and under `--mutant` refuses a mutant run ahead of
 /// any run, the live judgment, the mutant, and the receipt. The place comes first, so a run
 /// that ends at a later step, the refusal of its words by [`asked`] among them, leaves no file
@@ -804,7 +804,11 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// credited live verdict's detail is held to [`keyed`] ahead of the mutant's run, whose own
 /// detail takes its place. A
 /// signal recorded by the end of a judgment that credited or rejected ends the run as
-/// incomplete, ahead of the mutant's copy and ahead of the verdict. A mutant run writes its
+/// incomplete, ahead of the mutant's copy and ahead of the verdict. A closing comparison of
+/// the checkout that fails with a signal recorded ends the run as incomplete as well, with
+/// the comparison's failure beside the signal and with no receipt: a signal that reaches the
+/// command can end a Git child of the comparison, and no comparison then holds the checkout
+/// to the commit that a receipt would name. A mutant run writes its
 /// receipt only behind the arm's run of the mutant, so none stands for a line that was never
 /// applied. Git reads the judged commit with replace refs off, so the commit's id binds the
 /// bytes judged, and with no work tree or index named in the environment, so the checkout it
@@ -824,14 +828,17 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// the commit lacks as a regular file; an entry among the sources of a package that Git does
 /// not track, by [`unnamed`], ahead of the admission and again at the run's end; a link of the
 /// judged commit whose target leads or can lead outside that commit, by [`tethered`] for a run
-/// on a stored lane run and at the copy's making for every other; a temporary directory of the process that stands inside
-/// the tree, one of its Git directories or the stored evidence, or that cannot be resolved,
+/// on a stored lane run and at the copy's making for every other; a temporary directory that the
+/// command's environment and its process name differently, that stands inside
+/// the tree, one of its Git directories or the stored evidence, or whose name another user
+/// can replace, by [`temporary`],
 /// ahead of the admission, whose census writes there; a catalog the admission refuses or that lacks an assumed record; exact
 /// tests of a target that the judged commit does not hold, by the arm's plan, or that the
 /// lane's run reports under no one name, by [`reported`]; under
 /// `--mutant` a target no frozen path covers, an old text that does not stand once, and a
 /// selection the arm cannot rerun; a verdict whose detail holds an absolute path; a checkout
-/// whose head moved or that gained a tracked change during the run; and the
+/// whose head moved or that gained a tracked change during the run, or whose closing
+/// comparison fails otherwise, with no signal recorded; and the
 /// refusals of the arm's runs.
 fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> {
     let (started, clock) = (stamp_now(), Instant::now());
@@ -938,25 +945,19 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     if stored.is_some() {
         tethered(top, environ, &commit)?;
     }
-    // The admission's census makes a directory of its own under the process's temporary
-    // directory and writes two files there, on every run, a stored one among them. The
-    // directory is read here as the census reads it, so that the check and the write name one
-    // place: where it stands inside the tree, one of its Git directories or the stored
-    // evidence, the run ends ahead of the census, with nothing made there.
-    let temporary = std::env::temp_dir();
-    let resolved = realpath(&temporary).map_err(|error| Fault::system(&temporary, &error))?;
-    for inside in &closed {
-        let inside = realpath(inside).map_err(|error| Fault::system(inside, &error))?;
-        if resolved.starts_with(&inside) {
-            return Err(refusal(format!(
-                "the temporary directory {} stands inside {}: the command makes its own files outside the tree, its Git directories and the lane's evidence; set TMPDIR to a directory outside them",
-                temporary.display(),
-                inside.display()
-            )));
-        }
-    }
+    // The run makes its own files under one temporary directory: the admission's census
+    // stages two files there on every run, a run on a stored lane run among them, and a
+    // scratch copy stands there. The directory is resolved and checked once, here, ahead of
+    // the census: the command's environment and its process name one directory, it stands
+    // outside the tree, its Git directories and the stored evidence, and no other user can
+    // replace its name. From here the run's environment names that directory as resolved,
+    // and the census is given it, so neither writer takes another directory.
+    let root = temporary(environ, &std::env::temp_dir(), &closed)?;
+    let mut rooted = environ.clone();
+    environ::set(&mut rooted, "TMPDIR", root.clone().into_os_string());
+    let environ = &rooted;
     let checkout = Checkout::read(top)?;
-    if let Some(refused) = admission_refusals(&checkout)?.first() {
+    if let Some(refused) = admission_refusals(&checkout, &root)?.first() {
         let (code, reason) = (refused.code, said(&refused.reason));
         return Err(refusal(format!(
             "the admission refuses the catalog: {code}: {reason}"
@@ -1033,12 +1034,16 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         };
     }
     // A signal recorded by now ends the run as incomplete and not as the verdict it
-    // interrupted. The record is read twice: ahead of the closing comparison, and behind it
-    // where it passed, since that comparison reads the checkout's every entry and takes the
-    // time in which a signal can arrive. A comparison that fails ends the run as its own
-    // refusal, whatever the record holds. Beside it the sources that the admission read are
-    // asked once more for an entry that Git does not track: one that entered during the run
-    // and stands at its end gives no receipt.
+    // interrupted. The record is read twice: ahead of the closing comparison, and behind it,
+    // since that comparison reads the checkout's every entry and takes the time in which a
+    // signal can arrive. Beside it the sources that the admission read are asked once more
+    // for an entry that Git does not track: one that entered during the run and stands at its
+    // end gives no receipt. Where the comparison or that listing fails and a signal is
+    // recorded, the run ends as incomplete, with the failure beside the signal: a signal that
+    // reaches the command reaches its Git children as well, as a terminal's interrupt does,
+    // and ends a comparison that way. Such a run writes no receipt, since no comparison held
+    // the checkout to the commit that a receipt would name. With no signal recorded the
+    // failure ends the run as its own refusal.
     let settled = |judged: Verdict| match (judged.outcome, INTERRUPT.recorded()) {
         (Outcome::Credited | Outcome::Mismatch, Some(signal)) => {
             let reason = format!("signal {signal} ahead of the verdict");
@@ -1047,16 +1052,28 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         _ => judged,
     };
     let mut judged = settled(judged);
+    let mut compared = false;
     if judged.outcome != Outcome::Failure {
         keyed(id, &one_line(&judged.detail))?;
-        unmoved(top, environ, &commit)?;
-        unnamed(top, environ)?;
-        judged = settled(judged);
+        let closing = unmoved(top, environ, &commit).and_then(|()| unnamed(top, environ));
+        judged = match (closing, INTERRUPT.recorded()) {
+            (Ok(()), _) => {
+                compared = true;
+                settled(judged)
+            }
+            (Err(fault), Some(signal)) => {
+                let reason = format!(
+                    "signal {signal} ahead of the verdict, and the closing comparison of the checkout did not pass: {}",
+                    fault.reason()
+                );
+                Verdict::ended(&asked, Outcome::Incomplete, "interrupted", &reason)
+            }
+            (Err(fault), None) => return Err(fault),
+        };
     }
     let (outcome, detail) = (judged.outcome, one_line(&judged.detail));
     let mode = if mutated { "mutant" } else { "live" };
-    let kept = outcome != Outcome::Failure;
-    let place = place.filter(|_| kept && applied == mutated);
+    let place = place.filter(|_| compared && applied == mutated);
     if let Some(place) = &place {
         let receipt = Receipt {
             row: id,

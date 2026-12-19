@@ -63,6 +63,12 @@ fn judged(top: &Path, values: &Values, environ: &Environ, results: Option<&[u8]>
 /// installed, and a signal it recorded stays recorded. Such a run belongs in a process of its
 /// own, as the tool's executable gives it; a caller that goes on in the same process inherits
 /// the handlers and the recorded signal.
+///
+/// A `row` run stages the admission's census and makes each scratch copy under one temporary
+/// directory, which the `TMPDIR` of
+/// `environ` and the process's own temporary directory both name: a run refuses an `environ`
+/// whose `TMPDIR` resolves to another directory than the process's. A receipt is staged in a
+/// directory of its own inside the directory of the receipt's place.
 pub fn serve(
     top: &Path,
     args: &[OsString],
