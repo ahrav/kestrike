@@ -1407,7 +1407,8 @@ impl Seen {
 /// What a reading read of the unit a hold left: the trip record it read, by the SHA-256 of that record's
 /// line, the hold that record states, what the read of each piece of the unit gave, in the device's order,
 /// the class each of those pieces read as with the unit's own ([`CLASSES`]), and whether the record's two
-/// images are one in every piece (`same`): such a unit reads as its hold requires and shows nothing, which
+/// images are one in every piece (`same`): such a unit, where its reads gave that one image, reads as its
+/// hold requires and shows nothing, which
 /// is a fault of the exercise's pattern and no torn unit. A unit that the road read in part keeps the
 /// reads it gave, fewer than the unit's pieces, with their classes, and reads whole as neither image:
 /// what a piece gave is not lost where a later read was refused or the start's wait ended. The check
@@ -1520,8 +1521,10 @@ fn unit(trip: &Trip) -> Vec<Judged> {
 /// unit's own: old or new where every piece of the unit was read and gave that image, and torn otherwise,
 /// so a unit that `seen` holds in part reads whole as neither image. A piece reads as old where the
 /// read gave it whole with the digest of what it held at the hold, as new where it gave the held write's,
-/// and as torn where it gave neither, a short read among them. A piece whose two images are one reads as
-/// the image its hold requires: old for a kept write and new for a landed one. The unit's class is taken
+/// and as torn where it gave neither, a short read among them. A piece whose read gave both images, as
+/// the read of a piece whose two images are one can, reads as
+/// the image its hold requires: old for a kept write and new for a landed one. A read that gave neither
+/// image reads as torn whatever the two images are. The unit's class is taken
 /// from the images its pieces' reads gave and not from those labels: a unit that reads whole as the
 /// image its hold does not require reads as that image, also where a piece of it is one in both. A unit
 /// whose every piece is such reads as its hold requires and shows neither, and [`Report::unit`] passes
@@ -3144,8 +3147,10 @@ impl Prebind {
     /// The thread opens and reads the node under an admission it shares with the start ([`Gate`]): it takes
     /// the admission ahead of its open and gives it back once it has let the node go, and the stop closes the
     /// gate. A thread that reaches the gate behind the stop opens nothing. One that was admitted and has not
-    /// answered by the end of the wait still holds its admission, whether it stands ahead of its open,
-    /// inside it, inside a read or between two: the start then goes no further. The start reads the
+    /// given its admission back by the end of the wait still holds it, whether it stands ahead of its open,
+    /// inside it, inside a read or between two: the start then goes no further. One that gave the
+    /// admission back and has not answered yet has let the node go: the start takes what the thread noted
+    /// in the answer's place, and the missing answer alone refuses no bind. The start reads the
     /// admission once, at the end of its wait: ahead of its look at what the thread noted and ahead of the
     /// report's publish. A thread that gives the admission back behind that reading, as one whose last
     /// read returned inside the publish, still refuses the bind: the report may not hold what that read
