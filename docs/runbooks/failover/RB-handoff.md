@@ -85,6 +85,11 @@
   `Command::Handoff { id, shard, generation, attempts }` through `ZoneLoop::command`
   (`failover/zone_loop/deploy.rs`), delivered as one sealed request to the
   owner; no production command reaches it and its signer is unnamed (GD-1's prerequisite).
+  Open each submission's entry ahead of the call that sends it, with `{directory_lock}` held: the request's id,
+  the shard and the `(g, E)` it names, and the time, with the enqueue result not read. Where that entry cannot
+  be written, send nothing: the call queues the command before it returns, so a send with no entry can leave a
+  queued request that no record names. An entry whose enqueue result stays not read is a submission that is
+  unaccounted for, whether or not its call was made, and so is a send that this run's records do not hold.
   Record the enqueue result of each submission, against the request's id, before the decision is read; Evidence
   gives the records and their order. The enqueue result is the answer of `ZoneLoop::command`: it refuses a
   `Handoff` `Closed` while the deploy phase is closed and `Full` while `COMMANDS_MAX` commands wait, and
@@ -199,7 +204,8 @@
   takes the target from the record's standby at admission, which can differ from step 1's when the loop designated
   another standby at the same `(g, E)`; steps 3 and 4 compare against that target. A handoff that must reach the
   step 1 standby reads `TBD - BLOCKS EXECUTION`, because the command cannot refuse a changed standby. A record
-  that no read showed is written as not read, and stays so until a read shows it. Each hand-over of the run is
+  that no read showed is written as not read, and stays so until a read shows it. Each submission's entry is
+  opened ahead of the call that sends it (Action). Each hand-over of the run is
   recorded with both persons, its time and the holder of `{directory_lock}` behind it.
 
 ### Step 3: Watch the exit
