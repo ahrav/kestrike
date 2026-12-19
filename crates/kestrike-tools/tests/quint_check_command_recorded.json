@@ -68,7 +68,7 @@
    "quint/saturation.qnt": "429146fb6ed5e6d22f3136c2efa761afb18e303e",
    "quint/session.qnt": "b961b316b5251da9e71b399cfee064d302024397",
    "quint/settle.qnt": "7b424a25bcc7360df1be5d92caf10f43e2a78845",
-   "quint/standbys.qnt": "2f77a044b4bfa67bd2ad0bc06c7071a5a8f2558f",
+   "quint/standbys.qnt": "afcb412e26ca04a8aad86b0e643da45ff9ff9b35",
    "quint/suffix.qnt": "54c961184b31c8818fe891fbcf13a110dd3d4df9",
    "quint/tenure.qnt": "7339332bab7c50bf4b069e2927175453fed0197a",
    "quint/visit.qnt": "f760bfd56a37c065d28ae0d4f1f27a6684e1c97a",
@@ -92,12 +92,12 @@
     "command": "each row's start as the recorder makes it, in a worktree of the head's commit with quint/tenure.qnt taken from commit; models names that blob for quint/tenure.qnt, and the same start over the commit's own model gives both rows as recorded before"
    },
    {
-    "commit": "ed1048c057f8034f5f35000759686c047e54a3df",
+    "commit": "9febb7aa2ecd9e00231b0082aac2084d9712fc8c",
     "paths": [
      "quint/standbys.qnt"
     ],
     "blobs": {
-     "quint/standbys.qnt": "2f77a044b4bfa67bd2ad0bc06c7071a5a8f2558f"
+     "quint/standbys.qnt": "afcb412e26ca04a8aad86b0e643da45ff9ff9b35"
     },
     "rows": [
      "the-standbys-family-runs-a-case"
@@ -2090,7 +2090,7 @@
    "written": {
     "out/": null,
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"standbys-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"standbys.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"7\",\n        \"SHARDS\": \"Set(1, 2)\",\n        \"HOSTS\": \"Set(1, 2, 3)\",\n        \"CAP\": \"1\",\n        \"OWNER\": \"Map(1 -> 1, 2 -> 2)\",\n        \"STANDBY\": \"Map(1 -> 0, 2 -> 0)\",\n        \"PAIRED\": \"Map(1 -> Set(1, 2, 3), 2 -> Set(2, 3))\",\n        \"LOST\": \"Set()\",\n        \"ATTACH\": \"9\",\n        \"USED\": \"Map(1 -> 0, 2 -> 0, 3 -> 0)\",\n        \"ROLES\": \"9\",\n        \"LOSSES\": \"1\",\n        \"SUSPECTS\": \"1\",\n        \"OCCUPY\": \"0\",\n        \"GMAX\": \"2\"\n      },\n      \"inputs\": {\n        \"standbys.qnt\": \"74ad07018e26958b31df73d4406f7aca6eef547cf9d4c777e2cf04f42e40c8f2\",\n        \"case.qnt\": \"0b0631f8152c58da2ca17dc8ceb399b8f9ab33fcc76d6efe7c8af2c8796a1e8e\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"standbys-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"standbys.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"7\",\n        \"SHARDS\": \"Set(1, 2)\",\n        \"HOSTS\": \"Set(1, 2, 3)\",\n        \"CAP\": \"1\",\n        \"OWNER\": \"Map(1 -> 1, 2 -> 2)\",\n        \"STANDBY\": \"Map(1 -> 0, 2 -> 0)\",\n        \"PAIRED\": \"Map(1 -> Set(1, 2, 3), 2 -> Set(2, 3))\",\n        \"LOST\": \"Set()\",\n        \"ATTACH\": \"9\",\n        \"USED\": \"Map(1 -> 0, 2 -> 0, 3 -> 0)\",\n        \"ROLES\": \"9\",\n        \"LOSSES\": \"1\",\n        \"SUSPECTS\": \"1\",\n        \"OCCUPY\": \"0\",\n        \"GMAX\": \"2\"\n      },\n      \"inputs\": {\n        \"standbys.qnt\": \"6e75b2a87266cbb0ee2a7b85c00784e8446f594a5be3ad083fa8a3fd195d49ea\",\n        \"case.qnt\": \"0b0631f8152c58da2ca17dc8ceb399b8f9ab33fcc76d6efe7c8af2c8796a1e8e\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     },
     "out/standbys-typecheck/": null,
     "out/standbys-typecheck/case.qnt": {
@@ -2100,8 +2100,8 @@
      "text": ""
     },
     "out/standbys-typecheck/standbys.qnt": {
-     "sha256": "74ad07018e26958b31df73d4406f7aca6eef547cf9d4c777e2cf04f42e40c8f2",
-     "bytes": 54529
+     "sha256": "6e75b2a87266cbb0ee2a7b85c00784e8446f594a5be3ad083fa8a3fd195d49ea",
+     "bytes": 54925
     },
     "out/standbys-typecheck/tlc.json": {
      "text": "{\"workers\": 8}\n"
