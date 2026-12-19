@@ -922,6 +922,13 @@ fn two_gated_units_over_the_simulated_rig_merge_into_one_run_of_their_sums() {
                 .as_u64()
                 .is_some_and(|share| share < BOUND_PPM)
         );
+        assert!(
+            record["restart_wait_us"]
+                .as_u64()
+                .is_some_and(|wait| wait > 0),
+            "unit {}: a gated unit records the restart gate's wait: {record}",
+            k + 1
+        );
     }
     assert_ne!(records[0]["cpus"]["owner"], records[1]["cpus"]["owner"]);
     assert_ne!(dirs[0], dirs[1]);
