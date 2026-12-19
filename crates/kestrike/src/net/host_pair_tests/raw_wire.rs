@@ -122,18 +122,22 @@
 //!   as many as one call of the transport moves. The bound this gives a rate part of hits at `d` exchanges in
 //!   flight rests on the turns and on a port's ring. One call of the transport moves at most [`BATCH`]
 //!   datagrams. A responder's turn makes one receive and one send, and a pinger's turn one receive, one send
-//!   of a batch and one send for each request it starts. A port's receive ring on the pair holds 511
+//!   of a batch and one send for each request it starts. A port's receive ring on the pair surely holds 448
 //!   datagrams: the hardware cases start their port with 1,024 receive buffers, which give a ring of 512
-//!   descriptors, and the driver posts one buffer fewer. Toward the pinger, at most `8 * d` DATA datagrams are
+//!   descriptors; the driver posts one buffer fewer at the port's start, 511, and posts buffers again only
+//!   once 64 are free, an eighth of the ring, so as few as `511 - 63 = 448` stand posted between two
+//!   refills. Toward the pinger, at most `8 * d` DATA datagrams are
 //!   sent and not heard received, each of at most `192 + 8,192 = 8,384` bytes, and a responder's turn adds at
-//!   most 8, so the pinger's ring holds them where `8 * d <= 511`. Toward the responder, the ring holds each
+//!   most 8, so the pinger's ring holds them where `8 * d <= 448`. Toward the responder, the ring holds each
 //!   exchange's request and the receipts the responder has not read, each of which names a DATA datagram not
 //!   yet heard received, and a pinger's turn adds at most `d + 8`, so the responder's ring holds them where
-//!   `d + 8 * d <= 511`. Both inequalities hold up to 56 exchanges in flight and the second ends there,
-//!   `9 * 56 = 504 <= 511 < 513 = 9 * 57`: above that depth a part can lose a request or a receipt at the
-//!   responder's ring, and from 64 exchanges in flight, `8 * 64 = 512`, a DATA datagram at the pinger's, and
+//!   `d + 8 * d <= 448`. Both inequalities hold up to 49 exchanges in flight and the second ends there,
+//!   `9 * 49 = 441 <= 448 < 450 = 9 * 50`: above that depth a part can lose a request or a receipt at the
+//!   responder's ring, and above 56 exchanges in flight, `8 * 56 = 448`, a DATA datagram at the pinger's, and
 //!   its rows then end `lost`. The counts are of the exchanges in flight. The bound takes four things as
-//!   given and checks none of them: the ring's count, which binds as the port's startup report prints it;
+//!   given and checks none of them: the ring's count and the driver's refill, of which the port's startup
+//!   report prints the first and the pinned driver sets the second, `ENA_REFILL_THRESH_DIVIDER`, 8, in its
+//!   `drivers/net/ena/ena_ethdev.h`, for a port that names no threshold of its own;
 //!   that a ring hands its datagrams over in the order they arrived; how much the receiving host's allowance
 //!   queues before it drops, for which the host's provider names no depth; and that no datagram of an
 //!   exchange stands on the way, to either end, once the exchange ended `lost`, since a request that
@@ -247,10 +251,13 @@ const STRIPE: u32 = 64;
 /// at the most: as many as one call of the transport moves. The module's text states the bound it gives a
 /// rate part's exchanges in flight.
 const WINDOW: u32 = 8;
-// The figures of that bound: a port's ring holds 511 datagrams, and a held exchange puts its request and the
-// receipts of `WINDOW` DATA datagrams on the way to the responder at the most, which fit the ring at 56
-// exchanges in flight and not at 57.
-const _: () = assert!(56 * (1 + WINDOW) <= 511 && 511 < 57 * (1 + WINDOW));
+// The figures of that bound: a port's ring surely holds 448 datagrams, the 511 posted at its start less the
+// 63 the driver can leave unposted between two refills. A held exchange puts `WINDOW` DATA datagrams on the
+// way to the pinger at the most, which fit that count at 56 exchanges in flight and not at 57, and its
+// request and the receipts of `WINDOW` DATA datagrams on the way to the responder, which fit it at 49 and
+// not at 50.
+const _: () = assert!(56 * WINDOW <= 448 && 448 < 57 * WINDOW);
+const _: () = assert!(49 * (1 + WINDOW) <= 448 && 448 < 50 * (1 + WINDOW));
 // The module's text states the window as the datagrams of one call of the transport, and a turn's part of
 // the bound by that count.
 const _: () = assert!(WINDOW as usize == BATCH);
