@@ -1632,6 +1632,67 @@ fn sent_invalidates_are_found_by_key_and_interval_whatever_order_they_left_in() 
     });
 }
 
+/// The request fields of the INVALIDATE frames that stand on the link toward the owner, in the link's order.
+fn invalidates_in_flight(scene: &Scene<'_, '_>) -> Vec<u64> {
+    let mut fields = Vec::new();
+    scene.net.borrow_mut().retain(1, |bytes| {
+        let header = Message::decode(0, 1, 0, bytes).header;
+        let sent = header.filter(|header| header.kind == Kind::Invalidate);
+        fields.extend(sent.map(|header| header.request));
+        true
+    });
+    fields
+}
+
+/// Seventy invalidates of one key, each of its own interval, toward an owner that takes no turn, over a link that carries 64. The first turn sends 64 and the transport refuses the next, and the turn offers the five behind that one nothing; two more turns meet the full link, the second ahead of the owner's first receive, and each offers one INVALIDATE. The engine gives each INVALIDATE it offers the next request field, sent or refused, so the six that waited leave under the fields behind the three the refused offers spent. A turn that offered every waiting invalidate to the full link would have spent eighteen, and with each a send sequence of the session and a sealed frame. Every invalidate ends `Acknowledged`.
+#[test]
+fn a_turn_offers_no_invalidate_behind_one_the_transport_refused() {
+    let sizes = Sizes {
+        entries: 70,
+        ..SIZES
+    };
+    scene_sized(0x1AC, slot_zero, &[], sizes, |mut scene| {
+        scene.open(1);
+        scene.silent = true;
+        let ids: Vec<_> = (0..70)
+            .map(|high| scene.submit(key(1), Request::Invalidate { low: 0, high }, &[], 400_000))
+            .collect();
+        scene.round();
+        let first = invalidates_in_flight(&scene);
+        let last = *first.last().expect("an INVALIDATE left");
+        assert_eq!(
+            first,
+            (last - 63..=last).collect::<Vec<_>>(),
+            "the link's 64 left in the first turn, under request fields in a row"
+        );
+        scene.round();
+        scene.silent = false;
+        scene.round();
+        assert_eq!(
+            invalidates_in_flight(&scene).last(),
+            Some(&last),
+            "no INVALIDATE left while the link was full"
+        );
+        // The owner's first receive made room, and this turn sends the six that waited.
+        scene.round();
+        let later: Vec<_> = invalidates_in_flight(&scene)
+            .into_iter()
+            .filter(|&field| field > last)
+            .collect();
+        assert_eq!(
+            later,
+            (last + 4..last + 10).collect::<Vec<_>>(),
+            "a turn against the full link offered more than one INVALIDATE, or none"
+        );
+        for id in ids {
+            assert_eq!(scene.end(id, 600).outcome, Outcome::Acknowledged);
+        }
+        let late = scene.driver.counters().late_results;
+        assert_eq!(late, 0, "each INVALIDATED named a pending invalidate");
+        scene.drain();
+    });
+}
+
 /// An invalidate that waits behind a sent one of its key and interval, in the turn whose poll takes the READY that replaces the sent one's session. The link holds every INVALIDATED back 50 turns, so the first invalidate is unacknowledged when the READY comes. That turn ends the first `Failed` and then offers the second, which leaves under the new session in that same turn and ends `Acknowledged` by its own INVALIDATED. The engine refuses the first one's INVALIDATED, of the session the READY replaced, so nothing is counted late.
 #[test]
 fn an_invalidate_that_waits_is_offered_under_the_session_whose_ready_fails_the_one_before_it() {

@@ -392,7 +392,7 @@ impl Operation {
         !self.pending() && self.terminal.is_none() && matches!(self.engine, Engine::Idle)
     }
 
-    /// The earliest time a turn has work for the operation that no arriving datagram brings, read at the end of the turn at `now_us`: the deadline while the operation is pending, and `now_us` itself while its ended engine request waits to retire. An invalidate no engine call has sent asks for no turn of its own here: the turn that offered it and found it unsent asks for one, and one that waits behind a pending invalidate of its key and interval is offered in the turn that ends that one.
+    /// The earliest time a turn has work for the operation that no arriving datagram brings, read at the end of the turn at `now_us`: the deadline while the operation is pending, and `now_us` itself while its ended engine request waits to retire. An invalidate no engine call has sent asks for no turn of its own here: the turn that offered it and found it unsent asks for one, and one that waits behind a pending invalidate of its key and interval is offered in the turn that ends that one. One a turn left unoffered behind an INVALIDATE its transport refused is offered in the turn that refusal asked for.
     pub(super) fn wake_us(&self, now_us: u64) -> Option<u64> {
         if !self.pending() {
             return (!matches!(self.engine, Engine::Idle)).then_some(now_us);
