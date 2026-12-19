@@ -1936,10 +1936,10 @@ fn two_seeded_roll_cycles_restart_at_e_plus_one_with_every_acknowledged_mutation
 
 const PINNED: [&str; 3] = [
     "rolling: seed 1 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 0; slot 1; \
-     placement 1; early 0; fills 29; removals 31; checks 36; identity ae30464e367f3c89",
+     placement 1; early 0; fills 31; removals 31; checks 36; identity 8ecf8ec25a4ac5d1",
     "rolling: seed 2 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 1; slot 0; \
-     placement 1; early 0; fills 29; removals 29; checks 36; identity 592be0b3cc537095",
-    "rolling: 2 seeds of 2 rolls; handoff 1; slot 1; placement 2; early 0; fills 58; removals 60; checks 72",
+     placement 1; early 0; fills 30; removals 29; checks 36; identity 560affb2619fd2f4",
+    "rolling: 2 seeds of 2 rolls; handoff 1; slot 1; placement 2; early 0; fills 61; removals 60; checks 72",
 ];
 
 /// Two tenures that roll on a placement refusal before any Publish leave the third tenure a delta region its required

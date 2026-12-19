@@ -75,7 +75,9 @@
 //!
 //! Once the open reached `Opened` over a record that names a checkpoint, a [`Job::Step`] runs one suffix store step: it
 //! certifies the durable prefix and extends the reserved end, and the log admits records only up to the ends the store
-//! committed. A submitted step sets the next one due one step period later. A due step waits for an idle lane, so it
+//! committed. A submitted step sets the next one due one step period later. A step is also due ahead of its period
+//! on a turn when the lane is idle and `SuffixLog::step_wanted` holds under the bounds' `margin` (STEP-ON-DEMAND).
+//! A due step waits for an idle lane, so it
 //! is the lane's one outstanding job from its submit to its adoption, and while the duties hold no read; the periods
 //! it waits through count toward that one due step. A capture pass's encode leaves the set on the owner thread, so
 //! steps go out while it runs. After a Publish over a record that already named a checkpoint ends with a store error, a [`Job::Confirm`] over
@@ -113,6 +115,11 @@
 //! Invariants:
 //!
 //! - STORE-OFF-POLL: every store request of the tenure runs as a lane job, the pair drop and the transfer included.
+//! - STEP-ON-DEMAND: [`Duties::turn`] calls the step on a turn ahead of `step_at` when the lane has no outstanding
+//!   job, `step_wanted` holds for the log under `bounds.step` and `bounds.margin`, and the log's certified and
+//!   reserved ends differ from `demanded`, the ends at the last step submitted ahead of `step_at`. Both triggers
+//!   submit one [`Job::Step`] on an idle lane over the duties' set. A `with_suffix` failure suppresses the demand
+//!   trigger for that turn only.
 //! - EndOrder: a pair leaves the volume record only by a drop job over the record a poll read after a Report that
 //!   omitted the pair's key. An earlier poll observed the end mark before that Report's submission.
 //! - NAMED-PAIR-KEPT: a drop job carries no pair of a host that the shard record its View read names owner or
@@ -460,6 +467,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     unsettled: Option<Unsettled>,
     quarantine: Gauge,
     step_at: u64,
+    /// The log's certified and reserved ends at the last step submitted ahead of `step_at`.
+    demanded: Option<(u64, u64)>,
     /// A suffix step holds the set on the lane.
     stepping: bool,
     /// The signals of the last suffix step that returned them. `due` is `None` until a step returns them, and after a
@@ -569,6 +578,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             unsettled: None,
             quarantine: Gauge::Unavailable,
             step_at: 0,
+            demanded: None,
             stepping: false,
             due: None,
             #[cfg(test)]
@@ -675,8 +685,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             self.publish(owner, now, true);
             return Some(exit);
         }
-        if self.open == Open::Opened && now >= self.step_at && !self.roll_sealed() {
-            self.step(owner, now);
+        if self.open == Open::Opened && !self.roll_sealed() {
+            if now >= self.step_at {
+                self.step(owner, now);
+            } else if let Some(ends) = self.step_demand()
+                && self.step(owner, now)
+            {
+                self.demanded = Some(ends);
+            }
         }
         let exit = self.roll(owner, now);
         self.publish(owner, now, exit.is_some());
@@ -1356,25 +1372,43 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .expect("the duties hold one shard-record job outstanding");
     }
 
-    /// Submits the step period's suffix step once the open finished, when the duties' read names a checkpoint and the
+    /// `step_demand` returns the certified and reserved ends for `turn` to record in `demanded` if submission
+    /// succeeds.
+    fn step_demand(&self) -> Option<(u64, u64)> {
+        if self.lane.outstanding() > 0 {
+            return None;
+        }
+        let SuffixBounds { step, margin, .. } = self.bounds;
+        let ends = (self.lane.storage())
+            .with_suffix(|log| {
+                let recorded = log.recorded();
+                (log.step_wanted(step, margin)).then_some((recorded.certified, recorded.end))
+            })
+            .ok()
+            .flatten()?;
+        (self.demanded != Some(ends)).then_some(ends)
+    }
+
+    /// Submits a suffix step once the open finished, when the duties' read names a checkpoint and the
     /// lane is idle, so the step is the lane's one outstanding job and the set is on the owner thread. A capture
     /// pass's encode leaves the set here, so a step goes out while the helpers encode.
     /// Steps end once the owner is closed to writes ([`closed_to_writes`]); a withdrawn owner keeps polling its views.
+    /// Returns whether it submitted a step.
     #[inline(never)]
     fn step<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         now: u64,
-    ) {
-        if self.open != Open::Opened || self.lane.outstanding() > 0 || now < self.step_at {
-            return;
+    ) -> bool {
+        if self.open != Open::Opened || self.lane.outstanding() > 0 {
+            return false;
         }
         let named = self
             .read
             .as_ref()
             .filter(|read| read.value().checkpoint.is_some());
         let Some(read) = named.filter(|_| !closed_to_writes(owner)).cloned() else {
-            return;
+            return false;
         };
         let job = Job::Step {
             possible: self.take_set(),
@@ -1387,6 +1421,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         self.lane
             .submit(job)
             .expect("the duties hold one shard-record job outstanding");
+        true
     }
 
     /// Adopts a step's completion. A store error may follow a request that committed, so the next view's read of

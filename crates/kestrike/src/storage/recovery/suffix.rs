@@ -482,6 +482,20 @@ impl SuffixLog {
             && self.head.saturating_add(margin) >= self.reserved
     }
 
+    /// Whether a store step that records a reserved end `step` blocks past the head has an end to move that the
+    /// head stands within `margin` blocks of: the reserved end, where [`needs_extension`](Self::needs_extension)
+    /// holds and `step` blocks past the head, bounded by the capacity, lie past it, or the uncertified end,
+    /// `uncertified` blocks past the certified end, while a durable block lies past the certified end. False for
+    /// a log whose admission is closed.
+    pub fn step_wanted(&self, step: u64, margin: u64) -> bool {
+        let extended = self.head.saturating_add(step).min(self.capacity);
+        (self.needs_extension(margin) && extended > self.reserved)
+            || self.open.is_some_and(|(limits, _)| {
+                let uncertified = self.certified.saturating_add(limits.uncertified);
+                self.durable > self.certified && self.head.saturating_add(margin) >= uncertified
+            })
+    }
+
     #[cfg(test)]
     pub fn append(&mut self, now: u64, record: &Record) -> Result<u64, SuffixRefusal> {
         let frame = self.frame(record.change())?;

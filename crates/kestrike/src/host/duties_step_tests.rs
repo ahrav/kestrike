@@ -9,7 +9,7 @@ use super::capture_tests::{
     CaptureDuties, Unanswered, capture_duties_under, policy_bounded, policy_every, published,
     replaced, shard_record,
 };
-use super::tests::{Filling, records};
+use super::tests::{Filling, log_open, records};
 use super::view_tests::{Events, Listing};
 use super::{Duties, Open};
 use crate::failover::records::NamedCheckpoint;
@@ -26,7 +26,8 @@ use crate::host::serve::tests::warm_volume_certified;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::checkpoint::{
-    PlacementRefusal, ReserveRefusal, StageRefusal, SuffixBounds, SuffixDue, WriteRefused,
+    PlacementRefusal, ReserveRefusal, StageRefusal, SuffixBounds, SuffixDue, SuffixLimits,
+    WriteRefused,
 };
 use crate::storage::device::sim::Media;
 use crate::storage::owner_fixture::{set_clock, try_reserve_at};
@@ -187,8 +188,21 @@ pub(super) fn step_duties_on<'w, S: crate::storage::store::Store>(
     policy: Option<CapturePolicy>,
     step_us: u64,
 ) -> Duties<'w, S, MemLog, TestPlatform> {
+    let duties = step_duties_under(stage, store, wide(), step_us);
+    match policy {
+        Some(policy) => duties.capturing(policy, EngineBudget::unlimited()).unwrap(),
+        None => duties,
+    }
+}
+
+fn step_duties_under<'w, S: crate::storage::store::Store>(
+    stage: &Stage<'w>,
+    store: S,
+    bounds: SuffixBounds,
+    step_us: u64,
+) -> Duties<'w, S, MemLog, TestPlatform> {
     let client = Client::open(store, MemLog::default()).unwrap();
-    let duties = Duties::new(
+    Duties::new(
         (
             &HostGate::qualified(),
             crate::failover::reconcile::StandbyGate::qualified(),
@@ -196,13 +210,9 @@ pub(super) fn step_duties_on<'w, S: crate::storage::store::Store>(
         Lane::inline(client, stage.storage),
         records(),
         None,
-        wide(),
+        bounds,
         super::tests::periods().with_step(NonZeroU64::new(step_us).unwrap()),
-    );
-    match policy {
-        Some(policy) => duties.capturing(policy, EngineBudget::unlimited()).unwrap(),
-        None => duties,
-    }
+    )
 }
 
 pub(super) fn step_duties<'w>(
@@ -260,8 +270,8 @@ impl Gets {
     }
 }
 
-/// Each step period submits one suffix step: on the fixture's 100 µs turns a 1,250 µs period submits one every
-/// 1,300 µs. After every turn the log's reserved and certified ends lie at or below the ends the store committed
+/// With 100 µs turns and a 1,250 µs step period, consecutive step submissions occur at most 1,300 µs apart.
+/// After every turn the log's reserved and certified ends lie at or below the ends the store committed
 /// for the tenure's suffix, and the tenure's mutations moved both ends up.
 #[test]
 fn one_step_a_period_records_the_ends_in_the_store_before_the_log_admits_past_them() {
@@ -314,10 +324,9 @@ fn one_step_a_period_records_the_ends_in_the_store_before_the_log_admits_past_th
         let realized = STEP_US.next_multiple_of(ROUND_US);
         assert!(submitted.len() >= 8, "{submitted:?}");
         for pair in submitted.windows(2) {
-            assert_eq!(
-                pair[1] - pair[0],
-                realized,
-                "one step each step period: {submitted:?}"
+            assert!(
+                pair[1] - pair[0] <= realized,
+                "a step at most one step period behind the last: {submitted:?}"
             );
         }
     });
@@ -2778,5 +2787,116 @@ fn duties_that_store_a_default_signal_for_a_step_that_sampled_none_fail_the_chec
     assert_eq!(
         failure,
         "the stored signal: Some(SuffixDue { handoff: false, publication: false }) with the flags false"
+    );
+}
+
+/// The fixture issues `fills` FILLs for distinct keys during a warm tenure, each begun once the one before ended
+/// and the first once the log is open, then runs `idle` further turns. It returns the publications' refusals and
+/// each step's submit time with whether that time preceded `step_at`. With `held`, each turn first sets `demanded` to
+/// the log's certified and reserved ends.
+fn streamed(
+    bounds: SuffixBounds,
+    step_us: u64,
+    (fills, idle): (u8, u32),
+    held: bool,
+) -> (Vec<FillPublishError>, Vec<(u64, bool)>) {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties_under(&stage, stage.store.clone(), bounds, step_us);
+        let storage = stage.storage;
+        let (mut filling, mut key, mut left) = (None, 11, idle);
+        let (mut refused, mut steps) = (Vec::new(), Vec::new());
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                if held {
+                    let ends = storage.with_suffix(|log| log.recorded());
+                    duties.demanded = ends.ok().map(|ends| (ends.certified, ends.end));
+                }
+                let due = duties.step_at;
+                let exit = duties.turn(owner, now);
+                if duties.open != Open::Opened || !log_open(storage) {
+                    return exit;
+                }
+                if duties.step_at != due {
+                    steps.push((now, now < due));
+                }
+                tick_fills(storage, now);
+                if key < 11 + fills {
+                    match fill(owner, storage, &mut filling, (key, &content(key, key))) {
+                        None if filling.is_some() => {}
+                        None | Some(Ok(())) => key += 1,
+                        Some(Err(error)) => {
+                            refused.push(error);
+                            key += 1;
+                        }
+                    }
+                } else if left == 0 {
+                    ended.set(true);
+                } else {
+                    left -= 1;
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        (refused, steps)
+    })
+}
+
+/// STEP-ON-DEMAND at the reserved end: 18 FILLs under [`wide`] bounds and a step period of twice the view period
+/// are each published, and a step is submitted before `step_at`.
+#[test]
+fn a_stream_that_reaches_the_reserved_end_inside_a_step_period_is_recorded() {
+    let (refused, steps) = streamed(wide(), 2 * VIEW_US, (18, 0), false);
+    assert_eq!(refused, [], "no FILL meets the reserved end");
+    assert!(steps.iter().any(|(_, early)| *early), "{steps:?}");
+}
+
+/// STEP-ON-DEMAND at the uncertified end: 18 FILLs under a bound of four uncertified blocks are each published,
+/// and a step is submitted before `step_at`.
+#[test]
+fn a_stream_that_reaches_the_uncertified_end_inside_a_step_period_is_recorded() {
+    let bounds = SuffixBounds {
+        limits: SuffixLimits {
+            uncertified: 4,
+            ..wide().limits
+        },
+        step: 16,
+        margin: 3,
+    };
+    let (refused, steps) = streamed(bounds, 2 * VIEW_US, (18, 0), false);
+    assert_eq!(refused, [], "no FILL meets the uncertified end");
+    assert!(steps.iter().any(|(_, early)| *early), "{steps:?}");
+}
+
+/// With no FILL, every step is submitted at or after `step_at`, and two submissions stand one realized step
+/// period apart.
+#[test]
+fn a_log_that_takes_no_record_takes_one_step_a_period() {
+    let (refused, steps) = streamed(wide(), STEP_US, (0, 120), false);
+    assert_eq!(refused, []);
+    assert!(steps.len() >= 8, "{steps:?}");
+    assert!(steps.iter().all(|(_, early)| !early), "{steps:?}");
+    let realized = STEP_US.next_multiple_of(ROUND_US);
+    for pair in steps.windows(2) {
+        assert_eq!(pair[1].0 - pair[0].0, realized, "{steps:?}");
+    }
+}
+
+/// STEP-ON-DEMAND's bound: while `demanded` holds the log's certified and reserved ends, each step is submitted at
+/// or after `step_at`, and the stream's FILLs past the reserved end are refused `History`.
+#[test]
+fn a_step_ahead_of_its_period_waits_while_the_ends_stand_as_the_last_one_found_them() {
+    let (refused, steps) = streamed(wide(), 2 * VIEW_US, (18, 0), true);
+    assert!(steps.iter().all(|(_, early)| !early), "{steps:?}");
+    assert!(!refused.is_empty(), "the stream meets the reserved end");
+    assert!(
+        (refused.iter()).all(|refused| *refused == FillPublishError::History),
+        "{refused:?}"
     );
 }

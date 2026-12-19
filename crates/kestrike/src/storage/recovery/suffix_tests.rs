@@ -1404,6 +1404,55 @@ pub(super) fn write_next(log: &mut SuffixLog) -> u64 {
     lsn
 }
 
+/// `step_wanted` holds once the head stands within the margin of the reserved end while the capacity admits more,
+/// and within the margin of the uncertified end once a durable block lies past the certified end.
+#[test]
+fn a_step_is_wanted_within_the_margin_of_an_end_that_a_step_can_move() {
+    let mut log = open(4, 8, 20);
+    assert!(
+        !log.step_wanted(8, 3),
+        "four blocks short of the reserved end"
+    );
+    log.append(0, &insert(0, 4)).unwrap();
+    assert_eq!(log.seal_cut(), 5);
+    assert!(log.step_wanted(8, 3));
+    assert!(
+        !log.step_wanted(8, 2),
+        "three blocks short of the reserved end"
+    );
+    assert!(
+        !log.step_wanted(3, 3),
+        "a step of three blocks ends at the reserved end"
+    );
+    log.extend(16);
+    assert!(
+        !log.step_wanted(8, 3),
+        "the extension moved the reserved end"
+    );
+    let mut log = backlogged();
+    assert!(
+        !log.step_wanted(8, 0),
+        "no durable block lies past the certified end"
+    );
+    write_next(&mut log);
+    assert!(
+        log.step_wanted(8, 0),
+        "the head stands at the uncertified end"
+    );
+    log.certified(log.durable());
+    assert!(!log.step_wanted(8, 1), "the durable prefix is certified");
+    write_next(&mut log);
+    assert!(log.step_wanted(8, 1));
+    assert!(
+        !log.step_wanted(8, 0),
+        "one block short of the uncertified end"
+    );
+    assert!(
+        !SuffixLog::default().step_wanted(u64::MAX, u64::MAX),
+        "a closed log"
+    );
+}
+
 /// With no block written, a certify at the head, at one block above the durable prefix and at `u64::MAX` each
 /// leave the certified end at the durable prefix, and the refused append stays refused.
 #[test]
