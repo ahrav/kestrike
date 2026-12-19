@@ -710,7 +710,8 @@ fn measure_step(lane: &str) -> Result<(), String> {
         return Err(format!("the lane holds {steps} steps measure"));
     }
     let step = compiled(concat!(
-        r#"\n  step measure deadline \d+m bash -c '"\$@" check --locked -p kestrike --features measure "#,
+        r#"\n  step measure deadline \d+m bash --posix -c '\\unset -f cargo &&\n    "#,
+        r#""\$@" check --locked -p kestrike --features measure "#,
         r#"--bin kestrike-measure &&\n    exec "\$@" clippy --locked -p kestrike --features measure "#,
         r#"--bin kestrike-measure -- -D warnings' bash \\\n    "\$\{STABLE_CARGO\[@\]\}"\n"#,
     ));
@@ -750,6 +751,8 @@ fn the_workspace_measure_step_checks_and_then_lints_the_measure_binary_under_one
             "check --locked -p kestrike",
         ),
         ("\n  step measure ", "\n  step measured "),
+        ("bash --posix -c ", "bash -c "),
+        ("'\\unset -f cargo &&\n    \"$@\" check", "'\"$@\" check"),
     ] {
         assert_eq!(
             lane.matches(taken).count(),
@@ -770,6 +773,80 @@ fn the_workspace_measure_step_checks_and_then_lints_the_measure_binary_under_one
     assert!(
         measure_step(&doubled).is_err(),
         "a lane with two steps measure passed"
+    );
+}
+
+/// `measure_shell` runs the `measure` step's shell text from `lane` under `shell` with a stand-in
+/// `cargo` first on `PATH` and the exported function `function`, and returns the shell's status and
+/// the stand-in's command lines.
+fn measure_shell(lane: &str, shell: &[&str], function: (&str, &str)) -> (Option<i32>, String) {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let (_, rest) = lane
+        .split_once("\n  step measure deadline 2m bash --posix -c '")
+        .expect("the lane holds the step measure");
+    let (text, _) = rest
+        .split_once("' bash \\\n")
+        .expect("the step's shell text closes");
+    let root = crate::scratch_support::scratch_root()
+        .canonicalize()
+        .expect("the scratch root resolves");
+    let case = kestrike_tools::temp_dir::make_temp_dir("measure-shell-", &root)
+        .expect("the scratch is made");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(case.join("bin"))
+        .expect("the stand-in's directory is made");
+    let log = case.join("log");
+    crate::stand_in::executable_private(
+        &case.join("bin/cargo"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MEASURE_LOG\"\n",
+    );
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut joined = case.join("bin").into_os_string();
+    joined.push(":");
+    joined.push(path);
+    let status = std::process::Command::new(shell[0])
+        .args(&shell[1..])
+        .arg(text)
+        .args(["bash", "cargo", "+stable"])
+        .env("PATH", joined)
+        .env("MEASURE_LOG", &log)
+        .env(format!("BASH_FUNC_{}%%", function.0), function.1)
+        .env_remove("BASH_ENV")
+        .env_remove("ENV")
+        .status()
+        .expect("bash starts");
+    let lines = std::fs::read_to_string(&log).unwrap_or_default();
+    std::fs::remove_dir_all(&case).expect("the scratch is removed");
+    (status.code(), lines)
+}
+
+/// The `measure` step clears an inherited `cargo` function, then runs `check` and `clippy`. An
+/// inherited `exec` function makes the step fail in posix mode. In ordinary Bash,
+/// `exec() { return 0; }` makes the step succeed after `check` alone.
+#[test]
+fn the_workspace_measure_step_runs_both_commands_beside_inherited_functions() {
+    let script = read(LANE_SCRIPT);
+    let lane = function(&script, "workspace");
+    let check = "+stable check --locked -p kestrike --features measure --bin kestrike-measure\n";
+    let clippy = "+stable clippy --locked -p kestrike --features measure --bin kestrike-measure -- -D warnings\n";
+    let posix = ["bash", "--posix", "-c"];
+    let shadowing = ("cargo", "() { return 0; }");
+    assert_eq!(
+        measure_shell(lane, &posix, shadowing),
+        (Some(0), format!("{check}{clippy}")),
+        "an inherited function cargo"
+    );
+    let skipping = ("exec", "() { return 0; }");
+    let (code, lines) = measure_shell(lane, &posix, skipping);
+    assert_ne!(code, Some(0), "an inherited function exec: {lines}");
+    assert!(!lines.contains("clippy"), "{lines}");
+    let plain = ["bash", "-c"];
+    assert_eq!(
+        measure_shell(lane, &plain, skipping),
+        (Some(0), check.to_owned()),
+        "outside posix mode the inherited exec skips the clippy run"
     );
 }
 

@@ -336,7 +336,10 @@ Pull requests and pushes to `main` run, in dependency order:
    to judge that deadline by. The step `measure`, behind `check`, runs
    `cargo check --locked -p kestrike --features measure --bin kestrike-measure`
    and then `cargo clippy --locked -p kestrike --features measure --bin kestrike-measure -- -D warnings`,
-   in one shell under the step's one deadline:
+   in one shell under the step's one deadline. The shell runs in posix mode
+   and clears an inherited function `cargo` first, so an exported function
+   takes the place of neither command, and an exported `exec` ends it with a
+   failure:
    the binary's target requires the feature `measure`, so `check --workspace`
    builds neither the binary nor the library under that feature outside
    `cfg(test)`, the build the cell recipe's later block makes. The clippy

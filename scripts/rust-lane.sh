@@ -944,8 +944,10 @@ workspace() {
   step fmt deadline 2m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 3m "${STABLE_CARGO[@]}" check --locked --workspace
   # The `kestrike-measure` target requires the `measure` feature. An unfulfilled `expect` is a warning, which
-  # `-D warnings` turns into the step's failure.
-  step measure deadline 2m bash -c '"$@" check --locked -p kestrike --features measure --bin kestrike-measure &&
+  # `-D warnings` turns into the step's failure. In posix mode the special builtins `unset` and `exec` run ahead
+  # of an inherited function of the same name, and `unset -f` clears an inherited function `cargo`.
+  step measure deadline 2m bash --posix -c '\unset -f cargo &&
+    "$@" check --locked -p kestrike --features measure --bin kestrike-measure &&
     exec "$@" clippy --locked -p kestrike --features measure --bin kestrike-measure -- -D warnings' bash \
     "${STABLE_CARGO[@]}"
   began=$SECONDS
