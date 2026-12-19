@@ -624,20 +624,61 @@ fn same_volume_takeover(store: Shared) -> Box<dyn FnOnce()> {
     })
 }
 
+fn count_reads(
+    faults: &super::super::actuate::Faults,
+    key: Key,
+    count: Rc<std::cell::Cell<usize>>,
+) {
+    let again = faults.clone();
+    let counted: Box<dyn FnOnce()> = Box::new(move || {
+        count.set(count.get() + 1);
+        count_reads(&again, key, count);
+    });
+    faults.borrow_mut().before = Some((key, counted));
+}
+
+fn before_nth_read(
+    faults: &super::super::actuate::Faults,
+    key: Key,
+    skip: usize,
+    then: Box<dyn FnOnce()>,
+) {
+    let again = faults.clone();
+    let armed: Box<dyn FnOnce()> = match skip {
+        0 => then,
+        _ => Box::new(move || before_nth_read(&again, key, skip - 1, then)),
+    };
+    faults.borrow_mut().before = Some((key, armed));
+}
+
+fn relisted_step_reads(key: impl Fn(&Cell) -> Key) -> usize {
+    let (mut cell, lost) = flip_tick();
+    cell.fixture
+        .world
+        .attach(lost.active, instance(lost.owner.get()));
+    let count = Rc::new(std::cell::Cell::new(0));
+    count_reads(&cell.faults, key(&cell), count.clone());
+    turn(&mut cell);
+    cell.faults.borrow_mut().before = None;
+    count.get()
+}
+
 #[test]
 fn a_hold_or_a_same_volume_takeover_behind_the_witness_s_reads_takes_no_detach() {
+    let spare_of = |cell: &Cell| Key::Volume(cell.shard(1).spare.unwrap().0);
+    let reads = relisted_step_reads(spare_of);
+    assert!(reads >= 1, "the witness reads the spare's record");
     for (case, takes_over) in [("a hold", false), ("a same-volume takeover", true)] {
         let (mut cell, lost) = flip_tick();
         let owner = instance(lost.owner.get());
         cell.fixture.world.attach(lost.active, owner);
         let standby = cell.shard(1).standby;
-        let spare = cell.shard(1).spare.unwrap().0;
         let store = cell.store().clone();
         let behind = match takes_over {
             true => same_volume_takeover(store),
             false => latch_hold(store),
         };
-        cell.faults.borrow_mut().before = Some((Key::Volume(spare), behind));
+        before_nth_read(&cell.faults, spare_of(&cell), reads - 1, behind);
         let step = turn(&mut cell);
         assert!(
             cell.faults.borrow().before.is_none(),
