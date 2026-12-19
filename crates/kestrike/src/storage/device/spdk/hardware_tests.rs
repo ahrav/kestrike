@@ -1506,14 +1506,13 @@ fn a_watchdog_expiry_during_a_pre_proof_stall_escalates_to_the_controller() {
     drop(guard);
 }
 
-/// A scripted table holding the dispatched schedule, its driver leased
-/// from `registration`; its polls complete
-/// every command unless the script queues poll results.
-fn scripted<'a>(
+/// A scripted table that holds no command, its driver leased from `registration`; its polls complete every
+/// command unless the script queues poll results.
+fn scripted_table<'a>(
     arena: &'a BufferArena<TestPlatform>,
     registration: &mut ArenaRegistration<'_>,
     address: &str,
-) -> (SpdkTable<'a, 'a, Scripted>, Vec<CommandToken>) {
+) -> SpdkTable<'a, 'a, Scripted> {
     SCRIPT.take();
     let mut disk =
         SpdkDisk::<Scripted>::scripted_leased(address, limits(CONFIG.queue_depth), registration);
@@ -1522,9 +1521,20 @@ fn scripted<'a>(
     disk.mark_verified(probe.range(SPAN).unwrap());
     drop(probe);
     let depth = u16::try_from(CONFIG.queue_depth).unwrap();
-    let mut table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
+    CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
         .map_err(|(error, _)| error)
-        .unwrap();
+        .unwrap()
+}
+
+/// A scripted table holding the dispatched schedule, its driver leased
+/// from `registration`; its polls complete
+/// every command unless the script queues poll results.
+fn scripted<'a>(
+    arena: &'a BufferArena<TestPlatform>,
+    registration: &mut ArenaRegistration<'_>,
+    address: &str,
+) -> (SpdkTable<'a, 'a, Scripted>, Vec<CommandToken>) {
+    let mut table = scripted_table(arena, registration, address);
     let tokens = dispatch_of(&mut table, arena, READS, WRITES);
     (table, tokens)
 }

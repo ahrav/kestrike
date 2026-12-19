@@ -35,7 +35,7 @@ use crate::storage::{BufferArena, CommandTable, Disk, EngineBudget, ReservationL
 
 mod restart_form;
 
-pub(super) use restart_form::{restart, tapped};
+pub(super) use restart_form::{ended, restart, tapped};
 
 /// The stamped writes a writer keeps in flight, where its region and its attach grant as many.
 const DEPTH: u32 = 64;

@@ -6,9 +6,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::super::super::super::connect;
+use super::super::super::super::disk::SpdkDisk;
+use super::super::super::super::native::Native;
 use super::super::super::{
     AbortOnUnwind, PATIENCE, StopFailure, Unreachable, arena_on, bound, cell::tools::hex,
-    check_stopped, restart_through_the_fencer, stop, stop_outstanding, stop_released, teardown,
+    check_stopped, restart_through_the_fencer, stop_outstanding, stop_released,
 };
 use super::super::issue::{Fence, close, watch};
 use super::super::pace::Wall;
@@ -24,24 +26,16 @@ use crate::failover::restart::LocalSource;
 use crate::host::fencer::Release;
 use crate::native::{ArenaRegistration, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{BufferArena, QuiesceProgress, Quiesced, ReservationLimits};
+use crate::storage::{BufferArena, CommandTable, QuiesceProgress, Quiesced, ReservationLimits};
 
 /// The earlier incarnation of one trial of the restart's form. It attaches under the recorded pair, opens its
 /// medium behind a Report that shows that pair holding, and writes as the holder does. The trial's seeded time
-/// behind its first completed write it ends by the proven stop: a controller disable written with its writes
-/// outstanding, with no shutdown notice, wait or abort ahead of it, proven by CC.EN and CSTS.RDY read as zero.
-/// It then detaches. An incarnation with no write outstanding, one whose first step failed or whose trials'
-/// regions do not lie whole on the volume among them, ends through the shared proven stop. A stop that stays
-/// unproven leaves the controller able to write every outstanding buffer, so nothing unwinds and nothing
-/// returns: the trial's line and the record's end are written with the stop's failure leading the trial's
-/// fault, and the case then parks with its table, its registration and every buffer held, as the shared proven
-/// stop does.
+/// behind its first completed write it ends as [`ended`] states. An incarnation whose first step failed, or
+/// whose trials' regions do not lie whole on the volume, writes nothing and ends the same way.
 ///
-/// Returns the error of the shared proven stop where it failed. Such an error follows the proven disable and
-/// consumes both of the driver's handles, with the controller attached or the arena registered for the
-/// process's life: it leads the trial's fault, and the case ends by its abort behind the record's end. A
-/// bring-up that failed is returned the same way, as the trial's fault, with no write attempted: the stop
-/// behind it may have failed behind its proven disable.
+/// Returns the error of the shared proven stop where it failed, as [`ended`] does. A bring-up that failed is
+/// returned the same way, as the trial's fault, with no write attempted: the stop behind it may have failed
+/// behind its proven disable.
 fn earlier<'a>(
     side: &mut Side<'_>,
     (lock, env, arena): (&OwnerLock, &'a Environment, &'a BufferArena<TestPlatform>),
@@ -73,6 +67,32 @@ fn earlier<'a>(
         writer.round(&mut table, arena, pace).map(drop)
     });
     trial.fault = wrote.err();
+    ended(side, (registration, table), arena, trial, writer)
+}
+
+/// The end of an earlier incarnation behind its writing, over any native: the proven stop of its table, a
+/// controller disable written with the writes of `writer` outstanding, with no shutdown notice, wait or abort
+/// ahead of it, proven by CC.EN and CSTS.RDY read as zero, and then the detach. An incarnation with no write
+/// outstanding ends through the shared proven stop of its table, and one whose writes were outstanding ends
+/// its driver through the shared proven stop behind that disable: every write ended ahead of the stop's call
+/// among them, where the stop's first poll returned each one and the shared stop writes the disable. A stop
+/// that stays unproven leaves the controller able to write every outstanding buffer, so nothing unwinds and
+/// nothing returns: the trial's line and the record's end are written with the stop's failure leading the
+/// trial's fault, and the case then parks with its table, its registration and every buffer held, as the
+/// shared proven stop does.
+///
+/// Returns the error of the shared proven stop where it failed. Such an error follows the proven disable and
+/// consumes both of the driver's handles, with the controller attached or the arena registered for the
+/// process's life: it leads the trial's fault, and the case ends by its abort behind the record's end.
+pub(in super::super) fn ended<'a, N: Native>(
+    side: &mut Side<'_>,
+    (registration, mut table): (ArenaRegistration<'a>, CommandTable<'a, SpdkDisk<'_, N>>),
+    arena: &'a BufferArena<TestPlatform>,
+    trial: &mut Trial,
+    mut writer: Writer,
+) -> Option<String> {
+    let pace = side.steps.pace;
+    let failed = "the earlier incarnation's stop failed behind its proven disable";
     // The time ahead of the stop's call: the disable is written no sooner, and the notes and the writes' rows
     // hold it as the stop's time.
     let (tokens, at) = (writer.tokens(), pace.now());
@@ -80,12 +100,8 @@ fn earlier<'a>(
     let mut unclean = None;
     let note = if tokens.is_empty() {
         // The table may still own a reservation command that passed its deadline, which the shared stop ends.
-        match connect::stop_table(table, registration, STOP) {
-            Ok(watchdog) => drop(watchdog),
-            Err(error) => {
-                let stop = "the earlier incarnation's stop failed behind its proven disable";
-                unclean = Some(format!("{stop}: {error}"));
-            }
+        if let Err(error) = connect::stop_table(table, registration, STOP).map(drop) {
+            unclean = Some(format!("{failed}: {error}"));
         }
         "no write was outstanding at the stop".to_owned()
     } else {
@@ -120,11 +136,15 @@ fn earlier<'a>(
                 connect::hold(&fault)
             }
         };
-        let Ok(mut disk) = table.release_idle() else {
+        let Ok(disk) = table.release_idle() else {
             panic!("a quiesced table holds no pending or abandoned record");
         };
-        stop(&mut disk);
-        teardown(registration, disk);
+        // The shared stop proves the disable, which the stop above wrote unless its first poll returned every
+        // write, and returns what failed behind it as a value: an unwind here would end the case ahead of
+        // the trial's line and the record's end.
+        if let Err(error) = connect::stop(disk, registration, STOP).map(drop) {
+            unclean = Some(format!("{failed}: {error}"));
+        }
         note
     };
     trial.notes.push((at, note));

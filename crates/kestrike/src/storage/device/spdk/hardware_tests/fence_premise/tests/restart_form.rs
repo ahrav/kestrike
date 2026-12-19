@@ -5,6 +5,7 @@
 
 use serde_json::{Value, json};
 
+use super::super::cases::ended;
 use super::super::reading::{Trial, Word};
 use super::super::reserve::Steps;
 use super::super::session::{Side, limits, pair, take};
@@ -15,7 +16,8 @@ use crate::native::{Environment, registration_tests};
 use crate::storage::device::sim::{Fault, Stage};
 use crate::storage::device::spdk::disk_tests::SCRIPT;
 use crate::storage::device::spdk::hardware_tests::{
-    StopFailure, arena_on, census, script_disable, scripted, stop_outstanding, witness,
+    StopFailure, arena_on, census, masks, script_disable, scripted, scripted_table,
+    stop_outstanding, witness,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{Failure, Operation, PoolKind, QuiesceProgress, Quiesced, Terminal};
@@ -290,5 +292,91 @@ fn an_unproven_stop_with_writes_outstanding_returns_its_failure_where_standard_e
         assert_eq!(out.len(), tokens.len());
         drop(out);
         assert_eq!(census(&table, &arena), (0, 0, 0));
+    });
+}
+
+/// An earlier incarnation whose stop fails behind its proven disable leaves the trial its line and the record
+/// its end. Two writes of the incarnation are outstanding over the scripted driver. In the first run the stop's
+/// first poll returns neither, so the disable is written with both outstanding and proven, and the script
+/// refuses the detach behind it. In the second that poll returns both, the shared stop writes the disable,
+/// which reads unproven three times ahead of its proving read, and the detach is refused again. In both the end
+/// returns the stop's error as a value: it leads the trial's fault, the trial's line holds both writes, the
+/// record takes its end line with the trial counted as a failure, and the side ends at a status other than 0.
+/// The control is the first run with the detach taken: no error, and the incarnation's last note is its detach.
+/// The case runs in a child of its own, since a refused detach keeps its controller for the process's life.
+#[test]
+fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() {
+    let tests = "storage::device::spdk::hardware_tests::fence_premise::tests::restart_form";
+    let name = "the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault";
+    let deadline = std::time::Duration::from_secs(120);
+    crate::exact_child::run(&format!("{tests}::{name}"), deadline, || {
+        let runs = [
+            ("scripted:restart-outstanding", false, true),
+            ("scripted:restart-returned", true, true),
+            ("scripted:restart-detached", false, false),
+        ];
+        for (address, returned, refused) in runs {
+            let (env, arena) = (
+                Environment::detached(),
+                arena_on(TestPlatform::heap(4096), 16, 5),
+            );
+            let mut registration = registration_tests::ready(&env, &arena);
+            let mut table = scripted_table(&arena, &mut registration, address);
+            let (rig, _) = Rig::new();
+            let mut side = rig.side(1, 9, PLAN);
+            side.form = Form::Restart;
+            let mut trial = Trial::new(0, side.inputs.region_of(0));
+            let mut writer = side.writer(0, 2);
+            writer.start(&mut table, &arena, &rig.pace);
+            assert_eq!(writer.tokens().len(), 2, "two writes are outstanding");
+            let (enabled, _) = masks();
+            SCRIPT.with_borrow_mut(|script| {
+                if returned {
+                    let unproven = std::iter::repeat_n((enabled, 0), 3);
+                    script.registers.extend(unproven);
+                } else {
+                    script.poll.push_back((0, false));
+                }
+                if refused {
+                    script.detach.push_back(-libc::ENOMEM);
+                }
+            });
+            let stop = ended(&mut side, (registration, table), &arena, &mut trial, writer);
+            let failed = "the earlier incarnation's stop failed behind its proven disable: the controller \
+                          stayed attached";
+            assert_eq!(stop.as_deref(), refused.then_some(failed), "{address}");
+            let word = side.record.trial(&trial);
+            let clean = side.end();
+            let (_, lines) = rig.record("holder");
+            let [_, line, end] = lines.as_slice() else {
+                panic!("a header, the trial's line and the end: {lines:?}");
+            };
+            let notes = line["notes"].as_array().expect("the trial's notes");
+            let noted = |text: &str| {
+                let held =
+                    |note: &Value| note[1].as_str().is_some_and(|note| note.starts_with(text));
+                notes.iter().any(held)
+            };
+            let (stopped, class) = match returned {
+                true => ("every write ended ahead of the stop call", "success"),
+                false => (
+                    "the disable with writes outstanding was proven: CC ",
+                    "in-flight",
+                ),
+            };
+            assert!(noted(stopped), "{address}: {notes:?}");
+            let rows = line["writes"]["rows"].as_array().expect("the writes' rows");
+            let classes: Vec<&Value> = rows.iter().map(|row| &row[4]).collect();
+            assert_eq!(classes, [&json!(class), &json!(class)], "{address}");
+            assert!(end["end"]["clocks"].is_object(), "{end}");
+            if !refused {
+                assert!(noted("the earlier incarnation detached"), "{notes:?}");
+                assert_eq!((&line["fault"], word), (&json!(null), Word::Apart));
+                continue;
+            }
+            assert_eq!((&line["fault"], word), (&json!(failed), Word::Failure));
+            let counts = json!(["counted=0", "apart=0", "landing=0", "failure=1"]);
+            assert_eq!((&end["counts"], clean), (&counts, false), "{address}");
+        }
     });
 }
