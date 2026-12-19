@@ -655,7 +655,7 @@ fn stamp(header: &mut [u8; HEADER_LEN], kind: u8, slot: u32, sequence: u32, tota
 }
 
 /// What a raw datagram's header states: its kind, slot, sequence and object bytes, a DATA datagram's place
-/// among its object's DATA datagrams, and its pinger's word.
+/// among its object's DATA datagrams or a receipt's count, and its pinger's word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Stamped {
     kind: u8,
