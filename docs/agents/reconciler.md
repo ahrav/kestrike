@@ -56,12 +56,13 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   `version` with every edit; a restart starts the chain again from the file
   on disk.
 - `verdict` validates the same files, reads the volumes of the configured
-  zone once through the service's own volume listing, and prints on
-  standard output whether the volume read was complete and, for a complete
-  read, each listed volume with its state, its status and the zone loop's
-  verdict for it ([Verdict output](#verdict-output)). It writes nothing: it
-  opens neither the state directory nor the store table, takes no lock,
-  reads no watermark and publishes no status file. The `state` path and the
+  zone once through a volume listing it builds as the service builds its
+  own, and prints on standard output whether the volume read was complete
+  and, for a complete read, each listed volume with its state, its status
+  and the zone loop's verdict for it ([Verdict output](#verdict-output)).
+  It writes nothing: it opens neither the state directory nor the store
+  table, takes no lock, reads no watermark and publishes no status file.
+  The `state` path and the
   `table` name of its configuration are checked as words and never opened,
   so it runs beside a running service and on a host where `init` never ran.
   Run it as the service's user, as `init` is run
@@ -69,7 +70,10 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   the loader takes the directory file and the status key file only from a
   process of the user that owns them, and exits 2 for any other user, root
   included. Leave the files' owner and mode as they are. It is no service:
-  the unit never starts it, and it ends after its one read.
+  the unit never starts it, and it ends after its one read. A run is a
+  process of its own: it loads the configuration file as it stands and
+  holds no credentials at its start, where a running service keeps what it
+  loaded and holds ([Verdict output](#verdict-output)).
 
 Each command checks the configuration file, then the directory file, then
 the zone values, then the status key file, then that the zone name extends
@@ -174,7 +178,7 @@ under the unit the streams go to the journal.
 | 2 | The command line, the configuration or a file it names failed a check, or the zone name does not extend the region's name. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
-| 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms. The first line reads `volumes=incomplete` and no volume line follows. |
+| 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows. |
 
 ## Configuration file
 
@@ -471,11 +475,17 @@ A complete read adds ` listed=<n>` to that line. `<zone>` is the zone's
 number. `volumes` is the loop's completeness of a volume read, in one word
 for both describe actions: `complete` when the listing's result is whole and
 names each volume in one form, the test behind `complete.volumes` of a tick
-(`one_form` in `crates/kestrike/src/failover/zone_loop/observe.rs`). `<k>` is
-the loop's count of consecutive complete `error` observations ahead of
-`Lost`, `loss_run` of the `loss_ticks` in force
-(`crates/kestrike/src/failover/zone_loop/evidence.rs`), and `<n>` counts the
-volume lines.
+(`one_form` in `crates/kestrike/src/failover/zone_loop/observe.rs`). A
+listing names a volume in one form when every row it holds for the volume
+states the same state and status, the same attachment entries in any order,
+the same capacity and the same layout; rows that repeat one form count as
+one volume, and two rows that differ name the volume in two forms. `<k>` is
+the number of consecutive complete observations of state `error` with a
+status value that the loop needs ahead of `Lost`, `loss_run` of the
+`loss_ticks` the command loaded
+(`crates/kestrike/src/failover/zone_loop/evidence.rs`): an `error` row under
+`InsufficientData` starts the volume's count again. `<n>` counts the volume
+lines.
 
 For a complete read one line follows for each listed volume:
 
@@ -496,20 +506,27 @@ where it holds no value. A volume in state `InUse` or `Available` reads
 `Available` under `Ok` and `Impaired` under `Warning` or `Impaired`; a volume
 in any other state reads `Impaired` under each of those three statuses; and
 every state reads `none` under `InsufficientData`. The zone filter selects
-the account's volumes of every workload, so the lines name each volume EC2
-lists for the account in the zone and not the cache's alone. An incomplete
-read prints the first line and no volume line. The exit status is the read's
-also where standard output refuses a line; `listed=<n>` tells a reader of
-the output whether it holds every volume line.
+the account's volumes of every workload, so the lines name each volume
+`DescribeVolumes` lists for the account in the zone and not the cache's
+alone. `DescribeVolumeStatus` gives those volumes their status, and a
+status row for a volume the first listing does not hold adds no line. An
+incomplete read prints the first line and no volume line, and nothing on
+standard error: a failed call or credential read, a denial, a reply the
+listing cannot use, the `pages` stop, the deadline and a volume named in two
+forms all read `volumes=incomplete`, and the command keeps no cause. Step 2
+of `docs/runbooks/failover/RB-control-plane.md` holds the reads that stand
+beside it. The exit status is the read's also where standard output refuses
+a line; `listed=<n>` tells a reader of the output whether it holds every
+volume line.
 
 The command has two limits:
 
 - One observation a run. The loop reads `Lost` only behind `loss_run`
-  consecutive complete `error` observations, two at the least, and the
-  command keeps no count from one run to the next: a kept count would be a
-  write. A volume in state `error` therefore prints `Impaired`, or `none`
-  under `InsufficientData`, and no run prints `Lost`. The count that reaches
-  `Lost` runs in the service's loop alone.
+  consecutive complete observations of state `error` with a status value,
+  two at the least, and the command keeps no count from one run to the
+  next: a kept count would be a write. A volume in state `error` therefore
+  prints `Impaired`, or `none` under `InsufficientData`, and no run prints
+  `Lost`. The count that reaches `Lost` runs in the service's loop alone.
 - `InsufficientData` covers two cases. The volume listing returns one result
   for both describe actions, and a listed volume that the status listing
   leaves out reads `InsufficientData` as a volume the provider reports so
@@ -518,8 +535,17 @@ The command has two limits:
 The command reads the volume listing and nothing else: no instance, no host
 report and no store record. It judges no shard, since a shard's judgement
 needs the store, and it shows nothing of the instance listing. It adds no
-wait and no retry to the listing's own bounds: the pages of both describe
-actions under `pages` and the listing's one 10 s deadline.
+wait and no retry to the listing's own bounds: each describe action reads
+at most `pages` pages, and both share the listing's one 10 s deadline.
+
+A run is a process of its own, and its read is not a running service's. It
+loads the configuration file as it stands at the run, where the service
+keeps the region, the zone name, the `pages` and the `loss_ticks` it loaded
+at its start. It holds no credentials at its start, so its one read begins
+with a read of the instance role's credentials through IMDSv2, for which it
+waits at most 500 ms, where the service signs with the credentials it holds
+until they near their end. A run and a tick of the service can therefore
+differ with no change at the provider between them.
 
 ## Deployment
 

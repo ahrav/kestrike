@@ -14,8 +14,8 @@
 //!   `VolumeMemory::observe` took it. The verdict of a volume is `VolumeMemory::health` for it. This module holds
 //!   no listing code and no verdict rule.
 //! - ONE-OBSERVATION: a run makes one observation and keeps no count for the next run. The loop reads `Lost` only
-//!   behind `loss_run` consecutive complete `error` observations, two at the least, so a volume in state `error`
-//!   prints `Impaired`, or `none` under `InsufficientData`, and no run prints `Lost`.
+//!   behind `loss_run` consecutive complete observations of state `error` with a status value, two at the least,
+//!   so a volume in state `error` prints `Impaired`, or `none` under `InsufficientData`, and no run prints `Lost`.
 //! - `InsufficientData` covers two cases: the provider reported that status, or its status listing left the volume
 //!   out. The volume source returns one row for both, and the verdict is `none` for both.
 //! - SURVEY-WRITES-NOTHING, for a command that makes source reads only: [`report`] reaches the provider through
