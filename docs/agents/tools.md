@@ -1222,6 +1222,11 @@ and through `bash scripts/tool.sh judge-kani` started in a checkout the cases ma
 `crates/kestrike-tools/src/kani/replay_recorded.json`, which a recorder kept outside the tree wrote from
 the starts of the judge's Python file at the commit and blob the document's head names, with the
 recorder's SHA-256 as `recorder`, its method as `method` and each mark of a recorded text under `marks`.
+The judge holds each batch's and each comparison arm's command to `cargo kani -p PACKAGE --lib --exact`
+and its harnesses, so the lane lists and runs the package's library target alone; the recorded rows ran
+the commands without `--lib`. The replay gives each recorded argument file, each refusal that states
+such a command or quotes its first words, and each SHA-256 a blob holds of a changed blob of no mark,
+the word `--lib` behind the package, and a row that reads such a blob takes stated difference 16.
 The made checkout's `scripts/tool.sh` starts the binary that the launcher built on the crate's own
 checkout: the cases start `bash scripts/tool.sh judge-kani -h` there once ahead of the rows, so the
 crate's test run needs the pinned toolchain and writes that checkout's `target/tools`.
