@@ -234,20 +234,97 @@ fn referenced(tables: &[Table]) -> Vec<(u64, u64)> {
 
 const PLANTED: usize = 1024;
 
+/// `Plot` owns the private anonymous mapping shared by the planted tables and unmaps it on drop.
+struct Plot {
+    base: std::ptr::NonNull<u8>,
+    len: usize,
+}
+
+impl Plot {
+    fn new(pages: usize) -> Plot {
+        let len = pages * PAGE;
+        // SAFETY: With these flags and a null address hint, the kernel selects an unused address range for the private anonymous mapping.
+        let base = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(
+            base,
+            libc::MAP_FAILED,
+            "{:?}",
+            std::io::Error::last_os_error()
+        );
+        let base = std::ptr::NonNull::new(base.cast::<u8>()).expect("a mapping");
+        Plot { base, len }
+    }
+
+    fn start(&self) -> usize {
+        self.base.as_ptr().expose_provenance()
+    }
+
+    fn table(&self, name: &'static str, page: usize, pages: usize) -> Table {
+        assert!((page + pages) * PAGE <= self.len);
+        Table {
+            name,
+            start: self.start() + page * PAGE,
+            len: pages * PAGE,
+        }
+    }
+
+    fn peek(&self, at: usize) -> u8 {
+        assert!(at < self.len);
+        // SAFETY: the assertion keeps `at` inside the mapping, which lives as long as `self` and whose bytes are initialized.
+        unsafe { self.base.as_ptr().add(at).read_volatile() }
+    }
+
+    fn poke(&self, at: usize, byte: u8) {
+        assert!(at < self.len);
+        // SAFETY: the assertion keeps `at` inside the mapping, which lives as long as `self`.
+        unsafe { self.base.as_ptr().add(at).write_volatile(byte) }
+    }
+
+    /// A successful `/dev/zero` read confirms write access to `page` and sets its first byte to zero.
+    fn writable(&self, page: usize) -> bool {
+        use std::os::fd::AsRawFd;
+        assert!(page * PAGE < self.len);
+        let zero = std::fs::File::open("/dev/zero").expect("the zero device");
+        // SAFETY: the kernel stores at most one byte at an address inside the live mapping.
+        let read = unsafe {
+            libc::read(
+                zero.as_raw_fd(),
+                self.base.as_ptr().add(page * PAGE).cast(),
+                1,
+            )
+        };
+        read == 1
+    }
+}
+
+impl Drop for Plot {
+    fn drop(&mut self) {
+        // SAFETY: the range is the whole mapping `new` made, and every access to it goes through `&self`.
+        let status = unsafe { libc::munmap(self.base.as_ptr().cast(), self.len) };
+        if !std::thread::panicking() {
+            assert_eq!(status, 0, "{:?}", std::io::Error::last_os_error());
+        }
+    }
+}
+
 /// Reads the referenced bytes of three planted tables of `PLANTED` pages: the first read at one page in `every`, in address order or `scattered`, the second written whole, the third left alone. Every page was written before the bits were cleared.
 fn planted(flush: bool, every: usize, scattered: bool) -> Vec<(u64, u64)> {
-    let mut bytes = vec![0u8; (3 * PLANTED + 1) * PAGE];
-    let start = bytes.as_ptr().addr().next_multiple_of(PAGE);
-    let skew = start - bytes.as_ptr().addr();
+    let plot = Plot::new(3 * PLANTED);
     let names = ["read", "written", "alone"];
-    let table = |at: usize| Table {
-        name: names[at],
-        start: start + at * PLANTED * PAGE,
-        len: PLANTED * PAGE,
-    };
-    let tables: Vec<Table> = (0..3).map(table).collect();
+    let tables: Vec<Table> = (0..3)
+        .map(|at| plot.table(names[at], at * PLANTED, PLANTED))
+        .collect();
     for page in 0..3 * PLANTED {
-        bytes[skew + page * PAGE] = 1;
+        plot.poke(page * PAGE, 1);
     }
     part(&tables);
     cleared(&tables, flush);
@@ -256,10 +333,10 @@ fn planted(flush: bool, every: usize, scattered: bool) -> Vec<(u64, u64)> {
     for turn in 0..count {
         let at = if scattered { turn * 389 % count } else { turn };
         let page = at * every;
-        sum += u64::from(std::hint::black_box(bytes[skew + page * PAGE]));
+        sum += u64::from(plot.peek(page * PAGE));
     }
     for page in PLANTED..2 * PLANTED {
-        bytes[skew + page * PAGE] = 2;
+        plot.poke(page * PAGE, 2);
     }
     let read = referenced(&tables);
     join(&tables);
@@ -346,6 +423,11 @@ fn nonzero(table: &Table) -> f64 {
     bytes.iter().filter(|&&byte| byte != 0).count() as f64 / table.len as f64
 }
 
+thread_local! {
+    /// While set, each maintenance step of `one` advances the storage's clock by one tick and has a store stand-in certify the suffix log's durable prefix and reserve its whole region.
+    static TURN: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
 /// Runs one request to its end and returns its outcome with the victims the maintenance calls of its turns evicted. With `maintained`, one maintenance call runs ahead of the request and one ahead of each poll.
 fn one(
     ops: &mut impl Ops,
@@ -357,6 +439,14 @@ fn one(
     *id += 1;
     let mut evicted = 0;
     let maintain = |evicted: &mut usize| {
+        if let Some(turn) = TURN.with(std::cell::Cell::get) {
+            TURN.with(|cell| cell.set(Some(turn + 1)));
+            storage.platform.ticks(&[Some(turn + 1)]);
+            let _ = storage.with_suffix(|log| {
+                log.certified(log.durable());
+                log.extend(u64::MAX);
+            });
+        }
         let mut work = WorkBudget::new(1 << 20);
         if maintained && let Ok(Maintained::Open(report)) = storage.maintain(&mut work) {
             *evicted += report.evicted;
@@ -393,8 +483,27 @@ fn pressed(
         victims += evicted;
         match outcome {
             Outcome::Acked => return (refusals, victims),
-            Outcome::Refused if refusals < 4096 => refusals += 1,
-            other => panic!("fill {key}: {other:?} behind {refusals} refusals"),
+            Outcome::Refused if refusals < 4096 => {
+                refusals += 1;
+                if TURN.with(std::cell::Cell::get).is_some() {
+                    ops.poll();
+                    ops.settle(&mut Vec::new());
+                    watch::close();
+                }
+            }
+            other => panic!(
+                "fill {key}: {other:?} behind {refusals} refusals, the last by {:?}, log {:?}",
+                super::ops::REFUSAL.with(|refusal| refusal.borrow().last().cloned()),
+                storage.with_suffix(|log| (
+                    log.head(),
+                    log.durable(),
+                    log.bound(),
+                    log.next_seq(),
+                    log.pending(),
+                    log.idle(),
+                    log.recorded()
+                ))
+            ),
         }
     }
 }
@@ -813,6 +922,8 @@ mod watch {
     //! Counts the first access of each engine call to a page of the watched tables as a read or a write.
     //!
     //! The watched tables' whole pages refuse every access. The fault handler reads from the fault's syndrome whether the access was a write, opens the one page, and lists it; `close` closes the listed pages again.
+    //!
+    //! Only the holder's call to `close` reprotects pages opened by the watch. Dropping the watch restores write access to every watched page and reinstates the prior signal action.
 
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -834,6 +945,10 @@ mod watch {
     static OPENED: [AtomicUsize; LISTED] = [const { AtomicUsize::new(0) }; LISTED];
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     static STANDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    thread_local! {
+        static HOLDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) struct Faults {
@@ -919,8 +1034,11 @@ mod watch {
         }
     }
 
-    /// Closes the pages the handler opened since the last call.
+    /// Only the holder's call to `close` drains the list and reprotects the pages the handler opened since `start` or the holder's previous call.
     pub(super) fn close() {
+        if !HOLDS.with(std::cell::Cell::get) {
+            return;
+        }
         let count = COUNT.swap(0, Ordering::Relaxed);
         assert!(count <= LISTED, "one engine call opened {count} pages");
         for listed in &OPENED[..count] {
@@ -933,7 +1051,23 @@ mod watch {
 
     pub(super) struct Watch {
         before: libc::sigaction,
+        ranges: Vec<(usize, usize)>,
         _standing: std::sync::MutexGuard<'static, ()>,
+    }
+
+    /// Whether the process's `SIGSEGV` action is the watch's handler while no watch stands.
+    pub(super) fn left_installed() -> bool {
+        let _standing = STANDING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: a zeroed `sigaction` is a valid value of the plain C record, and a null new action makes the call a read.
+        let now = unsafe {
+            let mut now: libc::sigaction = std::mem::zeroed();
+            let status = libc::sigaction(libc::SIGSEGV, std::ptr::null(), &raw mut now);
+            assert_eq!(status, 0, "{:?}", std::io::Error::last_os_error());
+            now
+        };
+        now.sa_sigaction == fault as *const () as usize
     }
 
     /// Closes the whole pages of `tables` and installs the handler. One watch stands at a time in a process; a second waits for the first to end.
@@ -957,23 +1091,49 @@ mod watch {
             libc::sigaction(libc::SIGSEGV, &raw const action, &raw mut before)
         };
         assert_eq!(status, 0, "{:?}", std::io::Error::last_os_error());
+        let mut watch = Watch {
+            before,
+            ranges: Vec::with_capacity(RANGES),
+            _standing: standing,
+        };
+        HOLDS.with(|holds| holds.set(true));
         for (at, table) in tables.iter().enumerate() {
             let (first, end) = table.inner();
             STARTS[at].store(first, Ordering::Relaxed);
             ENDS[at].store(end, Ordering::Relaxed);
+            watch.ranges.push((first, end));
             super::protect(table, libc::PROT_NONE);
         }
-        Watch {
-            before,
-            _standing: standing,
-        }
+        watch
     }
 
     impl Watch {
-        /// Opens `tables` again, restores the handler that stood before and returns the counts.
-        pub(super) fn end(self, tables: &[&Table]) -> Faults {
-            for table in tables {
-                super::protect(table, libc::PROT_READ | libc::PROT_WRITE);
+        /// `end` samples the counters before `Watch::drop` restores table access and the previous signal action.
+        pub(super) fn end(self) -> Faults {
+            Faults {
+                reads: READS.load(Ordering::Relaxed),
+                writes: WRITES.load(Ordering::Relaxed),
+                unread: UNREAD.load(Ordering::Relaxed),
+            }
+        }
+    }
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            HOLDS.with(|holds| holds.set(false));
+            let mut failed = None;
+            for &(first, end) in &self.ranges {
+                if end == first {
+                    continue;
+                }
+                let pages = std::ptr::with_exposed_provenance_mut(first);
+                // SAFETY: the range is whole pages of a table the caller of `start` keeps mapped while the watch stands.
+                let status = unsafe {
+                    libc::mprotect(pages, end - first, libc::PROT_READ | libc::PROT_WRITE)
+                };
+                if status != 0 {
+                    failed = Some(std::io::Error::last_os_error());
+                }
             }
             for at in 0..RANGES {
                 STARTS[at].store(0, Ordering::Relaxed);
@@ -984,11 +1144,11 @@ mod watch {
             let status = unsafe {
                 libc::sigaction(libc::SIGSEGV, &raw const self.before, std::ptr::null_mut())
             };
-            assert_eq!(status, 0, "{:?}", std::io::Error::last_os_error());
-            Faults {
-                reads: READS.load(Ordering::Relaxed),
-                writes: WRITES.load(Ordering::Relaxed),
-                unread: UNREAD.load(Ordering::Relaxed),
+            if status != 0 {
+                failed = Some(std::io::Error::last_os_error());
+            }
+            if !std::thread::panicking() {
+                assert!(failed.is_none(), "{failed:?}");
             }
         }
     }
@@ -1001,7 +1161,11 @@ mod watch {
 
 #[cfg(target_arch = "aarch64")]
 mod serving {
+    use super::super::ops::JOURNALED;
+    use super::super::owner::DELTA;
     use super::*;
+    use crate::failover::records::Suffix;
+    use crate::storage::recovery::suffix::SuffixLimits;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) struct Served {
@@ -1018,13 +1182,25 @@ mod serving {
     /// The tables that hold a slot's full key and portable pair.
     const NAMING: [&str; 3] = ["keys", "deadlines", "lifetimes"];
 
-    /// Runs one population through the cell's serving paths on a span that holds part of it: a load of fills, then `requests` gets over twice the load's keys under maintenance, each miss filled, and one invalidation for each sixteen gets. With `watched`, the whole pages of the full keys and the portable pairs refuse every access from the open on, each engine call's first access to one of those pages is counted as a read or a write, and the pages close again behind the call. The clean stop behind them runs under a watch of its own. Returns the counts, the serving watch's counts with the stop's, and the watched tables' bytes.
+    #[derive(Debug)]
+    pub(super) struct Run {
+        pub(super) served: Served,
+        pub(super) serving: Option<watch::Faults>,
+        pub(super) stopping: Option<watch::Faults>,
+        pub(super) watched_bytes: usize,
+        /// The suffix log's head, durable end and bound in blocks, and its next record's sequence number.
+        pub(super) log: Option<(u64, u64, u64, u64)>,
+    }
+
+    /// The span holds only part of the key population. After the initial fills, the workload issues `requests` gets under maintenance over a key range twice the initial load, fills each miss, and invalidates once per 16 gets. With `watched`, each engine call counts its first access to each watched full-key or portable-pair page as a read or write, then restores page protection. A separate watch measures clean stop. With `journal = Some(blocks)`, the layout reserves `blocks` delta blocks, and the harness certifies the suffix log's durable prefix before each initial fill and each get.
     pub(super) fn served(
         name: &str,
         keys: u64,
         requests: u64,
         watched: bool,
-    ) -> (Served, Option<(watch::Faults, watch::Faults)>, usize) {
+        journal: Option<u64>,
+    ) -> Run {
+        DELTA.with(|delta| delta.set(journal));
         let Sized {
             classes,
             keys,
@@ -1046,6 +1222,29 @@ mod serving {
         assert_eq!(record.open, Opened::Cold, "{record:?}");
         let control = rig.control().cloned().expect("an attached disk");
         let storage = tenure.volume().storage();
+        if let Some(blocks) = journal {
+            let layout = shape.admitted().expect("an admitted layout");
+            let limits = SuffixLimits {
+                flush_ns: number("OUTSIDE_MEM_JOURNAL_FLUSH", 16),
+                queue_blocks: 8,
+                oldest_ns: 1 << 40,
+                uncertified: 64,
+            };
+            let opened = storage.with_suffix_attached(|log, attached| {
+                let (shard, session) = attached.expect("an attached tenure");
+                let own = Suffix {
+                    session,
+                    start: 0,
+                    certified: 0,
+                    end: blocks,
+                };
+                let identity = (crate::storage::Crc32c::detect(), shard);
+                log.open(identity, (limits, &layout), own, 0)
+            });
+            assert_eq!(opened.ok(), Some(true), "the suffix log opens");
+            JOURNALED.with(|journaled| journaled.set(true));
+            TURN.with(|turn| turn.set(Some(0)));
+        }
         let listed = tables(storage);
         let naming: Vec<&Table> = (listed.iter())
             .filter(|table| NAMING.contains(&table.name) && table.pages() > 0)
@@ -1099,7 +1298,28 @@ mod serving {
         }
         served.reads = control.accepted(crate::storage::Operation::Read);
         served.writes = control.accepted(crate::storage::Operation::Write);
-        let serving = watch.map(|watch| watch.end(&naming));
+        let serving = watch.map(watch::Watch::end);
+        let watched_bytes = naming.iter().map(|table| table.len).sum();
+        let reset = || {
+            HEADROOM.with(|headroom| headroom.set(None));
+            BUDGET.with(|budget| budget.set(None));
+            GUARD.with(|guard| guard.set(None));
+        };
+        if journal.is_some() {
+            let log =
+                storage.with_suffix(|log| (log.head(), log.durable(), log.bound(), log.next_seq()));
+            JOURNALED.with(|journaled| journaled.set(false));
+            TURN.with(|turn| turn.set(None));
+            DELTA.with(|delta| delta.set(None));
+            reset();
+            return Run {
+                served,
+                serving,
+                stopping: None,
+                watched_bytes,
+                log: log.ok(),
+            };
+        }
         let watch = watched.then(|| watch::start(&naming));
         let mut stepped = || {
             watch::close();
@@ -1107,52 +1327,113 @@ mod serving {
         };
         super::super::owner::clean_stop(&mut rig, tenure, &mut stepped)
             .unwrap_or_else(|cut| panic!("{}", cut.what));
-        let stopping = watch.map(|watch| watch.end(&naming));
-        HEADROOM.with(|headroom| headroom.set(None));
-        BUDGET.with(|budget| budget.set(None));
-        GUARD.with(|guard| guard.set(None));
-        (
+        let stopping = watch.map(watch::Watch::end);
+        reset();
+        Run {
             served,
-            serving.zip(stopping),
-            naming.iter().map(|table| table.len).sum(),
-        )
+            serving,
+            stopping,
+            watched_bytes,
+            log: None,
+        }
     }
 
     /// A watch over a planted table counts a read of a closed page as a read, a write as a write, and nothing for a second access to a page the same call opened.
     #[test]
     fn outside_probe_a_watch_counts_a_read_and_a_write_of_a_closed_page() {
-        let mut bytes = vec![0u8; 9 * PAGE];
-        let start = bytes.as_ptr().addr().next_multiple_of(PAGE);
-        let skew = start - bytes.as_ptr().addr();
-        let table = Table {
-            name: "planted",
-            start,
-            len: 8 * PAGE,
-        };
+        let plot = Plot::new(8);
+        let table = plot.table("planted", 0, 8);
         let watch = watch::start(&[&table]);
-        let mut sum = u64::from(std::hint::black_box(bytes[skew + 3 * PAGE]));
-        bytes[skew + 5 * PAGE] = 7;
-        sum += u64::from(std::hint::black_box(bytes[skew + 5 * PAGE]));
+        let mut sum = u64::from(plot.peek(3 * PAGE));
+        plot.poke(5 * PAGE, 7);
+        sum += u64::from(plot.peek(5 * PAGE));
         watch::close();
-        sum += u64::from(std::hint::black_box(bytes[skew + 5 * PAGE + 1]));
-        let faults = watch.end(&[&table]);
+        sum += u64::from(plot.peek(5 * PAGE + 1));
+        let faults = watch.end();
         assert_eq!(sum, 7);
         assert_eq!((faults.reads, faults.writes, faults.unread), (2, 1, 0));
+    }
+
+    /// Only the watch holder's `watch::close()` reprotects the page it opened. The holder's next read then faults again. `watch.end()` restores write access to every table page.
+    #[test]
+    fn outside_probe_a_closing_call_on_a_thread_that_holds_no_watch_closes_no_page_of_a_standing_one()
+     {
+        let plot = Plot::new(8);
+        let table = plot.table("planted", 0, 8);
+        let watch = watch::start(&[&table]);
+        let mut sum = u64::from(plot.peek(3 * PAGE));
+        std::thread::scope(|scope| {
+            let other = scope.spawn(watch::close);
+            other.join().expect("the other thread's call returns");
+        });
+        sum += u64::from(plot.peek(3 * PAGE + 1));
+        watch::close();
+        sum += u64::from(plot.peek(3 * PAGE + 2));
+        let faults = watch.end();
+        assert_eq!(sum, 0);
+        assert_eq!((faults.reads, faults.writes, faults.unread), (2, 0, 0));
+        assert!((0..8).all(|page| plot.writable(page)));
+    }
+
+    /// Dropping the watch during unwinding restores the prior signal action and write access to every table page. A new watch on the same table counts one read fault on the previously opened page and one write fault after `watch::close()`.
+    #[test]
+    fn outside_probe_a_watch_that_a_panic_ends_opens_its_pages_and_restores_the_signal_action() {
+        let plot = Plot::new(8);
+        let table = plot.table("planted", 0, 8);
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _watch = watch::start(&[&table]);
+            let _ = plot.peek(2 * PAGE);
+            std::panic::resume_unwind(Box::new("planted"));
+        }));
+        assert!(ended.is_err());
+        assert!((0..8).all(|page| plot.writable(page)));
+        assert!(!watch::left_installed());
+        let watch = watch::start(&[&table]);
+        assert!(!plot.writable(2));
+        let _ = plot.peek(2 * PAGE);
+        watch::close();
+        plot.poke(2 * PAGE, 1);
+        let faults = watch.end();
+        assert_eq!((faults.reads, faults.writes, faults.unread), (1, 1, 0));
     }
 
     /// Over a load, gets with each miss filled, evictions and invalidations, no engine call's first access to a page of the full keys or the portable pairs is a read, and the counts equal those of the same run with no watch. The clean stop behind them reads those pages.
     #[test]
     fn outside_probe_the_serving_paths_write_the_full_key_and_the_portable_pair_and_do_not_read_them()
      {
-        let (open, ..) = served("one", 40_000, 60_000, false);
-        let (watched, faults, bytes) = served("one", 40_000, 60_000, true);
-        let (faults, stopping) = faults.expect("a watch");
-        assert_eq!(open, watched);
+        let open = served("one", 40_000, 60_000, false, None);
+        let watched = served("one", 40_000, 60_000, true, None);
+        let faults = watched.serving.expect("a serving watch");
+        let stopping = watched.stopping.expect("a stopping watch");
+        let (open, bytes) = (open.served, watched.watched_bytes);
+        assert_eq!(open, watched.served);
         assert!(open.hits > 10_000 && open.evicted > 1_000, "{open:?}");
         assert!(bytes >= 44 * 40_000, "{bytes}");
         assert_eq!((faults.reads, faults.unread), (0, 0), "{faults:?}");
         assert!(faults.writes > open.fills, "{faults:?}");
         assert!(stopping.reads > 0 && stopping.unread == 0, "{stopping:?}");
+    }
+
+    /// With suffix logging enabled, the watched and unwatched runs report identical `Served` counters and log record counts.
+    #[test]
+    fn outside_probe_with_the_suffix_log_recording_a_removal_reads_the_full_key() {
+        let open = served("one", 80_000, 80_000, false, Some(1 << 17));
+        let watched = served("one", 80_000, 80_000, true, Some(1 << 17));
+        let faults = watched.serving.expect("a serving watch");
+        assert_eq!(open.served, watched.served);
+        let (_, _, _, records) = watched.log.expect("the suffix log's state");
+        assert_eq!(open.log.map(|log| log.3), Some(records));
+        let served = watched.served;
+        let removes = records - (80_000 * 75 / 100 * 9 / 10 + served.fills);
+        assert!(
+            served.evicted > 1_000 && removes >= served.evicted,
+            "{removes} {served:?}"
+        );
+        assert!(
+            faults.reads.abs_diff(removes) <= removes / 16,
+            "{removes} {faults:?}"
+        );
+        assert_eq!(faults.unread, 0, "{faults:?}");
     }
 
     #[test]
@@ -1163,10 +1444,18 @@ mod serving {
         }
         let name = std::env::var("OUTSIDE_MEM_CLASSES").unwrap_or_else(|_| "one".to_owned());
         let requests = number("OUTSIDE_MEM_SERVED_REQUESTS", 1_000_000);
+        let blocks = number("OUTSIDE_MEM_JOURNAL_BLOCKS", 0);
+        let journal = (blocks > 0).then_some(blocks);
         for watched in [false, true, false, true] {
-            let (served, faults, bytes) = served(&name, keys, requests, watched);
+            let Run {
+                served,
+                serving,
+                stopping,
+                watched_bytes,
+                log,
+            } = served(&name, keys, requests, watched, journal);
             println!(
-                "MEMSERVED keys={keys} classes={name} requests={requests} watched={watched} watched_bytes={bytes} {served:?} {faults:?}"
+                "MEMSERVED keys={keys} classes={name} requests={requests} watched={watched} journal={journal:?} watched_bytes={watched_bytes} {served:?} serving={serving:?} stopping={stopping:?} log={log:?}"
             );
         }
     }
