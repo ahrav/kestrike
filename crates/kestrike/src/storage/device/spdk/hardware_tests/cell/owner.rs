@@ -47,6 +47,8 @@ thread_local! {
     pub(super) static ENTRIES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// `SHARE` sets a plan's recovery I/O share as its bytes, its interval in ticks and its owners; `None` keeps the fixture's share.
     pub(super) static SHARE: std::cell::Cell<Option<(u64, u64, u32)>> = const { std::cell::Cell::new(None) };
+    /// `FREE_SLOTS` sets the free slots a plan's headroom watermark keeps; `None` keeps one, the soak's count.
+    pub(super) static FREE_SLOTS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// Sets the headroom watermark by the soak's rule: the structural floor of `promises` fills under a retired allowance of `allowance` charges of the largest object, with one free slot kept. The soak takes one promise and one charge.
@@ -58,7 +60,7 @@ fn watermarked(
     let bare = config.validate().map_err(refused)?;
     let marks = crate::storage::VolumeWatermarks {
         low_units: bare.placeable_ceiling(),
-        min_free_slots: 1,
+        min_free_slots: FREE_SLOTS.with(std::cell::Cell::get).unwrap_or(1),
         retired_units: bare.largest_geometry().total_units() * allowance,
     };
     config.volume.maintenance = Some(marks);

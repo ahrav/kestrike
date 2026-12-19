@@ -2341,7 +2341,10 @@ fn replay_shape(bytes: u64, cap: u64) -> (Vec<Class>, Shape) {
         .collect();
     let shape = Shape {
         bytes,
-        keys: bytes / unit / 2 + 256,
+        keys: match setting("OUTSIDE_RS_SLOTS", 0u64) {
+            0 => bytes / unit / 2 + 256,
+            slots => slots - 1,
+        },
         classes: set.clone(),
         concurrency: 8,
         record: (!COMPOSED.with(std::cell::Cell::get))

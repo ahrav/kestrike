@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use super::ops::{Class, HOLD_FAILED, JOURNALED, Local, Op, Ops, Outcome, REFUSAL, Request};
 use super::outside_probe_tests::{Draws, SEED, asked, classes};
-use super::owner::{DELTA, HEADROOM, Shape, Storages, open};
+use super::owner::{DELTA, FREE_SLOTS, HEADROOM, Shape, Storages, open};
 use super::owner_tests::Scratch;
 use super::shape::Record;
 use super::sim::Sim;
@@ -701,7 +701,7 @@ impl Run<'_> {
             window.blocked,
         );
         println!(
-            "FULL {name} ledger resident={:.2} waste={:.2} free={:.2} retired={:.2} reserved={:.2} slots_resident={} index_drops={} domain free_units={} placeable_units={} longest_run={} members={} in_flight_units={} retired_units={} low_units={}",
+            "FULL {name} ledger resident={:.2} waste={:.2} free={:.2} retired={:.2} reserved={:.2} slots_resident={} index_drops={} domain free_units={} placeable_units={} longest_run={} members={} in_flight_units={} retired_units={} low_units={} free_slots={} in_flight={} min_free_slots={}",
             share(ledger.raw.resident),
             share(ledger.raw.waste),
             share(ledger.raw.free),
@@ -716,6 +716,9 @@ impl Run<'_> {
             domain.in_flight_units,
             domain.retired_units,
             domain.low_units,
+            domain.free_slots,
+            domain.in_flight,
+            domain.min_free_slots,
         );
         println!(
             "FULL {name} writes={} adjacent_share={:.4} backward_share={:.4} within_1mib_share={:.4} distance_p50={} distance_p90={} distance_mean_of_payload={:.5} write_commands={:?} read_commands={:?} maintain_calls_per_fill={:.2} maintain_us_per_fill={:.2} maintain_refused={}",
@@ -814,6 +817,8 @@ impl Run<'_> {
             most_tries: window.most_tries,
             failed: window.failed,
             unwritten: window.unwritten.iter().sum(),
+            residents: ledger.slots.resident as u64,
+            free_share: share(ledger.raw.free) / 100.0,
         }
     }
 }
@@ -843,6 +848,24 @@ struct Reading {
     failed: u64,
     /// `unwritten` counts the window's fills that ended in a failed device write.
     unwritten: u64,
+    /// `residents` counts occupied slots at the window's end.
+    residents: u64,
+    /// `free_share` is the free fraction of the payload at the window's end.
+    free_share: f64,
+}
+
+/// The plan counts `units` payload units per object slot, and its watermark keeps `free` slots. A positive `exact` sets the slot count; a positive `keys` sets the key universe.
+#[derive(Debug, Clone, Copy)]
+struct Slots {
+    units: u64,
+    free: usize,
+    exact: u64,
+    keys: u64,
+}
+
+thread_local! {
+    /// A `SLOTS` value overrides all four `OUTSIDE_FULL_*` slot and key settings for runs on the calling thread.
+    static SLOTS: std::cell::Cell<Option<Slots>> = const { std::cell::Cell::new(None) };
 }
 
 struct Settings {
@@ -1265,9 +1288,20 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
     });
     let bytes = (mib << 20) + region;
     DELTA.with(|delta| delta.set(journal.map(|journal| journal.blocks)));
+    let slots = SLOTS.with(std::cell::Cell::get).unwrap_or_else(|| Slots {
+        units: setting("OUTSIDE_FULL_SLOT_UNITS", 6),
+        free: setting("OUTSIDE_FULL_FREE_SLOTS", 1),
+        exact: setting("OUTSIDE_FULL_SLOTS", 0),
+        keys: setting("OUTSIDE_FULL_KEYS", 0),
+    });
+    let (slot_units, free_slots) = (slots.units, slots.free);
+    FREE_SLOTS.with(|free| free.set(Some(free_slots)));
     let shape = Shape {
         bytes,
-        keys: (mib << 20) / IO_UNIT as u64 / 6,
+        keys: match slots.exact {
+            0 => (mib << 20) / IO_UNIT as u64 / slot_units,
+            exact => exact - 1,
+        },
         classes: classes.clone(),
         // The shape's concurrency sets the executor's fill records and lease credits, which a kept reservation holds.
         concurrency: setting("OUTSIDE_FULL_CONCURRENCY", 8),
@@ -1279,10 +1313,14 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         .payload(&shape.layout().expect("a layout"))
         .expect("a payload") as u64;
     let fit = payload / mean;
-    let universe = ((fit as f64 * spread) as u64).next_multiple_of(classes.len() as u64);
+    let universe = match slots.keys {
+        0 => (fit as f64 * spread) as u64,
+        keys => keys,
+    }
+    .next_multiple_of(classes.len() as u64);
     let law = (exponent > 0.0).then_some(exponent);
     let name = format!(
-        "mib={mib} law={} universe={universe} shape={} classes={set} seed={seed} promises={promises} allowance={allowance} flight={flight} admit={admit:?} drift={drift} once={once} journal={}",
+        "mib={mib} law={} universe={universe} shape={} classes={set} seed={seed} promises={promises} allowance={allowance} flight={flight} admit={admit:?} drift={drift} once={once} slot_units={slot_units} free_slots={free_slots} journal={}",
         law.map_or("uniform".to_owned(), |exponent| format!("zipf{exponent}")),
         if wide { "buf256k" } else { "cell" },
         journal.map_or("none".to_owned(), |journal| format!(
@@ -1777,7 +1815,103 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
     UNWRITABLE.with(|unwritable| *unwritable.borrow_mut() = Default::default());
     HOLD_FAILED.with(|hold| hold.set(false));
     HEADROOM.with(|headroom| headroom.set(None));
+    FREE_SLOTS.with(|free| free.set(None));
     DELTA.with(|delta| delta.set(None));
     JOURNALED.with(|journaled| journaled.set(false));
     readings
+}
+
+/// Runs a journaled pool of 256 MiB under the cell's composition with eight requests in flight and a flush interval of sixteen turns, on a plan of `units` payload units per slot whose watermark keeps `free` slots, and returns the fills per sealed delta block over the windows from two payloads of published bytes on.
+fn packed(units: u64, free: usize) -> f64 {
+    let mut settings = journaled(2.5, 4, 1 << 16);
+    settings.wide = false;
+    settings.flight = 8;
+    if let Some(journal) = settings.journal.as_mut() {
+        journal.flush = 16;
+    }
+    SLOTS.with(|slots| {
+        slots.set(Some(Slots {
+            units,
+            free,
+            exact: 0,
+            keys: 0,
+        }))
+    });
+    let readings = full_pool(settings);
+    SLOTS.with(|slots| slots.set(None));
+    assert!(readings.iter().all(|reading| !reading.exhausted));
+    let (fills, _, sealed) = full(&readings);
+    fills as f64 / sealed as f64
+}
+
+/// With the suffix log open and a flush interval of sixteen turns, a pool whose slots bind before its units seals one delta block for each fill while its watermark keeps one free slot: the evicted slot returns once its REMOVE block is persisted, and the watermark counts it as headroom until then. A pool whose units bind first carries five fills or more per block under the same watermark, and so does the slot-bound pool once its watermark keeps 64 free slots.
+#[test]
+fn outside_probe_a_slot_bound_journaled_pool_seals_a_block_for_each_fill_while_it_keeps_one_free_slot()
+ {
+    let unit_bound = packed(6, 1);
+    let slot_bound = packed(34, 1);
+    let kept = packed(34, 64);
+    assert!(unit_bound >= 5.0, "{unit_bound}");
+    assert!((0.95..=1.05).contains(&slot_bound), "{slot_bound}");
+    assert!(kept >= 5.0, "{kept}");
+}
+
+/// Runs 200,000 requests of a power law of 0.9 over 7,600 keys with no log on a pool of `mib` MiB under the cell's composition, on a plan of `exact` slots, or of six payload units per slot when `exact` is zero. Returns the second half's hit share and refused fills, then the last window's residents and free share of the payload.
+fn ranked(mib: u64, exact: u64) -> (f64, u64, u64, f64) {
+    SLOTS.with(|slots| {
+        slots.set(Some(Slots {
+            units: 6,
+            free: 1,
+            exact,
+            keys: 7_600,
+        }))
+    });
+    let readings = full_pool(Settings {
+        mib,
+        payloads: 0.0,
+        spread: 2.0,
+        exponent: 0.9,
+        wide: false,
+        waits: 64,
+        settle: 0,
+        trace: String::new(),
+        seed: SEED,
+        set: "four".to_owned(),
+        promises: 1,
+        allowance: 4,
+        flight: 1,
+        journal: None,
+        admission: Admission {
+            requests: 200_000,
+            window: 50_000,
+            ..Admission::default()
+        },
+    });
+    SLOTS.with(|slots| slots.set(None));
+    let half = readings.get(2..).expect("four windows");
+    let sum = |count: fn(&Reading) -> u64| half.iter().map(count).sum::<u64>();
+    let last = half.last().expect("a last window");
+    (
+        sum(|reading| reading.hits) as f64 / sum(|reading| reading.requests) as f64,
+        sum(|reading| reading.refused),
+        last.residents,
+        last.free_share,
+    )
+}
+
+/// With no log, a pool of 256 MiB whose plan holds as many slots as a full pool of 128 MiB holds residents refuses no fill, leaves over four tenths of its payload free, and hits within 0.01 of the smaller pool's share of the same requests.
+#[test]
+fn outside_probe_a_slot_bound_pool_with_no_log_hits_as_a_unit_bound_pool_of_its_residents_does() {
+    let (unit_hits, _, residents, unit_free) = ranked(128, 0);
+    let (slot_hits, refused, held, slot_free) = ranked(256, residents + 1);
+    assert!(held.abs_diff(residents) <= 1, "{held} of {residents}");
+    assert_eq!(refused, 0);
+    assert!(
+        unit_free < 0.05 && slot_free > 0.4,
+        "{unit_free} {slot_free}"
+    );
+    assert!(
+        (slot_hits - unit_hits).abs() < 0.01,
+        "{slot_hits} {unit_hits}"
+    );
 }
