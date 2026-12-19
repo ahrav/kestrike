@@ -467,8 +467,8 @@ fn harness(passed: &str, failed: &str, message: &str) -> String {
 /// report that test, and no other, as failed. The reproducer's exit states a failed attempt by
 /// the failed count of the one summary line. A harness of the target's own that ran the
 /// selected test, which passed, beside another that failed with the row's text leaves that
-/// text in the attempt's output, where the search for a rejection's line finds it; the attempt
-/// is refused ahead of that search, with the selected test and what the output reports. So are
+/// text in the attempt's output, under the other test's header; the attempt
+/// is refused ahead of the search for a rejection's line, with the selected test and what the output reports, and the search alone refuses that line as one outside the selected test's block. So are
 /// an attempt in which the selected test failed beside another, one whose output reports no
 /// test as failed, one that reports the selected test as passed and as failed, one of more
 /// lines than the arm reads as outcomes, and one that holds the mark of a killed run. An
@@ -497,11 +497,11 @@ fn a_failed_attempt_is_the_selected_test_s_only_where_that_test_alone_failed() {
         refused,
         "the rerun of unit::one ended as a failed attempt whose output reports unit::other as failed and unit::one as passed: the selected test is not the one test that failed, so the failure is not shown to be its own"
     );
-    let found = searched(&artifacts, &tree, test, expect).expect("both streams read");
-    assert_eq!(
-        found.as_deref(),
-        Some(line),
-        "the search alone takes the other test's line for a rejection"
+    let alone = searched(&artifacts, &tree, test, expect).expect_err("no block of the test");
+    let alone = alone.reason().to_string();
+    assert!(
+        alone.contains("outside that test's own block"),
+        "the search alone finds the other test's line outside the selected test's block: {alone}"
     );
     let both = failure(test, line) + &failure(other, line);
     let unshown = "the selected test is not the one test that failed";
@@ -576,6 +576,175 @@ fn a_failed_attempt_is_judged_and_searched_on_one_read_of_its_output() {
     let refused = failed(&again, test).expect_err("another test failed in the planted output");
     let reason = refused.reason().to_string();
     assert!(reason.contains("reports unit::other as failed"), "{reason}");
+}
+
+/// The rejection is the row's own check's: the search for the row's text reads the lines of
+/// the parser of test outcomes, by which the attempt's one failure was judged, and knows
+/// another test's lines by that parser's rules. A line that the harness prints around a
+/// failure, behind each line break of the parser's that is no line feed, is a line of its own
+/// and no part of the test's line ahead of it. In an attempt that reports a second test, the
+/// line by which the output reports that test as passed holds no rejection in any form the
+/// parser takes: behind such a line break, behind white space, with a note of a documentation
+/// test ahead of its verdict, and as the line that starts the test with its verdict on the
+/// next line. The standard error is held to the bound of lines by the same line breaks.
+#[test]
+fn the_search_reads_the_lines_and_the_outcomes_of_the_parser_that_judged_the_attempt() {
+    let scratch = Directory::new("row-parting");
+    let [artifacts, tree] = ["artifacts", "tree"].map(|name| scratch.0.join(name));
+    let run = artifacts.join("row-1-row");
+    fs::create_dir_all(&run).expect("the run directory is made");
+    let [stdout, stderr] = STREAMS.map(|stream| run.join(format!("attempt-1.{stream}")));
+    fs::write(&stderr, "").expect("the standard error is written");
+    let (test, other) = ("unit::one", "unit::other");
+    let judged = |output: &str, expect: &str| {
+        fs::write(&stdout, output).expect("the standard output is written");
+        let read = Attempt::read(&artifacts).expect("the attempt reads");
+        failed(&read, test).expect("the selected test alone failed");
+        let found = stored(&read, &tree, test, expect);
+        found.map_err(|refused| refused.reason().to_string())
+    };
+    let breaks = [
+        "\r", "\r\n", "\u{b}", "\u{c}", "\u{1c}", "\u{1d}", "\u{1e}", "\u{85}", "\u{2028}",
+        "\u{2029}",
+    ];
+    for parted in breaks {
+        let note = format!("another step{parted}note: run with the counter moved by 2");
+        assert_eq!(
+            judged(&failure(test, &note), "moved by 2"),
+            Ok(None),
+            "the harness's line behind {parted:?}"
+        );
+        let own = format!("the counter moved by 2{parted}note: run with another setting");
+        assert_eq!(
+            judged(&failure(test, &own), "moved by 2")
+                .as_ref()
+                .map(Option::as_deref),
+            Ok(Some("the counter moved by 2")),
+            "the test's own line ahead of {parted:?}"
+        );
+    }
+    let reported = [
+        "test unit::other ... ok".to_owned(),
+        " test unit::other ... ok".to_owned(),
+        "\u{a0}test unit::other ... ok\t".to_owned(),
+        "test unit::other ...\nok".to_owned(),
+        "test unit::other ... \n  ok  ".to_owned(),
+        "test unit::other - should panic ... ok".to_owned(),
+        "test unit::other - compile fail ... ok".to_owned(),
+        "test unit::other - compile ... ok".to_owned(),
+        "test unit::other ... ignored, a reason".to_owned(),
+    ];
+    let behind = breaks.iter().skip(2);
+    let behind = behind.map(|parted| format!("running 2 tests{parted}test unit::other ... ok"));
+    for lines in reported.into_iter().chain(behind) {
+        let output = format!(
+            "\nrunning 2 tests\n{lines}\ntest {test} ... FAILED\n\nfailures:\n    {test}\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n"
+        );
+        let refused = judged(&output, other).expect_err("the text stands in another test's line");
+        assert!(
+            refused.contains("outside that test's own block"),
+            "{lines:?}: {refused}"
+        );
+    }
+    let most = LINE_BOUNDS.0;
+    fs::write(&stderr, "\u{b}".repeat(most + 1)).expect("the standard error is written");
+    let refused = judged(&failure(test, "another text"), "moved by 2");
+    let refused = refused.expect_err("a standard error of more lines than the arm reads");
+    assert!(
+        refused.ends_with(&format!("it holds more than {most} lines")),
+        "{refused}"
+    );
+}
+
+/// The rejection is the row's own check's: where a failed attempt reports a second test, the
+/// row's text counts only inside the one block that the header of the selected test's
+/// captured output opens, up to the header of another reported test. A line under no such
+/// header is one that either test can have printed: on the standard output of a harness that
+/// captures nothing, where the test that passed printed it, and on the standard error. A
+/// stream that holds that header twice shows no one block, as where the test that passed
+/// printed the header's own words ahead of the row's text, and a line behind the header of
+/// the other test's captured output is that test's. Each ends the search as a refusal that
+/// names the selected test and says that the text stands outside its block. The same lines
+/// in an attempt that reports the selected test alone are its own, under no header as well.
+#[test]
+fn a_text_outside_the_one_block_of_the_selected_test_is_no_rejection_beside_a_second_test() {
+    let scratch = Directory::new("row-block");
+    let [artifacts, tree] = ["artifacts", "tree"].map(|name| scratch.0.join(name));
+    let run = artifacts.join("row-1-row");
+    fs::create_dir_all(&run).expect("the run directory is made");
+    let [stdout, stderr] = STREAMS.map(|stream| run.join(format!("attempt-1.{stream}")));
+    let (test, other, expect) = ("unit::one", "unit::other", "moved by 2");
+    let line = "the counter moved by 2";
+    let judged = |output: &str, errors: &str| {
+        fs::write(&stdout, output).expect("the standard output is written");
+        fs::write(&stderr, errors).expect("the standard error is written");
+        let read = Attempt::read(&artifacts).expect("the attempt reads");
+        failed(&read, test).expect("the selected test alone failed");
+        let found = stored(&read, &tree, test, expect);
+        found.map_err(|refused| refused.reason().to_string())
+    };
+    let outcomes = |ran: &str, before: &str| {
+        let passed = if ran.is_empty() { 0 } else { 1 };
+        format!(
+            "\nrunning {} tests\n{before}{ran}test {test} ... FAILED\n\nfailures:\n    {test}\n\ntest result: FAILED. {passed} passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n",
+            passed + 1
+        )
+    };
+    let second = format!("test {other} ... ok\n");
+    let printed = format!("{line}\n");
+    let outside = |stream: &str| {
+        format!(
+            "the row's expected text stands in the {stream} of the rerun of unit::one outside that test's own block, the lines behind the one header of its captured output, in an attempt that reports unit::other beside it: it is not shown to be the selected test's own"
+        )
+    };
+    assert_eq!(
+        judged(&outcomes(&second, &printed), "another text\n"),
+        Err(outside("stdout")),
+        "a line of the standard output under no header, beside a second test"
+    );
+    assert_eq!(
+        judged(&outcomes(&second, ""), &printed),
+        Err(outside("stderr")),
+        "a line of the standard error, beside a second test"
+    );
+    for (errors, stream) in [
+        ("", "standard output"),
+        (printed.as_str(), "standard error"),
+    ] {
+        let before = if errors.is_empty() {
+            printed.as_str()
+        } else {
+            ""
+        };
+        assert_eq!(
+            judged(&outcomes("", before), errors),
+            Ok(Some(line.to_owned())),
+            "a line of the {stream} under no header, of the selected test alone"
+        );
+    }
+    let captured = harness(other, test, "the counter stood still");
+    let shown = format!("successes:\n\n---- {other} stdout ----\n{line}\n\n");
+    let forged =
+        format!("successes:\n\n---- {other} stdout ----\n---- {test} stdout ----\n{line}\n\n");
+    for (ahead, what) in [
+        (
+            &shown,
+            "a line behind the header of the other test's captured output",
+        ),
+        (
+            &forged,
+            "a line behind a second header of the selected test's captured output",
+        ),
+    ] {
+        let output = captured.replacen("\nfailures:\n", &format!("\n{ahead}failures:\n"), 1);
+        assert_eq!(judged(&output, ""), Err(outside("stdout")), "{what}");
+    }
+    let own = harness(other, test, line);
+    assert_eq!(
+        judged(&own, ""),
+        Ok(Some(line.to_owned())),
+        "a line inside the one block of the selected test"
+    );
 }
 
 /// A failed attempt's streams are read through the verifier's bounded reader, by their names

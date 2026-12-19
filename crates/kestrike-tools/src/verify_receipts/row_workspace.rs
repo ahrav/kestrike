@@ -11,9 +11,18 @@
 //! lists the test under. A mutant run ends as a mismatch only at a selected test
 //! that the reproducer reports as failed, that the attempt's own outcome lines report as the
 //! one test that failed, and whose stored output holds the row's expected text
-//! outside the lines the test harness prints around a failure.
+//! outside the lines the test harness prints around a failure and, where the attempt reports
+//! a second test, inside the one block that the header of the selected test's captured output
+//! opens. A mismatch's detail, which its receipt's key holds, is the test's id and the row's
+//! expected text, and the test's line that holds the text stands in the report beside it.
 //!
-//! Limits: the image that runs `row` derives the workspace lane's receipt from the run's
+//! Limits: the arm gives its Cargo the workflow's toolchain as `RUSTUP_TOOLCHAIN`, by
+//! [`built`], which a Cargo that rustup starts reads and no other. For a caller whose `cargo`
+//! on the search path is no rustup proxy, a rerun builds with that Cargo, and the reading of
+//! the judged commit's targets for a selection of exact tests asks it, whatever the workflow
+//! pins: the arm binds no executable.
+//!
+//! The image that runs `row` derives the workspace lane's receipt from the run's
 //! evidence by the code compiled into it, the verifier's derivation and the selection judge,
 //! over the judged commit's inventory, registry and catalog. A row is judged at a commit
 //! whose sources of that derivation are the image's: the tools crate's sources under
@@ -41,17 +50,17 @@ use super::pointer::WORKSPACE;
 use super::pointer_links::{Selection, record, texts};
 use super::row::{Arm, LOCK, Run, Verdict};
 use super::row_copy::Scratch;
-use super::row_receipt::{Outcome, refusal};
+use super::row_receipt::{Outcome, absolute, refusal};
 use crate::environ::{self, Environ};
 use crate::json::{self, Text, Value};
 use crate::plants::LOCKFILE_PATH;
 use crate::process::{self, INTERRUPT, Leader};
 use crate::red_green::evidence::STREAMS;
-use crate::red_green::expected::{heads, opening, unframed};
+use crate::red_green::expected::{heads, unframed};
 use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG};
-use crate::selector::{self, Summary, parse_summaries};
+use crate::selector::{self, Line, Summary, parse_summaries};
 use crate::test_run::{Stop, Supervised, supervised};
-use crate::text::newlines;
+use crate::text::strip_str;
 use crate::tools::cargo_config::{LIMIT, merged};
 use crate::tools::weaken_orderings::{TERM, scalars};
 
@@ -131,7 +140,7 @@ const PROFILE: [(&str, &str); 3] = [
 /// below it.
 const STREAM_LIMIT: u64 = 16 << 20;
 /// The most lines of one stream that the arm hands to the reader of an expected failure text,
-/// which holds a text for each line, and the most bytes of the line that a detail takes from
+/// which holds a text for each line, and the most bytes of the line that a report takes from
 /// the stream.
 const LINE_BOUNDS: (usize, usize) = (200_000, 4_096);
 /// The target by which the reproducer takes a package's library, and the one kind of a Cargo
@@ -380,26 +389,35 @@ fn run_directory(artifacts: &Path) -> Result<OsString, Fault> {
 /// `stream` is the text of the stream `stream` of the one attempt in the run directory `run`
 /// under `artifacts`, read as the reproducer's own reader takes it, by the stream's name,
 /// through the verifier's bounded reader, by its name below `artifacts` with no link followed,
-/// the run directory's own name among the names that are no link. Each line break of the text
-/// is one line feed, by [`newlines`]: a carriage return with its line feed and a lone carriage
-/// return alike. [`failed`] reads its outcome lines and [`stored`] searches the test's own
-/// lines in this one parting, and of one read of the standard output, by [`Attempt::read`], so a line of the harness is the same line to both.
+/// the run directory's own name among the names that are no link. The text is parted once, as
+/// the parser of test outcomes parts a run, by [`Text::line_ranges`]: each line of that
+/// parser, with one line feed behind it, so that a line feed is the text's one line break. A
+/// carriage return, with its line feed or alone, a vertical tab, a form feed, a next-line
+/// character and each separator at which that parser ends a line are line breaks alike.
+/// [`failed`] reads its outcome lines and [`stored`] searches the test's own lines in this
+/// one parting, and of one read of the standard output, by [`Attempt::read`], so a line of
+/// the harness is the same line to both; the standard error is parted and bounded alike.
 ///
 /// # Errors
 ///
 /// The stream is no regular file, stands behind a link, or holds more than [`STREAM_LIMIT`]
-/// bytes or, in that parting, more lines than the first of [`LINE_BOUNDS`]: such a stream is no output the arm
-/// reads, and the run leaves no receipt.
+/// bytes or, by that parser's line breaks, more lines than the first of [`LINE_BOUNDS`]: such
+/// a stream is no output the arm reads, and the run leaves no receipt.
 fn stream(artifacts: &Path, run: &OsStr, stream: &str) -> Result<String, Fault> {
     let name = Path::new(run).join(format!("attempt-1.{stream}"));
     let output = read_once(artifacts, &name, STREAM_LIMIT)?;
-    let output = newlines(String::from_utf8_lossy(&output).into_owned());
+    let output = Text::from(String::from_utf8_lossy(&output).into_owned());
     let most = LINE_BOUNDS.0;
-    if output.bytes().filter(|byte| *byte == b'\n').count() > most {
+    if output.line_ranges().count() > most {
         let name = name.display();
         return Err(refusal(format!("{name}: it holds more than {most} lines")));
     }
-    Ok(output)
+    let mut parted = String::with_capacity(output.as_bytes().len() + 1);
+    for line in output.line_ranges() {
+        parted.push_str(&String::from_utf8_lossy(&output.as_bytes()[line]));
+        parted.push('\n');
+    }
+    Ok(parted)
 }
 
 /// The one attempt of a rerun as the arm reads it: the artifacts directory, the name of its
@@ -439,12 +457,12 @@ impl<'a> Attempt<'a> {
 /// attempt alone. A target with a harness of its own can run another test beside the selected
 /// one, so its failed attempt is the selected test's failure only where the outcomes say so.
 /// The names and the count are two readings of one output, which can disagree: a count of two
-/// beside one name leaves a failure that no line names.
+/// beside one name leaves a failure that no line names. The output is within the arm's bound
+/// of lines by that parser's line breaks, which [`stream`] holds it to.
 ///
 /// # Errors
 ///
-/// An output of more lines than the first
-/// of [`LINE_BOUNDS`] by the parser's own line breaks, or one that the parser refuses; and an
+/// An output that the parser refuses; and an
 /// output that reports another test as failed, or `test` as failed not once, as passed or as
 /// ignored, or
 /// that holds another count of summary lines than one or another failed count than one. The
@@ -452,12 +470,6 @@ impl<'a> Attempt<'a> {
 /// receipt.
 fn failed(attempt: &Attempt<'_>, test: &str) -> Result<(), Fault> {
     let output = Text::from(attempt.output.as_str());
-    let most = LINE_BOUNDS.0;
-    if output.line_ranges().count() > most {
-        return Err(refusal(format!(
-            "the output of the rerun of {test} holds more than {most} lines, which the arm does not read as test outcomes"
-        )));
-    }
     let unparsed = |error: selector::Error| {
         refusal(format!(
             "the rerun of {test} ended as a failed attempt whose output does not read as test outcomes: {error}"
@@ -513,24 +525,52 @@ fn beside(output: &str, test: &str) -> Vec<String> {
 }
 
 /// `own` is `output`, a stream of an attempt that reports the tests `others` beside `test`,
-/// with each line emptied that is not shown to be the selected test's. Where the stream holds
-/// the header that libtest writes ahead of the captured output of `test`, the lines kept are
-/// those from that header up to the header of one of `others` or the stream's end. Where it
-/// holds none, as on the standard error and in the output of a harness that captures nothing,
-/// every line is kept but the outcome line of one of `others`; a line that such a test itself
-/// prints is then still kept. Both forms are the reproducer's own, by which [`unframed`]
-/// reads the same lines.
+/// with each line emptied that is not shown to be the selected test's. The lines kept are
+/// those of the one block of `test`: from the header that libtest writes ahead of the
+/// captured output of `test` up to the header of one of `others` or the stream's end, where
+/// the stream holds that header in one line. A stream that holds it in no line, as the
+/// standard error does and the output of a harness that captures nothing, or in more than
+/// one, shows no one block, and each of its lines is emptied: a line under no header is one
+/// that either test can have printed. Of the lines of the block, each is emptied that the
+/// parser of test outcomes
+/// gives a test other than `test`, read by that parser's own rules, through [`Line::read`]
+/// on the line less the white space at its ends: the line that states such a test's outcome,
+/// with or without the note of a test that should panic or of a documentation test; the line
+/// that starts such a test; and each line behind that start up to the next line at which the
+/// parser ends a started test (an outcome line, a start, a target's header, a summary line),
+/// a lone verdict among them.
+///
+/// What is still kept: each line of the block, whoever printed it. A test other than `test`
+/// that prints the header of `test` itself, in a stream that holds that header in no other
+/// line, opens the block with it, and its lines behind that header count; and a harness that
+/// writes another test's lines behind the header of `test`, in none of the parser's forms and
+/// ahead of no header of that test, gives them to the block.
 fn own(output: &str, test: &str, others: &[String]) -> String {
     let heads = |line: &str, test: &str| heads(line.as_bytes(), test.as_bytes());
-    let headed = output.split('\n').any(|line| heads(line, test));
-    let mut inside = !headed;
+    let headers = output.split('\n').filter(|line| heads(line, test));
+    let one = headers.count() == 1;
+    let mut inside = false;
+    // The test that the parser holds as started behind the lines read so far.
+    let mut started: Option<&str> = None;
     let lines = output.split('\n').map(|line| {
-        if headed {
-            let left = others.iter().any(|other| heads(line, other));
-            inside = (inside || heads(line, test)) && !left;
-        }
-        let reports = |other: &String| opening(line.as_bytes(), other.as_bytes()).is_some();
-        if inside && !others.iter().any(reports) {
+        let left = others.iter().any(|other| heads(line, other));
+        inside = one && (inside || heads(line, test)) && !left;
+        let named = match Line::read(strip_str(line), started.is_some()) {
+            Line::Outcome(name, _) => {
+                started = None;
+                Some(name)
+            }
+            Line::Start(name) => {
+                started = Some(name);
+                started
+            }
+            Line::Header(_) | Line::Summary => {
+                started = None;
+                None
+            }
+            Line::Verdict(_) | Line::Passed | Line::Marker => started,
+        };
+        if inside && named.is_none_or(|named| named == test) {
             line
         } else {
             ""
@@ -540,15 +580,18 @@ fn own(output: &str, test: &str, others: &[String]) -> String {
 }
 
 /// `stored` is the line of a failed test's stored output, as `attempt` read it, that holds `expect` outside the lines the harness prints around a failure, as
-/// the detail publishes it: with the worktree's own path cut from it and the white space at
-/// its ends. A line that holds the text only through what the detail leaves out is none, and
+/// the report publishes it beside the detail: with the worktree's own path cut from it and the white space at
+/// its ends. A line that holds the text only through what the report leaves out is none, and
 /// so is one that holds it only across the place of that cut, where the parts beside the
-/// worktree's path spell it together: the text stands whole in a part the detail keeps, so a
-/// detail that names a rejection holds the row's text as the test printed it. `None` where no
-/// such line holds the text. Where the attempt reports the selected test alone, every line of
+/// worktree's path spell it together: the text stands whole in a part the report keeps, so a
+/// report that names a rejection holds the row's text as the test printed it. `None` where no
+/// such line holds the text. A line is one of the parting of [`stream`], the outcome
+/// parser's own, in both streams. Where the attempt reports the selected test alone, every line of
 /// each stream is searched; where a stream read so far reports another test beside it, by
 /// [`beside`], the lines
-/// of [`own`] alone are. The standard output is the one that `attempt` holds, the reading
+/// of [`own`] alone are: the one block that the header of the selected test's captured
+/// output opens. A line of the standard error then counts in no case that libtest writes,
+/// which sends its headers to the standard output. The standard output is the one that `attempt` holds, the reading
 /// that [`failed`] judged, and the standard error is read by [`stream`] only where the
 /// standard output holds no such line: through the
 /// verifier's bounded reader, by its name with no link followed and no wait for a writer.
@@ -558,9 +601,13 @@ fn own(output: &str, test: &str, others: &[String]) -> String {
 /// # Errors
 ///
 /// The refusal of [`stream`] for the standard error; the line that holds the row's text
-/// is longer than the second of [`LINE_BOUNDS`]: such a line is none a detail holds; or, in
+/// is longer than the second of [`LINE_BOUNDS`]: such a line is none a report holds; that
+/// line names a place outside the copy, by [`absolute`] of each part of it between two
+/// control characters, which a second run of the row would hold under another name: a report
+/// holds such a line no more than a key holds such a detail; or, in
 /// an attempt that reports another test, the text stands in a stream outside the lines of
-/// [`own`] alone, where it is not shown to be the selected test's. The
+/// [`own`] alone, where it is not shown to be the selected test's: the refusal names the
+/// selected test and says that the text stands outside its block. The
 /// run leaves no receipt.
 fn stored(
     attempt: &Attempt<'_>,
@@ -599,13 +646,18 @@ fn stored(
         match found(own.as_deref().unwrap_or(output), name) {
             Some(line) if line.len() > longest => {
                 return Err(refusal(format!(
-                    "the line of {test} that holds the row's expected text is longer than {longest} bytes, which no detail holds"
+                    "the line of {test} that holds the row's expected text is longer than {longest} bytes, which no report holds"
+                )));
+            }
+            Some(line) if line.split(char::is_control).any(absolute) => {
+                return Err(refusal(format!(
+                    "no receipt's key holds an absolute path, and the report of a rejection holds none beside it, as the line of {test} that holds the row's expected text does: {line}"
                 )));
             }
             Some(line) => return Ok(Some(line)),
             None if own.is_some() && found(output, name).is_some() => {
                 return Err(refusal(format!(
-                    "the row's expected text stands in the {name} of the rerun of {test} outside that test's own lines, in an attempt that reports {} beside it: it is not shown to be the selected test's own",
+                    "the row's expected text stands in the {name} of the rerun of {test} outside that test's own block, the lines behind the one header of its captured output, in an attempt that reports {} beside it: it is not shown to be the selected test's own",
                     others.join(", ")
                 )));
             }
@@ -659,14 +711,24 @@ fn inherited(environ: &Environ) -> Result<Environ, Fault> {
 /// lane's own Cargo: the files of the directories above the worktree and of the Cargo home.
 /// The lane's steps hold no lock file's path in their environment, by [`inherited`], and are
 /// given none: a path set there would reach every Cargo that the steps and their tests
-/// start. So a `resolver.lockfile-path` of a configuration file is the one way left by which
-/// the lane would resolve from another lock file than the judged commit's, and the run ends
-/// ahead of the lane's first step.
+/// start. Two entries of a configuration file are ways left by which the lane would resolve
+/// from another lock file than the judged commit's: a `resolver.lockfile-path`, which the
+/// lane's Cargo reads itself, and an entry of the `env` table under [`LOCKFILE_PATH`],
+/// Cargo's name for that path in the environment, which Cargo sets for its build scripts and
+/// for the processes it runs, so that a Cargo started there resolves from it. The entry of
+/// the `env` table is refused by its presence, as a string or as a table with a value,
+/// whatever path or text it holds. The run ends ahead of the lane's first step.
+///
+/// What still runs: a configuration whose `env` table holds other entries. An entry there
+/// that leads a Cargo which the lane's processes start to another configuration, a Cargo
+/// home say, is not read, and neither is a lock file's path that such a process sets itself.
 ///
 /// # Errors
 ///
-/// Cargo's configuration cannot be read, by a refusal of [`merged`], or its `resolver` table
-/// names a lock file or is no table.
+/// Cargo's configuration cannot be read, by a refusal of [`merged`]; its `resolver` table
+/// names a lock file or is no table; or its `env` table holds an entry under
+/// [`LOCKFILE_PATH`] or is no table. A refusal names its ground and no value of the
+/// configuration.
 fn unlocked(environ: &Environ, tree: &Path) -> Result<(), Fault> {
     let stable = environ::get(environ, "STABLE").map(OsString::as_os_str);
     let config = merged(environ, tree.as_os_str(), stable, LIMIT).map_err(|unread| {
@@ -679,10 +741,19 @@ fn unlocked(environ: &Environ, tree: &Path) -> Result<(), Fault> {
         Some(Value::Object(resolver)) => resolver.get("lockfile-path").is_some(),
         Some(_) => true,
     };
-    match named {
-        false => Ok(()),
-        true => Err(refusal(
+    if named {
+        return Err(refusal(
             "no lane run: a Cargo configuration file in effect for the scratch copy names a lock file, as resolver.lockfile-path, and the lane resolves from the judged commit's own; take that entry out of the configuration of the Cargo home or of the directory above the temporary directory that holds it".to_owned(),
+        ));
+    }
+    match config.get("env") {
+        None => Ok(()),
+        Some(Value::Object(env)) if env.get(LOCKFILE_PATH).is_none() => Ok(()),
+        Some(Value::Object(_)) => Err(refusal(format!(
+            "no lane run: a Cargo configuration file in effect for the scratch copy names a lock file, as env.{LOCKFILE_PATH}, which Cargo sets for each process it starts, and the lane resolves from the judged commit's own; take that entry out of the configuration file that holds it"
+        ))),
+        Some(_) => Err(refusal(
+            "no lane run: the env table of the Cargo configuration in effect for the scratch copy reads as no table, so no entry of it that names a lock file is ruled out".to_owned(),
         )),
     }
 }
@@ -717,7 +788,9 @@ fn children(caller: &Environ, workflow: &str, copy: &Scratch<'_>) -> Result<Envi
 
 /// `listing` asks Cargo, in the worktree of `copy`, for the packages of the judged commit
 /// with their targets, and returns Cargo's metadata of them, or how a signal interrupted the
-/// reading.
+/// reading. The Cargo is the one on the caller's search path, under the environment of
+/// [`children`]: the workflow's toolchain binds it only where rustup starts it, as [`built`]
+/// states.
 ///
 /// # Errors
 ///
@@ -991,6 +1064,12 @@ fn halt(status: i32) -> Option<&'static str> {
 /// expected text in its stored output, and an incomplete run at an interruption or the
 /// reproducer's watchdog. The reproducer's exit for a failed attempt is taken as the selected
 /// test's failure only behind [`failed`], and the stored output is searched only behind that.
+/// A mismatch's detail is `<test id> FAILED: <mutant.expect>`, the row's expected text as the
+/// ledger states it and no word of the test's output, so that two runs of the row at one
+/// commit hold it alike, whatever the failed test prints beside that text; it is written only
+/// behind [`failed`] and a line that [`stored`] found, so no detail names a text that no line
+/// of the selected test holds. That line is what the run says beside the detail, in the
+/// report and on standard error and in no key.
 ///
 /// # Errors
 ///
@@ -1048,8 +1127,8 @@ fn step(
                 None => Step::Unrelated,
                 Some(line) => Step::Ended(Verdict {
                     outcome: Outcome::Mismatch,
-                    detail: format!("{test} FAILED: {line}"),
-                    said: String::new(),
+                    detail: format!("{test} FAILED: {}", run.mutant.expect),
+                    said: line,
                 }),
             }
         }
@@ -1069,7 +1148,8 @@ fn step(
 /// the reproducer, with a build directory beside the copy's worktree, under the lane's
 /// compiler and profile, and without the caller's
 /// step files, start-up files, lock file's path, run names and evidence. It ends as a mismatch at
-/// the first failed test whose stored output holds the row's expected text, as credited where
+/// the first failed test whose stored output holds the row's expected text, with the detail
+/// and the line that [`step`] gives it, as credited where
 /// every test passes, a surviving mutant, and as incomplete at an interruption or the
 /// reproducer's watchdog. The copy is held to the judged commit, but for the mutant's one
 /// line, ahead of the first rerun and behind each rerun, ahead of every use of what that

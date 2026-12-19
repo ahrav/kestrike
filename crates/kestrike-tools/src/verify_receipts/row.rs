@@ -136,9 +136,10 @@ pub(super) struct Run<'a> {
     pub reported: Option<String>,
 }
 
-/// A run's outcome, the detail line of its receipt, and what the run says of an incomplete
-/// outcome or of a tool failure beside that line: `said` stands in the report and on
-/// standard error and in no key.
+/// A run's outcome, the detail line of its receipt, and what the run says beside that line:
+/// of an incomplete outcome or of a tool failure its reason, and of a mutant's rejection the
+/// line of the failed test that holds the row's expected text. `said` stands in the report
+/// and on standard error and in no key.
 pub(super) struct Verdict {
     pub outcome: Outcome,
     pub detail: String,
@@ -641,9 +642,9 @@ fn frozen(run: &Run<'_>) -> Result<(String, bool), Fault> {
 /// `unexpected` says why `expect`, the expected text of a row's mutant, is none by which the
 /// command takes a rejection, in the words that follow "a mutant", and `None` for a text it
 /// takes: one that holds a character other than white space, no control character, neither
-/// of the two line separators, at which the reader of a quoted output parts a line and the
-/// arm's own parting of a stream does not, no white space at its ends and no replacement
-/// character, so that a line of a test's output holds it as the detail publishes that line.
+/// of the two line separators, at which the reader of a quoted output and the arm's own
+/// parting of a stream end a line, no white space at its ends and no replacement
+/// character, so that a line of a test's output holds it as the report publishes that line.
 /// [`stated`] refuses a row by it, and the pointer rule of the admission holds a row's
 /// `mutant.expect` to it, so that no row is admitted on which the command ends at exit 2 for
 /// its expected text at every commit.
@@ -746,7 +747,7 @@ fn stated<'a>(
 /// `report` is the run's report: one JSON object on standard output with the exit code, the
 /// row `id`, the `mode`, as `evidence` whether the lane run was a stored one or the command's
 /// own from a clean tree, the outcome, the detail line, the receipt's place and, as `said`,
-/// what an incomplete run or a tool failure says beside its detail, and for every
+/// what an incomplete run, a tool failure or a mutant's rejection says beside its detail, and for every
 /// outcome but credited the outcome, the detail and that text on standard error.
 fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option<&Path>) -> Output {
     let Verdict {

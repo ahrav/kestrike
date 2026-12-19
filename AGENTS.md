@@ -194,7 +194,11 @@ block device.
   evidence live, then applies the row's
   one-line mutant in a scratch copy and reruns the selection's tests through
   `reproduce-test`: exit 1 is then the row's own check rejecting the mutant
-  with the row's expected text, and exit 0 a surviving mutant. The head, the
+  with the row's expected text, and exit 0 a surviving mutant. A rejection's
+  detail, which its receipt's key holds, is `<test id> FAILED: <mutant.expect>`,
+  the row's expected text as the ledger states it; the line of the failed
+  test's output that holds the text stands in the run's report, as `said`, and
+  on standard error, and in no receipt, so cite that line from the report. The head, the
   evidence and each scratch copy name one commit, the checkout holds no
   tracked change, and the ledger, the project file and the row's two files
   are read as that commit holds them. The judged commit holds the root

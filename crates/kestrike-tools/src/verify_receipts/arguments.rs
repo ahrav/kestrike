@@ -55,10 +55,16 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     no longer stands where the run checked it. --mutant applies the row's one-line mutant in\n\
     a scratch copy, where an item of frozen_paths of the project file covers its target, and\n\
     reruns the selection's tests through reproduce-test, under the stable toolchain that\n\
-    HEAD's workflow states and the lane's dev profile. Exit 0 is credited, or a surviving\n\
-    mutant, 1 a mismatch, or a mutant the row's own check rejected, 3 an incomplete run and 2\n\
-    a tool failure. Under --mutant a request that row refuses (a target no frozen path covers,\n\
-    an old text that does not stand once, a selection the reproducer cannot rerun) is exit 2\n\
+    HEAD's workflow states and the lane's dev profile. The toolchain is set as\n\
+    RUSTUP_TOOLCHAIN, which binds a cargo that rustup starts: for a caller whose cargo on the\n\
+    search path is no rustup proxy, the rerun builds with that Cargo, whatever the workflow\n\
+    pins, and a run of exact tests reads HEAD's targets with it. Exit 0 is credited, or a\n\
+    surviving mutant, 1 a mismatch, or a mutant the row's own check rejected, 3 an incomplete\n\
+    run and 2 a tool failure. A rejected mutant's detail, which its receipt's key holds, is\n\
+    the failed test's id, FAILED: and the row's expected text; the line of that test's output\n\
+    that holds the text stands in the report as said and on standard error, and in no\n\
+    receipt. Under --mutant a request that row refuses (a target no frozen path covers, an\n\
+    old text that does not stand once, a selection the reproducer cannot rerun) is exit 2\n\
     ahead of the live judgment, also where the lane run is incomplete. A run that row refuses\n\
     behind its reading of the receipt's place leaves no file there, and a place that row\n\
     refuses is left as it stood. Words that the tool's reader refuses ahead of row (an option\n\

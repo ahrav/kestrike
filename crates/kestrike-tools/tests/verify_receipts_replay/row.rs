@@ -115,6 +115,9 @@ const CALLER: [(&str, &str, &str); 19] = [
 /// may hold.
 const STARTUP: &str =
     ": > '{out}/a-child-ran-the-start-up-file'\nexport GITHUB_STEP_SUMMARY='{work}/summary.md'\n";
+/// A Cargo configuration file whose `env` table holds the path of a lock file under Cargo's
+/// own name for it, as a string.
+const ENV_LOCK: &str = "[env]\nCARGO_RESOLVER_LOCKFILE_PATH = \"/elsewhere/Cargo.lock\"\n";
 
 /// `row` is one row of the fixture's ledger: its id, the words of its judge behind the ledger's
 /// path, its strength, its assumptions as a JSON array, and its mutant's old and new text.
@@ -317,7 +320,8 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// leaves a file in the receipts' directory; with `ROW_STANDIN=trace` it leaves a file in the
 /// receipts' directory, so a case that holds that directory to its one receipt shows that the
 /// lane did not run, and so it does under `second-member`, and under `home-lock`, `ancestor-lock` and `unread-config`,
-/// the three under which no lane may run; with `ROW_STANDIN=move-head` it adds an empty commit to the checkout the
+/// and under `home-env-lock`, `ancestor-env-lock`, `committed-env-lock` and `formless-env`,
+/// the seven under which no lane may run; with `ROW_STANDIN=move-head` it adds an empty commit to the checkout the
 /// command judges, which changes no file and no index entry, and writes the evidence; with
 /// `ROW_STANDIN=move-copy-head` it adds such a commit to the scratch copy it runs in, and with
 /// `ROW_STANDIN=move-receipts` it moves the receipts' directory aside and puts in its place a
@@ -336,7 +340,9 @@ fn ledger(mutant: [&str; 2]) -> String {
 const LANE: &str = r#"
 case "${1-}:${ROW_STANDIN-}" in
   workspace:trace | workspace:second-member) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
-  workspace:home-lock | workspace:ancestor-lock | workspace:unread-config)
+  workspace:home-lock | workspace:ancestor-lock | workspace:unread-config \
+    | workspace:home-env-lock | workspace:ancestor-env-lock | workspace:committed-env-lock \
+    | workspace:formless-env)
     : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran-under-a-configuration-it-did-not-rule-out" ;;
   summary:link-tmp) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/a-step-ran-behind-the-linked-tmp" ;;
   workspace:interrupt)
@@ -445,7 +451,9 @@ exec "$git" "$@"
 "#;
 
 /// The stand-in Cargo: its version, the one package of the working directory's tree with its
-/// three targets (a library with its doctests off, a binary and an integration test), and a
+/// three targets (a library with its doctests off, a binary and an integration test), which
+/// it lists under the toolchain that the fixture's workflow states as `STABLE` and under no
+/// other, and a
 /// build that requires the directory of its artifacts and the directory of its intermediate
 /// units beside that tree, under both of Cargo's names, and the lane's build: the toolchain
 /// that the fixture's workflow states as `STABLE` and the lane's level of the dev profile; it
@@ -471,10 +479,15 @@ exec "$git" "$@"
 /// variables by which a caller points Git at another repository, it leaves a file in the
 /// receipts' directory that says so. Its reading of the configuration in effect, which the
 /// lane's recipe asks ahead of its steps as `-Zunstable-options config get --format json`,
-/// prints the table of the files Cargo reads for the working directory: the `resolver`
-/// table with a lock file's path where a `.cargo/config.toml` of that directory or of one
-/// above it, or the `config.toml` of the Cargo home, names one, and a table without it
-/// otherwise; with `ROW_STANDIN=unread-config` it fails. That call requires no path of a
+/// prints the table of the files Cargo reads for the working directory, the
+/// `.cargo/config.toml` of that directory and of each one above it and the `config.toml` of
+/// the Cargo home: the `resolver` table with a lock file's path where one of them names one
+/// there, the `env` table with an entry under Cargo's name for that path where one of them
+/// holds that entry, as the file gives it (a string with a path, an empty string, or a table
+/// with a relative value), the `env` table
+/// with another variable where one of them names that variable, and a table without any of
+/// them otherwise; with `ROW_STANDIN=unread-config` it fails, and with
+/// `ROW_STANDIN=formless-env` it prints an `env` that is a text and no table. That call requires no path of a
 /// lock file in its environment, as the lane's steps hold none. Every other call in a
 /// scratch copy is one of the two children
 /// that the command starts itself, the reading of the package's targets and the reproducer
@@ -506,19 +519,25 @@ case "$1" in
   -Zunstable-options)
     [ "$*" = "-Zunstable-options config get --format json" ] && [ "${RUSTC_BOOTSTRAP-}" = 1 ] || exit 9
     [ "${ROW_STANDIN-}" != unread-config ] || exit 101
-    named=
+    config=$(cat "${CARGO_HOME-}/config.toml" 2> /dev/null)
     directory=$PWD
     while [ -n "$directory" ]; do
-      ! grep -qs '^lockfile-path' "$directory/.cargo/config.toml" || named=1
+      config="$config $(cat "$directory/.cargo/config.toml" 2> /dev/null)"
       directory=${directory%/*}
     done
-    ! grep -qs '^lockfile-path' "${CARGO_HOME-}/config.toml" || named=1
-    if [ -n "$named" ]; then
-      printf '{"resolver": {"lockfile-path": "/elsewhere/Cargo.lock"}}\n'
-    else
-      printf '{"build": {"jobs": 2}}\n'
-    fi ;;
+    case "${ROW_STANDIN-}:$config" in
+      formless-env:*) printf '{"env": "a text and no table"}\n' ;;
+      *'lockfile-path = '*) printf '{"resolver": {"lockfile-path": "/elsewhere/Cargo.lock"}}\n' ;;
+      *'CARGO_RESOLVER_LOCKFILE_PATH = ""'*) printf '{"env": {"CARGO_RESOLVER_LOCKFILE_PATH": ""}}\n' ;;
+      *'CARGO_RESOLVER_LOCKFILE_PATH = "'*)
+        printf '{"env": {"CARGO_RESOLVER_LOCKFILE_PATH": "/elsewhere/Cargo.lock"}}\n' ;;
+      *'CARGO_RESOLVER_LOCKFILE_PATH = {'*)
+        printf '{"env": {"CARGO_RESOLVER_LOCKFILE_PATH": {"relative": true, "value": "Cargo.lock"}}}\n' ;;
+      *'ROW_FIXTURE_LOCK = '*) printf '{"env": {"ROW_FIXTURE_LOCK": "/elsewhere/Cargo.lock"}}\n' ;;
+      *) printf '{"build": {"jobs": 2}}\n' ;;
+    esac ;;
   metadata)
+    [ "${RUSTUP_TOOLCHAIN-}" = 1.99.0 ] || exit 9
     library='{"kind": ["lib"], "name": "replay", "doctest": false}'
     guest='{"kind": ["lib"], "name": "replay_guest", "test": false, "doctest": false}'
     member=
@@ -590,7 +609,18 @@ esac
 /// with the row's text. The
 /// stand-in Cargo keeps 7. Started as the test executable of the library `replay_core`, it
 /// passes each test at every step: that library's test of an id passes under a mutant that
-/// the integration test of the id rejects.
+/// the integration test of the id rejects. At 23 a vertical tab, which the parser of test outcomes ends a
+/// line at, parts the failed test's own line from the line the harness prints behind it, which
+/// alone holds the row's text. At 24, 25 and 26 it is the harness of 19 with another text of
+/// the first unit's test on the standard error, and the id of the second test stands only in
+/// the lines by which the harness reports that test as passed: at 24 its outcome line behind
+/// a next-line character, at 25 that line behind a space, and at 26 the line that starts the
+/// test, with the verdict on the next line. At 27 it is that harness again, and the second
+/// test, which passes, prints the row's text in a line of its own on the standard output,
+/// under no header. At 28 the first unit's test is the one test the output reports, in a
+/// harness that captures no output: it fails with the row's text on the standard error. At 29
+/// the first unit's test fails with the row's text beside the time it took, a figure that
+/// differs from one run to the next: the clock's nanoseconds.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
 if [ "$1" = --list ]; then
@@ -613,6 +643,12 @@ harness() {
   printf "thread '%s' (1) panicked at %s/src/lib.rs:6:5:\nthe counter moved by 2\n" "$2" "$PWD"
   printf 'note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\n'
   printf 'failures:\n    %s\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n' "$2"
+  exit 101
+}
+uncaptured() {
+  printf '\nrunning 2 tests\n%b\ntest %s ... FAILED\n\n' "$1" "$id"
+  printf "thread '%s' (1) panicked at %s/src/lib.rs:6:5:\n%s\n" "$id" "$PWD" "$2" >&2
+  printf 'failures:\n    %s\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n' "$id"
   exit 101
 }
 step=$(sed -n 's/.*fetch_add(\([0-9]*\), Ordering::Relaxed).*/\1/p' src/lib.rs)
@@ -640,11 +676,7 @@ case "$step:$id" in
   18:unit::one)
     printf '\nrunning 1 test\ntest %s ... ignored\n' "$id"
     failed "the counter moved by 2, the statement has 1" ;;
-  19:unit::one)
-    printf '\nrunning 2 tests\ntest unit::other ... ok\ntest %s ... FAILED\n\n' "$id"
-    printf "thread '%s' (1) panicked at %s/src/lib.rs:6:5:\nthe counter moved by 2\n" "$id" "$PWD" >&2
-    printf 'failures:\n    %s\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n' "$id"
-    exit 101 ;;
+  19:unit::one) uncaptured 'test unit::other ... ok' "the counter moved by 2" ;;
   20:unit::two) printf 'a line during the first rerun\n' >> ../../verification/e/statements.md ;;
   20:unit::one)
     : > "${PWD%/tmp/verify-receipts-row-*/tree/crates/replay}/out/a-second-rerun-started"
@@ -659,6 +691,17 @@ case "$step:$id" in
     printf 'a line during the first rerun\n' >> ../../verification/e/statements.md
     failed "the counter moved by 2, the statement has 1" ;;
   22:unit::one) : > "${PWD%/tmp/verify-receipts-row-*/tree/crates/replay}/out/a-second-rerun-started" ;;
+  23:unit::one) part='\v'; failed "$id saw another step" "the counter moved by 2" ;;
+  24:unit::one) uncaptured '\0302\0205test unit::other ... ok' "$id saw another step" ;;
+  25:unit::one) uncaptured ' test unit::other ... ok' "$id saw another step" ;;
+  26:unit::one) uncaptured 'test unit::other ...\nok' "$id saw another step" ;;
+  27:unit::one) uncaptured 'the counter moved by 2\ntest unit::other ... ok' "$id saw another step" ;;
+  28:unit::one)
+    printf '\nrunning 1 test\ntest %s ... FAILED\n\n' "$id"
+    printf "thread '%s' (1) panicked at %s/src/lib.rs:6:5:\nthe counter moved by 2\n" "$id" "$PWD" >&2
+    printf 'failures:\n    %s\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
+    exit 101 ;;
+  29:unit::one) failed "the counter moved by 2 after $(date +%s%N) ns" ;;
 esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
@@ -730,7 +773,14 @@ struct Case {
     /// ledger's blob in the statement's place by a
     /// replace ref, and `assume-unchanged` marks the statement file in the index. Two write a
     /// Cargo configuration file that names a lock file: `home-lock` the one of the caller's
-    /// Cargo home, and `ancestor-lock` one in a directory above the temporary directory. Three change
+    /// Cargo home, and `ancestor-lock` one in a directory above the temporary directory. Four
+    /// write one whose `env` table holds an entry: `home-env-lock` the Cargo home's, with the
+    /// path of a lock file under Cargo's name for it as a string, `ancestor-env-lock` one
+    /// above the temporary directory, with that entry as a table whose value is a relative
+    /// path, `committed-env-lock` one
+    /// that the judged commit holds, with that entry as an empty string, and `home-env-other` the Cargo home's,
+    /// with that path under another variable's name. Under `formless-env` the stand-in Cargo
+    /// gives an `env` that is no table. Three change
     /// the judged commit, by [`built`]: `untracked-catalog`, `linked-lane` and `linked-lock`; `submodule` adds a submodule's entry to it. Under
     /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. A value that
     /// [`CALLER`] lists adds its variables to the run's environment.
@@ -860,6 +910,12 @@ fn built(
     );
     for (path, text) in PROJECTS {
         write(path, text);
+    }
+    if case.standin == "committed-env-lock" {
+        write(
+            ".cargo/config.toml",
+            "[env]\nCARGO_RESOLVER_LOCKFILE_PATH = \"\"\n",
+        );
     }
     if ODD.contains(&case.standin) {
         let odd = beneath(top, ODD_DIRECTORY, true);
@@ -1036,14 +1092,29 @@ fn ran(case: &Case) -> Ran {
     if case.standin == "move-receipts" {
         fs::create_dir(out.join("scripts")).expect("the receipt's directory is made");
     }
-    // A Cargo configuration file that names a lock file: in the Cargo home that the caller's
-    // home directory holds, or in the scratch directory, which lies above the temporary
-    // directory and so above every scratch copy of the run.
-    for (standin, above) in [("home-lock", &home), ("ancestor-lock", &scratch)] {
+    // A Cargo configuration file that names a lock file, in its `resolver` table or by an
+    // entry of its `env` table, or whose `env` table names another variable: in the Cargo home
+    // that the caller's home directory holds, or in the scratch directory, which lies above
+    // the temporary directory and so above every scratch copy of the run.
+    let resolver = "[resolver]\nlockfile-path = \"/elsewhere/Cargo.lock\"\n";
+    for (standin, above, named) in [
+        ("home-lock", &home, resolver),
+        ("ancestor-lock", &scratch, resolver),
+        ("home-env-lock", &home, ENV_LOCK),
+        (
+            "ancestor-env-lock",
+            &scratch,
+            "[env]\nCARGO_RESOLVER_LOCKFILE_PATH = { value = \"Cargo.lock\", relative = true }\n",
+        ),
+        (
+            "home-env-other",
+            &home,
+            "[env]\nROW_FIXTURE_LOCK = \"/elsewhere/Cargo.lock\"\n",
+        ),
+    ] {
         if case.standin == standin {
             let directory = above.join(".cargo");
             fs::create_dir(&directory).expect("the configuration's directory is made");
-            let named = "[resolver]\nlockfile-path = \"/elsewhere/Cargo.lock\"\n";
             fs::write(directory.join("config.toml"), named).expect("the configuration is written");
         }
     }
@@ -1607,7 +1678,8 @@ const BARE_PIN: &[Edit] = &[(WORKFLOW, "SPDK_VERSION: \"25.5.1\"", "SPDK_VERSION
 /// The credited detail of the fixture's first row.
 const CREDITED: &str = "unit-one: workspace credited at {head}; unit::one ... ok; control unit::negative_control ... ok";
 /// The line by which the first unit's test rejects the fixture's mutant.
-const REJECTION: &str = "unit::one FAILED: the counter moved by 2, the statement has 1";
+const REJECTION: &str =
+    "unit::one FAILED: the counter moved by 2: the counter moved by 2, the statement has 1";
 
 /// The table: the six needs every body of work has of the judge, each exit, and the falsifiers
 /// of four properties, each named by the words that open a row's `shows`: no credit without a
@@ -1962,6 +2034,21 @@ const SCRATCH: &[Case] = &[
     Case { name: "a configuration file above the scratch copy that names a lock file",
         shows: "one full commit: the same refusal for a configuration file in a directory above the copy, which Cargo reads for a build in the copy as it reads the Cargo home's",
         stored: false, standin: "ancestor-lock", said: "names a lock file", ..REFUSED },
+    Case { name: "a configuration file of the caller's Cargo home whose env table names a lock file",
+        shows: "one full commit: a lane whose Cargo hands the path of a lock file outside the copy to each process it starts: Cargo sets the variables of a configuration's env table for its build scripts and the processes it runs, so an entry there under Cargo's own name for a lock file's path gives a Cargo that such a process starts another lock file than the judged commit's; the configuration holds no resolver entry and the caller's environment no such variable, and the recipe refuses the entry by its presence, as it refuses the resolver's; exit 2 and no receipt, and no lane ran, which would leave its trace",
+        stored: false, standin: "home-env-lock", said: "names a lock file, as env.CARGO_RESOLVER_LOCKFILE_PATH", ..REFUSED },
+    Case { name: "a configuration file above the scratch copy whose env table names a lock file by a table",
+        shows: "one full commit: the same refusal for the entry's other form, a table that holds a value, here a relative one, in a configuration file of a directory above the copy: the entry's presence is the ground, whatever its form",
+        stored: false, standin: "ancestor-env-lock", said: "names a lock file, as env.CARGO_RESOLVER_LOCKFILE_PATH", ..REFUSED },
+    Case { name: "a configuration file of the judged commit whose env table holds the lock file's name with no path",
+        shows: "one full commit: the same refusal for a configuration file that the judged commit itself holds, which Cargo reads in the copy's worktree, with an empty string as the entry's value: the entry's presence is the ground, whatever path or text it holds",
+        stored: false, standin: "committed-env-lock", said: "names a lock file, as env.CARGO_RESOLVER_LOCKFILE_PATH", ..REFUSED },
+    Case { name: "a Cargo configuration whose env is no table",
+        shows: "one full commit: a lane run under an env table that was not read: where Cargo gives an env that is no table, no entry of it is ruled out, and the refusal names that ground and no value of the configuration; exit 2 and no receipt ahead of the lane's first step",
+        stored: false, standin: "formless-env", said: "the env table of the Cargo configuration in effect for the scratch copy reads as no table", ..REFUSED },
+    Case { name: "a configuration file whose env table names another variable",
+        shows: "the lane's own recipe: an env table that holds no entry under Cargo's name for a lock file's path is no ground of a refusal, whatever its values name, and the lane runs",
+        stored: false, standin: "home-env-other", said: CREDITED, ..GOOD },
     Case { name: "a Cargo configuration that cannot be read",
         shows: "one full commit: a lane run under a configuration that was not read: where Cargo gives no table, no lock file outside the copy is ruled out; exit 2 and no receipt ahead of the lane's first step",
         stored: false, standin: "unread-config", said: "cannot be read", ..REFUSED },
@@ -2006,9 +2093,9 @@ const SCRATCH: &[Case] = &[
         evidence: CANCELLED, standin: "binary-alone",
         said: "the target replay of the package replay is a bin target", ..UNJUDGED },
     Case { name: "a mutant rejected behind another test's failure, by exact tests",
-        shows: "the rejection is the row's own check's: a rejection from another test's failure; the detail names the first failed test whose output holds the text, with that test's own line and no absolute path",
+        shows: "the rejection is the row's own check's: a rejection from another test's failure; the detail names the first failed test whose output holds the text, and the report holds that test's own line beside it, with no absolute path",
         row: UNITS, mutant: [OLD, "fetch_add(4, Ordering::Relaxed)"],
-        said: "unit::one FAILED: the counter moved by 2 in crates/replay/src/lib.rs", ..REJECTED },
+        said: "unit::one FAILED: the counter moved by 2: the counter moved by 2 in crates/replay/src/lib.rs", ..REJECTED },
     Case { name: "a mutant behind a clean-tree run",
         shows: "the mutant behind the lane's own run, each in a scratch copy of its own",
         stored: false, said: REJECTION, ..REJECTED },
@@ -2077,20 +2164,20 @@ const SCRATCH: &[Case] = &[
         row: UNITS, mutant: [OLD, "fetch_add(22, Ordering::Relaxed)"],
         said: "the scratch copy differs from the judged commit at verification/e/statements.md, beside crates/replay/src/lib.rs", ..UNJUDGED },
     Case { name: "a rejection whose line names a place outside the copy",
-        shows: "equal keys: a detail with an absolute path, which a second run would hold under another name; exit 2",
+        shows: "equal keys: a line with an absolute path, which a second run would hold under another name: a rejection's report holds the test's line beside the detail, and a line that names such a place is refused as a detail that names one is; exit 2",
         mutant: [OLD, "fetch_add(8, Ordering::Relaxed)"], said: "no receipt's key holds an absolute path", ..UNJUDGED },
     Case { name: "such a rejection with no receipt asked for",
-        shows: "the exit does not turn on the receipt: the same detail is exit 2 without one",
+        shows: "the exit does not turn on the receipt: the same line is exit 2 without one",
         mutant: [OLD, "fetch_add(8, Ordering::Relaxed)"], receipt: "",
         said: "no receipt's key holds an absolute path", ..UNJUDGED },
     Case { name: "a rejection whose line holds a control character",
-        shows: "the detail is one line: a control character of the test's line reads as a space",
+        shows: "the report is one line: a control character of the test's line reads as a space",
         mutant: [OLD, "fetch_add(9, Ordering::Relaxed)"],
-        said: "unit::one FAILED: the counter moved by 2 at step 9", ..REJECTED },
+        said: "unit::one FAILED: the counter moved by 2: the counter moved by 2 at step 9", ..REJECTED },
     Case { name: "two tests that reject the mutant",
         shows: "the mutant: the tests are rerun in the selection's order, and the run ends at the first that rejects",
         row: UNITS, mutant: [OLD, "fetch_add(10, Ordering::Relaxed)"],
-        said: "unit::two FAILED: the counter moved by 2", ..REJECTED },
+        said: "unit::two FAILED: the counter moved by 2: the counter moved by 2", ..REJECTED },
     Case { name: "a scratch copy that differs from the commit",
         shows: "one full commit: a copy that holds a file the commit lacks is no copy; exit 2, and the copy is removed",
         stored: false, standin: "spoil-copy", said: "no scratch copy: it differs from {head} at stray.txt", ..REFUSED },
@@ -2227,6 +2314,9 @@ const SCRATCH: &[Case] = &[
     Case { name: "a caller whose environment names another toolchain and another level of the dev profile",
         shows: "the mutant: a rerun builds under the lane's compiler and profile, the stable toolchain that the judged commit's workflow states and the lane's level of the dev profile, whatever the caller's environment holds under those names, so the row's negative control is built as the lane builds",
         standin: "caller-build", said: REJECTION, ..REJECTED },
+    Case { name: "exact tests of a caller whose environment names another toolchain",
+        shows: "the selection: the reading of the package's targets asks Cargo under the stable toolchain that the judged commit's workflow states, as a rerun builds under it, whatever the caller's environment holds under that name: the stand-in Cargo lists the package's targets under that toolchain alone, and exits 9 under another or under none",
+        row: UNITS, standin: "caller-build", said: REJECTION, ..REJECTED },
     Case { name: "a failure of another test of the target's own harness, beside the selected test that passed",
         shows: "the rejection is the row's own check's: a rejection from another test's failure: the reproducer's exit states a failed attempt by its summary's count, whichever test failed, and the other test's line holds the row's text; the attempt's outcomes name the other test alone as failed; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(13, Ordering::Relaxed)"],
@@ -2234,7 +2324,7 @@ const SCRATCH: &[Case] = &[
     Case { name: "the selected test alone failed in a harness that ran a second test",
         shows: "the mutant: a failed attempt whose outcomes name the selected test, and no other, as failed is that test's rejection as before",
         mutant: [OLD, "fetch_add(14, Ordering::Relaxed)"],
-        said: "unit::one FAILED: the counter moved by 2", ..REJECTED },
+        said: "unit::one FAILED: the counter moved by 2: the counter moved by 2\n", ..REJECTED },
     Case { name: "one failed test named under a summary that counts two",
         shows: "the rejection is the row's own check's: a rejection from another test's failure: the names of the failed tests and the summary's count are two readings of one attempt, and a count of two beside one name leaves a failure that no line names; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(15, Ordering::Relaxed)"],
@@ -2243,10 +2333,14 @@ const SCRATCH: &[Case] = &[
         shows: "the rejection is the row's own check's: a rejection read from the harness's own lines: the guard of the one failure parts the output at a lone carriage return and the search for the row's text parted it at line feeds alone, so a line the harness prints around a failure read as part of the test's own line; one parting serves both; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(16, Ordering::Relaxed)"],
         said: "unit::one failed without the row's expected text in its stored output", ..UNJUDGED },
+    Case { name: "a failure whose framing holds the row's text behind a vertical tab",
+        shows: "the rejection is the row's own check's: a rejection read from the harness's own lines: the parser of test outcomes ends a line at a vertical tab as at each line break of its own, and a search that parts the output at line feeds reads the harness's line behind one as part of the test's own; the search reads the parser's lines; exit 2 with no receipt",
+        mutant: [OLD, "fetch_add(23, Ordering::Relaxed)"],
+        said: "unit::one failed without the row's expected text in its stored output", ..UNJUDGED },
     Case { name: "a failure whose own line holds the row's text ahead of a lone carriage return",
-        shows: "the mutant: the row's text in the failed test's own line is its rejection, with the line the harness prints behind a lone carriage return left out of the detail",
+        shows: "the mutant: the row's text in the failed test's own line is its rejection, with the line the harness prints behind a lone carriage return left out of the report",
         mutant: [OLD, "fetch_add(17, Ordering::Relaxed)"],
-        said: "unit::one FAILED: the counter moved by 2, the statement has 1\n", ..REJECTED },
+        said: "unit::one FAILED: the counter moved by 2: the counter moved by 2, the statement has 1\n", ..REJECTED },
     Case { name: "a selected test that its failed attempt also reports as ignored",
         shows: "the rejection is the row's own check's: a rejection from an attempt that gives the selected test two outcomes: a test reported as ignored did not run, so its failure in the same output is not shown to be its own; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(18, Ordering::Relaxed)"],
@@ -2254,15 +2348,39 @@ const SCRATCH: &[Case] = &[
     Case { name: "a row's text that stands in the outcome line of another test alone",
         shows: "the rejection is the row's own check's: a rejection from another test's line: the selected test alone failed in a harness that ran a second test, and the row's text stands only in the line by which the harness reports that the other test passed; where the attempt reports another test, the text counts inside the selected test's captured output alone; exit 2 with no receipt",
         row: EXPECT_OTHER, mutant: [OLD, "fetch_add(14, Ordering::Relaxed)"],
-        said: "outside that test's own lines", ..UNJUDGED },
+        said: "outside that test's own block", ..UNJUDGED },
     Case { name: "a row's text in another test's outcome line of a harness that captures no output",
         shows: "the rejection is the row's own check's: a rejection from another test's line: with no captured output of the selected test to search, the line by which the harness reports another test is passed over; exit 2 with no receipt",
         row: EXPECT_OTHER, mutant: [OLD, "fetch_add(19, Ordering::Relaxed)"],
-        said: "outside that test's own lines", ..UNJUDGED },
-    Case { name: "a row's text on the standard error of a harness that captures no output",
-        shows: "the mutant: where a harness that ran a second test captures no output, the failed test's own line on the standard error is its rejection as before",
+        said: "outside that test's own block", ..UNJUDGED },
+    Case { name: "a row's text in another test's outcome line behind a next-line character",
+        shows: "the rejection is the row's own check's: a rejection from another test's line: the parser of test outcomes reads the line behind a next-line character as the other test's outcome, and a search that parts the output at line feeds reads it as a line that opens with that character and no outcome; the search reads the parser's lines; exit 2 with no receipt",
+        row: EXPECT_OTHER, mutant: [OLD, "fetch_add(24, Ordering::Relaxed)"],
+        said: "outside that test's own block", ..UNJUDGED },
+    Case { name: "a row's text in another test's outcome line behind a space",
+        shows: "the rejection is the row's own check's: a rejection from another test's line: the parser of test outcomes reads a line less the white space at its ends, so an outcome line behind a space reports the other test as passed; the search knows another test's line by that reading; exit 2 with no receipt",
+        row: EXPECT_OTHER, mutant: [OLD, "fetch_add(25, Ordering::Relaxed)"],
+        said: "outside that test's own block", ..UNJUDGED },
+    Case { name: "a row's text in the line that starts another test, whose verdict stands on the next line",
+        shows: "the rejection is the row's own check's: a rejection from another test's line: the parser of test outcomes reads a line that starts a test and a lone verdict behind it as that test's outcome; the search knows both lines as the other test's by that reading; exit 2 with no receipt",
+        row: EXPECT_OTHER, mutant: [OLD, "fetch_add(26, Ordering::Relaxed)"],
+        said: "outside that test's own block", ..UNJUDGED },
+    Case { name: "a row's text on the standard error of a harness that ran a second test and captures no output",
+        shows: "the rejection is the row's own check's: a rejection from a line that no header gives the selected test: where the attempt reports a second test, a line under no header of the selected test's captured output is one that either test can have printed, so it holds no rejection; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(19, Ordering::Relaxed)"],
-        said: "unit::one FAILED: the counter moved by 2", ..REJECTED },
+        said: "the row's expected text stands in the stderr of the rerun of unit::one outside that test's own block", ..UNJUDGED },
+    Case { name: "a row's text that another test prints in a harness that captures no output",
+        shows: "the rejection is the row's own check's: a rejection from another test's line: the selected test alone failed, with another text, in a harness that ran a second test, which passed and printed the row's text in a line of its own under no header; where the attempt reports a second test, the text counts only inside the one block that the header of the selected test's captured output opens; exit 2 with no receipt",
+        mutant: [OLD, "fetch_add(27, Ordering::Relaxed)"],
+        said: "the row's expected text stands in the stdout of the rerun of unit::one outside that test's own block", ..UNJUDGED },
+    Case { name: "a row's text on the standard error of a harness that ran the selected test alone and captures no output",
+        shows: "the mutant: where the attempt reports the selected test alone, each line of its output is that test's, and its own line on the standard error, under no header, is its rejection",
+        mutant: [OLD, "fetch_add(28, Ordering::Relaxed)"],
+        said: "unit::one FAILED: the counter moved by 2: the counter moved by 2\n", ..REJECTED },
+    Case { name: "a rejection whose line holds a time of its own run",
+        shows: "equal keys: a rejection's detail is the test's id and the row's expected text, which two runs of the row hold alike; the line that holds the text, with a time that the test measured, stands in the report beside it and in no key",
+        mutant: [OLD, "fetch_add(29, Ordering::Relaxed)"],
+        said: "unit::one FAILED: the counter moved by 2: the counter moved by 2 after ", ..REJECTED },
 ];
 
 fn differing(cases: &[Case]) -> Vec<String> {
@@ -2280,6 +2398,43 @@ fn each_case_of_the_row_table_ends_as_it_states() {
 fn each_run_in_a_scratch_copy_ends_as_it_states_and_leaves_no_copy() {
     let differing = differing(SCRATCH);
     assert!(differing.is_empty(), "{}", differing.join("\n"));
+}
+
+/// Equal keys: a rejection's key holds the test's id and the row's expected text, and no word
+/// of the line that holds the text. Two mutant runs of one row whose failed test prints the
+/// time it took beside the row's text, a figure of its own run, both end at exit 1 and leave
+/// receipts whose keys are equal, and each run's report and standard error hold that run's own
+/// line, with its time, beside the detail.
+#[test]
+fn two_rejections_whose_lines_differ_in_a_time_hold_equal_keys() {
+    let mut named = SCRATCH.iter();
+    let named =
+        named.find(|case| case.name == "a rejection whose line holds a time of its own run");
+    let case = named.expect("the table holds the case");
+    let runs = [ran(case), ran(case)];
+    let read = |run: &Ran| {
+        let receipt = run.receipt.as_deref().expect("the run leaves its receipt");
+        let receipt = json::parse(receipt).expect("a receipt is JSON");
+        let report = json::parse(&run.stdout).expect("the report is JSON");
+        let key = member(&receipt, "key");
+        let said = text(member(&report, "said"));
+        let time = said.strip_prefix("the counter moved by 2 after ");
+        let time = time.and_then(|rest| rest.strip_suffix(" ns"));
+        let digits = time.is_some_and(|time| time.bytes().all(|byte| byte.is_ascii_digit()));
+        assert!(digits, "the report holds the test's line: {said}");
+        let told = format!("{}: {said}\n", text(member(&report, "detail")));
+        assert!(run.stderr.ends_with(&told), "{}", run.stderr);
+        assert_eq!(run.code, 1, "a rejection is exit 1");
+        (json::line(key), text(member(key, "detail")), said)
+    };
+    let [(first, detail, said), (second, _, again)] = runs.each_ref().map(read);
+    assert_eq!(
+        runs[0].head, runs[1].head,
+        "the fixture's commit is one commit"
+    );
+    assert_eq!(detail, "unit::one FAILED: the counter moved by 2");
+    assert_eq!(first, second, "the keys of two rejections of one row");
+    assert_ne!(said, again, "the two runs' lines differ in their time");
 }
 
 /// Equal keys: two runs of one row at one commit, each on a lane run in a directory of its own, leave
