@@ -3671,7 +3671,13 @@ Where the printed path differs from PREFIX as spelled, `build-inputs.txt` ends w
 PREFIX that is its own resolved path, as `/usr/local`, adds no line to any file.
 
 `make install` writes into a stage under the build's own scratch tree (`DESTDIR`), where no link of
-PREFIX leads. The script makes a relative `TMPDIR`, `PIP_CONFIG_FILE`, `RUSTUP_HOME` and
+PREFIX leads. `build` removes that tree, and `record` its scratch directory, at each exit of its
+subshell, with HUP, INT and TERM ignored for the removal, so the removal ends whole under the
+signals of a closing terminal. Ahead of `make install` and ahead of the copy into PREFIX, `build`
+reads the parent of its subshell from `/proc`. Where the shell that started the build has ended,
+as behind a `kill` of the script's process alone, the build stops with
+`install.sh: the shell that started this build has ended, so the build stops ahead of its install`,
+once the step in progress has ended, and copies nothing into PREFIX. The script makes a relative `TMPDIR`, `PIP_CONFIG_FILE`, `RUSTUP_HOME` and
 `CARGO_HOME` absolute against its caller's working directory
 ahead of its first `cd`, so the tree, the stage and the scratch directory of
 `record` stand where the caller named them, `make install` reads the pip file the caller named,
@@ -3808,8 +3814,13 @@ Where that file exists pip leaves the user's own file under `HOME` unread and lo
 file over the system's and the Python environment's; where the variable is unset or names no
 file, pip reads the user's file, as pip 21.3.1 does. A host that reaches its wheels another way
 than the public index names it in such a file; `PIP_INDEX_URL`, `PIP_FIND_LINKS`, `PIP_NO_INDEX`
-and the proxy variables of the caller do not reach `make`. The variable reaches no archive and no
-header, so `build-inputs.txt` holds no line for it. The launcher and the
+and the proxy variables of the caller do not reach `make`. `build` starts that `make install`
+through `env PIP_IGNORE_INSTALLED=1`, whatever its caller exports under the name. pip then installs
+the package into the stage and leaves in place a `spdk` package that the interpreter's path holds,
+as an install under `/usr/local` puts one into the interpreter's site directory; under pip's own
+default, pip 21.3.1 uninstalls that package where the build's user can remove its files and stops
+the build where that user cannot. Neither variable reaches an archive or a
+header, so `build-inputs.txt` holds no line for either. The launcher and the
 tool run under the caller's environment without `BASH_ENV`, and `git`, `nproc` and the script's
 own commands under the caller's environment whole. `build` sets its umask to 022.
 `native/header-digest.sh` starts its compiler under `PATH`, `HOME` and `TMPDIR` alone, whoever

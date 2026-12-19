@@ -273,7 +273,9 @@ record() (
     || die "$install records headers with digest ${recorded:-none}, and this install's headers digest $headers; run regenerate.sh against this install, then install.sh record $prefix"
   "${TOOL[@]}" scratch || exit
   scratch=$(mktemp -d) || die "making a scratch directory"
-  trap 'rm -rf "$scratch" ${new:+"$new"}' EXIT
+  # `rm` inherits the EXIT trap's ignored dispositions for HUP, INT and TERM, so cleanup continues through
+  # those signals.
+  trap 'trap "" HUP INT TERM; rm -rf "$scratch" ${new:+"$new"}' EXIT
   measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/measured"
   measured=$(cat "$scratch/measured" && echo .) || die "reading the measurement of $prefix"
   measured=${measured%.}
@@ -316,8 +318,18 @@ record() (
 
 build() (
   local spelled=$1 answer resolved of judged prefix part tree stage spdk dpdk option variable variables=() name here
-  local applied entry new compiler shared held
+  local applied entry new compiler shared held self=$BASHPID
   shift
+  # `started` holds while the script's shell is this subshell's process or its parent. When the script's
+  # shell is the subshell's parent, a signal that ends only the parent leaves the subshell running until its
+  # next call to `started`.
+  started() {
+    local parent
+    [ "$self" != "$$" ] || return 0
+    parent=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$self/status") && [ -n "$parent" ] \
+      || die "/proc/$self/status names no parent, so the build cannot tell that the shell that started it runs"
+    [ "$parent" = "$$" ] || die "the shell that started this build has ended, so the build stops ahead of its install"
+  }
   # `build` rejects every `--prefix=*` and `--libdir=*` option because it measures and records the installation
   # under PREFIX.
   for option; do
@@ -356,7 +368,8 @@ build() (
   done
   "${TOOL[@]}" scratch || exit
   tree=$(mktemp -d)
-  trap 'rm -rf "$tree"' EXIT
+  # `rm` inherits the EXIT trap's ignored dispositions for HUP, INT and TERM.
+  trap 'trap "" HUP INT TERM; rm -rf "$tree"' EXIT
   git clone --quiet "${SPDK_URL:-https://github.com/spdk/spdk}" "$tree/spdk"
   git -C "$tree/spdk" checkout --quiet "$SPDK_COMMIT"
   git -C "$tree/spdk" submodule update --quiet --init dpdk isa-l isa-l-crypto
@@ -368,9 +381,12 @@ build() (
   applied=$("${TOOL[@]}" apply native "$tree/applied" "$tree/spdk") || exit
   stage=$tree/stage$prefix
   mkdir -p "$stage"
+  # With `PIP_IGNORE_INSTALLED=1`, pip treats packages on the interpreter's path as uninstalled during the
+  # staged install.
   (cd "$tree/spdk" && "${TOOL[@]}" cleared -- ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" \
     && "${TOOL[@]}" cleared -- make -j"$(nproc)" "${variables[@]}" \
-    && "${TOOL[@]}" cleared -- make install "DESTDIR=$tree/stage")
+    && started \
+    && "${TOOL[@]}" cleared -- env PIP_IGNORE_INSTALLED=1 make install "DESTDIR=$tree/stage")
   (
     # The copy keeps the mode of each staged entry, and under a default ACL of the scratch directory `make
     # install` can stage an entry that its group can write. The read covers the entries below `stage`, the
@@ -407,6 +423,7 @@ build() (
     # Copying the stage's entries preserves PREFIX's mode and owner.
     # For staged files, `--remove-destination` preserves the contents of files linked from the destination by
     # replacing the destination entry.
+    started
     (shopt -s nullglob dotglob; set -- "$stage"/*; [ $# -eq 0 ] || cp -a --remove-destination -- "$@" .)
     [ "$("${TOOL[@]}" identity "$prefix")" = "$here" ] \
       || die "$prefix no longer names $resolved, the directory the build judged before its clone"

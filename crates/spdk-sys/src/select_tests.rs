@@ -2801,9 +2801,6 @@ fn the_build_installs_nothing_where_another_directory_took_the_judged_name() {
     }
 }
 
-/// `build` judges PREFIX and measures the archives under it. `configure` and `make` start under
-/// the variables of `KEPT` alone, so a destination, a Make setting or a startup file of the
-/// caller's environment reaches neither, and the archive lands under PREFIX.
 #[test]
 fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_caller_exports() {
     let tree = Tree::new("install-destinations");
@@ -2881,9 +2878,10 @@ fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_cal
             .filter(|name| !SHELL_SET.contains(name))
             .map(ToString::to_string)
             .collect();
-        let mut expected: BTreeSet<String> = ["CFLAGS", "HOME", "PATH", "TMPDIR"]
-            .map(ToString::to_string)
-            .into();
+        let mut expected: BTreeSet<String> =
+            ["CFLAGS", "HOME", "PATH", "PIP_IGNORE_INSTALLED", "TMPDIR"]
+                .map(ToString::to_string)
+                .into();
         if name == "PIP_CONFIG_FILE" {
             expected.insert(name.to_string());
         }
@@ -2911,6 +2909,134 @@ fn the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_cal
         "TMPDIR",
     ];
     assert_eq!(kept, names);
+}
+
+#[test]
+fn the_build_sets_pip_s_ignore_installed_for_make_install_alone_whatever_its_caller_exports() {
+    let tree = Tree::new("install-pip-installed");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    let configure = std::format!(
+        "{HONORING_CONFIGURE}printf 'configure %s\\n' \"${{PIP_IGNORE_INSTALLED-unset}}\" \
+         >> \"$TMPDIR/words/pip\"\n"
+    );
+    let make = std::format!(
+        "printf '%s %s\\n' \"${{1:-}}\" \"${{PIP_IGNORE_INSTALLED-unset}}\" >> \"$TMPDIR/words/pip\"\n\
+         {HONORING_MAKE}"
+    );
+    build_stubs(&stub, &configure, &make);
+    let exported: [&[(&str, &OsStr)]; 2] = [&[], &[("PIP_IGNORE_INSTALLED", OsStr::new("0"))]];
+    for (case, variables) in ["unset", "exported"].into_iter().zip(exported) {
+        let dir = root.join(case);
+        std::fs::create_dir(&dir).unwrap();
+        let start = Start {
+            variables,
+            ..Start::plain()
+        };
+        let built = built_as(root, &dir, &dir.join("prefix"), None, &start);
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        assert!(
+            built.prefix.join("lib/libspdk_stub.a").is_file(),
+            "{case}: the stand-in installed no archive: {}",
+            built.stderr
+        );
+        let steps = read_if_present(&dir.join("pip")).unwrap_or_default();
+        assert_eq!(
+            steps, "configure unset\n-j1 unset\ninstall 1\n",
+            "{case}: {}",
+            built.stderr
+        );
+    }
+}
+
+/// The stand-in `rm` inherits the EXIT trap's ignored `HUP` disposition, so it survives its own
+/// `HUP` and executes the next `rm` on `PATH`.
+#[test]
+fn a_hangup_that_reaches_the_cleanup_leaves_no_scratch_tree() {
+    let tree = Tree::new("install-cleanup-hangup");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    executable(
+        &stub,
+        "rm",
+        "printf 'rm\\n' >> \"$TMPDIR/words/removals\"\nkill -HUP $$\nPATH=${PATH#*:} exec rm \"$@\"\n",
+    );
+    let dir = root.join("case");
+    std::fs::create_dir(&dir).unwrap();
+    let built = built_at(root, &dir, &dir.join("prefix"), None);
+    if unlisted(root, &built.stderr) {
+        return;
+    }
+    assert!(built.cloned, "the build made no tree: {}", built.stderr);
+    assert_eq!(
+        read_if_present(&dir.join("removals")).as_deref(),
+        Some("rm\n"),
+        "the build removes its tree with one `rm`: {}",
+        built.stderr
+    );
+    let left: Vec<OsString> = entries(root)
+        .into_iter()
+        .filter(|name| name.to_string_lossy().starts_with("tmp."))
+        .collect();
+    assert!(left.is_empty(), "the scratch root holds {left:?}");
+}
+
+/// The `make` stand-in targets `build`'s caller by starting at `$PPID` and following parent
+/// links while each next parent is named `bash`.
+#[test]
+fn a_build_whose_starting_shell_was_killed_stops_ahead_of_its_install() {
+    let tree = Tree::new("install-killed-shell");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    let make = std::format!(
+        "printf '%s\\n' \"${{1:-}}\" >> \"$TMPDIR/words/steps\"\n\
+         [ \"${{1:-}}\" != \"$(cat \"$TMPDIR/words/at\")\" ] || . \"$TMPDIR/words/kill\"\n\
+         {HONORING_MAKE}"
+    );
+    build_stubs(&stub, HONORING_CONFIGURE, &make);
+    let kill = "up() { sed -n 's/^PPid:[[:space:]]*//p' \"/proc/$1/status\"; }\n\
+                shell=$PPID\n\
+                while [ \"$(cat \"/proc/$(up \"$shell\")/comm\")\" = bash ]; do shell=$(up \"$shell\"); done\n\
+                kill -TERM \"$shell\"\n\
+                for _ in $(seq 200); do [ -d \"/proc/$shell\" ] || break; sleep 0.05; done\n";
+    let line = "install.sh: the shell that started this build has ended, so the build stops ahead \
+                of its install";
+    for (case, at, steps) in [
+        ("compile", "-j1", "-j1\n"),
+        ("install", "install", "-j1\ninstall\n"),
+    ] {
+        let dir = root.join(case);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("at"), at).unwrap();
+        std::fs::write(dir.join("kill"), kill).unwrap();
+        let built = built_at(root, &dir, &dir.join("prefix"), None);
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        assert!(!built.success, "{case}: the killed shell exited 0");
+        assert!(built.stderr.contains(line), "{case}: {}", built.stderr);
+        assert_eq!(
+            read_if_present(&dir.join("steps")).as_deref(),
+            Some(steps),
+            "{case}: {}",
+            built.stderr
+        );
+        assert!(
+            !built.prefix.exists() || entries(&built.prefix).is_empty(),
+            "{case}: PREFIX holds an entry made behind the end of the shell"
+        );
+        let left: Vec<OsString> = entries(root)
+            .into_iter()
+            .filter(|name| name.to_string_lossy().starts_with("tmp."))
+            .collect();
+        assert!(left.is_empty(), "{case}: the scratch root holds {left:?}");
+    }
 }
 
 /// `configure` must receive the `LDFLAGS` value recorded in `build-inputs.txt` even when
