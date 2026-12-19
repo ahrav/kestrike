@@ -203,7 +203,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         (self.write_commands + unclaimed).saturating_sub(self.write_held)
     }
 
-    /// A flush submits one write command per open run, regardless of which call or turn added its members.
+    /// The runs that wait for a flush, whichever call or turn added their members. A flush gives each run at most one submit attempt: the run goes out as one write command, waits behind a full table or device queue on a live device, or ends unwritten on a closed volume, a lost device or another refusal.
     pub(crate) fn waiting_runs(&self) -> u32 {
         self.open_runs.len() as u32
     }
@@ -571,10 +571,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// `flush_runs` seals every open run even when nonempty `scratch` defers processing. Volume loss bypasses that deferral.
     /// `flush_runs` fails a run on volume loss. Otherwise, it refuses the run if the volume or storage is closed, readiness is `Withheld` or `Closed`, metadata is not open, or the token fails the `Fill` authority check.
-    /// A `busy` submission refusal ends the pass with the run first in line for retry; other submission refusals fail the run.
+    /// Behind each refused submission `flush_runs` asks the driver for a loss. A `busy` refusal on a device the driver reads live ends the pass with the run first in line for retry; a `busy` refusal with a loss read, and every other submission refusal, fails the run.
     /// `flush_runs` treats a pre-submission refusal as `Ending::Failed` when `flush_reads_loss` reports loss and as `Ending::Refused` otherwise.
     /// Ahead of each submit `flush_runs` cuts from the run's ends the members whose set holds a saved refusal ([`cut_refused`](Self::cut_refused)); a run of such members alone ends `Ending::Refused` with no submit attempt.
-    /// `flush_runs` returns the submitted command count and whether a `busy` refusal ended the pass.
+    /// `flush_runs` returns the submitted command count and whether a `busy` refusal on a live device ended the pass.
     pub(super) fn flush_runs(&mut self) -> (u32, bool) {
         let mut submitted = 0;
         if self.open_runs.is_empty() {
