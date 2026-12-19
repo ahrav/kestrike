@@ -1387,6 +1387,7 @@ fn a_failed_directory_sync_refuses_its_key_for_the_store_s_life_and_a_create_cut
         Read,
         Exact(u64, &'static str),
         Create,
+        Long,
     }
     #[derive(Clone, Copy, PartialEq)]
     enum Created {
@@ -1405,6 +1406,12 @@ fn a_failed_directory_sync_refuses_its_key_for_the_store_s_life_and_a_create_cut
             Created::Unsynced,
             0,
             [read, two, Call::Create, read],
+        ),
+        (
+            "failed sync, long",
+            Created::Unsynced,
+            0,
+            [Call::Long, read, two, Call::Long],
         ),
         ("cut, read", Created::Renamed, 0, [read, read, two, read]),
         (
@@ -1476,6 +1483,13 @@ fn a_failed_directory_sync_refuses_its_key_for_the_store_s_life_and_a_create_cut
                     format!("{:?}", store.write(&key, &write))
                 }
                 Call::Create => format!("{:?}", store.write(&key, &create)),
+                Call::Long => {
+                    let write = Write::Exact {
+                        expect: Version::FIRST,
+                        value: vec![0; ITEM_LIMIT + 1],
+                    };
+                    format!("{:?}", store.write(&key, &write))
+                }
             };
             taken.push((outcome, trace.take()));
         }
@@ -1527,6 +1541,17 @@ fn a_failed_directory_sync_refuses_its_key_for_the_store_s_life_and_a_create_cut
                     unsent(),
                     unsent(),
                     unavailable(),
+                    scripted(1),
+                ]
+            ),
+            (
+                "failed sync, long",
+                vec![
+                    (text("Unknown"), vec![renamed, opened, synced]),
+                    unsent(),
+                    unavailable(),
+                    unsent(),
+                    unsent(),
                     scripted(1),
                 ]
             ),
@@ -1597,7 +1622,8 @@ fn a_failed_directory_sync_refuses_its_key_for_the_store_s_life_and_a_create_cut
         ],
         "each call through one store with its slot steps and its rename, directory open and directory sync, in \
          order. The store directory's sync fails once where a case scripts it and passes at every later call. \
-         Behind a create whose own directory sync failed, every call is refused with no step. Behind a create \
+         Behind a create whose own directory sync failed, every call is refused with no step, a write of a \
+         value past the item limit included, which answers unsent as every other write to the key does. Behind a create \
          whose rename took effect and reported an error, the first read or exact write syncs the directory once; \
          where that sync fails, every later call is refused with no step. Each list ends with the count of \
          syncs of the store directory that failed and of scripted outcomes its calls left unreached"
@@ -1821,10 +1847,13 @@ fn a_page_write_that_ends_denied_or_unsent_commits_no_saturated_page() {
         Interval::new(CacheVersion(5), CacheVersion(9)).unwrap(),
     );
     let mut seen = Vec::new();
-    for case in ["linked", "failed sync", "control"] {
+    for case in ["linked", "unread", "failed sync", "control"] {
         let (linked, fenced) = (case == "linked", fs::read(&page).unwrap());
         if linked {
             fs::hard_link(&page, &second).unwrap();
+        }
+        if case == "unread" {
+            UNREAD.set(Some(libc::EIO));
         }
         let failed = std::rc::Rc::new(std::cell::Cell::new(0));
         if case == "failed sync" {
@@ -1848,6 +1877,11 @@ fn a_page_write_that_ends_denied_or_unsent_commits_no_saturated_page() {
             covered = Ok(fencing.cover_end(next.run(&mut client)));
         }
         drop(SLOT_STEPS.take());
+        assert_eq!(
+            UNREAD.take(),
+            None,
+            "premise, {case}: the page write's name check took the scripted metadata error"
+        );
         let covered = covered.and_then(|covered| {
             covered.map(|cover| match cover {
                 Cover::Done => "done",
@@ -1873,12 +1907,14 @@ fn a_page_write_that_ends_denied_or_unsent_commits_no_saturated_page() {
         seen,
         [
             ("linked", Err(denied), 0, true, false),
+            ("unread", Ok("unresolved"), 0, true, false),
             ("failed sync", Ok("unresolved"), 1, true, false),
             ("control", Ok("done"), 0, false, false)
         ],
-        "each case: the page record under a second name at the write, the write's first slot step failed once, \
-         or neither; the cover; the slot steps the failing hook heard, counted to two; whether the page record \
-         keeps the bytes of its fence; and whether the page record is saturated"
+        "each case: the page record under a second name at the write, a metadata read of the write's name check \
+         failed, the write's first slot step failed once, or none of these; the cover; the slot steps the \
+         failing hook heard, counted to two; whether the page record keeps the bytes of its fence; and whether \
+         the page record is saturated"
     );
 }
 
@@ -2038,9 +2074,23 @@ fn a_create_under_a_umask_that_clears_an_owner_bit_installs_a_record_of_mode_060
             // `in_own_working_directory` gives this thread private file system attributes, so the mask changes
             // for this thread alone.
             let before = unsafe { libc::umask(mask) };
+            let plain = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(state.join("plain"))
+                .and_then(|file| file.metadata())
+                .map(|meta| meta.mode() & 0o777);
             let created = store.write(&key, &Write::Create(one.value.clone()));
             // SAFETY: `umask` takes `before` by value and restores the mask in effect before `umask(mask)`.
             unsafe { libc::umask(before) };
+            assert_eq!(
+                plain.ok(),
+                Some(0o600 & !mask),
+                "premise: a plain create of mode 0600 under the umask {mask:o} takes its mode from the umask; \
+                 a default ACL on the scratch directory sets the mode in the umask's place"
+            );
+            fs::remove_file(state.join("plain")).unwrap();
             let mode = fs::metadata(state.join("shard-1")).map(|meta| meta.mode() & 0o777);
             seen.push((mask, created, mode.ok(), store.read(&key)));
             drop(store);

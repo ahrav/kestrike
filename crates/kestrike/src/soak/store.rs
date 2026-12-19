@@ -256,7 +256,7 @@ impl LocalStore {
         };
         let (at, item) = current(&file)?;
         if kept != Some((at, item.version)) {
-            if !standing(&path, &file) {
+            if !standing(&path, &file)? {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             #[cfg(not(test))]
@@ -400,13 +400,31 @@ impl std::error::Error for Taken {}
 
 /// `standing` returns `true` only when the final directory entry at `path` identifies the open `file`, by device
 /// and inode, and both metadata reads report one hard link.
-fn standing(path: &Path, file: &File) -> bool {
-    let (Ok(named), Ok(held)) = (std::fs::symlink_metadata(path), file.metadata()) else {
-        return false;
+///
+/// # Errors
+///
+/// An entry lookup yielding `NotFound` returns `Ok(false)`. `standing` propagates all remaining entry lookup
+/// errors and every `file.metadata()` error.
+fn standing(path: &Path, file: &File) -> io::Result<bool> {
+    #[cfg(test)]
+    if let Some(errno) = UNREAD.take() {
+        return Err(io::Error::from_raw_os_error(errno));
+    }
+    let named = match std::fs::symlink_metadata(path) {
+        Ok(named) => named,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
     };
-    named.nlink() == 1
+    let held = file.metadata()?;
+    Ok(named.nlink() == 1
         && held.nlink() == 1
-        && (named.dev(), named.ino()) == (held.dev(), held.ino())
+        && (named.dev(), named.ino()) == (held.dev(), held.ino()))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The next call of `standing` on this thread takes the errno and returns it as its error.
+    static UNREAD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 /// The offset of the slot of `file` that holds the record, and its item. Syncing the file's data before reading its
@@ -615,8 +633,10 @@ impl Store for LocalStore {
                 if let Some(change) = LOADED.take() {
                     change();
                 }
-                if !standing(&path, file) {
-                    return Outcome::NotCommitted(Refusal::Denied);
+                match standing(&path, file) {
+                    Ok(true) => {}
+                    Ok(false) => return Outcome::NotCommitted(Refusal::Denied),
+                    Err(_) => return Outcome::NotCommitted(Refusal::Unsent),
                 }
                 // SETTLED-READ: an unsettled base slot may exist only in clean cache pages while the target slot
                 // holds the device's only copy of the record. The base slot reaches the device before the write

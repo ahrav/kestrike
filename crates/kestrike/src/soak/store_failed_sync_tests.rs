@@ -17,7 +17,8 @@ use std::rc::Rc;
 
 use super::super::*;
 use super::{Held, lock, owner, remove, state};
-use crate::failover::records::{Label, LabelState, Record};
+use crate::failover::attachments::InstanceId;
+use crate::failover::records::{Execution, Label, LabelState, Record, TenureBinding};
 use crate::storage::FormatId;
 
 const VOLUME: &str = "vol-0a";
@@ -30,19 +31,29 @@ thread_local! {
     static UNWRITTEN: Cell<bool> = const { Cell::new(false) };
     static SHORT: Cell<bool> = const { Cell::new(false) };
     static OTHER: Cell<bool> = const { Cell::new(false) };
+    static BOUND: Cell<bool> = const { Cell::new(false) };
+    static EMPTY: Cell<u32> = const { Cell::new(0) };
 }
 
 pub(in crate::soak::store) fn returned(item: Item) -> Item {
     let shard = ShardRecord::decode(&item.value)
         .ok()
-        .filter(|_| OTHER.get());
+        .filter(|_| OTHER.get() || BOUND.get());
     let Some(mut shard) = shard else {
         return item;
     };
-    shard.label = Some(Label {
-        state: LabelState::Pending,
-        id: FormatId([0x72; 16]),
-    });
+    if OTHER.get() {
+        shard.label = Some(Label {
+            state: LabelState::Pending,
+            id: FormatId([0x72; 16]),
+        });
+    }
+    if BOUND.get() {
+        shard.binding = Some(TenureBinding {
+            instance: InstanceId::new("i-0123456789abcdef0").unwrap(),
+            execution: Execution::new(*b"incarn-7"),
+        });
+    }
     Item {
         version: item.version,
         value: shard.encode(),
@@ -57,6 +68,10 @@ pub(in crate::soak::store) fn planted() -> bool {
 /// Under [`Plant::short`] on the calling thread, `shortened` returns the first `min(bytes.len(), PAGE as usize)`
 /// bytes, which `write_slot` then writes after its slot hook heard the whole length.
 pub(in crate::soak::store) fn shortened(bytes: &[u8]) -> &[u8] {
+    if let Some(left) = EMPTY.get().checked_sub(1) {
+        EMPTY.set(left);
+        return &[];
+    }
     match SHORT.get() {
         true => &bytes[..bytes.len().min(PAGE as usize)],
         false => bytes,
@@ -80,6 +95,16 @@ impl Plant {
         OTHER.set(true);
         Self
     }
+
+    fn bound() -> Self {
+        BOUND.set(true);
+        Self
+    }
+
+    fn empty() -> Self {
+        EMPTY.set(1);
+        Self
+    }
 }
 
 impl Drop for Plant {
@@ -87,6 +112,8 @@ impl Drop for Plant {
         UNWRITTEN.set(false);
         SHORT.set(false);
         OTHER.set(false);
+        BOUND.set(false);
+        EMPTY.set(0);
     }
 }
 
@@ -159,8 +186,9 @@ impl Model {
     fn wrote(&mut self, file: &File, at: u64, len: usize) {
         let image = self.images.get_mut(&file.metadata().unwrap().ino());
         let image = image.expect("the slot hook heard the write ahead of it");
-        let last = at + u64::try_from(len).unwrap().max(1) - 1;
-        image.dirty.extend(at / PAGE..=last / PAGE);
+        if let Some(last) = u64::try_from(len).unwrap().checked_sub(1) {
+            image.dirty.extend(at / PAGE..=(at + last) / PAGE);
+        }
     }
 
     fn hear(&mut self, file: &File, step: SlotStep) -> io::Result<()> {
@@ -293,6 +321,8 @@ fn relabel(record: &Path, version: u64) {
 /// each cut's open against the cut's device image. With [`Altered::Relabelled`], each cut's record at `version`
 /// first takes another label under the same version. With [`Altered::Returned`], the next open and each cut's open
 /// run under [`Plant::other`].
+/// With [`Altered::Bound`], the same opens run under [`Plant::bound`]. With [`Altered::Empty`], the next open runs
+/// under [`Plant::empty`], so its first slot write, the read's write-back, writes no byte.
 fn unheld(reach: Reach, version: u64, altered: Altered) -> Vec<String> {
     let state = state("failed-sync");
     let store = state.join(STORE_DIR);
@@ -313,7 +343,12 @@ fn unheld(reach: Reach, version: u64, altered: Altered) -> Vec<String> {
         "premise: the page cache holds the record at version {version} behind the failed sync"
     );
     model.borrow_mut().cuts = Some(Vec::new());
-    let plant = (altered == Altered::Returned).then(Plant::other);
+    let plant = match altered {
+        Altered::Returned => Some(Plant::other()),
+        Altered::Bound => Some(Plant::bound()),
+        Altered::Empty => Some(Plant::empty()),
+        Altered::Unaltered | Altered::Relabelled => None,
+    };
     let next = open(&mut lock, reach).map(|opened| opened.read.read().clone());
     let mut cuts = model.borrow_mut().cuts.take().unwrap();
     cuts.push(model.borrow().cut());
@@ -373,17 +408,18 @@ enum Altered {
     Unaltered,
     Relabelled,
     Returned,
+    Bound,
+    Empty,
 }
 
 /// `bumps` holds when `opened` stands one version above `read` and equals `read`'s shard record with `E` raised by
-/// one. The comparison takes the binding from `opened`, since a single-reach bump writes one.
+/// one. The expected record keeps `read`'s binding, as the plain bump of the open does.
 fn bumps(opened: &crate::storage::store::Read<ShardRecord>, read: &Item) -> bool {
     let Ok(held) = ShardRecord::decode(&read.value) else {
         return false;
     };
     let bumped = ShardRecord {
         attempts: held.attempts + 1,
-        binding: opened.value().binding,
         ..held
     };
     Some(opened.version()) == read.version.next() && *opened.value() == bumped
@@ -444,6 +480,26 @@ fn negative_control_a_read_that_returns_another_payload_than_the_slot_it_wrote_b
         found.iter().any(|line| line.starts_with(wanted)),
         "{found:?}"
     );
+}
+
+#[test]
+fn negative_control_a_read_that_returns_another_binding_at_the_same_version_is_reported_by_the_open()
+ {
+    let found = unheld(Reach::Instance, 3, Altered::Bound);
+    let wanted = "the open behind the failed sync returned another record than the bump of the record the file held";
+    assert!(
+        found.iter().any(|line| line.starts_with(wanted)),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn negative_control_a_write_back_that_writes_no_byte_marks_a_version_the_device_lacks() {
+    let found = unheld(Reach::Instance, 3, Altered::Empty);
+    let wanted = format!(
+        "the watermark marks version 3 and the device holds version 2; the next open: Err({REGRESSION:?})"
+    );
+    assert!(found.iter().any(|cut| cut.ends_with(&wanted)), "{found:?}");
 }
 
 /// A store writes a record's current slot back once, with the bytes the file holds, on its first read of the record
