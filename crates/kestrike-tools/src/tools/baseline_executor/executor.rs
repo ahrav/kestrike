@@ -1,6 +1,8 @@
-//! The build of a kind's baseline executor, step for step. [`built`] makes its refusals ahead of any
-//! write, makes the start tree with the kind's overlay, builds the library's test target there, and
-//! publishes the one executable the build names as the copy a measured run starts.
+//! The build of a kind's baseline executor, step for step. [`built`] makes the refusals of its two
+//! paths, of its caller's environment, of the checkout and of the copy's name ahead of any write,
+//! makes the start tree with the kind's overlay, whose own refusals come behind the worktree's making,
+//! builds the library's test target there, and publishes the one executable the build names as the
+//! copy a measured run starts.
 //!
 //! A refused run leaves no staged file and no entry under the copy's name that it did not link. It
 //! leaves the start tree where it stands, and the next run takes a new `tree`.
