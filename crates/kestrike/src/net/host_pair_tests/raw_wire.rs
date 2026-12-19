@@ -54,7 +54,8 @@
 //! of its own: a rate part of hits at `d` exchanges in flight moves at most `8 * d` DATA datagrams for each
 //! round trip of a receipt, so an object of `n` DATA datagrams takes `ceil(n / 8) - 1` such round trips
 //! inside its row. A rate part of a fill is not held: there the pinger sends, its own host's allowance stands
-//! at the sender, and nothing bounds the DATA datagrams it has on the way to the responder. A transport
+//! at the sender, and no window holds the DATA datagrams it has on the way to the responder, each exchange's
+//! whole run, `d * n` at the most. A transport
 //! that
 //! fails a send or a receive panics inside the turn, ahead of the ordered teardown: the case fails, and the
 //! port's drop stops the port on the unwind.
@@ -111,7 +112,7 @@
 //!   nothing. No receipt is sent a second time. A lost receipt is covered by the exchange's next one. Where
 //!   none follows and the run stands at its window, the exchange ends as a row `lost` [`LOST_US`] behind its
 //!   send, by the pinger's loss scan, and its slot's next request replaces the held run; until one arrives
-//!   the run keeps its place in the responder's sending order, and each turn passes over it. A responder's
+//!   the run keeps its place in the responder's sending order. A responder's
 //!   turn still makes one send: it
 //!   passes over a held run at its window, which keeps its place, and keeps the order of the other runs. A
 //!   request of the open part and every datagram of a fill are not held: the open part times one request and
@@ -134,10 +135,10 @@
 //!   its rows then end `lost`. The counts are of the exchanges in flight. The bound takes four things as
 //!   given and checks none of them: the ring's count, which binds as the port's startup report prints it;
 //!   that a ring hands its datagrams over in the order they arrived; how much the receiving host's allowance
-//!   queues before it drops, for which the host's provider names no depth; and that no DATA datagram stays on
-//!   the way for the [`LOST_US`] behind which its exchange ends `lost`, since a request that replaces a held
-//!   run starts the run's count at nothing, so such a datagram would stand beside the next run's, 8 a slot at
-//!   the most.
+//!   queues before it drops, for which the host's provider names no depth; and that no DATA datagram of an
+//!   exchange still stands on the way once the exchange ended `lost`, since a request that replaces a held
+//!   run starts the run's count at nothing, so such datagrams would stand beside the next run's, 8 a slot at
+//!   the most. A part with no row `lost` rests nothing on the fourth.
 //! - PREPARED: every datagram leaves a header buffer that stood before the part: a request its slot's own, and
 //!   a datagram of a queued run, a receipt among them, one of the end's [`BATCH`] batch headers, a copy of its
 //!   slot's header that takes a DATA datagram's place or a receipt's count at the send. A DATA datagram
@@ -1237,7 +1238,8 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     /// Receives one batch. The clock is read behind a receive that returned a datagram, and that reading ends
     /// each exchange whose last datagram the batch held: the last DATA datagram of a hit, each place counted
     /// once, and the acknowledgment of a fill. A fill's reply queues the object's DATA datagrams, and a DATA
-    /// datagram that a held hit counts and that is not its last queues the hit's receipt, one a turn. Where the
+    /// datagram that a held hit counts and that is not its last queues the hit's receipt, which leaves with
+    /// the next batch the transport takes. Where the
     /// reading stands [`LOST_US`] or more behind the exchange's send, the exchange is lost at that reading,
     /// at its last datagram or at a fill's reply, which then queues nothing. A datagram of no exchange in flight
     /// is dropped, and so is one the transport cut, one of another peer than the responder's, one of another
