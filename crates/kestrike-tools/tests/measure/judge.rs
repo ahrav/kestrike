@@ -73,6 +73,41 @@ fn stderr(run: &Output) -> String {
     String::from_utf8_lossy(&run.stderr).into_owned()
 }
 
+/// The `GETS` lines of the golden samples file: its saturation holds one refused get and its
+/// restart one get that ended in error.
+const GOLDEN_GETS: &str = r#"GETS {"phase": "load", "gets": 0, "refused": 0, "error": 0}
+GETS {"phase": "steady", "gets": 6, "refused": 0, "error": 0}
+GETS {"phase": "saturation", "gets": 10, "refused": 1, "error": 0}
+GETS {"phase": "restart", "gets": 9, "refused": 0, "error": 1}
+GETS {"phase": "refill", "gets": 0, "refused": 0, "error": 0}
+"#;
+
+/// The lines of `run`'s standard output that open with `word`, each with its line feed.
+fn opening_with(run: &Output, word: &str) -> String {
+    let text = String::from_utf8(run.stdout.clone()).expect("UTF-8");
+    let lines = text.lines().filter(|line| line.starts_with(word));
+    lines.map(|line| format!("{line}\n")).collect()
+}
+
+/// The `GETS` lines that the rows of `samples` give: for each phase the rows whose op is `get`,
+/// and those of them that ended `refused` and `error`.
+fn counted_gets(samples: &Samples) -> String {
+    let lines = samples.phases().iter().map(|phase| {
+        let gets = phase
+            .rows()
+            .iter()
+            .filter(|row| row.op() == Op::Get)
+            .count();
+        format!(
+            "GETS {{\"phase\": \"{}\", \"gets\": {gets}, \"refused\": {}, \"error\": {}}}\n",
+            phase.name().word(),
+            counted(phase, Op::Get, Outcome::Refused),
+            counted(phase, Op::Get, Outcome::Error)
+        )
+    });
+    lines.collect()
+}
+
 /// `restart_oracle` returns the time from `command_us` to the end of the first hit inside the
 /// restart span on a population key with no acknowledged fill that ended before it, and the
 /// count of fill rows inside the span.
@@ -188,6 +223,230 @@ fn two_runs_on_the_golden_samples_file_print_the_golden_measure_lines() {
     );
     let faults = format!("phase refill: {refused} refused and {error} error rows");
     assert!(text.contains(&faults), "{text}");
+}
+
+#[test]
+fn the_gets_flag_adds_the_five_gets_lines_wherever_it_stands_once_in_a_flags_place() {
+    let measures = String::from_utf8(read(&golden("measures.txt"))).expect("UTF-8");
+    let (workload, golden) = (path("workload.json"), path("samples.jsonl"));
+    let (workload, golden) = (workload.as_str(), golden.as_str());
+    let pairs = ["--workload", workload, "--samples", golden];
+    for at in [0, 2, 4] {
+        let mut args = vec!["samples"];
+        args.extend(&pairs[..at]);
+        args.push("--gets");
+        args.extend(&pairs[at..]);
+        let run = judge(&args);
+        assert_eq!(run.status.code(), Some(0), "{args:?}: {}", stderr(&run));
+        let printed = String::from_utf8(run.stdout.clone()).expect("UTF-8");
+        assert_eq!(printed, format!("{measures}{GOLDEN_GETS}"), "{args:?}");
+    }
+    assert_eq!(counted_gets(&read_samples()), GOLDEN_GETS);
+    let fio = path("fio.json");
+    let refused = [
+        (
+            vec![
+                "samples", "--gets", pairs[0], pairs[1], pairs[2], pairs[3], "--gets",
+            ],
+            "\"--gets\" repeats",
+        ),
+        (
+            vec!["samples", pairs[0], "--gets", pairs[1], pairs[2], pairs[3]],
+            "\"--workload\" takes a value",
+        ),
+        (
+            vec![
+                "samples", pairs[0], pairs[1], pairs[2], pairs[3], "--gets", "1",
+            ],
+            "unknown argument \"1\"",
+        ),
+        (
+            vec!["fio", "--workload", workload, "--output", &fio, "--gets"],
+            "unknown argument \"--gets\"",
+        ),
+    ];
+    for (args, reason) in &refused {
+        let run = judge(args);
+        assert_eq!(run.status.code(), Some(2), "{args:?}");
+        assert!(run.stdout.is_empty(), "{args:?}");
+        assert!(stderr(&run).contains(reason), "{args:?}: {}", stderr(&run));
+    }
+}
+
+/// One get of the golden file's steady that ended `mismatched` refuses the file: exit 1, no line
+/// on standard output, and a refusal that names the phase and the count. The same get written
+/// `error` is judged and counted.
+#[test]
+fn a_samples_file_with_a_mismatched_get_in_steady_is_refused_for_the_mismatch_with_no_line() {
+    let scratch = Scratch::new();
+    let golden_samples = String::from_utf8(read(&golden("samples.jsonl"))).expect("UTF-8");
+    let hit = "[7000000,7000004,7000284,\"get\",0,1048576,\"hit\"]\n";
+    assert_eq!(golden_samples.matches(hit).count(), 1);
+    let workload = path("workload.json");
+    let written = |name: &str, word: &str| {
+        let row = hit.replace("\"hit\"", &format!("\"{word}\""));
+        scratch.file(name, golden_samples.replacen(hit, &row, 1).as_bytes())
+    };
+    let file = written("mismatched.jsonl", "mismatched");
+    for flag in [&[][..], &["--gets"]] {
+        let mut args = vec!["samples", "--workload", &workload, "--samples", &file];
+        args.extend(flag);
+        let run = judge(&args);
+        assert_eq!(run.status.code(), Some(1), "{flag:?}: {}", stderr(&run));
+        assert!(run.stdout.is_empty(), "{flag:?}");
+        let text = stderr(&run);
+        assert!(
+            text.contains("1 of the gets of phase steady ended mismatched: "),
+            "{flag:?}: {text}"
+        );
+    }
+    let file = written("error.jsonl", "error");
+    let args = [
+        "samples",
+        "--workload",
+        &workload,
+        "--samples",
+        &file,
+        "--gets",
+    ];
+    let run = judge(&args);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let steady = "GETS {\"phase\": \"steady\", \"gets\": 6, \"refused\": 0, \"error\": 1}\n";
+    assert!(opening_with(&run, "GETS ").contains(steady));
+}
+
+#[test]
+fn refused_and_error_gets_print_the_golden_measure_lines_alone_and_their_counts_under_the_flag() {
+    let scratch = Scratch::new();
+    let golden_samples = String::from_utf8(read(&golden("samples.jsonl"))).expect("UTF-8");
+    let steady_end = "{\"phase\":\"steady\",\"end_us\":8000000}\n";
+    let saturation_end = "{\"phase\":\"saturation\",\"end_us\":9100000}\n";
+    let restart_end = "{\"phase\":\"restart\",\"end_us\":12300000}\n";
+    let steady: String = [
+        (7_700_000, "refused"),
+        (7_800_000, "error"),
+        (7_900_000, "error"),
+    ]
+    .iter()
+    .map(|(at, word)| format!("[{at},{at},{},\"get\",4,1048576,\"{word}\"]\n", at + 10))
+    .collect();
+    let saturation: String = ["refused", "refused", "error"]
+        .iter()
+        .map(|word| format!("[9000000,9000000,9000010,\"get\",7,1048576,\"{word}\"]\n"))
+        .collect();
+    let restart: String = ["refused", "error"]
+        .iter()
+        .map(|word| format!("[12250000,12250000,12250010,\"get\",4,1048576,\"{word}\"]\n"))
+        .collect();
+    let mut failed = golden_samples.clone();
+    for (end, rows) in [
+        (steady_end, &steady),
+        (saturation_end, &saturation),
+        (restart_end, &restart),
+    ] {
+        assert_eq!(failed.matches(end).count(), 1, "{end}");
+        failed = failed.replacen(end, &format!("{rows}{end}"), 1);
+    }
+    let read_back = Samples::read(failed.as_bytes()).expect("the file with failed gets reads");
+    let file = scratch.file("failed.jsonl", failed.as_bytes());
+    let workload = path("workload.json");
+    let plain = judge(&["samples", "--workload", &workload, "--samples", &file]);
+    assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
+    assert_eq!(plain.stdout, read(&golden("measures.txt")));
+    let run = judge(&[
+        "samples",
+        "--workload",
+        &workload,
+        "--samples",
+        &file,
+        "--gets",
+    ]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let measures = String::from_utf8(read(&golden("measures.txt"))).expect("UTF-8");
+    assert_eq!(opening_with(&run, "MEASURE "), measures);
+    let gets = GOLDEN_GETS
+        .replace(
+            r#""steady", "gets": 6, "refused": 0, "error": 0}"#,
+            r#""steady", "gets": 9, "refused": 1, "error": 2}"#,
+        )
+        .replace(
+            r#""saturation", "gets": 10, "refused": 1, "error": 0}"#,
+            r#""saturation", "gets": 13, "refused": 3, "error": 1}"#,
+        )
+        .replace(
+            r#""restart", "gets": 9, "refused": 0, "error": 1}"#,
+            r#""restart", "gets": 11, "refused": 1, "error": 2}"#,
+        );
+    assert_eq!(gets.matches(", \"refused\": 1, ").count(), 2, "{gets}");
+    assert_ne!(gets, GOLDEN_GETS);
+    assert_eq!(opening_with(&run, "GETS "), gets);
+    assert_eq!(counted_gets(&read_back), gets);
+    let printed = String::from_utf8(run.stdout.clone()).expect("UTF-8");
+    assert_eq!(printed, format!("{measures}{gets}"));
+}
+
+/// A file whose gets all ended `hit` or `miss` prints 0 for `refused` and `error` in each of its
+/// five lines, behind the `MEASURE` lines of the golden file with its two failed gets written as
+/// hits where each stands outside every measure.
+#[test]
+fn a_samples_file_with_no_refused_or_error_get_prints_counts_of_0() {
+    let scratch = Scratch::new();
+    let golden_samples = String::from_utf8(read(&golden("samples.jsonl"))).expect("UTF-8");
+    let refused = "[8350000,8350000,8500000,\"get\",2,1048576,\"refused\"]\n";
+    let error = "[11200050,11200054,11200334,\"get\",4,1048576,\"error\"]\n";
+    let mut clean = golden_samples.clone();
+    for row in [refused, error] {
+        assert_eq!(clean.matches(row).count(), 1, "{row}");
+        clean = clean.replacen(row, "", 1);
+    }
+    let file = scratch.file("clean.jsonl", clean.as_bytes());
+    let run = judge(&[
+        "samples",
+        "--workload",
+        &path("workload.json"),
+        "--samples",
+        &file,
+        "--gets",
+    ]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let gets = opening_with(&run, "GETS ");
+    assert_eq!(gets.lines().count(), 5);
+    for line in gets.lines() {
+        assert!(line.ends_with(", \"refused\": 0, \"error\": 0}"), "{line}");
+    }
+    let expected = GOLDEN_GETS
+        .replace(
+            "\"gets\": 10, \"refused\": 1",
+            "\"gets\": 9, \"refused\": 0",
+        )
+        .replace(
+            "\"gets\": 9, \"refused\": 0, \"error\": 1",
+            "\"gets\": 8, \"refused\": 0, \"error\": 0",
+        );
+    assert_eq!(gets, expected);
+    let measures = String::from_utf8(read(&golden("measures.txt"))).expect("UTF-8");
+    assert_eq!(opening_with(&run, "MEASURE "), measures);
+}
+
+/// The usage text names the `GETS` line, its three counts and the refusal of a mismatched get.
+#[test]
+fn the_usage_text_states_the_gets_line_and_the_refusal_of_a_mismatched_get() {
+    let run = judge(&[]);
+    assert_eq!(run.status.code(), Some(2));
+    let text = stderr(&run);
+    let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+    for stated in [
+        "usage: measure-judge samples --workload FILE --samples FILE [--targets FILE] [--gets]",
+        "With --gets, measure-judge samples prints, behind its MEASURE lines, one line for each of the five phases",
+        r#"GETS {"phase": "PHASE", "gets": N, "refused": N, "error": N}"#,
+        "The five lines are printed with or without --targets",
+        "Without --gets the standard output holds MEASURE lines alone",
+        "A samples file in which a GET ended mismatched is refused with exit 1 and no line, with or without --gets",
+        "there an error GET may be a completed read of other bytes",
+        "makes origin-load a line: it reads 0 where the span holds no fill",
+    ] {
+        assert!(flat.contains(stated), "{stated}: {text}");
+    }
 }
 
 #[test]
@@ -435,10 +694,17 @@ fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
         .collect();
     assert_eq!(targets, ["made.hit-throughput", "made.origin-load"]);
     assert!(stderr(&run).contains("\"made.refill-time\": left out"));
+    let flagged = samples(&["--targets", &two, "--gets"]);
+    assert_eq!(flagged.status.code(), Some(0), "{}", stderr(&flagged));
+    let printed = String::from_utf8(flagged.stdout.clone()).expect("UTF-8");
+    assert_eq!(printed, format!("{lines}{GOLDEN_GETS}"));
     let empty = scratch.file("empty.json", br#"{"kind": "made", "targets": []}"#);
     let run = samples(&["--targets", &empty]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     assert!(run.stdout.is_empty());
+    let flagged = samples(&["--gets", "--targets", &empty]);
+    assert_eq!(flagged.status.code(), Some(0), "{}", stderr(&flagged));
+    assert_eq!(flagged.stdout, GOLDEN_GETS.as_bytes());
 }
 
 #[test]
