@@ -1706,3 +1706,6 @@ pub(crate) mod transfer_tests;
 #[cfg(test)]
 #[path = "duties_view_tests.rs"]
 pub(super) mod view_tests;
+#[cfg(test)]
+#[path = "duties_write_fault_tests.rs"]
+mod write_fault_tests;
