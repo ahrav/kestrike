@@ -261,8 +261,7 @@ fn impaired_evidence_for_a_down_zone_retains_every_volume_and_provisions_nothing
 
 /// One owner per tenure: H3 crashes and H0 takes s3 over before the zone stops. On return H3's role read of s3 names
 /// it unnamed under a record that names H0, so its incarnation waits and serves nothing, and H0 restarts s3 at the
-/// next attempt. While the zone is down its records take three commits, the loop's `ReleaseAttach` of H3's ended
-/// attach on each of its three shards.
+/// next attempt.
 #[test]
 fn a_returning_host_whose_record_names_another_owner_waits_unnamed_and_serves_nothing() {
     let report = passing(&Config::zone_deposed(1));
@@ -291,8 +290,35 @@ fn a_returning_host_whose_record_names_another_owner_waits_unnamed_and_serves_no
     assert_eq!(hosts, [H3, H0, H0]);
     assert_eq!((zones.down_writes, zones.down_calls), (0, 0));
     assert!(zones.down_ends.is_empty(), "{:?}", zones.down_ends);
-    // The loop releases H3's ended attaches on its three shards while the zone is down.
-    assert_eq!(zones.down_releases, 3);
+    let [Some(crashed), Some(stopped)] = report.hosts.fired[..] else {
+        panic!("H3's crash and the zone's stop: {:?}", report.hosts.fired);
+    };
+    let released: Vec<(u32, u64)> = (report.recon.outcomes.iter())
+        .filter_map(|row| {
+            use crate::failover::zone_loop::plan::Step;
+            match row.step {
+                Step::ReleaseAttach { shard, host } if host.get() == H3 && row.advanced() => {
+                    Some((shard.get(), row.round))
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    let shards: BTreeSet<u32> = released.iter().map(|(shard, _)| *shard).collect();
+    assert!(
+        zones.down_releases == 0
+            && shards == BTreeSet::from([1, 2, 4])
+            && released.iter().all(|(_, round)| *round < stopped),
+        "the loop releases H3's ended attaches on its three shards before the zone stops at round {stopped}: H0's \
+         takeover of s3 waits for the fence's mark of H3's entry, and the zone stops once H0 recovered s3: \
+         {released:?}"
+    );
+    let healed = crashed + super::zones::DEPOSED_DOWN_ROUNDS;
+    assert!(
+        stopped < healed && healed < stopped + super::zones::ZONE_DOWN_ROUNDS,
+        "H3's crash at round {crashed} heals at round {healed}, inside the outage that opens at round {stopped} behind \
+         H0's takeover of s3 and its wait for the fence's mark, so H3 returns with its zone"
+    );
     provisions_nothing(&report);
     other_zone_untouched(&report, 4..=8);
     six_owners_returned_warm(&report);
