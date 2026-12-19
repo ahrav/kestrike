@@ -1,11 +1,12 @@
+use std::time::{Duration, Instant};
+
 use super::super::super::ledger::EngineBudget;
 use super::super::disk::{Completion, CompletionSink, Disk, QuiesceStatus};
-use super::super::identify_tests::SERIAL;
 use super::super::{
     CommandTable, DeviceRange, Operation, PoolKind, QuiesceProgress, Quiesced, Refusal, Terminal,
 };
-use super::attach_tests::{configure, script};
-use super::disk::{PICKS_PER_REMOVAL_READ, SCRIPTED_DEVICE, SpdkDisk, attached};
+use super::attach_tests::{CONFIG, Live, own, recorded_attach, stop};
+use super::disk::{CanaryError, PICKS_PER_REMOVAL_READ, SCRIPTED_DEVICE, SpdkDisk, attached};
 use super::disk_tests::{
     Call, SCRIPT, Scripted, calls, count, device_handle, limits, refuse_submit_as_gone,
 };
@@ -201,17 +202,29 @@ fn a_running_driver_reads_the_removal_flag_once_in_every_count_of_picks_with_roo
         "each read names the device handle the driver holds"
     );
 
-    let mut out: Vec<Completion> = Vec::with_capacity(1);
-    for _ in 0..2 * PICKS {
-        disk.pick_completions(&mut CompletionSink::new(&mut out, 0));
+    let mut full: Vec<Completion> = Vec::with_capacity(1);
+    for _ in 0..2 * PICKS + 1 {
+        disk.pick_completions(&mut CompletionSink::new(&mut full, 0));
     }
     assert_eq!(
         count(Call::Requested),
         2,
-        "a pick whose sink is full reads no flag and counts toward none"
+        "a pick whose sink is full reads no flag"
     );
-    assert_eq!(pick_with_room(&mut disk, PICKS), 0);
-    assert_eq!(count(Call::Requested), 3);
+    assert_eq!(pick_with_room(&mut disk, PICKS - 1), 0);
+    assert_eq!(
+        count(Call::Requested),
+        2,
+        "the picks whose sink was full counted toward no read"
+    );
+    disk.pick_completions(&mut CompletionSink::new(&mut full, 0));
+    assert_eq!(
+        count(Call::Requested),
+        2,
+        "a pick whose sink is full reads no flag where the read is due"
+    );
+    assert_eq!(pick_with_room(&mut disk, 1), 0);
+    assert_eq!(count(Call::Requested), 3, "the next pick with room reads");
     assert!(
         !disk.lost() && disk.controller_event().is_none(),
         "a clear flag leaves the driver running with no event"
@@ -234,6 +247,26 @@ fn a_driver_that_left_running_reads_no_flag() {
         (count(Call::Requested), gone.controller_event()),
         (0, Some(ControllerEvent::Reset)),
         "a gone driver reads no flag and keeps its first event"
+    );
+
+    SCRIPT.take();
+    let mut latched = SpdkDisk::<Scripted>::scripted("scripted:request-latched", limits(4));
+    request();
+    assert_eq!(pick_with_room(&mut latched, PICKS), 0);
+    assert_eq!(
+        (count(Call::Requested), latched.controller_event()),
+        (1, Some(ControllerEvent::DeviceRequest)),
+        "premise: the read of the set flag ended the driver"
+    );
+    assert!(
+        format!("{latched:?}").contains("state: Gone(None)"),
+        "premise: the request turned the driver gone with no code: {latched:?}"
+    );
+    assert_eq!(pick_with_room(&mut latched, 2 * PICKS), 0);
+    assert_eq!(
+        (count(Call::Requested), latched.controller_event()),
+        (1, Some(ControllerEvent::DeviceRequest)),
+        "a driver gone with no code reads no flag and keeps its first event"
     );
 
     SCRIPT.take();
@@ -285,47 +318,95 @@ fn the_scripted_driver_s_word_reads_the_loss_a_device_request_latches_behind_its
 
 #[test]
 fn an_attached_driver_reads_the_flag_of_the_device_its_attach_read() {
-    const BDF: &str = "0000:5e:15.0";
-    SCRIPT.take();
-    script(BDF, SERIAL, 9);
+    let mut devices = Vec::new();
+    for bdf in ["0000:5e:15.0", "0000:5e:15.1"] {
+        let setup = recorded_attach(0, Live::Recorded, bdf);
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let mut disk = SpdkDisk::<Scripted>::attach_without_authority(
+            setup.host(),
+            &setup.lock,
+            &mut registration,
+            CONFIG,
+            own(),
+            crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+        )
+        .expect("premise: the scripted controller attaches");
+        let connected = SCRIPT
+            .with_borrow(|script| script.connected_ctrlr)
+            .expect("premise: the scripted connect returned a controller");
+        assert_eq!(
+            handles_of(Call::Pci),
+            [connected],
+            "{bdf}: the attach reads the PCI device of the controller it connected, once"
+        );
+        let device = device_handle(connected);
+        assert!(
+            device != SCRIPTED_DEVICE && !devices.contains(&device),
+            "premise: {bdf}: the device handle differs from the scripted constructors' and from each earlier connection's"
+        );
+        let attached_calls = calls().len();
+        assert_eq!(pick_with_room(&mut disk, PICKS - 1), 0);
+        assert_eq!(
+            calls().len(),
+            attached_calls,
+            "{bdf}: the picks before the first read make no native call"
+        );
+        assert_eq!(pick_with_room(&mut disk, 1), 0);
+        assert_eq!(
+            (
+                calls()[attached_calls..].to_vec(),
+                handles_of(Call::Requested)
+            ),
+            (vec![Call::Requested], vec![device]),
+            "{bdf}: pick {PICKS} reads the flag of the device the attach read"
+        );
+        stop(disk, registration);
+        assert!(
+            !attached().contains(bdf),
+            "{bdf}: the detach frees the address"
+        );
+        devices.push(device);
+    }
+}
+
+#[test]
+fn a_canary_ends_as_lost_at_the_pick_that_reads_the_set_flag_and_holds_its_buffer() {
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
-    let mut disk =
-        configure(BDF, &mut registration).expect("premise: the scripted controller attaches");
-    let controllers = handles_of(Call::Pci);
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<Scripted>::scripted_leased(
+        "scripted:canary-request",
+        limits(2),
+        &mut registration,
+    );
+    request();
+    SCRIPT.with_borrow_mut(|script| script.poll.extend([(0, false); PICKS]));
+    let before = arena.report(PoolKind::ReceiveWrite).application;
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let (start, deadline) = (Instant::now(), Duration::from_secs(60));
     assert_eq!(
-        controllers.len(),
-        1,
-        "premise: the attach reads the controller's PCI device once"
+        disk.canary(&registration, buffer, deadline).unwrap_err(),
+        CanaryError::Lost,
+        "the canary names the loss"
     );
-    let attached_calls = calls().len();
-    assert_eq!(pick_with_room(&mut disk, PICKS), 0);
-    assert_eq!(
-        (
-            calls()[attached_calls..].to_vec(),
-            handles_of(Call::Requested)
-        ),
-        (vec![Call::Requested], vec![device_handle(controllers[0])]),
-        "the read names the device the attach's PCI read returned"
-    );
-    assert_ne!(
-        device_handle(controllers[0]),
-        SCRIPTED_DEVICE,
-        "premise: the attach's device differs from the handle of a driver built with no attach"
-    );
-    assert_eq!(
-        (disk.quiesce(), disk.quiesce()),
-        (QuiesceStatus::Pending, QuiesceStatus::Stopped)
-    );
-    registration
-        .device_stopped(
-            disk.stop_proof()
-                .expect("the stopped driver gives its proof"),
-        )
-        .unwrap();
     assert!(
-        disk.detach(&registration_tests::undone(registration))
-            .is_ok()
+        start.elapsed() < deadline,
+        "the canary returned ahead of its deadline"
     );
-    assert!(!attached().contains(BDF));
+    assert_eq!(
+        (count(Call::Poll), count(Call::Requested)),
+        (PICKS - 1, 1),
+        "the canary polled for its terminal up to the pick that read the flag"
+    );
+    assert_eq!(
+        disk.controller_event(),
+        Some(ControllerEvent::DeviceRequest),
+        "the driver keeps the request as its event"
+    );
+    assert_eq!(
+        arena.report(PoolKind::ReceiveWrite).application,
+        before + 1,
+        "the controller may still write the canary's buffer, so it stays held"
+    );
 }

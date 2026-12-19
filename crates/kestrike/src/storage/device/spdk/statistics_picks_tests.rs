@@ -124,13 +124,9 @@ fn driven(address: &str, request: bool) -> Seen {
     }
 }
 
-/// Whether `calls` holds only I/O-queue submits, I/O completion polls and failure-flag reads, with one
-/// submit and at least one poll for each pick.
 fn io_only(calls: &[Call]) -> bool {
     let count = |kind: Call| calls.iter().filter(|&&call| call == kind).count() as u64;
-    calls
-        .iter()
-        .all(|call| matches!(call, Call::Submit | Call::Poll | Call::Failed))
+    calls.iter().copied().all(Call::of_an_io_pick)
         && count(Call::Submit) == PICKS
         && count(Call::Poll) >= PICKS
 }

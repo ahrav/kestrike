@@ -72,6 +72,7 @@ const PICKS_BEFORE_REMOVAL_READ: u32 = PICKS_PER_REMOVAL_READ - 1;
 /// Controller addresses a driver in this process attached. SPDK hands a
 /// second connect to an attached controller the same controller, so a
 /// second driver would share its queues and reset; attach refuses it.
+/// Each owner process serves one volume with its own controller.
 static ATTACHED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 pub(super) fn attached() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
@@ -208,6 +209,9 @@ pub enum CanaryError {
     /// No terminal arrived within the deadline; the buffer stays held by the
     /// device and the driver is gone.
     Timeout,
+    /// The driver left `State::Running` before it observed the read's completion. It keeps the buffer allocated
+    /// because the device may still write to it.
+    Lost,
     Status(DeviceStatus),
     /// The device wrote outside the read's range.
     Guard,
@@ -1132,9 +1136,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             let device = N::pci_device(ctrlr.as_ptr());
             let ns = active_namespace_handle::<N>(ctrlr, expected.nsid)
                 .ok_or(Identity(IdentityPart::Namespace))?;
-            let ids = device.map(|(_, ids)| ids);
-            identity_matches(&identity.sn, &identity.mn, ids, expected).map_err(Identity)?;
-            let (pci, _) = device.ok_or(Identity(IdentityPart::Pci { read: None }))?;
+            let pci =
+                identity_matches(&identity.sn, &identity.mn, device, expected).map_err(Identity)?;
             let raw = IdentifyRaw::capture(identity, N::namespace_data(ns.as_ptr()), expected.nsid);
             (ns, raw, pci)
         };
@@ -1745,6 +1748,7 @@ impl<N: Native> SpdkDisk<'_, N> {
     ///
     /// [`CanaryError`]. On `Timeout` the device may still write the buffer,
     /// so the driver keeps it for the rest of the process and turns gone.
+    /// On `Lost`, the driver keeps the buffer allocated for the rest of the process.
     #[cfg(any(test, feature = "measure"))]
     pub fn canary<'b>(
         &mut self,
@@ -1781,6 +1785,10 @@ impl<N: Native> SpdkDisk<'_, N> {
                 return Err(CanaryError::Timeout);
             }
             self.pick_completions(&mut CompletionSink::new(&mut out, 1));
+            if out.is_empty() && self.state != State::Running {
+                std::mem::forget(buffer);
+                return Err(CanaryError::Lost);
+            }
         }
         if out[0].status.classify(READ) != Classification::Success {
             self.state = State::Gone(None);

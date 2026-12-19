@@ -2433,6 +2433,7 @@ fn mid_tenure_controller_event_reruns_restart() {
         ControllerEvent::Reset,
         ControllerEvent::Abort,
         ControllerEvent::QueueDelete,
+        ControllerEvent::DeviceRequest,
     ] {
         let mut world = World::new(Checks::Listing);
         assert!(world.activate(1));
@@ -2492,8 +2493,8 @@ fn mid_tenure_controller_event_reruns_restart() {
         owner.index.insert(8, second);
         assert_eq!(
             world.media[&volume].get(&8).copied(),
-            (event == ControllerEvent::Reset).then_some(Writer::Session(first)),
-            "{event:?}: only a reset leaves the ended write to land"
+            expected_held.contains(&8).then_some(Writer::Session(first)),
+            "{event:?}: the ended write lands where the card still held it"
         );
         assert_eq!(
             (world.read(6), world.read(8)),

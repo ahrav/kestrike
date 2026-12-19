@@ -55,6 +55,15 @@ pub(crate) enum Call {
     Requested,
 }
 
+impl Call {
+    pub(super) fn of_an_io_pick(self) -> bool {
+        matches!(
+            self,
+            Self::Submit | Self::Poll | Self::Failed | Self::Requested
+        )
+    }
+}
+
 /// One I/O-queue submit as the driver called it: the operation, the namespace, qpair and host pointer it passed, the sector address and count, the callback and its argument, and the result the script answered. A reservation command logs as a non-write with a zero sector range.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Submitted {
@@ -1093,18 +1102,9 @@ fn picks_poll_only_the_io_qpair() {
         }
     }
     let calls = calls();
-    assert!(
-        calls.iter().all(|call| matches!(
-            call,
-            Call::Submit | Call::Poll | Call::Failed | Call::Requested
-        )),
-        "{calls:?}"
-    );
+    assert!(calls.iter().copied().all(Call::of_an_io_pick), "{calls:?}");
     assert_eq!(
-        calls
-            .iter()
-            .filter(|&&call| call == Call::Requested)
-            .count(),
+        count(Call::Requested),
         4 * 64 / super::disk::PICKS_PER_REMOVAL_READ as usize,
         "the removal-flag reads of 256 picks"
     );

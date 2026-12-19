@@ -80,8 +80,9 @@ fn free(setup: &Setup, bdf: &str) -> bool {
     !attached().contains(bdf) && DeviceLock::acquire(&locks, bdf).is_ok()
 }
 
-const READS: [Call; 4] = [
+const READS: [Call; 5] = [
     Call::ControllerData,
+    Call::Pci,
     Call::ActiveNamespace,
     Call::Namespace,
     Call::NamespaceFacts,

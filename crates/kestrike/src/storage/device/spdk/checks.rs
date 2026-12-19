@@ -150,12 +150,12 @@ pub(crate) fn recorded_identity(binding: &NvmeBinding) -> Result<AcceptedIdentit
 /// The first part that differs, with the value read: `None` for a text
 /// field that fails to decode, and the caller's `pci` value for a PCI
 /// mismatch.
-pub(crate) fn identity_matches(
+pub(crate) fn identity_matches<T>(
     serial: &[i8],
     model: &[i8],
-    pci: Option<(u16, u16)>,
+    device: Option<(T, (u16, u16))>,
     expected: &AcceptedIdentity,
-) -> Result<(), IdentityPart> {
+) -> Result<T, IdentityPart> {
     let text =
         |field: &[i8]| identify_text(&field.iter().map(|&b| b as u8).collect::<Vec<_>>()).ok();
     let serial = text(serial);
@@ -166,10 +166,12 @@ pub(crate) fn identity_matches(
     if model.as_deref() != Some(expected.model.as_str()) {
         return Err(IdentityPart::Model { read: model });
     }
-    if pci != Some(expected.pci) {
-        return Err(IdentityPart::Pci { read: pci });
+    match device {
+        Some((handle, ids)) if ids == expected.pci => Ok(handle),
+        other => Err(IdentityPart::Pci {
+            read: other.map(|(_, ids)| ids),
+        }),
     }
-    Ok(())
 }
 
 /// SPDK enumerates active namespace IDs in ascending order, ending at `0`. A
