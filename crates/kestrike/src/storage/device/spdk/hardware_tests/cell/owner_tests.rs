@@ -6,13 +6,13 @@ use super::cap::Capped;
 use super::ops::{Class, Drained, Local, Op, Ops, Outcome, Pattern, Request, content};
 use super::owner::{
     self, BUFFER_BYTES, CellRig, Cut, OpenRecord, Opened, OwnerFile, OwnerScope, RETIRING, Refused,
-    Shape, Storages, Tenure, open, remove_store_owned, remove_store_with, stop,
+    Shape, Storages, Tenure, Turn, open, remove_store_owned, remove_store_with, stop,
 };
 use super::sim::Sim;
 use super::state;
 use crate::failover::records::NamedCheckpoint;
 use crate::storage::device::sim::{Media, QuiesceMode, SimControl, SimDisk};
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::pools_with;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
@@ -2032,6 +2032,124 @@ fn a_warm_load_that_completes_on_the_wait_s_last_poll_is_replayed() {
     let (record, _tenure) = open(&mut rig, short.path(), &shape(), &storages, &mut || Ok(()));
     assert!(record.open != Opened::Warm && record.fallback, "{record:?}");
     assert_eq!(record.reason_code, "Bootstrapping");
+}
+
+struct Turns {
+    taken: usize,
+    then: Option<Turn>,
+}
+
+impl owner::Attach for Turns {
+    fn admit(&mut self) -> Result<(), Cut> {
+        Ok(())
+    }
+
+    fn turn(&mut self) -> Turn {
+        if let Some(left) = self.taken.checked_sub(1) {
+            self.taken = left;
+            return Turn::Taken;
+        }
+        if self.then == Some(Turn::Patience) {
+            return Turn::Patience;
+        }
+        let asked = "the wait asked for a turn behind the answer that ended it";
+        self.then.take().expect(asked)
+    }
+}
+
+/// A warm load's wait polls once for each `Turn::Taken`. `Taken` at every turn opens warm one poll past the rig's patience. `Turn::Over` shuts the warm volume and opens cold as `Bootstrapping`. `Turn::Cut` refuses the open as `warm-wait` with the cut in the record and the driver stopped, and the next open loads the same owner file warm.
+#[test]
+fn a_warm_load_s_wait_takes_the_turns_its_caller_gives() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let granted = Scratch::new();
+    let mut rig = Tight::<{ WARM_STEPS - 1 }>::over(stopped_clean(&arena, granted.path()));
+    let storages = Storages::default();
+    let mut every = Turns {
+        taken: WARM_STEPS,
+        then: Some(Turn::Over),
+    };
+    let (record, tenure) = open(&mut rig, granted.path(), &shape(), &storages, &mut every);
+    assert_eq!(
+        (record.open, record.reason_code.as_str(), record.fallback),
+        (Opened::Warm, "Open", false),
+        "{record:?}"
+    );
+    assert_eq!(rig.steps, WARM_STEPS);
+    stop(&mut rig, tenure.unwrap()).unwrap();
+
+    let loading = [Seen::Latch, Seen::Poll { loading: true }];
+    for taken in [0, 1, WARM_STEPS - 1] {
+        let over = Scratch::new();
+        let mut rig = Tight::<{ 1 << 20 }>::over(stopped_clean(&arena, over.path()));
+        let storages = Storages::default();
+        let then = Some(Turn::Over);
+        let mut turns = Turns { taken, then };
+        let (record, tenure) = open(&mut rig, over.path(), &shape(), &storages, &mut turns);
+        assert_eq!(
+            (record.open, record.reason_code.as_str(), record.fallback),
+            (Opened::Cold, "Bootstrapping", true),
+            "{taken} {record:?}"
+        );
+        let seen = rig.seen.take();
+        assert_eq!(seen[..2 * taken], loading.repeat(taken), "{taken}");
+        assert_eq!(seen[2 * taken], Seen::Latch, "{taken}");
+        assert_ne!(seen[2 * taken + 1], loading[1], "{taken}");
+        stop(&mut rig, tenure.unwrap()).unwrap();
+
+        for ended in [Cut::new("ended"), Cut::unproven("ended")] {
+            let cut = Scratch::new();
+            let mut rig = Tight::<{ 1 << 20 }>::over(stopped_clean(&arena, cut.path()));
+            let storages = Storages::default();
+            let then = Some(Turn::Cut(ended.clone()));
+            let mut turns = Turns { taken, then };
+            let (record, tenure) = open(&mut rig, cut.path(), &shape(), &storages, &mut turns);
+            assert!(tenure.is_none(), "{taken}");
+            assert_eq!(
+                (record.open, record.reason_code.as_str(), record.fallback),
+                (Opened::Refused, "warm-wait", false),
+                "{taken} {record:?}"
+            );
+            assert_eq!(
+                (record.stop.as_deref(), record.unproven),
+                (None, ended.unproven)
+            );
+            assert_eq!(record.cut, Some(ended));
+            assert!(!rig.sim.attached(), "{taken}");
+            let seen = rig.seen.take();
+            assert_eq!(seen[..2 * taken], loading.repeat(taken), "{taken}");
+            assert!(!seen[2 * taken..].iter().any(|seen| loading.contains(seen)));
+            let storages = Storages::default();
+            let (record, tenure) = open(&mut rig, cut.path(), &shape(), &storages, &mut || Ok(()));
+            assert_eq!(record.open, Opened::Warm, "{taken} {record:?}");
+            stop(&mut rig, tenure.unwrap()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_patience_answer_behind_taken_turns_counts_the_polls_those_turns_granted() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let loading = [Seen::Latch, Seen::Poll { loading: true }];
+    let polls = WARM_STEPS - 1;
+    for taken in [1, WARM_STEPS / 2, polls] {
+        let scratch = Scratch::new();
+        let mut rig = Tight::<{ WARM_STEPS - 1 }>::over(stopped_clean(&arena, scratch.path()));
+        let storages = Storages::default();
+        let then = Some(Turn::Patience);
+        let mut turns = Turns { taken, then };
+        let (record, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut turns);
+        assert_eq!(
+            (record.open, record.reason_code.as_str(), record.fallback),
+            (Opened::Cold, "Bootstrapping", true),
+            "{taken} {record:?}"
+        );
+        assert_eq!(turns.taken, 0, "{taken}");
+        let seen = rig.seen.take();
+        assert_eq!(seen[..2 * polls], loading.repeat(polls), "{taken}");
+        assert_eq!(seen[2 * polls], Seen::Latch, "{taken}");
+        assert_ne!(seen[2 * polls + 1], loading[1], "{taken}");
+        stop(&mut rig, tenure.unwrap()).unwrap();
+    }
 }
 
 /// Each turn of a warm open's wait reads the failure latch, then polls once. In the turn whose poll completes the load, the open reads the latch again and requests the store handle, which is the replay's first step.

@@ -187,6 +187,18 @@ grant again and checks the plan against the device's transfer and atomic-write g
 load's first open after zeroing. A
 refusal at zeroing before the load ends the run with exit 1 and its cut but no open entry; a refusal at open
 ends it with exit 1, its cut and that open's entry.
+The restart's open gives its warm load the restart's span: each turn of the load's wait starts with a reading of
+the run's clock, and the load is polled in that turn while the reading stands under the reading ahead of the
+open's first attach, which the samples file's restart line states as command_us, plus durations.restart_span_s.
+At a reading at or past that instant and under the command's limit with the load still running, the open shuts
+the warm volume and, where the reading ahead of the fallback's attach stands under the limit too, attaches cold
+as the fallback with the reason Bootstrapping; the span has then passed, and the restart is cut with limit where
+the first reading of its replay stands at or past the command's limit, and as replay-behind where that reading
+stands under the limit and a row was due the slack or more before the span's end. Where the reading ahead of the
+fallback's attach stands at or past the limit, the open starts no cold attach, the run is cut with limit, and
+that open's entry reads refused with the reason attach. A failed reading in that wait, or one at or past the
+command's limit, shuts the warm volume and cuts the run with clock or limit, and that open's entry reads refused
+with the reason warm-wait.
 Optional: KESTRIKE_CELL_STEP, the gate of a unit. A unit is one measure command of N on one host, each with a
 device, a state directory and a CPU set of its own, stepped by one starter. The value is <go>,<ready>: two
 distinct descriptor numbers of 3 or above that the starter left open, go the read end of a pipe and ready the

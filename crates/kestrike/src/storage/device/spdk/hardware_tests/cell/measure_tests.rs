@@ -25,7 +25,7 @@ use super::state;
 use super::tape::Tape;
 use super::tools::{MEASURES_BYTES, Tools, judged, sha256_of, sha256_through, taped};
 use crate::storage::CpuSet;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 
 pub(crate) fn variables(state: &Path) -> HashMap<String, String> {
     let state = state.to_str().unwrap();
