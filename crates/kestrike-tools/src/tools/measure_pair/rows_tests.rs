@@ -317,6 +317,10 @@ fn recorded(path: &Path, name: &str, phase: &str) -> String {
 /// A saturation of 95 turns of four GETs of 10,000 microseconds holds 3,800,000 microseconds
 /// in flight over the second, a mean at the bound: its line stands. With one GET ended a
 /// microsecond sooner the mean stands under the bound, and the row gives its note.
+///
+/// The load is held the same way. The fixture's fills hold 2,680 microseconds in flight; closed
+/// at 1,000 microseconds in place of its last fill's end, the phase holds a mean of 2.68, and
+/// `fill-throughput` gives its note where `hit-throughput` stands.
 #[test]
 fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bound() {
     let desk = Desk::new();
@@ -326,12 +330,13 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
         ("fill-throughput", "load"),
     );
     let held = |out: &str, line: &str| out.lines().any(|found| found == line);
-    let under = |mean: &str| {
+    let under_of = |(row, phase): (&str, &str), mean: &str| {
         format!(
-            "measure-pair: hit-throughput: phase saturation held a mean of {mean} requests in \
-             flight, under the 3.8 that the workload file's concurrency of 4 asks"
+            "measure-pair: {row}: phase {phase} held a mean of {mean} requests in flight, under \
+             the 3.8 that the workload file's concurrency of 4 asks"
         )
     };
+    let under = |mean: &str| under_of(hits, mean);
 
     let serial = resaturated(&base, 125, |j| (j * 8_000, (j + 1) * 8_000));
     let path = desk.path("serial.json");
@@ -363,6 +368,16 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
     assert_eq!(ended.code, 0, "{:?}", ended.err);
     assert_eq!(ended.err, [uncounted(&short), under("3.799")]);
     assert!(!ended.out.contains(hits.0), "{}", ended.out);
+
+    let closing = rows(&base, "load").end;
+    let mut idle = base.clone();
+    idle[closing] = counted(&base[closing], "end_us", |_| 1_000);
+    let ended = desk.lines(&idle, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    assert_eq!(ended.err, [uncounted(&idle), under_of(fills, "2.68")]);
+    assert!(!ended.out.contains(fills.0), "{}", ended.out);
+    let line = rate_line(&idle, hits.0, hits.1);
+    assert!(held(&ended.out, &line), "{line}\n{}", ended.out);
 }
 
 /// The line of the throughput row `name` over the rows of `phase` in `lines`: the body bytes
