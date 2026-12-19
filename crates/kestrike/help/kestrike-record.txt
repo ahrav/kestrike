@@ -125,6 +125,26 @@ Exit status:
      longer than the limit, or a read or write error; the message gives the
      usage.
 
+The decoder's refusal is one of five words. Length: the value is shorter or
+longer than its layout, or holds more events, pairs or suffixes than its
+cap; the length of a shard record and of a volume record selects its
+format, so a value of a length this build does not know reads Length.
+Magic: the first four bytes are not the kind's. Version: the format behind
+the magic is not the one the decoder reads for that value, or a volume
+record stands in format 3 where format 2 expresses it. Flag: a flag or
+enumeration byte is outside its values, or an absent part holds nonzero
+bytes. Field: a field breaks its rule, as a zero shard, a spare equal to the
+active volume or a standby equal to the owner.
+
+Behind that line the command prints two lines more, `kestrike-record:
+cause:` and `kestrike-record: remedy:`, where the value's own bytes show one
+of four things, tried in this order: the value decodes without a last line
+feed; it is base64 text whose bytes open with a record's magic; it opens
+with the magic of another kind than the key's; or it opens with the kind's
+magic, holds its format field and was refused as Length or Version, where
+the cause gives the format the value carries. Every other refusal prints
+its first line alone, the one byte of the example's key check among them.
+
 A message goes to standard error where it can be written, and a failed write
 of it leaves the exit status as it stands.
 

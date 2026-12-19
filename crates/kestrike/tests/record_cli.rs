@@ -382,26 +382,191 @@ fn a_value_its_decoder_refuses_exits_1_with_the_refusal() {
     let volume = volume_record().encode();
     let mut zero_shard = record.clone();
     zero_shard[6..10].fill(0);
+    let cut = record[..record.len() - 1].to_vec();
+    let cut_volume = volume[..volume.len() - 1].to_vec();
+    let other = "kestrike-record: cause: the value opens with SHRD, the magic of a shard record, and the key names a \
+                 replacement receipt\n\
+                 kestrike-record: remedy: give the key of the item the value was read from, of the form \
+                 shard#<shard>, where replacement#<shard> was given\n";
     let cases = [
-        ("shard#7", record[..record.len() - 1].to_vec(), "Length"),
-        ("shard#7", record[..5].to_vec(), "Length"),
-        ("shard#7", vec![0; ITEM_LIMIT], "Length"),
-        ("replacement#7", record.clone(), "Length"),
-        ("standbys#3", census, "Version"),
-        ("page#7#1", page, "Magic"),
+        (
+            "shard#7",
+            cut.clone(),
+            "Length",
+            carried("a shard record", &cut),
+        ),
+        ("shard#7", record[..5].to_vec(), "Length", String::new()),
+        ("shard#7", vec![0; ITEM_LIMIT], "Length", String::new()),
+        ("replacement#7", record.clone(), "Length", other.to_owned()),
+        (
+            "standbys#3",
+            census.clone(),
+            "Version",
+            carried("a standby census", &census),
+        ),
+        ("page#7#1", page, "Magic", String::new()),
         (
             "volume#vol-0a",
-            volume[..volume.len() - 1].to_vec(),
+            cut_volume.clone(),
             "Length",
+            carried("a volume record", &cut_volume),
         ),
-        ("shard#7", zero_shard, "Field"),
+        ("shard#7", zero_shard, "Field", String::new()),
     ];
-    for (key, value, refusal) in cases {
+    for (key, value, refusal, lines) in cases {
         let expected = format!(
-            "kestrike-record: the {} bytes do not decode as the record of {key}: {refusal}\n",
+            "kestrike-record: the {} bytes do not decode as the record of {key}: {refusal}\n{lines}",
             value.len()
         );
         assert_refused(key, &decode(&[key], &value), &expected);
+    }
+}
+
+/// The cause and remedy lines of a refused value that opens with its kind's magic and holds its format field.
+fn carried(name: &str, value: &[u8]) -> String {
+    format!(
+        "kestrike-record: cause: the value opens with the magic of {name} and its format field reads {}; this \
+         build's decoder refuses a value of that format and {} bytes\n\
+         kestrike-record: remedy: where a later build than this decoder's wrote the record, decode the value with \
+         that build's decoder; where none did, the value is cut or damaged: keep it as read and escalate it\n",
+        u16::from_be_bytes([value[4], value[5]]),
+        value.len()
+    )
+}
+
+fn based(bytes: &[u8]) -> Vec<u8> {
+    const SYMBOLS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = Vec::new();
+    for group in bytes.chunks(3) {
+        let mut word = [0u8; 4];
+        word[1..=group.len()].copy_from_slice(group);
+        let word = u32::from_be_bytes(word);
+        for index in 0..4 {
+            text.push(match index <= group.len() {
+                true => SYMBOLS[(word >> (18 - 6 * index) & 63) as usize],
+                false => b'=',
+            });
+        }
+    }
+    text
+}
+
+#[test]
+fn a_value_still_in_base64_or_behind_a_line_feed_exits_1_naming_the_slip() {
+    let record = shard_record().encode();
+    let volume = volume_record().encode();
+    let length = |len: usize| {
+        format!("kestrike-record: the {len} bytes do not decode as the record of shard#7: Length\n")
+    };
+    let decode_it = "kestrike-record: remedy: pass the text through base64 -d ahead of the command, as the example of \
+                     kestrike-record --help does\n";
+    let mut fed = record.clone();
+    fed.push(b'\n');
+    let mut based_line = based(&record);
+    based_line.push(b'\n');
+    let cases = [
+        (
+            based(&record),
+            "kestrike-record: cause: standard input holds base64 text, whose bytes open with the magic of a shard \
+             record\n",
+            decode_it,
+        ),
+        (
+            based_line,
+            "kestrike-record: cause: standard input holds base64 text, whose bytes open with the magic of a shard \
+             record\n",
+            decode_it,
+        ),
+        (
+            based(&volume),
+            "kestrike-record: cause: standard input holds base64 text, whose bytes open with the magic of a volume \
+             record\n",
+            decode_it,
+        ),
+        (
+            fed,
+            "kestrike-record: cause: the value decodes as a shard record without its last byte, a line feed\n",
+            "kestrike-record: remedy: give standard input the item's val bytes with no line feed behind them, as \
+             base64 -d writes them\n",
+        ),
+    ];
+    for (value, cause, remedy) in cases {
+        let expected = format!("{}{cause}{remedy}", length(value.len()));
+        assert_refused("shard#7", &decode(&["shard#7"], &value), &expected);
+    }
+    // The one byte of the help's key check stays on one line, which the example compares whole.
+    assert_refused("shard#7", &decode(&["shard#7"], b"x"), &length(1));
+    // Base64 text whose bytes open with other bytes than a record's magic prints its first line alone.
+    let plain = based(&[0; 30]);
+    assert_refused(
+        "shard#7",
+        &decode(&["shard#7"], &plain),
+        &length(plain.len()),
+    );
+}
+
+#[test]
+fn a_value_under_the_key_of_another_kind_exits_1_naming_the_kind_its_magic_opens() {
+    let kinds = [
+        (
+            "shard#7",
+            shard_record().encode(),
+            "SHRD",
+            "a shard record",
+            "shard#<shard>",
+        ),
+        (
+            "volume#vol-0a",
+            volume_record().encode(),
+            "VOLR",
+            "a volume record",
+            "volume#<volume id>",
+        ),
+        (
+            "page#7#0",
+            page().encode(),
+            "PAGE",
+            "a coverage page",
+            "page#<shard>#<page>",
+        ),
+        (
+            "standbys#3",
+            census_value(),
+            "STBY",
+            "a standby census",
+            "standbys#<zone>",
+        ),
+        (
+            "replacement#7",
+            receipt().encode(),
+            "RPLC",
+            "a replacement receipt",
+            "replacement#<shard>",
+        ),
+    ];
+    for (index, (_, value, magic, held, held_form)) in kinds.iter().enumerate() {
+        let (key, _, _, name, form) = &kinds[(index + 1) % kinds.len()];
+        let output = decode(&[key], value);
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{key}: {stderr}");
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!(lines.len(), 3, "{key}: {stderr}");
+        assert_eq!(
+            lines[1],
+            format!(
+                "kestrike-record: cause: the value opens with {magic}, the magic of {held}, and the key names {name}"
+            ),
+            "{key}"
+        );
+        assert_eq!(
+            lines[2],
+            format!(
+                "kestrike-record: remedy: give the key of the item the value was read from, of the form {held_form}, \
+                 where {form} was given"
+            ),
+            "{key}"
+        );
+        assert!(output.stdout.is_empty(), "{key}: {}", text(&output.stdout));
     }
 }
 

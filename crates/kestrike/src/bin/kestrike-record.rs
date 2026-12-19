@@ -4,6 +4,9 @@
 //! It prints a value only after the record's own decoder accepts it (`Record::decode` of the shard record, the volume
 //! record, the coverage page, the census and the replacement receipt), and only where the record names the key's
 //! shard, volume or zone. For a coverage page, the key selects the decoder alone.
+//!
+//! When the decoder rejects a value, `kestrike-record` prints the refusal on the first line and exits with status 1.
+//! When `kestrike-record` prints a cause and a remedy, they follow the refusal on separate lines.
 
 use std::fmt::Display;
 use std::fs::File;
@@ -38,6 +41,122 @@ enum Refused {
     Codec(CodecError),
     /// The decoded record's own key, whose shard, volume or zone differs from the given key's.
     Names(Key),
+}
+
+/// Each record kind's four-byte magic, the kind as a message names it, and the form of its key.
+const KINDS: [(&[u8; 4], &str, &str); 5] = [
+    (b"SHRD", "a shard record", "shard#<shard>"),
+    (b"VOLR", "a volume record", "volume#<volume id>"),
+    (b"PAGE", "a coverage page", "page#<shard>#<page>"),
+    (b"STBY", "a standby census", "standbys#<zone>"),
+    (b"RPLC", "a replacement receipt", "replacement#<shard>"),
+];
+
+fn kind(key: &Key) -> (&'static [u8; 4], &'static str, &'static str) {
+    KINDS[match key {
+        Key::Shard(_) => 0,
+        Key::Volume(_) => 1,
+        Key::Page(..) => 2,
+        Key::Standbys(_) => 3,
+        Key::Replacement(_) => 4,
+    }]
+}
+
+/// `unbased` decodes `text` as standard base64: one or more four-symbol groups, `=` padding in the last group
+/// only, and an optional trailing line feed. `unbased` returns `None` for other input.
+fn unbased(text: &[u8]) -> Option<Vec<u8>> {
+    let text = text.strip_suffix(b"\n").unwrap_or(text);
+    if text.is_empty() || !text.len().is_multiple_of(4) {
+        return None;
+    }
+    let groups = text.len() / 4;
+    let mut bytes = Vec::with_capacity(groups.saturating_mul(3));
+    for (index, group) in text.as_chunks::<4>().0.iter().enumerate() {
+        let pad = group
+            .iter()
+            .rev()
+            .take_while(|&&symbol| symbol == b'=')
+            .count();
+        if pad > 2 || (pad > 0 && index + 1 != groups) {
+            return None;
+        }
+        let mut word = 0u32;
+        for &symbol in &group[..4 - pad] {
+            let six = match symbol {
+                b'A'..=b'Z' => symbol - b'A',
+                b'a'..=b'z' => symbol - b'a' + 26,
+                b'0'..=b'9' => symbol - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return None,
+            };
+            word = (word << 6) | u32::from(six);
+        }
+        // The shift moves a padded group's symbols to the top of its 24 bits, so the decoded bytes lead.
+        let decoded = (word << (6 * pad)).to_be_bytes();
+        bytes.extend_from_slice(&decoded[1..4 - pad]);
+    }
+    Some(bytes)
+}
+
+/// `slip` returns the cause and remedy for the first matching diagnostic condition:
+///
+/// 1. `value` decodes once a final line feed is removed.
+/// 2. `value` is base64 text whose decoded bytes open with a record kind's magic.
+/// 3. `value` opens with the magic of a kind other than `key`'s.
+/// 4. `value` opens with `key`'s magic, holds a format field, and `error` is `Length` or `Version`; the cause
+///    states the format field.
+///
+/// It returns `None` when no condition matches.
+fn slip(key: &Key, value: &[u8], error: CodecError) -> Option<[String; 2]> {
+    let (magic, name, form) = kind(key);
+    if let Some(rest) = value.strip_suffix(b"\n")
+        && !matches!(decoded(key, rest), Err(Refused::Codec(_)))
+    {
+        return Some([
+            format!("the value decodes as {name} without its last byte, a line feed"),
+            "give standard input the item's val bytes with no line feed behind them, as base64 -d writes them"
+                .to_owned(),
+        ]);
+    }
+    if let Some(bytes) = unbased(value)
+        && let Some((_, spelled, _)) = KINDS.iter().find(|(magic, _, _)| bytes.starts_with(*magic))
+    {
+        return Some([
+            format!("standard input holds base64 text, whose bytes open with the magic of {spelled}"),
+            "pass the text through base64 -d ahead of the command, as the example of kestrike-record --help does"
+                .to_owned(),
+        ]);
+    }
+    if let Some((other, held, held_form)) =
+        (KINDS.iter()).find(|(other, _, _)| *other != magic && value.starts_with(*other))
+    {
+        return Some([
+            format!(
+                "the value opens with {}, the magic of {held}, and the key names {name}",
+                String::from_utf8_lossy(*other)
+            ),
+            format!(
+                "give the key of the item the value was read from, of the form {held_form}, where {form} was given"
+            ),
+        ]);
+    }
+    match (value, error) {
+        ([_, _, _, _, high, low, ..], CodecError::Length | CodecError::Version) if value.starts_with(magic) => {
+            Some([
+                format!(
+                    "the value opens with the magic of {name} and its format field reads {}; this build's decoder \
+                     refuses a value of that format and {} bytes",
+                    u16::from_be_bytes([*high, *low]),
+                    value.len()
+                ),
+                "where a later build than this decoder's wrote the record, decode the value with that build's \
+                 decoder; where none did, the value is cut or damaged: keep it as read and escalate it"
+                    .to_owned(),
+            ])
+        }
+        _ => None,
+    }
 }
 
 /// `key` accepts exactly the spellings [`text`] writes. It returns `None` for signed or zero-padded numbers, a zero
@@ -441,13 +560,22 @@ fn main() -> ExitCode {
             1,
             &format!("the value is the record of {}, not of {pk}", text(&own)),
         ),
-        Err(Refused::Codec(error)) => refused(
-            1,
-            &format!(
-                "the {} bytes do not decode as the record of {pk}: {error:?}",
-                value.len()
-            ),
-        ),
+        Err(Refused::Codec(error)) => {
+            let status = refused(
+                1,
+                &format!(
+                    "the {} bytes do not decode as the record of {pk}: {error:?}",
+                    value.len()
+                ),
+            );
+            if let Some([cause, remedy]) = slip(&key, &value, error) {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "kestrike-record: cause: {cause}\nkestrike-record: remedy: {remedy}"
+                );
+            }
+            status
+        }
     }
 }
 
