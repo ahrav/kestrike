@@ -58,7 +58,16 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     HEAD's workflow states and the lane's dev profile. The toolchain is set as\n\
     RUSTUP_TOOLCHAIN, which binds a cargo that rustup starts: for a caller whose cargo on the\n\
     search path is no rustup proxy, the rerun builds with that Cargo, whatever the workflow\n\
-    pins, and a run of exact tests reads HEAD's targets with it. Exit 0 is credited, or a\n\
+    pins, and a run of exact tests reads HEAD's targets with it. The lane's steps, the\n\
+    reading of HEAD's targets and a rerun inherit no CARGO_PROFILE_* variable of the\n\
+    caller's: the lane's script exports its own values, and the other two hold the lane's\n\
+    three values of the dev profile alone. A profile that a Cargo configuration file states,\n\
+    the compiler's flags and a compiler wrapper stay the caller's. The reading and a rerun\n\
+    run under a home directory of their own beside their scratch copy, which goes with the\n\
+    copy, and read the caller's rustup and Cargo homes: RUSTUP_HOME and CARGO_HOME as the\n\
+    caller names them, and for one that the caller does not name .rustup or .cargo below the\n\
+    caller's HOME. A test that writes below its HOME so leaves the caller's home as it stood;\n\
+    a test's other writes are not bounded. Exit 0 is credited, or a\n\
     surviving mutant, 1 a mismatch, or a mutant the row's own check rejected, 3 an incomplete\n\
     run and 2 a tool failure. A rejected mutant's detail, which its receipt's key holds, is\n\
     the failed test's id, FAILED: and the row's expected text; the line of that test's output\n\
