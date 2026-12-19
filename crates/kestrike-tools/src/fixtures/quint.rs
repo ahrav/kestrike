@@ -283,21 +283,47 @@ fn spawned(
     command.spawn()
 }
 
+#[cfg(target_os = "linux")]
+fn permit() -> io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+
+    // SAFETY: `eventfd` takes two integers and touches no memory of the caller.
+    let made = unsafe { libc::eventfd(1, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+    if made < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `eventfd` returned an open descriptor that this value alone owns.
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(made) })
+}
+
+#[cfg(target_os = "linux")]
+fn took(permit: std::os::fd::RawFd) -> bool {
+    let mut count = [0_u8; size_of::<u64>()];
+    // SAFETY: `read` writes at most `count.len()` bytes into `count`, which lives through the
+    // call.
+    let read = unsafe { libc::read(permit, count.as_mut_ptr().cast(), count.len()) };
+    usize::try_from(read) == Ok(count.len()) && u64::from_ne_bytes(count) == 1
+}
+
 /// `reporting` registers on `command` a hook that writes the child's process id to `report`,
 /// the write end of a pipe that the caller holds open through the start. The caller registers
 /// the hook ahead of every hook that can block, so the id is read while the child still searches.
 /// The standard library has put the child in its process group by then.
 #[cfg(target_os = "linux")]
-fn reporting(command: &mut Command, report: &std::os::fd::OwnedFd) {
+fn reporting(command: &mut Command, permit: &std::os::fd::OwnedFd, report: &std::os::fd::OwnedFd) {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
 
-    let report = report.as_raw_fd();
-    // SAFETY: the hook runs in the forked child ahead of `execve` and calls `getpid` and `write`,
-    // both async-signal-safe. It allocates nothing and its error holds a raw code alone. `report`
-    // is the child's copy of a descriptor the caller keeps open through the fork.
+    let (permit, report) = (permit.as_raw_fd(), report.as_raw_fd());
+    // SAFETY: the hook runs in the forked child ahead of `execve` and calls `read`, `getpid` and
+    // `write`, all async-signal-safe. It allocates nothing and its errors hold a raw code alone.
+    // `permit` and `report` are the child's copies of descriptors the caller keeps open through
+    // the fork.
     unsafe {
         command.pre_exec(move || {
+            if !took(permit) {
+                return Err(io::Error::from_raw_os_error(libc::ECANCELED));
+            }
             let id = libc::getpid().to_ne_bytes();
             let wrote = libc::write(report, id.as_ptr().cast(), id.len());
             if usize::try_from(wrote) == Ok(id.len()) {
@@ -361,8 +387,7 @@ pub(super) struct Started {
 /// [`Failure::Group`] for a start that was cut, with [`Cause::Signal`] where a signal is
 /// recorded and [`Cause::Start`] otherwise. Its `end` is the result of [`stopped`] on the child
 /// the start handed back, or an error of kind `TimedOut` for a start that stayed out, which
-/// says whether the child was sent SIGKILL. `launched` closes the report's read end at its
-/// return, so a child that such a start forks later ends at its report, ahead of its search.
+/// says whether the child was sent SIGKILL.
 /// The start's thread stops and reaps the child its start returns.
 #[cfg(target_os = "linux")]
 pub(super) fn launched(
@@ -372,8 +397,8 @@ pub(super) fn launched(
     recorded: Recorded<'_>,
 ) -> Result<Started, Failure> {
     use crate::process::{self, polled};
-    use std::os::fd::{FromRawFd, OwnedFd};
-    use std::sync::mpsc;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::sync::{Arc, mpsc};
 
     let mut ends = [0; 2];
     // SAFETY: `pipe2` writes two descriptors into `ends`, which lives through the call.
@@ -387,13 +412,15 @@ pub(super) fn launched(
             OwnedFd::from_raw_fd(ends[1]),
         )
     };
+    let permit = Arc::new(permit().map_err(Failure::Start)?);
+    let granted = Arc::clone(&permit);
     let (handed, taken) = mpsc::channel();
     let (held, dropped) = mpsc::channel::<()>();
     let program = program.to_owned();
     let starter = move || {
         let configure = |command: &mut Command| {
             std::os::unix::process::CommandExt::process_group(command, 0);
-            reporting(command, &reported);
+            reporting(command, &granted, &reported);
             set(command);
         };
         let started = spawned(&program, true, configure);
@@ -438,6 +465,8 @@ pub(super) fn launched(
         None => {
             let child = if killed {
                 "its child was sent SIGKILL"
+            } else if took(permit.as_raw_fd()) {
+                "its permit was taken from it, so it starts no Quint"
             } else {
                 "its child could not be held, so Quint may start"
             };
@@ -736,5 +765,18 @@ mod tests {
             Err(io::Error::from_raw_os_error(libc::ECHILD))
         });
         assert_eq!(failed.unwrap_err().raw_os_error(), Some(libc::ECHILD));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn one_read_takes_a_starts_permit_and_every_other_read_takes_none() {
+        use std::os::fd::AsRawFd;
+
+        let permit = permit().expect("the permit is made");
+        let copy = permit.try_clone().expect("the permit is copied");
+        assert!(took(copy.as_raw_fd()), "the first read takes the permit");
+        assert!(!took(permit.as_raw_fd()), "a second read took the permit");
+        assert!(!took(copy.as_raw_fd()), "a third read took the permit");
+        assert!(!took(-1), "a failed read took a permit");
     }
 }

@@ -1380,9 +1380,8 @@ fn a_start_that_blocks_past_the_limit_ends_the_starts_child() {
 
 /// The start blocks on its own thread ahead of its fork, so no child reports an id and the cut
 /// has no process to signal. `launched` returns ten seconds behind the cut with an error that
-/// says the start stayed out. Released, the start resumes with its worker gone: its child ends
-/// at the report it writes to the closed pipe, ahead of its search, and the start's thread
-/// reaps it. Five seconds behind the release the stand-in's first line has left no file.
+/// says the start stayed out.
+/// Five seconds behind the release the stand-in's first line has left no file.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
@@ -1424,8 +1423,8 @@ fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
     assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
     assert_eq!(
         error.to_string(),
-        "the start stayed out 10 seconds behind its cut; its child could not be held, so Quint \
-         may start"
+        "the start stayed out 10 seconds behind its cut; its permit was taken from it, so it \
+         starts no Quint"
     );
     assert!(
         elapsed >= Duration::from_secs(10) && elapsed < Duration::from_secs(20),
@@ -1439,6 +1438,115 @@ fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
     assert!(
         !scratch.0.join("ran").exists(),
         "the start ran its program behind its worker's return"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_that_stays_out_starts_no_job_beside_a_child_that_holds_the_writers_descriptors() {
+    use super::super::quint::{Cause, Failure, launched};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    use std::sync::{Mutex, mpsc};
+
+    let scratch = Scratch::new("pool-late-start-beside-a-child");
+    let quint = scratch.0.join("quint");
+    super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
+    let (gate, opened) = piped();
+    let (reached, arrived) = piped();
+    let (blocks, arrives) = (gate.as_raw_fd(), arrived.as_raw_fd());
+    let mut beside = std::process::Command::new("true");
+    beside.stdin(Stdio::null()).stdout(Stdio::null());
+    // SAFETY: the hook runs in the forked child ahead of `execve` and calls `write` and `poll`
+    // alone, both async-signal-safe, on descriptors the case holds open through the fork. It
+    // allocates nothing, and `poll` uses a 60-second timeout.
+    unsafe {
+        beside.pre_exec(move || {
+            let byte = 0_u8;
+            libc::write(arrives, (&raw const byte).cast(), 1);
+            let mut gate = libc::pollfd {
+                fd: blocks,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            libc::poll(&raw mut gate, 1, 60_000);
+            Ok(())
+        });
+    }
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let (resumed, ended) = mpsc::channel::<()>();
+    let (searched, searches) = piped();
+    let (directory, marks) = (scratch.0.clone(), searches.as_raw_fd());
+    let set = move |command: &mut std::process::Command| {
+        let _ = held.lock().expect("the start's thread alone locks").recv();
+        command.current_dir(&directory).stdout(Stdio::null());
+        // SAFETY: the hook runs in the forked child ahead of `execve` and calls `write` alone,
+        // which is async-signal-safe, on a descriptor the case holds open through the fork. It
+        // allocates nothing.
+        unsafe {
+            command.pre_exec(move || {
+                let byte = 0_u8;
+                libc::write(marks, (&raw const byte).cast(), 1);
+                Ok(())
+            });
+        }
+        let _ = resumed.send(());
+    };
+    let (fork, forks) = mpsc::channel::<()>();
+    let standing = thread::spawn(move || {
+        forks.recv().ok()?;
+        beside.spawn().ok()
+    });
+    let (asked, stands) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+    let recorded = || {
+        if !asked.replace(true) {
+            let _ = fork.send(());
+        }
+        if !stands.get() && readable(&reached, Duration::ZERO) {
+            stands.set(true);
+        }
+        stands.get().then_some(libc::SIGHUP)
+    };
+    let outcome = launched(quint.as_os_str(), set, Duration::from_secs(60), &recorded);
+    release.send(()).expect("the start's thread waits");
+    let resumed = ended.recv_timeout(Duration::from_secs(30));
+    let left = ended.recv_timeout(Duration::from_secs(30));
+    let searched = readable(&searched, Duration::ZERO);
+    let ran = scratch.0.join("ran").exists();
+    let byte = 0_u8;
+    // SAFETY: `byte` remains valid for the one-byte read, and the case keeps the destination
+    // descriptor open during `write`.
+    unsafe { libc::write(opened.as_raw_fd(), (&raw const byte).cast(), 1) };
+    if let Some(mut child) = standing.join().expect("the second child's thread ends") {
+        let _ = child.wait();
+    }
+    if let Ok(mut job) = outcome {
+        let _ = job.child.kill();
+        let _ = job.child.wait();
+        panic!("the start returned a job");
+    }
+    let Err(Failure::Group {
+        cause,
+        end: Err(error),
+    }) = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(cause, Cause::Signal(libc::SIGHUP));
+    assert_eq!(resumed, Ok(()), "the released start stayed out");
+    assert_eq!(
+        left,
+        Err(mpsc::RecvTimeoutError::Disconnected),
+        "the start's thread stayed out behind its release"
+    );
+    assert!(
+        !searched,
+        "the start's child passed its first hook behind its worker's return: {error}"
+    );
+    assert!(
+        !ran,
+        "the start ran its program behind its worker's return: {error}"
     );
 }
 
