@@ -38,19 +38,18 @@
 //! [`Reader::own_text`] gives the part of the reader's item that is the function's own. The
 //! item of a declaration with no body runs on through the first block behind it, which is a
 //! later item's, and that method ends it where the declaration ends.
+//!
+//! [`Reader::own_text`]: super::Reader::own_text
 
-use std::ffi::OsStr;
 use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
 use unicode_ident::{is_xid_continue, is_xid_start};
 
-use super::Reader;
 use super::cfg::cfg_value;
 use super::items::{attribute_run, headers};
 use crate::classes::compiled;
-use crate::ownership::PathError;
 use crate::production_text::closing;
 use crate::rust_text::{self, Lexeme};
 use crate::rust_tokens::{interpreted, is_white, shebang_end};
@@ -198,37 +197,21 @@ fn same_items(read: &str, code: &str) -> bool {
     shown(read, code) && shown(code, read)
 }
 
-impl Reader<'_> {
-    /// `own_text` gives the part of the item that [`Reader::control_text`] gives for `test` in
-    /// `crate_name` which is the function's own: the whole item where the function's body
-    /// opens in it, and the item up to the end of the declaration where the search for the body
-    /// ends in it with none. The item of such a declaration runs on through
-    /// the first block behind it, which is a later item's, and this text holds no part of that
-    /// item. Behind macro syntax the end is not known and the item
-    /// stays whole; [`Reader::expected_panic`] gives the unreadable answer for it.
-    ///
-    /// The item is masked on its own, where the reader selected it in the mask of its scope.
-    /// The two differ where the item's first line opens with the end of a block comment or of
-    /// a literal that opens above it, which the scope's mask blanks: the search could start in
-    /// that text and pass the declaration's end. So the text is empty where the item's own
-    /// mask does not show the function's header at the item's start, and a `violation` stands
-    /// in no part of it; [`Reader::declares_test`] reads such an item as no test.
-    ///
-    /// # Errors
-    ///
-    /// Propagates the path and error of a failed [module lookup](super::module_scopes).
-    pub fn own_text(&mut self, test: &str, crate_name: &OsStr) -> Result<String, PathError> {
-        let mut item = self.control_text(test, crate_name)?;
-        let name = test.rsplit("::").next().unwrap_or(test);
-        let code = rust_text::code(&item);
-        let shown = headers(&item, &code, name);
-        if shown.first().is_none_or(|header| header.start > 0) {
-            item.clear();
-        } else if let Body::Ends(end) = body_open(&item, &code, attribute_run(&code)) {
-            item.truncate(end);
-        }
-        Ok(item)
+/// `own_text` gives the part of `item`, the reader's item of the `fn` named `name`, that is the
+/// function's own. The item is masked on its own. The answer is empty where that mask does not
+/// show the function's header at the item's start, the item up to the end of the declaration
+/// where the search for the body ends with none behind a header of plain tokens
+/// ([`Body::Ends`]), and the whole item where the body opens or the search ends behind macro
+/// syntax.
+pub(super) fn own_text(mut item: String, name: &str) -> String {
+    let code = rust_text::code(&item);
+    let shown = headers(&item, &code, name);
+    if shown.first().is_none_or(|header| header.start > 0) {
+        item.clear();
+    } else if let Body::Ends(end) = body_open(&item, &code, attribute_run(&code)) {
+        item.truncate(end);
     }
+    item
 }
 
 /// Where the search for the body of a `fn` ends.

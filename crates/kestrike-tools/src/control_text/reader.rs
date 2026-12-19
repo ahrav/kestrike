@@ -9,7 +9,7 @@ use std::rc::Rc;
 use crate::ownership::PathError;
 
 use super::declarations::inline_spans;
-use super::expected::{ExpectedPanic, expected_panic};
+use super::expected::{ExpectedPanic, expected_panic, own_text};
 use super::items::{coded_spans, direct_items, headers};
 use super::module_scopes;
 use super::walk::{Declared, scopes_with};
@@ -152,6 +152,30 @@ impl<'a> Reader<'a> {
         let (scopes, places) = self.definition(test, crate_name)?;
         let place = places.first();
         Ok(place.map_or_else(String::new, |place| text_at(&scopes, place).to_owned()))
+    }
+
+    /// `own_text` gives the part of the item that [`Reader::control_text`] gives for `test` in
+    /// `crate_name` which is the function's own: the whole item where the function's body
+    /// opens in it, and the item up to the end of the declaration where the search for the body
+    /// ends in it with none. The item of such a declaration runs on through
+    /// the first block behind it, which is a later item's, and this text holds no part of that
+    /// item. Behind macro syntax the end is not known and the item
+    /// stays whole; [`Reader::expected_panic`] gives the unreadable answer for it.
+    ///
+    /// The item is masked on its own, where the reader selected it in the mask of its scope.
+    /// The two differ where the item's first line opens with the end of a block comment or of
+    /// a literal that opens above it, which the scope's mask blanks: the search could start in
+    /// that text and pass the declaration's end. So the text is empty where the item's own
+    /// mask does not show the function's header at the item's start, and a `violation` stands
+    /// in no part of it; [`Reader::declares_test`] reads such an item as no test.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the path and error of a failed [module lookup](super::module_scopes).
+    pub fn own_text(&mut self, test: &str, crate_name: &OsStr) -> Result<String, PathError> {
+        let item = self.control_text(test, crate_name)?;
+        let name = test.rsplit("::").next().unwrap_or(test);
+        Ok(own_text(item, name))
     }
 
     /// `expected_panic` reads the attributes of the one `fn` whose text
