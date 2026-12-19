@@ -4,6 +4,7 @@
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
@@ -31,9 +32,24 @@ fn host(model: &str, device: u16, serial: &str) -> (PathBuf, Host) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     };
+    // The cover rule shows an entry below `sys` only where the base stands on the mount the table selects there,
+    // so the `sysfs` record carries the ID of the mount that holds the fixture's `sys` directory. The root's
+    // record and the parent the table omits take the next two numbers.
+    fs::create_dir_all(root.join("sys")).unwrap();
+    let held = fs::File::open(root.join("sys")).unwrap();
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd())).unwrap();
+    let on: u64 = (info.lines())
+        .find_map(|line| line.strip_prefix("mnt_id:\t"))
+        .expect("procfs reports the descriptor's mount ID")
+        .parse()
+        .unwrap();
+    let (on_root, omitted) = (on + 1, on + 2);
     file(
         "proc/thread-self/mountinfo",
-        "20 1 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n21 1 0:21 / /sys rw - sysfs sysfs rw\n",
+        &format!(
+            "{on_root} {omitted} 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n\
+             {on} {omitted} 0:21 / /sys rw - sysfs sysfs rw\n"
+        ),
     );
     file(&format!("sys/bus/pci/devices/{BDF}/vendor"), "0x1d0f\n");
     file(
