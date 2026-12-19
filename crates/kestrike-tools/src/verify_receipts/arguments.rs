@@ -70,11 +70,13 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     a test's other writes are not bounded. A rerun builds its target over the workspace's\n\
     packages, as the lane's cargo test --locked --workspace does, so with the features that the\n\
     workspace's members ask of each package, and runs the test executable of the test's own\n\
-    package and target; a build that names no one such executable is exit 2. Exit 0 is credited,\n\
-    or a surviving mutant, 1 a mismatch, or a mutant the row's own check rejected, 3 an incomplete\n\
-    run and 2 a tool failure. A rejected mutant's detail, which its receipt's key holds, is the\n\
-    failed test's id, FAILED: and the row's expected text; the line of that test's output that\n\
-    holds the text stands in the report as said and on standard error, and in no receipt.\n\
+    package and target; a build that names no one such executable is exit 2. A rerun holds\n\
+    KESTRIKE_REQUIRE_BODY=1, under which a case whose body cannot run on the host fails, so such a\n\
+    case gives no verdict. Exit 0 is credited, or a surviving mutant, 1 a mismatch, or a mutant\n\
+    the row's own check rejected, 3 an incomplete run and 2 a tool failure. A rejected mutant's\n\
+    detail, which its receipt's key holds, is the failed test's id, FAILED: and the row's expected\n\
+    text; the line of that test's output that holds the text stands in the report as said and on\n\
+    standard error, and in no receipt.\n\
     Under --mutant a request that row refuses (a target no frozen path covers, an old text that\n\
     does not stand once, a selection the reproducer cannot rerun) is exit 2 ahead of the live\n\
     judgment, also where the lane run is incomplete. A run that row refuses behind its reading of\n\
@@ -82,12 +84,15 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     Words that the tool's reader refuses ahead of row (an option of another command, an unknown\n\
     option, an ambiguous prefix) touch no file, so a receipt of an earlier run stays. A run\n\
     removes its scratch copies; one that the system kills leaves verify-receipts-row-* under\n\
-    TMPDIR. A run that a signal interrupts is exit 3; where its closing comparison of the checkout\n\
-    then fails, as under a signal that also ends that comparison's Git, it is exit 3 still and\n\
-    leaves no receipt. Every run stages files of its own under TMPDIR, or /tmp where it names\n\
-    none: a TMPDIR inside the tree, its Git directories or the evidence, or one at or under a\n\
-    directory that a user other than the caller and root owns, or that its group or others can\n\
-    write with no sticky bit, is exit 2.\n";
+    TMPDIR. A clean-tree run, a mutant run and a run of exact tests record a signal that reaches\n\
+    the command: such a run that a signal interrupts is exit 3, but for a signal that ends a Git\n\
+    child of a scratch copy, which is exit 2; where its closing comparison of the checkout then\n\
+    fails, as under a signal that also ends that comparison's Git, it is exit 3 still and leaves\n\
+    no receipt. A run on a stored lane run that judges a record with no mutant records no signal,\n\
+    and a signal ends it as it ends any process. Every run stages files of its own under TMPDIR,\n\
+    or /tmp where it names none: a TMPDIR inside the tree, its Git directories or the evidence, or\n\
+    one at or under a directory that a user other than the caller and root owns, or that its group\n\
+    or others can write with no sticky bit, is exit 2.\n";
 
 pub(super) const COMMANDS: [&str; 6] = ["admit", "receipt", "credit", "aggregate", "gate", "row"];
 
