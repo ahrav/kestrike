@@ -329,6 +329,8 @@ fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
     use std::os::fd::AsFd;
     crate::exact_child::run(REFUSING, DEADLINE, || {
         reinstall_inherited(libc::SIGTERM);
+        dispose(libc::SIGINT, libc::SIG_DFL);
+        dispose(libc::SIGHUP, libc::SIG_DFL);
         let inherited = sigterm_action();
         let (mut ready_reader, ready_writer) = std::io::pipe().unwrap();
         let (mut refused_reader, refused_writer) = std::io::pipe().unwrap();
@@ -363,7 +365,7 @@ fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
         let mut line = String::new();
         ready_reader.read_to_string(&mut line).unwrap();
         assert_eq!(
-            line, "owner serving until 600s or SIGTERM\n",
+            line, "owner serving until 600s or SIGTERM, SIGINT, SIGHUP\n",
             "the start writes its ready mark to descriptor 2"
         );
         let mut refused_text = String::new();
@@ -734,5 +736,90 @@ fn a_guard_s_end_restores_the_action_with_sigterm_blocked_again_and_ownership_he
             0b11,
             "the end's restore ran with SIGTERM blocked again (bit 0) and ownership held (bit 1)"
         );
+    });
+}
+
+const TERMINAL_TAKEN: &str = "net::serving_tests::a_start_takes_sigint_and_sighup_and_its_drop_restores_their_inherited_actions";
+const TERMINAL_IGNORED: &str =
+    "net::serving_tests::a_start_leaves_an_ignored_sigint_and_sighup_ignored";
+const TERMINAL_ASKED: &str =
+    "net::serving_tests::a_sigint_under_a_start_sets_the_request_and_asked_names_the_first_signal";
+
+fn dispose(signal: libc::c_int, disposition: libc::sighandler_t) {
+    // SAFETY: Each caller passes `SIG_IGN` or `SIG_DFL`; `libc::signal` treats both as built-in dispositions.
+    assert_ne!(unsafe { libc::signal(signal, disposition) }, libc::SIG_ERR);
+}
+
+#[test]
+fn a_start_takes_sigint_and_sighup_and_its_drop_restores_their_inherited_actions() {
+    crate::exact_child::run(TERMINAL_TAKEN, DEADLINE, || {
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            dispose(signal, libc::SIG_DFL);
+            reinstall_inherited(signal);
+        }
+        let (int, hup) = (action_of(libc::SIGINT), action_of(libc::SIGHUP));
+        let guard = Serving::start(LIMIT);
+        let held = sigterm_action();
+        assert_eq!(
+            action_of(libc::SIGINT),
+            held,
+            "SIGINT holds the close handler"
+        );
+        assert_eq!(
+            action_of(libc::SIGHUP),
+            held,
+            "SIGHUP holds the close handler"
+        );
+        drop(guard);
+        assert_eq!(action_of(libc::SIGINT), int);
+        assert_eq!(action_of(libc::SIGHUP), hup);
+    });
+}
+
+#[test]
+fn a_start_leaves_an_ignored_sigint_and_sighup_ignored() {
+    crate::exact_child::run(TERMINAL_IGNORED, DEADLINE, || {
+        dispose(libc::SIGINT, libc::SIG_IGN);
+        dispose(libc::SIGHUP, libc::SIG_IGN);
+        let (int, hup) = (action_of(libc::SIGINT), action_of(libc::SIGHUP));
+        let guard = Serving::start(LIMIT);
+        assert_eq!(action_of(libc::SIGINT), int);
+        assert_eq!(action_of(libc::SIGHUP), hup);
+        // SAFETY: both signals are ignored, so raising them on this thread runs no handler.
+        unsafe {
+            assert_eq!(libc::raise(libc::SIGINT), 0);
+            assert_eq!(libc::raise(libc::SIGHUP), 0);
+        }
+        assert!(!Serving::requested(), "an ignored signal asks for no close");
+        drop(guard);
+        assert_eq!(action_of(libc::SIGINT), int);
+        assert_eq!(action_of(libc::SIGHUP), hup);
+    });
+}
+
+#[test]
+fn a_sigint_under_a_start_sets_the_request_and_asked_names_the_first_signal() {
+    crate::exact_child::run(TERMINAL_ASKED, DEADLINE, || {
+        for (first, second, name) in [
+            (libc::SIGINT, libc::SIGTERM, "SIGINT"),
+            (libc::SIGHUP, libc::SIGINT, "SIGHUP"),
+            (libc::SIGTERM, libc::SIGHUP, "SIGTERM"),
+        ] {
+            dispose(libc::SIGINT, libc::SIG_DFL);
+            dispose(libc::SIGHUP, libc::SIG_DFL);
+            let mut guard = Serving::start(LIMIT);
+            assert!(!Serving::requested());
+            assert!(guard.keep());
+            // SAFETY: `Serving::start` installed the close handler for `first` and `second` on this thread.
+            assert_eq!(unsafe { libc::raise(first) }, 0);
+            assert!(Serving::requested(), "{name} set the close request");
+            assert_eq!(Serving::asked(), name);
+            // SAFETY: as above.
+            assert_eq!(unsafe { libc::raise(second) }, 0);
+            assert_eq!(Serving::asked(), name, "the first signal's name stays");
+            assert!(!guard.keep(), "the loop ends on the request");
+            assert!(guard.signalled());
+            drop(guard);
+        }
     });
 }
