@@ -314,6 +314,16 @@ fn made_with_refills_of_two_units(first: &[u64], second: &[u64]) -> Made {
     made
 }
 
+/// Two units whose acknowledged refill keys are disjoint and together are the made workload's 8
+/// keys, with each unit's 8 load fills in the load phase, as a merge of the two units' files
+/// holds them.
+fn made_with_disjoint_units() -> Made {
+    let mut made = made_with_refills_of_two_units(&[0, 2, 4, 6], &[1, 3, 5, 7]);
+    let load = made.rows(0).clone();
+    made.rows(0).extend(load);
+    made
+}
+
 /// The rendered lines of `verdict` other than its `refill-time` line.
 fn other_lines(verdict: &Verdict) -> Vec<String> {
     let mut lines = rendered(verdict);
@@ -355,6 +365,15 @@ fn several(repeated: u64) -> String {
     )
 }
 
+/// The note of a load phase that holds `loaded` acknowledged fills of the made workload's 8 keys.
+fn pooled_load(loaded: u64) -> String {
+    format!(
+        "refill-time: phase load holds {loaded} acknowledged fills of the 8 keys below \
+         population_objects; a refill time is one unit's, and one unit's load acknowledges no \
+         key twice"
+    )
+}
+
 #[test]
 fn a_refill_of_two_units_each_short_of_another_key_prints_no_refill_line_and_one_note() {
     let units = [[0, 1, 2, 3, 4, 6, 7], [0, 1, 2, 3, 4, 5, 7]];
@@ -385,11 +404,11 @@ fn refill_time_is_printed_only_where_each_key_below_the_population_is_acknowledg
     let mut greatest_first = made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6]);
     let first = row(12_000_100, 12_050_000, "fill", 7, LARGE, "acked");
     greatest_first.rows(4).push(first);
-    // The load phase of a merged file holds each unit's fills, and `refilled` reads the refill
-    // phase alone: two units whose acknowledged keys are disjoint read as one unit.
-    let mut disjoint = made_with_refills_of_two_units(&[0, 2, 4, 6], &[1, 3, 5, 7]);
-    let load = disjoint.rows(0).clone();
-    disjoint.rows(0).extend(load);
+    // A merged file whose load phase was cut out, or holds one fill of each key between its
+    // units, shows no more load fills than one unit's: its disjoint units read as one unit.
+    let disjoint = || made_with_refills_of_two_units(&[0, 2, 4, 6], &[1, 3, 5, 7]);
+    let mut cut_out = disjoint();
+    cut_out.rows(0).clear();
     let mut another_size = made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6, 7]);
     let small = row(12_150_000, 12_200_003, "fill", 3, 4096, "acked");
     another_size.rows(4).push(small);
@@ -401,7 +420,17 @@ fn refill_time_is_printed_only_where_each_key_below_the_population_is_acknowledg
         ),
         (
             "two units whose acknowledged keys are disjoint, each unit's load fills in the file",
-            disjoint,
+            made_with_disjoint_units(),
+            (vec![], vec![pooled_load(16)]),
+        ),
+        (
+            "two units whose acknowledged keys are disjoint, the load phase cut out of the file",
+            cut_out,
+            (vec![refill_line("0.199967")], vec![]),
+        ),
+        (
+            "two units whose acknowledged keys are disjoint, one load fill of each key in the file",
+            disjoint(),
             (vec![refill_line("0.199967")], vec![]),
         ),
         (
@@ -445,15 +474,18 @@ fn refill_time_is_printed_only_where_each_key_below_the_population_is_acknowledg
             (vec![], vec![NO_KEY.to_owned()]),
         ),
     ];
-    let others = other_lines(&made().verdict().expect("judged"));
-    assert_eq!(others.len(), 9);
-    for (name, made, expected) in cases {
+    let one_unit = made().rows(4).clone();
+    for (name, mut made, expected) in cases {
         let verdict = made.verdict().expect("judged");
-        // A note in the place of the `refill-time` line leaves the nine other lines as they are.
+        assert_eq!(refill_time(&verdict), expected, "{name}");
+        // A note in the place of the `refill-time` line leaves the nine other lines as the four
+        // other phases give them: the lines of the same file with the made run's refill rows.
         if expected.0.is_empty() {
+            *made.rows(4) = one_unit.clone();
+            let others = other_lines(&made.verdict().expect("judged"));
+            assert_eq!(others.len(), 9, "{name}");
             assert_eq!(other_lines(&verdict), others, "{name}");
         }
-        assert_eq!(refill_time(&verdict), expected, "{name}");
     }
 }
 
@@ -569,6 +601,87 @@ fn a_refill_past_refill_cap_s_keeps_the_row_limit_and_the_notes_of_a_missing_and
     assert_eq!(refill_time(&admitted), (vec![], vec![several(1)]));
     let (measure, count) = ("refill-time", 9);
     assert_eq!(twice.within(8), Err(Refusal::Rows { measure, count }));
+}
+
+#[test]
+fn a_load_that_acknowledges_more_population_fills_than_keys_prints_no_refill_line_and_one_note() {
+    let judged = |key: u64| {
+        let mut made = made();
+        // A ninth acknowledged fill stands among the load's rows. Two fills of population keys
+        // that were not acknowledged end later and count for nothing.
+        let ninth = row(1_000_000, 1_950_000, "fill", key, LARGE, "acked");
+        made.rows(0).insert(3, ninth);
+        made.rows(0).extend([
+            row(1_000_000, 1_960_000, "fill", 5, LARGE, "refused"),
+            row(1_000_000, 1_970_000, "fill", 6, LARGE, "error"),
+        ]);
+        made.verdict().expect("judged")
+    };
+    // The three files differ in the key of the ninth fill alone. A key outside the population
+    // leaves the load at the population's 8 fills; the greatest key below it and the least make
+    // it 9.
+    let found = [judged(8), judged(7), judged(0)];
+    let expected = [
+        (vec![refill_line("0.106960")], vec![]),
+        (vec![], vec![pooled_load(9)]),
+        (vec![], vec![pooled_load(9)]),
+    ];
+    assert_eq!(found.each_ref().map(refill_time), expected);
+    let others = found.each_ref().map(other_lines);
+    assert_eq!(others[0].len(), 9);
+    assert_eq!(others[1], others[0]);
+    assert_eq!(others[2], others[0]);
+}
+
+#[test]
+fn a_targets_file_that_names_refill_time_gets_no_value_from_disjoint_units_and_a_pooled_load() {
+    let named = r#"{"kind":"made","targets":[{"id":"made.refill-time"}]}"#;
+    let targets = Targets::read(named.as_bytes(), "made").expect("the targets read");
+    let selected = |made: Made| {
+        let verdict = made.verdict().expect("judged");
+        verdict.select(&targets).expect("kinds match")
+    };
+    // The made run gives the target its value: the one line the targets file names.
+    assert_eq!(rendered(&selected(made())), [refill_line("0.106960")]);
+    let pooled = selected(made_with_disjoint_units());
+    assert_eq!(rendered(&pooled), Vec::<String>::new());
+    assert_eq!(refill_time(&pooled), (vec![], vec![pooled_load(16)]));
+    assert!(!noted(&pooled, "\"made.refill-time\": left out"));
+}
+
+#[test]
+fn a_pooled_load_gives_its_note_behind_the_row_limit_and_the_key_notes_and_ahead_of_the_cap() {
+    let past_the_cap = 12_000_040 + 60_000_001;
+    // A load of 9 acknowledged fills of the 8 keys, and a refill of `keys` whose last
+    // acknowledged fill, of `key`, ends past the cap.
+    let pooled = |keys: &[u64], key: u64| {
+        let mut made = made_with_refill_keys(keys);
+        for phase in 1..4 {
+            made.rows(phase).clear();
+        }
+        let ninth = row(1_000_000, 1_950_000, "fill", 0, LARGE, "acked");
+        made.rows(0).push(ninth);
+        made.phases[4].2 = r#"{"phase":"refill","end_us":80000000}"#.to_owned();
+        let last = row(12_000_100, past_the_cap, "fill", key, LARGE, "acked");
+        made.rows(4).push(last);
+        made
+    };
+    let short = pooled(&[0, 1, 2, 3, 4, 5], 6).verdict().expect("judged");
+    let missing = SHORT_OF_A_KEY.to_owned();
+    assert_eq!(refill_time(&short), (vec![], vec![missing]));
+    let twice = pooled(&[0, 1, 2, 3, 4, 5, 6, 7, 8], 3);
+    let admitted = twice.within(10).expect("judged");
+    assert_eq!(refill_time(&admitted), (vec![], vec![several(1)]));
+    let (measure, count) = ("refill-time", 10);
+    assert_eq!(twice.within(9), Err(Refusal::Rows { measure, count }));
+    let mut whole = pooled(&[0, 1, 2, 3, 4, 5, 6], 7);
+    let ahead = whole.verdict().expect("judged");
+    assert_eq!(refill_time(&ahead), (vec![], vec![pooled_load(9)]));
+    // The same refill behind a load of the population's 8 fills reads the cap's note.
+    whole.rows(0).pop();
+    let behind = whole.verdict().expect("judged");
+    let cap = capped("60.000001", 60);
+    assert_eq!(refill_time(&behind), (vec![], vec![cap]));
 }
 
 #[test]
