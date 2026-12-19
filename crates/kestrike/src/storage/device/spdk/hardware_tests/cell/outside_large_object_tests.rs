@@ -78,6 +78,7 @@ thread_local! {
     static LIVED: std::cell::Cell<Lived> = const { std::cell::Cell::new(Lived::new()) };
     /// The request at whose turn the replay gives the order the state a warm open leaves, and the parts it gives: 1 relinks the members by slot, 2 clears the visited bits, 4 rests the hand. With no part the replay leaves the order as it is.
     static REOPEN: std::cell::Cell<(u64, u8)> = const { std::cell::Cell::new((0, 0)) };
+    static REOPEN_EVERY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// While `STOP` holds `true`, a replay ends with a clean stop and a warm open of its device and leaves what it read there in `REOPENED`.
     static STOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static REOPENED: RefCell<Option<Reopened>> = const { RefCell::new(None) };
@@ -2530,6 +2531,8 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
     let started = std::time::Instant::now();
     let from = (replay.from as usize).min(requests.len());
     let (reopen_at, parts) = REOPEN.with(std::cell::Cell::get);
+    let every = REOPEN_EVERY.with(std::cell::Cell::get);
+    let mut due = every;
     let mut open = replay.open;
     let mut filled_at: HashMap<u64, u32> = HashMap::new();
     let mut stood: HashMap<u64, u32> = HashMap::new();
@@ -2590,6 +2593,17 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
             );
         }
         let tick = seconds.get(at).copied().unwrap_or(0);
+        if parts != 0 && every != 0 && tick >= due {
+            let stood =
+                outside_order::reopen(storage, parts & 1 != 0, parts & 2 != 0, parts & 4 != 0);
+            println!(
+                "RS {name} reopen at={at} second={tick} parts={parts} members={} visited={} hand={:?}",
+                stood.members.len(),
+                stood.visited.len(),
+                stood.hand,
+            );
+            due = tick - tick % every + every;
+        }
         if clocked && !marked && tick >= WEEK3_SECOND {
             marked = true;
             lived_line(&run, &tallies, at, tick, "week3");
@@ -3139,6 +3153,7 @@ fn outside_probe_replays_a_recorded_stream() {
             setting("OUTSIDE_RS_REOPEN", 0),
         ));
     });
+    REOPEN_EVERY.with(|every| every.set(setting("OUTSIDE_RS_REOPEN_EVERY", 0)));
     STOP.with(|stop| stop.set(setting("OUTSIDE_RS_STOP", false)));
     replayed(&Replay {
         path: path.into(),

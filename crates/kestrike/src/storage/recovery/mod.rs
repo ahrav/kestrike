@@ -119,6 +119,8 @@ mod layout;
 mod layout_tests;
 #[cfg(test)]
 mod load_guard_tests;
+#[cfg(test)]
+mod outside_bound_tests;
 mod persisted;
 #[cfg(test)]
 mod persisted_tests;

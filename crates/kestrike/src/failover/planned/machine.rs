@@ -708,7 +708,11 @@ impl Planned {
             ExitKind::Restart | ExitKind::Roll { .. } => record.standby.is_some(),
         };
         #[cfg(test)]
-        let standby = standby || tests::planted(tests::Plant::StandbyIgnored);
+        let standby = standby
+            || tests::planted(tests::Plant::StandbyIgnored)
+            || (tests::planted(tests::Plant::StandbyOfSharedReach)
+                && record.single_reach()
+                && !matches!(self.kind, ExitKind::Transfer { .. }));
         (!standby).then_some(Resume::Standby)
     }
 

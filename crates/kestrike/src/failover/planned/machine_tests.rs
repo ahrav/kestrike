@@ -20,6 +20,8 @@ pub(crate) enum Plant {
     OwnSuffixRequired,
     /// A restart or roll proceeds over a record that names no standby, and the roll's start skips its standby check.
     StandbyIgnored,
+    /// A restart or roll requires a named standby on shared-reach records and proceeds on single-reach records.
+    StandbyOfSharedReach,
 }
 
 thread_local! {
@@ -293,6 +295,9 @@ fn inputs(names: &[usize]) -> Vec<Input> {
 fn to_certifying() -> Vec<Input> {
     inputs(&[RECORD, TICK, PUBLISHED, TICK, CLEAR, SETTLED])
 }
+
+#[path = "outside_reach_tests.rs"]
+mod outside_reach_tests;
 
 fn rows() -> Vec<(&'static str, Planned, &'static str)> {
     let at = |kind: ExitKind, inputs: &[Input]| {
