@@ -45,7 +45,8 @@
 # holders found. Exit 2: no scan ran, and one line on standard error says why: the script does not run as root in
 # the host's PID and user namespaces with CAP_SYS_PTRACE and one of CAP_SYS_ADMIN and CAP_CHECKPOINT_RESTORE, the
 # mount table does not show the two trees as the host's own, the argument names no controller with exactly one
-# namespace on this host, or a node the read looks for has no device number that could be read.
+# namespace on this host, a node the read looks for has no device number that could be read, or no node is left
+# to look for, as where the device leaves while the script reads its names and numbers.
 #
 # The read stands for its own moment. It does not see a process that opens the namespace after it, a task the
 # host is still starting, a ring that no task holds as a descriptor, a file a ring holds registered through a
@@ -134,6 +135,11 @@ names=$(ls -d /sys/block/$ns /sys/block/$ns/$ns* /sys/class/nvme/$ctrl /sys/clas
 # descriptor on it would print no line: each name the read looks for has its device number, or nothing is read.
 [ "$(printf '%s\n' "$want" | grep -c .)" -eq "$(printf '%s\n' "$names" | tr '|' '\n' | grep -c .)" ] ||
   refuse "of the nodes $names, $(printf '%s\n' "$want" | grep -c .) have a device number that could be read"
+# Where the device left behind the tests above, no name and no number was read, and the two counts agree at 0.
+# The scan by device number would then match every line: `grep -F` with no pattern text prints each descriptor
+# and each mapping of the process table as a confirmed holder. So the read has a name and a number to look
+# for, or nothing is read.
+[ -n "$want" ] && [ -n "$names" ] || refuse "no node of $ns and $ctrl has a device number that could be read"
 echo "looks for: $names"; echo "$want" | sed 's, /proc$,,' | paste -s -d ';'
 found=$(
 { errors=$( export LC_ALL=C

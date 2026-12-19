@@ -429,6 +429,23 @@ fn bind_read_under(
     access: Access<'_>,
     variables: &[(&str, &str)],
 ) -> Ran {
+    bind_read_behind(
+        "", scratch, sys_root, proc_root, arguments, access, variables,
+    )
+}
+
+/// [`bind_read_under`] with the shell text `ahead` in front of the script's own, as it is written: no
+/// root of it is rewritten. A function of `ahead` that carries a program's name stands in for that
+/// program wherever the script calls it, so a case can change its tree at one of the script's reads.
+fn bind_read_behind(
+    ahead: &str,
+    scratch: &Path,
+    sys_root: &str,
+    proc_root: &str,
+    arguments: &[&str],
+    access: Access<'_>,
+    variables: &[(&str, &str)],
+) -> Ran {
     let mut text = read(SCRIPT);
     let answers = make_temp_dir("access-", scratch).expect("the access directory is made");
     if !access.own {
@@ -460,6 +477,7 @@ fn bind_read_under(
         _ => sys_root.to_owned(),
     });
     let text = text.replace('\0', answers.to_str().expect("the scratch path is UTF-8"));
+    let text = format!("{ahead}{text}");
     let mut words = vec!["bind-holders.sh"];
     words.extend(arguments);
     let limit = if proc_root == "/proc" {
@@ -1209,6 +1227,45 @@ fn the_bind_read_reads_nothing_where_a_node_it_looks_for_has_no_device_number_it
             );
         }
     }
+}
+
+/// The script tests that the two `dev` files of the namespace and of the controller can be read, and
+/// then reads the names and the device numbers it looks for. A device that leaves between the two
+/// leaves both lists empty, and their counts agree at 0. The scan by device number for an empty set
+/// would match every line: `grep -F` with no pattern text prints each descriptor and each mapping of the
+/// process table, with the mark of a confirmed holder. So the script exits 2 ahead of its headings. The
+/// case has the nodes leave at the script's first read of a device number: a function ahead of the
+/// script's text stands in for `cat`, moves the block tree and the class tree away at that read, and
+/// then runs the host's `cat`. Process 200 holds `/dev/null` by a descriptor, a device the read does not
+/// look for: a scan for an empty set would print it as a confirmed holder and exit 1.
+#[test]
+fn the_bind_read_reads_nothing_where_the_device_leaves_ahead_of_its_names_and_numbers() {
+    let scratch = Scratch::new();
+    let (sys_root, proc) = roots(&scratch);
+    sys(Path::new(&sys_root), &["nvme7n1"]);
+    let held = task(&proc, "200");
+    symlink("/dev/null", held.join("fd/4")).expect("the descriptor is linked");
+    let leaves = format!(
+        "cat() {{\n  case $1 in {sys_root}/block/*/dev)\n    mv {sys_root}/block {sys_root}/block.left && \
+         mv {sys_root}/class {sys_root}/class.left ;;\n  esac\n  command cat \"$@\"\n}}\n"
+    );
+    let ran = bind_read_behind(&leaves, &scratch.0, &sys_root, &proc, &["nvme7"], HOST, &[]);
+    assert_eq!(
+        (ran.code, ran.out.as_str(), ran.err.as_str()),
+        (
+            Some(2),
+            "",
+            "bind-holders.sh: no node of nvme7n1 and nvme7 has a device number that could be read\n"
+        )
+    );
+    let left = |tree: &str| {
+        !Path::new(&sys_root).join(tree).exists()
+            && Path::new(&sys_root).join(format!("{tree}.left")).is_dir()
+    };
+    assert!(
+        left("block") && left("class"),
+        "both trees left at the script's first read of a device number"
+    );
 }
 
 /// One page of a file, mapped shared. Dropping it removes the mapping.
