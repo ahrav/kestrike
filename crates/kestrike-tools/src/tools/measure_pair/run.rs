@@ -88,7 +88,9 @@ pub(super) struct Run {
     /// the cell takes just behind the start of its sample clock. The product of any header's
     /// number fits the type.
     pub(super) zero_unix_us: u128,
-    /// The members each line carries, in the order the run names them.
+    /// The members each line carries, in the order the run names them. A driver's file states
+    /// them in its header, and its record names them as well; the hit gate's run takes them
+    /// from the `--member` words, which its record leaves out.
     pub(super) members: Vec<(String, u64)>,
     /// `begin_us` and `end_us` of each phase the file opens: the three of a driver's file, none
     /// of the hit gate's.

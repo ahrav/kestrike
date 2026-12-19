@@ -3,9 +3,12 @@
 //!
 //! Its members, in this order: `form` (2, or `"hit-gate"`); `workload_sha256`, the digest of
 //! the workload file the command was given, which a driver's header names and the hit gate's
-//! file does not attest: the hit gate's header holds no kind and no digest, so its lines take
-//! their kind, and its large row its size, from that file; `samples_sha256`, the SHA-256 of the
-//! samples file's bytes as the command read them, in either form; for a driver's file `run`,
+//! file does not attest: the hit gate's header holds no kind and no workload digest, so its
+//! lines take their kind, and its large row its size, from that file; `samples_sha256`, the
+//! SHA-256 of the samples file's bytes as the command read them, in either form, written alike
+//! with `--samples-sha256` and without it: under that flag the command refuses a file whose
+//! bytes have another SHA-256 ahead of the record and creates none, so the member names the
+//! bytes read and does not say that a stated digest was held to them; for a driver's file `run`,
 //! the header's name of the run, and `members`, the header's members, each as the header states
 //! it, where the hit gate's record holds `samples_sha256` alone of the three: by the digest,
 //! the run and the members a reader joins a record to the one file its counts were taken from

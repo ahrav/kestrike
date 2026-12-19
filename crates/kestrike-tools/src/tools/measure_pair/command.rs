@@ -93,15 +93,19 @@ and the samples file at most 8 GiB, its first line at most 65,536 bytes and ever
 most 4,096, a line's bytes counted without its line feed.
 --samples-sha256 gives the SHA-256 that the run stated of its samples file, 64 lowercase
 hexadecimal digits; a value of another form is a usage fault. A samples file whose bytes have
-another SHA-256 is refused by its path, with both digests in the refusal, ahead of every refusal
-of its content. The flag is optional, and a samples file reads without it as well.
+another SHA-256 is refused by its path, with both digests in the refusal, directly behind the
+read of the file and ahead of every refusal of its content; a file that the read itself
+refuses, one above 8 GiB among them, is refused for that, with no digest. A file refused for
+its digest prints no line and creates no record, as every refused input does. The flag is
+optional, and a samples file reads without it as well.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out. --member adds one member to every line printed for the hit gate's file and is refused beside a
 driver's file, whose header names the run's members. --record creates FILE new, ahead of the
 lines, with one JSON object of the run's counts, its table by object size, the two counts of
 each latency row and its closed-loop
 rates; an entry at FILE is refused. The record names the SHA-256 of the samples file's bytes as
-samples_sha256 and, for a driver's file, its header's run and members. Where the write or its
+samples_sha256, alike with --samples-sha256 and without it, and, for a driver's file, its
+header's run and members. Where the write or its
 sync fails, the command removes the
 entry at FILE only where it is still the file it created; another file found there stays, and a
 removal that fails or an entry that cannot be read is named in the refusal. The comparison and
@@ -271,9 +275,9 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
     };
     let refused = |reason: String| named(&asked.samples, reason);
     let bytes = read(&asked.samples, SAMPLES_MAX_BYTES)?;
-    // The digest is of the bytes as read, and the comparison stands ahead of every refusal of
-    // their content, so a file of other bytes than the run stated is refused whatever it
-    // holds.
+    // The digest is of the bytes as read, and the comparison stands directly behind the read,
+    // ahead of every refusal of their content, so a file that is read and holds other bytes
+    // than the run stated is refused whatever it holds.
     let taken = digest::hex(&bytes);
     if let Some(stated) = &asked.samples_sha256
         && *stated != taken
