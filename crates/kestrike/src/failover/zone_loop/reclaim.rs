@@ -31,6 +31,11 @@
 //!   shows the entry's instance, and the attach and detach steps drop it when their own listing of the volume shows
 //!   the instance; a release later in that call waits `Moved`, and the next qualifying absence starts the pair
 //!   again. A failed listing leaves the kept listing in place.
+//! - ATTACH-OUTSIDE-DESIRED-STATE at the owner's release step: the mark's two listings hold only instances that an
+//!   attach or ended entry of the surveyed volume record binds, as `Reconciler::mark_deposed` asks of them. A
+//!   survey listing or a listing of the step's own call that shows any other instance drops the entry's kept
+//!   listing and waits `Moved`, so the pair starts again once the instance is gone, and alarms `Fence` from the
+//!   fence's deadline while it stays listed.
 //!
 //! The loop keeps request times and listings in process memory. It drops a listing when its shard reads another active
 //! volume or leaves the directory.
@@ -479,6 +484,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         if fresh.clone().any(|id| InstanceId::new(id).is_none()) {
             return (self.fencing(tick, owner, entry, Reason::Unlisted), None);
+        }
+        let unrecorded = |id: &String| {
+            InstanceId::new(id).is_some_and(|listed| !bound_instance(&records.active, listed))
+        };
+        if owner && ids.iter().chain(fresh).any(unrecorded) {
+            self.clean.remove(&(volume, seq));
+            return (self.fencing(tick, owner, entry, Reason::Moved), None);
         }
         let Some(kept) = self.clean.get(&(volume, seq)) else {
             let kept = Kept {

@@ -646,6 +646,17 @@ fn omits(listing: &[String], instance: Option<InstanceId>) -> bool {
         .all(|listed| InstanceId::new(listed).is_some_and(|id| Some(id) != instance))
 }
 
+/// What [`Reconciler::mark_deposed`] asks of each of its two listings: every row is a canonical instance ID other
+/// than `deposed`, the instance of the owner's ended entry, that an attach or ended entry of `held` binds
+/// ([`bound`]). The listing then shows `deposed` absent, as [`omits`] reads it, and shows no attachment the
+/// record's events never recorded (ATTACH-OUTSIDE-DESIRED-STATE).
+fn recorded(held: &VolumeRecord, listing: &[String], deposed: InstanceId) -> bool {
+    let admitted = |id: InstanceId| id != deposed && bound(held, id);
+    listing
+        .iter()
+        .all(|listed| InstanceId::new(listed).is_some_and(admitted))
+}
+
 /// The longest span from the request of an attachment listing to the volume read of the owner's poll that judges
 /// that listing. [`Periods::new`](crate::host::duties::Periods::new) admits only periods whose span stays below it,
 /// and a settle time covers that span only above it ([`Settle::settle`]).
@@ -1615,6 +1626,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// `witness.ended()` is still the owner's latest entry, its sequence has a pinned pair, and `listings` contains
     /// exactly two settled listings that omit its instance. A retry that finds `VolumeRecord::deposed` naming that
     /// entry writes nothing.
+    ///
+    /// ATTACH-OUTSIDE-DESIRED-STATE: each of the two listings holds only instances that an attach or ended entry
+    /// of the volume record binds ([`bound`]). A listed instance that no such entry binds is an attachment the
+    /// record's events never recorded, and the listing is the only evidence of it: the step refuses
+    /// [`ReconcileError::Conflict`] and writes no mark while a listing shows one, as the loss flip's fence alarms
+    /// on a listed instance outside its witness's bindings. A gone entry binds no instance for this rule, so the
+    /// mark waits for the detach of an instance that a listing shows again behind its gone entry, and an attach
+    /// or ended entry that binds no instance covers no listed row. A row that [`InstanceId::new`] refuses may
+    /// name any instance and refuses the mark as well.
     pub fn mark_deposed(
         &mut self,
         _gate: &StandbyGate,
@@ -1644,7 +1664,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let [first, second] = listings else {
             return Err(ReconcileError::Conflict);
         };
-        let clean = (listings.iter()).all(|listing| omits(listing.instances, Some(instance)));
+        let clean = (listings.iter()).all(|listing| recorded(held, listing.instances, instance));
         if !settled(timing, first.at, second.at) || !clean {
             return Err(ReconcileError::Conflict);
         }

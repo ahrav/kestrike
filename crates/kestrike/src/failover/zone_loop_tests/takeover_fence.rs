@@ -18,25 +18,25 @@ use super::directory::instance;
 use super::survey::state_of;
 use super::world::{DetachFault, Event};
 
-const TICKS: usize = 400;
+pub(super) const TICKS: usize = 400;
 
 fn enrolled(cell: &Cell) -> bool {
     let named = cell.shard(1).standby;
     named.is_some_and(|named| cell.volume(1).enrolled(named).is_some())
 }
 
-fn fenced_cell() -> (Cell, Host) {
+pub(super) fn fenced_cell() -> (Cell, Host) {
     let mut cell = Cell::new(6, 1);
     cell.run_until(80, enrolled);
     let owner = cell.shard(1).owner;
     (cell, owner)
 }
 
-fn marked(held: &VolumeRecord, owner: Host) -> bool {
+pub(super) fn marked(held: &VolumeRecord, owner: Host) -> bool {
     held.deposed(owner).is_some()
 }
 
-fn detach_calls(cell: &Cell, host: Host) -> usize {
+pub(super) fn detach_calls(cell: &Cell, host: Host) -> usize {
     let events = cell.fixture.world.events();
     let of = |event: &&Event| matches!(**event, Event::Detach(_, at) if at == instance(host.get()));
     events.iter().filter(of).count()
@@ -48,7 +48,7 @@ fn listed(cell: &Cell, host: Host) -> bool {
 }
 
 /// The fixture models shard 1's standby nomination as a report of one refused takeover attempt.
-fn nomination(cell: &Cell, age_us: Option<u64>) -> VolumeEntry {
+pub(super) fn nomination(cell: &Cell, age_us: Option<u64>) -> VolumeEntry {
     nominating(&cell.shard(1), age_us)
 }
 
@@ -79,9 +79,13 @@ fn nominating_at(
     }
 }
 
-const FRESH_US: Option<u64> = Some(1_000_000);
+pub(super) const FRESH_US: Option<u64> = Some(1_000_000);
 
-fn nominated_tick(cell: &mut Cell, standby: Host, age_us: Option<u64>) -> (Survey, Vec<Outcome>) {
+pub(super) fn nominated_tick(
+    cell: &mut Cell,
+    standby: Host,
+    age_us: Option<u64>,
+) -> (Survey, Vec<Outcome>) {
     let entry = nomination(cell, age_us);
     let survey = cell.survey_of(|number| match number == standby.get() {
         true => vec![entry],
@@ -92,7 +96,7 @@ fn nominated_tick(cell: &mut Cell, standby: Host, age_us: Option<u64>) -> (Surve
     (survey, outcomes)
 }
 
-fn run(
+pub(super) fn run(
     cell: &mut Cell,
     standby: Option<Host>,
     ticks: usize,
