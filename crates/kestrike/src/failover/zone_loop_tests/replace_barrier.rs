@@ -892,6 +892,290 @@ fn a_same_volume_takeover_inside_the_flip_s_step_keeps_the_new_owner_s_entry_liv
     );
 }
 
+const TICK_US: u64 = 10 * S;
+
+fn started_fence() -> (Cell, Lost, Turn) {
+    let (mut cell, lost) = lost_zone();
+    named(&mut cell);
+    let first = turn(&mut cell);
+    assert!(
+        !first.detaches.is_empty(),
+        "the fence's first step detaches"
+    );
+    (cell, lost, first)
+}
+
+#[test]
+fn a_loop_restarted_in_the_unconfirmed_wait_alarms_fence_at_its_own_bound() {
+    use super::super::observe::{error, in_use};
+    let (mut cell, lost, _) = started_fence();
+    cell.fixture.world.volume(lost.active, in_use());
+    for _ in 0..3 {
+        turn(&mut cell);
+    }
+    cell.restart();
+    let started = cell.now_us;
+    let bound = started + TICK_US + 3 * SETTLE_US;
+    let mut alarms = 0;
+    while cell.now_us <= bound + 2 * TICK_US {
+        let waited = turn(&mut cell);
+        let alarmed = verdict(&waited) == Some(Verdict::Alarm(Reason::Fence));
+        assert!(
+            !alarmed || waited.at >= bound,
+            "an alarm ahead of the bound at {}",
+            waited.at
+        );
+        alarms += usize::from(alarmed);
+        assert!(!flipped(&cell, &lost));
+    }
+    assert!(
+        alarms > 0,
+        "the restarted loop raises Fence at its own bound"
+    );
+    cell.fixture.world.volume(lost.active, error());
+    turns_to_flip(&mut cell, &lost);
+    flipped_once(&cell, &lost);
+}
+
+#[test]
+fn the_stored_settle_origin_counts_a_detach_whose_binding_the_displaced_record_drops() {
+    use super::super::actuate::plant_record;
+    use crate::failover::records::AttachmentEvent;
+    use crate::failover::zone_loop::reclaim::Sent;
+    let (mut cell, lost) = flip_tick();
+    let third = unrecorded(&cell, lost.active);
+    let dropped = instance(third.get());
+    plant_record(&cell, lost.active, |held| {
+        let seq = held.next;
+        held.events.push(AttachmentEvent {
+            seq,
+            kind: EventKind::Ended,
+            host: third,
+            era: crate::failover::records::ERA,
+            instance: Some(dropped),
+        });
+        held.next += 1;
+    });
+    let returned = cell.now_us;
+    let sent = Sent {
+        at_us: returned,
+        returned_us: Some(returned),
+    };
+    cell.zone.detached.insert((lost.active, dropped), sent);
+    let counted = turn(&mut cell);
+    assert_eq!(verdict(&counted), Some(Verdict::Wait(Reason::Settling)));
+    plant_record(&cell, lost.active, |held| {
+        held.events.retain(|event| event.host != third);
+    });
+    let turns = turns_to_flip(&mut cell, &lost);
+    let flip = turns.last().unwrap();
+    assert!(
+        flip.at >= returned + 2 * SETTLE_US,
+        "the first listing behind the dropped binding's detach: {}",
+        flip.at.saturating_sub(returned)
+    );
+    flipped_once(&cell, &lost);
+}
+
+#[test]
+fn a_second_loop_s_detach_of_the_relisted_owner_between_two_listings_holds_the_flip_two_settle_periods_behind_it()
+ {
+    use super::super::actuate::{After, Faults, Hook};
+    let (mut cell, lost) = lost_zone();
+    let quiet = Faults::default();
+    let (hook, after) = (Hook::default(), After::default());
+    let mut second = Cell::open(&cell.fixture, &quiet, &hook, &after, &cell.bounds);
+    let gate = StandbyGate::qualified();
+    let owner = instance(lost.owner.get());
+    let mut relisted = None;
+    let mut detached_by_second = None;
+    for _ in 0..FLIP_TICKS {
+        if flipped(&cell, &lost) {
+            break;
+        }
+        if relisted.is_none() && cell.zone.fence_kept(shard(1)).is_some() {
+            cell.fixture.world.attach(lost.active, owner);
+            relisted = Some(cell.now_us);
+        }
+        let from = cell.fixture.world.events().len();
+        let directory = Ok(cell.fixture.directory());
+        let theirs = second.survey(directory, &mut cell.fixture.world, cell.now_us);
+        let world = &mut cell.fixture.world;
+        second.actuate(&gate, &theirs, cell.now_us, world).unwrap();
+        let sent = cell.fixture.world.events()[from..].contains(&Event::Detach(lost.active, owner));
+        if relisted.is_some() && sent && detached_by_second.is_none() {
+            detached_by_second = Some(cell.now_us);
+        }
+        turn(&mut cell);
+    }
+    let detached = detached_by_second.expect("the second loop detaches the relisted owner");
+    assert!(flipped(&cell, &lost), "no flip within {FLIP_TICKS} ticks");
+    let flips = cell.store().0.borrow().flips.clone();
+    assert_eq!(flips, [lost.generation.get()]);
+    let flip_at = cell.now_us - TICK_US;
+    assert!(
+        flip_at >= detached + TICK_US + 2 * SETTLE_US,
+        "the flip {} behind the second loop's detach",
+        flip_at.saturating_sub(detached)
+    );
+}
+
+/// The first loop forgets its fence during the second loop's first barrier tick after the detach.
+#[test]
+fn a_fence_made_in_the_tick_of_a_peer_s_barrier_behind_its_detach_holds_the_flip_a_tick_and_two_settle_periods_behind_it()
+ {
+    use super::super::actuate::{After, Faults, Hook};
+    let (mut cell, lost) = lost_zone();
+    let quiet = Faults::default();
+    let (hook, after) = (Hook::default(), After::default());
+    let mut second = Cell::open(&cell.fixture, &quiet, &hook, &after, &cell.bounds);
+    let gate = StandbyGate::qualified();
+    let owner = instance(lost.owner.get());
+    let mut relisted = false;
+    let mut detached = None;
+    for _ in 0..FLIP_TICKS {
+        if !relisted && cell.zone.fence_kept(shard(1)).is_some() {
+            cell.fixture.world.attach(lost.active, owner);
+            relisted = true;
+        }
+        let from = cell.fixture.world.events().len();
+        let directory = Ok(cell.fixture.directory());
+        let theirs = second.survey(directory, &mut cell.fixture.world, cell.now_us);
+        let world = &mut cell.fixture.world;
+        second.actuate(&gate, &theirs, cell.now_us, world).unwrap();
+        let sent = cell.fixture.world.events()[from..].contains(&Event::Detach(lost.active, owner));
+        let at = cell.now_us;
+        turn(&mut cell);
+        if relisted && sent {
+            detached = Some(at);
+            break;
+        }
+    }
+    let detached = detached.expect("the second loop detaches the relisted owner");
+    let directory = Ok(cell.fixture.directory());
+    let theirs = second.survey(directory, &mut cell.fixture.world, cell.now_us);
+    let world = &mut cell.fixture.world;
+    second.actuate(&gate, &theirs, cell.now_us, world).unwrap();
+    cell.zone.forget_fence(shard(1));
+    let turns = turns_to_flip(&mut cell, &lost);
+    let flip_at = turns.last().unwrap().at;
+    assert!(
+        flip_at >= detached + TICK_US + 2 * SETTLE_US,
+        "the flip {} behind the second loop's detach",
+        flip_at.saturating_sub(detached)
+    );
+    flipped_once(&cell, &lost);
+}
+
+fn latch_hold(store: Shared) -> Box<dyn FnOnce()> {
+    Box::new(move || {
+        let mut client = reconciler_client(&store);
+        let key = Key::Replacement(shard(1));
+        let read = client.read::<crate::failover::loss::Receipt>(key).unwrap();
+        let held = crate::failover::loss::Receipt {
+            held: true,
+            ..read.value().clone()
+        };
+        client.replace(&read, held).unwrap();
+    })
+}
+
+fn same_volume_takeover(store: Shared) -> Box<dyn FnOnce()> {
+    Box::new(move || {
+        let mut client = super::super::actuate::owner(&store);
+        let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+        let successor = read.value().standby.expect("a named standby");
+        let target = Target::of(read.value());
+        client.take_over(&read, target, successor).unwrap();
+    })
+}
+
+fn count_reads(
+    faults: &super::super::actuate::Faults,
+    key: Key,
+    count: Rc<std::cell::Cell<usize>>,
+) {
+    let again = faults.clone();
+    let counted: Box<dyn FnOnce()> = Box::new(move || {
+        count.set(count.get() + 1);
+        count_reads(&again, key, count);
+    });
+    faults.borrow_mut().before = Some((key, counted));
+}
+
+fn before_nth_read(
+    faults: &super::super::actuate::Faults,
+    key: Key,
+    skip: usize,
+    then: Box<dyn FnOnce()>,
+) {
+    let again = faults.clone();
+    let armed: Box<dyn FnOnce()> = match skip {
+        0 => then,
+        _ => Box::new(move || before_nth_read(&again, key, skip - 1, then)),
+    };
+    faults.borrow_mut().before = Some((key, armed));
+}
+
+fn relisted_step_reads(key: impl Fn(&Cell) -> Key) -> usize {
+    let (mut cell, lost) = flip_tick();
+    cell.fixture
+        .world
+        .attach(lost.active, instance(lost.owner.get()));
+    let count = Rc::new(std::cell::Cell::new(0));
+    count_reads(&cell.faults, key(&cell), count.clone());
+    turn(&mut cell);
+    cell.faults.borrow_mut().before = None;
+    count.get()
+}
+
+#[test]
+fn a_hold_or_a_same_volume_takeover_behind_the_witness_s_reads_takes_no_detach() {
+    let spare_of = |cell: &Cell| Key::Volume(cell.shard(1).spare.unwrap().0);
+    let reads = relisted_step_reads(spare_of);
+    assert!(reads >= 1, "the witness reads the spare's record");
+    for (case, takes_over) in [("a hold", false), ("a same-volume takeover", true)] {
+        let (mut cell, lost) = flip_tick();
+        let owner = instance(lost.owner.get());
+        cell.fixture.world.attach(lost.active, owner);
+        let standby = cell.shard(1).standby;
+        let store = cell.store().clone();
+        let behind = match takes_over {
+            true => same_volume_takeover(store),
+            false => latch_hold(store),
+        };
+        before_nth_read(&cell.faults, spare_of(&cell), reads - 1, behind);
+        let step = turn(&mut cell);
+        assert!(
+            cell.faults.borrow().before.is_none(),
+            "{case}: the hook ran"
+        );
+        assert_eq!(
+            step.detaches,
+            [],
+            "{case}: a detach behind the witness's reads"
+        );
+        assert!(!flipped(&cell, &lost), "{case}");
+        if takes_over {
+            let successor = standby.expect("a named standby");
+            assert_eq!(cell.shard(1).owner, successor, "{case}");
+            for _ in 0..4 {
+                let later = turn(&mut cell);
+                let tenure = instance(successor.get());
+                assert!(
+                    !later.detaches.contains(&(lost.active, tenure)),
+                    "{case}: the new tenure detached"
+                );
+            }
+        }
+        assert!(
+            cell.fixture.world.breaks.is_empty(),
+            "{case}: {:?}",
+            cell.fixture.world.breaks
+        );
+    }
+}
+
 /// The cause that holds shard 1's `Replace` step ahead of its fence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ahead {

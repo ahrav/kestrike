@@ -349,7 +349,9 @@ const ZONE_LOST: &[&str] = &[
 /// (`unknown-recovery-write`). A lost volume reads lost on the zone's status (`volume-lost`), and its owner's
 /// restart over the lost device holds at a device check, which the held entry carries (`hold-device`); the flip to the
 /// replacement waits for the lost volume's detach to settle, and the shard has no live owner for longer than six
-/// statuses (`shard-silent`); a loss while
+/// statuses (`shard-silent`): in the lone loss the fence's settle origin holds the flip a settle period behind the
+/// takeover that made the fence fresh, and the new owner's first live report comes on the report period behind the
+/// flip; a loss while
 /// another volume of the zone reads impaired holds the replacement until the operator releases it
 /// (`replacement-held`), with the shard blocked meanwhile and without a live owner (`shard-blocked`,
 /// `shard-silent`). A report that reaches the zone loop with its tag altered counts as a refused tag on the zone's
@@ -410,7 +412,12 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         Impaired => &["hold-device", "shard-blocked"],
         ImpairedBrief => &["shard-blocked"],
         Stall | SharedStall => &["hold-device", "shard-silent"],
-        LostAlone => &["hold-device", "owner-attach-ended", "volume-lost"],
+        LostAlone => &[
+            "hold-device",
+            "owner-attach-ended",
+            "shard-silent",
+            "volume-lost",
+        ],
         Correlated => &[
             "hold-device",
             "owner-attach-ended",
