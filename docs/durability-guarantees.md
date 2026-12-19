@@ -101,7 +101,9 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   record's version its fence kept. It carries one limit where the displaced owner lists again: a flip commit
   parked across that relisting commits where it lands before any reconciler lists the relisting and no shard
   write moved the version it expects. No bound of one tick holds for that window; the next clean listing and
-  the reconciliation behind the flip retire the relisted instance, and a commit that lands behind a
+  the reconciliation behind the flip retire the relisted instance, the reconciliation by a detach of the
+  instance from the retired volume that the loop which retired it, or any loop whose survey lists the
+  attachment, sends, and a commit that lands behind a
   reconciler's fence step that sees the relisted instance meets the write-back that step commits and reads not
   committed; a step whose write-back does not commit leaves the window open until a write-back lands.
   A second limit stands on the settle a reconciler counts from another's detach: it reads that detach by the

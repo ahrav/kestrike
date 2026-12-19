@@ -7,7 +7,7 @@ use crate::failover::loss::{CreateError, ListedLayout, Provider, SettleError};
 use crate::failover::planned::REQUEST_LEN;
 use crate::failover::records::{
     AttachmentEvent, EventKind, Host, Layout, LayoutRefusal, Namespace, Record, VolumeId,
-    VolumeRecord,
+    VolumeRecord, VolumeState,
 };
 use crate::failover::report::MAX_LEN;
 use crate::failover::standbys::Zone;
@@ -448,9 +448,41 @@ impl World {
         match witness {
             Witness::Displaced(_) => self.check_fenced(witness.volume(), witness.instance()),
             Witness::Deposed(_) => self.check_deposed(witness.volume(), witness.instance()),
+            Witness::Leftover(_) => self.check_leftover(witness.volume(), witness.instance()),
             Witness::Ended(_) | Witness::Relisted(_) => {
                 self.check_dropped(witness.volume(), witness.instance());
             }
+        }
+    }
+
+    pub(crate) fn check_leftover(&mut self, volume: VolumeId, instance: InstanceId) {
+        use crate::failover::records::ShardRecord;
+        let Some(store) = &self.store else {
+            return;
+        };
+        let held = store.0.borrow();
+        let current = |key: &Key| held.current(key).map(|item| item.value.clone());
+        let record = current(&Key::Volume(volume)).and_then(|v| VolumeRecord::decode(&v).ok());
+        let retired = record.filter(|record| {
+            let bound = record
+                .events
+                .iter()
+                .any(|entry| entry.instance == Some(instance));
+            record.state >= VolumeState::Retired && bound
+        });
+        let named = retired.and_then(|record| record.shard).is_none_or(|shard| {
+            let current = current(&Key::Shard(shard)).and_then(|v| ShardRecord::decode(&v).ok());
+            current.is_none_or(|record| {
+                let spare = record.spare.is_some_and(|(spare, _)| spare == volume);
+                record.active == volume || spare
+            })
+        });
+        drop(held);
+        if named {
+            self.breaks.push(format!(
+                "leftover detach of {} from {volume:?} outside a retired volume no shard names",
+                instance.as_str()
+            ));
         }
     }
 

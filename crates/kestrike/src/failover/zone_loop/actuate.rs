@@ -931,9 +931,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Step::Replace { .. } => {
                     let exhausted = budget.writes == 0 && budget.calls == 0;
                     // An overdue `Step::Replace` runs even when `budget.writes` and `budget.calls` are both zero
-                    // so it can raise the `Fence` alarm.
-                    let overdue = (records(view, shard))
-                        .is_some_and(|held| self.fence_overdue(&tick, shard, held));
+                    // so it can raise the `Fence` alarm. If the survey shows an instance that the fence's witness
+                    // binds, `Step::Replace` writes the barrier at zero budget cost.
+                    let overdue = (records(view, shard)).is_some_and(|held| {
+                        self.fence_overdue(&tick, shard, held)
+                            || self.fence_sighted(&tick, shard, held).is_some()
+                    });
                     exhausted && !self.free(view, shard) && !overdue
                 }
                 _ if writes(&step) => budget.writes == 0,
@@ -1004,6 +1007,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced,
             });
         }
+        // After the steps, `ZoneLoop::leftovers` uses the remaining calls to detach a retired displaced volume's
+        // attachments.
+        self.leftovers(gate, &mut tick, &mut budget, effects);
         // A kept refusal the provider no longer gives stands through this call's steps, since the plan gave the
         // receipt's step no unit of `replacements_inflight_max`.
         for shard in admitted {

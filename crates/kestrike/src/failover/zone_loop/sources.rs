@@ -5,7 +5,9 @@
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::planned::REQUEST_LEN;
-use crate::failover::reconcile::{DeposedInstance, Detachable, DisplacedInstance, Relisted};
+use crate::failover::reconcile::{
+    DeposedInstance, Detachable, DisplacedInstance, Leftover, Relisted,
+};
 use crate::failover::records::{Host, Layout, VolumeId};
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::evidence::{Instance, ListedVolumeState, VolumeCondition};
@@ -138,6 +140,7 @@ pub enum Witness<'a> {
     Relisted(&'a Relisted),
     Displaced(DisplacedInstance<'a>),
     Deposed(DeposedInstance<'a>),
+    Leftover(&'a Leftover),
 }
 
 impl Witness<'_> {
@@ -147,6 +150,7 @@ impl Witness<'_> {
             Self::Relisted(witness) => witness.volume(),
             Self::Displaced(witness) => witness.volume(),
             Self::Deposed(witness) => witness.volume(),
+            Self::Leftover(witness) => witness.volume(),
         }
     }
 
@@ -156,6 +160,7 @@ impl Witness<'_> {
             Self::Relisted(witness) => witness.instance(),
             Self::Displaced(witness) => witness.instance(),
             Self::Deposed(witness) => witness.instance(),
+            Self::Leftover(witness) => witness.instance(),
         }
     }
 }

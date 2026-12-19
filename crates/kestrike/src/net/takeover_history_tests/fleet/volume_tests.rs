@@ -2295,8 +2295,8 @@ fn a_flip_across_a_standby_s_attach_record_leaves_its_entry_and_returns_no_witne
         .map(|row| (row.round, row.verdict))
         .collect();
     assert_eq!(records, [(across.round, refused)]);
-    // One flip moved s3, to the spare on the host the step recorded, and the displaced volume's stored record reads
-    // retired with that host's attach entry, which the step's write left there.
+    // The operator flips s3 to the spare. The step commits the standby's attach entry on the displaced volume before
+    // the operator retires that volume.
     assert_eq!(flips(&report, S3), 1);
     let versions = history(&report, S3);
     let (first, last) = (versions[0], versions[versions.len() - 1]);
@@ -2310,7 +2310,7 @@ fn a_flip_across_a_standby_s_attach_record_leaves_its_entry_and_returns_no_witne
         .filter_map(|(_, versions)| versions.last())
         .map(|(_, held)| (held.state, held.live(across.host).is_some()))
         .collect::<Vec<_>>();
-    assert_eq!(displaced, [(VolumeState::Retired, true)]);
+    assert_eq!(displaced, [(VolumeState::Retired, false)]);
 }
 
 /// Controls of the standby-across-flip outcome, each over the passing report of root 1 with one field altered: a

@@ -1870,13 +1870,14 @@ fn a_flip_another_loop_commits_inside_the_writing_step_waits_moved_and_drops_the
     );
     let reads = count.get();
     assert!(
-        reads >= 2,
-        "the witness and flip_to read the shard: {reads}"
+        reads >= 3,
+        "the witness, flip_to and the displaced write read the shard: {reads}"
     );
     let (mut cell, lost_again) = flip_tick();
     assert_eq!(lost_again.generation, lost.generation);
     let peer = peer_fenced_flip(cell.store().clone(), StandbyGate::qualified());
-    before_read(&cell.faults, key, reads - 1, peer);
+    // The displaced write makes the step's last shard read, so flip_to's shard read comes second-last.
+    before_read(&cell.faults, key, reads - 2, peer);
     let past = turn(&mut cell);
     assert!(cell.faults.borrow().before.is_none(), "the hook ran");
     assert_eq!(verdict(&past), Some(Verdict::Wait(Reason::Moved)));

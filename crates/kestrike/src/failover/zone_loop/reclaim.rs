@@ -42,7 +42,7 @@
 //! The loop keeps request times and listings in process memory. It drops a listing when its shard reads another active
 //! volume or leaves the directory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
 use crate::failover::loss::Phase;
@@ -187,8 +187,6 @@ pub(super) enum Fenced {
     Stop(Verdict),
     /// A listing shows an instance the witness binds beside a readable one it does not bind.
     Mixed,
-    /// A listing or a survey row shows an instance the witness binds: the step writes the barrier, sends a detach
-    /// for each of `due`, and with none sent waits `idle`, `Unlisted` where the volume's own listing failed.
     Listed {
         due: Vec<InstanceId>,
         overdue: bool,
@@ -359,6 +357,79 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// Whether the loop's last detach request for `entry` is younger than `detach_settle_us` at `now_us`, which
     /// is where the `Detach` step waits `Settling` and sends no repeat request (DETACH-LISTED).
+    /// LEFTOVER-DETACH: `leftovers` detaches an instance listed on a retired displaced volume after a loss flip. It
+    /// runs only on a survey that read every shard's records. For each row of the survey's volume listing whose volume
+    /// sits outside every shard's active and spare slots, it takes the row's readable instances outside the spacing of
+    /// DETACH-LISTED and reads the witnesses once ([`Reconciler::leftover`]). It then lists the volume's attachments
+    /// and spends one shared call on a graceful detach for each witness whose instance appears in that listing. Each
+    /// request time joins the per-volume, per-instance map that the reclaim steps and the fence keep. The rows come
+    /// from the survey, so a restarted loop finds the same attachments. A witness refusal, a failed listing and a
+    /// spent call budget stop the detach of that volume, and a store error ends the pass for the tick.
+    ///
+    /// [`Reconciler::leftover`]: crate::failover::reconcile::Reconciler::leftover
+    pub(super) fn leftovers(
+        &mut self,
+        gate: &StandbyGate,
+        tick: &mut Tick<'_>,
+        budget: &mut Budget,
+        effects: &mut (impl Attacher + ControlPlane),
+    ) {
+        let Ok(rows) = tick.view.volumes.as_ref() else {
+            return;
+        };
+        let mut named = BTreeSet::new();
+        for held in &tick.view.shards {
+            let Ok(Some(records)) = held.records.as_ref() else {
+                return;
+            };
+            named.insert(records.record.active);
+            named.extend(records.record.spare.map(|(spare, _)| spare));
+        }
+        let mut due: BTreeMap<VolumeId, Vec<InstanceId>> = BTreeMap::new();
+        for row in rows.iter().filter(|row| !named.contains(&row.volume)) {
+            let ids = row.attachments.iter().filter_map(|id| InstanceId::new(id));
+            let settled =
+                ids.filter(|&instance| !self.detach_settling(&(row.volume, instance), tick.now_us));
+            due.entry(row.volume).or_default().extend(settled);
+        }
+        for (volume, mut instances) in due {
+            instances.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+            instances.dedup();
+            if instances.is_empty() {
+                continue;
+            }
+            let witnesses = match self.reconciler.leftover(gate, volume, &instances) {
+                Ok(witnesses) => witnesses,
+                Err(ReconcileError::Conflict) => continue,
+                Err(error) => {
+                    self.failed(error);
+                    return;
+                }
+            };
+            if witnesses.is_empty() {
+                continue;
+            }
+            let Ok(ids) = effects.attachments(&volume) else {
+                continue;
+            };
+            self.saw(&mut tick.fresh, volume, &ids);
+            for witness in &witnesses {
+                if !ids.iter().any(|id| id == witness.instance().as_str()) {
+                    continue;
+                }
+                if !budget.spend_shared_call() {
+                    return;
+                }
+                effects.detach(Witness::Leftover(witness));
+                let sent = Sent {
+                    at_us: tick.now_us,
+                    returned_us: None,
+                };
+                self.detached.insert((volume, witness.instance()), sent);
+            }
+        }
+    }
+
     pub(super) fn detach_settling(&self, entry: &(VolumeId, InstanceId), now_us: u64) -> bool {
         let settle_us = self.bounds.config().detach_settle_us;
         let last = self.detached.get(entry);
@@ -881,12 +952,26 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     pub(super) fn fence_bar_due(&self, tick: &Tick<'_>, shard: Shard) -> Option<bool> {
-        let config = self.bounds.config();
-        let floor = tick.started_us.saturating_add(config.tick_us);
         let fencing = self.fences.get(&shard)?;
         let returned = fencing.last.is_some_and(|last| last.returned_us.is_some());
-        let overdue = fencing.overdue(floor, config.detach_settle_us, tick.surveyed_us);
-        (fencing.bar_due && returned).then_some(overdue)
+        (fencing.bar_due && returned).then(|| self.fence_past(tick, shard))
+    }
+
+    pub(super) fn fence_sighted(
+        &self,
+        tick: &Tick<'_>,
+        shard: Shard,
+        held: &ShardRecords,
+    ) -> Option<Displacement> {
+        let fencing = (self.fences.get(&shard)).filter(|fencing| fencing.stands(held))?;
+        let witness = &fencing.witness;
+        let volume = witness.volume();
+        let rows = tick.view.volumes.as_ref().ok().into_iter().flatten();
+        let rows = rows.filter(|row| row.volume == volume);
+        let sighted = tick.fresh.get(&volume).into_iter().flatten();
+        let mut ids = sighted.chain(rows.flat_map(|row| &row.attachments));
+        ids.any(|id| witness.bound(id).is_some())
+            .then(|| witness.clone())
     }
 
     pub(super) fn fence_restaged(
