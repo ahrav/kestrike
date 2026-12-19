@@ -61,7 +61,7 @@ fn listed(path: &Path) -> bool {
 /// `modules` reads a line that starts with `pub mod `, `pub(crate) mod ` or `mod ` and ends in
 /// `;` as a declaration. The first set holds the names declared on the line immediately following
 /// `#[cfg(target_os = "linux")]`; the second set includes all names `modules` recognizes.
-fn modules(text: &str) -> (BTreeSet<&str>, BTreeSet<&str>) {
+pub(crate) fn modules(text: &str) -> (BTreeSet<&str>, BTreeSet<&str>) {
     let (mut linux, mut all) = (BTreeSet::new(), BTreeSet::new());
     let mut gated = false;
     for line in text.lines().map(str::trim) {

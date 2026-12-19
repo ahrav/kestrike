@@ -3291,6 +3291,7 @@
             "net::takeover_history_tests::live_only::control_a_successor_that_serves_a_live_only_member_fails_the_restart_obligation",
             "net::takeover_history_tests::live_only::control_an_omitted_member_with_no_witness_fails_as_lost_on_host_loss",
             "net::takeover_history_tests::owner_and_standby_loss_and_a_successor_lost_around_its_preempt_recover_by_the_fresh_host_path",
+            "net::takeover_history_tests::second_load::a_second_load_installs_a_lost_entry_over_a_unit_another_tenure_wrote_and_its_get_hands_out_no_byte",
             "net::takeover_history_tests::stale_owner::control_a_flip_target_c_never_held_fails_the_refusal_check",
             "net::takeover_history_tests::stale_owner::control_a_frame_counted_after_the_observation_fails_the_quiet_check",
             "net::takeover_history_tests::stale_owner::control_a_get_that_sends_only_its_cancel_fails_the_delivery_premise",
