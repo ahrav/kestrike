@@ -782,6 +782,48 @@ fn a_start_tree_that_is_not_the_start_commit_with_the_overlay_is_refused_by_its_
     );
 }
 
+/// The fourth check reads the type of each file's entry with no link followed, ahead of the hash
+/// read, which follows a link, and behind the status read, which lists a link at a file's path as
+/// it lists a file. The same name holds the same bytes in both: as the regular file the tool laid
+/// the tree passes, and as a link whose target, outside the tree, holds those bytes it is refused.
+#[test]
+fn a_link_at_an_overlay_path_whose_target_holds_head_s_bytes_is_refused_by_the_check() {
+    let fixture = Fixture::new();
+    let (result, _) = fixture.run();
+    assert!(result.is_ok(), "{result:?}");
+    let environ = children(&fixture.caller);
+    let checked = || {
+        checked(
+            &fixture.kind(),
+            &fixture.top,
+            &fixture.head,
+            &fixture.tree,
+            &environ,
+        )
+    };
+    fs::remove_dir_all(fixture.tree.join("target")).unwrap();
+    let laid = fixture.tree.join("src/kind/measure.rs");
+    let bytes = fs::read(&laid).unwrap();
+    assert!(fs::symlink_metadata(&laid).unwrap().is_file());
+    assert_eq!(checked(), Ok(()), "a regular file at the overlay path");
+
+    let outside = fixture.root.join("outside-measure.rs");
+    fs::write(&outside, &bytes).unwrap();
+    fs::remove_file(&laid).unwrap();
+    symlink(&outside, &laid).unwrap();
+    assert_eq!(
+        fs::read(&laid).unwrap(),
+        bytes,
+        "the same bytes by the name"
+    );
+    let link = "src/kind/measure.rs is no regular file of the start tree".to_owned();
+    assert_eq!(checked(), Err(link), "a link at the overlay path");
+
+    fs::remove_file(&laid).unwrap();
+    fs::write(&laid, &bytes).unwrap();
+    assert_eq!(checked(), Ok(()), "the regular file put back");
+}
+
 /// A start commit whose file of test modules holds the line to add behind twice, or not at all,
 /// gives a start tree that the overlay's check of the one changed line refuses, and a module that
 /// holds a link is refused by the link's path. Each refusal leaves the start tree and no copy.

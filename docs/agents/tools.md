@@ -3138,7 +3138,7 @@ copy's name ahead of any write. It then adds the start tree at the kind's start 
 writes each file that `HEAD` holds under the kind's module into it from its blob, copies the start form
 over the cell's form, adds the module's line to the file of test modules, and holds the tree to four
 checks: its commit, the one changed file with its one added line, its status with its ignored entries,
-and each file of the module as `HEAD`'s blob. The overlay's own refusals, of a file of the module that is
+and each file of the module as a regular file that holds `HEAD`'s blob. The overlay's own refusals, of a file of the module that is
 no regular file and of each of the four checks, come behind the worktree's making and leave the start
 tree where it stands. It then starts `cargo test --locked --release -p <package> --lib --no-run -v` in the start tree with
 `KESTRIKE_MEASURE_INSTALL_RUN=shipped`, reads Cargo's standard error for one compiler line of the

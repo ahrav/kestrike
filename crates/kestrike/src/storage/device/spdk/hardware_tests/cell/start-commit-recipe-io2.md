@@ -207,7 +207,8 @@ in this file or beside it.
   version the tool can read (`git's version cannot be read`), where the launcher's top level is no checkout's root, where `HEAD` names no commit,
   where the copy's name stands in `into`, a link included, where the checkout is not clean, where Git
   makes no start tree, where a file of `head`'s module is no regular file, where the start tree stands at
-  another commit or holds another change than the overlay, where a file of the module is not `head`'s
+  another commit or holds another change than the overlay, where a file of the module is no regular file
+  in the start tree, a link at its path among them, or is not `head`'s
   blob, where the build fails or does not show one compiler line that sets one codegen unit once, where
   the build names no one executable, where `rustc --version` prints no one line in the start tree, where
   no file can be staged in `into`, where the staged file's list of its cases fails or holds no measure case

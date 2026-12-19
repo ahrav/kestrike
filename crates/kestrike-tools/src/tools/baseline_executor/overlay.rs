@@ -2,9 +2,11 @@
 //! at the kind's start commit, with no hook run, writes each file that `head` holds under the kind's
 //! module into it, copies the start form over the cell's form and adds the one line that declares the
 //! module. It then holds the tree to four checks: the tree's commit, the one changed file with its one
-//! added line, the tree's status with its ignored entries, and each file of the module as `head`'s
-//! blob. A tree that passes is the start commit with the overlay and nothing else, as the checkout's
-//! own Git reads it. Each Git of these reads starts with the hooks' path at `/dev/null`, as a
+//! added line, the tree's status with its ignored entries, and each file of the module as a regular
+//! file that holds `head`'s
+//! blob. A tree that passes was the start commit with the overlay and nothing else, as the checkout's
+//! own Git read it, when the checks read it: they are reads made ahead of the build, by each path's
+//! name, and hold out no writer that changes the tree behind them. Each Git of these reads starts with the hooks' path at `/dev/null`, as a
 //! configuration value of its environment, and with no optional lock (`environment::children`), and
 //! the tool refuses a Git too old to read that value ahead of them (`environment::supported`), so
 //! a read that refreshes the tree's index runs no hook of
@@ -95,17 +97,23 @@ fn declared(kind: &Kind<'_>, tree: &Path) -> Result<(), String> {
     fs::write(&path, after).map_err(|error| failed(&path, &error))
 }
 
-/// `checked` holds the start tree at `tree` to the overlay of `head`.
+/// `checked` holds the start tree at `tree` to the overlay of `head`. Its checks are reads made
+/// ahead of the build, each by a path's name: they say what stood in the tree when they read it and
+/// hold no writer out that changes the tree behind them.
 ///
 /// # Errors
 ///
 /// Git's refusal of a read, the refusal of [`listed`], and one refusal for each check: `the start
 /// tree is at another commit`, `the tests' file gained another change than the one line`, `the added
-/// line is not the module's`, `the start tree's status is not the overlay's`, and `PATH is not head's
+/// line is not the module's`, `the start tree's status is not the overlay's`, `PATH is no regular
+/// file of the start tree` for a file of the module whose entry in the start tree is a link or
+/// another entry than a regular file, read with no link followed, and `PATH is not head's
 /// blob of FROM` for a file of the module whose bytes are not the blob `head` holds at `FROM`, which
 /// is the start form for the cell's form and `PATH` for every other file. The status is read with
 /// its ignored entries, each file by itself, so a file that an exclude rule covers refuses the tree
-/// as an untracked one does: Cargo reads such a file where it stands in the tree.
+/// as an untracked one does: Cargo reads such a file where it stands in the tree. The status lists
+/// a link at a file's path as it lists a file, and the hash read follows a link, so the entry's
+/// type is read by itself, ahead of the hash read.
 pub(super) fn checked(
     kind: &Kind<'_>,
     top: &Path,
@@ -144,6 +152,15 @@ pub(super) fn checked(
         return Err("the start tree's status is not the overlay's".to_owned());
     }
     let files: Vec<_> = listed.iter().map(|file| tree.join(&file.path)).collect();
+    for (file, entry) in listed.iter().zip(&files) {
+        let regular = fs::symlink_metadata(entry).is_ok_and(|entry| entry.file_type().is_file());
+        if !regular {
+            return Err(format!(
+                "{} is no regular file of the start tree",
+                file.path
+            ));
+        }
+    }
     let mut hash = words(["hash-object", "--no-filters", "--"]).to_vec();
     hash.extend(files.iter().map(|file| file.as_os_str()));
     let hashed = text(children, top, &hash)?;
