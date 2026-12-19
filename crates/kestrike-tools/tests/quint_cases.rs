@@ -126,7 +126,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
     };
     let listed = recorded_only(listed);
     let recorded = rows("rows");
-    assert_eq!(recorded.len(), 2722);
+    assert_eq!(recorded.len(), 2723);
     assert_eq!(listed.len(), recorded.len());
     let digest_of = |text: &str| format!("sha256:{}", hexdigest(text.as_bytes()));
     let mut departed = 0;

@@ -78,11 +78,15 @@ fn number(row: &Object, key: &str) -> usize {
 }
 
 fn corpus(document: &Object) -> Result<(&[Value], &[Value]), String> {
-    let provenance = object(at(document, "recorded"));
+    // The note states what was recorded after `commit`; every other member is held to the literal below.
+    let mut provenance = object(at(document, "recorded")).clone();
+    if !matches!(provenance.remove("note"), Some(Value::String(_))) {
+        return Err("wrong frozen writer provenance".into());
+    }
     let expected = parsed(
-        r#"{"commit":"a5acb7e7615a30e733759207906ebf1d15e907b8","blobs":{"quint/loss_fixtures.py":"6090775aae059e5aebc25f1fd39c11fddb252a50","quint/loss_check.py":"47e32e7f68c9d1109f5c1d6a5da2e90470361a27","quint/loss.qnt":"e053180de18c8f7d23685331719eb6c6ba670652","crates/kestrike-tools/src/fixtures/loss_recorded.json":"3ee71e97713f73344b1aaf64449e9684e8588c1c"},"fixtures_tree":"2afd50f344762b4a3b8d90e72b23df1a4d8ce806","python":"3.9.25","locale":"C.UTF-8","command":"LC_ALL=C.UTF-8 python3 -I -B -c \"$RECORDER\""}"#,
+        r#"{"commit":"a5acb7e7615a30e733759207906ebf1d15e907b8","blobs":{"quint/loss_fixtures.py":"6090775aae059e5aebc25f1fd39c11fddb252a50","quint/loss_check.py":"47e32e7f68c9d1109f5c1d6a5da2e90470361a27","quint/loss.qnt":"5f3e877efa59bdb0665177218468ee5906710bfe","crates/kestrike-tools/src/fixtures/loss_recorded.json":"3ee71e97713f73344b1aaf64449e9684e8588c1c"},"fixtures_tree":"8a6f72835452616a84d5cee96d20926509b0cb52","python":"3.9.25","locale":"C.UTF-8","command":"LC_ALL=C.UTF-8 python3 -I -B -c \"$RECORDER\""}"#,
     );
-    if provenance != &expected {
+    if provenance != expected {
         return Err("wrong frozen writer provenance".into());
     }
     if hexdigest(word(document, "quint").as_bytes())
