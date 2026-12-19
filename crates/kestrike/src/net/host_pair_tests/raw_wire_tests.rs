@@ -4533,6 +4533,8 @@ fn a_held_hit_s_receipt_leaves_ahead_of_the_requests_of_its_turn() {
 /// turns. With a responder that takes no turn and the DATA datagrams of 32 windows arriving a place of every
 /// slot at a time, so that each receive counts for eight slots, the pinger puts exactly `32 + 8 * 32`
 /// datagrams on the way to the responder, its requests and a receipt for each datagram, and no further one.
+/// The case hands the pinger those DATA datagrams itself: a responder that read no request sent none, so the
+/// last count is of what a pinger sends at the most and of no state the two ends of a part reach.
 #[test]
 fn a_held_part_at_depth_32_keeps_what_is_on_the_way_within_the_window_s_bound() {
     const DEPTH: usize = 32;

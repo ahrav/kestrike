@@ -139,9 +139,11 @@
 //!   exchange's request and the receipts the responder has not read, each of which names a DATA datagram not
 //!   yet heard received, and a pinger's turn adds at most `d + 8`, so the responder's ring holds them where
 //!   `d + 8 * d <= 448`. Both inequalities hold up to 49 exchanges in flight and the second ends there,
-//!   `9 * 49 = 441 <= 448 < 450 = 9 * 50`: above that depth a part can lose a request or a receipt at the
-//!   responder's ring, and above 56 exchanges in flight, `8 * 56 = 448`, a DATA datagram at the pinger's, and
-//!   the rows of the exchanges that needed them then end `lost`. The counts are of the exchanges in flight and
+//!   `9 * 49 = 441 <= 448 < 450 = 9 * 50`: above that depth the count no longer shows that the responder's
+//!   ring holds each request and receipt, and above 56 exchanges in flight, `8 * 56 = 448`, that the pinger's
+//!   holds each DATA datagram. Both are the last depths the counts cover and no depths at which a pair is
+//!   shown to drop; where a ring drops such a datagram,
+//!   the row of the exchange that needed it ends `lost`. The counts are of the exchanges in flight and
 //!   of distinct datagrams. The bound
 //!   takes five things as
 //!   given and checks none of them: the ring's count and the driver's refill, of which the port's startup
