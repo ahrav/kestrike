@@ -995,6 +995,9 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
             let Some(run) = self.slots.get_mut(read.slot as usize) else {
                 continue;
             };
+            // Whether the datagram names the slot's exchange: its pinger's word, sequence and object bytes.
+            let own =
+                (run.pinger, run.sequence, run.total) == (read.pinger, read.sequence, read.total);
             match read.kind {
                 HIT | HELD | FILL => {
                     let data = datagrams(read.total);
@@ -1042,8 +1045,7 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
                         self.queue(read.slot, REPLY, 1, 0);
                     }
                 }
-                DATA if (run.pinger, run.sequence, run.total)
-                    == (read.pinger, read.sequence, read.total)
+                DATA if own
                     && run.awaits == DATA
                     && run.awaited > 0
                     && run.arrived(read.place, lease.bytes().len()) == Arrival::Whole =>
@@ -1051,12 +1053,7 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
                     run.awaits = 0;
                     self.queue(read.slot, ACK, 1, 0);
                 }
-                RECEIPT
-                    if (run.pinger, run.sequence, run.total)
-                        == (read.pinger, read.sequence, read.total)
-                        && run.held
-                        && lease.bytes().len() == HEADER_LEN =>
-                {
+                RECEIPT if own && run.held && lease.bytes().len() == HEADER_LEN => {
                     // The count rises with each receipt that names more than the last, up to the DATA
                     // datagrams the run sent: a second copy, a receipt the path delivered behind a later one
                     // and a count of datagrams that never left move nothing.
