@@ -1,7 +1,7 @@
 //! What a samples file of either form gives the figures and the record: one [`Request`] a row,
-//! in the file's order, with the phases the file opens; and four helpers over those rows, the
-//! least and the most count of requests in flight that a file's stamps leave open, the ends of
-//! two turns ahead of a GET's first attempt and the text of a JSON object.
+//! in the file's order, with the phases the file opens; and five helpers, the least and the
+//! most count of requests in flight that a file's stamps leave open, the ends of two turns
+//! ahead of a GET's first attempt, the text of a JSON object and that of a run's members.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -64,10 +64,11 @@ impl Request {
 }
 
 /// Which form of a samples file a run was read from, with what only that form states.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Form {
-    /// A measuring driver's file, form 2.
-    Driven,
+    /// A measuring driver's file, form 2, with the name of the run that its header states as
+    /// `run`. The record names it, and no figure reads it.
+    Driven { name: String },
     /// The file of the open-loop hit gate's client cell, with the request slots its header
     /// states. Such a run opens no phase, and each of its requests is a steady GET.
     Gate { slots: u64 },
@@ -87,7 +88,9 @@ pub(super) struct Run {
     /// the cell takes just behind the start of its sample clock. The product of any header's
     /// number fits the type.
     pub(super) zero_unix_us: u128,
-    /// The members each line carries, in the order the run names them.
+    /// The members each line carries, in the order the run names them. A driver's file states
+    /// them in its header, and its record names them as well; the hit gate's run takes them
+    /// from the `--member` words, which its record leaves out.
     pub(super) members: Vec<(String, u64)>,
     /// `begin_us` and `end_us` of each phase the file opens: the three of a driver's file, none
     /// of the hit gate's.
@@ -219,4 +222,11 @@ pub(super) fn object(members: impl IntoIterator<Item = (String, String)>) -> Str
         .map(|(name, value)| format!("{}: {value}", quoted(&name)))
         .collect();
     format!("{{{}}}", members.join(", "))
+}
+
+/// The JSON object of `members`, each a name and its whole number, in the order given, as a
+/// line and a driver's record carry them.
+pub(super) fn numbered(members: &[(String, u64)]) -> String {
+    let members = members.iter();
+    object(members.map(|(name, number)| (name.clone(), number.to_string())))
 }
