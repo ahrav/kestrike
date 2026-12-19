@@ -5,14 +5,18 @@
 //! - [`lab_client`]: the client of the state directory's file store, which one host reads and writes. It
 //!   refuses a mapping of another reach than `Shared` or than the one its locked directory records, takes the
 //!   owner lock exclusively for its life and returns the shared view of it, so a lock has one client at a
-//!   time. The lock keeps another process's writer out only of a store directory that stays under its name in
-//!   the locked state directory while the client lives, which is the caller's to hold.
+//!   time. The lock keeps every other writer out only while two things hold, each the caller's to hold and
+//!   held by no type: the state directory's `bind.lock` entry stays bound to the file the lock was taken on,
+//!   from the acquisition's open until no guard of the lock is held, and the store directory stays under its
+//!   name in the locked state directory from the client's open through its last use.
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
 //!   control plane's listing; `Config::listing` is its one constructor.
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
 //!   as its stop request. Its caller installs it ahead of its first custody of a device and keeps it until its
 //!   last release has ended: the drop tries to put back the action the install replaced and reports no
-//!   failure, and where that took effect a SIGTERM sets no flag and can end the process where it stands.
+//!   failure. Where that took effect, a later SIGTERM meets that action, whatever it was: the default one
+//!   ends the process where it stands once a thread has the signal open, and a handler runs, the close
+//!   handler among them where an earlier guard's refused restore left it, which still sets the request word.
 //! - [`lab_clock`]: the fixture clock's fixed trusted reading, for an owner and a standby alike.
 //!
 //! In the tree as it stands the door is the one path to the client, the stop guard and the lab clock, whose
@@ -34,12 +38,19 @@
 //! every writer's stored clock contract names `SegmentV2`, and a load compares the contract's scale alone. So
 //! every tenure that loads a retained checkpoint and its suffixes, a restart's, a takeover's or another
 //! program's over the same state directory, reads the lab clock, and that covers a deadline a newer
-//! checkpoint carries over from an older one. A `SegmentV2` reader holds the fixture's deadlines, which lie
-//! within one lifetime of the fixture's fixed instant, against the true time and omits each such entry from
-//! its warm load as expired, with no refusal. The lab clock, whose reading lies before every instant a trusted
-//! provider wrote at, refuses a deadline `SegmentV2` wrote as a backward step. Neither direction extends an
-//! entry's life, and no load detects the change: a change of provider, and a volume whose history is not
-//! known, start on a wiped volume and an emptied store.
+//! checkpoint carries over from an older one. What a load under the other provider does stands behind that
+//! load's own clock checks, which come ahead of every entry: a stored contract that does not decode or names
+//! another scale, an untrusted reading, a reading wider than the host's bound and a load with no monotonic
+//! sample ahead of its reading each refuse the whole warm load for its clock, and `SegmentV2` reads untrusted
+//! on every aarch64 host. Past those checks a `SegmentV2` reader holds the fixture's deadlines, which lie
+//! within one lifetime of the fixture's fixed instant, against its own reading: where that reading's earliest
+//! bound has reached such a deadline, as a trusted reading of the true time has, it omits the entry from its
+//! warm load as expired, with no refusal. Past the same checks the lab clock refuses, as a backward step,
+//! each pair that was written from an earliest bound later than the lab clock's latest bound, as every pair
+//! is that `SegmentV2` wrote from a trusted reading of the true time. Where its condition holds, neither
+//! direction extends an entry's life. No load detects the change of provider, whichever of these it
+//! answers: a change of provider, and a volume whose history is not known, start on a wiped volume and an
+//! emptied store.
 //!
 //! The file store is the soak's, and a run's record states its three limits, which [`lab_client`] states
 //! with their reasons:
