@@ -5,13 +5,13 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use regex::Regex;
 
 use super::super::super::run::{CASE_SECONDS, Runner};
 use super::super::super::{Case, DISPATCH, End, LoadedCases};
-use super::live::compare;
+use super::live::{compare, signal_of, signaled_at_marker};
 use super::{DOCUMENT, Evidence, check_provenance, compare_evidence, read_rows, recorded_status};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
@@ -174,37 +174,24 @@ fn native(
         }
         _ => CASE_SECONDS,
     };
-    let interrupt = Interrupt::new();
-    let signal = match text(row.get("probe").unwrap()) {
-        "signal-TERM" => Some(libc::SIGTERM),
-        "signal-INT" => Some(libc::SIGINT),
-        _ => None,
-    };
+    let interrupt = std::sync::Arc::new(Interrupt::new());
+    let signal = signal_of(text(row.get("probe").unwrap()));
     let log = out.join(&name).join("quint.log");
     let mut lines = Vec::new();
     let workers = Integer::from(2u64);
-    let ((end, status), stderr) = observed_stderr(&scratch.0.join("stderr"), || {
-        let end = std::thread::scope(|scope| {
-            if let Some(signal) = signal {
-                let (log, interrupt) = (&log, &interrupt);
-                scope.spawn(move || {
-                    let limit = Instant::now() + Duration::from_secs(30);
-                    let ready =
-                        || fs::read_to_string(log).is_ok_and(|t| t.contains("signal-ready"));
-                    while !ready() && Instant::now() < limit {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    interrupt.record(signal);
-                });
-            }
+    let (((end, status), signaled), stderr) = observed_stderr(&scratch.0.join("stderr"), || {
+        let ran = signaled_at_marker(&log, &interrupt, signal, || {
             let mut runner = Runner::new(&environ, &interrupt, &mut lines)
                 .with_bounds(seconds, Duration::from_secs(1));
             let end = runner.run_case(loaded, case, source, &out, quint.as_os_str(), &workers);
             (end, recorded_status(runner.child_status()))
         });
         observe();
-        end
+        ran
     });
+    if let Err(reason) = signaled {
+        panic!("{}: {reason}: {end:?}", text(row.get("label").unwrap()));
+    }
     let directory = out.join(&name);
     let mut files = if directory.exists() {
         listing(&directory, &scratch.0, top)
