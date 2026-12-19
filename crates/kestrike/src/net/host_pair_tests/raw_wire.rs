@@ -45,7 +45,7 @@
 //! and the closing lines count the take under the payload pool's `refused` and the datagram under the
 //! transport's `exhausted`. The rate parts of a pair run against three limits of the figures they give: the
 //! sender's 256 payload descriptors, the sending host's bandwidth allowance and the receiving host's bandwidth
-//! allowance. The first two stand at the sender, which a full descriptor stack or its own host's allowance
+//! allowance. The first two stand at the sender, which an empty descriptor stack or its own host's allowance
 //! holds back. The third stands behind the sender's back: what a sender offers above it is queued or dropped
 //! on the way, and a dropped datagram ends its exchange as a row `lost`. So a rate part of a hit, where the
 //! responder sends and the pinger's host receives, runs held exchanges, as the rules EXCHANGE and WINDOW state
