@@ -21,7 +21,7 @@ use super::owner::{Cpus, Shape, cpus, dir_identity, recover_held_store, recover_
 use super::phases::{Plan, Ran, Step, gated};
 use super::record::{Binding, Ended, JUDGE_LATE, Provenance, Released, Unjudged, ended, identity};
 use super::samples::Samples;
-use super::shape::{Record, arena_pages};
+use super::shape::{Arena, Record, arena_pages};
 use super::state;
 use super::tape::Tape;
 use super::tools::{
@@ -2563,25 +2563,20 @@ pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     Ok(crossed || owned(state, &located(path)?))
 }
 
-/// The selector must match the run's arena so the hugepage check counts the pages that arena requires.
-type Pools = fn(&Shape) -> Result<crate::storage::ValidatedBufferConfig, String>;
-
-/// `checked` compares the run's hugepage share with the page count for `device::cell_arena`.
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
-    checked_over(var, Shape::cell_pools)
+    checked_over(var, Arena::Cell)
 }
 
-/// `stand_checked` compares the run's hugepage share with the page count for `device::arena`.
 #[cfg(test)]
 pub(crate) fn stand_checked(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<Checked, String> {
-    checked_over(var, Shape::pools)
+    checked_over(var, Arena::Stand)
 }
 
 fn checked_over(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
-    pools: Pools,
+    arena: Arena,
 ) -> Result<Checked, String> {
     let cpus = cpus()?;
     startable(&cpus)?;
@@ -2621,7 +2616,7 @@ fn checked_over(
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
     plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
-    super::shape::dry_checked(&plan.shape)?;
+    super::shape::dry_checked(&plan.shape, arena)?;
     let tools = tools_of(&inputs)?;
     let targets = (inputs.targets.as_deref())
         .map(|targets| regular(targets).and_then(|read| Pinned::of(&read)))
@@ -2636,7 +2631,7 @@ fn checked_over(
         built().map_err(|error| format!("the test executable: {:?}", error.kind()))?;
     let shape = (plan.shape.record.as_ref()).map(Record::json);
     let step = inputs.step.map(taken).transpose()?;
-    let hugepages = hugepaged(inputs.hugepages, pools(&plan.shape), free_pages)?;
+    let hugepages = hugepaged(inputs.hugepages, arena.pools(&plan.shape), free_pages)?;
     Ok(Checked {
         inputs,
         workload,

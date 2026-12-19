@@ -3663,7 +3663,7 @@ fn a_hugepage_share_refuses_an_arena_above_it_and_fewer_free_pages_read_through_
     let source = include_str!("measure.rs");
     let body = &source[source.find("\nfn checked_over(").unwrap()..];
     let shared = body
-        .find("hugepaged(inputs.hugepages, pools(&plan.shape), free_pages)?;")
+        .find("hugepaged(inputs.hugepages, arena.pools(&plan.shape), free_pages)?;")
         .unwrap();
     let read = body.find("let cpus = cpus()?;").unwrap();
     assert!(read < shared && shared < body.find("Ok(Checked {").unwrap());

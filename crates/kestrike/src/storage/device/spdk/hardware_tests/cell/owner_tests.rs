@@ -9315,13 +9315,16 @@ fn cut_below(arena: &BufferArena<TestPlatform>) -> usize {
     single.captured.named.units = 1;
     let mut rig = Sim::new(arena, broad().bytes);
     let one = charge_of(&mut rig, &single).unwrap();
-    let dry = super::shape::charged(&broad()).unwrap();
+    let dry = super::shape::charged(&broad(), super::shape::Arena::Cell).unwrap();
     assert!(one < charge && dry < charge, "{one} {dry} {charge}");
 
     let scratch = Scratch::new();
     let dir = scratch.path();
     let mut rig = Sim::new(arena, broad().bytes);
-    assert_eq!(super::shape::held(&broad(), charge - 1), Ok(()));
+    assert_eq!(
+        super::shape::held(&broad(), charge - 1, super::shape::Arena::Cell),
+        Ok(())
+    );
     rig.budget = charge - 1;
     assert_eq!(charge_of(&mut rig, &single), Ok(one));
     let storages = Storages::default();
