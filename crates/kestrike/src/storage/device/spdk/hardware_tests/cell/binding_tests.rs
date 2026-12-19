@@ -821,6 +821,7 @@ const HELD: &str = "held";
 const RECORD: &str = "record";
 const TENURE: &str = "tenure";
 const PEAK: &str = "peak";
+const TURNS: &str = "turns";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -947,7 +948,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures.
-const REPLACEMENTS: [(&str, &str, &str); 57] = [
+const REPLACEMENTS: [(&str, &str, &str); 58] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1732,6 +1733,21 @@ const REPLACEMENTS: [(&str, &str, &str); 57] = [
         PEAK,
         concat!("    Some(volume.recovery_report().warm_reads", "_peak)\n",),
         concat!("    let _ = volume;\n", "    None\n"),
+    ),
+    (
+        TURNS,
+        concat!(
+            "pub(crate) const WARM_TURNS: usize = 11;\n",
+            "#[cfg(test)]\n",
+            "pub(crate) const UNGATED_SAMPLES: &str =\n",
+            "    \"77426a90c28b93799ad031eb43aedfdd2bd0b601d92db7bc00b67311c64a5f6f\";\n",
+        ),
+        concat!(
+            "pub(crate) const WARM_TURNS: usize = 12;\n",
+            "#[cfg(test)]\n",
+            "pub(crate) const UNGATED_SAMPLES: &str =\n",
+            "    \"93bc8f157f70b574303bfaa2de082d106ef96be1a6d24b3622cbfe66dceebe90\";\n",
+        ),
     ),
     (
         SOAK,

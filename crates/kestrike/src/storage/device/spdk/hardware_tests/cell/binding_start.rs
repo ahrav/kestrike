@@ -1636,6 +1636,12 @@ pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Di
     None
 }
 
+#[cfg(test)]
+pub(crate) const WARM_TURNS: usize = 12;
+#[cfg(test)]
+pub(crate) const UNGATED_SAMPLES: &str =
+    "93bc8f157f70b574303bfaa2de082d106ef96be1a6d24b3622cbfe66dceebe90";
+
 pub(crate) enum Reach {}
 
 pub(crate) enum Records {}
