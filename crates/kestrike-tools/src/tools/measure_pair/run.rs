@@ -1,7 +1,7 @@
 //! What a samples file of either form gives the figures and the record: one [`Request`] a row,
 //! in the file's order, with the phases the file opens; and five helpers over those rows, the
-//! least and the most count of requests in flight that a file's stamps leave open, the mean
-//! count in flight of a phase, the ends of
+//! least and the most count of requests in flight that a file's stamps leave open, the text of
+//! a quotient in thousandths, which a phase's mean count in flight is written as, the ends of
 //! two turns ahead of a GET's first attempt and the text of a JSON object.
 
 use std::collections::BTreeSet;
@@ -68,9 +68,10 @@ impl Request {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Form {
     /// A measuring driver's file, form 2, with its header's word on the driver's build:
-    /// whether the driver ran with debug assertions on. Such a run is a rehearsal: the driver
+    /// whether the driver ran with debug assertions on. A run whose word is `true` is a
+    /// rehearsal: the driver
     /// regenerates and compares each hit's bytes as it drives, a development build slows that
-    /// work many times over, and no figure of the run is a figure of the kind.
+    /// work many times over, and no figure of such a run is a figure of the kind.
     Driven { debug_assertions: bool },
     /// The file of the open-loop hit gate's client cell, with the request slots its header
     /// states. Such a run opens no phase, and each of its requests is a steady GET.
@@ -103,23 +104,24 @@ impl Run {
     /// The microseconds the requests of `stage` were in flight: each row's end less its start,
     /// summed over every row of the phase, whatever its outcome, the rows of the phase's drain
     /// among them. Over the phase's span it is the phase's mean count of requests in flight.
-    /// The sum is taken in 128 bits, which hold the 64-bit spans of any file's rows whole.
+    /// The sum is taken in 128 bits: a file holds fewer than 2^33 rows, each of a span under
+    /// 2^64 microseconds, so a thousand times the sum stands in the type as well.
     pub(super) fn flown_us(&self, stage: Stage) -> u128 {
         let rows = self.requests.iter().filter(|row| row.stage == stage);
         rows.map(|row| u128::from(row.end_us - row.start_us)).sum()
     }
 }
 
-/// The mean count of requests in flight of a phase whose rows were in flight `flown_us`
-/// microseconds over a span of `span_us`, as a JSON number of at most three decimals, and
-/// `None` for a span of no time. The mean is rounded down to a thousandth. A whole multiple of
-/// a twentieth, as 0.95 of a concurrency is, is a whole count of thousandths, so the number
-/// reads under such a bound exactly where the mean stands under it.
-pub(super) fn mean(flown_us: u128, span_us: u128) -> Option<String> {
-    let thousandths = flown_us.saturating_mul(1_000).checked_div(span_us)?;
-    let text = format!("{}.{:03}", thousandths / 1_000, thousandths % 1_000);
+/// `over` divided by `by`, rounded down to a thousandth, as a JSON number of at most three
+/// decimals, and `None` where `by` is 0. A phase's mean count of requests in flight is its
+/// microseconds in flight over its span, and the least mean a throughput line asks is a count
+/// of twentieths of the concurrency over 20. A whole count of twentieths is a whole count of
+/// thousandths, so a mean reads under that bound exactly where it stands under it.
+pub(super) fn thousandths(over: u128, by: u128) -> Option<String> {
+    let whole = (over * 1_000).checked_div(by)?;
+    let text = format!("{}.{:03}", whole / 1_000, whole % 1_000);
     let text = text.trim_end_matches('0');
-    // One decimal stays behind the point, so a whole mean reads as `1.0`.
+    // One decimal stays behind the point, so a whole number reads as `1.0`.
     Some(format!(
         "{text}{}",
         if text.ends_with('.') { "0" } else { "" }

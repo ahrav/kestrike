@@ -230,7 +230,7 @@ fn section(
 impl Tape {
     /// Reads `text` with the sizes and the steady span of `plan`, which the tape keeps. A refusal
     /// names the first line that is out of the tape's form, a header that names another
-    /// workload digest than the plan's, a class the plan holds no size for,
+    /// workload digest than the plan's, with both digests, a class the plan holds no size for,
     /// a key that names two classes, a new key out of its order, or an open section shorter than
     /// `rate * steady_s` rows.
     ///
@@ -246,7 +246,11 @@ impl Tape {
         let first = lines.next().and_then(|(_, line)| header(line));
         let (kind, seed, workload_sha256) = first.ok_or("line 1: no header of a tape of form 1")?;
         if workload_sha256 != plan.workload_sha256() {
-            return Err("line 1: the header names another workload digest than the plan's".into());
+            return Err(format!(
+                "line 1: the header names the workload digest {workload_sha256}, and the plan \
+                 names {}",
+                plan.workload_sha256()
+            ));
         }
         let mut keys = Keys::default();
         let (load, _) = section(&mut lines, &plan, Section::Load, &mut keys)?;

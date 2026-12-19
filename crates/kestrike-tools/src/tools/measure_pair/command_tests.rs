@@ -6,11 +6,11 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, counted, driver, errored, flying, gate, gate_of, latencies, member,
-    number, rows, text, with, workload,
+    Desk, SEED, WORKLOAD, counted, driver, errored, flying, gate, gate_of, held, latencies, member,
+    number, recorded, rows, text, with, workload,
 };
 use super::super::rows::ROWS;
-use super::{Ended, cleared, created, ended};
+use super::{cleared, created, ended};
 use crate::json::{self, Value};
 use crate::measure::workload::Workload;
 
@@ -50,16 +50,6 @@ fn targets(out: &str) -> Vec<String> {
 
 fn kind_rows(rows: &[&str]) -> Vec<String> {
     rows.iter().map(|row| format!("io2.{row}")).collect()
-}
-
-/// The command's ending on the samples file `lines` with `--record` at the name `name` of
-/// `desk`, which is exit 0, and the record it wrote there, one JSON object.
-fn recorded(desk: &Desk, lines: &[String], name: &str) -> (Ended, Value) {
-    let path = desk.path(name);
-    let ended = desk.lines(lines, &["--record", path.to_str().expect("UTF-8")]);
-    assert_eq!(ended.code, 0, "{:?}", ended.err);
-    let record = fs::read_to_string(&path).expect("the record stands");
-    (ended, json::parse(&record).expect("the record is JSON"))
 }
 
 /// The large row is held to its own requests. The driver's fixture with two hits of the large
@@ -598,15 +588,6 @@ fn a_get_outside_the_population_that_is_no_miss_ended_otherwise_for_the_fills_ro
         let stated = held(&record, &["sizes", &body.to_string(), "hits"]);
         assert_eq!(stated, table(&latencies(&kept, 2, &sized)));
     }
-}
-
-/// The member of `value` that the keys of `path` lead to, as one line of JSON.
-fn held(value: &Value, path: &[&str]) -> String {
-    let member = path.iter().fold(value, |value, key| match value {
-        Value::Object(object) => object.get(key).expect("the record holds the member"),
-        other => panic!("{other:?} holds no member {key}"),
-    });
-    json::line(member)
 }
 
 /// The count and the nearest-rank quantiles, as the record writes them, of the ascending
@@ -1266,7 +1247,7 @@ fn a_padded_header_of_form_2_is_read_by_the_form_s_reader() {
 }
 
 /// A load phase that spans no time gives the note of `fill-throughput` and the six other lines,
-/// and its rate in the record is `null`: every load row of the fixture intended, started and
+/// and its rate and its mean in flight in the record are `null`: every load row of the fixture intended, started and
 /// ended at the phase's begin, where requests of no length at one stamp count as one in flight,
 /// and the phase closed at that stamp.
 #[test]
@@ -1285,4 +1266,6 @@ fn a_load_phase_of_no_span_gives_a_note_and_a_null_rate() {
     assert!(ended.err.contains(&note), "{:?}", ended.err);
     let rates = r#"{"load": null, "saturation": 392}"#;
     assert_eq!(held(&record, &["rates"]), rates);
+    let means = r#"{"load": null, "saturation": 3.88}"#;
+    assert_eq!(held(&record, &["in_flight_mean"]), means);
 }

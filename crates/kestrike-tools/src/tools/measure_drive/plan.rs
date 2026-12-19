@@ -104,8 +104,9 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// A sentence that names the first size outside its bound, or that a class is more bytes
-    /// than one allocation of the target takes.
+    /// That the two lists do not hold one size each for 1 to [`CLASSES_MAX`] classes, a sentence
+    /// that names the first size outside its bound, or that a class is more bytes
+    /// than one allocation of the target takes, in that order.
     pub(super) fn classes(
         pointer_bits: u32,
         object_bytes: &[u64],
@@ -183,6 +184,15 @@ impl Plan {
         )
     }
 
+    /// The plan of the text [`Plan::text`] writes for it.
+    ///
+    /// # Errors
+    ///
+    /// First, in the lines' order, the first of the seven lines that is absent or out of its
+    /// place, or that holds a value that is no number where its line holds numbers; then the
+    /// refusal of [`Plan::new`] for the values read; then that the text is not the seven lines
+    /// as the tool writes them, for a text that holds the values in another form, as a number
+    /// with a zero ahead of it, a word behind a line's values or a line behind the seventh.
     pub fn read(text: &str) -> Result<Plan, String> {
         let mut lines = text.lines();
         let mut values = |name: &str| {

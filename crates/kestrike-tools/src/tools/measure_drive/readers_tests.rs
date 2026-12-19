@@ -73,7 +73,9 @@ fn the_plan_s_reader_takes_the_one_text_of_a_plan_inside_its_bounds() {
             "the line workload_sha256 is absent or out of its place".to_owned(),
         ),
         (digest, &digest[..63], unformed.to_owned()),
+        (digest, &format!("{digest}0"), unformed.to_owned()),
         (digest, &digest.to_uppercase(), unformed.to_owned()),
+        (digest, &digest.replacen('f', "g", 1), unformed.to_owned()),
         (
             "concurrency 3",
             "concurrency 0",
@@ -269,12 +271,23 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
     // Another digest of the header's form: the header's own with its first digit changed.
     let first = if digest.starts_with('0') { "1" } else { "0" };
     let another = format!("{first}{}", &digest[1..]);
+    let named = format!(
+        "line 1: the header names the workload digest {another}, and the plan names {digest}"
+    );
+    // The header's digest is held ahead of the sections: a tape of another workload that also
+    // holds a row out of its section's form is refused for its digest.
+    let both = written(digest, &another).replacen("[33333,\"get\",", "[33334,\"get\",", 1);
     let load = "{\"section\":\"load\",\"rows\":12}";
     for (what, text, refusal) in [
         (
             "another workload digest than the plan's",
             written(digest, &another),
-            "line 1: the header names another workload digest than the plan's",
+            named.as_str(),
+        ),
+        (
+            "another workload digest and an open row off its offset",
+            both,
+            named.as_str(),
         ),
         (
             "a row with a value behind its fifth",

@@ -440,7 +440,7 @@ fn each_rate_part_of_the_wire_holds_the_share_of_its_slot_time_that_lost_exchang
         (&[0, 1, 5_600_000], "0.050"),
         (&[0, 1, 5_599_999], "0.051"),
     ] {
-        let wire = read_for(Which::Wire, &lossy(lost), &deep).unwrap();
+        let wire = read_for(Which::Wire, &lossy(lost, 0), &deep).unwrap();
         let record = text(&deep, &volume, &wire);
         let value = parse(record.as_bytes()).expect("the record is one JSON value");
         let transport = member(&value, "wire");

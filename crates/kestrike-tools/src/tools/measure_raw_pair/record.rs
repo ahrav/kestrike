@@ -120,13 +120,14 @@ fn figures(part: &Part, above: bool, which: Which, workload: &Workload) -> Strin
 }
 
 /// The share of the slot time of the wire's rate `part` that its lost exchanges held, of the two figures
-/// [`lost_slots`] gives over `window_us`, as a JSON number of three decimals rounded up to a thousandth, and
-/// `null` for a part of no slot time, which no accepted file holds.
+/// [`lost_slots`] gives over `window_us`, as a JSON number of three decimals rounded up to a thousandth.
+///
+/// # Panics
+///
+/// If the part has no slot time: a rate part of an accepted file has a depth of 1 or more, and a workload a
+/// `saturation_s` of 1 or more.
 fn lost_share(part: &Part, window_us: u64) -> String {
     let (lost, slots) = lost_slots(part, window_us);
-    if slots == 0 {
-        return "null".to_owned();
-    }
     let share = (lost * 1000).div_ceil(slots);
     format!("{}.{:03}", share / 1000, share % 1000)
 }

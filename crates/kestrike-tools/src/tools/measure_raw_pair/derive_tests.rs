@@ -10,8 +10,8 @@ use crate::measure::judge::{Line, Verdict};
 use crate::measure::sha256;
 use crate::measure::workload::Workload;
 use crate::tools::measure_raw_pair::raw::tests::{
-    WORKLOAD, drained, part, plan_text, read, read_for, sample, samples, samples_at, samples_for,
-    tape_sha256, taped, taped_for, workload, workload_at, workload_for,
+    BEGIN_US, WORKLOAD, drained, part, plan_text, read, read_for, sample, samples, samples_at,
+    samples_for, tape_sha256, taped, taped_for, workload, workload_at, workload_for,
 };
 use crate::tools::measure_raw_pair::raw::{LOST_US, Part, Raw, Which};
 
@@ -98,11 +98,9 @@ pub(crate) fn lost(loses: impl Fn(&str) -> bool) -> String {
     text.lines().enumerate().map(rewritten).collect()
 }
 
-/// The fixture file of `which` and seed 3 for the workload of the depth `depth`, whose part `name` at that depth
-/// holds its first `depth` rows alone, the part's depth of rows: each started at the part's begin, ended
-/// `lasting_us` behind it and of the outcome `outcome`.
-fn in_flight(which: Which, name: &str, depth: u64, (lasting_us, outcome): (u64, &str)) -> String {
-    let text = samples_at(which, 3, (depth, 1));
+/// Where the part `name` of the depth `depth` stands in the fixture file `text`: the places of its opening line
+/// and of its closing line among the file's lines, counted from 0, and its begin.
+fn part_of(text: &str, name: &str, depth: u64) -> (usize, usize, u64) {
     let opening = format!("{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":");
     let closing = format!("{{\"part\":\"{name}\",\"end_us\":");
     let place = |head: &str| text.lines().position(|line| line.starts_with(head));
@@ -110,6 +108,15 @@ fn in_flight(which: Which, name: &str, depth: u64, (lasting_us, outcome): (u64, 
     let closed = place(&closing).expect("the part's closing line");
     let begin = text.lines().nth(at).and_then(|line| line.rsplit_once(':'));
     let begin: u64 = begin.unwrap().1.trim_end_matches('}').parse().unwrap();
+    (at, closed, begin)
+}
+
+/// The fixture file of `which` and seed 3 for the workload of the depth `depth`, whose part `name` at that depth
+/// holds its first `depth` rows alone, the part's depth of rows: each started at the part's begin, ended
+/// `lasting_us` behind it and of the outcome `outcome`.
+fn in_flight(which: Which, name: &str, depth: u64, (lasting_us, outcome): (u64, &str)) -> String {
+    let text = samples_at(which, 3, (depth, 1));
+    let (at, closed, begin) = part_of(&text, name, depth);
     let rewritten = |(index, line): (usize, &str)| match index.checked_sub(at + 1) {
         Some(row) if (row as u64) < depth => {
             let fields: Vec<&str> = line.split(',').collect();
@@ -1037,17 +1044,14 @@ fn a_part_that_holds_the_bound_and_ends_no_row_inside_its_span_gives_no_line() {
 
 /// The wire's fixture file of seed 3 for the workload of depth 8 whose rate parts span six seconds, with
 /// other rows in its part `hit`: one lost exchange for each of `lost`, started that many microseconds behind
-/// the part's begin and ended a second later, and 63,000 quick ones, seven at a time for 100 microseconds
+/// the part's begin and ended a second and `late_us` microseconds later, at the turn that found the loss, and
+/// 63,000 quick ones, seven at a time for 100 microseconds
 /// each, through 900,000 microseconds from 8 microseconds behind the span's fifth second. The rows stand in
 /// the order of their starts and take the classes of the tape's section in that order. A lost row that ends
 /// behind the span closes the part at its end, and every part behind it stands that much later.
-pub(crate) fn lossy(lost: &[u64]) -> String {
+pub(crate) fn lossy(lost: &[u64], late_us: u64) -> String {
     let text = samples_at(Which::Wire, 3, (8, 6));
-    let place = |head: &str| text.lines().position(|line| line.starts_with(head));
-    let at = place("{\"part\":\"hit\",\"depth\":8,\"begin_us\":").expect("the part's opening line");
-    let closed = place("{\"part\":\"hit\",\"end_us\":").expect("the part's closing line");
-    let begin = text.lines().nth(at).and_then(|line| line.rsplit_once(':'));
-    let begin: u64 = begin.unwrap().1.trim_end_matches('}').parse().unwrap();
+    let (at, closed, begin) = part_of(&text, "hit", 8);
     // The fixture's part cycles through the 64 rows of the tape's section, so its first 64 rows name them.
     let named = text.lines().skip(at + 1).take(64);
     let classes: Vec<&str> = named.filter_map(|line| line.split(',').nth(4)).collect();
@@ -1056,7 +1060,9 @@ pub(crate) fn lossy(lost: &[u64]) -> String {
         64,
         "the part holds a row for each row of the section"
     );
-    let lost = lost.iter().map(|start| (*start, start + LOST_US, "lost"));
+    let lost = lost
+        .iter()
+        .map(|start| (*start, start + LOST_US + late_us, "lost"));
     let mut rows: Vec<(u64, u64, &str)> = lost.collect();
     for turn in 0..9_000 {
         let start = 5_000_008 + turn * 100;
@@ -1086,17 +1092,22 @@ pub(crate) fn lossy(lost: &[u64]) -> String {
 /// The 63,000 quick hits of the sixth second keep each record size's lost rows under one in a thousand, so
 /// the bound by count passes the part, and its rate would stand as the kind's ceiling: `hit-throughput`
 /// prints no line, its note names the lost and the allowed slot time, and `fill-throughput` stands. The
-/// lossless control prints both lines. So does a part at the bound: two lost exchanges inside the span and a
-/// third that starts 400,000 microseconds ahead of the span's end, which holds that much of it. With that
-/// third started a microsecond sooner the part holds 2,400,001 microseconds and prints no line.
+/// lossless control prints both lines. So does a part at the bound: two lost exchanges inside the span, a
+/// third that starts 400,000 microseconds ahead of the span's end, which holds that much of it, and a fourth
+/// that starts at the span's end and holds none of it. Each of the four ends 500 microseconds behind its loss
+/// time, at the turn that found it, and holds the loss time all the same. With the third started a
+/// microsecond sooner the part holds 2,400,001 microseconds and prints no line. The slot time is the part's
+/// own depth times the span: a lost exchange in a part of depth 1 holds all of that part's slot time, and a
+/// third of it at depth 3.
 #[test]
 fn a_throughput_line_is_left_out_where_lost_exchanges_held_more_than_a_twentieth_of_the_slots() {
     let workload = workload_at(8, 6);
     let (window_us, slots) = (6_000_000, 48_000_000);
     let volume = samples_at(Which::Volume, 3, (8, 6));
     let volume = read_for(Which::Volume, &volume, &workload).expect("the volume's file reads");
-    let derived = |lost: &[u64]| {
-        let wire = read_for(Which::Wire, &lossy(lost), &workload).expect("the wire's file reads");
+    let derived = |lost: &[u64], late_us: u64| {
+        let wire = lossy(lost, late_us);
+        let wire = read_for(Which::Wire, &wire, &workload).expect("the wire's file reads");
         let part = wire.rate(false);
         let counts = started(part, 4, window_us);
         assert!(
@@ -1121,15 +1132,21 @@ fn a_throughput_line_is_left_out_where_lost_exchanges_held_more_than_a_twentieth
     let rounds = (0..5).flat_map(|round| (0..8).map(move |slot| round * LOST_US + slot));
     let forty: Vec<u64> = rounds.collect();
     assert_eq!(
-        derived(&forty),
+        derived(&forty, 0),
         ((40_000_000, slots), others.clone(), left_out(40_000_000))
     );
-    let (held, names, _) = derived(&[]);
+    let (held, names, _) = derived(&[], 0);
     assert_eq!((held, names), ((0, slots), ROWS.to_vec()));
-    let (held, names, _) = derived(&[0, 1, 5_600_000]);
+    let (held, names, _) = derived(&[0, 1, 5_600_000, 6_000_000], 500);
     assert_eq!((held, names), ((2_400_000, slots), ROWS.to_vec()));
-    let above = derived(&[0, 1, 5_599_999]);
+    let above = derived(&[0, 1, 5_599_999, 6_000_000], 500);
     assert_eq!(above, ((2_400_001, slots), others, left_out(2_400_001)));
+    let alone = |depth: u64| {
+        let lost = sample(BEGIN_US + LOST_US, LOST_US, 0, false, false);
+        part("hit-1", depth, (BEGIN_US, BEGIN_US + LOST_US), vec![lost])
+    };
+    assert_eq!(lost_slots(&alone(1), LOST_US), (1_000_000, 1_000_000));
+    assert_eq!(lost_slots(&alone(3), LOST_US), (1_000_000, 3_000_000));
 }
 
 /// The derivation takes the volume's file first and the wire's second. With the two exchanged it would print

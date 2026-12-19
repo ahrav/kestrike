@@ -263,13 +263,14 @@ pub fn stands(counts: &[[usize; 2]], weights: &[u64], bodies: &[u64]) -> bool {
     sized(counts, weights, bodies).iter().all(held)
 }
 
-/// The slot time of the wire's rate `part` over its first `window_us` microseconds, the span in which the raw
-/// wire case holds it at its depth, and ahead of it the slot time its lost exchanges held there, both in
-/// microseconds. The slot time is the part's depth times the window. A lost row holds [`LOST_US`] from its
-/// start, the time the case waits before it ends an exchange as lost, cut at the window's end: the row's own
-/// end stands at or behind that time, at the turn that found the loss, so the figure is the least slot time
-/// the lost exchanges held. A rate part's row is intended at its start, so a row started at its end less its
-/// latency.
+/// The slot time of `part`, a rate part of the wire's file, over its first `window_us` microseconds, the span
+/// in which the raw wire case holds it at its depth, and ahead of it the slot time its lost exchanges held
+/// there, both in microseconds. The slot time is the part's depth times the window. A lost row holds
+/// [`LOST_US`] from its start, the time the case waits before it ends an exchange as lost, cut at the window's
+/// end: the row's own end stands at or behind that time, at the turn that found the loss, so the figure is the
+/// least slot time the lost exchanges held, and a row that starts at or behind the window's end holds none. A
+/// rate part's row is intended at its start, so a row started at its end less its latency; an open part's rows
+/// are not, and the figure is none of an open part.
 ///
 /// # Panics
 ///
@@ -281,14 +282,6 @@ pub fn lost_slots(part: &Part, window_us: u64) -> (u128, u128) {
         u128::from(LOST_US.min(window_us.saturating_sub(offset_us)))
     });
     (held.sum(), u128::from(part.depth()) * u128::from(window_us))
-}
-
-/// Whether the lost exchanges of a wire rate part held more of its slot time than a throughput line allows:
-/// `lost` of `slots` microseconds, as [`lost_slots`] gives them, against [`LOST_SLOT_SHARE`]. Both products
-/// stand in 128 bits: a part holds at most `bounds::COUNT_MAX` rows of [`LOST_US`] each.
-pub fn lost_over(lost: u128, slots: u128) -> bool {
-    let (share, of) = LOST_SLOT_SHARE;
-    lost * of > slots.saturating_mul(share)
 }
 
 /// Holds the two files of a ceiling run to their places, ahead of any figure read from them.
@@ -421,20 +414,21 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
                 )
             })
         };
-        let causes: Vec<String> = [volume, wire].into_iter().filter_map(broken).collect();
-        // The second bound, of the wire's part alone: the slot time its lost exchanges held.
+        let mut causes: Vec<String> = [volume, wire].into_iter().filter_map(broken).collect();
+        // The second bound, of the wire's part alone: the slot time its lost exchanges held against the
+        // share of the part's slot time a line allows. Both products stand in 128 bits: a part holds at
+        // most `bounds::COUNT_MAX` lost rows of `LOST_US` each, and its depth is at most 1,024.
         let part = wire.rate(above);
         let (lost, slots) = lost_slots(part, window_us);
-        let held = lost_over(lost, slots).then(|| {
-            let (share, of) = LOST_SLOT_SHARE;
-            format!(
+        let (share, of) = LOST_SLOT_SHARE;
+        if lost * of > slots * share {
+            causes.push(format!(
                 "the lost exchanges of the wire's part {} held {lost} microseconds of its slot time inside \
                  its saturation_s, above the {} allowed of {slots}",
                 part.name(),
                 slots * share / of
-            )
-        });
-        let causes: Vec<String> = causes.into_iter().chain(held).collect();
+            ));
+        }
         if !causes.is_empty() {
             notes.push(format!("{name}: no line: {}", causes.join("; ")));
             continue;

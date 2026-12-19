@@ -4,10 +4,7 @@
 //! the driver's own writer makes the file, so a change of the driver's header, phase lines,
 //! rows or closing line that the reader does not take fails a case of this crate.
 
-use std::fs;
-
-use super::super::super::fixtures::Desk;
-use crate::json::{self, Value};
+use super::super::super::fixtures::{Desk, held, recorded};
 use crate::measure::tape;
 use crate::measure::workload::Workload;
 use crate::tools::measure_drive::{Plan, StandIn, Tape, drive};
@@ -52,22 +49,16 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
     let driven = drive(&mut StandIn::default(), &tape, false, &mut samples);
     assert!(driven.is_ok(), "the run closes: {driven:?}");
     let samples = String::from_utf8(samples).expect("the samples file is UTF-8");
+    let lines: Vec<String> = samples.lines().map(str::to_owned).collect();
 
     let desk = Desk::new();
     desk.put("workload.json", WORKLOAD);
-    let record = desk.path("record.json");
-    let ended = desk.file(&samples, &["--record", record.to_str().expect("UTF-8")]);
-    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let (ended, record) = recorded(&desk, &lines, "record.json");
     for row in ["hit-throughput", "fill-throughput"] {
         let target = format!("\"io2.{row}\"");
         assert!(ended.out.contains(&target), "{row}: {:?}", ended.err);
     }
-    let record = fs::read_to_string(&record).expect("the record stands");
-    let Ok(Value::Object(record)) = json::parse(&record) else {
-        panic!("{record} is no JSON object");
-    };
-    let held = |name: &str| record.get(name).map(json::line);
     let means = r#"{"load": 4.0, "saturation": 4.0}"#;
-    assert_eq!(held("in_flight_mean").as_deref(), Some(means));
-    assert_eq!(held("debug_assertions").as_deref(), Some("false"));
+    assert_eq!(held(&record, &["in_flight_mean"]), means);
+    assert_eq!(held(&record, &["debug_assertions"]), "false");
 }

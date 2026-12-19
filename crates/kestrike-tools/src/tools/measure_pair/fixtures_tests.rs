@@ -1,7 +1,7 @@
 //! The fixtures of the tool's cases: a small workload file of the kind `io2`, a samples file in
 //! the hit gate's form and one in the driver's form made from the workload's tape, each as the
-//! file's lines so that a case changes one point of it, and a scratch directory for a case's
-//! files.
+//! file's lines so that a case changes one point of it, a scratch directory for a case's
+//! files, and the readers of the record the command writes.
 
 use std::ffi::OsString;
 use std::fmt::Display;
@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 use super::command::{Ended, ended};
 use crate::hit_gate;
+use crate::json::{self, Value};
 use crate::measure::tape;
 use crate::measure::workload::Workload;
 use crate::paths::tests::Scratch;
@@ -173,6 +174,25 @@ impl Desk {
         let entry = fs::symlink_metadata(&record).expect_err("a refused input creates no record");
         assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
     }
+}
+
+/// The command's ending on the samples file `lines` with `--record` at the name `name` of
+/// `desk`, which is exit 0, and the record it wrote there, one JSON object.
+pub(crate) fn recorded(desk: &Desk, lines: &[String], name: &str) -> (Ended, Value) {
+    let path = desk.path(name);
+    let ended = desk.lines(lines, &["--record", path.to_str().expect("UTF-8")]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let record = fs::read_to_string(&path).expect("the record stands");
+    (ended, json::parse(&record).expect("the record is JSON"))
+}
+
+/// The member of `value` that the keys of `path` lead to, as one line of JSON.
+pub(crate) fn held(value: &Value, path: &[&str]) -> String {
+    let member = path.iter().fold(value, |value, key| match value {
+        Value::Object(object) => object.get(key).expect("the record holds the member"),
+        other => panic!("{other:?} holds no member {key}"),
+    });
+    json::line(member)
 }
 
 /// The lines of a samples file in the hit gate's form for [`WORKLOAD`] and [`SEED`].

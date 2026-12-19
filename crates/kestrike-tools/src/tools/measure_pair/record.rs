@@ -53,7 +53,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::rows::{ROWS, tallies};
-use super::run::{Form, Order, Run, Stage, in_flight, in_flight_most, mean, object};
+use super::run::{Form, Order, Run, Stage, in_flight, in_flight_most, object, thousandths};
 use crate::hit_gate::{QUANTILES, quantile};
 use crate::measure::samples::Outcome;
 use crate::measure::tape::quoted;
@@ -160,7 +160,7 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
         (stage.word().to_owned(), or_null(rate))
     });
     let means = closed().map(|(stage, span)| {
-        let mean = mean(run.flown_us(stage), span);
+        let mean = thousandths(run.flown_us(stage), span);
         (stage.word().to_owned(), or_null(mean))
     });
     let form = match run.form {

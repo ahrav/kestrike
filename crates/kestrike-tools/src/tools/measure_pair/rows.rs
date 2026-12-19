@@ -43,12 +43,13 @@
 //!
 //! A driver's file whose header states `debug_assertions` as `true` gives no line of either
 //! kind and one note: the driver ran with debug assertions, and its lines are no lines of the
-//! kind. The hit gate's file, whose GETs all stand in one steady
+//! kind. Such a file is still refused where a latency row counts more samples than the limit of
+//! one measure. The hit gate's file, whose GETs all stand in one steady
 //! phase, gives the four hit-latency rows alone.
 
 use std::collections::BTreeMap;
 
-use super::run::{Form, Request, Run, Stage, mean};
+use super::run::{Form, Request, Run, Stage, thousandths};
 use crate::measure::bounds::{self, COUNT_MAX, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Unit, Verdict};
 use crate::measure::samples::Outcome;
@@ -71,7 +72,7 @@ const MICROS: u128 = 1_000_000;
 /// The least share of the workload file's `concurrency` that a closed phase's mean count of
 /// requests in flight holds for its throughput line, as a numerator and a denominator: 0.95.
 /// It is a working value of the kind's measurement.
-pub(super) const WIDTH_HELD: (u128, u128) = (19, 20);
+const WIDTH_HELD: (u128, u128) = (19, 20);
 
 /// The one note of a driver's file whose header states `debug_assertions` as `true`.
 const REHEARSAL: &str = "the driver ran with debug assertions, and its lines are no lines of \
@@ -140,16 +141,10 @@ pub(super) fn tallies(workload: &Workload, run: &Run) -> [Tally; 3] {
 
 /// # Errors
 ///
-/// A latency row that counts more samples than [`COUNT_MAX`].
+/// A latency row that counts more samples than [`COUNT_MAX`], also in a driver's file whose
+/// header states `debug_assertions` as `true`, which gives no line.
 pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
     let [p50, p90, p99, large_p99, fill_p99, hit_rate, fill_rate] = ROWS;
-    if let Form::Driven {
-        debug_assertions: true,
-    } = run.form
-    {
-        let note = vec![REHEARSAL.to_owned()];
-        return Ok(Verdict::new(workload.kind(), &ROWS, Vec::new(), note));
-    }
     let uncounted = run.requests.iter().filter(|request| !request.counts());
     let uncounted = uncounted.count();
     let mut figures = Figures {
@@ -163,8 +158,14 @@ pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
     figures.row(&[(large_p99, P99)], large)?;
     let rows: &'static [&'static str] = match run.form {
         Form::Gate { .. } => &ROWS[..4],
-        Form::Driven { .. } => {
+        Form::Driven { debug_assertions } => {
             figures.row(&[(fill_p99, P99)], fills)?;
+            if debug_assertions {
+                // A rehearsal is held to the limit of a latency row's samples above, as any
+                // file is, and gives none of the figures: its one note stands alone.
+                let note = vec![REHEARSAL.to_owned()];
+                return Ok(Verdict::new(workload.kind(), &ROWS, Vec::new(), note));
+            }
             figures.throughput(hit_rate, workload, run, Stage::Saturation, Outcome::Hit);
             figures.throughput(fill_rate, workload, run, Stage::Load, Outcome::Acked);
             &ROWS
@@ -300,14 +301,15 @@ impl Figures {
             self.notes.push(note);
             return;
         };
-        // The two sides of the bound in 128 bits: 20 times the microseconds in flight against
-        // 19 times the concurrency times the span. A product past the type reads as its top.
+        // 20 times the microseconds in flight against 19 times the concurrency times the span.
+        // Both products stand in 128 bits: the microseconds in flight are under 2^97, the
+        // workload reader holds the concurrency to 1,024 and the span is under 2^64.
         let (flown, width) = (run.flown_us(stage), u128::from(workload.concurrency()));
         let (share, of) = WIDTH_HELD;
-        if flown.saturating_mul(of) < (share * width).saturating_mul(span) {
-            // The span is above 0 here, so both means have a text.
+        if flown * of < share * width * span {
+            // Neither the span nor the bound's divisor is 0, so both numbers have a text.
             let [held, least] = [(flown, span), (share * width, of)]
-                .map(|(over, by)| mean(over, by).unwrap_or_default());
+                .map(|(over, by)| thousandths(over, by).unwrap_or_default());
             self.notes.push(format!(
                 "{name}: phase {word} held a mean of {held} requests in flight, under the \
                  {least} that the workload file's concurrency of {width} asks"

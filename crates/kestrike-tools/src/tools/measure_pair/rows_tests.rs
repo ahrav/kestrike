@@ -4,15 +4,12 @@
 //! same rows.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::Path;
 
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, counted, driver, driver_for, errored, gate, latencies, member, number,
-    rows, text, with, workload,
+    Desk, SEED, WORKLOAD, counted, driver, driver_for, errored, gate, held, latencies, member,
+    number, recorded, rows, text, with, workload,
 };
 use super::{Figures, ROWS, Tally};
-use crate::json::{self, Value};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{self, Line, Unit, Verdict};
 use crate::measure::samples::Samples;
@@ -291,18 +288,6 @@ fn saturated(lines: &[String], count: usize) -> Vec<String> {
     resaturated(lines, count, |j| (j * gap, (j + 4) * gap))
 }
 
-/// The member `phase` of the member `name` of the record at `path`, as one line of JSON.
-fn recorded(path: &Path, name: &str, phase: &str) -> String {
-    let text = fs::read_to_string(path).expect("the record stands");
-    let Ok(Value::Object(record)) = json::parse(&text) else {
-        panic!("{text} is no JSON object");
-    };
-    let Some(Value::Object(phases)) = record.get(name) else {
-        panic!("the record holds no object {name}");
-    };
-    json::line(phases.get(phase).expect("the member holds the phase"))
-}
-
 /// A throughput row stands on its phase's width: the phase's mean count of requests in flight,
 /// the sum of each row's end less its start over the phase's span, against 0.95 of the
 /// workload's concurrency of 4, a mean of 3.8.
@@ -312,11 +297,16 @@ fn recorded(path: &Path, name: &str, phase: &str) -> String {
 /// line, the six other lines stand, and the record states the mean 1 beside the least count in
 /// flight, 1, and the most, 2, since each GET starts at the stamp at which the one before it
 /// ends. The rows hold every record size and each ended as a hit, so the bound by record size
-/// passes the phase and its width alone withholds the line.
+/// passes the phase and its width alone withholds the line. The mean counts a row of every
+/// outcome: with one of the 125 GETs ended in an error the record still states 1.
 ///
 /// A saturation of 95 turns of four GETs of 10,000 microseconds holds 3,800,000 microseconds
 /// in flight over the second, a mean at the bound: its line stands. With one GET ended a
 /// microsecond sooner the mean stands under the bound, and the row gives its note.
+///
+/// A phase can hold its width and end no request in a tenth of its span. Sixteen turns of four
+/// GETs, fifteen of 50,000 microseconds and the last through the 250,000 that are left, hold a
+/// mean of 4 and end no GET in the ninth tenth: the line stands with a `low` of 0.
 ///
 /// The load is held the same way. The fixture's fills hold 2,680 microseconds in flight; closed
 /// at 1,000 microseconds in place of its last fill's end, the phase holds a mean of 2.68, and
@@ -329,7 +319,7 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
         ("hit-throughput", "saturation"),
         ("fill-throughput", "load"),
     );
-    let held = |out: &str, line: &str| out.lines().any(|found| found == line);
+    let printed = |out: &str, line: &str| out.lines().any(|found| found == line);
     let under_of = |(row, phase): (&str, &str), mean: &str| {
         format!(
             "measure-pair: {row}: phase {phase} held a mean of {mean} requests in flight, under \
@@ -339,28 +329,29 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
     let under = |mean: &str| under_of(hits, mean);
 
     let serial = resaturated(&base, 125, |j| (j * 8_000, (j + 1) * 8_000));
-    let path = desk.path("serial.json");
-    let ended = desk.lines(&serial, &["--record", path.to_str().expect("UTF-8")]);
-    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let (ended, record) = recorded(&desk, &serial, "serial.json");
     assert_eq!(ended.err, [uncounted(&serial), under("1.0")]);
     assert!(!ended.out.contains(hits.0), "{}", ended.out);
     assert_eq!(ended.out.lines().count(), ROWS.len() - 1, "{}", ended.out);
     let line = rate_line(&serial, fills.0, fills.1);
-    assert!(held(&ended.out, &line), "{line}\n{}", ended.out);
+    assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
     for (name, expected) in [
         ("in_flight_mean", "1.0"),
         ("in_flight", "1"),
         ("in_flight_most", "2"),
     ] {
-        assert_eq!(recorded(&path, name, hits.1), expected, "{name}");
+        assert_eq!(held(&record, &[name, hits.1]), expected, "{name}");
     }
+    let failed = errored(&serial, rows(&serial, hits.1).start + 5);
+    let (_, record) = recorded(&desk, &failed, "failed.json");
+    assert_eq!(held(&record, &["in_flight_mean", hits.1]), "1.0");
 
     let bound = resaturated(&base, 380, |j| (j / 4 * 10_000, (j / 4 + 1) * 10_000));
     let ended = desk.lines(&bound, &[]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
     assert_eq!(ended.err, [uncounted(&bound)]);
     let line = rate_line(&bound, hits.0, hits.1);
-    assert!(held(&ended.out, &line), "{line}\n{}", ended.out);
+    assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
     let last = rows(&bound, "saturation").end - 1;
     let mut short = bound.clone();
     short[last] = with(&bound[last], 2, number(&bound[last], 2) - 1);
@@ -377,7 +368,19 @@ fn a_throughput_row_gives_a_note_under_its_phase_s_width_and_its_line_at_the_bou
     assert_eq!(ended.err, [uncounted(&idle), under_of(fills, "2.68")]);
     assert!(!ended.out.contains(fills.0), "{}", ended.out);
     let line = rate_line(&idle, hits.0, hits.1);
-    assert!(held(&ended.out, &line), "{line}\n{}", ended.out);
+    assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
+
+    let turn = |j: u64| match j / 4 {
+        15 => (750_000, 1_000_000),
+        turn => (turn * 50_000, (turn + 1) * 50_000),
+    };
+    let gapped = resaturated(&base, 64, turn);
+    let ended = desk.lines(&gapped, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    assert_eq!(ended.err, [uncounted(&gapped)]);
+    let line = rate_line(&gapped, hits.0, hits.1);
+    assert!(line.contains("\"low\": 0,"), "{line}");
+    assert!(printed(&ended.out, &line), "{line}\n{}", ended.out);
 }
 
 /// The line of the throughput row `name` over the rows of `phase` in `lines`: the body bytes

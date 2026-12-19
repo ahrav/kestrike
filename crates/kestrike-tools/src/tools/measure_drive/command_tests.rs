@@ -37,8 +37,10 @@ fn a_dry_run_refuses_a_plan_and_a_tape_of_two_workload_files() {
     let samples = scratch.0.join("samples.jsonl");
     let (status, reason) = dry(&plan, &tape, &samples).expect_err("two workload files");
     assert_eq!(status, 2, "{reason}");
-    let another = "line 1: the header names another workload digest than the plan's";
-    assert!(reason.ends_with(another), "{reason}");
+    let another = format!(
+        "line 1: the header names the workload digest {first_digest}, and the plan names {digest}"
+    );
+    assert!(reason.ends_with(&another), "{reason}");
     assert!(!samples.exists());
     // The first workload's own plan runs on the same tape.
     let own = written(&scratch.0, "own.txt", PLAN);
