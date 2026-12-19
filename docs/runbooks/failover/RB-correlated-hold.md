@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 32 |
+| Revision | 33 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach the loss is retained and no replacement comes: its row reads `Protected`, or `Initial` at `E = 0`, the escalation is recorded, and the page stays with the table of the device guide's step G1. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
@@ -60,7 +60,8 @@ pending receipt step 2 admits, does not wait for it.
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`
   and
   `aws ec2 describe-volume-status --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`.
-  Join the two listings by volume id and classify each volume as `volume_health` does
+  Join the two listings by volume id, as [reading the zone volumes](README.md#reading-the-zone-volumes) does in
+  one command, and classify each volume as `volume_health` does
   (`failover/zone_loop/evidence.rs`). Status checks `insufficient-data`, or a volume the status listing leaves out,
   read no value whatever the state, and end an `error` run. Among the volumes with a value, state `error`,
   `creating`, `deleting` or `deleted`, or status checks `warning` or `impaired`, read impaired, and state `error`

@@ -379,6 +379,38 @@ tree no production binary runs an owner process or a host agent, so no host
 report exists yet, and the reconciler's report source answers `Unreachable` for
 every host (`crates/kestrike-reconciler/src/sources.rs`).
 
+### Reading the zone volumes
+
+A step that judges the health of the zone's volumes reads two listings and joins
+them by volume id. The first prints each volume's state and the second its
+status checks. Save both, in a directory of the operator's own, and print the
+volumes that do not read available:
+
+```sh
+aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name} > volumes.json
+aws ec2 describe-volume-status --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name} > statuses.json
+jq -r -n --slurpfile v volumes.json --slurpfile s statuses.json '
+  ($s[0].VolumeStatuses | map({key: .VolumeId, value: .VolumeStatus.Status}) | from_entries) as $checks
+  | $v[0].Volumes[]
+  | $checks[.VolumeId] as $status
+  | (if $status == null or $status == "insufficient-data" then "no value"
+     elif (.State == "in-use" or .State == "available") and $status == "ok" then "available"
+     else "impaired" end) as $health
+  | select($health != "available")
+  | [.VolumeId, .State, ($status // "not listed"), $health] | @tsv'
+```
+
+Each line holds a volume id, its state, its status checks and how one
+observation reads: `no value` where the status checks read `insufficient-data`
+or the status listing leaves the volume out, and `impaired` for every other
+volume outside state `in-use` or `available` with status checks `ok`. A volume
+in state `error` with a value reads lost once `loss_ticks` complete listings in
+a row show it so; run the three commands again a tick later for such a line.
+The listings hold every volume of the zone, another workload's among them, and
+the two files are the step's evidence. Where a listing failed, its file is
+empty and the join ends with an error and no line: the step that names this
+read states what an unread listing proves.
+
 ### Reading a store record
 
 The store is one DynamoDB table. An item's key `pk` is the text of its store key

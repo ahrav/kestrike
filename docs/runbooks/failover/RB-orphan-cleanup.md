@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 31 |
+| Revision | 32 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -149,12 +149,13 @@
 
   ```sh
   aws dynamodb scan --profile {store_read_profile} --region {region} --table-name {store_table} \
-    --consistent-read --projection-expression '#k' --expression-attribute-names '{"#k":"pk"}' \
+    --consistent-read --projection-expression '#k, ver, val' --expression-attribute-names '{"#k":"pk"}' \
     --filter-expression 'begins_with(#k, :s) OR begins_with(#k, :r)' \
     --expression-attribute-values '{":s":{"S":"shard#"},":r":{"S":"replacement#"}}'
   ```
 
-  The keys that begin `shard#` and `replacement#` are the list; read each record as above. Run the command as
+  The keys that begin `shard#` and `replacement#` are the list, and each listed item holds its record's `ver` and
+  `val` as the scan read them, so the scan is this step's read of every listed record. Run the command as
   written and add no option to it: the AWS CLI then follows the table to its last page. `--max-items` cuts the
   output at its count and adds `NextToken`; `--no-paginate` prints the first page alone, which carries
   `LastEvaluatedKey` when the table holds more; `--starting-token`, and `--segment` with `--total-segments`, read a

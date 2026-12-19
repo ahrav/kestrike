@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, the operator hold stays set, and what stopped it is recorded with the runbook or the escalation it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. Otherwise every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
@@ -322,7 +322,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 - **Target proof:** every host of the batch, the batch's owner entries, and the shard record and the receipt
   item of each shard of the batch.
 - **Action:** for every host of the batch, one that owns no shard included, read its instance running in
-  `aws ec2 describe-instance-status --profile {ec2_read_profile} --region {region} --instance-ids <instance ids>`
+  `aws ec2 describe-instance-status --profile {ec2_read_profile} --region {region} --include-all-instances --instance-ids <instance ids>`
+  (with `--include-all-instances` the listing holds a row for each id, and a stopped or pending instance reads
+  so in its row; the CLI's default lists running instances alone)
   and a report issued after its start. Then, for each owner entry, read `entries.recovery.kind` (`restart`;
   `lineage` when its restart ran the lineage arm against another host's recorded holder, the pair of a predecessor
   owner, as after a handoff or a takeover that was in flight when the zone stopped; or `takeover` when a host that

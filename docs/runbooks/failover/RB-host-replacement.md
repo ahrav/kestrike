@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -288,7 +288,7 @@ For the shard of each role, the named host:
    the first report after a start of the reconciler, or after a change of the host's report key, sets a baseline
    only, and an advance older than the window gives no live verdict. Beside them its instance reads running and
    its status checks pass in
-   `aws ec2 describe-instance-status --profile {ec2_read_profile} --region {region} --instance-ids <instance id>`;
+   `aws ec2 describe-instance-status --profile {ec2_read_profile} --region {region} --include-all-instances --instance-ids <instance id>`;
 3. holds no stuck attach of the shard's active volume. A live attach there with no enrolled pair enters the
    planner's stuck set once its last attach request is `attach_stuck_us` old (900 s), or once the provider's
    listing has shown its instance for `enroll_stuck_us` (300 s); an entry with no request time counts
