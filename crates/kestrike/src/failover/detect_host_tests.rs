@@ -2825,3 +2825,35 @@ fn an_exhausted_probe_cycle_keeps_a_fresh_declaration_out_of_self_suspicion() {
     }
     assert!(unknown, "a spent cycle read UNKNOWN");
 }
+
+/// A holder grace above the peer grace holds a silent owner's nomination until the grace has passed from the
+/// start of the owner's tracking, and a grace below the peer grace publishes at the first quorum.
+#[test]
+fn a_holder_grace_above_the_peer_grace_holds_the_nomination_from_the_tracking_s_start() {
+    const TRACKED: u64 = 1_000;
+    let first_published = |grace: u64| {
+        let mut b = bounds();
+        b.arbiter.holder_grace = grace;
+        let mut w = Watch::new(host(OWN), OBS_BOOT, b).unwrap();
+        w.sync(&[record(1, 11, 2)], &placement(), TRACKED).unwrap();
+        for t in [TRACKED + 10, TRACKED + 20, TRACKED + 30] {
+            tick(&mut w, t);
+        }
+        assert!(dead(&w, 11), "grace {grace}: the silent owner is suspected");
+        (TRACKED + 40..=TRACKED + 260).step_by(10).find(|&t| {
+            answer(&mut w, t - H, SILENT);
+            tick(&mut w, t);
+            !w.published().is_empty()
+        })
+    };
+    assert_eq!(
+        first_published(5),
+        Some(TRACKED + 40),
+        "a grace below the peer grace publishes at the first quorum"
+    );
+    assert_eq!(
+        first_published(200),
+        Some(TRACKED + 210),
+        "the first tick past the grace publishes"
+    );
+}
