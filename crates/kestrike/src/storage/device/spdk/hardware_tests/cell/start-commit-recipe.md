@@ -78,14 +78,21 @@ tree expands to nothing.
 
 `head_form!` holds what the start commit's crate cannot express: the simulated rig's statement of single reach
 (`cell/sim.rs`), the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the module that the
-plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty), the bodies of
-the cases of a nonzero `write_join`, two in `cell/owner_tests.rs` and one in each of `cell/shape_tests.rs` and
-`cell/merge_tests.rs`, each a test function whose body stands inside the macro, since the start form refuses such a
-join at the plan, and the joined part of the case in `cell/measure_tests.rs`. The start form declares each of the
-first four cases with an empty body, and runs the measure case's load at a `write_join` of 0, with its check of
-one member a command, which stand outside the macro. The case
-`binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds those uses, one in
-`cell/binding_tests.rs`, and none in any other file of this directory. The capped driver (`cell/cap.rs`) names
+plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty), two items of the
+binding cases (`cell/binding_tests.rs`), the bodies of the cases of a nonzero `write_join`, and the joined part of
+the case in `cell/measure_tests.rs`. The first item of the binding cases is the five block-device methods of the
+case kernel `Settled` (`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`), which
+the start commit's `Kernel` does not declare, so the start tree compiles `Settled` with the other methods of
+`Kernel` alone. The second is the case `the_gated_ebs_binder_preserves_the_unread_model_answer`, which names the
+gated rig of `hardware_tests/gated/`, a module the start tree does not hold. The cases of a nonzero `write_join`
+are two in `cell/owner_tests.rs` and one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, each a test
+function whose body stands inside the macro, since the start form refuses such a join at the plan; the start form
+declares each such case with an empty body. The start form runs the measure case's load at a `write_join` of 0,
+with its check of one member a command, which stand outside the macro. The case
+`binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
+`cell/sim.rs`, one in `cell/owner_tests/reach.rs`, two in `cell/binding_tests.rs`, one in `cell/measure_tests.rs`,
+two in `cell/owner_tests.rs` and one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, and none in any
+other `.rs` file at the top of this directory beside the two binding files. The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss
 and the loss word, whose bodies stand in the binding file and whose cases stand in
 `cell/binding/forward_tests.rs`, as the next paragraph states.

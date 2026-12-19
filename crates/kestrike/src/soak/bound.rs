@@ -4,6 +4,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use super::output::said;
 use super::store::Opened;
 use super::{Closed, Ended, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
@@ -267,12 +268,9 @@ fn notice(line: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr().lock(), "soak: {line}");
 }
 
-/// The calling thread blocks `SIGXFSZ` before writing, so a line written past the file size limit fails with
-/// `EFBIG`. The default action of `SIGXFSZ` ends the process. A thread whose mask call fails skips the write.
 pub fn complain(line: impl std::fmt::Display) {
-    if file_size_signal_blocked() {
-        let _ = writeln!(std::io::stderr().lock(), "{line}");
-    }
+    use std::os::fd::AsFd;
+    let _ = said(std::io::stderr().as_fd(), &line, SMOKE.patience);
 }
 
 const STAT_BYTES: u64 = 4096;
