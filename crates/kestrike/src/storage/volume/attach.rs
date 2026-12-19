@@ -322,6 +322,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) quiesced: bool,
     /// Write submits whose driver call unwound, each still counted in its set's `outstanding` until the first tick after the proven stop with every taken terminal applied, or `release`.
     pub(super) unwound_writes: u32,
+    /// Payload commands the owner's turn may still submit, set by `begin_write_turn`; a flush submits a run only while one is left. `None` on a volume that no owner turn drives, whose flushes submit every run.
+    pub(super) turn_writes: Option<u32>,
     /// Every accepted command's token and the owner it was bound to, in acceptance order, within the room reserved at attach; `bound_overflow` marks an acceptance past it.
     #[cfg(test)]
     pub(super) bound: Vec<(CommandToken, Bound)>,
@@ -529,6 +531,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             armed: Cell::new(false),
             quiesced: false,
             unwound_writes: 0,
+            turn_writes: None,
             #[cfg(test)]
             bound: Vec::with_capacity(BOUND_ROOM),
             #[cfg(test)]

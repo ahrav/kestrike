@@ -1,7 +1,7 @@
 //! The bounded tick: apply terminals, verify arrived bytes, deliver outcomes, then submit the next commands of kept grants.
 //!
 //! One call applies at most `terminal_burst` terminals while the output has at least two spare slots and submits at most `submit_burst` commands.
-//! A tick can submit one joined command per open run in addition to the commands covered by `submit_burst`. `TickReport::submitted` counts both groups.
+//! A tick can submit one joined command per open run in addition to the commands covered by `submit_burst`, up to the payload commands left in an owner turn's allowance where `begin_write_turn` set one. `TickReport::submitted` counts both groups.
 //! `serve` folds at most `validate_bytes` bytes of arrived reads per call into their running header and chunk checksums.
 //! The call preserves the output's capacity; the `volume` module's Tick bounds invariant states the stages that allocate and their per-tick work.
 //! The attach bootstrap folds root blocks into checksums outside that budget: the block of a root probe's terminal, the root positions of an atomic area's root area copy (`elsewhere` in `recovery::root`) and the RESET root the metadata step seals.
@@ -63,7 +63,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// Advances every operation by one bounded step and pushes its events into `out`.
     ///
     /// The call applies at most `terminal_burst` terminals and submits at most `submit_burst` commands.
-    /// A tick can submit one joined command per open run in addition to the commands covered by `submit_burst`. `TickReport::submitted` counts both groups.
+    /// A tick can submit one joined command per open run in addition to the commands covered by `submit_burst`, up to the payload commands left in an owner turn's allowance where `begin_write_turn` set one. `TickReport::submitted` counts both groups.
     /// `validate_bytes` limits the bytes of arrived reads one call folds into their running header and chunk checksums.
     /// Operations share the byte budget in slot order, starting one slot later each call that serves: a call with at least two spare output slots, a live operation and work to do (a taken terminal, a ready read, a waiting read the share has room for, a sweep, the proven stop, or a metadata command the call submits).
     /// A call with fewer than two spare output slots, or with room and nothing to do, leaves the cursor, so every ready operation is visited within `read_ops` calls that have room, however many calls without room fall between them.

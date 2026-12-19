@@ -401,6 +401,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.report.writes_submitted += 1;
                 self.report.write_members += 1;
                 self.recovery.submitted_write(&self.storage.readiness);
+                self.count_turn_write();
                 self.observe_recorded_loss();
                 Ok(())
             }
@@ -603,6 +604,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 self.end_run(index, Ending::Refused);
                 continue;
             }
+            // The owner turn's allowance is spent: this run and the runs behind it wait, sealed, for the next turn.
+            if self.turn_writes == Some(0) {
+                return (submitted, false);
+            }
             let run = &mut self.runs[index as usize];
             let Some(buffer) = run.buffer.take() else {
                 unreachable!("an open run holds its members' bytes")
@@ -635,6 +640,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         }
                     }
                     self.recovery.submitted_write(&self.storage.readiness);
+                    self.count_turn_write();
                     self.observe_recorded_loss();
                 }
                 Err(Rejected { buffer, refusal }) => {
@@ -707,6 +713,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         (run.start, run.len) = (first, len);
         true
+    }
+
+    /// Starts an owner turn that may submit `commands` payload commands. Each payload command the volume submits before the next call counts against that allowance, and a flush submits a run only while the allowance has a command left; the runs past it stay sealed, first in line for the next turn's flush.
+    pub(crate) fn begin_write_turn(&mut self, commands: u32) {
+        self.turn_writes = Some(commands);
+    }
+
+    /// Counts one submitted payload command against the owner turn's allowance.
+    #[inline]
+    fn count_turn_write(&mut self) {
+        if let Some(left) = &mut self.turn_writes {
+            *left = left.saturating_sub(1);
+        }
     }
 
     fn refuse_members(&mut self, index: u32, refusal: Refusal) {

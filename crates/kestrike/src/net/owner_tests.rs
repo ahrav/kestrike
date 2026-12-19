@@ -8862,3 +8862,90 @@ fn an_armed_swallow_stays_with_its_multiplexer() {
         "the armed multiplexer dropped the lease"
     );
 }
+
+/// More runs wait at a turn's start than the one write command the turn allows: two opened by local fills between two polls, or one and two that the volume holds when the owner starts over it. Each fill's two-unit segment fills a run of a two-unit join alone.
+/// Every turn's submitted writes stay within `PutConfig::commands`: each turn submits one run, and the runs behind it wait for the next turn.
+#[test]
+fn a_turn_that_starts_with_more_open_runs_than_its_write_allowance_submits_one_allowance() {
+    for (inherited, runs) in [(false, 2), (true, 1), (true, 2)] {
+        let unit = crate::storage::IO_UNIT as u32;
+        let storage = crate::storage::owner_fixture::storage_joining(2 * unit);
+        let buffers = arena(8);
+        let receive = pool();
+        let (_client_end, owner_end, _net) = network(64, 8384, 33, [Faults::default(); 2]);
+        let config = OwnerConfig {
+            put: PutConfig {
+                commands: 1,
+                ..OWNER.put
+            },
+            ..OWNER
+        };
+        let body = payload(5_000, 41);
+        let mut fills: Vec<_> = (0..runs)
+            .map(|name| reserve(&storage, &key(5 + name as u8), 0, body.len()).expect("a fill"))
+            .collect();
+        let mut device = Device::new(&storage, &buffers);
+        let mut ample = crate::storage::WorkBudget::with_io(0, usize::MAX, usize::MAX);
+        if inherited {
+            for fill in &mut fills {
+                assert_eq!(
+                    fill.receive(&mut device.volume, &body, &mut ample),
+                    Ok(body.len())
+                );
+            }
+            assert_eq!(
+                device.volume.waiting_runs() as usize,
+                runs,
+                "premise: the volume holds {runs} open runs at the owner's start"
+            );
+        }
+        let (mut owner, control) = start_on(
+            config,
+            &storage,
+            device,
+            &receive,
+            Mux::new(vec![owner_end]),
+        );
+        if !inherited {
+            for fill in &mut fills {
+                assert_eq!(owner.receive_fill(fill, &body, &mut ample), Ok(body.len()));
+            }
+        }
+        let before = owner.volume_report().writes_submitted;
+        for (at, fill) in fills.iter().enumerate() {
+            let progress = owner.fill_progress(fill);
+            assert_eq!(
+                (progress.len_units, progress.outstanding_commands),
+                (2, 1),
+                "premise: fill {at}'s segment of the join's size waits in a run, inherited {inherited}, {runs} runs"
+            );
+        }
+        assert_eq!(
+            owner.volume_report().writes_submitted,
+            before,
+            "premise: no run went out ahead of the turn, inherited {inherited}, {runs} runs"
+        );
+        let mut submits = Vec::new();
+        for turn in 0..runs as u64 + 4 {
+            let submitted = owner.volume_report().writes_submitted;
+            control.tick(64);
+            owner.poll(turn * 100);
+            submits.push(owner.volume_report().writes_submitted - submitted);
+        }
+        let mut expected = vec![1; runs];
+        expected.resize(submits.len(), 0);
+        assert_eq!(
+            submits, expected,
+            "each turn submits one run within its allowance of one write command, inherited {inherited}, {runs} runs"
+        );
+        for (at, fill) in fills.iter().enumerate() {
+            assert!(
+                owner.fill_progress(fill).is_ready(),
+                "fill {at} is written, inherited {inherited}, {runs} runs"
+            );
+        }
+        for fill in fills {
+            fill.abort();
+        }
+    }
+}

@@ -954,7 +954,7 @@ impl<'m> PutCore<'m> {
         self.copy.bytes_used()
     }
 
-    /// Each of the `waiting_runs` open at turn start may consume one write command when flushed. Reserving that capacity keeps flush and fill submissions within [`PutConfig::commands`].
+    /// Each of the `waiting_runs` open at turn start may consume one write command when flushed, so the turn's fills get [`PutConfig::commands`] less that count, and none where more runs wait than the allowance holds. The volume's flushes submit at most [`PutConfig::commands`] runs a turn (`Volume::begin_write_turn`), so flush and fill submissions together stay within it.
     pub(super) fn begin_turn(&mut self, waiting_runs: u32) {
         self.turn_number += 1;
         self.lending = !std::mem::take(&mut self.short);
