@@ -860,6 +860,28 @@ pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<
         })
 }
 
+/// `holding` arms the hold of a tenure that begins the writes record: the first write the record's instant
+/// names, by the regions of the layout the owner sizes for `shape` and `pattern`. That layout is the
+/// tenure's where the cycle began at a wipe, which removes the store: the cycle's first tenure then seeds
+/// the layout it sized. Over a store that stands with another layout the arming is void: the gated owner
+/// tells its adapter the layout of the volume record its sizing read, and the hold then takes no write
+/// ([`Writes::laid`]). `park` runs once the hold stands: the owner's command passes the unit's, which
+/// returns only with the process's end. Every other arming, and a
+/// record over a shape that does not size, pass as they are: the owner's own sizing refuses that tenure.
+pub(super) fn holding(
+    mut arming: Arming,
+    shape: &Shape,
+    pattern: Pattern,
+    park: Box<dyn FnMut()>,
+) -> Arming {
+    if let Arming::Recorded(writes) = &mut arming
+        && let Ok(sized) = sizing::sized(shape, pattern, &BOUNDS)
+    {
+        writes.arm(&sized.layout, park);
+    }
+    arming
+}
+
 fn tenure(
     exercise: &Exercise,
     (ordinal, lock): (u64, OwnerLock),
@@ -915,8 +937,11 @@ fn tenure(
         return false;
     }
     // A refusal behind the arena's placement carries the arena, so the arm below releases it with the environment.
-    let begun =
-        |limits| recorded(base, ordinal, armed).map(|arming| (Direct::new(limits), limits, arming));
+    let begun = |limits| {
+        let held = |arming| holding(arming, shape, pattern, instants::parked());
+        let arming = recorded(base, ordinal, armed).map(held);
+        arming.map(|arming| (Direct::new(limits), limits, arming))
+    };
     let placed = match arena(shape, TestPlatform::linux()) {
         Ok(arena) => match limits().and_then(begun) {
             Ok(begun) => Ok((arena, begun)),
@@ -1029,7 +1054,10 @@ fn tenure(
         None => {}
     }
     if latched {
-        told(format_args!("{WRITES} latched: the record lacks a line"));
+        told(format_args!(
+            "{WRITES} latched with no hold standing: the record lacks a line, or its hold's trip record \
+             did not publish"
+        ));
     }
     parted && served && !latched
 }

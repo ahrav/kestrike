@@ -15,7 +15,9 @@ use super::super::cell::measure::Stopped;
 use super::super::cell::owner::Opened;
 use super::super::cell::tools::sha256_of;
 use super::commands_tests::killed;
-use super::hold::{Header, HoldAt, Journal, PIECE, Recording, WRITES, Writes, standing};
+use super::hold::{
+    Header, HoldAt, Journal, PIECE, Recording, STRANDED, TRIP, Trip, WRITES, Writes, standing,
+};
 use super::instant::Instant;
 use super::owner::Inside;
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
@@ -975,15 +977,22 @@ fn a_line_that_unwinds_latches_the_record_and_loses_no_completion() {
 /// The payload of the unwind an armed [`Unwinding`] raises.
 const UNWOUND: &str = "a pick that unwinds behind its pushes";
 
+/// The payload of the unwind an [`Unwinding`] armed at its submit raises.
+const ACCEPTED: &str = "a submit that unwinds behind the device's acceptance";
+
 /// A driver that forwards to the simulated device inside it and, once armed, unwinds behind one pick the device
-/// answered, with that pick's pushes standing in the sink.
+/// answered, with that pick's pushes standing in the sink. Armed at its submit, it unwinds behind one write's
+/// submit that the device accepted, with the command queued.
 struct Unwinding {
     disk: SimDisk,
     armed: Rc<Cell<bool>>,
+    submits: Rc<Cell<bool>>,
 }
 
 // SAFETY: every call reaches the simulated device unchanged, whose contract covers it, and an armed pick unwinds
-// behind the device's pushes, which changes nothing the device reported.
+// behind the device's pushes, which changes nothing the device reported. A submit armed to unwind does so behind
+// the device's acceptance, which the contract lets a submit that unwinds have had (I10): the device holds the
+// command and reports its completion as it would behind a return.
 unsafe impl Disk for Unwinding {
     fn geometry(&self) -> DeviceGeometry {
         self.disk.geometry()
@@ -1006,7 +1015,11 @@ unsafe impl Disk for Unwinding {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: the caller holds the simulated device's `submit_write` preconditions for the unchanged arguments.
-        unsafe { self.disk.submit_write(token, device, memory) }
+        let submitted = unsafe { self.disk.submit_write(token, device, memory) };
+        if submitted.is_ok() && self.submits.take() {
+            std::panic::panic_any(ACCEPTED);
+        }
+        submitted
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
@@ -1026,7 +1039,11 @@ unsafe impl Disk for Unwinding {
 fn the_unwinding_double_keeps_the_default_loss_answers() {
     let (disk, _control) = attached(config_for(7));
     let armed = Rc::new(Cell::new(false));
-    unlatched::<Unwinding>(&Unwinding { disk, armed });
+    unlatched::<Unwinding>(&Unwinding {
+        disk,
+        armed,
+        submits: Rc::default(),
+    });
 }
 
 /// One script over `disk`, whose inner driver is an [`Unwinding`] that `armed` arms: a write and a read the
@@ -1105,6 +1122,7 @@ fn a_pick_that_unwinds_behind_its_pushes_hands_them_on_ahead_of_the_unwind() {
         let unwinding = Unwinding {
             disk,
             armed: Rc::clone(&armed),
+            submits: Rc::default(),
         };
         (unwinding, control, armed)
     };
@@ -1152,6 +1170,7 @@ fn an_inner_pick_s_unwind_reaches_the_caller_where_a_line_of_its_pushes_unwinds_
     let inner = Unwinding {
         disk,
         armed: Rc::clone(&armed),
+        submits: Rc::default(),
     };
     let kept = Rc::new(Kept::default());
     let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept))));
@@ -1651,8 +1670,1859 @@ fn the_gated_tenure_runs_recorded_where_it_begins_a_record_and_fails_where_the_r
         assert_eq!(body.matches(text).count(), 1, "{text}");
         body.find(text).unwrap()
     };
-    let begun = at("recorded(base, ordinal, armed)");
+    let parked = at("let held = |arming| holding(arming, shape, pattern, instants::parked());");
+    let begun = at("recorded(base, ordinal, armed).map(held)");
+    assert!(parked < begun, "{body}");
+    let arms = "writes.arm(&sized.layout, park);";
+    assert_eq!(source.matches(arms).count(), 1, "the hold's one arming");
     let ran = at("super::hold::tenured(&mut rig, direct, arming, gated);");
     assert!(begun < ran, "{body}");
     assert!(ran < at("parted && served && !latched"), "{body}");
+}
+
+/// The layout of the cases of a hold: the delta region begins at unit 21 and the payload at unit 32.
+const LAYOUT: crate::failover::records::Layout = crate::failover::records::Layout {
+    units: 32,
+    slots: 3,
+    slot_units: 4,
+    entries: 1,
+};
+
+/// The lines of the writes record of `dir` behind its header, whatever instant the header states: each
+/// ends with its line feed and parses.
+fn lines_behind(dir: &Path) -> Vec<Value> {
+    let text = std::fs::read_to_string(dir.join(WRITES)).unwrap();
+    let whole = |line: &str| -> Value {
+        serde_json::from_str(line.strip_suffix('\n').expect("a whole line")).unwrap()
+    };
+    text.split_inclusive('\n').skip(1).map(whole).collect()
+}
+
+/// A record begun under an instant in a scratch directory of its own and armed over [`LAYOUT`], with the
+/// wrapper of one driver over it, the simulated one or a driver around it. The hold's park counts its
+/// calls. A case declares its arena and its buffers ahead of this value, so they outlive the driver, and
+/// ends each row that may owe a command with [`Holding::stopped`].
+struct Holding<D = SimDisk> {
+    scratch: Scratch,
+    writes: Rc<RefCell<Writes>>,
+    held: HoldAt<D>,
+    control: SimControl,
+    parks: Rc<Cell<u32>>,
+}
+
+/// A [`Holding`] over the simulated driver, whose hold's turn ticks the device.
+fn holding(instant: Instant) -> Holding {
+    holding_over(instant, |disk| disk, |device| device.tick(64))
+}
+
+/// A [`Holding`] over the driver `inner` makes of the simulated one. `turn` runs between two looks for the
+/// completion of the read at the hold, with the device's control.
+fn holding_over<D: Disk>(
+    instant: Instant,
+    inner: impl FnOnce(SimDisk) -> D,
+    turn: impl Fn(&SimControl) + 'static,
+) -> Holding<D> {
+    let scratch = Scratch::new();
+    let begun = Header {
+        instant,
+        ..header()
+    };
+    let mut writes = Writes::begin(scratch.path(), &begun).unwrap();
+    let (disk, control) = attached(config_for(29));
+    let parks = Rc::new(Cell::new(0_u32));
+    let (parked, device) = (Rc::clone(&parks), control.clone());
+    let park = Box::new(move || parked.set(parked.get() + 1));
+    let hold = writes.arm(&LAYOUT, park).expect("a record's hold");
+    hold.turn = Box::new(move || turn(&device));
+    let writes = Rc::new(RefCell::new(writes));
+    let held = HoldAt::new(inner(disk), Rc::clone(&writes));
+    Holding {
+        scratch,
+        writes,
+        held,
+        control,
+        parks,
+    }
+}
+
+impl<D: Disk> Holding<D> {
+    /// The record's lines behind its header, each a whole line of the record.
+    fn lines(&self) -> Vec<Value> {
+        lines_behind(self.scratch.path())
+    }
+
+    /// The trip record that stands in the case's directory.
+    fn trip(&self) -> Option<super::hold::Trip> {
+        super::hold::Trip::standing(self.scratch.path()).expect("the trip record's name reads")
+    }
+
+    /// Ticks the device and picks, and returns the completions handed on.
+    fn completions(&mut self) -> Vec<Completion> {
+        let mut out = Vec::with_capacity(16);
+        self.control.tick(64);
+        self.held
+            .pick_completions(&mut CompletionSink::new(&mut out, 16));
+        out
+    }
+
+    /// Ticks the device and picks, and returns the tokens of the completions handed on.
+    fn picked(&mut self) -> Vec<u64> {
+        let done = self.completions();
+        done.iter().map(|done| done.token.raw()).collect()
+    }
+
+    /// Proves the driver's stop, behind which no command holds a buffer of the case.
+    fn stopped(&mut self) {
+        self.control.set_quiesce(QuiesceMode::Reset);
+        assert_eq!(self.held.quiesce(), QuiesceStatus::Stopped);
+    }
+
+    /// Whether the record is latched, whether a hold stands, and the count of the park's calls.
+    fn stands(&self) -> (bool, bool, u32) {
+        let record = self.writes.borrow();
+        (record.latched(), record.parked(), self.parks.get())
+    }
+}
+
+/// Each state holds its own write among a tenure's writes, by the layout's regions and the writes ahead of
+/// it, and once that hold's line stands the record takes no line. The tenure writes the units 0, 8, 1, 21,
+/// 32, 44, 36, 12, 20 and 21 in that order, a write on each side of each region's edge: the first root
+/// slot, the activation record just past the root area, the other root slot, one block behind the first,
+/// the delta region's first
+/// unit behind no fill, the payload's first unit, a later payload unit, one below it, a checkpoint slot's
+/// unit, the last unit below the delta region, and the delta region's first unit behind the fill. The
+/// table states which of them each state holds and whether it keeps it. A kept write has no line of its
+/// own, and a landed one has the record's last. The caller's sink holds the completions of the writes
+/// ahead of the held one and no other, also behind a further pick. Where the trip record does not
+/// publish, here over a directory at its name, the hold's line stands, the record is latched and no park
+/// is called.
+///
+/// Each write lends bytes of its own, and each unit holds other bytes of its own ahead of the tenure. The
+/// trip record that publishes states, unaltered, the held write's bytes as `new` and as `old` what the
+/// range held at the hold: the unit's bytes from ahead of the tenure, and for the delta region's first
+/// unit behind the fill the bytes of the tenure's earlier write of that unit. The medium holds the old
+/// image behind a kept write and the new one behind a landed one, and behind the stop each write's
+/// buffer holds what it lent.
+#[test]
+fn each_state_holds_its_own_write_among_a_tenure_s_writes() {
+    let order = [0_u64, 8, 1, 21, 32, 44, 36, 12, 20, 21];
+    let held_at = [
+        (Instant::ActivationWrite, 1, true),
+        (Instant::RootSlotWrite, 0, true),
+        (Instant::RootSlotLanded, 2, false),
+        (Instant::SegmentWrite, 4, true),
+        (Instant::SegmentLanded, 4, false),
+        (Instant::HeaderWrite, 6, true),
+        (Instant::HeaderLanded, 6, false),
+        (Instant::SuffixWrite, 9, true),
+        (Instant::SuffixLanded, 9, false),
+    ];
+    let states = held_at.map(|(instant, ..)| instant);
+    assert_eq!(states, Instant::ALL, "each of the nine states");
+    let arena = arena_with(4, order.len() as u32);
+    let patterned = |modulus: usize, with: u8| -> Vec<u8> {
+        (0..IO_UNIT).map(|at| (at % modulus) as u8 ^ with).collect()
+    };
+    let lent = |number: usize| patterned(251, number as u8 + 1);
+    let stood = |unit: u64| patterned(241, 0x80 | unit as u8);
+    let buffers: Vec<_> = (0..order.len())
+        .map(|number| {
+            let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+            buffer.bytes_mut()[..IO_UNIT].copy_from_slice(&lent(number));
+            buffer
+        })
+        .collect();
+    let rows = held_at.into_iter();
+    for ((instant, at, kept), published) in rows.flat_map(|row| [(row, true), (row, false)]) {
+        let name = instant.name();
+        assert_eq!(instant.keeps(), kept, "{name}");
+        let mut case = holding(instant);
+        let media = case.control.shared_media();
+        for unit in order {
+            let place = unit as usize * IO_UNIT;
+            media.borrow_mut()[place..place + IO_UNIT].copy_from_slice(&stood(unit));
+        }
+        if !published {
+            std::fs::create_dir(case.scratch.path().join(TRIP)).unwrap();
+        }
+        let mut handed = Vec::new();
+        for (number, (unit, buffer)) in order.into_iter().zip(&buffers).enumerate() {
+            let memory = buffer.range(UNIT as u32).unwrap();
+            // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+            let _ = unsafe {
+                case.held
+                    .submit_write(token(number as u64 + 1), units(unit, 1), memory)
+            };
+            handed.extend(case.picked());
+        }
+        handed.extend(case.picked());
+        let ahead: Vec<u64> = (1..=at as u64).collect();
+        assert_eq!(handed, ahead, "{name}: the writes ahead of the held one");
+        let lines = case.lines();
+        let last = &lines.last().expect("the hold's line")["held"];
+        let named = (last["start"].as_u64(), last["kept"].as_bool());
+        assert_eq!(named, (Some(order[at] * UNIT), Some(kept)), "{name}");
+        let passed = stated(&lines, "write").len();
+        assert_eq!(passed, at + usize::from(!kept), "{name}: {lines:?}");
+        let stands = (true, published, u32::from(published));
+        assert_eq!(case.stands(), stands, "{name}");
+        let trip = Trip::standing(case.scratch.path());
+        assert_eq!(
+            trip.as_ref().is_ok_and(|trip| trip.is_some()),
+            published,
+            "{name}"
+        );
+        let earlier = order[..at].iter().rposition(|unit| *unit == order[at]);
+        let old = earlier.map_or_else(|| stood(order[at]), lent);
+        if let Ok(Some(trip)) = trip {
+            assert_eq!(
+                trip.new,
+                [sha256_of(&lent(at))],
+                "{name}: the write's bytes"
+            );
+            assert_eq!(trip.old, [sha256_of(&old)], "{name}: what the range held");
+        }
+        let range = order[at] as usize * IO_UNIT;
+        let behind = if kept { old } else { lent(at) };
+        let holds = media.borrow()[range..range + IO_UNIT] == behind[..];
+        assert!(holds, "{name}: the medium behind the hold");
+        case.stopped();
+        for (number, buffer) in buffers.iter().enumerate() {
+            let whole = buffer.bytes()[..IO_UNIT] == lent(number)[..];
+            assert!(whole, "{name}: the buffer of write {number}");
+        }
+    }
+}
+
+/// A landed write's arming ends as well where its completion cannot come: at a stop of the driver ahead of
+/// it, and at a later submit under its token behind a submit that unwound. Each leaves its `unheld` line
+/// and no trip record and calls no park, and the read submitted under the token completes and is handed
+/// on with no hold behind it. A pick that unwinds while the read at the hold is outstanding leaves the
+/// record latched, with no line of a hold.
+#[test]
+fn a_landed_write_s_arming_ends_at_a_stop_and_at_its_token_s_reuse_and_an_unwound_read_latches() {
+    let rows = [
+        (
+            None,
+            "the driver stopped ahead of the held write's completion",
+        ),
+        (Some((1, Unwind::Submit)), "its token is submitted again"),
+        (Some((0, Unwind::Pick)), ""),
+    ];
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    for (unwinds, why) in rows {
+        let mut case = holding(Instant::SegmentLanded);
+        // The read at the hold is the wrapper's first submit and the held write its second.
+        if let Some((skips, at)) = unwinds {
+            case.control.unwind_after(skips, Some(at));
+        }
+        let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+            unsafe { case.held.submit_write(token(1), units(40, 1), memory) }
+        }));
+        assert_eq!(submitted.is_err(), unwinds.is_some(), "{why}");
+        let unwound = unwinds.is_some_and(|(_, at)| at == Unwind::Pick);
+        assert_eq!(case.writes.borrow().latched(), unwound, "{why}");
+        match unwinds {
+            None => case.stopped(),
+            Some((1, _)) => {
+                // SAFETY: as above; the device queued no command of the write that unwound.
+                unsafe { case.held.submit_read(token(1), units(44, 1), memory) }.unwrap();
+                assert_eq!(case.picked(), [1], "{why}: the read's completion");
+            }
+            Some(_) => {}
+        }
+        let lines = case.lines();
+        let told: Vec<&str> = (stated(&lines, "unheld").iter())
+            .filter_map(|line| line["why"].as_str())
+            .collect();
+        assert_eq!(told.len(), usize::from(!unwound), "{why}: {lines:?}");
+        assert!(told.iter().all(|told| told.contains(why)), "{why}");
+        assert!(stated(&lines, "held").is_empty(), "{why}: {lines:?}");
+        assert_eq!((case.trip(), case.parks.get()), (None, 0), "{why}");
+        if unwinds.is_some() {
+            case.stopped();
+        }
+    }
+}
+
+/// An arming that ends with no hold leaves its line in the record and no trip record, calls no park, and
+/// the tenure runs on as one that holds nothing: the write passes on with the bytes its caller lent, and
+/// a later write that the instant would name is not held. The rows: a read at the hold that the driver
+/// refuses, one the device fails behind a part of its transfer, a landed write that the driver refuses,
+/// and a landed write whose completion states no whole transfer, which is handed on behind its own line
+/// with the status the device gave. The first two rows hold the write at the activation record's unit,
+/// which a later write takes again: an arming that stood on would hold that one.
+#[test]
+fn an_arming_that_ends_with_no_hold_leaves_its_line_and_no_trip_record() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Ended {
+        ReadRefused,
+        ReadFailed,
+        WriteRefused,
+        Unlanded,
+    }
+    let failed = DeviceStatus::Kernel(-5);
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: Some(7),
+    };
+    let rows = [
+        (
+            Ended::ReadRefused,
+            Instant::ActivationWrite,
+            "the driver refused the read: QueueFull",
+        ),
+        (
+            Ended::ReadFailed,
+            Instant::ActivationWrite,
+            "the device failed the read: ",
+        ),
+        (
+            Ended::WriteRefused,
+            Instant::SegmentLanded,
+            "the driver refused the held write: QueueFull",
+        ),
+        (
+            Ended::Unlanded,
+            Instant::SegmentLanded,
+            "states no whole transfer: Kernel(-5)",
+        ),
+    ];
+    let arena = arena();
+    let mut buffers: Vec<_> = (0..2)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    // Each write's bytes are its own, and none are the bytes its range holds.
+    let (lent, stood) = ([0xa5_u8, 0x5a], 0x11_u8);
+    for (ended, instant, why) in rows {
+        let (first, next) = if instant.keeps() { (8, 8) } else { (40, 36) };
+        for (buffer, byte) in buffers.iter_mut().zip(lent) {
+            buffer.bytes_mut()[..IO_UNIT].fill(byte);
+        }
+        let memory = |at: usize| buffers[at].range(UNIT as u32).unwrap();
+        let turned = Cell::new(false);
+        let turn = move |device: &SimControl| {
+            // The read at the hold is with the device: the row's fault meets it, or the write behind it.
+            if !turned.replace(true) {
+                match ended {
+                    Ended::ReadFailed => {
+                        device.fault(token(1), Fault::PartialReadFailure { sectors: 1 });
+                    }
+                    Ended::WriteRefused => device.refuse_next(full),
+                    Ended::ReadRefused | Ended::Unlanded => {}
+                }
+            }
+            device.tick(64);
+        };
+        let mut case = holding_over(instant, |disk| disk, turn);
+        let media = case.control.shared_media();
+        for unit in [first, next] {
+            let at = (unit * UNIT) as usize;
+            media.borrow_mut()[at..at + IO_UNIT].fill(stood);
+        }
+        if ended == Ended::ReadRefused {
+            case.control.refuse_next(full);
+        }
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+        let submitted = unsafe { case.held.submit_write(token(1), units(first, 1), memory(0)) };
+        let refused = (ended == Ended::WriteRefused).then_some(full);
+        assert_eq!(submitted.err(), refused, "{ended:?}");
+        if ended == Ended::Unlanded {
+            case.control.fault(token(1), Fault::Status(failed));
+        }
+        let mut done = case.completions();
+        // The later write is one the first two rows' state names again, and one the landed rows' state
+        // names no more: with the arming ended it passes on.
+        // SAFETY: as above.
+        unsafe { case.held.submit_write(token(2), units(next, 1), memory(1)) }.unwrap();
+        done.extend(case.completions());
+        let whole = |done: &Completion| {
+            done.status.classify(UNIT as u32) == crate::storage::Classification::Success
+        };
+        let handed: Vec<(u64, bool)> = (done.iter())
+            .map(|done| (done.token.raw(), whole(done)))
+            .collect();
+        let passed = match ended {
+            Ended::WriteRefused => vec![(2, true)],
+            Ended::Unlanded => vec![(1, false), (2, true)],
+            Ended::ReadRefused | Ended::ReadFailed => vec![(1, true), (2, true)],
+        };
+        assert_eq!(handed, passed, "{ended:?}: each passed write's completion");
+        if ended == Ended::Unlanded {
+            assert_eq!(done[0].status, failed, "the status the device gave");
+        }
+        let lines = case.lines();
+        let unheld = stated(&lines, "unheld");
+        assert_eq!(unheld.len(), 1, "{ended:?}: {lines:?}");
+        let line = unheld[0];
+        let named = (
+            line["instant"].as_str(),
+            line["start"].as_u64(),
+            line["len"].as_u64(),
+        );
+        let ranged = (Some(instant.name()), Some(first * UNIT), Some(UNIT));
+        assert_eq!(named, ranged, "{ended:?}");
+        let told = line["why"].as_str().unwrap();
+        assert!(told.contains(why), "{ended:?}: {line}");
+        assert!(stated(&lines, "held").is_empty(), "{ended:?}");
+        // Each write passed on with the bytes its caller lent, whatever the read at the hold left in
+        // its buffer: its line states them, and the range of the later write holds them.
+        let digests: Vec<Value> = (lines.iter())
+            .filter(|line| line.get("write").is_some())
+            .map(|line| line["sha256"][0].clone())
+            .collect();
+        let own = lent.map(|byte| json!(sha256_of(&[byte; IO_UNIT])));
+        assert_eq!(digests, own, "{ended:?}: both writes passed on");
+        let at = (next * UNIT) as usize;
+        let landed = media.borrow()[at..at + IO_UNIT]
+            .iter()
+            .all(|byte| *byte == lent[1]);
+        assert!(
+            landed,
+            "{ended:?}: the later write's bytes stand in its range"
+        );
+        assert_eq!((case.trip(), case.stands()), (None, (false, false, 0)));
+        // The record of an arming that ended replays: each line is one of the record's table.
+        let text = std::fs::read(case.scratch.path().join(WRITES)).unwrap();
+        assert!(super::reading::replay(&text).is_ok(), "{ended:?}");
+        case.stopped();
+    }
+}
+
+/// The read at the hold waits with the driver's other commands outstanding, and the completions its looks
+/// pick ahead of its own are the caller's: they wait in the driver's order and are handed on at the
+/// caller's next pick, each behind its line, once and no more. Two writes are with the driver when the
+/// named one is submitted, and the device answers the later of them first. Behind a landed hold and behind
+/// a read at the hold that failed, the caller's sink takes them in that order; behind a kept hold the
+/// latch withholds them and they have no line. A second payload write submitted while the landed write's
+/// completion is outstanding passes on and takes no hold: the trip record states the first.
+#[test]
+fn the_completions_picked_ahead_of_the_read_at_the_hold_reach_the_caller_in_the_driver_s_order() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Row {
+        Kept,
+        Landed,
+        ReadFailed,
+    }
+    let arena = arena();
+    let buffers: Vec<_> = (0..4)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = |at: usize| buffers[at].range(UNIT as u32).unwrap();
+    for row in [Row::Kept, Row::Landed, Row::ReadFailed] {
+        let instant = match row {
+            Row::Kept => Instant::SegmentWrite,
+            Row::Landed | Row::ReadFailed => Instant::SegmentLanded,
+        };
+        let turned = Cell::new(false);
+        let turn = move |device: &SimControl| {
+            // The device answers the second of the earlier writes, then the first, then the read.
+            if !turned.replace(true) {
+                if row == Row::ReadFailed {
+                    device.fault(token(3), Fault::Status(DeviceStatus::Kernel(-5)));
+                }
+                device.post(token(2));
+                device.post(token(1));
+            }
+            device.tick(64);
+        };
+        let mut case = holding_over(instant, |disk| disk, turn);
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+        unsafe { case.held.submit_write(token(1), units(12, 1), memory(0)) }.unwrap();
+        // SAFETY: as above.
+        unsafe { case.held.submit_write(token(2), units(16, 1), memory(1)) }.unwrap();
+        // SAFETY: as above.
+        let named = unsafe { case.held.submit_write(token(3), units(40, 1), memory(2)) };
+        assert_eq!(named.is_err(), row == Row::Kept, "{row:?}");
+        if row == Row::Landed {
+            // SAFETY: as above.
+            let second = unsafe { case.held.submit_write(token(4), units(44, 1), memory(3)) };
+            assert_eq!(second, Ok(()), "a second payload write passes on");
+        }
+        let handed = [case.picked(), case.picked()].concat();
+        let (taken, completed, held) = match row {
+            Row::Kept => (vec![], vec![], Some(40 * UNIT)),
+            Row::Landed => (vec![2, 1], vec![json!(1), json!(0)], Some(40 * UNIT)),
+            Row::ReadFailed => (vec![2, 1, 3], vec![json!(1), json!(0), json!(2)], None),
+        };
+        assert_eq!(handed, taken, "{row:?}: the caller's sink");
+        let lines = case.lines();
+        let lined: Vec<Value> = (stated(&lines, "completed").into_iter().cloned()).collect();
+        assert_eq!(lined, completed, "{row:?}: {lines:?}");
+        assert_eq!(case.trip().map(|trip| trip.start), held, "{row:?}");
+        case.stopped();
+    }
+}
+
+/// A landed write's hold is its driver's. A second driver of the tenure that submits a write under the
+/// same token, picks that write's completion and stops neither ends the hold nor trips it: its write
+/// passes on behind its own lines, and the first driver's completion then leaves the trip record of the
+/// first driver's write.
+#[test]
+fn a_second_driver_of_the_tenure_neither_ends_nor_trips_a_landed_write_s_hold() {
+    let arena = arena();
+    let buffers: Vec<_> = (0..2)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = |at: usize| buffers[at].range(UNIT as u32).unwrap();
+    let mut case = holding(Instant::SegmentLanded);
+    let (disk, other) = attached(config_for(31));
+    let mut second = HoldAt::new(disk, Rc::clone(&case.writes));
+    // SAFETY: each simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of both drivers, stand until the stops the case proves.
+    unsafe { case.held.submit_write(token(1), units(40, 1), memory(0)) }.unwrap();
+    // SAFETY: as above; the token is free on the second driver.
+    unsafe { second.submit_write(token(1), units(44, 1), memory(1)) }.unwrap();
+    other.tick(64);
+    let mut out = Vec::with_capacity(4);
+    second.pick_completions(&mut CompletionSink::new(&mut out, 4));
+    let handed: Vec<u64> = out.iter().map(|done| done.token.raw()).collect();
+    assert_eq!(handed, [1], "the second driver's own write");
+    other.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(second.quiesce(), QuiesceStatus::Stopped);
+    let lines = case.lines();
+    assert!(stated(&lines, "unheld").is_empty(), "{lines:?}");
+    assert_eq!((case.trip(), case.stands()), (None, (false, false, 0)));
+    assert_eq!(case.picked(), [0_u64; 0], "the held write's completion");
+    let held = case.trip().map(|trip| trip.start);
+    assert_eq!((held, case.stands()), (Some(40 * UNIT), (true, true, 1)));
+    case.stopped();
+}
+
+/// The trip record is synced and installed ahead of the park. Over a record that was begun, the publish
+/// reaches its file's sync, its rename and its directory's sync in that order, each passing, each behind
+/// the hold's line and each ahead of the park. A step of the publish that fails leaves no park and no
+/// trip record, whichever step it is; so does a hold's line that does not append, here over a record that
+/// left its name, which leaves no line of a hold either.
+#[test]
+fn the_trip_record_is_synced_and_installed_ahead_of_the_park_and_no_failed_step_parks() {
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let eio = Scripted::Errno(libc::EIO);
+    let steps = [
+        RecordStep::FileSync,
+        RecordStep::Rename,
+        RecordStep::DirectorySync,
+    ];
+    for failing in [None, Some(0), Some(1), Some(2)] {
+        let mut case = holding(Instant::ActivationWrite);
+        let (parks, record) = (Rc::clone(&case.parks), case.scratch.path().join(WRITES));
+        let seen: Rc<RefCell<Vec<(u32, bool)>>> = Rc::default();
+        let noted = Rc::clone(&seen);
+        // The script stands only behind the record's creation, so its steps are the trip record's. At
+        // each step it notes the count of the park's calls and whether the hold's line stands.
+        SCRIPT.set(Some(Script {
+            outcomes: failing.map(|at| (steps[at], eio)).into_iter().collect(),
+            reached: Vec::new(),
+            observe: Box::new(move |_| {
+                let held = std::fs::read_to_string(&record)
+                    .unwrap()
+                    .contains("\"held\"");
+                noted.borrow_mut().push((parks.get(), held));
+            }),
+        }));
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+        let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+        let reached = SCRIPT.take().expect("the script this case set").reached;
+        assert!(kept.is_err(), "{failing:?}: the write is kept");
+        let behind = seen.borrow().iter().all(|at| *at == (0, true));
+        assert!(behind && !seen.borrow().is_empty(), "{failing:?}: {seen:?}");
+        let met: Vec<_> = (reached.iter())
+            .filter(|(step, _)| steps.contains(step))
+            .collect();
+        match failing {
+            None => {
+                let passed = steps.map(|step| (step, None));
+                assert_eq!(met, passed.iter().collect::<Vec<_>>(), "{reached:?}");
+                assert_eq!(case.stands(), (true, true, 1));
+                assert!(case.trip().is_some());
+            }
+            Some(at) => {
+                let failed = (steps[at], Some(eio));
+                assert!(met.contains(&&failed), "premise: {reached:?}");
+                assert_eq!(case.stands(), (true, false, 0), "{failing:?}");
+                assert_eq!(case.trip(), None, "{failing:?}: no trip record stands");
+            }
+        }
+        let lines = case.lines();
+        let last = lines.last().and_then(|line| line.get("held"));
+        assert!(last.is_some(), "{failing:?}: {lines:?}");
+        case.stopped();
+    }
+    let mut case = holding(Instant::ActivationWrite);
+    let dir = case.scratch.path().to_path_buf();
+    std::fs::rename(dir.join(WRITES), dir.join("moved")).unwrap();
+    // SAFETY: as above.
+    let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+    assert_eq!(kept, Err(GONE), "the hold's line did not append");
+    assert_eq!((case.trip(), case.stands()), (None, (true, false, 0)));
+    let left = std::fs::read_to_string(dir.join("moved")).unwrap();
+    assert!(!left.contains("\"held\""), "{left}");
+    case.stopped();
+}
+
+/// A record arms once. A second arming while a landed write waits for its completion arms nothing and
+/// leaves that hold as it stands: the completion is withheld and the trip record states the first payload
+/// write. A second arming behind an arming that ended revives nothing: a later write that the instant
+/// names passes on, and no trip record stands.
+#[test]
+fn a_record_arms_once_and_a_second_arming_leaves_the_hold_as_it_stands() {
+    let unparked = || -> Box<dyn FnMut()> { Box::new(|| panic!("a second arming's park")) };
+    let arena = arena();
+    let first = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let second = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let (first, second) = (
+        first.range(UNIT as u32).unwrap(),
+        second.range(UNIT as u32).unwrap(),
+    );
+    {
+        let mut case = holding(Instant::SegmentLanded);
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+        unsafe { case.held.submit_write(token(1), units(40, 1), first) }.unwrap();
+        let again = case.writes.borrow_mut().arm(&LAYOUT, unparked()).is_some();
+        let handed = case.picked();
+        let held = case.trip().map(|trip| trip.start);
+        assert_eq!(held, Some(40 * UNIT), "the first payload write's hold");
+        assert_eq!(handed, [0_u64; 0], "the held write's completion");
+        assert_eq!(case.parks.get(), 1, "the first arming's park");
+        assert!(!again, "a second arming arms nothing");
+        case.stopped();
+    }
+    let mut case = holding(Instant::ActivationWrite);
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: Some(7),
+    };
+    // The driver refuses the read at the hold: the arming ends behind its line and the write passes on.
+    case.control.refuse_next(full);
+    // SAFETY: as above.
+    unsafe { case.held.submit_write(token(1), units(8, 1), first) }.unwrap();
+    assert_eq!(case.picked(), [1]);
+    let again = case.writes.borrow_mut().arm(&LAYOUT, unparked()).is_some();
+    // SAFETY: as above; the first write's completion was picked, and this write has a buffer of its own.
+    let later = unsafe { case.held.submit_write(token(2), units(8, 1), second) };
+    assert_eq!(
+        later,
+        Ok(()),
+        "a later write at the instant's unit passes on"
+    );
+    assert_eq!(case.picked(), [2]);
+    let lines = case.lines();
+    let ended = (stated(&lines, "unheld").len(), stated(&lines, "held").len());
+    assert_eq!(ended, (1, 0), "{lines:?}");
+    assert_eq!((case.trip(), case.parks.get()), (None, 0));
+    assert!(!again, "a second arming behind an ended one arms nothing");
+    case.stopped();
+}
+
+/// A record arms only ahead of its first attach. The hold names its write by the writes a driver took
+/// ahead of it, counted from its arming on, so an arming behind a wrapped driver that passed a write on
+/// would count from the middle of the tenure. Under `segment-write` a begun record's driver is wrapped
+/// and passes the tenure's first payload write on, unarmed. An arming behind that write arms nothing:
+/// the tenure's second payload write passes on too, where a hold armed there would keep it as the
+/// tenure's first, and no line of a hold, no trip record and no park follow. The control: the same
+/// record armed ahead of the driver's wrap holds the first payload write.
+#[test]
+fn a_record_arms_only_ahead_of_its_first_attach() {
+    let arena = arena();
+    let buffers: Vec<_> = (0..2)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = |at: usize| buffers[at].range(UNIT as u32).unwrap();
+    for ahead in [false, true] {
+        let scratch = Scratch::new();
+        let begun = Header {
+            instant: Instant::SegmentWrite,
+            ..header()
+        };
+        let mut writes = Writes::begin(scratch.path(), &begun).unwrap();
+        let parks = Rc::new(Cell::new(0_u32));
+        let park = |parks: &Rc<Cell<u32>>| -> Box<dyn FnMut()> {
+            let parked = Rc::clone(parks);
+            Box::new(move || parked.set(parked.get() + 1))
+        };
+        let (disk, control) = attached(config_for(29));
+        let turning = control.clone();
+        if ahead {
+            let hold = writes.arm(&LAYOUT, park(&parks)).expect("a hold");
+            hold.turn = Box::new(move || turning.tick(64));
+        }
+        let writes = Rc::new(RefCell::new(writes));
+        let mut held = HoldAt::new(disk, Rc::clone(&writes));
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+        let first = unsafe { held.submit_write(token(1), units(40, 1), memory(0)) };
+        assert_eq!(first.is_err(), ahead, "the tenure's first payload write");
+        let behind = writes.borrow_mut().arm(&LAYOUT, park(&parks)).is_some();
+        assert!(!behind, "an arming behind the driver's attach arms nothing");
+        if !ahead {
+            // SAFETY: as above.
+            let second = unsafe { held.submit_write(token(2), units(44, 1), memory(1)) };
+            assert_eq!(second, Ok(()), "the tenure's second payload write");
+        }
+        let lines = lines_behind(scratch.path());
+        let stated = (stated(&lines, "held").len(), stated(&lines, "unheld").len());
+        assert_eq!(stated, (usize::from(ahead), 0), "{lines:?}");
+        let trip = Trip::standing(scratch.path()).expect("the trip record's name reads");
+        assert_eq!(trip.map(|trip| trip.start), ahead.then_some(40 * UNIT));
+        assert_eq!(parks.get(), u32::from(ahead));
+        control.set_quiesce(QuiesceMode::Reset);
+        assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+    }
+}
+
+/// A write counts among the writes ahead of the hold's only once the driver took it, and the second root
+/// slot is told by its start. Under `root-slot-landed` a first slot's write that the driver refused, or
+/// that the device failed, and that is submitted again at its start is not held: the hold stands at the
+/// other slot's write, which the trip record names. Under `suffix-write` a payload write that the driver
+/// refused is no fill: a write into the delta region behind it passes on, and the one behind the payload
+/// write the driver took is held.
+#[test]
+fn a_write_the_driver_did_not_take_counts_for_nothing_and_the_second_slot_is_told_by_its_start() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum First {
+        Refused,
+        Failed,
+    }
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: Some(7),
+    };
+    let arena = arena();
+    let buffers: Vec<_> = (0..4)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = |at: usize| buffers[at].range(UNIT as u32).unwrap();
+    for first in [First::Refused, First::Failed] {
+        let mut case = holding(Instant::RootSlotLanded);
+        if first == First::Refused {
+            case.control.refuse_next(full);
+        }
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+        let submitted = unsafe { case.held.submit_write(token(1), units(0, 1), memory(0)) };
+        assert_eq!(submitted.is_err(), first == First::Refused, "{first:?}");
+        if first == First::Failed {
+            let failed = Fault::Status(DeviceStatus::Kernel(-5));
+            case.control.fault(token(1), failed);
+            assert_eq!(case.picked(), [1], "{first:?}: the failed completion");
+        }
+        // SAFETY: as above.
+        unsafe { case.held.submit_write(token(2), units(0, 1), memory(1)) }.unwrap();
+        assert_eq!(
+            case.picked(),
+            [2],
+            "{first:?}: the first slot's write again"
+        );
+        assert_eq!(case.trip(), None, "{first:?}: no hold at the first slot");
+        // SAFETY: as above.
+        unsafe { case.held.submit_write(token(3), units(1, 1), memory(2)) }.unwrap();
+        assert_eq!(case.picked(), [0_u64; 0], "{first:?}: the second slot's");
+        let held = case.trip().map(|trip| (trip.start, trip.kept));
+        assert_eq!(held, Some((UNIT, false)), "{first:?}");
+        let lines = case.lines();
+        let last = &lines.last().expect("the hold's line")["held"];
+        assert_eq!(last["start"].as_u64(), Some(UNIT), "{first:?}: {lines:?}");
+        assert_eq!(case.parks.get(), 1, "{first:?}");
+        case.stopped();
+    }
+    let mut case = holding(Instant::SuffixWrite);
+    case.control.refuse_next(full);
+    // SAFETY: as above.
+    let refused = unsafe { case.held.submit_write(token(1), units(40, 1), memory(0)) };
+    assert_eq!(refused.map_err(|refusal| refusal.reason), Err(full.reason));
+    // SAFETY: as above.
+    let early = unsafe { case.held.submit_write(token(2), units(22, 1), memory(1)) };
+    assert_eq!(early, Ok(()), "a delta write behind no fill passes on");
+    assert_eq!(case.picked(), [2]);
+    assert_eq!(
+        case.trip(),
+        None,
+        "no hold behind a payload write the driver refused"
+    );
+    // SAFETY: as above.
+    unsafe { case.held.submit_write(token(3), units(40, 1), memory(2)) }.unwrap();
+    assert_eq!(case.picked(), [3]);
+    // SAFETY: as above.
+    let kept = unsafe { case.held.submit_write(token(4), units(22, 1), memory(3)) };
+    assert!(kept.is_err(), "the suffix write behind the fill is kept");
+    let held = case.trip().map(|trip| (trip.start, trip.kept));
+    assert_eq!(held, Some((22 * UNIT, true)));
+    assert_eq!(case.parks.get(), 1);
+    case.stopped();
+}
+
+/// The hold owns its write's range. While a landed write's completion is outstanding, a later write over
+/// its range is refused as behind a full queue, ahead of the driver and of any line, and a write apart
+/// from the range passes on: the hold stands at the first write, whose bytes the medium holds. Where an
+/// earlier write over the range is still with the driver at the hold, the arming ends behind its line and
+/// the write passes on, with no trip record.
+#[test]
+fn the_hold_owns_its_range_against_a_later_write_and_ends_under_an_earlier_one() {
+    let arena = arena();
+    let mut buffers: Vec<_> = (0..3)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    for (at, buffer) in (1_u8..).zip(buffers.iter_mut()) {
+        buffer.bytes_mut()[..2 * IO_UNIT].fill(at);
+    }
+    let memory = |at: usize, count: u32| buffers[at].range(count * UNIT as u32).unwrap();
+    {
+        let mut case = holding(Instant::SegmentLanded);
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+        unsafe { case.held.submit_write(token(1), units(40, 1), memory(0, 1)) }.unwrap();
+        // No pick stands between the submits: the first write's completion is outstanding.
+        // SAFETY: as above.
+        let over = unsafe { case.held.submit_write(token(2), units(40, 1), memory(1, 1)) };
+        let full = Err(RefusalReason::QueueFull);
+        assert_eq!(
+            over.map_err(|refusal| refusal.reason),
+            full,
+            "over the range"
+        );
+        // SAFETY: as above.
+        let apart = unsafe { case.held.submit_write(token(3), units(44, 1), memory(2, 1)) };
+        assert_eq!(apart, Ok(()), "a write apart from the held range");
+        assert_eq!(case.picked(), [0_u64; 0], "the held write's completion");
+        assert_eq!(case.trip().map(|trip| trip.start), Some(40 * UNIT));
+        let (media, at) = (case.control.shared_media(), 40 * IO_UNIT);
+        let stands = media.borrow()[at..at + IO_UNIT]
+            .iter()
+            .all(|byte| *byte == 1);
+        assert!(stands, "the held write's bytes stand in its range");
+        let lines = case.lines();
+        let stated = (
+            stated(&lines, "write").len(),
+            stated(&lines, "refused").len(),
+        );
+        assert_eq!(stated, (2, 0), "the refused write has no line: {lines:?}");
+        case.stopped();
+    }
+    let mut case = holding(Instant::ActivationWrite);
+    // A write of the root area's last unit and of the activation record's unit is with the driver, unpicked.
+    // SAFETY: as above.
+    unsafe { case.held.submit_write(token(1), units(7, 2), memory(0, 2)) }.unwrap();
+    // SAFETY: as above.
+    let passed = unsafe { case.held.submit_write(token(2), units(8, 1), memory(1, 1)) };
+    assert_eq!(passed, Ok(()), "the write passes on with the arming ended");
+    assert_eq!(case.picked(), [1, 2]);
+    let lines = case.lines();
+    let unheld = stated(&lines, "unheld");
+    let why = unheld.first().and_then(|line| line["why"].as_str());
+    let earlier = "an earlier write over the range is still with a driver";
+    assert_eq!(why, Some(earlier), "{lines:?}");
+    assert_eq!((case.trip(), case.parks.get()), (None, 0));
+    case.stopped();
+}
+
+/// A write whose submit unwinds in the driver may be with the driver: the driver's contract lets a submit
+/// that unwinds have been accepted. The hold names its write by the writes a driver took ahead of it, so
+/// behind such a submit it can no longer name it, and the arming is void. Under `suffix-write` the
+/// tenure's first payload write goes through a driver whose submit queues the command and unwinds. The
+/// caller gets that driver's own unwind, and the write's completion is stated and handed on. The delta
+/// region's first unit, written next, passes on, as it would with no payload write ahead of it; behind
+/// a second payload write, which the driver takes, the region's next unit is the write the hold would
+/// take, and passes on behind an `unheld` line that states the unwound submit. No trip record stands, no
+/// park is called and the record does not latch: held there, the hold would stand at the second suffix
+/// block behind a fill, which its state does not name. The control: with the first payload write's
+/// submit returned, the write of the delta region's first unit is held.
+#[test]
+fn a_write_s_submit_that_unwinds_behind_the_driver_s_acceptance_voids_the_arming() {
+    let arena = arena();
+    let buffers: Vec<_> = (0..4)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = |at: usize| buffers[at].range(UNIT as u32).unwrap();
+    for unwinds in [true, false] {
+        let submits = Rc::new(Cell::new(unwinds));
+        let arms = Rc::clone(&submits);
+        let inner = |disk: SimDisk| Unwinding {
+            disk,
+            armed: Rc::default(),
+            submits: arms,
+        };
+        let mut case = holding_over(Instant::SuffixWrite, inner, |device| device.tick(64));
+        let fill = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+            unsafe { case.held.submit_write(token(1), units(32, 1), memory(0)) }
+        }));
+        let handed = fill
+            .as_ref()
+            .map_err(|unwound| unwound.downcast_ref::<&str>());
+        let expected = if unwinds {
+            Err(Some(&ACCEPTED))
+        } else {
+            Ok(&Ok(()))
+        };
+        assert_eq!(handed, expected, "the driver's own unwind, or its answer");
+        assert!(!submits.get(), "the driver's submit ran");
+        assert_eq!(
+            case.picked(),
+            [1],
+            "the device took the first payload write"
+        );
+        // SAFETY: as above.
+        let first = unsafe { case.held.submit_write(token(2), units(21, 1), memory(1)) };
+        if !unwinds {
+            assert!(
+                first.is_err(),
+                "the first suffix block behind the fill is held"
+            );
+            assert_eq!(case.trip().map(|trip| trip.start), Some(21 * UNIT));
+            assert_eq!(case.stands(), (true, true, 1));
+            case.stopped();
+            continue;
+        }
+        assert_eq!(
+            first,
+            Ok(()),
+            "the hold's count lacks the write that unwound"
+        );
+        // SAFETY: as above.
+        let second = unsafe { case.held.submit_write(token(3), units(44, 1), memory(2)) };
+        assert_eq!(second, Ok(()), "a payload write the driver takes");
+        // SAFETY: as above.
+        let named = unsafe { case.held.submit_write(token(4), units(22, 1), memory(3)) };
+        assert_eq!(
+            named,
+            Ok(()),
+            "the write the void arming would take passes on"
+        );
+        let mut picked = case.picked();
+        picked.sort_unstable();
+        assert_eq!(picked, [2, 3, 4], "each later write completes");
+        let lines = case.lines();
+        let unheld = stated(&lines, "unheld");
+        let why = unheld.first().and_then(|line| line["why"].as_str());
+        let unwound = "the submit of an earlier write unwound, and the driver may hold that write";
+        assert_eq!(why, Some(unwound), "{lines:?}");
+        let completed = stated(&lines, "completed").len();
+        assert_eq!(completed, 4, "each write's completion is stated: {lines:?}");
+        assert_eq!((case.trip(), case.stands()), (None, (false, false, 0)));
+        case.stopped();
+    }
+}
+
+/// The read at the hold goes out under the held write's token. Where the write's submit unwinds with that
+/// read outstanding, at a pick ahead of the read's completion, at a pick behind that completion's push or
+/// in the turn between two looks, the completion stays the wrapper's own: a later pick hands nothing on
+/// under the token, the device took no write and the record states none. A proven stop ends the read as
+/// well, and behind either the wrapper gives its driver up.
+#[test]
+fn the_read_at_the_hold_that_an_unwind_left_is_never_handed_on_as_the_write_s() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum At {
+        Pick,
+        Pushed,
+        Turn,
+        Stop,
+    }
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    for at in [At::Pick, At::Pushed, At::Turn, At::Stop] {
+        let armed = Rc::new(Cell::new(false));
+        let (arms, turned) = (Rc::clone(&armed), Cell::new(false));
+        let inner = |disk: SimDisk| Unwinding {
+            disk,
+            armed,
+            submits: Rc::default(),
+        };
+        let turn = move |device: &SimControl| {
+            device.tick(64);
+            match at {
+                // The device answered the read: the next pick pushes its completion and unwinds.
+                At::Pushed => arms.set(true),
+                At::Turn if !turned.replace(true) => panic!("a turn that unwinds"),
+                _ => {}
+            }
+        };
+        let mut case = holding_over(Instant::SegmentLanded, inner, turn);
+        if matches!(at, At::Pick | At::Stop) {
+            case.control.unwind_after(0, Some(Unwind::Pick));
+        }
+        let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+            unsafe { case.held.submit_write(token(1), units(40, 1), memory) }
+        }));
+        assert!(submitted.is_err(), "{at:?}: the submit unwinds");
+        assert!(case.writes.borrow().latched(), "{at:?}");
+        if at != At::Stop {
+            // The device completes the read, and the caller picks, twice.
+            let handed = [case.picked(), case.picked()].concat();
+            assert_eq!(handed, [0_u64; 0], "{at:?}: the read's completion");
+        }
+        let took = case.control.accepted(Operation::Write);
+        assert_eq!(took, 0, "{at:?}: the device took no write");
+        let lines = case.lines();
+        let lined = ["write", "completed", "held"].map(|member| stated(&lines, member).len());
+        assert_eq!(lined, [0, 0, 0], "{at:?}: {lines:?}");
+        case.stopped();
+        // Behind the read's picked completion and the stop the wrapper owes nothing.
+        let _driver = case.held.into_inner();
+    }
+}
+
+/// The read at the hold fills the held write's own buffer, and the wrapper keeps the write's bytes until
+/// that read has ended. Where the write's submit unwinds behind the read's transfer, the buffer holds what
+/// the range held. The write's bytes stand in it again once a later pick has taken the read's completion,
+/// and once the driver's stop is proven with that completion unpicked.
+#[test]
+fn the_write_s_bytes_stand_in_its_buffer_again_once_an_unwound_read_at_the_hold_has_ended() {
+    let arena = arena();
+    let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    for picks in [true, false] {
+        buffer.bytes_mut()[..IO_UNIT].fill(0xa5);
+        let memory = buffer.range(UNIT as u32).unwrap();
+        let turned = Cell::new(false);
+        // The first turn lets the device run the read, which fills the buffer, and unwinds.
+        let turn = move |device: &SimControl| {
+            device.tick(64);
+            if !turned.replace(true) {
+                panic!("a turn that unwinds");
+            }
+        };
+        let mut case = holding_over(Instant::SegmentLanded, |disk| disk, turn);
+        let at = 40 * IO_UNIT;
+        case.control.shared_media().borrow_mut()[at..at + IO_UNIT].fill(0x11);
+        let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves; its bytes are read again only behind the read's picked completion or that stop.
+            unsafe { case.held.submit_write(token(1), units(40, 1), memory) }
+        }));
+        assert!(submitted.is_err(), "picks {picks}: the submit unwinds");
+        match picks {
+            true => assert_eq!(case.picked(), [0_u64; 0], "the read's completion"),
+            false => case.stopped(),
+        }
+        let lent = buffer.bytes()[..IO_UNIT].iter().all(|byte| *byte == 0xa5);
+        assert!(lent, "picks {picks}: the write's bytes stand in its buffer");
+        let media = case.control.shared_media();
+        let old = media.borrow()[at..at + IO_UNIT]
+            .iter()
+            .all(|byte| *byte == 0x11);
+        assert!(old, "picks {picks}: the range holds what it held");
+        if picks {
+            case.stopped();
+        }
+    }
+}
+
+/// A trip record whose publish fails has no park behind it, and none is left at its name. The cell's
+/// publish renames ahead of its directory sync: where that sync fails the record stands whole behind the
+/// rename, and the wrapper cuts it to no byte and removes its name. Where the removal's own directory
+/// sync fails as well, what stands at the name, if anything stands, is no trip record. In both rows the
+/// hold's line stands, the record is latched and no park is called.
+#[test]
+fn a_trip_record_whose_publish_failed_behind_its_rename_does_not_stand() {
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let eio = Scripted::Errno(libc::EIO);
+    for removal_fails in [false, true] {
+        let mut case = holding(Instant::ActivationWrite);
+        let syncs = 1 + usize::from(removal_fails);
+        // The script stands only behind the record's creation, so its steps are the trip record's.
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(RecordStep::DirectorySync, eio); syncs],
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+        let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+        let reached = SCRIPT.take().expect("the script this case set").reached;
+        assert!(kept.is_err(), "the write is kept behind the hold's line");
+        let at = |step: (RecordStep, Option<Scripted>)| reached.iter().position(|met| *met == step);
+        let (renamed, failed) = (
+            at((RecordStep::Rename, None)),
+            at((RecordStep::DirectorySync, Some(eio))),
+        );
+        assert!(
+            renamed.is_some() && renamed < failed,
+            "premise: the directory sync fails behind the rename: {reached:?}"
+        );
+        let stands = super::hold::Trip::standing(case.scratch.path());
+        assert!(!matches!(stands, Ok(Some(_))), "{stands:?}");
+        if !removal_fails {
+            assert_eq!(stands, Ok(None), "the record's name is removed");
+        }
+        let stood = {
+            let record = case.writes.borrow();
+            (record.latched(), record.parked(), case.parks.get())
+        };
+        assert_eq!(stood, (true, false, 0), "removal fails {removal_fails}");
+        let lines = case.lines();
+        let last = lines.last().and_then(|line| line.get("held"));
+        assert!(last.is_some(), "the hold's line stands: {lines:?}");
+        case.stopped();
+    }
+}
+
+/// The name of the case that runs a hold in a child of its own, whose error stream holds the owner's
+/// lines.
+const STRANDED_CASE: &str = "storage::device::spdk::hardware_tests::gated::hold_tests::\
+                             a_trip_record_not_proven_gone_behind_a_failed_publish_is_named_for_removal";
+
+/// Behind a publish of the trip record that failed behind its rename, the wrapper cuts the entry at the
+/// record's name to no byte and removes the name, and either step can fail. The publish of each row
+/// fails at its directory's sync, with the record renamed into place, and the cleanup answers whether
+/// the entry is proven gone. Where the entry gained a second name behind the rename, so that the cut
+/// refuses it, and the removal fails at its unlink, the answer is no and the whole record stands at its
+/// name. Where the cut succeeds and the removal fails, the answer is no and the entry stands with no
+/// byte, which is no trip record: without the cut the whole record would stand there too. Where both
+/// succeed the answer is yes and the name is gone.
+///
+/// A hold of the wrapper then meets the first row in a child of the case, whose error stream holds the
+/// owner's lines: the hold's line stands, the record is latched, no park is called, the whole trip
+/// record stands at its name, and the owner says once, by the record's name, that it must be removed
+/// ahead of the next start.
+#[test]
+fn a_trip_record_not_proven_gone_behind_a_failed_publish_is_named_for_removal() {
+    use super::super::cell::state;
+    let eio = Scripted::Errno(libc::EIO);
+    // The script of one row: the publish fails at its directory's sync, where the entry gains a second
+    // name in a linked row, and the removal fails at its unlink in a row that leaves the entry.
+    let scripted = |dir: &Path, linked: bool, left: bool| {
+        let (entry, other) = (dir.join(TRIP), dir.join("kept-by-another-name"));
+        let mut outcomes = vec![(RecordStep::DirectorySync, eio)];
+        outcomes.extend(left.then_some((RecordStep::Unlink, eio)));
+        let mut link = linked;
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == RecordStep::DirectorySync && std::mem::take(&mut link) {
+                    std::fs::hard_link(&entry, &other).unwrap();
+                }
+            }),
+        }));
+    };
+    let behind_rename = |reached: &[(RecordStep, Option<Scripted>)]| {
+        let at = |step: (RecordStep, Option<Scripted>)| reached.iter().position(|met| *met == step);
+        let renamed = at((RecordStep::Rename, None));
+        renamed.is_some() && renamed < at((RecordStep::DirectorySync, Some(eio)))
+    };
+    if crate::exact_child::is_child(STRANDED_CASE) {
+        let arena = arena();
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        let memory = buffer.range(UNIT as u32).unwrap();
+        let mut case = holding(Instant::ActivationWrite);
+        scripted(case.scratch.path(), true, true);
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the case proves.
+        let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+        let reached = SCRIPT.take().expect("the script this case set").reached;
+        assert!(kept.is_err(), "the write is kept behind the hold's line");
+        assert!(behind_rename(&reached), "premise: {reached:?}");
+        let stands = Trip::standing(case.scratch.path());
+        assert!(
+            matches!(stands, Ok(Some(_))),
+            "the whole record: {stands:?}"
+        );
+        assert_eq!(case.stands(), (true, false, 0), "latched, and no park");
+        let lines = case.lines();
+        let last = lines.last().and_then(|line| line.get("held"));
+        assert!(last.is_some(), "the hold's line stands: {lines:?}");
+        case.stopped();
+        return;
+    }
+    let line = b"the line of a trip record\n";
+    let rows = [
+        ("neither cut nor removed", true, true, Some(&line[..])),
+        ("cut and not removed", false, true, Some(&b""[..])),
+        ("cut and removed", false, false, None),
+    ];
+    for (what, linked, left, stands) in rows {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        scripted(dir, linked, left);
+        let failed = state::publish(dir, TRIP, line).expect_err("the publish fails");
+        let gone = super::hold::unpublished(dir, &failed);
+        let reached = SCRIPT.take().expect("the script this row set").reached;
+        assert!(behind_rename(&reached), "premise, {what}: {reached:?}");
+        assert_eq!(gone, !left, "{what}: whether the entry is proven gone");
+        let entry = std::fs::read(dir.join(TRIP)).ok();
+        assert_eq!(entry.as_deref(), stands, "{what}: what stands at the name");
+    }
+    let child = crate::exact_child::ExactChild::spawn(STRANDED_CASE, &[]).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    let (outcome, stderr) = child.finish_observed(deadline);
+    let completed = matches!(outcome, crate::exact_child::Outcome::Completed { .. });
+    assert!(completed, "{outcome:?}: {stderr:?}");
+    let named: Vec<&String> = (stderr.iter())
+        .filter(|line| line.contains(STRANDED))
+        .collect();
+    let [said] = named.as_slice() else {
+        panic!("the owner names the record for removal once: {stderr:?}");
+    };
+    assert!(
+        said.starts_with("cell: cell-trip did not publish: "),
+        "{said}"
+    );
+    let remove = "remove cell-trip from the state directory ahead of the next start";
+    assert!(said.ends_with(remove), "{said}");
+    let steps = "the cut of the entry at the record's name gave Err(InvalidInput) and the removal of \
+                 the name Err(";
+    assert!(stderr.iter().any(|line| line.contains(steps)), "{stderr:?}");
+}
+
+/// The hold's regions are the tenure's. The gated owner tells its adapter the layout of the volume record
+/// its sizing read, ahead of the tenure's first driver. A tenure whose record was armed by another layout
+/// holds nothing: the write its instant names passes on behind an `unheld` line that says so, the tenure
+/// opens and stops clean, the record does not latch and no trip record stands. Armed by the layout the
+/// sizing read, the same tenure is held at that write.
+#[test]
+fn a_tenure_whose_hold_was_armed_by_another_layout_than_its_own_holds_nothing() {
+    use crate::failover::records::{ACTIVATION_UNIT, Layout};
+    let sized = super::sizing::sized(&shape(), Run::of(1).pattern, &super::owner::BOUNDS);
+    let sized = sized.expect("the cases' shape sizes").layout;
+    let longer = Layout {
+        units: sized.units + 8,
+        ..sized
+    };
+    for (armed_by, void) in [(longer, true), (sized, false)] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let devices: Rc<RefCell<Vec<SimControl>>> = Rc::default();
+        let attached = Rc::clone(&devices);
+        rig.watch = Some(Box::new(move |control| {
+            attached.borrow_mut().extend(control.cloned());
+        }));
+        let begun = Header {
+            instant: Instant::ActivationWrite,
+            ..header()
+        };
+        let mut writes = Writes::begin(&setup.state, &begun).unwrap();
+        let parks = Rc::new(Cell::new(0_u32));
+        let parked = Rc::clone(&parks);
+        let park = Box::new(move || parked.set(parked.get() + 1));
+        let hold = writes.arm(&armed_by, park).expect("a record's hold");
+        hold.turn = Box::new(move || {
+            (devices.borrow().iter()).for_each(|device| device.tick(u32::MAX));
+        });
+        let mut recording = Recording::new(Doubled::new(), writes);
+        let tenured = tenured_by(&mut rig, &mut recording, &setup, Run::of(1));
+        let lines = lines_behind(&setup.state);
+        let trip = super::hold::Trip::standing(&setup.state).expect("the trip record's name reads");
+        let held = trip.map(|trip| trip.start);
+        if !void {
+            assert_eq!(held, Some(ACTIVATION_UNIT * UNIT), "{tenured:?}");
+            assert_eq!(parks.get(), 1, "armed by the tenure's layout: {tenured:?}");
+            continue;
+        }
+        assert_eq!((held, parks.get()), (None, 0), "{lines:?}");
+        assert_eq!(
+            (tenured.open, &tenured.stopped),
+            (Opened::Cold, &Stopped::Clean),
+            "{tenured:?}"
+        );
+        assert!(!recording.latched());
+        let unheld = stated(&lines, "unheld");
+        let told = unheld.first().map(|line| (&line["start"], &line["why"]));
+        let at = json!(ACTIVATION_UNIT * UNIT);
+        let why = json!("the volume record's layout is not the layout the hold was armed by");
+        assert_eq!(told, Some((&at, &why)), "{lines:?}");
+        assert!(stated(&lines, "held").is_empty(), "{lines:?}");
+    }
+}
+
+/// Why the regions must be the tenure's: over a volume record of a longer prefix, a write into the delta
+/// region past the sized prefix reads as a payload write. Under `header-write` the first suffix block
+/// behind a fill's payload write starts below that write, and a hold armed by the sized layout would take
+/// it as the fill's header. Told the longer layout, the record's hold is void and the block passes on
+/// behind an `unheld` line; told the layout it was armed by, it holds the write that starts below the
+/// fill's last one.
+#[test]
+fn a_record_told_another_layout_than_its_hold_s_takes_no_write_into_the_longer_prefix() {
+    let longer = crate::failover::records::Layout {
+        units: 48,
+        ..LAYOUT
+    };
+    let arena = arena();
+    let buffers: Vec<_> = (0..2)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = |at: usize| buffers[at].range(UNIT as u32).unwrap();
+    for (told, void) in [(longer, true), (LAYOUT, false)] {
+        let mut case = holding(Instant::HeaderWrite);
+        case.writes.borrow_mut().laid(&told);
+        // A payload write under either layout, then a write at unit 36: the payload by the sized layout,
+        // the delta region by the longer one.
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+        unsafe { case.held.submit_write(token(1), units(52, 1), memory(0)) }.unwrap();
+        assert_eq!(case.picked(), [1], "void {void}");
+        // SAFETY: as above.
+        let below = unsafe { case.held.submit_write(token(2), units(36, 1), memory(1)) };
+        assert_eq!(below.is_ok(), void, "void {void}: the write passes on");
+        let held = case.trip().map(|trip| trip.start);
+        let lines = case.lines();
+        let ended = (stated(&lines, "unheld").len(), case.parks.get());
+        match void {
+            true => assert_eq!((held, ended), (None, (1, 0)), "{lines:?}"),
+            false => assert_eq!((held, ended), (Some(36 * UNIT), (0, 1)), "{lines:?}"),
+        }
+        case.stopped();
+    }
+}
+
+/// A volume record's layout is stored text, and the wrapper multiplies it into byte offsets only where
+/// each edge is a byte an offset can state. Told a layout of 2^52 units, whose payload would begin at
+/// byte 2^64, the record's hold is void and nothing unwinds: the write its instant names passes on
+/// behind an `unheld` line that says the layout is not the one the hold was armed by, no trip record
+/// stands and no park is called. A record armed by such a layout arms nothing, and the call spends the
+/// record's one arming.
+#[test]
+fn a_stored_layout_whose_regions_are_no_bytes_of_a_device_voids_the_arming_and_arms_nothing() {
+    let vast = crate::failover::records::Layout {
+        units: 1 << 52,
+        ..LAYOUT
+    };
+    assert_eq!({ vast.units }.checked_mul(UNIT), None, "the premise");
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let mut case = holding(Instant::SegmentWrite);
+    case.writes.borrow_mut().laid(&vast);
+    // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the case proves.
+    let passed = unsafe { case.held.submit_write(token(1), units(40, 1), memory) };
+    assert_eq!(passed, Ok(()), "the write the hold would take passes on");
+    assert_eq!(case.picked(), [1]);
+    let lines = case.lines();
+    let unheld = stated(&lines, "unheld");
+    let why = unheld.first().and_then(|line| line["why"].as_str());
+    let other = "the volume record's layout is not the layout the hold was armed by";
+    assert_eq!(why, Some(other), "{lines:?}");
+    assert_eq!((case.trip(), case.stands()), (None, (false, false, 0)));
+    case.stopped();
+    let scratch = Scratch::new();
+    let mut writes = Writes::begin(scratch.path(), &header()).unwrap();
+    let armed = writes.arm(&vast, Box::new(|| {})).is_some();
+    assert!(!armed, "a layout of no regions arms no hold");
+    let again = writes.arm(&LAYOUT, Box::new(|| {})).is_some();
+    assert!(!again, "the record's one arming is spent");
+}
+
+/// A trip record's line is taken only where its range is one a device command names, in the shape of its
+/// state's write, with one digest for each piece and the `kept` of its instant. Each row states one other
+/// thing than a hold's record and is no trip record; beside a writes record of its tenure, the admission
+/// of a start and of an owner refuses it.
+#[test]
+fn a_trip_record_of_no_device_range_or_of_another_shape_than_its_state_s_is_none() {
+    let digest = sha256_of(b"a piece");
+    let stated = |instant: Instant, start: u64, len: u64| Trip {
+        of: Header {
+            instant,
+            ..header()
+        },
+        kept: instant.keeps(),
+        start,
+        len: len as u32,
+        old: vec![digest.clone(); (len as usize).div_ceil(PIECE)],
+        new: vec![digest.clone(); (len as usize).div_ceil(PIECE)],
+    };
+    let whole = stated(Instant::ActivationWrite, 8 * UNIT, UNIT);
+    assert_eq!(Trip::parse(&whole.line()), Some(whole.clone()));
+    let segment = |start: u64, len: u64| stated(Instant::SegmentWrite, start, len);
+    let rows = [
+        ("a start off a unit", segment(40 * UNIT + 512, UNIT)),
+        ("a length off a sector", segment(40 * UNIT, 100)),
+        ("a length of no byte", segment(40 * UNIT, 0)),
+        (
+            "an end past the last byte",
+            segment(u64::MAX - UNIT + 1, 2 * UNIT),
+        ),
+        (
+            "no digest of what the range held",
+            Trip {
+                old: Vec::new(),
+                ..whole.clone()
+            },
+        ),
+        (
+            "a digest more of the write's bytes",
+            Trip {
+                new: vec![digest.clone(); 2],
+                ..whole.clone()
+            },
+        ),
+        (
+            "a landed write under a state that keeps its write",
+            Trip {
+                kept: false,
+                ..whole.clone()
+            },
+        ),
+        (
+            "an activation record at another unit",
+            stated(Instant::ActivationWrite, 9 * UNIT, UNIT),
+        ),
+        (
+            "an activation record of two units",
+            stated(Instant::ActivationWrite, 8 * UNIT, 2 * UNIT),
+        ),
+        (
+            "a suffix block of two units",
+            stated(Instant::SuffixLanded, 22 * UNIT, 2 * UNIT),
+        ),
+        (
+            "a root slot's write past the root area",
+            stated(Instant::RootSlotWrite, 7 * UNIT, 2 * UNIT),
+        ),
+        (
+            "a root slot's block at another byte than 0 or its own length",
+            stated(Instant::RootSlotLanded, 4 * UNIT, UNIT),
+        ),
+        (
+            "a root slot's block of more than the widest root unit",
+            stated(Instant::RootSlotWrite, 0, 5 * UNIT),
+        ),
+        (
+            "a suffix block inside the root area",
+            stated(Instant::SuffixWrite, 2 * UNIT, UNIT),
+        ),
+        (
+            "a landed suffix block inside the root area",
+            stated(Instant::SuffixLanded, 7 * UNIT, UNIT),
+        ),
+        (
+            "a landed suffix block at the activation record's unit",
+            stated(Instant::SuffixLanded, 8 * UNIT, UNIT),
+        ),
+        (
+            "a segment inside the root area",
+            stated(Instant::SegmentWrite, 2 * UNIT, 4 * UNIT),
+        ),
+        (
+            "a landed segment inside the root area",
+            stated(Instant::SegmentLanded, 4 * UNIT, UNIT),
+        ),
+        (
+            "a landed segment at the activation record's unit",
+            stated(Instant::SegmentLanded, 8 * UNIT, UNIT),
+        ),
+        (
+            "a header inside the root area",
+            stated(Instant::HeaderWrite, 0, UNIT),
+        ),
+        (
+            "a landed header that starts in the root area",
+            stated(Instant::HeaderLanded, 7 * UNIT, 4 * UNIT),
+        ),
+    ];
+    // The shapes the rows stand beside: each state's write at a place the state's name admits.
+    let shaped = [
+        stated(Instant::RootSlotWrite, 0, UNIT),
+        stated(Instant::RootSlotLanded, UNIT, UNIT),
+        stated(Instant::RootSlotLanded, 4 * UNIT, 4 * UNIT),
+        stated(Instant::SuffixLanded, 9 * UNIT, UNIT),
+        stated(Instant::SegmentLanded, 9 * UNIT, 4 * UNIT),
+        stated(Instant::HeaderWrite, 9 * UNIT, UNIT),
+    ];
+    for trip in shaped {
+        assert_eq!(Trip::parse(&trip.line()), Some(trip.clone()), "{trip:?}");
+    }
+    for (what, trip) in rows {
+        let line = trip.line();
+        assert_eq!(Trip::parse(&line), None, "{what}");
+        let scratch = Scratch::new();
+        drop(Writes::begin(scratch.path(), &trip.of).unwrap());
+        std::fs::write(scratch.path().join(TRIP), &line).unwrap();
+        let (instant, tenure) = (Some(trip.of.instant), (trip.of.run.as_str(), trip.of.cycle));
+        let armed = super::hold::armed(instant, scratch.path(), tenure);
+        assert!(armed.is_err(), "{what}: {armed:?}");
+    }
+    // The control of the admission's rows: the hold's own record beside its tenure's writes record.
+    let scratch = Scratch::new();
+    drop(Writes::begin(scratch.path(), &whole.of).unwrap());
+    std::fs::write(scratch.path().join(TRIP), whole.line()).unwrap();
+    let tenure = (whole.of.run.as_str(), whole.of.cycle);
+    let later = super::hold::armed(Some(whole.of.instant), scratch.path(), tenure);
+    let first = super::hold::Armed::Later(whole.of.instant, whole.of.ordinal);
+    assert_eq!(later, Ok(first));
+}
+
+/// The hold takes a write only in the shape of its state's. Under `activation-write` a write of two units
+/// at the activation record's unit and a write of one sector there pass on, and the write of one unit is
+/// held. Under `suffix-write` a write of two units inside the delta region behind a fill passes on, and
+/// the block of one unit behind it is held.
+#[test]
+fn a_write_of_another_shape_than_its_state_s_passes_on_ahead_of_the_hold() {
+    let arena = arena();
+    let buffers: Vec<_> = (0..3)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = |at: usize, len: u64| buffers[at].range(len as u32).unwrap();
+    {
+        let mut case = holding(Instant::ActivationWrite);
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+        let wide = unsafe {
+            case.held
+                .submit_write(token(1), units(8, 2), memory(0, 2 * UNIT))
+        };
+        assert_eq!(wide, Ok(()), "two units at the activation record's unit");
+        let sector = DeviceRange::new(8 * UNIT, 512).unwrap();
+        // SAFETY: as above.
+        let narrow = unsafe { case.held.submit_write(token(2), sector, memory(1, 512)) };
+        assert_eq!(narrow, Ok(()), "one sector at the activation record's unit");
+        assert_eq!(case.picked(), [1, 2]);
+        assert_eq!(case.trip(), None, "no hold at a write of another shape");
+        // SAFETY: as above.
+        let kept = unsafe {
+            case.held
+                .submit_write(token(3), units(8, 1), memory(2, UNIT))
+        };
+        assert!(kept.is_err(), "the activation record's write is kept");
+        let held = case.trip().map(|trip| (trip.start, trip.len));
+        assert_eq!(held, Some((8 * UNIT, UNIT as u32)));
+        case.stopped();
+    }
+    let mut case = holding(Instant::SuffixWrite);
+    // SAFETY: as above.
+    unsafe {
+        case.held
+            .submit_write(token(1), units(40, 1), memory(0, UNIT))
+    }
+    .unwrap();
+    // SAFETY: as above.
+    let wide = unsafe {
+        case.held
+            .submit_write(token(2), units(22, 2), memory(1, 2 * UNIT))
+    };
+    assert_eq!(wide, Ok(()), "two units inside the delta region");
+    assert_eq!(case.picked(), [1, 2]);
+    assert_eq!(case.trip(), None, "no hold at a write of another shape");
+    // SAFETY: as above.
+    let kept = unsafe {
+        case.held
+            .submit_write(token(3), units(24, 1), memory(2, UNIT))
+    };
+    assert!(kept.is_err(), "the suffix block is kept");
+    let held = case.trip().map(|trip| (trip.start, trip.len));
+    assert_eq!(held, Some((24 * UNIT, UNIT as u32)));
+    case.stopped();
+}
+
+/// A write that starts in the root area and crosses its end is no root slot's write, and leaves the
+/// first slot's write still to come. Ahead of the slots the tenure writes two units at unit 7, the root
+/// area's last unit and the activation record's. Under `root-slot-write` the write of the first slot's
+/// block, at byte 0, is then held: counted as the tenure's first root write, the crossing write would
+/// leave the state with no write to hold. Under `root-slot-landed` the first slot's block passes on and
+/// the other slot's, one block behind it, is held: counted, the crossing write would have the first
+/// slot's block held as the other slot's.
+#[test]
+fn a_write_across_the_root_area_s_end_is_no_slot_s_write_and_leaves_the_first_slot_to_come() {
+    let arena = arena();
+    let buffers: Vec<_> = (0..3)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = |at: usize, count: u32| buffers[at].range(count * UNIT as u32).unwrap();
+    for instant in [Instant::RootSlotWrite, Instant::RootSlotLanded] {
+        let name = instant.name();
+        let mut case = holding(instant);
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+        let across = unsafe { case.held.submit_write(token(1), units(7, 2), memory(0, 2)) };
+        assert_eq!(across, Ok(()), "{name}: the write across the area's end");
+        assert_eq!(case.picked(), [1], "{name}");
+        assert_eq!(case.trip(), None, "{name}: no hold at the crossing write");
+        // SAFETY: as above.
+        let first = unsafe { case.held.submit_write(token(2), units(0, 1), memory(1, 1)) };
+        if instant.keeps() {
+            assert!(first.is_err(), "{name}: the first slot's block is kept");
+            let held = case.trip().map(|trip| (trip.start, trip.kept));
+            assert_eq!(held, Some((0, true)), "{name}");
+            case.stopped();
+            continue;
+        }
+        assert_eq!(first, Ok(()), "{name}: the first slot's block passes on");
+        assert_eq!(case.picked(), [2], "{name}");
+        assert_eq!(case.trip(), None, "{name}: no hold at the first slot");
+        // SAFETY: as above.
+        let other = unsafe { case.held.submit_write(token(3), units(1, 1), memory(2, 1)) };
+        assert_eq!(other, Ok(()), "{name}: the other slot's block passes on");
+        assert_eq!(case.picked(), [0_u64; 0], "{name}: its completion");
+        let held = case.trip().map(|trip| (trip.start, trip.kept));
+        assert_eq!(held, Some((UNIT, false)), "{name}");
+        case.stopped();
+    }
+}
+
+/// No hold stands whose trip record its readers could not read. With the record's bound below the trip
+/// record's line, which states the tenure and a digest more than a write's line, the arming ends behind
+/// the read at the hold: the write passes on behind its own line and its completion is handed on, the
+/// `unheld` line says why, and neither a hold's line nor a trip record stands.
+#[test]
+fn a_hold_whose_trip_record_would_pass_its_readers_bound_ends_the_arming() {
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    for instant in [Instant::SegmentWrite, Instant::SegmentLanded] {
+        let mut case = holding(instant);
+        case.writes.borrow_mut().within(300);
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, the write's completion is picked ahead of the next row's submit, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+        let passed = unsafe { case.held.submit_write(token(1), units(40, 1), memory) };
+        assert_eq!(passed, Ok(()), "{instant:?}: the write passes on");
+        assert_eq!(case.picked(), [1], "{instant:?}");
+        let lines = case.lines();
+        let unheld = stated(&lines, "unheld");
+        let why = unheld.first().and_then(|line| line["why"].as_str());
+        let over = "the hold's trip record would pass the bytes its readers take";
+        assert_eq!(why, Some(over), "{instant:?}: {lines:?}");
+        assert!(stated(&lines, "held").is_empty(), "{instant:?}: {lines:?}");
+        assert_eq!((case.trip(), case.parks.get()), (None, 0), "{instant:?}");
+        assert!(!case.writes.borrow().latched(), "{instant:?}");
+        case.stopped();
+    }
+}
+
+/// The end of an arming under a landed write's token has a line of its own. Where that line does not
+/// sync, here over a record that left its name, the record latches, and the read or the reservation
+/// command submitted under the token is refused ahead of the driver, which gets no call.
+#[test]
+fn a_command_under_a_landed_write_s_token_is_refused_where_the_arming_s_end_does_not_sync() {
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    for reserves in [false, true] {
+        let mut case = holding(Instant::SegmentLanded);
+        // The read at the hold is the wrapper's first submit and the held write its second, which
+        // unwinds ahead of the device.
+        case.control.unwind_after(1, Some(Unwind::Submit));
+        let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, queued no command of the write that unwound, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+            unsafe { case.held.submit_write(token(1), units(40, 1), memory) }
+        }));
+        assert!(submitted.is_err(), "the held write's submit unwinds");
+        assert!(!case.writes.borrow().latched(), "reserves {reserves}");
+        let dir = case.scratch.path();
+        std::fs::rename(dir.join(WRITES), dir.join("moved")).unwrap();
+        let calls = case.control.driver_calls();
+        let refused = match reserves {
+            // SAFETY: as above; a refusal ends the obligation at once.
+            false => unsafe { case.held.submit_read(token(1), units(44, 1), memory) },
+            true => {
+                let report = ReservationCommand::Report { not_before: 0 };
+                // SAFETY: as above.
+                unsafe { case.held.submit_reservation(token(1), report, memory) }
+            }
+        };
+        assert_eq!(refused, Err(GONE), "reserves {reserves}");
+        assert!(case.writes.borrow().latched(), "reserves {reserves}");
+        let reached = case.control.driver_calls() - calls;
+        assert_eq!(reached, 0, "reserves {reserves}: no call of the driver");
+        case.stopped();
+    }
+}
+
+/// The command's own arming, as the owner's tenure runs it: `holding` arms a record the tenure begins by
+/// the layout the owner sizes for its shape and pattern, and passes every other arming on as it is. A
+/// write on each side of the sized layout's payload edge shows whose regions the hold has: under
+/// `segment-write`, with the driver refusing the read at the hold, the write of the last unit below the
+/// payload passes on with no line of an arming, and the write of the payload's first unit ends the arming
+/// behind an `unheld` line at its start. An arming of no record comes back as it went in, and over a
+/// pattern that does not size the record stays unarmed: the payload's first write passes on with no line.
+#[test]
+fn the_command_arms_a_begun_record_by_the_layout_the_owner_sizes() {
+    use super::hold::Arming;
+    use super::sizing::{self, Pattern};
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: Some(7),
+    };
+    let sizes = Run::of(1).pattern;
+    let unfit = Pattern {
+        fills: u64::MAX,
+        invalidations: 1,
+    };
+    assert!(sizing::sized(&shape(), unfit, &super::owner::BOUNDS).is_err());
+    let edge = sizing::sized(&shape(), sizes, &super::owner::BOUNDS);
+    let edge = edge.expect("the cases' shape sizes").layout.units;
+    let unparked = || -> Box<dyn FnMut()> { Box::new(|| panic!("no hold stands")) };
+    let plain = super::commands::holding(Arming::Plain, &shape(), sizes, unparked());
+    assert!(matches!(plain, Arming::Plain), "an arming of no record");
+    let arena = arena();
+    let buffers: Vec<_> = (0..2)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = |at: usize| buffers[at].range(UNIT as u32).unwrap();
+    for (pattern, armed) in [(sizes, true), (unfit, false)] {
+        let scratch = Scratch::new();
+        let begun = Header {
+            instant: Instant::SegmentWrite,
+            ..header()
+        };
+        let writes = Writes::begin(scratch.path(), &begun).unwrap();
+        let arming = Arming::Recorded(writes);
+        let arming = super::commands::holding(arming, &shape(), pattern, unparked());
+        let Arming::Recorded(writes) = arming else {
+            panic!("a record's arming comes back as one");
+        };
+        let (disk, control) = attached(config_for(29));
+        let mut held = HoldAt::new(disk, Rc::new(RefCell::new(writes)));
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+        unsafe { held.submit_write(token(1), units(edge - 1, 1), memory(0)) }.unwrap();
+        // The driver refuses its next submit: the read at the hold where a hold is armed, else the write.
+        control.refuse_next(full);
+        // SAFETY: as above.
+        let named = unsafe { held.submit_write(token(2), units(edge, 1), memory(1)) };
+        assert_eq!(
+            named.is_ok(),
+            armed,
+            "armed {armed}: the read is what is refused"
+        );
+        let lines = lines_behind(scratch.path());
+        let unheld: Vec<Option<u64>> = (stated(&lines, "unheld").iter())
+            .map(|line| line["start"].as_u64())
+            .collect();
+        let ended = if armed {
+            vec![Some(edge * UNIT)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(unheld, ended, "armed {armed}: {lines:?}");
+        control.set_quiesce(QuiesceMode::Reset);
+        assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+    }
+}
+
+/// The lines a hold leaves replay only as the wrapper writes them. Each row alters one member of a
+/// hold's line or of the line of an arming's end in a record the wrapper wrote, and the record no longer
+/// replays: a status beside a kept write, a kept write stated as a landed one, a landed write with no
+/// status or with one that states no whole transfer, a range of no byte, a member more, and for the
+/// arming's end an instant that names no state and a reason that is no text.
+#[test]
+fn a_hold_s_line_that_is_not_the_wrapper_s_does_not_replay() {
+    type Alter = fn(&mut Value);
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: Some(7),
+    };
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    // The record of a kept hold, of a landed one, and of an arming that ended at a refused read.
+    let written = |instant: Instant, refused: bool| {
+        let mut case = holding(instant);
+        if refused {
+            case.control.refuse_next(full);
+        }
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the record's case proves.
+        let _ = unsafe { case.held.submit_write(token(1), units(40, 1), memory) };
+        let _ = case.picked();
+        let text = std::fs::read_to_string(case.scratch.path().join(WRITES)).unwrap();
+        case.stopped();
+        text
+    };
+    let kept = written(Instant::SegmentWrite, false);
+    let landed = written(Instant::SegmentLanded, false);
+    let ended = written(Instant::SegmentLanded, true);
+    let rows: [(&str, &str, &str, Alter); 10] = [
+        ("a status beside a kept write", &kept, "held", |held| {
+            held["status"] = json!({ "kernel": 4096 });
+        }),
+        ("a kept write as a landed one", &kept, "held", |held| {
+            held["kept"] = json!(false);
+        }),
+        ("a kept write of no byte", &kept, "held", |held| {
+            held["len"] = json!(0);
+        }),
+        ("a member more", &kept, "held", |held| {
+            held["write"] = json!(0);
+        }),
+        ("a landed write with no status", &landed, "held", |held| {
+            held["status"] = Value::Null;
+        }),
+        ("a landed write's failed status", &landed, "held", |held| {
+            held["status"] = json!({ "kernel": -5 });
+        }),
+        (
+            "an end's instant that names no state",
+            &ended,
+            "unheld",
+            |ended| {
+                ended["instant"] = json!("segment");
+            },
+        ),
+        ("an end's range of no byte", &ended, "unheld", |ended| {
+            ended["len"] = json!(0);
+        }),
+        (
+            "an end's reason that is no text",
+            &ended,
+            "unheld",
+            |ended| {
+                ended["why"] = json!(7);
+            },
+        ),
+        ("an end's member more", &ended, "unheld", |ended| {
+            ended["write"] = json!(0);
+        }),
+    ];
+    for (what, record, member, alter) in rows {
+        let replayed = super::reading::replay(record.as_bytes());
+        assert!(
+            replayed.is_ok(),
+            "premise: the wrapper's own record replays"
+        );
+        let altered: String = (record.split_inclusive('\n'))
+            .map(|line| {
+                let stated: Option<Value> = serde_json::from_str(line.trim_end()).ok();
+                match stated.filter(|stated| stated.get(member).is_some()) {
+                    Some(mut stated) => {
+                        alter(&mut stated[member]);
+                        format!("{stated}\n")
+                    }
+                    None => line.to_owned(),
+                }
+            })
+            .collect();
+        assert_ne!(altered, record, "{what}: the record states the line");
+        let refused = super::reading::replay(altered.as_bytes());
+        assert!(refused.is_err(), "{what}");
+    }
+}
+
+/// The trip record states the two images of the held range: `old`, one digest for each piece of what the
+/// range held at the hold, as the read through the driver gave it, and `new`, one for each piece of the
+/// held write's own bytes. The write lends two pieces of bytes of its own over a range of two pieces of
+/// other bytes. For a state that keeps its write and for one that lands it, the published record's
+/// digests are those of the two images, piece for piece, the medium holds the old image behind the kept
+/// write and the new one behind the landed one, and the write's buffer holds what it lent.
+#[test]
+fn the_trip_record_states_what_the_range_held_and_the_write_s_own_bytes_piece_for_piece() {
+    let image = |first: u8| -> Vec<u8> { [[first; IO_UNIT], [first + 1; IO_UNIT]].concat() };
+    let digests = |image: &[u8]| -> Vec<String> { image.chunks(PIECE).map(sha256_of).collect() };
+    let (stood, lent) = (image(0x11), image(0xa5));
+    let arena = arena();
+    let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    for instant in [Instant::SegmentWrite, Instant::SegmentLanded] {
+        let name = instant.name();
+        buffer.bytes_mut()[..2 * IO_UNIT].copy_from_slice(&lent);
+        let memory = buffer.range(2 * UNIT as u32).unwrap();
+        let mut case = holding(instant);
+        let (media, at) = (case.control.shared_media(), 40 * IO_UNIT);
+        media.borrow_mut()[at..at + 2 * IO_UNIT].copy_from_slice(&stood);
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves; its bytes are read again only behind that stop.
+        let submitted = unsafe { case.held.submit_write(token(1), units(40, 2), memory) };
+        assert_eq!(submitted.is_err(), instant.keeps(), "{name}");
+        assert_eq!(
+            case.picked(),
+            [0_u64; 0],
+            "{name}: the held write's completion"
+        );
+        let trip = case.trip().expect("the hold's trip record");
+        let held = (trip.start, trip.len, trip.kept);
+        assert_eq!(
+            held,
+            (40 * UNIT, 2 * UNIT as u32, instant.keeps()),
+            "{name}"
+        );
+        assert_eq!(trip.old, digests(&stood), "{name}: what the range held");
+        assert_eq!(trip.new, digests(&lent), "{name}: the write's own bytes");
+        let behind = if instant.keeps() { &stood } else { &lent };
+        let holds = media.borrow()[at..at + 2 * IO_UNIT] == behind[..];
+        assert!(holds, "{name}: the medium behind the hold");
+        case.stopped();
+        let whole = buffer.bytes()[..2 * IO_UNIT] == lent[..];
+        assert!(whole, "{name}: the write's buffer holds what it lent");
+    }
 }
