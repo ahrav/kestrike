@@ -493,6 +493,64 @@ fn an_untyped_label_meets_the_name_rules_and_proves_no_main() {
 }
 
 #[test]
+fn a_symbol_table_that_links_no_string_table_or_ends_inside_a_row_ends_the_read() {
+    let entries = [("main", true), (PRODUCT, true)];
+    let header = |image: &[u8], index: usize, offset: usize| {
+        let shoff = u64::from_le_bytes(image[40..48].try_into().unwrap());
+        usize::try_from(shoff).unwrap() + 64 * index + offset
+    };
+    let mut linked = image(&entries);
+    let at = header(&linked, 2, 40);
+    linked[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
+    let headers = sections(&linked, &[183]).expect("the planted image has sections");
+    assert_eq!(
+        defined(&linked, &headers).err(),
+        Some("the symbol table names no string table".to_owned()),
+        "a link to the text section"
+    );
+    let mut cut = image(&entries);
+    let at = header(&cut, 2, 32);
+    let size = u64::from_le_bytes(cut[at..at + 8].try_into().unwrap());
+    cut[at..at + 8].copy_from_slice(&(size - 1).to_le_bytes());
+    let headers = sections(&cut, &[183]).expect("the planted image has sections");
+    assert_eq!(
+        defined(&cut, &headers).err(),
+        Some("the symbol table ends inside a row".to_owned()),
+        "a table one byte short of its last row"
+    );
+}
+
+#[test]
+fn a_function_row_in_a_section_that_holds_no_code_proves_no_main() {
+    for index in [2u16, 3] {
+        let entries = [("main", true), (PRODUCT, true)];
+        let mut placed = image(&entries);
+        patch(&mut placed, entries.len(), 0, 6, &index.to_le_bytes());
+        assert_eq!(
+            judged_image(&placed),
+            ["main: the table defines no function main".to_owned()],
+            "main in section {index}, the symbol or the string table"
+        );
+    }
+    let planted = [Planted::new("main", &[RET]), Planted::new(PRODUCT, &[RET])];
+    let data = elf(
+        &planted,
+        Shape {
+            flags: 0,
+            ..Shape::default()
+        },
+    );
+    assert_eq!(
+        judged_image(&data),
+        [
+            "main: the table defines no function main".to_owned(),
+            "kestrike: the table defines no function of the crate".to_owned()
+        ],
+        "functions in a section that is not executable"
+    );
+}
+
+#[test]
 fn an_undefined_row_whose_name_runs_past_its_table_ends_the_read() {
     let entries = [("main", true), (PRODUCT, true), ("bcmp", false)];
     let mut cut = image(&entries);

@@ -3,10 +3,11 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use crate::scan_barriers::{Header, SHT_SYMTAB, STT_FUNC};
+use crate::scan_barriers::{Header, SHF_EXECINSTR, SHT_PROGBITS, SHT_SYMTAB, STT_FUNC};
 
 const STT_NOTYPE: u8 = 0;
 const STT_GNU_IFUNC: u8 = 10;
+const SHT_STRTAB: u32 = 3;
 const SHN_LORESERVE: u16 = 0xFF00;
 const ROW: usize = 24;
 
@@ -42,15 +43,19 @@ pub(super) fn defined<'i>(image: &'i [u8], headers: &[Header]) -> Result<Vec<Row
     let [table] = tables[..] else {
         return Err(format!("{} symbol tables, not one", tables.len()));
     };
-    let Some(strings) = headers.get(table.link() as usize) else {
+    let strings = headers.get(table.link() as usize);
+    let Some(strings) = strings.filter(|strings| strings.kind() == SHT_STRTAB) else {
         return Err("the symbol table names no string table".to_owned());
     };
     let (Some(rows), Some(names)) = (span(image, table), span(image, strings)) else {
         return Err("the symbol or string table lies outside the file".to_owned());
     };
+    let (rows, []) = image[rows].as_chunks::<ROW>() else {
+        return Err("the symbol table ends inside a row".to_owned());
+    };
     let mut budget = image.len();
     let mut found = Vec::new();
-    for row in image[rows].as_chunks::<ROW>().0 {
+    for row in rows {
         let name = u32::from_le_bytes(row[..4].try_into().expect("four bytes"));
         let kind = row[4] & 0xF;
         let index = u16::from_le_bytes(row[6..8].try_into().expect("two bytes"));
@@ -72,13 +77,20 @@ pub(super) fn defined<'i>(image: &'i [u8], headers: &[Header]) -> Result<Vec<Row
         if index == 0 {
             continue;
         }
-        let name = String::from_utf8_lossy(&window[..length]);
-        let widened = name.len().saturating_sub(length);
+        let raw = &window[..length];
+        let widened: usize = (raw.utf8_chunks())
+            .filter(|chunk| !chunk.invalid().is_empty())
+            .map(|chunk| 3 - chunk.invalid().len())
+            .sum();
         budget = (budget.checked_sub(widened))
             .ok_or_else(|| "the function names hold more bytes than the file".to_owned())?;
+        let name = String::from_utf8_lossy(raw);
+        let code = (headers.get(usize::from(index))).is_some_and(|section| {
+            section.kind() == SHT_PROGBITS && section.flags() & SHF_EXECINSTR != 0
+        });
         found.push(Row {
             name,
-            placed: kind == STT_FUNC && index < SHN_LORESERVE && usize::from(index) < headers.len(),
+            placed: kind == STT_FUNC && index < SHN_LORESERVE && code,
         });
     }
     Ok(found)
