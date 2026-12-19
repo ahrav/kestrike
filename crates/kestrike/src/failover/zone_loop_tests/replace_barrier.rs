@@ -161,11 +161,14 @@ fn a_peer_binder_inside_the_flip_s_step_and_the_flip_never_both_commit() {
         );
         turns_to_flip(&mut cell, &lost);
         flipped_once(&cell, &lost);
-        let live = own_events(&record_of(&cell, lost.active), third);
-        let attached = live.iter().any(|(kind, _)| *kind == EventKind::Attach);
-        assert!(
-            !attached,
-            "{site}: the flip left the binder's entry live: {live:?}"
+        let closed = own_events(&record_of(&cell, lost.active), third);
+        assert_eq!(
+            closed,
+            [
+                (EventKind::Ended, Some(instance(third.get()))),
+                (EventKind::Detach, None)
+            ],
+            "{site}: the flip's mark closes the binder's entry"
         );
     }
 }
@@ -373,24 +376,130 @@ fn flip_to_refuses_a_witness_whose_shard_or_receipt_version_moved_with_no_write(
     }
 }
 
-/// A store that runs a peer's unchanged write-back of a shard record ahead of each write to that record, so the
+/// A store that runs a peer's unchanged write-back of the record at `moved` ahead of each write to `at`, so that
 /// record's version moves and its value stands.
-struct MovedShard(Shared);
+struct Moved {
+    store: Shared,
+    at: Key,
+    moved: Key,
+}
 
-impl Store for MovedShard {
+impl Moved {
+    fn at(store: &Shared, key: Key) -> Self {
+        Self {
+            store: store.clone(),
+            at: key,
+            moved: key,
+        }
+    }
+}
+
+impl Store for Moved {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        self.0.read(key)
+        self.store.read(key)
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Written {
-        if matches!(key, Key::Shard(_)) {
-            written_back(self.0.clone(), *key)();
+        if *key == self.at {
+            written_back(self.store.clone(), self.moved)();
         }
-        self.0.write(key, write)
+        self.store.write(key, write)
     }
 
     fn namespace(&self) -> Namespace {
-        self.0.namespace()
+        self.store.namespace()
+    }
+}
+
+#[test]
+fn bar_returns_conflict_where_a_peer_moves_the_shard_or_the_receipt_version_behind_its_read() {
+    for key in [Key::Shard(shard(1)), Key::Replacement(shard(1))] {
+        let (cell, _lost) = flip_tick();
+        let record: ShardRecord = stored(cell.store(), Key::Shard(shard(1)));
+        let gate = StandbyGate::qualified();
+        let store = AsReconciler(Moved::at(cell.store(), key));
+        let mut peer = Reconciler::new(Client::open(store, MemLog::default()).unwrap());
+        let (target, named) = (Target::of(&record), record.spare.unwrap());
+        let witness = peer
+            .displacement(&gate, shard(1), target, named, &[])
+            .unwrap();
+        let barred = peer.bar(&gate, &witness).map(drop);
+        assert_eq!(barred, Err(ReconcileError::Conflict), "{key:?}");
+    }
+}
+
+#[test]
+fn flip_to_refuses_a_receipt_version_that_moved_behind_its_first_receipt_read() {
+    let (cell, lost) = flip_tick();
+    let record: ShardRecord = stored(cell.store(), Key::Shard(shard(1)));
+    let gate = StandbyGate::qualified();
+    let moved = Moved {
+        store: cell.store().clone(),
+        at: Key::Volume(lost.active),
+        moved: Key::Replacement(shard(1)),
+    };
+    let client = Client::open(AsReconciler(moved), MemLog::default()).unwrap();
+    let mut peer = Reconciler::new(client);
+    let (target, named) = (Target::of(&record), record.spare.unwrap());
+    let witness = peer
+        .displacement(&gate, shard(1), target, named, &[])
+        .unwrap();
+    let receipts = |cell: &Cell| {
+        let store = cell.store().0.borrow();
+        store.commit_count(&Key::Replacement(shard(1)))
+    };
+    let before = receipts(&cell);
+    let listings = witness.emptied([SETTLE_US, 2 * SETTLE_US]);
+    let timing = Settle {
+        requested: 0,
+        settle: SETTLE_US,
+    };
+    let fence = Fence {
+        witness: &witness,
+        listings: &listings,
+        timing,
+    };
+    assert_eq!(peer.flip_to(&gate, fence), Err(ReconcileError::Conflict));
+    assert_eq!(
+        receipts(&cell),
+        before + 1,
+        "the peer's receipt write-back ran behind the flip's first receipt read"
+    );
+    assert!(!flipped(&cell, &lost), "the shard keeps its generation");
+}
+
+#[test]
+fn a_relisted_owner_beside_a_foreign_instance_takes_the_barrier_and_no_detach() {
+    for path in ["listed", "unlisted"] {
+        let (mut cell, lost) = flip_tick();
+        park(&cell, Key::Shard(shard(1)));
+        let parked = turn(&mut cell);
+        assert_eq!(verdict(&parked), Some(Verdict::Wait(Reason::Unknown)));
+        assert_eq!(cell.store().0.borrow().parked().len(), 1, "{path}");
+        let owner = instance(lost.owner.get());
+        let world = &mut cell.fixture.world;
+        world.attach(lost.active, owner);
+        world.attach(lost.active, instance(9));
+        if path == "unlisted" {
+            world.faults.unlisted.insert(lost.active);
+        }
+        let mixed = turn(&mut cell);
+        assert_eq!(
+            verdict(&mixed),
+            Some(Verdict::Alarm(Reason::Foreign)),
+            "{path}"
+        );
+        assert_eq!(
+            mixed.detaches,
+            [],
+            "{path}: a detach beside a foreign instance"
+        );
+        assert_eq!(
+            cell.store().release(),
+            [Written::NotCommitted(Refusal::Condition)],
+            "{path}: the parked flip commits behind a relisting the step read"
+        );
+        assert!(!flipped(&cell, &lost), "{path}");
     }
 }
 
@@ -451,7 +560,7 @@ fn a_record_step_whose_shard_moved_its_version_alone_behind_the_volume_write_wai
 #[test]
 fn an_enrollment_whose_shard_moved_its_version_alone_behind_the_enrollment_write_refuses_tenure() {
     let mut cell = Cell::new(6, 1);
-    let store = MovedShard(cell.store().clone());
+    let store = Moved::at(cell.store(), Key::Shard(shard(1)));
     let mut client = Client::open(store, MemLog::default()).unwrap();
     let mut enrolled = Vec::new();
     let (mut before, mut commits) = (cell.shard(1), 0);
@@ -479,6 +588,128 @@ fn an_enrollment_whose_shard_moved_its_version_alone_behind_the_enrollment_write
         pair.is_some(),
         "the enrollment write commits ahead of the refusal"
     );
+}
+
+/// The hosts of the fixture's directory that hold no event on `volume`'s record.
+fn unrecorded_hosts(cell: &Cell, volume: VolumeId) -> Vec<Host> {
+    let held = record_of(cell, volume);
+    let hosts = (1..=cell.fixture.hosts).map(host);
+    hosts
+        .filter(|&other| own_events(&held, other).is_empty())
+        .collect()
+}
+
+/// A peer's flip over two settled empty listings, on a witness whose lookup lists every host of the directory.
+fn looked_up_flip(cell: &Cell) -> Result<Flip, ReconcileError> {
+    let record: ShardRecord = stored(cell.store(), Key::Shard(shard(1)));
+    let gate = StandbyGate::qualified();
+    let mut peer = Reconciler::new(reconciler_client(cell.store()));
+    let peers: Vec<Peer> = (1..=cell.fixture.hosts)
+        .map(|n| Peer {
+            host: host(n),
+            instance: instance(n),
+        })
+        .collect();
+    let (target, named) = (Target::of(&record), record.spare.unwrap());
+    let witness = peer.displacement(&gate, shard(1), target, named, &peers)?;
+    let listings = witness.emptied([SETTLE_US, 2 * SETTLE_US]);
+    let timing = Settle {
+        requested: 0,
+        settle: SETTLE_US,
+    };
+    let fence = Fence {
+        witness: &witness,
+        listings: &listings,
+        timing,
+    };
+    peer.flip_to(&gate, fence)
+}
+
+#[test]
+fn a_flip_leaves_an_unbound_entry_that_is_no_live_attach_as_it_stands_and_commits() {
+    let (cell, lost) = flip_tick();
+    let free = unrecorded_hosts(&cell, lost.active);
+    let (ended, hidden) = (free[0], free[1]);
+    let mut other = reconciler_client(cell.store());
+    let read = other
+        .read::<VolumeRecord>(Key::Volume(lost.active))
+        .unwrap();
+    let mut planted = read.value().clone();
+    let era = planted.events[0].era;
+    let seq = planted.push(EventKind::Attach, ended, era).unwrap();
+    planted.push(EventKind::Attach, hidden, era).unwrap();
+    planted.push(EventKind::Detach, hidden, era).unwrap();
+    let read = other.replace(&read, planted).unwrap();
+    let mut planted = read.value().clone();
+    let entry = planted.events.iter_mut().find(|entry| entry.seq == seq);
+    entry.unwrap().kind = EventKind::Ended;
+    other.replace(&read, planted).unwrap();
+    let flip = looked_up_flip(&cell);
+    assert!(matches!(flip, Ok(Flip::Flipped(_))), "{flip:?}");
+    let held = record_of(&cell, lost.active);
+    assert_eq!(own_events(&held, ended), [(EventKind::Ended, None)]);
+    assert_eq!(
+        own_events(&held, hidden),
+        [(EventKind::Attach, None), (EventKind::Detach, None)]
+    );
+    let owner = instance(lost.owner.get());
+    let marked = own_events(&held, lost.owner);
+    let closed = marked.ends_with(&[(EventKind::Ended, Some(owner)), (EventKind::Detach, None)]);
+    assert!(closed, "the mark closes the owner's entry: {marked:?}");
+}
+
+#[test]
+fn a_flip_over_a_live_unbound_attach_whose_looked_up_instance_another_entry_binds_refuses_with_no_write()
+ {
+    let (cell, lost) = flip_tick();
+    let free = unrecorded_hosts(&cell, lost.active);
+    let (unbound, binder) = (free[0], free[1]);
+    let mut other = reconciler_client(cell.store());
+    let read = other
+        .read::<VolumeRecord>(Key::Volume(lost.active))
+        .unwrap();
+    let mut planted = read.value().clone();
+    let era = planted.events[0].era;
+    planted.push(EventKind::Attach, binder, era).unwrap();
+    planted.events.last_mut().unwrap().instance = Some(instance(unbound.get()));
+    planted.push(EventKind::Attach, unbound, era).unwrap();
+    other.replace(&read, planted).unwrap();
+    let commits = |cell: &Cell| {
+        let store = cell.store().0.borrow();
+        let keys: Vec<Key> = store.keys().copied().collect();
+        keys.iter()
+            .map(|key| store.commit_count(key))
+            .sum::<usize>()
+    };
+    let before = commits(&cell);
+    assert_eq!(looked_up_flip(&cell), Err(ReconcileError::Conflict));
+    assert_eq!(commits(&cell), before, "flip_to writes nothing");
+    assert!(!flipped(&cell, &lost));
+}
+
+#[test]
+fn a_shard_or_receipt_version_moved_alone_between_the_two_listings_drops_the_first_listing() {
+    for key in [Key::Shard(shard(1)), Key::Replacement(shard(1))] {
+        let (mut cell, lost) = flip_tick();
+        written_back(cell.store().clone(), key)();
+        let moved = cell.now_us;
+        let waited = turn(&mut cell);
+        assert_eq!(
+            verdict(&waited),
+            Some(Verdict::Wait(Reason::Settling)),
+            "{key:?}: a flip over a listing kept at the earlier version"
+        );
+        assert_eq!(waited.detaches, [], "{key:?}");
+        assert!(!flipped(&cell, &lost), "{key:?}");
+        let turns = turns_to_flip(&mut cell, &lost);
+        let flip = turns.last().unwrap();
+        assert!(
+            flip.at >= moved + SETTLE_US,
+            "{key:?}: {}",
+            flip.at.saturating_sub(moved)
+        );
+        flipped_once(&cell, &lost);
+    }
 }
 
 fn filled(cell: &Cell, volume: VolumeId, third: &mut u64) {

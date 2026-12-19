@@ -999,6 +999,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// The check gates only this loop's shard-record write, using the loop's reading of host moves.
     /// FLIP-FENCE: Each graceful detach requires one call of the budget, and the flip's write follows
     /// `Fenced::Settled` alone, through `Reconciler::flip_to` with both kept listings.
+    /// SHARD-BARRIER: ahead of a listed step's detaches, on a listing that shows a bound instance beside a foreign
+    /// one, and on the first step after a detach's return, the step writes the shard record and the receipt back
+    /// through `Reconciler::bar` and continues with the witness that call returns. Those write-backs spend no unit
+    /// of the write budget, and a step whose write-back fails sends no detach.
     fn promote(
         &mut self,
         gate: &StandbyGate,
@@ -1031,6 +1035,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let (first, second, timing) = match self.fence(tick, &witness, effects) {
             Fenced::Stop(verdict) => return (verdict, None),
+            Fenced::Mixed => {
+                // SHARD-BARRIER: the listing shows a bound instance, so a flip parked over the earlier shard version
+                // must lose its condition. The foreign instance stops every detach of this listing.
+                drop(self.bar(gate, &witness, false));
+                return (Verdict::Alarm(Reason::Foreign), None);
+            }
             Fenced::Settled {
                 first,
                 second,
