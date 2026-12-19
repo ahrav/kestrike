@@ -3488,7 +3488,10 @@ and `/tmp` otherwise. The rule is the one `pre-push-checks` holds for the parent
 text states it whole: the real user or root owns the directory and each directory in which its
 path looks a name up, from `/` down and through the links on the way, and none of them gives its
 group or others write access without the sticky bit. In such a directory no other account can
-rename or replace the directory `mktemp -d` makes, which the scripts open again by name. A
+rename or replace the directory `mktemp -d` makes, which the scripts open again by name. The
+word and the command `row` of the receipt verifier, which holds the one temporary directory of
+a run to the rule ahead of the admission's census, are the reader's two callers outside the
+pre-push checks. A
 root-owned `/tmp` of mode 1777 is admitted. A `TMPDIR` of mode 0775 is refused with
 `native-install: the scratch directory PATH is writable by its group or by other users and has no sticky bit; set TMPDIR to a directory that you own and only you can write`,
 a private directory below such a one with a line that names both, and a path that names no

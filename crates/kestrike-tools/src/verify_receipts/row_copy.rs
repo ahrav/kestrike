@@ -77,7 +77,6 @@ use super::contract::git_read;
 use super::fault::Fault;
 use super::pointer_sides::Tree;
 use super::row_receipt::refusal;
-use crate::chaos_replay::{effective_user, exposed};
 use crate::environ::{self, Environ};
 use crate::ownership::{foreign_toolchain_paths, real_uid};
 use crate::paths::realpath;
@@ -86,6 +85,7 @@ use crate::red_green::tree::{
 };
 use crate::temp_dir::make_temp_dir;
 use crate::text::Text;
+use crate::tools::pre_push_checks::scratch_refusal;
 
 /// `git` is the standard output of `git -C <top> <words>` in `environ` as text, less the white
 /// space at its end, and a refusal that names the words where Git exits other than 0. Git is
@@ -294,13 +294,19 @@ fn named_root(environ: &Environ) -> &Path {
 /// environment of its own. The command hands the directory returned here to both writers,
 /// so neither makes a file under a directory that this function did not check.
 ///
-/// The directory's name is one that no other user can replace: [`exposed`], the reader by
-/// which the tools' other private directories judge the directory they are made in, passes
-/// the directory and each directory above it. A directory that another user owns, or that
-/// its group or others can write with no sticky bit, is one whose entries that user can
-/// rename: the census's own directory there is open to its owner alone, which protects its
-/// files and not its name. A directory that others can write with the sticky bit, as a plain
-/// `/tmp`, passes, since an entry there is renamed by its owner alone. [`Scratch::new`] holds
+/// The directory's name is one that no other user can replace, by [`scratch_refusal`], the
+/// reader to which the pre-push checks hold the parent of their worktrees and the controlled
+/// native build the parent of its scratch directory: the real user or root owns the directory
+/// and each directory in which its path looks a name up, from the root down and through the
+/// links on the way, and none of them gives its group or others write access without the
+/// sticky bit. In another directory a user who can write there can rename an entry: the
+/// census's own directory is open to its owner alone, which protects its files and not its
+/// name. A directory that others can write with the sticky bit, as a plain `/tmp` that root
+/// owns, passes, since an entry there is renamed by its owner alone. The reader's refusals
+/// are its own: a link on the way that another user owns or that stands on procfs, a mount it
+/// cannot read, an owner that the process's user namespace does not tell from another
+/// account, and a path that names no directory. It also ends where the pre-push checks' own
+/// record holds a signal, which no run of the row command sets. [`Scratch::new`] holds
 /// the root of a worktree to the stronger rule of a directory that the caller alone
 /// controls.
 ///
@@ -310,8 +316,9 @@ fn named_root(environ: &Environ) -> &Path {
 /// # Errors
 ///
 /// The two directories resolve to different ones; the directory stands inside one of
-/// `closed`, the checkout's top, its Git directories and the stored evidence; or the
-/// directory or one above it cannot be read or is one whose entries another user can rename.
+/// `closed`, the checkout's top, its Git directories and the stored evidence; or
+/// [`scratch_refusal`] refuses the directory, whose sentence the refusal carries behind the
+/// directory's name.
 pub(super) fn temporary(
     environ: &Environ,
     process: &Path,
@@ -337,15 +344,11 @@ pub(super) fn temporary(
             )));
         }
     }
-    for directory in root.ancestors() {
-        let status = fs::metadata(directory).map_err(|error| Fault::system(directory, &error))?;
-        if let Some(reason) = exposed(&status, effective_user()) {
-            return Err(refusal(format!(
-                "the temporary directory {} stands at or under {}: {reason}, so another user can put another directory in the place of the command's own files there; set TMPDIR to a directory whose name no other user can replace",
-                named.display(),
-                directory.display()
-            )));
-        }
+    if let Some(sentence) = scratch_refusal(Some(root.clone().into_os_string()), "run") {
+        return Err(refusal(format!(
+            "the temporary directory {}: {sentence}",
+            named.display()
+        )));
     }
     Ok(root)
 }

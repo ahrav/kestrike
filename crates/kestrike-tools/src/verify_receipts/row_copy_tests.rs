@@ -168,12 +168,14 @@ fn a_link_s_target_is_taken_only_as_a_file_or_a_directory_of_the_commit() {
 /// entry is renamed by its owner alone, both pass. A scratch copy takes the directory by the
 /// name it resolved to and no other.
 ///
-/// The directories stand beside the test executable, in the build's own directory. Where a
-/// directory above that one is itself one whose entries another user can rename, the first
-/// check is refused by that directory's name, and the case holds that refusal alone.
+/// The directories stand beside the test executable, in the build's own directory. Where the
+/// reader refuses that directory itself, for a directory above it, the first check is
+/// refused, and the case holds that refusal alone. The case holds the guard of the pre-push
+/// cases that store a signal in the record the reader reads.
 #[test]
 fn a_run_s_temporary_directory_is_one_agreed_place_whose_name_no_other_user_can_replace() {
     use std::os::unix::fs::PermissionsExt;
+    let _unsignalled = crate::tools::pre_push_checks::unsignalled();
     let beside = std::env::current_exe().expect("the test executable's path");
     let beside = beside.parent().expect("the executable's directory");
     let base = make_temp_dir("row-root-", beside).expect("a directory beside it");
@@ -196,10 +198,11 @@ fn a_run_s_temporary_directory_is_one_agreed_place_whose_name_no_other_user_can_
     let private = made("private", 0o700);
     let own = checked(&named(&private), &private, &[]);
     if let Err(reason) = &own {
-        let above = beside.ancestors().any(|directory| {
-            reason.contains(&format!("stands at or under {}: ", directory.display()))
-        });
-        assert!(above, "{reason}");
+        let named = format!(
+            "the temporary directory {0}: the scratch directory {0} ",
+            private.display()
+        );
+        assert!(reason.starts_with(&named), "{reason}");
         return;
     }
     assert_eq!(own, Ok(private.clone()));
@@ -252,13 +255,19 @@ fn a_run_s_temporary_directory_is_one_agreed_place_whose_name_no_other_user_can_
         for root in [&open, &below] {
             let found = checked(&named(root), root, &[]);
             let replaceable = format!(
-                "the temporary directory {} stands at or under {}: group or others can write it and it has no sticky bit",
-                root.display(),
-                open.display()
+                "the temporary directory {0}: the scratch directory {0} is ",
+                root.display()
             );
+            let shared = "is writable by its group or by other users and has no sticky bit";
+            let open = open.display().to_string();
             match (passes, found) {
                 (true, found) => assert_eq!(found.as_ref(), Ok(root), "mode {mode:o}"),
-                (false, Err(reason)) => assert!(reason.starts_with(&replaceable), "{reason}"),
+                (false, Err(reason)) => assert!(
+                    reason.starts_with(&replaceable)
+                        && reason.contains(&open)
+                        && reason.contains(shared),
+                    "{reason}"
+                ),
                 (false, Ok(root)) => panic!("mode {mode:o}: {} passed", root.display()),
             }
         }
