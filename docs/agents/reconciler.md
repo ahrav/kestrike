@@ -485,8 +485,8 @@ volume=<id> state=<state> status=<status> verdict=<Available|Impaired|Lost|none>
 
 The lines stand in the order the loop's volume memory keeps its volumes
 (`VolumeId`): a shorter ID ahead of a longer one, and IDs of one length in
-the order of their bytes. A plain text sort of the IDs gives another order
-where the IDs differ in length.
+the order of their bytes. A plain text sort of the IDs can give another
+order where the IDs differ in length.
 
 `<state>` is `Creating`, `Available`, `InUse`, `Deleting`, `Deleted` or
 `Error`, and `<status>` is `Ok`, `Warning`, `Impaired` or
@@ -574,12 +574,13 @@ other action at the deployment.
 
 `verdict` signs with the same credential source and sends
 `DescribeVolumes` and `DescribeVolumeStatus` alone, so a role that allows
-`ec2:DescribeVolumes` and `ec2:DescribeVolumeStatus` runs it. Its module
-takes the zone's bounds, the volume listing and a writer, and nothing else:
-it builds no store table, and a crate test holds its text free of the names
-that reach the state directory, the store client and the table. A second
-test holds that the module's run creates no entry at the configured `state`
-path, and a third that the binary hands that run the bounds, the volume
-listing and standard output alone. The third reads the binary's text: no
+`ec2:DescribeVolumes` and `ec2:DescribeVolumeStatus` runs it. Of the
+configuration its module takes the zone's bounds alone, beside the volume
+listing, the boot clock and a writer: it builds no store table, and a crate
+test holds its text free of the names that reach the state directory, the
+store client and the table. A second test holds that the module's run
+creates no entry at the configured `state` path, and a third that the binary
+hands that run the bounds, the volume listing, the boot clock and standard
+output and returns its exit code. The third reads the binary's text: no
 test runs the binary's `verdict` over a configuration that loads, since
 that run would call EC2.

@@ -89,11 +89,14 @@ pub fn report(
     };
     let config = bounds.config();
     let mut memory = VolumeMemory::new(bounds);
-    let rows: Option<BTreeMap<VolumeId, VolumeCondition>> = (volumes.volumes(config.zone).ok())
-        .filter(|listed| one_form(listed))
-        .map(|listed| Vec::from_iter(listed.iter().map(|v| (v.volume, v.condition))))
-        .filter(|conditions| memory.observe(Ok(conditions), OBSERVATION, now_us).is_ok())
-        .map(BTreeMap::from_iter);
+    let rows: Option<BTreeMap<VolumeId, VolumeCondition>> = match volumes.volumes(config.zone) {
+        Ok(listed) if one_form(&listed) => {
+            let conditions = Vec::from_iter(listed.iter().map(|v| (v.volume, v.condition)));
+            let taken = memory.observe(Ok(&conditions), OBSERVATION, now_us);
+            taken.ok().map(|()| BTreeMap::from_iter(conditions))
+        }
+        _ => None,
+    };
     let (word, tail, exit) = match &rows {
         Some(rows) => {
             let lines: String = (rows.iter())

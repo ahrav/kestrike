@@ -336,26 +336,36 @@ fn the_command_line_takes_the_word_with_its_configuration() {
 }
 
 /// No write: no case may run the binary's `verdict` over a configuration that loads, since it would call the
-/// provider, so this case reads the binary's text. The dispatch hands the word to `fn verdict`, and that function,
-/// which runs to the end of the file, hands `verdict::report` the zone's bounds, the volume listing and standard
-/// output, and names neither the state directory, the table, the service's run nor `init`.
+/// provider, so this case reads the binary's text. `fn main` hands the word to `fn verdict` and names neither the
+/// state directory, the table nor the service's run. `fn verdict` hands `verdict::report` the zone's bounds, the
+/// volume listing, the boot clock and standard output, returns the run's own exit code, and names neither the
+/// state directory, the table, the service's run nor `init`.
 #[test]
-fn the_binary_hands_the_command_the_volume_listing_and_standard_output_alone() {
+fn the_binary_hands_the_command_its_bounds_listing_clock_and_standard_output_and_returns_its_code()
+{
     let main = include_str!("main.rs");
-    assert!(main.contains("        Command::Verdict { .. } => verdict(&service),\n"));
-    let (_, body) = main
-        .split_once("\nfn verdict(service: &Service) -> u8 {\n")
-        .unwrap();
+    let body = |opening: &str| {
+        let (_, rest) = main.split_once(opening).unwrap();
+        rest.split_once("\n}\n").unwrap().0
+    };
+    let entry = body("\nfn main() -> ExitCode {\n");
+    assert!(entry.contains("        Command::Verdict { .. } => verdict(&service),\n"));
+    for name in ["State", ".state", "aws::", "run::"] {
+        assert!(!entry.contains(name), "fn main: {name}");
+    }
+    let command = body("\nfn verdict(service: &Service) -> u8 {\n");
     for held in [
         "aws::listings(service)",
         "verdict::report(",
         "service.bounds(),",
         "&mut volumes,",
+        "signal::boot_us,",
         "&mut std::io::stdout(),",
     ] {
-        assert!(body.contains(held), "{held}");
+        assert!(command.contains(held), "fn verdict: {held}");
     }
+    assert!(command.ends_with("\n    exit.code()"));
     for name in ["State", ".state", "aws::table", "run::", "init(", "stderr"] {
-        assert!(!body.contains(name), "{name}");
+        assert!(!command.contains(name), "fn verdict: {name}");
     }
 }
