@@ -8,7 +8,11 @@
 //! profile. A rerun builds a mutated copy as the lane builds the
 //! judged commit: under the toolchain that the judged commit's workflow states as `STABLE`
 //! and the lane's values of the dev profile, the only values of a profile that its
-//! environment holds. The command's own two children, the reading of a package's targets and
+//! environment holds, and over the workspace's packages, the selection
+//! of the lane's `test --locked --workspace`, so that the rerun's test executable holds each
+//! package with the features that the workspace's members ask of it, and with them the code
+//! that a sibling of the test's package turns on. The command's own two children, the
+//! reading of a package's targets and
 //! the reproducer, run under a home directory of their copy's own, made beside the copy's
 //! worktree for the caller alone, as the lane's steps do, and read the caller's homes of the
 //! toolchain manager and of Cargo. A rerun takes a test in a target of the judged
@@ -126,6 +130,12 @@ pub(super) const STARTUP_FILES: [&str; 2] = ["BASH_ENV", "ENV"];
 /// The run id each rerun is given, so that the reproducer's run directory is one plain name
 /// under the artifacts directory beside the copy's worktree.
 const RUN_ID: &str = "row";
+/// The reproducer's option by which a rerun builds its target over the workspace's packages,
+/// as the lane's steps build theirs under `test --locked --workspace`, and not over the one
+/// package of the test, which is the reproducer's own default. Cargo gives a package the
+/// features that the members of a selection ask of it, so the build of one package can leave
+/// out code that a sibling turns on in the lane's run.
+const SELECTION: &str = "--workspace";
 /// The names by which Cargo takes the directory of a build's artifacts and the directory of
 /// its intermediate units, where it also keeps the build's lock and the test executables a
 /// rerun starts. Cargo places the second in the first only where neither this name nor a
@@ -1094,7 +1104,12 @@ fn halt(status: i32) -> Option<&'static str> {
 /// `step` reruns `selected`, the test at `at` of the selection, through the reproducer in the
 /// copy's worktree, its artifacts beside it: a mismatch where the test fails with the row's
 /// expected text in its stored output, and an incomplete run at an interruption or the
-/// reproducer's watchdog. The reproducer's exit for a failed attempt is taken as the selected
+/// reproducer's watchdog. The reproducer is asked for the workspace's selection, by
+/// [`SELECTION`]: it builds the target over the workspace's packages, as the lane's steps
+/// build their targets, and takes the test executable of the selected test's own package and
+/// target among those the build names, by the package's identity in Cargo's metadata of the
+/// copy. The reruns of one run share the copy's build directory, so a later rerun of a target
+/// finds it built. The reproducer's exit for a failed attempt is taken as the selected
 /// test's failure only behind [`failed`], and the stored output is searched only behind that.
 /// A mismatch's detail is `<test id> FAILED: <mutant.expect>`, the row's expected text as the
 /// ledger states it and no word of the test's output, so that two runs of the row at one
@@ -1105,7 +1120,8 @@ fn halt(status: i32) -> Option<&'static str> {
 ///
 /// # Errors
 ///
-/// The reproducer ends with no verdict on the test: a refused request, a build failure or a
+/// The reproducer ends with no verdict on the test: a refused request, a build that names no
+/// one test executable of the package's target, a build failure or a
 /// crash; or its failed attempt is not the selected test's own failure, by [`failed`].
 fn step(
     run: &Run<'_>,
@@ -1131,6 +1147,7 @@ fn step(
         "row",
         "--run-id",
         RUN_ID,
+        SELECTION,
         "--artifacts",
     ];
     let mut argv = vec![OsStr::new(SELF_IMAGE), tree.as_os_str()];
@@ -1179,7 +1196,7 @@ fn step(
 /// `rerun` applies the row's mutant in the copy and reruns each of `tests` in order through
 /// the reproducer, with a build directory and a home directory beside the copy's worktree,
 /// under the lane's
-/// compiler and profile, and without the caller's
+/// compiler and profile and in the workspace's selection, by [`step`], and without the caller's
 /// step files, start-up files, lock file's path, profile variables, run names and evidence. It ends as a mismatch at
 /// the first failed test whose stored output holds the row's expected text, with the detail
 /// and the line that [`step`] gives it, as credited where

@@ -206,7 +206,12 @@ block device.
   detail, which its receipt's key holds, is `<test id> FAILED: <mutant.expect>`,
   the row's expected text as the ledger states it; the line of the failed
   test's output that holds the text stands in the run's report, as `said`, and
-  on standard error, and in no receipt, so cite that line from the report. The head, the
+  on standard error, and in no receipt, so cite that line from the report. A rerun builds
+  its target over the workspace's packages, as the lane's
+  `cargo test --locked --workspace` does, so its test executable holds each
+  package with the features that the workspace's members ask of it, and it
+  runs the test executable of the test's own package and target: a build
+  that names no one such executable is exit 2. The head, the
   evidence and each scratch copy name one commit, the checkout holds no
   tracked change, and the ledger, the project file and the row's two files
   are read as that commit holds them. The judged commit holds the root
