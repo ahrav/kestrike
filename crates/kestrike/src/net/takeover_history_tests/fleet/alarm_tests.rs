@@ -802,9 +802,9 @@ fn the_unknown_bump_scenario_fires_unknown_recovery_write_and_its_control_fails_
 /// In the lone volume loss, the zone loop judges s3's volume lost (`volume-lost`), the owner's
 /// restart over the lost device holds at a device check, which its host's reports carry (`hold-device`), and the shard
 /// has no live owner for longer than six statuses while the flip waits for the lost volume's detach to settle
-/// (`shard-silent`): behind the takeover that makes the fence fresh, the fence's settle origin holds the flip one
-/// settle period past it, and the new owner's first live report comes on the report period behind the flip, nine
-/// statuses of root 1 with no live owner. Under `HeldNoRecovery` (code 100) at s3 the held entry carries no recovery
+/// (`shard-silent`). The takeover makes the fence fresh, so the flip waits one settle period after the takeover, and
+/// the new owner first reports live one report period after the flip. Root 1 records nine statuses with no live
+/// owner. Under `HeldNoRecovery` (code 100) at s3 the held entry carries no recovery
 /// attempt and `hold-device` reads missing; under `LostListedHealthy` (code 101) at s3 the zone double lists the lost
 /// volume healthy, so `volume-lost` reads missing. The legal run judged against its set without `shard-silent` reads
 /// that row extra.

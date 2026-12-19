@@ -2592,8 +2592,6 @@ fn the_first_listing_waits_a_settle_time_behind_a_detach_whose_gone_entry_a_full
     assert_eq!(held.events.len(), MAX_EVENTS);
     named(&mut cell);
     assert!(cell.now_us < returned + SETTLE_US, "{}", cell.now_us);
-    // The fence is made on the first step behind the naming, and a fence made fresh settles behind its making
-    // survey plus a tick as well as behind the detach's return.
     let made = cell.now_us;
     let origin = returned.max(made + TICK_US);
     let from = cell.fixture.world.events().len();
