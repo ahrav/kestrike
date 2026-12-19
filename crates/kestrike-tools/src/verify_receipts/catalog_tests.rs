@@ -4152,15 +4152,16 @@ fn an_inferred_file_is_the_target_of_its_key_only_where_the_build_discovers_it()
     }
 }
 
-/// Cargo 1.99.0 stops on a written target table that it finds no source for, and builds no
-/// target of the package. A record that cites a test of such a package is refused at the
-/// place of a required target and at a holder's place, in words that name the table and the
-/// place read, and admitted once the file stands. Beside a library whose tests are off,
-/// the file inferred for the library's key holds the cited function, and the manifest
-/// writes a `[[test]]`, `[[bin]]`, `[[example]]` or `[[bench]]` table of another name:
-/// with no `path` and no file at either place of its name, with a `path` to an absent
-/// file, and with a `path` to a directory. A `[[bench]]` table with a `path` to an absent
-/// file stops no test command, which builds no bench, so its package's test is admitted.
+/// Cargo 1.99.0 stops on a written target table that it finds no one source for, and builds
+/// no target of the package. A record that cites a test of such a package is refused at the
+/// place of a required target, at a holder's place and for a lane whose command names a
+/// test target, in words that name the table and the places read, and admitted once the
+/// one file stands. Beside a library whose tests are off, the file inferred for the
+/// library's key holds the cited function, and the manifest writes a `[[test]]`, `[[bin]]`,
+/// `[[example]]` or `[[bench]]` table of another name: with no `path` and no file at either
+/// place of its name or a file at both, with a `path` to an absent file, whatever the
+/// table's `test` member says, and with a `path` to a directory. Under no edition a
+/// `[[bench]]` table with no `path` is read at the same two places.
 #[test]
 fn a_cited_test_of_a_package_with_a_written_table_cargo_finds_no_file_for_is_refused() {
     let library = "#[test]\nfn phantom() {\n    assert!(unit())\n}\n";
@@ -4173,46 +4174,60 @@ fn a_cited_test_of_a_package_with_a_written_table_cargo_finds_no_file_for_is_ref
         let refusal = ("nonexistent-test".to_owned(), reason);
         Ok(vec![refusal.clone(), refusal])
     };
+    let cited = |package: &str, inferred: &str, table: &str, others: &[(&str, &str)]| {
+        let manifest =
+            format!("[package]\nname = \"far\"\n{package}\n[lib]\ntest = false\n\n{table}");
+        let mut files = vec![("src/lib.rs", library), (inferred, PHANTOM_ROOT)];
+        files.extend_from_slice(others);
+        of_far(&manifest, &files, &["phantom"], &held)
+    };
     let kinds = [
-        ("test", "tests", "tests/far.rs"),
-        ("bin", "src/bin", "src/main.rs"),
-        ("example", "examples", "tests/far.rs"),
-        ("bench", "benches", "tests/far.rs"),
+        ("test", "tests", "tests/far.rs", ""),
+        ("bin", "src/bin", "src/main.rs", "fn main() {}\n"),
+        ("example", "examples", "tests/far.rs", "fn main() {}\n"),
+        ("bench", "benches", "tests/far.rs", ""),
     ];
     for edition in ["2021", "2024"] {
-        for (kind, directory, cited) in kinds {
-            let judged = |members: &str, file: Option<&str>| {
-                let manifest = format!(
-                    "[package]\nname = \"far\"\nedition = \"{edition}\"\n\n[lib]\ntest = false\n\n\
-                     [[{kind}]]\nname = \"other\"\n{members}"
-                );
-                let mut files = vec![("src/lib.rs", library), (cited, PHANTOM_ROOT)];
-                files.extend(file.map(|file| (file, "fn main() {}\n")));
-                of_far(&manifest, &files, &["phantom"], &held)
+        let package = format!("edition = \"{edition}\"\n");
+        for (kind, directory, inferred, source) in kinds {
+            let judged = |members: &str, others: &[&str]| {
+                let table = format!("[[{kind}]]\nname = \"other\"\n{members}");
+                let others: Vec<(&str, &str)> = others.iter().map(|file| (*file, source)).collect();
+                cited(&package, inferred, &table, &others)
             };
             let shown = format!("{edition} {kind}");
             let flat = format!("{directory}/other.rs");
+            let nested = format!("{directory}/other/main.rs");
+            let (flat, nested) = (flat.as_str(), nested.as_str());
             let absent = format!(
                 "gives the {kind} target other no path, where no regular file stands at {flat} \
-                 or {directory}/other/main.rs"
+                 or {nested}"
             );
             assert_eq!(
-                judged("", None),
+                judged("", &[]),
                 refused("phantom", "far", &absent),
                 "{shown}"
             );
-            assert_eq!(judged("", Some(&flat)), Ok(Vec::new()), "{shown}");
+            let twice = format!(
+                "gives the {kind} target other no path, where a regular file stands at both \
+                 {flat} and {nested}"
+            );
+            let found = judged("", &[flat, nested]);
+            assert_eq!(found, refused("phantom", "far", &twice), "{shown}");
+            assert_eq!(judged("", &[flat]), Ok(Vec::new()), "{shown}");
+            assert_eq!(judged("", &[nested]), Ok(Vec::new()), "{shown}");
 
             let gone = format!("{directory}/gone.rs");
-            let path = format!("path = \"{gone}\"\n");
             let unrooted =
                 format!("roots the {kind} target other at {gone}, where no regular file stands");
-            let expected = match kind {
-                "bench" => Ok(Vec::new()),
-                _ => refused("phantom", "far", &unrooted),
-            };
-            assert_eq!(judged(&path, None), expected, "{shown}");
-            assert_eq!(judged(&path, Some(&gone)), Ok(Vec::new()), "{shown}");
+            for members in ["", "test = false\n", "test = true\n"] {
+                let path = format!("path = \"{gone}\"\n{members}");
+                let found = judged(&path, &[]);
+                let expected = refused("phantom", "far", &unrooted);
+                assert_eq!(found, expected, "{shown} {members:?}");
+                let found = judged(&path, &[gone.as_str()]);
+                assert_eq!(found, Ok(Vec::new()), "{shown} {members:?}");
+            }
 
             if matches!(kind, "test" | "bin") {
                 let at = format!("{directory}/gone");
@@ -4220,12 +4235,31 @@ fn a_cited_test_of_a_package_with_a_written_table_cargo_finds_no_file_for_is_ref
                 let inside = format!("{at}/part.rs");
                 let unrooted =
                     format!("roots the {kind} target other at {at}, where no regular file stands");
-                let found = judged(&path, Some(&inside));
+                let found = judged(&path, &[inside.as_str()]);
                 assert_eq!(found, refused("phantom", "far", &unrooted), "{shown}");
-                assert_eq!(judged(&path, Some(&at)), Ok(Vec::new()), "{shown}");
+                assert_eq!(judged(&path, &[at.as_str()]), Ok(Vec::new()), "{shown}");
             }
         }
     }
+
+    let bench = "[[bench]]\nname = \"other\"\n";
+    let absent = "gives the bench target other no path, where no regular file stands at \
+                  benches/other.rs or benches/other/main.rs";
+    let found = cited("", "tests/far.rs", bench, &[]);
+    assert_eq!(found, refused("phantom", "far", absent));
+    let found = cited("", "tests/far.rs", bench, &[("benches/other.rs", "")]);
+    assert_eq!(found, Ok(Vec::new()));
+
+    let binary = "[[bin]]\nname = \"other\"\npath = \"src/bin/gone.rs\"\n";
+    let root = ("crates/far/tests/probe.rs", PHANTOM_ROOT);
+    let unrooted = "phantom is listed for the target probe of crate far, and the manifest of far \
+                    roots the bin target other at src/bin/gone.rs, where no regular file stands";
+    let unrooted = ("nonexistent-test".to_owned(), unrooted.to_owned());
+    let found = by_a_lane_of_far("probe", binary, &[root], "nightly", "phantom", &held);
+    assert_eq!(found, [unrooted.clone(), unrooted]);
+    let standing = [root, ("crates/far/src/bin/gone.rs", "fn main() {}\n")];
+    let found = by_a_lane_of_far("probe", binary, &standing, "nightly", "phantom", &held);
+    assert_eq!(found, []);
 
     let holder = ROOTED_SOURCES[1].1;
     let own = [control("m::t", "assert!(true)")];
@@ -4238,13 +4272,6 @@ fn a_cited_test_of_a_package_with_a_written_table_cargo_finds_no_file_for_is_ref
     let unrooted = "roots the test target other at tests/gone.rs, where no regular file stands";
     let found = of_the_holder(path, holder, &["m::t"], &own);
     assert_eq!(found, refused("m::t", "k", unrooted));
-    let found = of_the_holder(
-        "[[bench]]\nname = \"other\"\npath = \"benches/gone.rs\"\n",
-        holder,
-        &["m::t"],
-        &own,
-    );
-    assert_eq!(found, Ok(Vec::new()));
 }
 
 /// The inventory of the case on a table of cases behind a gate: the holder's crate `k` lists

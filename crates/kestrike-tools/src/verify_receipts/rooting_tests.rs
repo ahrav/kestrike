@@ -81,7 +81,8 @@ fn a_target_no_table_declares_is_rooted_by_discovery_alone() {
     let rooted = |manifest: &str, files: &[&str]| {
         let scratch = Scratch::new("rooting");
         mains(&scratch.0, &["src/main.rs"]);
-        planted(&scratch.0, manifest, &[files, &["tests/other.rs"]].concat())
+        let named: &[&str] = &["tests/other.rs", "benches/probe.rs"];
+        planted(&scratch.0, manifest, &[files, named].concat())
     };
     let rows = [
         (OPEN.to_owned(), FLAT, Rooting::Tests),
@@ -1820,21 +1821,19 @@ fn the_2015_edition_infers_no_file_of_a_kind_beside_a_written_member_of_that_kin
     assert_eq!(sourced("far", &unlike, main), Ok(Rooting::Binary));
 }
 
-/// Cargo 1.99.0 stops on a written target table that it finds no source for, and a build
-/// that stops compiles no target of the package, so a root that a reader would take is
-/// refused with the table and the place read. A `[[test]]`, `[[bin]]`, `[[example]]` or
-/// `[[bench]]` table with no `path` is resolved at the manifest's read, for a command of
-/// every kind and whatever its `test` or `required-features` member says: the root stands
-/// once a regular file stands at the flat place of the table's name or at the nested one,
-/// and a binary of the package's name is also found at `src/main.rs`. A written `path` is
-/// resolved for a target that a command of no kind builds, a `test` or `bin` table whose
-/// tests are not off and each `example` table, where the path names no regular file, a
-/// directory or a link to nothing among them: a `bench` table, a table whose tests are off,
-/// one with required features and a command that names a kind leave the root as it is, as
-/// a link to a regular file does. Under the 2015 edition a `bin` or `bench` table with no
-/// `path` is passed over. A table of the target's own key is rooted by its own path, a
-/// table of that key whose tests are off is read as every other table, and a refusal that
-/// stands without this rule keeps its words.
+/// Cargo 1.99.0 stops on a written target table that it finds no one source for, and a
+/// build that stops compiles no target of the package, so a root that a reader would take
+/// is refused with the table and the places read, for a command of every kind and whatever
+/// the table's `test`, `harness` or `required-features` member says. A `[[test]]`,
+/// `[[bin]]`, `[[example]]` or `[[bench]]` table with no `path` has its source at the flat
+/// place of its name or at the nested one, and a binary of the package's name also at
+/// `src/main.rs`: the root stands where exactly one of them holds a regular file, and is
+/// refused where none does and where two do. A written `path` is the table's one place: the
+/// root is refused where it names no regular file, a directory or a link to nothing among
+/// them, and stands behind a link to a regular file. Under the 2015 edition the same
+/// places are read and no further one. A `test` or `bin` table of the target's own key
+/// whose tests are on is rooted by its own path, a table of that key whose tests are off is
+/// read as every other table, and a refusal that stands without this rule keeps its words.
 #[test]
 fn a_written_table_cargo_finds_no_file_for_refuses_each_root_a_reader_would_take() {
     let package = |tables: &str| format!("{OPEN}\n{tables}");
@@ -1850,6 +1849,13 @@ fn a_written_table_cargo_finds_no_file_for_refuses_each_root_a_reader_would_take
         ("example", "examples"),
         ("bench", "benches"),
     ];
+    let members = [
+        "",
+        "test = false\n",
+        "test = true\n",
+        "harness = false\n",
+        "required-features = [\"net\"]\n",
+    ];
     for (kind, directory) in kinds {
         let flat = format!("{directory}/other.rs");
         let nested = format!("{directory}/other/main.rs");
@@ -1857,61 +1863,49 @@ fn a_written_table_cargo_finds_no_file_for_refuses_each_root_a_reader_would_take
             "gives the {kind} target other no path, where no regular file stands at {flat} or \
              {nested}"
         ));
+        let twice = unread(&format!(
+            "gives the {kind} target other no path, where a regular file stands at both {flat} \
+             and {nested}"
+        ));
         let gone = format!("{directory}/gone.rs");
         let unrooted = unread(&format!(
             "roots the {kind} target other at {gone}, where no regular file stands"
         ));
-        let built = kind != "bench";
-        for members in ["", "test = false\n", "required-features = [\"net\"]\n"] {
+        for members in members {
             let bare = package(&format!("[[{kind}]]\nname = \"other\"\n{members}"));
             let pathed = package(&format!(
                 "[[{kind}]]\nname = \"other\"\npath = \"{gone}\"\n{members}"
             ));
             let shown = format!("{kind} {members:?}");
-            // Cargo builds an example for a command of no kind whatever its `test` says.
-            let stops = match members {
-                "" => built,
-                "test = false\n" => kind == "example",
-                _ => false,
-            };
             for (command, target, files, root) in &commands {
                 let found = selected(&bare, files, target, *command);
                 assert_eq!(found, Ok(absent.clone()), "{shown} {command:?}");
+                let found = selected(&pathed, files, target, *command);
+                assert_eq!(found, Ok(unrooted.clone()), "{shown} {command:?}");
                 for place in [&flat, &nested, &gone] {
                     let files = [files[0], place.as_str()];
                     let manifest = if *place == gone { &pathed } else { &bare };
                     let found = selected(manifest, &files, target, *command);
                     assert_eq!(found, Ok(root.clone()), "{shown} {command:?} {place}");
                 }
-                let expected = if stops && *command == Kind::Every {
-                    unrooted.clone()
-                } else {
-                    root.clone()
-                };
-                let found = selected(&pathed, files, target, *command);
-                assert_eq!(found, Ok(expected), "{shown} {command:?} path");
+                let both = [files[0], flat.as_str(), nested.as_str()];
+                let found = selected(&bare, &both, target, *command);
+                assert_eq!(found, Ok(twice.clone()), "{shown} {command:?}");
             }
         }
         let at = format!("{directory}/gone");
         let inside = format!("{at}/part.rs");
         let directed = package(&format!("[[{kind}]]\nname = \"other\"\npath = \"{at}\"\n"));
         let words = format!("roots the {kind} target other at {at}, where no regular file stands");
-        let expected = if built {
-            unread(&words)
-        } else {
-            Rooting::Tests
-        };
         let found = asked(&directed, &["tests/probe.rs", inside.as_str()], "probe");
-        assert_eq!(found, Ok(expected), "{kind} directory");
+        assert_eq!(found, Ok(unread(&words)), "{kind} directory");
         let found = asked(&directed, &["tests/probe.rs", at.as_str()], "probe");
         assert_eq!(found, Ok(Rooting::Tests), "{kind} file");
 
         let dated = format!("[package]\nname = \"far\"\n\n[[{kind}]]\nname = \"other\"\n");
-        let expected = match kind {
-            "bin" | "bench" => Rooting::First,
-            _ => absent.clone(),
-        };
-        assert_eq!(asked(&dated, library, "far"), Ok(expected), "{kind} 2015");
+        assert_eq!(asked(&dated, library, "far"), Ok(absent), "{kind} 2015");
+        let found = asked(&dated, &["src/lib.rs", flat.as_str()], "far");
+        assert_eq!(found, Ok(Rooting::First), "{kind} 2015");
     }
 
     let named = package("[[bin]]\nname = \"far\"\n");
@@ -1922,6 +1916,10 @@ fn a_written_table_cargo_finds_no_file_for_refuses_each_root_a_reader_would_take
     assert_eq!(rooted(&named, FLAT), Ok(absent));
     let found = rooted(&named, &["tests/probe.rs", "src/main.rs"]);
     assert_eq!(found, Ok(Rooting::Tests));
+    let found = rooted(&named, &["tests/probe.rs", "src/main.rs", "src/bin/far.rs"]);
+    let twice = "gives the bin target far no path, where a regular file stands at both \
+                 src/main.rs and src/bin/far.rs";
+    assert_eq!(found, Ok(unread(twice)));
 
     let pathed = package("[[test]]\nname = \"other\"\npath = \"tests/gone.rs\"\n");
     let found = linked(&pathed, FLAT, &[("tests/gone.rs", "probe.rs")]);
