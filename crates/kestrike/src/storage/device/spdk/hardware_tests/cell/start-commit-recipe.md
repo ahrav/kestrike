@@ -110,8 +110,15 @@ settle makes in a turn, each while the volume has observed no loss; and ahead of
 where the table still reaches its driver, a command is still outstanding behind that call's pick and the table
 has recorded no loss. It hands out `loss_word` at each call of `CommandTable::loss_word`. A timed span's polls,
 submits, read admissions and settles are among those calls. The volume also makes that loss query at a
-checkpoint-unit command's success, so a run whose success a pick delivers as the inner driver latches its loss
-ends `Failed`, and a clean stop whose last run ends so publishes no owner file. A run on the head form therefore
+checkpoint-unit command's success while it has observed no loss, for a loss the driver latched behind the
+table's last record. A run whose success a pick delivers as the inner driver latches its loss ends `Failed`
+through the read behind that pick: the poll records the loss, the volume's tick observes the recorded loss and
+halts its metadata ahead of applying the pick's terminals, and `apply_unit` then reads the volume's own loss
+flag, with no query of the driver, and keeps the run's `Failed`. A clean stop whose run ends `Failed` is cut
+there with `checkpoint-unit` and that result, and publishes no owner file. The cut ends the run's plan at the
+stop: the run makes no restart and no refill, its samples file closes the saturation and holds no restart
+line, so the run gives no stop time, and RECORD's `cut` keeps the stop's cut, with exit 1 and no MEASURE
+line. A run on the head form therefore
 makes those reads of the inner driver, and the table of the start commit makes none of them.
 
 The binding file also holds `HeldLog`, which `cell/commands.rs` opens around the owner's run, `cell/measure.rs`
