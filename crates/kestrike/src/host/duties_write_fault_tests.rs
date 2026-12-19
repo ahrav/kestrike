@@ -121,6 +121,7 @@ struct Left {
 struct Ran {
     exit: Exit,
     exit_turn: Option<u64>,
+    turns: u64,
     torn_down: bool,
     served: Served,
     odd: Vec<String>,
@@ -565,6 +566,7 @@ fn tenure(
         Ran {
             exit: ending.exit,
             exit_turn,
+            turns: turn,
             torn_down: ending.teardown.is_ok(),
             served,
             odd,
@@ -741,7 +743,7 @@ fn a_journal_block_inside_its_retry_budget_persists_and_the_tenure_rolls_as_with
 }
 
 #[test]
-fn a_journal_block_past_its_retry_budget_leaves_a_serving_owner_that_answers_nothing() {
+fn a_journal_block_past_its_retry_budget_ends_the_tenure_and_its_restart_serves_again() {
     let mut world = World::seeded(1);
     let warm = world.held.clone();
     let ran = world.run(Identity::owner(), failing_journal(3));
@@ -749,42 +751,52 @@ fn a_journal_block_past_its_retry_budget_leaves_a_serving_owner_that_answers_not
     assert_eq!(ran.failed, 3);
     let ended = ran.ended_at.expect("the metadata ended");
     assert_eq!(Some(ended), ran.first_failed.map(|first| first + 2));
-    assert_eq!((ran.exit.clone(), ran.exit_turn), (Exit::Stopped, None));
+    assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata));
+    assert_eq!((ran.exit_turn, ran.roll_due), (None, None));
+    assert!(hits_behind_the_end(&ran) <= 1, "{:?}", ran.probes);
+    assert_eq!(firing(&ran.entries), []);
+    let serving = ran.entries.last().map(|entry| entry.serving);
+    assert_eq!(serving, Some(Some(State::Serving)));
     assert!(ran.torn_down);
+    assert_eq!(
+        ran.turns,
+        ended + 1,
+        "the turn behind the end shows the exit"
+    );
     assert!(ran.fills[0] + ran.removals[0] > 0);
     assert_eq!(ran.fills[1] + ran.removals[1], 0);
-    let refused = ["ended fill begin or reservation", "ended invalidate Closed"];
-    assert_eq!(kinds(&ran, "ended"), refused);
-    assert!(
-        ran.refusals.values().sum::<u64>() > 2_500,
-        "{:?}",
-        ran.refusals
-    );
-    for origin in ["restored", "filled", "absent"] {
-        let closed = ran.probed(&format!("ended {origin} Failed(Closed)"));
-        assert!(closed > 50, "{origin}: {:?}", ran.probes);
-    }
-    assert!(hits_behind_the_end(&ran) <= 1, "{:?}", ran.probes);
+    let refused: u64 = (kinds(&ran, "ended").iter())
+        .map(|kind| ran.refusals[kind])
+        .sum();
+    assert!(refused <= 1, "{:?}", ran.refusals);
     assert_eq!(ran.marks, NONE);
-    let rolls = (ran.roll_due, ran.roll_active, ran.publications);
-    assert_eq!(rolls, (None, false, 0));
-    assert!(ran.entries.len() > 100, "{}", ran.entries.len());
-    assert_eq!(firing(&ran.entries), []);
-    let entry = ran.entries.last().unwrap();
-    assert_eq!(entry.serving, Some(State::Serving));
-    assert_eq!(entry.readiness, Some(Readiness::Withheld));
-    assert_eq!(entry.metadata, Some(Metadata::MetadataFailed));
-    assert!(!entry.withheld && entry.withdrawal.is_none() && entry.exit.is_none());
     let state = ran
         .changes
         .last()
         .expect("the stage logged the tenure's states");
     let stands = "metadata MetadataFailed readiness Withheld authority Serving lost false";
     assert!(state.contains(stands), "{state}");
+    let dead = |entry: &&VolumeEntry| entry.metadata == Some(Metadata::MetadataFailed);
+    assert!(ran.entries.iter().filter(dead).count() <= 1);
+    let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
+    let (again, [durable, prefix, acked]) = restarted.unwrap();
+    assert_eq!(again.served.len(), 12);
+    let readiness = again.entries.last().map(|entry| entry.readiness);
+    assert_eq!(readiness, Some(Some(Readiness::Live)));
+    assert!(
+        durable == prefix && prefix < acked,
+        "{durable} {prefix} {acked}"
+    );
+    let next = world.run(Identity::owner(), ROLLS);
+    assert_eq!((next.ended_at, next.marks.len()), (None, 0));
+    assert_eq!(next.exit, Exit::Rerun(Rerun::Planned));
+    assert!(next.acked() > 20, "{:?}", next.refusals);
+    assert!(next.probed("live filled hit") > 0, "{:?}", next.probes);
+    assert_eq!(next.after.attempts, ran.before.attempts + 3);
 }
 
 #[test]
-fn a_burst_of_failed_journal_writes_ends_the_metadata_once_it_spans_the_retry_budget() {
+fn a_burst_of_failed_journal_writes_ends_the_tenure_once_it_spans_the_retry_budget() {
     for (turns, ends) in [(2_u64, false), (3, true), (10, true)] {
         let mut world = World::seeded(1);
         let warm = world.held.clone();
@@ -793,7 +805,7 @@ fn a_burst_of_failed_journal_writes_ends_the_metadata_once_it_spans_the_retry_bu
         assert_eq!(ran.failed, turns.min(3), "{turns}");
         assert_eq!(ran.ended_at.is_some(), ends, "{turns}");
         let exit = match ends {
-            true => Exit::Stopped,
+            true => Exit::Rerun(Rerun::Metadata),
             false => Exit::Rerun(Rerun::Planned),
         };
         assert_eq!(ran.exit, exit, "{turns}");
@@ -806,25 +818,42 @@ fn a_burst_of_failed_journal_writes_ends_the_metadata_once_it_spans_the_retry_bu
 }
 
 #[test]
-fn a_planned_request_behind_the_failed_block_resumes_for_its_cut() {
-    for trigger in [Trigger::Requested, Trigger::Transfer] {
-        let plan = Plan {
-            request: Some((trigger, 100)),
-            ..failing_journal(3)
-        };
-        let ran = World::seeded(1).run(Identity::owner(), plan);
-        assert!(ran.planted && ran.ended_at.is_some_and(|ended| ended < 100));
-        let status = (ran.entries.last()).and_then(|entry| entry.exit.map(|exit| exit.status));
-        let resumed = Some(ExitStatus::Resumed(Resume::Cut));
-        assert_eq!(status, resumed, "{trigger:?}");
-        assert_eq!(ran.exit, Exit::Stopped, "{trigger:?}: the stage's stop");
-        let (before, after) = (&ran.before, &ran.after);
-        let hosts = (before.owner, before.standby);
-        assert_eq!((after.owner, after.standby), hosts, "{trigger:?}");
-        assert_eq!(ran.fills[1] + ran.removals[1], 0, "{trigger:?}");
+fn a_device_that_keeps_failing_journal_writes_reruns_each_mutating_tenure() {
+    let mut world = World::seeded(1);
+    let always = ROLLS.failing(Class::Journal, 1, Span::Burst { turns: 1 << 40 });
+    for incarnation in 0..3 {
+        let ledger = world.held.clone();
+        let ran = world.run(Identity::owner(), always);
+        assert_eq!(ran.mismatches(&ledger), NONE, "{incarnation}");
+        assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{incarnation}");
+        assert!(ran.torn_down, "{incarnation}");
+        assert!(ran.turns < 20, "{incarnation}: {}", ran.turns);
+        assert_eq!(ran.after.attempts, ran.before.attempts + 1, "{incarnation}");
+        let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &ledger);
+        let (_, [durable, prefix, _]) = restarted.unwrap();
+        assert_eq!((durable, prefix), (0, 0), "{incarnation}");
     }
 }
 
+#[test]
+fn a_planned_request_whose_drain_meets_the_failed_block_ends_in_the_tenures_rerun() {
+    for trigger in [Trigger::Requested, Trigger::Transfer] {
+        let plan = Plan {
+            request: Some((trigger, 3)),
+            ..failing_journal(3)
+        };
+        let ran = World::seeded(1).run(Identity::owner(), plan);
+        assert!(ran.planted && ran.roll_active, "{trigger:?}");
+        assert!(ran.ended_at.is_some(), "{trigger:?}");
+        assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{trigger:?}");
+        let status = (ran.entries.last()).and_then(|entry| entry.exit.map(|exit| exit.status));
+        let resumed = Some(ExitStatus::Resumed(Resume::Cut));
+        assert_eq!(status, resumed, "{trigger:?}");
+        let (before, after) = (&ran.before, &ran.after);
+        let hosts = (before.owner, before.standby);
+        assert_eq!((after.owner, after.standby), hosts, "{trigger:?}");
+    }
+}
 #[test]
 fn a_restart_and_a_takeover_behind_the_failed_block_open_warm_on_the_durable_prefix() {
     for taken in [false, true] {
@@ -866,7 +895,7 @@ fn a_restart_and_a_takeover_behind_the_failed_block_open_warm_on_the_durable_pre
 fn a_power_cut_around_the_failed_block_leaves_a_restart_that_serves_a_durable_prefix() {
     let (mut cuts, mut behind) = (0_u64, 0_u64);
     let mut marks = Vec::new();
-    for (at, seed) in (1..=16_u64).flat_map(|at| [(at, 1_u64), (at, 2)]) {
+    for (at, seed) in (1..=9_u64).flat_map(|at| (1..=4_u64).map(move |seed| (at, seed))) {
         let mut world = World::seeded(1);
         let warm = world.held.clone();
         let plan = Plan {
@@ -878,7 +907,7 @@ fn a_power_cut_around_the_failed_block_leaves_a_restart_that_serves_a_durable_pr
             continue;
         };
         cuts += 1;
-        behind += u64::from(cut.ended_at.is_some());
+        behind += u64::from(cut.failed > 0);
         let mut copies = World {
             volume: (left.store.clone(), left.media.clone()),
             held: Held::new(),
@@ -890,8 +919,8 @@ fn a_power_cut_around_the_failed_block_leaves_a_restart_that_serves_a_durable_pr
     }
     assert_eq!(marks, NONE);
     assert!(
-        cuts >= 30 && behind >= 10,
-        "{cuts} cuts, {behind} behind the end"
+        cuts >= 30 && behind >= 8,
+        "{cuts} cuts, {behind} behind a failed write"
     );
 }
 

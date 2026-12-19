@@ -81,6 +81,11 @@ pub enum Rerun {
     /// The serving tenure's attach lost its device (`net::Owner::lost`). A controller event is one cause: the driver
     /// refuses every later submit, so the volume loses its device at its next command.
     ControllerEvent,
+    /// The serving tenure's volume ended its metadata `MetadataFailed` (`net::Owner::volume_metadata_outcome`): the
+    /// failed writes of one suffix block passed the volume's retry budget, which closes admission for the rest of the
+    /// attach, so the tenure refuses every FILL and INVALIDATE and fails every new GET `Closed` from then on. The next
+    /// incarnation's sequence opens the volume from the shard record and the suffix blocks that persisted.
+    Metadata,
     /// The serving tenure withdrew because a Report showed a recorded pair of another host holding the reservation,
     /// and its authority had observed no later tenure. While the shard record still names this host owner at its
     /// tenure, the next incarnation's same-host restart preempts the holder through its lineage arm after its own
