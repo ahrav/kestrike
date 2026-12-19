@@ -469,16 +469,18 @@ What the read does not see:
   files at every read, as a ring busy with submissions can; or a task's table showed a sign
   of a moved ring in every pass, a descriptor that vanished, rings at other numbers, or a ring whose
   `fdinfo` entry was missing while its descriptor stood. Run step 2 and this
-  step again. From Linux 6.14 a ring whose registered files are empty slots alone and whose table of
-  registered buffers holds no slot shows a count of registered files above zero with no slot line behind it
-  at every read. The tool takes that record for a listing that may be short, and refuses each run under the
+  step again. From Linux 6.14 a whole printing of a ring whose registered files are empty slots alone and
+  whose table of registered buffers holds no slot shows a count of registered files above zero with no slot
+  line behind it. The tool takes that record for a listing that may be short, and refuses each run under the
   reads label while the ring stands, on a host whose release (`/proc/sys/kernel/osrelease`, which the tool
   reads) is Linux 6.14, is Linux 6.15 with `6.15.0` at its start, as `6.15.0-rc4`, `6.15.0` and
   `6.15.0-1-generic`, or with no digit directly behind a `6.15.` at its start, or with a number there above
   4294967295, or is Linux 6.15 and holds `rc` directly ahead of a digit, as `6.15.3-rc1`: escalate to
   `{escalation_owner}` with the output and the release. A released build of 6.15 that keeps patch level 0,
   the `0` behind `6.15.`, a distribution's among them, takes that route as a release candidate does, since
-  the release does not tell it from a build of a candidate's sources.
+  the release does not tell it from a build of a candidate's sources. A kernel that prints the count only
+  under the ring's lock prints no count at a read that finds the ring busy, and the tool takes that record
+  for no whole listing as well.
   `kestrike-bind: identity: unverifiable what=processes-capability`: the tool lacks `CAP_SYS_PTRACE` or runs
   outside the host's user namespace, or `/proc` does not show which; take the required access and run step 2
   and this step again.
