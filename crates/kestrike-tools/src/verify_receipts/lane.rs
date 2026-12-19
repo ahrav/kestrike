@@ -116,6 +116,8 @@ pub(super) fn weighed(predicate: &str) -> Result<Formula, Fault> {
     })
 }
 
+pub(super) const LANE_FEATURES_OFF: [&str; 1] = ["measure"];
+
 /// Returns whether `predicate`, the text between the parentheses of a `cfg` attribute, holds in
 /// the lane's test build on a host of `arch`. A predicate holds or fails where its parts
 /// decide it, whatever an option the tables hold no value for would add: `any(test, kani)`
@@ -125,8 +127,9 @@ pub(super) fn weighed(predicate: &str) -> Result<Formula, Fault> {
 ///
 /// An [`unweighed`] fault with the formula reader's sentence for a predicate it refuses, and with
 /// `cfg(<predicate>) names <name>, which the workspace lane's build declares no value for` for
-/// the first option outside [`LANE_OPTIONS`] or key outside [`LANE_VALUES`] and `target_arch`
-/// of a predicate that the options with a value leave undecided.
+/// the first option outside [`LANE_OPTIONS`] or key outside [`LANE_VALUES`], `target_arch` and
+/// `feature` when its value appears in [`LANE_FEATURES_OFF`], of a predicate that the options
+/// with a value leave undecided.
 pub fn cfg_holds(predicate: &str, arch: Arch) -> Result<bool, Fault> {
     let formula = weighed(predicate)?;
     let known = move |name: &str, value: Option<&str>| match value {
@@ -135,6 +138,7 @@ pub fn cfg_holds(predicate: &str, arch: Arch) -> Result<bool, Fault> {
             .find(|(option, _)| *option == name)
             .map(|&(_, held)| held),
         Some(value) if name == "target_arch" => Some(value == arch.name()),
+        Some(value) if name == "feature" && LANE_FEATURES_OFF.contains(&value) => Some(false),
         Some(value) => lane_values(name, arch).map(|values| values.contains(&value)),
     };
     if let Some(held) = cfg_weigh(&formula, known) {

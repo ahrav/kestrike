@@ -10,8 +10,8 @@ use std::process::Stdio;
 
 use super::fault::Fault;
 use super::lane::{
-    Arch, LANE_OPTIONS, LANE_VALUES, LaneRoot, attributes_hold, cfg_holds, lane_values, no_scope,
-    unweighed,
+    Arch, LANE_FEATURES_OFF, LANE_OPTIONS, LANE_VALUES, LaneRoot, attributes_hold, cfg_holds,
+    lane_values, no_scope, unweighed,
 };
 use crate::environ::Environ;
 use crate::paths::tests::Scratch;
@@ -1094,5 +1094,51 @@ fn the_listing_takes_no_answer_from_a_run_or_a_body_it_does_not_read_whole() {
     for test in ["spanning", "after", "later"] {
         let compiled = both(|arch| root.lane_compiles(test, arch, false));
         assert_eq!(compiled, (true, true), "{test}");
+    }
+}
+
+#[test]
+fn the_measure_feature_reads_false_and_its_gate_holds_in_the_test_build() {
+    assert_eq!(
+        both(|arch| cfg_holds("any(test, feature = \"measure\")", arch)),
+        (true, true)
+    );
+    assert_eq!(
+        both(|arch| cfg_holds("feature = \"measure\"", arch)),
+        (false, false)
+    );
+    assert_eq!(
+        both(|arch| cfg_holds("not(any(test, feature = \"measure\"))", arch)),
+        (false, false)
+    );
+    let manifest = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/Cargo.toml"),
+    )
+    .unwrap();
+    let document = toml::de::DeTable::parse(&manifest).unwrap();
+    let Some(toml::de::DeValue::Table(features)) = document
+        .get_ref()
+        .get("features")
+        .map(|value| value.get_ref())
+    else {
+        panic!("the kestrike manifest holds a features table")
+    };
+    for feature in LANE_FEATURES_OFF {
+        assert!(features.get(feature).is_some(), "{feature}");
+    }
+    let defaults = features.get("default").map(|value| value.get_ref());
+    let defaults: Vec<String> = match defaults {
+        None => Vec::new(),
+        Some(toml::de::DeValue::Array(items)) => items
+            .iter()
+            .map(|item| match item.get_ref() {
+                toml::de::DeValue::String(name) => name.to_string(),
+                other => panic!("a default feature is a string, not {other:?}"),
+            })
+            .collect(),
+        Some(other) => panic!("the default features are an array, not {other:?}"),
+    };
+    for feature in LANE_FEATURES_OFF {
+        assert!(!defaults.iter().any(|name| name == feature), "{feature}");
     }
 }

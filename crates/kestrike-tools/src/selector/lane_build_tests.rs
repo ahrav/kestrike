@@ -80,6 +80,7 @@ fn cfg_holds(predicate: &str, arch: &str) -> Result<bool, Fault> {
             .find(|(held, _)| *held == name)
             .map(|(_, set)| *set),
         Some(value) if name == "target_arch" => Some(value == arch),
+        Some("measure") if name == "feature" => Some(false),
         Some(value) if LANE_VALUES.iter().any(|(held, _)| *held == name) => {
             Some(lane_values(name, arch).contains(value))
         }
