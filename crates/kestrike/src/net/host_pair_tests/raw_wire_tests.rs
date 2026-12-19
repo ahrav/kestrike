@@ -895,7 +895,8 @@ fn a_part_is_written_in_the_raw_samples_form_byte_for_byte() {
 /// datagrams each of its next sends takes, all of them once the queue is empty;
 /// and the state of an uncertain post: `1` makes the next send take nothing and leave the transport
 /// failing every send (`2`) until its next reclaim. `marked` makes the transport's next receive hand its
-/// datagrams over marked as cut (`1`) or as another peer's (`2`).
+/// datagrams over marked as cut (`1`) or as another peer's (`2`). `paced` makes each receive leave the
+/// transport one datagram to take at its next send and none at the sends behind it.
 #[derive(Clone, Default)]
 struct Probe {
     sent: Rc<RefCell<Vec<usize>>>,
@@ -905,6 +906,7 @@ struct Probe {
     caps: Rc<RefCell<VecDeque<usize>>>,
     uncertain: Rc<Cell<u8>>,
     marked: Rc<Cell<u8>>,
+    paced: Rc<Cell<bool>>,
 }
 
 /// A transport that keeps a [`Probe`] of the transport under it.
@@ -922,6 +924,11 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Counted<D> {
     ) -> Result<usize, DatagramError> {
         let got = self.under.receive(pool, into, meta)?;
         self.probe.received.set(self.probe.received.get() + got);
+        if self.probe.paced.get() {
+            let mut caps = self.probe.caps.borrow_mut();
+            caps.clear();
+            caps.extend([1, 0, 0, 0]);
+        }
         let marked = self.probe.marked.replace(0);
         for meta in meta.iter_mut().take(got) {
             match marked {
@@ -4494,6 +4501,29 @@ fn a_held_exchange_whose_data_datagram_is_lost_is_sent_whole_and_ends_lost() {
         (pinger.rows[0].span_us, pinger.rows[0].lost, pinger.live),
         (1_000_000, true, 0)
     );
+}
+
+/// EXCHANGE at a pinger whose transport takes one datagram between two of its receives: a rate part of hits
+/// hands the transport its queued receipts ahead of the turn's requests. A held hit of 30 DATA datagrams is
+/// complete beside two slots of one-datagram hits, whose requests would take every such place of the
+/// transport for the part's duration, more than the second behind which the hit were lost, and no row is
+/// lost.
+#[test]
+fn a_held_hit_s_receipt_leaves_ahead_of_the_requests_of_its_turn() {
+    let ((mut near, far), probes) = ends();
+    let far = RefCell::new(far);
+    let clock = stepped(|_| far.borrow_mut().answer());
+    let mut pinger = Pinger::new(&mut near, vec![241_059, 8076], storage(1024));
+    let mut section = [row(0, 1, 1); 1024];
+    section[0] = row(0, 0, 0);
+    probes[0].paced.set(true);
+    pinger.closed(&section, false, 3, LOST_US + 200_000, &clock);
+    let rows = pinger.rows.len();
+    assert!(
+        rows > 3 && pinger.rows.iter().all(|row| !row.lost),
+        "{rows} rows, the held hit of 30 DATA datagrams among them"
+    );
+    assert!(took_of(&probes[0], RECEIPT) >= 3, "a receipt a window");
 }
 
 /// WINDOW at 32 exchanges in flight, over a link that holds what both ends put on it and drops nothing. With

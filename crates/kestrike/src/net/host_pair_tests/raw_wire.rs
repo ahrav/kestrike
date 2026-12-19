@@ -1350,7 +1350,10 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
 
     /// Runs a rate part: `depth` exchanges stay in flight for `duration_us`, each started as one before it ends,
     /// over the keys of `section` in order and from its first key again behind its last, a hit as a held
-    /// exchange. Returns the part's
+    /// exchange. A held hit moves only behind its receipt, so a part of hits hands the transport its queued
+    /// receipts ahead of the turn's requests and starts no exchange while one of them still waits: no request
+    /// takes the place of the transport a receipt needs, and none follows a batch the transport took in part.
+    /// Returns the part's
     /// begin and end, with the rows in `self.rows` in the order they started. A part that fills the rows' storage
     /// starts no further exchange and returns once its last exchange ended, with the storage full.
     fn closed(
@@ -1373,13 +1376,19 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
             if !running && self.live == 0 {
                 break;
             }
-            while running && self.live < depth {
+            if !fill {
+                self.flush(now_us);
+            }
+            let clear = fill || self.end.sending.is_empty();
+            while running && clear && self.live < depth {
                 let class = section[self.rows.len() % section.len()].class;
                 if !self.start(fill, class, clock) {
                     break;
                 }
             }
-            self.flush(now_us);
+            if fill {
+                self.flush(now_us);
+            }
             self.receive(clock);
         }
         (begin_us, clock())
