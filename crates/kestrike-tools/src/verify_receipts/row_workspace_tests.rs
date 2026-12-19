@@ -246,6 +246,55 @@ fn a_rerun_builds_under_the_judged_workflow_s_stable_and_the_lane_s_profile() {
     assert!(reason.contains("states no STABLE, "), "{reason}");
 }
 
+/// No variable of the caller's sets a value of a Cargo profile in a child of the arm. What a
+/// child inherits holds no name that opens with `CARGO_PROFILE_`: of the dev profile, of the
+/// test profile, whose values Cargo takes over the dev profile's for a test build, or of
+/// another. The lane's steps start from that, and a rerun's build setup then sets the lane's
+/// three values, so those three are the family that a rerun's children hold. A caller's
+/// `CARGO_PROFILE_TEST_DEBUG_ASSERTIONS=false`, under which a mutated copy would be built
+/// without the assertions the lane builds with, so reaches no build of the arm. A name that
+/// only resembles the family, and Cargo's other variables, stay the caller's.
+#[test]
+fn no_child_holds_a_profile_variable_of_the_caller_s() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let workflow = fs::read_to_string(top.join(WORKFLOW)).expect("the hosted workflow reads");
+    let conflicting = [
+        ("CARGO_PROFILE_DEV_OPT_LEVEL", "3"),
+        ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
+        ("CARGO_PROFILE_TEST_OPT_LEVEL", "3"),
+        ("CARGO_PROFILE_TEST_DEBUG_ASSERTIONS", "false"),
+        ("CARGO_PROFILE_TEST_OVERFLOW_CHECKS", "false"),
+        ("CARGO_PROFILE_RELEASE_LTO", "fat"),
+    ];
+    let others = [
+        ("CARGO_PROFILES", "no name of the family"),
+        ("CARGO_TERM_COLOR", "never"),
+        ("PATH", "/usr/bin"),
+    ];
+    let named = conflicting.iter().chain(&others);
+    let caller: environ::Environ = named
+        .map(|(name, value)| (name.into(), value.into()))
+        .collect();
+    let family = |environ: &environ::Environ| {
+        let held = environ.iter().filter_map(|(name, value)| {
+            let name = name
+                .to_str()
+                .filter(|name| name.starts_with("CARGO_PROFILE_"))?;
+            Some((name.to_owned(), value.to_str()?.to_owned()))
+        });
+        held.collect::<Vec<_>>()
+    };
+    let mut held = inherited(&caller).expect("no home is relative");
+    let handed = family(&held);
+    assert!(handed.is_empty(), "the lane's steps start with {handed:?}");
+    for (name, value) in others {
+        assert_eq!(environ::get(&held, name), Some(&value.into()), "{name}");
+    }
+    built(&mut held, &workflow).expect("the checkout's workflow states STABLE");
+    let lane = PROFILE.map(|(name, value)| (name.to_owned(), value.to_owned()));
+    assert_eq!(family(&held), lane, "what a rerun's children hold");
+}
+
 /// A pin that the workflow states bare, in a form that YAML reads as a number, is refused by
 /// the pin's name in words that ask for quotes, and the recipe's environment takes no pin of
 /// that workflow: the hosted workflow reads a bare `25.10` as a number, so a lane under the

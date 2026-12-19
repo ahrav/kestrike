@@ -3,9 +3,12 @@
 //! the selection's tests in a scratch copy through the tool `reproduce-test`.
 //!
 //! Invariants: every child the arm starts runs in the scratch copy's worktree with its streams
-//! and its build directory beside it. A rerun builds a mutated copy as the lane builds the
+//! and its build directory beside it, and inherits no variable of the caller's whose name
+//! opens with `CARGO_PROFILE_`, by which a caller's environment sets a value of a Cargo
+//! profile. A rerun builds a mutated copy as the lane builds the
 //! judged commit: under the toolchain that the judged commit's workflow states as `STABLE`
-//! and the lane's values of the dev profile. A mutant run ends as a mismatch only at a selected test
+//! and the lane's values of the dev profile, the only values of a profile that its
+//! environment holds. A mutant run ends as a mismatch only at a selected test
 //! that the reproducer reports as failed, that the attempt's own outcome lines report as the
 //! one test that failed, and whose stored output holds the row's expected text
 //! outside the lines the test harness prints around a failure.
@@ -117,6 +120,10 @@ const BUILD_DIRECTORIES: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR
 /// home directory that holds it where the name is unset or empty. They name places of the
 /// caller's host.
 const HOMES: [(&str, &str); 2] = [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")];
+/// The opening of each name by which Cargo takes a value of a profile from the environment,
+/// as `CARGO_PROFILE_TEST_DEBUG_ASSERTIONS`: the dev profile's, the test profile's, whose
+/// values Cargo takes over the dev profile's for a test build, and every other profile's.
+const PROFILES: &str = "CARGO_PROFILE_";
 /// The values of the dev profile that the lane's script exports for the builds of the
 /// `workspace` job.
 const PROFILE: [(&str, &str); 3] = [
@@ -614,10 +621,19 @@ fn stored(
 /// `inherited` is the caller's environment as each child of the arm inherits it: `environ`
 /// without [`STEP_FILES`], without [`STARTUP_FILES`], without [`LOCKFILE_PATH`], the variable
 /// by which a caller gives Cargo a lock file outside the copy, which the tool's plant
-/// runner takes out of its builds' environment alike; and without the caller's directory of a
+/// runner takes out of its builds' environment alike; without the caller's directory of a
 /// build's intermediate units, the second of [`BUILD_DIRECTORIES`], under which a child's
-/// Cargo would compile the copy, and start its test executables, outside the copy. The
-/// function takes those variables out and reads no Cargo configuration file. The lane's
+/// Cargo would compile the copy, and start its test executables, outside the copy; and
+/// without each variable whose name opens with [`PROFILES`], the whole family by which a
+/// caller's environment sets a value of a Cargo profile. A value of the test profile decides
+/// a test build over the dev profile's, so a caller's `CARGO_PROFILE_TEST_DEBUG_ASSERTIONS`
+/// would build a rerun without the assertions that the lane builds with, whatever the dev
+/// profile holds, and a compiled check that is off can change what the rerun of a mutant
+/// answers. Behind the removal the lane's script exports its own three values, and [`built`]
+/// sets the same three for a rerun. The
+/// function takes those variables out and reads no Cargo configuration file: a profile that
+/// such a file states, the compiler's flags and a compiler wrapper are no variables of that
+/// family and stay as the caller's host has them. The lane's
 /// steps run under what it returns, behind [`unlocked`], which refuses a configuration file
 /// that names a lock file; the command's own two children hold both names again,
 /// set to their copy's places by [`children`]. A home of
@@ -630,6 +646,7 @@ fn stored(
 /// The caller names a home by a relative path and the working directory cannot be read.
 fn inherited(environ: &Environ) -> Result<Environ, Fault> {
     let mut inherited = environ.clone();
+    inherited.retain(|(name, _)| !name.as_encoded_bytes().starts_with(PROFILES.as_bytes()));
     let names = STEP_FILES.iter().chain(&STARTUP_FILES);
     for name in names.chain([&LOCKFILE_PATH, &BUILD_DIRECTORIES[1]]) {
         environ::remove(&mut inherited, name);
@@ -982,7 +999,7 @@ fn step(
 /// `rerun` applies the row's mutant in the copy and reruns each of `tests` in order through
 /// the reproducer, with a build directory beside the copy's worktree, under the lane's
 /// compiler and profile, and without the caller's
-/// step files, start-up files, lock file's path, run names and evidence. It ends as a mismatch at
+/// step files, start-up files, lock file's path, profile variables, run names and evidence. It ends as a mismatch at
 /// the first failed test whose stored output holds the row's expected text, as credited where
 /// every test passes, a surviving mutant, and as incomplete at an interruption or the
 /// reproducer's watchdog. The copy is held to the judged commit, but for the mutant's one

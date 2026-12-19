@@ -46,7 +46,11 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     plain /tmp among them, is exit 2. --mutant applies the row's one-line mutant in a scratch\n\
     copy, where an item of frozen_paths of the project file covers its target, and reruns the\n\
     selection's tests through reproduce-test, under the stable toolchain that HEAD's workflow\n\
-    states and the lane's dev profile. Exit 0 is credited, or a surviving mutant, 1 a\n\
+    states and the lane's dev profile. The lane's steps, the reading of HEAD's targets and a\n\
+    rerun inherit no CARGO_PROFILE_* variable of the caller's: the lane's script exports its\n\
+    own values, and the other two hold the lane's three values of the dev profile alone. A\n\
+    profile that a Cargo configuration file states, the compiler's flags and a compiler\n\
+    wrapper stay the caller's. Exit 0 is credited, or a surviving mutant, 1 a\n\
     mismatch, or a mutant the row's own check rejected, 3 an incomplete run and 2 a tool\n\
     failure. Under --mutant a request that row refuses (a target no frozen path covers, an\n\
     old text that does not stand once, a selection the reproducer cannot rerun) is exit 2\n\

@@ -57,8 +57,10 @@ const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\
 /// start-up file of a shell, [`STARTUP`], under both names by which a shell is given one;
 /// under `lock-path` the path of a lock file outside every scratch copy; under
 /// `build-directory` a build directory of Cargo's outside every scratch copy; under
-/// `caller-build` a toolchain that the workflow does not state and a level of the dev profile
-/// that the lane does not build at; under `caller-terminal` the settings of Cargo's terminal
+/// `caller-build` a toolchain that the workflow does not state, a level of the dev profile
+/// that the lane does not build at, and settings of the test profile, whose values Cargo takes
+/// over the dev profile's for a test build, that turn the optimizer up and the debug
+/// assertions and the overflow checks off; under `caller-terminal` the settings of Cargo's terminal
 /// under which Cargo colors its lines, prints no header and no test name, and prints each
 /// header as a command line; under `git-dir` the Git directory of another repository, a valid
 /// one with a commit of its own, and under `git-stores` that repository's directory as the
@@ -66,7 +68,7 @@ const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\
 /// stands inside the stored evidence directory, which the fixture makes there; under
 /// `git-trace` and `git-events` a trace variable of Git's that names a file in the receipts'
 /// directory, and under `git-trace-stderr` one that sends the trace to standard error.
-const CALLER: [(&str, &str, &str); 19] = [
+const CALLER: [(&str, &str, &str); 22] = [
     ("caller-pins", "STABLE", "0.0.0"),
     ("caller-pins", "SPDK_VERSION", "0.0.0"),
     ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
@@ -80,6 +82,17 @@ const CALLER: [(&str, &str, &str); 19] = [
     ("build-directory", "CARGO_BUILD_BUILD_DIR", "{work}/build"),
     ("caller-build", "RUSTUP_TOOLCHAIN", "0.0.0"),
     ("caller-build", "CARGO_PROFILE_DEV_OPT_LEVEL", "3"),
+    ("caller-build", "CARGO_PROFILE_TEST_OPT_LEVEL", "3"),
+    (
+        "caller-build",
+        "CARGO_PROFILE_TEST_DEBUG_ASSERTIONS",
+        "false",
+    ),
+    (
+        "caller-build",
+        "CARGO_PROFILE_TEST_OVERFLOW_CHECKS",
+        "false",
+    ),
     ("caller-terminal", "CARGO_TERM_COLOR", "always"),
     ("caller-terminal", "CARGO_TERM_QUIET", "true"),
     ("caller-terminal", "CARGO_TERM_VERBOSE", "true"),
@@ -288,7 +301,10 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// settings in the plain form under which the lane's listing and run read as the hosted
 /// job's, where another value leaves a file that names the setting and the value; a lane that holds one of the five variables by which a caller points Git at another repository, or the path of a lock file or a build directory of
 /// Cargo's in its environment leaves
-/// a file in the receipts' directory that says so; with `ROW_STANDIN=interrupt` it sends
+/// a file in the receipts' directory that says so; a lane that is handed a value of a Cargo
+/// profile leaves a file there that names the variable, and it then exports the three values
+/// of the dev profile in the words of the lane's script and leaves a file where its
+/// environment holds another value of a profile than those three; with `ROW_STANDIN=interrupt` it sends
 /// SIGTERM to the command that started the lane's step, the parent of the `timeout` that runs
 /// this script, and waits to be stopped, and with `ROW_STANDIN=edit-interrupt` it first adds a
 /// line to the lane's script of the copy it runs in; with `ROW_STANDIN=kill-lane` it writes
@@ -353,6 +369,13 @@ case "${1-}:${ROW_STANDIN-}" in
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-held-the-path-of-a-lock-file"
     [ -z "${CARGO_BUILD_BUILD_DIR-}" ] \
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-held-a-build-directory-of-the-caller"
+    for held in $(env | sed -n 's/^\(CARGO_PROFILE_[A-Z0-9_]*\)=.*/\1/p'); do
+      : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-was-handed-$held"
+    done
+    export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
+    export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG
+    [ "$(env | grep '^CARGO_PROFILE_' | sort | tr '\n' ' ')" = "CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=line-tables-only CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_DEV_OPT_LEVEL=1 " ] \
+      || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-built-under-another-profile-than-its-own"
     [ -z "$(git status --porcelain)" ] || exit 1
     mkdir -p "$EVIDENCE" && cp fixture/e/* "$EVIDENCE"/
     if [ "${ROW_STANDIN-}" = move-head ]; then
@@ -412,7 +435,8 @@ exec "$git" "$@"
 /// three targets (a library with its doctests off, a binary and an integration test), and a
 /// build that requires the directory of its artifacts and the directory of its intermediate
 /// units beside that tree, under both of Cargo's names, and the lane's build: the toolchain
-/// that the fixture's workflow states as `STABLE` and the lane's level of the dev profile; it
+/// that the fixture's workflow states as `STABLE` and the lane's three values of the dev
+/// profile; it
 /// fails where the target's line
 /// holds the step 7, and else puts the stand-in test executable there; with
 /// `ROW_STANDIN=trace` a build leaves a file in the receipts' directory, so a case that holds
@@ -423,7 +447,10 @@ exec "$git" "$@"
 /// Started in a scratch copy
 /// with the name of a shell's start-up file in its environment, or with one of the five
 /// variables by which a caller points Git at another repository, it leaves a file in the
-/// receipts' directory that says so. Its reading of the configuration in effect, which the
+/// receipts' directory that says so. Started there with a value of a Cargo profile other than
+/// the lane's three of the dev profile, it leaves a file that names the variable and the
+/// value: the lane's recipe hands its reading of the configuration none, and the command's
+/// own two children hold the lane's three alone. Its reading of the configuration in effect, which the
 /// lane's recipe asks ahead of its steps as `-Zunstable-options config get --format json`,
 /// prints the table of the files Cargo reads for the working directory: the `resolver`
 /// table with a lock file's path where a `.cargo/config.toml` of that directory or of one
@@ -444,6 +471,13 @@ case "$PWD" in
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-a-start-up-file"
     [ -z "${GIT_DIR-}${GIT_WORK_TREE-}${GIT_INDEX_FILE-}${GIT_COMMON_DIR-}${GIT_OBJECT_DIRECTORY-}" ] \
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-a-repository-variable-of-git"
+    for held in $(env | sed -n 's/^\(CARGO_PROFILE_[A-Z0-9_]*=[^ ]*\)$/\1/p'); do
+      case "$held" in
+        CARGO_PROFILE_DEV_OPT_LEVEL=1 | CARGO_PROFILE_DEV_DEBUG=line-tables-only) ;;
+        CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=line-tables-only) ;;
+        *) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-${held%%=*}-as-${held#*=}" ;;
+      esac
+    done
     case "$1" in
       -Zunstable-options)
         [ -z "${CARGO_RESOLVER_LOCKFILE_PATH-}" ] \
@@ -486,6 +520,8 @@ case "$1" in
     [ "${CARGO_TARGET_DIR-}" = "${PWD%/tree}/target" ] || exit 9
     [ "${CARGO_BUILD_BUILD_DIR-}" = "${PWD%/tree}/target" ] || exit 9
     [ "${RUSTUP_TOOLCHAIN-}" = 1.99.0 ] && [ "${CARGO_PROFILE_DEV_OPT_LEVEL-}" = 1 ] || exit 9
+    [ "${CARGO_PROFILE_DEV_DEBUG-}" = line-tables-only ] || exit 9
+    [ "${CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG-}" = line-tables-only ] || exit 9
     if grep -q 'fetch_add(7, Ordering::Relaxed)' crates/replay/src/lib.rs; then
       echo 'error: could not compile `replay` (lib test)' >&2
       exit 101
@@ -1954,9 +1990,12 @@ const SCRATCH: &[Case] = &[
         shows: "the receipt is the one write: a receipt written where a changed path leads: the lane, which runs the judged commit's code, moves a directory above the receipt aside and leaves a link to the checkout in its place; the receipt's directory is held from the place's check to the write, so no file enters the checkout, the checked directory holds no receipt, and the run ends at exit 2 by the place that moved",
         stored: false, standin: "move-receipts", receipt: "{out}/scripts/r.json",
         said: "moved during the run", ..REFUSED },
-    Case { name: "a caller whose environment names another toolchain and another level of the dev profile",
-        shows: "the mutant: a rerun builds under the lane's compiler and profile, the stable toolchain that the judged commit's workflow states and the lane's level of the dev profile, whatever the caller's environment holds under those names, so the row's negative control is built as the lane builds",
+    Case { name: "a caller whose environment names another toolchain and other values of the dev and the test profile",
+        shows: "the mutant: a rerun builds under the lane's compiler and profile, the stable toolchain that the judged commit's workflow states and the lane's three values of the dev profile, whatever the caller's environment holds under those names, and under no other variable of a Cargo profile: a caller's value of the test profile, which turns the debug assertions of a test build off, reaches no build, so the row's negative control is built as the lane builds",
         standin: "caller-build", said: REJECTION, ..REJECTED },
+    Case { name: "such a caller with no stored lane run",
+        shows: "the lane's own recipe: the lane's steps are handed no variable of a Cargo profile, so the lane builds under the three values that its script exports and under no value of the caller's, and the rerun behind the lane's run builds as the rerun on a stored run does",
+        stored: false, standin: "caller-build", said: REJECTION, ..REJECTED },
     Case { name: "a failure of another test of the target's own harness, beside the selected test that passed",
         shows: "the rejection is the row's own check's: a rejection from another test's failure: the reproducer's exit states a failed attempt by its summary's count, whichever test failed, and the other test's line holds the row's text; the attempt's outcomes name the other test alone as failed; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(13, Ordering::Relaxed)"],
