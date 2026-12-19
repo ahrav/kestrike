@@ -1856,6 +1856,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     #[cfg(test)]
+    pub(crate) fn volume_write_room(&self) -> usize {
+        self.volume.write_room() as usize
+    }
+
+    #[cfg(test)]
+    pub(crate) fn put_peer_share(&self) -> usize {
+        self.put.peer_share() as usize
+    }
+
+    #[cfg(test)]
     pub(crate) fn put_admission_order(&self) -> Vec<u32> {
         self.put.admission_order()
     }

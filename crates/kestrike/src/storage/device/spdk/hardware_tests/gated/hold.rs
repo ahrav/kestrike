@@ -63,7 +63,7 @@ use super::reading::{Attached, Owed};
 use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
 use crate::failover::records::ROOT_UNITS;
-use crate::storage::device::BlockWrite;
+use crate::storage::device::{BlockWrite, ReadShare};
 use crate::storage::{
     AttachFacts, AttachedIdentity, Boundary, Classification, CommandToken, Completion,
     CompletionSink, DeviceGeometry, DeviceRange, DeviceStatus, Disk, DmaRange, Fenced, IO_UNIT,
@@ -532,11 +532,15 @@ const BLOCK_WRITES: [(&str, BlockWrite); 2] = [
     ("sealed", BlockWrite::Sealed),
 ];
 
+/// The `read_share` encoder and parser share these record spellings.
+const READ_SHARES: [(&str, ReadShare); 2] = [("lent", ReadShare::Lent), ("kept", ReadShare::Kept)];
+
 /// `evidence` states `facts` whole, as a driver states them at its attach: the identity the attach verified
 /// (the serial, the namespace, the sector's bytes and the capacity in bytes), the namespace the Identify data
-/// describe with both structures in lowercase hexadecimal, the three transfer limits and the block-write
-/// rule. They are what [`PersistenceProfile::derive`] takes, so a reader of the line derives the profile
-/// again and takes no summary on the line's word. The line is about 16,700 bytes, far inside [`LINE_LIMIT`].
+/// describe with both structures in lowercase hexadecimal, the three transfer limits, the block-write
+/// rule and the read share. Readers can recompute the profile with [`PersistenceProfile::derive`] from the
+/// recorded identity, Identify data, three transfer limits and block-write rule. The line is about 16,700
+/// bytes, below [`LINE_LIMIT`].
 pub(crate) fn evidence(facts: &AttachFacts) -> Value {
     let hex = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
     let (identity, raw) = (&facts.identity, facts.identify.raw());
@@ -544,6 +548,10 @@ pub(crate) fn evidence(facts: &AttachFacts) -> Value {
     let rule = match facts.block_write {
         BlockWrite::Atomic => BLOCK_WRITES[0].0,
         BlockWrite::Sealed => BLOCK_WRITES[1].0,
+    };
+    let share = match facts.read_share {
+        ReadShare::Lent => READ_SHARES[0].0,
+        ReadShare::Kept => READ_SHARES[1].0,
     };
     json!({
         "serial": identity.serial,
@@ -557,12 +565,13 @@ pub(crate) fn evidence(facts: &AttachFacts) -> Value {
         "boundary": transfer.boundary,
         "command": transfer.command,
         "block_write": rule,
+        "read_share": share,
     })
 }
 
 /// `attested` is the attach facts that `stated` holds in the form [`evidence`] writes: `None` for a value of
 /// another form, a member more or fewer, a number past its field, a structure that is not whole or not in
-/// lowercase hexadecimal, and a rule of another name. It builds the facts through the cache's own
+/// lowercase hexadecimal, and an unknown block-write rule or read share. It builds the facts through the cache's own
 /// constructors, [`IdentifyRaw::from_record`] and [`IdentifySnapshot::new`], so the decoding of the
 /// structures is the one a driver's attach gives.
 pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
@@ -592,6 +601,8 @@ pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
     };
     let rule = stated.get("block_write")?.as_str()?;
     let (_, block_write) = BLOCK_WRITES.iter().find(|(name, _)| *name == rule)?;
+    let share = stated.get("read_share")?.as_str()?;
+    let (_, read_share) = READ_SHARES.iter().find(|(name, _)| *name == share)?;
     let facts = AttachFacts {
         identity: AttachedIdentity {
             serial: stated.get("serial")?.as_str()?.to_owned(),
@@ -601,8 +612,9 @@ pub(crate) fn attested(stated: &Value) -> Option<AttachFacts> {
         },
         identify: IdentifySnapshot::new(IdentifyRaw::from_record(record)?, transfer),
         block_write: *block_write,
+        read_share: *read_share,
     };
-    (stated.len() == 11).then_some(facts)
+    (stated.len() == 12).then_some(facts)
 }
 
 /// The line a wrapper states behind its driver's attach, the attach numbered `number` of the record: the

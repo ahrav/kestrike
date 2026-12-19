@@ -57,7 +57,7 @@
 
 use std::fmt;
 
-use super::identify::{AttachFacts, BlockWrite, IdentifyFacts, IdentifyMalformed};
+use super::identify::{AttachFacts, BlockWrite, IdentifyFacts, IdentifyMalformed, ReadShare};
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
 use super::{SpdkAttachError, recorded_identity};
 
@@ -524,6 +524,7 @@ impl DeviceAcceptance {
     ) -> (AttachFacts, Self) {
         let acceptance = Self::form(kind, address, model, pci, &facts, share_fits);
         facts.block_write = acceptance.block_write();
+        facts.read_share = acceptance.read_share();
         (facts, acceptance)
     }
 
@@ -667,6 +668,13 @@ impl DeviceAcceptance {
         match self.atomic.verdict {
             SupplyVerdict::Accepted(Mechanism::Sealed) => BlockWrite::Sealed,
             _ => BlockWrite::Atomic,
+        }
+    }
+
+    pub fn read_share(&self) -> ReadShare {
+        match self.kind {
+            DeviceKind::Ebs => ReadShare::Lent,
+            DeviceKind::Nvme | DeviceKind::Hdd => ReadShare::Kept,
         }
     }
 

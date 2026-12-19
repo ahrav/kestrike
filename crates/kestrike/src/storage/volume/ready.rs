@@ -69,7 +69,7 @@ impl SlotSet {
 }
 
 /// The waiting set: the reads that hold a kept grant for a command still to submit, with the subset that waits for a command of the read share.
-/// A read joins that subset when its submit found every command of the share held or waited behind a member of the subset, when it joins the set in a tick that made no submit of it, and when a tick, or a terminals call about to take terminals, finds every command of the share held; a member outside the subset stays outside it through a tick that found a command of the share free and made no submit of it. A read leaves the subset when it leaves the set or a later submit of it found the share with room.
+/// The subset tracks reads waiting for a read-share command. A read enters the subset if its submit encounters `share_full` or waits behind a subset member. A read also enters if it joins the set during a tick that skips its submission. If a tick finds the share full, or a terminals call finds it full just before taking terminals, every read in the set joins the subset. If a tick finds a free command and skips a read's submission, the read retains its membership status. A read leaves the subset when it leaves the set or its next submit finds a free command.
 /// The other members' last submit found the share with room and waits for their sequence locator, a response buffer, the table or the device queue; a read's first submit and a grant's submit, and in the tick's scan a kept grant's next command and a hand-off's command ahead, wait behind the subset alone.
 pub(super) struct WaitingSet {
     members: SlotSet,
