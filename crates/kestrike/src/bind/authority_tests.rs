@@ -6430,3 +6430,45 @@ fn the_public_reads_refuse_a_forged_an_unsigned_and_an_absent_assignment_before_
         );
     }
 }
+
+/// For an attachment whose fresh path committed at `E = 0`, connect preparation returns `Record` if the state directory contains `mappings`, `host.key` and `assignment` but lacks `authority`. At `E > 0`, the fresh path returns `AttemptConsumed` before filesystem access, leaving `authority` and `authority.tmp` unchanged.
+#[test]
+fn a_state_directory_emptied_behind_an_activated_attachment_refuses_the_connect_and_the_fresh_path()
+{
+    let mut setup = Setup::earlier();
+    setup.fresh(0).0.unwrap();
+    assert!(drawn(&local(&setup).unwrap()));
+    setup
+        .prepare()
+        .expect("premise: the connect preparation admits the record the fresh path wrote");
+    for name in ["authority", "mappings", "host.key", "assignment"] {
+        fs::remove_file(setup.state.join(name)).unwrap();
+    }
+    mappings_tests::sample(None)
+        .write(&setup.state.join("mappings"))
+        .unwrap();
+    private(&setup.state.join("host.key"), &HOST_KEY);
+    private(
+        &setup.state.join("assignment"),
+        &sample().sign(&HOST_KEY).unwrap(),
+    );
+    assert_eq!(setup.prepare().unwrap_err(), AdmissionError::Record);
+    for attempt in [1, 7] {
+        let steps = reached(|| {
+            assert_eq!(
+                setup.lock.prepare_fresh_verified(
+                    &setup.host.host,
+                    &Placement,
+                    &assignment(),
+                    attempt,
+                    crate::failover::identity::Key::attachment(assignment().fields().incarnation),
+                    || -> Result<(), ()> { panic!("compare-and-swap at E > 0") },
+                ),
+                Err(FreshError::Admission(AdmissionError::AttemptConsumed))
+            );
+        });
+        assert!(steps.is_empty(), "{steps:?}");
+    }
+    assert!(!setup.state.join("authority").exists());
+    assert!(!setup.state.join("authority.tmp").exists());
+}
