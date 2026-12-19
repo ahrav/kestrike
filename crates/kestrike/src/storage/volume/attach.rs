@@ -185,6 +185,7 @@ pub struct VolumeReport {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TickReport {
     /// Commands the tick submitted: those of kept grants spent once their command verified, and retries of grants whose submit found the pool, the table or the device queue full.
+    /// `submitted` includes commands covered by `submit_burst` plus up to one joined command per open run.
     pub submitted: u32,
     pub terminals: u32,
     pub validated_bytes: usize,

@@ -139,7 +139,7 @@ pub struct VolumeWatermarks {
 /// Work one [`Volume::poll_storage`](super::Volume::poll_storage) call may do; every field is positive, and both bursts are at most the table depth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TickConfig {
-    /// Commands the tick may submit.
+    /// Commands the tick may submit; a tick can submit one joined command per open run in addition to these.
     pub submit_burst: u32,
     /// Terminals the tick may apply; also the capacity of the terminal scratch vector.
     pub terminal_burst: u32,

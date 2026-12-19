@@ -13,9 +13,11 @@ use super::super::owner::Storage;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::device_byte;
 use super::authority_tests::Clock;
-use super::volume_tests::{TICK, TestVolume, arena_with, attach, storage_changed, write_set};
+use super::volume_tests::{
+    CHUNK, SESSION, TICK, TestVolume, arena_with, attach, place, record, storage_changed, write_set,
+};
 use super::write::WriteSet;
-use super::{ReadEvent, ReadStatus};
+use super::{ReadEvent, ReadStatus, TickConfig};
 use crate::failover::serving::Operation as Admitted;
 use crate::storage::device::sim::SimControl;
 
@@ -797,6 +799,56 @@ fn a_full_queue_seals_the_runs_queued_behind_the_refused_one() {
         assert!(progress.is_ready(), "set {index}: {progress:?}");
     }
     held_matches_census(&volume, "the terminals");
+}
+
+/// With nonzero `write_join`, each open run contributes one joined write to `TickReport::submitted` while leaving the full `submit_burst` available for reads.
+#[test]
+fn a_tick_submits_each_open_run_beside_its_submit_burst_and_counts_both() {
+    let storage = joined_storage(JOIN);
+    let arena = arena_with(4, 8);
+    let tick = TickConfig {
+        submit_burst: 1,
+        terminal_burst: 8,
+        validate_bytes: 1 << 20,
+    };
+    let (mut volume, control) = attach(&storage, &arena, tick);
+    let placed = record(0, 0, 3 * CHUNK, SESSION, 30);
+    place(&storage, &control, &placed);
+    let op = volume.read_raw(&placed.read, u64::MAX).expect("admitted");
+    volume.grant_read(op).expect("live");
+    let sets = adjacent(&storage, &mut volume, &[1, 1, 1, 1, 1]);
+    for index in [0, 2, 4] {
+        assert_eq!(
+            segment(&mut volume, &arena, sets[index].1, index, 1),
+            Ok(())
+        );
+    }
+    assert_eq!(volume.open_runs.len(), 3, "premise: three runs wait");
+    control.tick(8);
+    control.clear_capture();
+    let mut out = Vec::with_capacity(8);
+    let report = volume.poll_storage(0, &mut out);
+    let capture = control.capture();
+    assert!(!capture.overflow, "premise: the capture holds every event");
+    let reads = (capture.events.iter())
+        .filter(|event| {
+            matches!(
+                event,
+                Captured::Submitted {
+                    operation: Operation::Read,
+                    ..
+                }
+            )
+        })
+        .count() as u32;
+    assert_eq!(
+        (reads, accepted_writes(&control).len()),
+        (tick.submit_burst, 3),
+        "the read's kept grant spends the burst and each run goes out"
+    );
+    assert_eq!(report.submitted, tick.submit_burst + 3, "{report:?}");
+    assert!(volume.open_runs.is_empty());
+    held_matches_census(&volume, "the tick");
 }
 
 /// For segments longer than `write_join`, `write_at` samples the serving clock and returns `Err(Refusal::Closed)` at the window end even when the turn's earlier sample still admits the fill.

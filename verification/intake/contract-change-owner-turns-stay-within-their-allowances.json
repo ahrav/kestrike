@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-owner-turns-stay-within-their-allowances",
+  "kind": "contract-change",
+  "changed": "The invariant of record owner-turns-stay-within-their-allowances states the tick's submit bound at a nonzero write_join: Volume::tick of crates/kestrike/src/storage/volume/tick.rs flushes the runs open at its start through Volume::flush_runs, which submits at most one joined command for each open run beside the submit_burst commands the rest of the tick submits, and TickReport::submitted counts both. At write_join 0 no run opens and a tick submits at most submit_burst commands, as before. The record's new case a_tick_submits_each_open_run_beside_its_submit_burst_and_counts_both holds a tick at a submit burst of one with three open runs to one read command and three joined commands, all four in the report.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "owner-turns-stay-within-their-allowances"
+  }
+}

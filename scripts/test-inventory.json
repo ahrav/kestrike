@@ -5239,6 +5239,7 @@
             "storage::volume::write_join_tests::a_segment_longer_than_the_join_takes_the_fresh_reading_at_write_at",
             "storage::volume::write_join_tests::a_segment_the_table_would_refuse_is_refused_before_its_right_is_installed",
             "storage::volume::write_join_tests::a_segment_under_another_token_opens_its_own_run_and_the_older_run_is_refused_at_the_flush",
+            "storage::volume::write_join_tests::a_tick_submits_each_open_run_beside_its_submit_burst_and_counts_both",
             "storage::volume::write_join_tests::a_withdrawal_or_the_storage_cutoff_refuses_a_waiting_run_at_the_flush",
             "storage::volume::write_join_tests::adjacent_segments_append_and_prepend_into_one_command_of_at_most_the_join",
             "storage::volume::write_join_tests::an_unwound_submit_fails_every_member_at_the_proven_stop_and_uncharges_its_slot_once",
