@@ -33,6 +33,7 @@ use std::time::Instant;
 
 use super::admit::{CATALOG, Checkout, INVENTORY, WORKFLOW, crashed};
 use super::command::{Judged, admission_refusals, judged};
+use super::contract::git_ended;
 use super::credit::Refused;
 use super::envelope::Executed;
 use super::evidence::named;
@@ -208,7 +209,9 @@ pub(super) trait Arm {
 
     /// `mutant` judges the row's mutant behind a credited live judgment: a mismatch where the
     /// row's own check rejects it with the row's expected text, credited where it survives.
-    fn mutant(&self, run: &Run<'_>) -> Result<Verdict, Fault>;
+    /// The inner `Err` says how a signal interrupted the arm ahead of the mutant's line: the
+    /// mutant was not applied, so the run is incomplete and writes no receipt of a mutant.
+    fn mutant(&self, run: &Run<'_>) -> Result<Result<Verdict, String>, Fault>;
 }
 
 /// The arms, one a lane.
@@ -343,8 +346,16 @@ fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
 /// commit holds.
 ///
 /// Git is asked once for the entries it does not track under [`PACKAGES`], with no rule of
-/// an ignore file applied, since a reader opens a file whatever Git ignores, and with no
-/// file-system monitor and no cache of that listing to vouch for a directory. The first
+/// an ignore file applied, since a reader opens a file whatever Git ignores, with no
+/// file-system monitor and no cache of that listing to vouch for a directory, and with names
+/// told apart by the case of their letters whatever the repository's setting folds: under a
+/// folding setting Git lists no file whose name differs from a tracked one's by case alone,
+/// which the system holds as a second file and a reader opens by its own name. A listing
+/// that ends well and warns of a directory it could not open is no whole one, and its
+/// silence shows no file: a directory that its owner may search and not read hides its
+/// entries from Git, and a reader that is given a file's name there still opens the file. So
+/// the listing's child writes no trace of Git to its error stream, and a listing with a line
+/// there is refused by that line. The first
 /// listed entry is refused that stands under the [`SOURCES`] of a package's directory, or
 /// at that directory's name, at the package's own name or at the name of [`PACKAGES`]: Git
 /// lists a link, and a directory that holds a repository of its own, as one entry, so an
@@ -362,22 +373,44 @@ fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
 ///
 /// # Errors
 ///
-/// Git cannot list the entries, or the checkout holds such an entry, which the refusal names
-/// as Git prints it.
+/// Git cannot list the entries, or lists them with a warning on its error stream, or the
+/// checkout holds such an entry, which the refusal names as Git prints it.
 fn unnamed(top: &Path, environ: &Environ) -> Result<(), Fault> {
     let listing = [
+        "-c",
+        "core.quotePath=true",
         "--work-tree=.",
         "-c",
         "core.fsmonitor=false",
         "-c",
         "core.untrackedCache=false",
+        "-c",
+        "core.ignoreCase=false",
         "--no-optional-locks",
         "ls-files",
         "--others",
         "--",
         PACKAGES,
     ];
-    let listed = git(top, environ, &listing)?;
+    // The listing's error stream is read as Git's warning of a directory it could not open,
+    // so its child holds no variable of Git's tracing, and the shared start sets the targets
+    // of the second tracing off, which a target of the configuration does not override.
+    let mut silent = environ.clone();
+    silent.retain(|(name, _)| !name.as_bytes().starts_with(TRACE));
+    let words: Vec<&OsStr> = listing.iter().map(OsStr::new).collect();
+    let done = git_ended(top, &silent, &words)?;
+    let unlisted = |why: &str| {
+        refusal(format!(
+            "git lists no whole set of the entries it does not track under {PACKAGES}: {why}"
+        ))
+    };
+    if !done.status.success() || !done.stderr.is_empty() {
+        let warned = String::from_utf8_lossy(&done.stderr);
+        let warned = warned.lines().next().unwrap_or("git ls-files failed");
+        return Err(unlisted(warned));
+    }
+    let listed = String::from_utf8(done.stdout);
+    let listed = listed.map_err(|_| unlisted("it prints a name that is no text"))?;
     // Git prints a name that holds a byte outside printable ASCII inside quotes, with each
     // such byte escaped. No escape holds a `/`, so the parts of a quoted name are the name's.
     let read = |entry: &&str| {
@@ -644,7 +677,11 @@ fn frozen(run: &Run<'_>) -> Result<(String, bool), Fault> {
 /// takes: one that holds a character other than white space, no control character, neither
 /// of the two line separators, at which the reader of a quoted output and the arm's own
 /// parting of a stream end a line, no white space at its ends and no replacement
-/// character, so that a line of a test's output holds it as the report publishes that line.
+/// character, so that a line of a test's output holds it as the report publishes that line,
+/// and no absolute path, by the reading of a receipt's key ([`absolute`]): a rejection's
+/// detail holds the text as words of its own behind the failed test's id, so a word of it
+/// that opens with `/` is one no key holds, though the test's line may hold it inside a
+/// relative path.
 /// [`stated`] refuses a row by it, and the pointer rule of the admission holds a row's
 /// `mutant.expect` to it, so that no row is admitted on which the command ends at exit 2 for
 /// its expected text at every commit.
@@ -663,6 +700,10 @@ pub(super) fn unexpected(expect: &str) -> Option<&'static str> {
     } else if expect.contains(char::REPLACEMENT_CHARACTER) {
         Some(
             "whose expected text, its mutant.expect, holds the replacement character, which the reading of a line that is no UTF-8 writes into it",
+        )
+    } else if absolute(expect) {
+        Some(
+            "whose expected text, its mutant.expect, holds an absolute path, which no receipt's key holds",
         )
     } else {
         None
@@ -805,8 +846,10 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// detail takes its place. A
 /// signal recorded by the end of a judgment that credited or rejected ends the run as
 /// incomplete, ahead of the mutant's copy and ahead of the verdict. A mutant run writes its
-/// receipt only behind the arm's run of the mutant, so none stands for a line that was never
-/// applied. Git reads the judged commit with replace refs off, so the commit's id binds the
+/// receipt only behind the arm's run of the mutant's line, so none stands for a line that was
+/// never applied: an arm that a signal interrupts ahead of that line, in its reading of a
+/// record's targets, says so, and the run ends as incomplete with no receipt.
+/// Git reads the judged commit with replace refs off, so the commit's id binds the
 /// bytes judged, and with no work tree or index named in the environment, so the checkout it
 /// reads is the one judged. The detail is one line.
 ///
@@ -1022,8 +1065,15 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         judged = match (judged.outcome, INTERRUPT.recorded()) {
             (Outcome::Credited, None) => {
                 keyed(id, &one_line(&judged.detail))?;
-                applied = true;
-                arm.mutant(&run)?
+                match arm.mutant(&run)? {
+                    Ok(verdict) => {
+                        applied = true;
+                        verdict
+                    }
+                    Err(reason) => {
+                        Verdict::ended(&asked, Outcome::Incomplete, "interrupted", &reason)
+                    }
+                }
             }
             (Outcome::Credited, Some(signal)) => {
                 let reason = format!("signal {signal} ahead of the mutant's run");

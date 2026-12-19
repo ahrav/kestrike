@@ -1459,23 +1459,31 @@ impl Arm for Workspace {
     /// The tests of a record are rerun in the targets that [`worded`] reads of the judged
     /// commit, from Cargo's metadata in the mutant's own copy, ahead of the mutant's line: the
     /// arm's plan read the same commit and hands the run its reported name alone. A signal
-    /// during that reading ends the run as incomplete.
-    fn mutant(&self, run: &Run<'_>) -> Result<Verdict, Fault> {
+    /// during that reading ends the arm ahead of the mutant's line, as the inner `Err`: the
+    /// mutant was not applied, and the run writes no receipt of one. That reading starts a
+    /// child in the copy, so the copy is held to the judged commit behind it, its `HEAD` and
+    /// each file: the mutant's line is applied to the commit's own bytes, and the comparison
+    /// of [`rerun`], which takes the changed target as the text it wrote, passes no other
+    /// change of the target.
+    fn mutant(&self, run: &Run<'_>) -> Result<Result<Verdict, String>, Fault> {
         let tests = selected(run)?;
         Scratch::within(run.top, run.environ, run.commit, |copy| {
             let Selection::Record(_) = run.judge.selection else {
-                return rerun(run, copy, &tests);
+                return rerun(run, copy, &tests).map(Ok);
             };
             let words = match listing(run, copy)? {
                 Ok(listing) => worded(&listing, &tests)?,
-                Err(interrupted) => {
-                    let (outcome, code) = (Outcome::Incomplete, "interrupted");
-                    return Ok(Verdict::ended(run.judge, outcome, code, &interrupted));
-                }
+                Err(interrupted) => return Ok(Err(interrupted)),
             };
+            copy.held()?;
+            if let Some(other) = copy.differs(None)? {
+                return Err(refusal(format!(
+                    "the scratch copy differs from the judged commit at {other} behind the reading of the record's targets, ahead of the mutant's line"
+                )));
+            }
             let tests = tests.iter().zip(&words);
             let tests = tests.map(|(rerun, target)| Rerun { target, ..*rerun });
-            rerun(run, copy, &tests.collect::<Vec<_>>())
+            rerun(run, copy, &tests.collect::<Vec<_>>()).map(Ok)
         })
     }
 }
