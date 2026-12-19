@@ -4118,7 +4118,8 @@ fn a_held_run_stops_at_its_window_and_a_receipt_of_n_opens_n() {
 /// names more than the count heard and no more than the DATA datagrams the run sent. With five heard of 13
 /// sent a held run stands at its window, and a receipt that would open it moves nothing where it names
 /// another sequence, another pinger or other object bytes or carries a byte behind its header; neither does
-/// one that names a count below the one heard, that count again, or a count above the datagrams sent. The
+/// one that names a count below the one heard, that count again, or a count above the datagrams sent, which
+/// are the ones the transport took: a receipt of six moves nothing where it took five of a window's eight. The
 /// same receipt in its form then opens eight. A receipt for an exchange that nothing holds changes nothing of
 /// its slot.
 #[test]
@@ -4151,8 +4152,14 @@ fn a_receipt_of_another_exchange_or_count_moves_nothing() {
         (slot.heard, slot.out, probes[1].sent.borrow().len())
     };
     let own = (word, 5, total);
+    // The responder's transport takes five of the first window's eight: a receipt that names six counts a
+    // datagram that never left, moves nothing, and the turn sends the window's other three.
+    probes[1].caps.borrow_mut().push_back(5);
     hand(HELD, own, (0, 0));
     far.answer();
+    hand(RECEIPT, own, (6, 0));
+    far.answer();
+    assert_eq!(stood(&far), (0, 22, 8), "a count above the five taken");
     hand(RECEIPT, own, (5, 0));
     far.answer();
     assert_eq!(stood(&far), (5, 17, 13), "five heard of 13 sent");
