@@ -24,7 +24,7 @@ use super::measure_tests::{
     CAPTURE_LINES, OWED_CAPTURE, OWED_NONE, Run, arm_stated, inputs, stand_in, unrepaired,
 };
 use super::relay::{self, CAPTURED, SUFFIX};
-use super::tenure_tests::{Dir, FIRST_US, TAPE, plan};
+use super::tenure_tests::{Dir, FIRST_US, TAPE, plan, unfresh};
 
 /// The arm "none"'s lines of a run with no targets file: the five measures of the arm and the two recovery figures.
 const NONE: [&str; 7] = [
@@ -2806,6 +2806,97 @@ fn a_capture_arm_printed_or_withheld_as_share_is_read_beside_a_capture_open_of_c
     });
     let lines = (0, Some((json!(false), json!("judged:lines"))));
     assert_eq!(unfresh, lines, "the word cut beside an open of warm");
+}
+
+/// At every exit a capture arm stated as printed, or as withheld with the word `share`, stands beside an open that states an `owner_file` of false and a `fallback` of null beside its word `cold`, each stated: the capture tenure's own rule of a fresh open. An open that read an owner file, one behind the harness's fallback and one that lacks a member each refuse the record, for a printed arm and for a `share` arm. A capture arm withheld with the word `cut` is held to no such open: the record of a tenure that cut itself as unfresh, behind an open that read an owner file, reads `judged:lines`.
+#[test]
+fn a_capture_arm_printed_or_withheld_as_share_is_read_beside_an_open_that_is_fresh_alone() {
+    let source = include_str!("judged.rs");
+    let usage = "word share, beside a capture whose open does not state the word cold, an owner_file of false and a fallback of\nnull, each stated: a record with no capture, a capture with no open, an open whose word is warm, refused or\nanother value, an open that read an owner file, an open behind the harness's fallback, and an open that lacks\none of the two members.";
+    let dir = holding();
+    let state = dir.path();
+    let withheld: Value = serde_json::from_str(&SHARED).unwrap();
+    for record in [&whole(), &withheld] {
+        let open = record["capture"]["open"].as_object().expect("the open");
+        let stated = (open.get("owner_file"), open.get("fallback"));
+        assert_eq!(
+            stated,
+            (Some(&json!(false)), Some(&Value::Null)),
+            "{record}"
+        );
+    }
+    let unstated = |capture: &mut Value, member: &str| {
+        capture["open"].as_object_mut().unwrap().remove(member);
+    };
+    let others: [(&str, Change); 7] = [
+        ("an owner file read", &|capture: &mut Value| {
+            capture["open"]["owner_file"] = true.into()
+        }),
+        ("no owner_file", &|capture: &mut Value| {
+            unstated(capture, "owner_file")
+        }),
+        ("an owner_file of null", &|capture: &mut Value| {
+            capture["open"]["owner_file"] = Value::Null
+        }),
+        ("an owner_file that is a text", &|capture: &mut Value| {
+            capture["open"]["owner_file"] = "false".into()
+        }),
+        ("the harness's fallback", &|capture: &mut Value| {
+            capture["open"]["fallback"] = "harness".into()
+        }),
+        ("no fallback", &|capture: &mut Value| {
+            unstated(capture, "fallback")
+        }),
+        ("a fallback of false", &|capture: &mut Value| {
+            capture["open"]["fallback"] = false.into()
+        }),
+    ];
+    let ended = |record: &mut Value, exit: u64| {
+        if exit != 0 {
+            record["exit"] = exit.into();
+            record["undelivered"] = "BrokenPipe".into();
+        }
+    };
+    let ok = (0, Some((json!(true), json!("Unloadable"))));
+    let cut = (0, Some((json!(false), json!("judged:cut"))));
+    let stands = [(0, ok, share_withheld()), (1, cut.clone(), cut.clone())];
+    for (exit, printed, shared_reads) in stands {
+        let print = |change: Change| {
+            changed(state, &|record| {
+                ended(record, exit);
+                change(&mut record["capture"]);
+            })
+        };
+        let share = |change: Change| {
+            shared(&|record| {
+                ended(record, exit);
+                change(&mut record["capture"]);
+            })
+        };
+        assert_eq!(print(&|_| {}), printed, "exit {exit}: a printed arm");
+        assert_eq!(share(&|_| {}), shared_reads, "exit {exit}: a share arm");
+        for (what, change) in others {
+            let read = print(change);
+            assert_eq!(read, (1, None), "exit {exit}: printed beside {what}");
+            let read = share(change);
+            assert_eq!(read, (1, None), "exit {exit}: share beside {what}");
+        }
+    }
+
+    let mut run = run();
+    (run.capture, _) = unfresh(&plan(), &Dir::new());
+    let inputs = inputs(run.state.path(), false);
+    judge(&inputs, 0);
+    let record = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    let open = &record["capture"]["open"];
+    assert_eq!(open["owner_file"], true, "the open read an owner file");
+    let arm = arm_stated(Some("cut"), &[], Some(&OWED_CAPTURE));
+    assert_eq!(record["arms"]["capture"], arm, "{record}");
+    let (exit, result) = checked(run.state.path());
+    let result = result.expect("a RESULT line");
+    let read = (&result["ok"], &result["reason_code"]);
+    assert_eq!((exit, read), (0, (&json!(false), &json!("judged:lines"))));
+    assert_eq!(source.matches(usage).count(), 1, "the usage text");
 }
 
 /// At `exit` 0 or 1, `capture` may relay only IDs in its `owed` list. The same rule applies to `none` when `targets_sha256` holds a digest. When `targets_sha256` is null, `none` may also relay `made.origin-load` without changing the result for either exit.

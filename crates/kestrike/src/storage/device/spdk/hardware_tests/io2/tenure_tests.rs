@@ -921,11 +921,9 @@ fn a_plan_that_could_not_load_cuts_the_capture_tenure_ahead_of_its_admission_and
     }
 }
 
-/// An owner file that the open read and that is gone at the open's admission passes that admission, and the open comes back live behind the file it read. The capture tenure takes a cold open that read no owner file and no other: it stops that tenure ahead of its load, is cut by the words of an open that is not fresh, and keeps the open's record.
-#[test]
-fn an_open_that_read_an_owner_file_cuts_the_capture_tenure_though_the_file_is_gone_at_its_admission()
- {
-    let (plan, dir, tape) = (plan(), Dir::new(), Tape::parse(TAPE).unwrap());
+/// A capture tenure that cut itself as unfresh over the simulated rig in `dir`, with the count of the rig's stopped drivers: its stand plants an owner file behind the zeroing, the open reads it, and the file is gone at the open's admission, so the open comes back live behind an owner file it read and the tenure stops it ahead of its load.
+pub(super) fn unfresh(plan: &Plan, dir: &Dir) -> (Captured, u32) {
+    let tape = Tape::parse(TAPE).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut stand = Planting {
         sim: Sim::shaped(&arena, &plan.shape),
@@ -933,7 +931,7 @@ fn an_open_that_read_an_owner_file_cuts_the_capture_tenure_though_the_file_is_go
     };
     let owner = dir.path().join(state::OWNER);
     let (mut now, mut found) = (FIRST_US, 0);
-    let ran = captured(&mut stand, dir.path(), &plan, &tape, || {
+    let ran = captured(&mut stand, dir.path(), plan, &tape, || {
         // The first reading that finds the planted file opens the serving stretch, ahead of the open's read of the file; the second is the open's admission, behind that read.
         found += u32::from(owner.exists());
         if found == 2 {
@@ -942,16 +940,21 @@ fn an_open_that_read_an_owner_file_cuts_the_capture_tenure_though_the_file_is_go
         now += STEP_US;
         Some(now)
     });
+    (ran, stand.sim.stops)
+}
+
+/// An owner file that the open read and that is gone at the open's admission passes that admission, and the open comes back live behind the file it read. The capture tenure takes a cold open that read no owner file and no other: it stops that tenure ahead of its load, is cut by the words of an open that is not fresh, and keeps the open's record.
+#[test]
+fn an_open_that_read_an_owner_file_cuts_the_capture_tenure_though_the_file_is_gone_at_its_admission()
+ {
+    let (ran, stops) = unfresh(&plan(), &Dir::new());
     assert_eq!(ran.cut, Some(Cut::new(UNFRESH)));
     let open = ran.open.as_ref().unwrap();
     assert!(
         open.owner_file && open.open != Opened::Refused && open.session.is_some(),
         "{open:?}"
     );
-    assert_eq!(
-        stand.sim.stops, 2,
-        "the zeroing's driver and the stopped tenure's"
-    );
+    assert_eq!(stops, 2, "the zeroing's driver and the stopped tenure's");
     assert!(phases(ran.samples.text()).is_empty(), "no load");
     assert!(!ran.stands() && ran.spans.is_empty());
 }
