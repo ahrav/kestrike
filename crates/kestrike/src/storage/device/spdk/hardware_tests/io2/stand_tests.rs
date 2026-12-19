@@ -410,6 +410,53 @@ fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signa
     }
 }
 
+#[test]
+fn a_literal_of_the_cell_s_end_stands_in_the_two_forms_alone() {
+    fn named(line: &str) -> Option<&str> {
+        let line = line.strip_prefix("pub(super) ").unwrap_or(line);
+        line.strip_prefix("mod ")?.strip_suffix(';')
+    }
+    const NAMED: &str = concat!("Ended", " {");
+    const RETURNED: &str = concat!("-> ", "Ended", " {");
+    let literals = |source: &str| source.matches(NAMED).count() - source.matches(RETURNED).count();
+    let laid = [
+        ("admission", include_str!("admission.rs")),
+        ("admission_tests", include_str!("admission_tests.rs")),
+        ("measure", include_str!("measure.rs")),
+        ("measure_tests", include_str!("measure_tests.rs")),
+        ("pass", include_str!("pass.rs")),
+        ("pass_tests", include_str!("pass_tests.rs")),
+        ("relay", include_str!("relay.rs")),
+        ("relay_tests", include_str!("relay_tests.rs")),
+        ("stand", include_str!("stand.rs")),
+        ("stand_tests", include_str!("stand_tests.rs")),
+        ("tenure", include_str!("tenure.rs")),
+        ("tenure_tests", include_str!("tenure_tests.rs")),
+    ];
+    let module = include_str!("mod.rs");
+    let mut files: Vec<&str> = module.lines().filter_map(named).collect();
+    files.retain(|file| *file != "cell_form");
+    files.sort_unstable();
+    let read: Vec<&str> = laid.iter().map(|(file, _)| *file).collect();
+    assert_eq!(read, files, "premise: every file the module names is read");
+    let held: Vec<(&str, usize)> = laid
+        .iter()
+        .chain(&[("mod", module)])
+        .map(|&(file, source)| (file, literals(source)))
+        .filter(|(_, count)| *count != 0)
+        .collect();
+    assert!(
+        held.is_empty(),
+        "a file laid over both trees writes the literal: {held:?}"
+    );
+    for form in [
+        include_str!("cell_form.rs"),
+        include_str!("cell_form.start.rs"),
+    ] {
+        assert_eq!(literals(form), 1, "premise: the literal of `ended_of`");
+    }
+}
+
 /// Both forms hold the one macro of the file, the forward of `located` that the kind's `Reads` impl expands once, as its last item. The form for the start commit's cell, whose `Reads` holds no such method, expands it to no item; the form this build compiles forwards to the binder's `located`, or is the start commit's form where the module is laid over that tree. A form that lost the macro would stop its own tree's build alone, and a build of this tree compiles one of the two.
 #[test]
 fn both_forms_of_the_cell_s_calls_hold_the_forward_that_the_kind_s_reads_impl_expands() {

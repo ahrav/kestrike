@@ -1,11 +1,13 @@
-//! The form of `cell_form.rs` for the cell of the start commit that the baseline's executor is built from. No `mod` line names this file and no build of this tree compiles it: the recipe of that executor copies it over `cell_form.rs` when it lays the module over the start commit's tree. It holds the same functions with the same signatures as `cell_form.rs`. Three take the start commit's form of the cell's item: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, and `agreed`, which holds for every numbers over this cell, whose values hold none. Two call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, state a rule of their own, since the start commit's crate holds neither a selection of that base nor a rule for it. Its form of the macro `forward_located!` expands to no item. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. The file holds nothing of the measure.
+//! The form of `cell_form.rs` for the cell of the start commit that the baseline's executor is built from. No `mod` line names this file and no build of this tree compiles it: the recipe of that executor copies it over `cell_form.rs` when it lays the module over the start commit's tree. It holds the same functions with the same signatures as `cell_form.rs`. Four take the start commit's form of the cell's item: `guarded`, the judge's guard, `tenures`, the cell's values of a tenure, `agreed`, which holds for every numbers over this cell, whose values hold none, and `ended_of`, the cell's value of a run's end, which has three members in this cell. Two call no item of the cell: `scratch_base`, the base of the cases' own directories, and `scratch_checked`, the rule such a base is held to, state a rule of their own, since the start commit's crate holds neither a selection of that base nor a rule for it. Its form of the macro `forward_located!` expands to no item. No `cfg`, feature, environment variable or line of a manifest selects a form, so both executors are built with one set of compiler flags. The file holds nothing of the measure.
 
 use std::path::Path;
+
+use serde_json::Value;
 
 use super::super::cell::binding::Recorded;
 use super::super::cell::measure::{self, Steps, Tenures};
 use super::super::cell::owner::Shape;
-use super::super::cell::record::Unjudged;
+use super::super::cell::record::{Ended, Unjudged};
 
 /// The cell's guard of a judge run: `judge` runs only where `kept` says the samples file was published, and its lines stand where the reading of `clock` behind it lies inside `limit_us`. The start commit's cell takes what was kept as a `bool` and states the refusal's words itself.
 pub(super) fn guarded(
@@ -43,6 +45,14 @@ pub(super) fn tenures<'t>(
 pub(super) fn agreed(of: &Tenures<'_>, admitted: (u64, u64)) -> bool {
     let _ = (of, admitted);
     true
+}
+
+pub(super) fn ended_of(exit: i32, measures: Vec<String>, record: Value) -> Ended {
+    Ended {
+        exit,
+        measures,
+        record,
+    }
 }
 
 /// The base of the cases' own directories, which this file holds beside the cell's calls since the two trees differ in it as well: the temporary directory in its canonical form where [`scratch_checked`] takes it. The start commit's crate selects no base with a second place to fall back to, so a temporary directory that the rule refuses ends the case here, with the path the rule refuses it with.
