@@ -1490,6 +1490,129 @@ fn a_suffix_remove_reaches_the_warm_load_and_the_predecessor_suffix_is_certified
     );
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct Aliased {
+    outcome: MetadataOutcome,
+    tails: u32,
+    damage: u32,
+    installed: u64,
+    resident: usize,
+}
+
+/// `aliased_open` holds the first read starting at `shared` for four ticks and injects `Fault::CorruptSuccess` into
+/// that read. It returns the open and the most reads of `shared` at the device at once.
+fn aliased_open(
+    store: &Media,
+    (named, layout): (NamedCheckpoint, Layout),
+    ancestry: &[Suffix],
+    (maintenance, shared): (u32, u64),
+) -> (Aliased, usize) {
+    use super::super::super::device::sim::Captured;
+    let ancestry = ancestry.to_vec();
+    let source = move |session: &crate::storage::Session| {
+        WarmSource::new(
+            &manifest(named, 0, &ancestry, session.generation().get()),
+            layout,
+            session,
+            &fenced(&[]),
+        )
+    };
+    relaunch_sourced(store, maintenance, source, |storage, volume, control| {
+        let (mut first, mut most) = (None, 0);
+        for at in 0..128u32 {
+            if !volume.readiness().initializing() {
+                break;
+            }
+            if let Some((token, due)) = first
+                && at == due
+            {
+                control.release(token);
+            }
+            super::tests::tick(volume, control);
+            let reads = slot_submitted(control).into_iter();
+            let reads: Vec<_> = reads.filter(|&(_, start)| start == shared).collect();
+            if let (None, Some(&(token, _))) = (first, reads.first()) {
+                control.hold(token);
+                control.fault(token, Fault::CorruptSuccess);
+                first = Some((token, at + 4));
+            }
+            let events = control.capture().events;
+            let ended = |token| {
+                events.iter().any(|event| {
+                    matches!(event, Captured::Delivered { token: ended, .. } if *ended == token)
+                })
+            };
+            let held = reads.iter().filter(|&&(token, _)| !ended(token)).count();
+            most = most.max(held);
+        }
+        assert!(first.is_some(), "the open reads the shared range");
+        let report = volume.recovery_report().warm;
+        let open = Aliased {
+            outcome: volume.metadata_outcome(),
+            tails: report.suffix_tails,
+            damage: report.suffix_damage,
+            installed: report.installed,
+            resident: resident(storage),
+        };
+        (open, most)
+    })
+}
+
+/// The delta region maps LSN `l` and `l + region` to one block, so two suffixes of an ancestry read one device range.
+/// The four-buffer warm open serializes reads of the shared range, so the corrupt bytes of its first read land on the
+/// LSN that read was issued for, and the open ends as a one-buffer open does.
+#[test]
+fn two_suffixes_reading_one_block_end_a_four_buffer_open_as_a_one_buffer_open_does() {
+    let (store, entries, named, layout, session, _) = checkpointed(3);
+    let region = super::super::super::recovery::delta::blocks(&layout);
+    assert_eq!(
+        block_start(&layout, 0),
+        block_start(&layout, region),
+        "premise"
+    );
+    let removed = entries.iter().find(|entry| entry.key == key(2));
+    let removed = removed.expect("key 2 was captured");
+    let earlier = Suffix {
+        session,
+        start: 0,
+        certified: 0,
+        end: 1,
+    };
+    let later = Suffix {
+        session: session + 2,
+        start: region,
+        certified: region + 1,
+        end: region + 1,
+    };
+    let block = Block {
+        shard: shard(),
+        session: later.session,
+        lsn: region,
+    };
+    let blocks = packed_as(block, &[remove(removed, Cause::Invalidate)]);
+    plant_suffix(&store, &layout, region, &blocks);
+    let shared = block_start(&layout, 0) as u64;
+    let ancestry = [earlier, later];
+    let (one, _) = aliased_open(&store, (named, layout), &ancestry, (1, shared));
+    assert_eq!(
+        one,
+        Aliased {
+            outcome: MetadataOutcome::Open,
+            tails: 1,
+            damage: 0,
+            installed: 2,
+            resident: 2,
+        },
+        "the corrupt read is the earlier suffix's uncertified block, and the later suffix's block removes key 2"
+    );
+    let (deep, most) = aliased_open(&store, (named, layout), &ancestry, (4, shared));
+    assert_eq!(deep, one, "four buffers end as one buffer does");
+    assert_eq!(
+        most, 1,
+        "one read of the shared range at the device at a time"
+    );
+}
+
 /// A failed suffix read leaves the final entry set partial, so a load whose suffix inserts pass the entry cap ends
 /// `Unreadable` with `warm.cause == None`. The first suffix block adds two entries to the slot's three, exceeding the
 /// cap of four, so a suffix of that block alone ends `Entries` with `LoadCause::Limit`. When both suffix reads succeed,
