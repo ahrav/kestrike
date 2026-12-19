@@ -177,8 +177,8 @@ pub(super) enum Fenced {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    /// For the same volume, a matching attachment ID in `rows` clears a `clean` entry, and any readable attachment ID
-    /// clears `fencing.kept`, even when the row also contains unreadable IDs.
+    /// For the same volume, a matching attachment ID in `rows` clears a `clean` entry, and any attachment record,
+    /// readable or unreadable, clears `fencing.kept`.
     pub(super) fn forget_sighted(&mut self, rows: &[ListedVolume]) {
         self.clean.retain(|(volume, _), kept| {
             let mut rows = rows.iter().filter(|row| row.volume == *volume);
@@ -191,8 +191,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         for fencing in self.fences.values_mut() {
             let volume = fencing.witness.volume();
             let mut rows = rows.iter().filter(|row| row.volume == volume);
-            let readable = |id: &String| InstanceId::new(id).is_some();
-            if rows.any(|row| row.attachments.iter().any(readable)) {
+            if rows.any(|row| !row.attachments.is_empty()) {
                 fencing.kept = None;
             }
         }
@@ -207,8 +206,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.clean.retain(|(held, _), kept| {
             *held != volume || ids.iter().all(|id| id != kept.instance.as_str())
         });
-        let readable = |id: &String| InstanceId::new(id).is_some();
-        if ids.iter().any(readable) {
+        if !ids.is_empty() {
             let fenced = self.fences.values_mut();
             let sighted = fenced.filter(|fencing| fencing.witness.volume() == volume);
             sighted.for_each(|fencing| fencing.kept = None);
@@ -621,8 +619,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .fences
             .get(&witness.shard())
             .and_then(|fencing| fencing.last);
-        let detaches = (witness.instances())
-            .filter_map(|instance| self.detached.get(&(volume, instance)).copied());
+        let detaches = (self.detached.iter())
+            .filter_map(|(&(held, _), &sent)| (held == volume).then_some(sent));
         let sent = own.into_iter().chain(detaches).map(|sent| sent.returned_us);
         let attaches = (witness.entries().iter())
             .filter_map(|&(_, seq, _)| self.requests.get(&(volume, seq)))

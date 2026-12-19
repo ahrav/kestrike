@@ -172,7 +172,7 @@ enum Unread {
 }
 
 #[test]
-fn an_unreadable_entry_or_a_failed_listing_holds_the_flip_and_keeps_the_first_listing() {
+fn an_unreadable_entry_drops_the_first_listing_and_a_failed_listing_keeps_it() {
     let cases = [
         Unread::Empty,
         Unread::Malformed,
@@ -213,7 +213,9 @@ fn an_unreadable_entry_or_a_failed_listing_holds_the_flip_and_keeps_the_first_li
             assert!(held.detaches.is_empty(), "{unread:?}");
             assert!(!flipped(&cell, &lost), "{unread:?}");
         }
-        assert_eq!(cell.zone.fence_kept(shard(1)), Some(at), "{unread:?}");
+        let failed = matches!(unread, Unread::Failed);
+        let held = cell.zone.fence_kept(shard(1));
+        assert_eq!(held, failed.then_some(at), "{unread:?}");
         let world = &mut cell.fixture.world;
         world.faults.unlisted.clear();
         world.faults.listings.clear();
@@ -222,12 +224,25 @@ fn an_unreadable_entry_or_a_failed_listing_holds_the_flip_and_keeps_the_first_li
             .iter_mut()
             .find(|row| row.volume == lost.active);
         row.unwrap().attachments.clear();
-        let flip = turn(&mut cell);
-        assert_eq!(
-            flip.step.and_then(|step| step.replaced),
-            Some(Replaced::Flipped),
-            "{unread:?}"
-        );
+        let clean = turn(&mut cell);
+        let mut flip = clean.step.and_then(|step| step.replaced);
+        if !failed {
+            assert_eq!(
+                verdict(&clean),
+                Some(Verdict::Wait(Reason::Settling)),
+                "{unread:?}"
+            );
+            assert_eq!(cell.zone.fence_kept(shard(1)), Some(clean.at), "{unread:?}");
+            let turns = turns_to_flip(&mut cell, &lost);
+            let (last, waits) = turns.split_last().unwrap();
+            for waited in waits {
+                let settling = Some(Verdict::Wait(Reason::Settling));
+                assert_eq!(verdict(waited), settling, "{unread:?} {}", waited.at);
+            }
+            assert_eq!(last.at, clean.at + SETTLE_US, "{unread:?}");
+            flip = last.step.and_then(|step| step.replaced);
+        }
+        assert_eq!(flip, Some(Replaced::Flipped), "{unread:?}");
         generation_once(&cell, &lost);
     }
 }
@@ -1194,19 +1209,24 @@ fn a_binding_the_displaced_record_gains_between_the_two_listings_restarts_the_pa
 
 #[test]
 fn a_relisting_another_step_reads_drops_the_first_listing_and_postpones_the_flip() {
-    let Fenced { mut cell, lost, .. } = fenced_zone();
-    let at = kept(&mut cell);
-    let owner = instance(lost.owner.get());
-    let mut fresh = std::collections::BTreeMap::new();
-    let relisted = [owner.as_str().to_owned()];
-    cell.zone.saw(&mut fresh, lost.active, &relisted);
-    assert_eq!(cell.zone.fence_kept(shard(1)), None);
-    let seen = cell.now_us;
-    assert!(seen > at, "{seen} {at}");
-    let turns = turns_to_flip(&mut cell, &lost);
-    let flip_at = turns.last().unwrap().at;
-    assert!(flip_at >= seen + SETTLE_US, "{flip_at} {seen}");
-    generation_once(&cell, &lost);
+    for unread in [None, Some(""), Some("i-0BAD")] {
+        let Fenced { mut cell, lost, .. } = fenced_zone();
+        let at = kept(&mut cell);
+        let owner = instance(lost.owner.get());
+        let mut fresh = std::collections::BTreeMap::new();
+        let relisted = [unread.unwrap_or(owner.as_str()).to_owned()];
+        let beside = cell.shard(2).active;
+        cell.zone.saw(&mut fresh, beside, &relisted);
+        assert_eq!(cell.zone.fence_kept(shard(1)), Some(at), "{unread:?}");
+        cell.zone.saw(&mut fresh, lost.active, &relisted);
+        assert_eq!(cell.zone.fence_kept(shard(1)), None, "{unread:?}");
+        let seen = cell.now_us;
+        assert!(seen > at, "{seen} {at}");
+        let turns = turns_to_flip(&mut cell, &lost);
+        let flip_at = turns.last().unwrap().at;
+        assert!(flip_at >= seen + SETTLE_US, "{flip_at} {seen}");
+        generation_once(&cell, &lost);
+    }
 }
 
 #[test]
@@ -1932,54 +1952,48 @@ fn a_flip_refused_stale_ahead_of_every_write_takes_back_its_retirement() {
 
 #[test]
 fn an_observation_alone_or_a_listing_the_survey_rejects_drops_the_first_listing() {
-    let Fenced { mut cell, lost, .. } = fenced_zone();
-    kept(&mut cell);
-    let owner = instance(lost.owner.get()).as_str().to_owned();
-    let world = &mut cell.fixture.world;
-    let row = world
-        .volumes
-        .iter_mut()
-        .find(|row| row.volume == lost.active);
-    row.unwrap().attachments = vec![owner.clone()];
-    let directory = Ok(cell.fixture.directory());
-    let observed = (cell.zone).observe(directory, &mut cell.fixture.world, cell.now_us);
-    assert!(observed.zone.is_ok_and(|view| view.volumes.is_ok()));
-    assert_eq!(cell.zone.fence_kept(shard(1)), None, "an observation alone");
-    let dropped = cell.now_us;
-    let world = &mut cell.fixture.world;
-    let row = world
-        .volumes
-        .iter_mut()
-        .find(|row| row.volume == lost.active);
-    row.unwrap().attachments.clear();
-    let first = kept(&mut cell);
-    assert!(first >= dropped, "{first} {dropped}");
-    let turns = turns_to_flip(&mut cell, &lost);
-    let flip_at = turns.last().unwrap().at;
-    assert!(flip_at >= first + SETTLE_US, "{flip_at} {first}");
-    generation_once(&cell, &lost);
-    let Fenced { mut cell, lost, .. } = fenced_zone();
-    kept(&mut cell);
-    let world = &mut cell.fixture.world;
-    let row = world.volumes.iter().find(|row| row.volume == lost.active);
-    let mut shown = row.unwrap().clone();
-    shown.attachments = vec![owner];
-    world.volumes.push(shown);
-    let survey = cell.survey();
-    let view = survey.observation().zone.as_ref();
-    assert!(
-        view.is_ok_and(|view| view.volumes.is_err()),
-        "two forms of one volume"
-    );
-    assert_eq!(cell.zone.fence_kept(shard(1)), None, "a rejected listing");
-    let dropped = cell.now_us;
-    cell.fixture.world.volumes.pop();
-    let first = kept(&mut cell);
-    assert!(first >= dropped, "{first} {dropped}");
-    let turns = turns_to_flip(&mut cell, &lost);
-    let flip_at = turns.last().unwrap().at;
-    assert!(flip_at >= first + SETTLE_US, "{flip_at} {first}");
-    generation_once(&cell, &lost);
+    for (unread, rejected) in [None, Some(""), Some("i-0BAD")]
+        .into_iter()
+        .flat_map(|unread| [(unread, false), (unread, true)])
+    {
+        let Fenced { mut cell, lost, .. } = fenced_zone();
+        kept(&mut cell);
+        let owner = instance(lost.owner.get());
+        let shown = vec![unread.unwrap_or(owner.as_str()).to_owned()];
+        let rows = &mut cell.fixture.world.volumes;
+        let at = rows.iter().position(|row| row.volume == lost.active);
+        let at = at.unwrap();
+        if rejected {
+            let mut second = rows[at].clone();
+            second.attachments = shown;
+            rows.push(second);
+            let survey = cell.survey();
+            let view = survey.observation().zone.as_ref();
+            assert!(
+                view.is_ok_and(|view| view.volumes.is_err()),
+                "two forms of one volume"
+            );
+        } else {
+            rows[at].attachments = shown;
+            let directory = Ok(cell.fixture.directory());
+            let observed = (cell.zone).observe(directory, &mut cell.fixture.world, cell.now_us);
+            assert!(observed.zone.is_ok_and(|view| view.volumes.is_ok()));
+        }
+        let held = cell.zone.fence_kept(shard(1));
+        assert_eq!(held, None, "{unread:?} {rejected}");
+        let dropped = cell.now_us;
+        let rows = &mut cell.fixture.world.volumes;
+        match rejected {
+            true => drop(rows.pop()),
+            false => rows[at].attachments.clear(),
+        }
+        let first = kept(&mut cell);
+        assert!(first >= dropped, "{first} {dropped}");
+        let turns = turns_to_flip(&mut cell, &lost);
+        let flip_at = turns.last().unwrap().at;
+        assert!(flip_at >= first + SETTLE_US, "{flip_at} {first}");
+        generation_once(&cell, &lost);
+    }
 }
 
 type Change = fn(&mut crate::failover::loss::Receipt);
@@ -2386,6 +2400,59 @@ fn the_first_listing_waits_a_settle_time_behind_an_attach_request_of_a_displaced
     assert!(flip_at >= sent + 2 * SETTLE_US, "{flip_at} {sent}");
     generation_once(&cell, &lost);
     cell.clean();
+}
+
+#[test]
+fn the_first_listing_waits_a_settle_time_behind_a_detach_whose_gone_entry_a_full_record_shed() {
+    use crate::failover::records::{ERA, MAX_EVENTS};
+    use crate::failover::sim::host;
+    let (mut cell, lost) = lost_zone();
+    let shed = 40;
+    plant_record(&cell, lost.active, |held| {
+        let fillers = MAX_EVENTS - held.events.len() - 1;
+        for n in shed..=shed + fillers as u64 {
+            let seq = held.push(EventKind::Attach, host(n), ERA).unwrap();
+            let event = held.events.iter_mut().find(|event| event.seq == seq);
+            let event = event.unwrap();
+            (event.kind, event.instance) = (EventKind::Gone, Some(instance(n)));
+        }
+    });
+    assert_eq!(record_of(&cell, lost.active).events.len(), MAX_EVENTS);
+    let relisted = instance(shed);
+    cell.fixture.world.attach(lost.active, relisted);
+    let mut requested = None;
+    while requested.is_none() {
+        let sent = turn(&mut cell);
+        assert_eq!(cell.shard(1).spare, None, "{}", sent.at);
+        if sent.detaches == [(lost.active, relisted)] {
+            requested = Some(sent.at);
+        }
+    }
+    let returned = requested.unwrap() + TICK_US;
+    for attached in listed(&cell, lost.active) {
+        cell.fixture.world.detach(lost.active, attached);
+    }
+    let other = unrecorded_host(&cell, lost.active);
+    assert_eq!(peer_standby(&cell, lost.active, other)(), Ok(()));
+    let held = record_of(&cell, lost.active);
+    assert!(held.latest(host(shed)).is_none(), "{:?}", held.events);
+    assert_eq!(held.events.len(), MAX_EVENTS);
+    named(&mut cell);
+    assert!(cell.now_us < returned + SETTLE_US, "{}", cell.now_us);
+    let from = cell.fixture.world.events().len();
+    let at = kept(&mut cell);
+    assert!(at >= returned + SETTLE_US, "{at} {returned}");
+    assert!(at < returned + SETTLE_US + TICK_US, "{at} {returned}");
+    let turns = turns_to_flip(&mut cell, &lost);
+    let flip_at = turns.last().unwrap().at;
+    assert!(flip_at >= returned + 2 * SETTLE_US, "{flip_at} {returned}");
+    let events = cell.fixture.world.events();
+    let detached = |event: &Event| matches!(event, Event::Detach(..));
+    assert!(
+        !events[from..].iter().any(detached),
+        "the fence sent a detach"
+    );
+    assert!(flipped(&cell, &lost));
 }
 
 #[test]
