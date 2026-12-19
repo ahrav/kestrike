@@ -230,6 +230,73 @@ fn the_pattern_is_a_function_of_its_seed_and_key() {
     assert!(Pattern::new(SEED, KEYS, mixed, &[1, 3]).is_err());
 }
 
+/// The bytes of the pattern of `seed`, `key` and `version`, drawn here one stream word at a time and split into bytes by shifts: the stated derivation, written apart from `content` and from the compare.
+fn drawn(seed: u64, key: u64, version: u64, len: usize) -> Vec<u8> {
+    use crate::storage::seeded::SplitMix64;
+    let first = SplitMix64::new(seed).next_u64();
+    let second = SplitMix64::new(first ^ key).next_u64();
+    let mut stream = SplitMix64::new(SplitMix64::new(second ^ version).next_u64());
+    let mut bytes = Vec::new();
+    while bytes.len() < len {
+        let word = stream.next_u64();
+        bytes.extend((0..8).map(|at| (word >> (8 * at)) as u8));
+    }
+    bytes.truncate(len);
+    bytes
+}
+
+/// Every pair of cuts of a 41-byte span gives three pieces whose lengths cover each count of bytes ahead of a word's start, each count of whole words from none to five and each tail. The compare accepts the drawn bytes under each pair, and with one bit flipped it refuses the piece that holds the bit and accepts the other two, so a piece behind a refused one is still compared in step.
+#[test]
+fn the_compare_answers_each_piece_of_a_span_by_the_drawn_bytes_under_every_pair_of_cuts() {
+    const LEN: usize = 41;
+    let (key, version) = (5, 2);
+    let bytes = drawn(SEED, key, version, LEN);
+    assert_eq!(content(SEED, key, version, LEN), bytes);
+    let answers = |bytes: &[u8], first: usize, second: usize| {
+        let mut compare = super::ops::Pattern::new(SEED, key, version);
+        [&bytes[..first], &bytes[first..second], &bytes[second..]]
+            .map(|piece| compare.matches(piece))
+    };
+    for first in 0..=LEN {
+        for second in first..=LEN {
+            assert_eq!(
+                answers(&bytes, first, second),
+                [true; 3],
+                "{first} {second}"
+            );
+            for at in 0..LEN {
+                let mut flipped = bytes.clone();
+                flipped[at] ^= 1 << (at % 8);
+                let holds = [at < first, (first..second).contains(&at), second <= at];
+                assert_eq!(
+                    answers(&flipped, first, second),
+                    holds.map(|held| !held),
+                    "{first} {second} {at}"
+                );
+            }
+        }
+    }
+}
+
+/// One call over a whole span compares every byte of it: at each length the drawn bytes are accepted, the same bytes with one bit flipped at any one byte are refused, and so are the drawn bytes under the next version and under the next key.
+#[test]
+fn the_compare_refuses_a_span_that_differs_from_the_drawn_bytes_in_one_bit_at_any_byte() {
+    let whole =
+        |bytes: &[u8], key, version| super::ops::Pattern::new(SEED, key, version).matches(bytes);
+    for len in [0, 1, 7, 8, 9, 15, 16, 17, 64, 1027] {
+        let bytes = drawn(SEED, 3, 1, len);
+        assert_eq!(content(SEED, 3, 1, len), bytes, "{len}");
+        assert!(whole(&bytes, 3, 1), "{len}");
+        assert_eq!(whole(&bytes, 3, 2), len == 0, "{len}");
+        assert_eq!(whole(&bytes, 4, 1), len == 0, "{len}");
+        for at in 0..len {
+            let mut flipped = bytes.clone();
+            flipped[at] ^= 0x80 >> (at % 8);
+            assert!(!whole(&flipped, 3, 1), "{len} {at}");
+        }
+    }
+}
+
 #[test]
 fn a_pattern_issues_its_versions_from_its_base() {
     let pattern = pattern().starting_at(3).unwrap();

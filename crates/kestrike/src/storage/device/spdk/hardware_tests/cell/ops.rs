@@ -162,18 +162,27 @@ impl Pattern {
         }
     }
 
+    /// Whether `bytes` are the pattern's next bytes. A call passes the pattern by `bytes.len()` bytes whether or not they matched, so the pieces of one object are each compared in step. Each whole word of a piece is compared as one `u64` with one draw, since the rig's read path runs this compare inside its measured spans.
     pub(crate) fn matches(&mut self, mut bytes: &[u8]) -> bool {
         let mut equal = true;
-        while !bytes.is_empty() {
-            if self.used == self.word.len() {
-                self.word = self.stream.next_u64().to_le_bytes();
-                self.used = 0;
-            }
+        if self.used < self.word.len() {
             let take = (self.word.len() - self.used).min(bytes.len());
             let (head, rest) = bytes.split_at(take);
             equal &= head == &self.word[self.used..self.used + take];
             self.used += take;
             bytes = rest;
+        }
+        // Here `bytes` is empty or the pattern stands at a word's start, so each whole word of `bytes` is one draw.
+        let (words, tail) = bytes.as_chunks::<8>();
+        let mut differing = 0u64;
+        for word in words {
+            differing |= u64::from_le_bytes(*word) ^ self.stream.next_u64();
+        }
+        equal &= differing == 0;
+        if !tail.is_empty() {
+            self.word = self.stream.next_u64().to_le_bytes();
+            self.used = tail.len();
+            equal &= tail == &self.word[..tail.len()];
         }
         equal
     }
