@@ -559,6 +559,55 @@ fn a_fence_past_its_bound_alarms_on_ticks_whose_write_and_call_budgets_are_spent
     generation_once(&cell, &lost);
 }
 
+/// A wait of the step ahead of its fence, for the spare's own state, raises `Alarm(Fence)` once the standing fence
+/// is past its bound while its detaches linger: with the spare reading `warning` (`Unhealthy`) and with the
+/// spare's own listing failing (`Unlisted`). The waits ahead of the bound raise no alarm, and no tick sends a
+/// detach or writes the flip.
+#[test]
+fn a_wait_ahead_of_the_fence_alarms_fence_at_the_bound_behind_a_lingering_detach() {
+    for unread in [false, true] {
+        let Fenced {
+            mut cell,
+            lost,
+            spare,
+            bound: instances,
+        } = fenced_zone();
+        let world = &mut cell.fixture.world;
+        world.faults.detach.extend([DetachFault::Lingers; 8]);
+        let first = turn(&mut cell);
+        assert_eq!(first.detaches.len(), instances.len(), "{unread}");
+        let bound = first.at + TICK_US + 3 * SETTLE_US;
+        let world = &mut cell.fixture.world;
+        let waits = match unread {
+            false => {
+                world.volume(spare, super::warning());
+                Verdict::Wait(Reason::Unhealthy)
+            }
+            true => {
+                world.faults.unlisted.insert(spare);
+                Verdict::Wait(Reason::Unlisted)
+            }
+        };
+        let mut alarms = 0;
+        while cell.now_us <= bound + TICK_US {
+            let waited = turn(&mut cell);
+            let expected = match waited.at >= bound {
+                true => Verdict::Alarm(Reason::Fence),
+                false => waits,
+            };
+            assert_eq!(verdict(&waited), Some(expected), "{unread} {}", waited.at);
+            alarms += usize::from(expected == Verdict::Alarm(Reason::Fence));
+            assert!(waited.detaches.is_empty(), "{unread} {}", waited.at);
+            assert!(!flipped(&cell, &lost), "{unread} {}", waited.at);
+            assert_eq!(
+                sorted(listed(&cell, lost.active)),
+                sorted(instances.clone())
+            );
+        }
+        assert_eq!(alarms, 2, "{unread}");
+    }
+}
+
 #[test]
 fn the_bound_alarms_fence_repeats_one_detach_a_period_and_a_force_detach_flips_behind_two_listings()
 {

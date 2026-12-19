@@ -648,6 +648,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    /// Whether the standing fence of `shard` is past its bound (`Self::fence_overdue`) while its displaced volume
+    /// shows an attachment or reads unknown: the survey's listing of the volume holds an entry or reads none, or a
+    /// listing of this tick holds an entry. A wait of the `Replace` step ahead of the fence then raises
+    /// `Alarm(Fence)` (FLIP-FENCE in `zone_loop::replace`). The check reads the loop's memory alone.
+    pub(super) fn fence_lingers(&self, tick: &Tick<'_>, shard: Shard, held: &ShardRecords) -> bool {
+        let fencing = self
+            .fences
+            .get(&shard)
+            .filter(|fencing| fencing.stands(held));
+        let Some(volume) = fencing.map(|fencing| fencing.witness.volume()) else {
+            return false;
+        };
+        let surveyed = listing(tick.view, volume).is_none_or(|ids| !ids.is_empty());
+        let sighted = tick.fresh.get(&volume).is_some_and(|ids| !ids.is_empty());
+        (surveyed || sighted) && self.fence_overdue(tick, shard, held)
+    }
+
     pub(super) fn fence_overdue(&self, tick: &Tick<'_>, shard: Shard, held: &ShardRecords) -> bool {
         let config = self.bounds.config();
         let floor = tick.started_us.saturating_add(config.tick_us);
