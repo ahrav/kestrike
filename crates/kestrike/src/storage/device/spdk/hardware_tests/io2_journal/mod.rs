@@ -2,6 +2,10 @@
 //!
 //! Each fill's publication appends its INSERT or REPLACE record through the product's publication, and a block that seals is queued for the volume's own writer. A poll of the volume stages a queued block's write where the journal cell is free and the writer has the checkpoint unit's authorization, a maintenance buffer and the recovery I/O share's room for it; on this tenure's clock, which stands still, a stage that lacks one of the three leaves that block and each block behind it unwritten for the rest of the tenure, as the doc of `FLUSH_NS` in `layout` states. The stage also takes the capture mutex by one try: a try that another holder keeps from it skips that stage and sets no retry time, so a later poll stages the block at the same clock reading once the mutex is free. A later poll delivers a staged write's end, which the writer takes at its next stage under the capture mutex: a successful end makes the log read the block written, and a failed end leaves it queued for its retry, up to the volume's retries, past which the metadata ends. A staged block is not yet a written one, and a reading of the log's written blocks counts successful ends, not stages. With no log open, a case over the simulated rig holds the module's open and operations, over a plan whose layout is the cell's, to the commands that the cell's cold open and operations send a device, in their order, for the sequences of gets and fills that case runs; a plan of another prefix places its payload commands at other device ranges.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::cell_unit_test! { $($test)* } };
+}
+
 pub(super) mod layout;
 mod layout_tests;
 pub(super) mod ops;

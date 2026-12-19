@@ -2,6 +2,10 @@
 //!
 //! `RESULT` holds the six members of the cell's `check`, written in its order. The run measures no recovery, so `first_hit_ms` and `refill_s` are null. `ok` is false under `judged:lines` where the record lacks one of the two printed lines, its `BATCH` line is no single line with an object that states the record's row, seed and concurrency and that row's own count (the record's fills for row `fill`, its hits for row `hit`), that count is no count of a batch the measure sends, from 1 to 16777216, or its `WORK` line holds no digest of eight lowercase hexadecimal digits, and under `judged:open` where row `hit` opened otherwise than warm or row `fill` otherwise than cold. Where no readable record of the run and cycle stands the checker prints no line, says `judged:cut` and exits 1.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
+}
+
 use std::io::Write;
 use std::path::Path;
 

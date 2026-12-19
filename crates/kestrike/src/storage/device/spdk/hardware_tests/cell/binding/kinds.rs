@@ -2,6 +2,14 @@
 //!
 //! A release that moves the function back to the kernel driver itself writes the saved override once the stated serial resolves to the recorded address, namespace and geometry. It reads that identity again at each poll for the time its caller has left, and a release whose time passes refuses with the record in place.
 
+#[cfg(test)]
+#[path = "kinds_tests.rs"]
+mod tests;
+
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
+}
+
 use std::cell::Cell;
 use std::fs::{self, File};
 use std::io;
@@ -1094,7 +1102,3 @@ fn start() {
 fn stop() {
     run("stop", stop_command);
 }
-
-#[cfg(test)]
-#[path = "kinds_tests.rs"]
-mod tests;

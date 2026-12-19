@@ -59,7 +59,7 @@ fn each_pattern_the_lane_passes_is_one_the_check_compiles() {
         .split(' ')
         .map(|quoted| quoted.trim_matches('\''))
         .collect();
-    assert_eq!(patterns.len(), 4, "{listed}");
+    assert_eq!(patterns.len(), 5, "{listed}");
     let compiler = "peak-rss check \"$EVIDENCE/$name-peak.txt\" cargo \"$COMPILER_PEAK_MIB\"";
     assert!(lane.contains(compiler), "{compiler}");
     patterns.push("cargo");
@@ -70,6 +70,7 @@ fn each_pattern_the_lane_passes_is_one_the_check_compiles() {
         "net_unit-6a7b",
         "failover_unit-8c9d",
         "storage_unit-0e1f",
+        "cell_unit-2a3b",
         "cargo",
     ];
     for (pattern, name) in patterns.iter().zip(names) {

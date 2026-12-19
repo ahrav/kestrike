@@ -1037,8 +1037,7 @@ fn the_cfg_predicate_reader_judges_its_forms_and_refuses_the_rest() {
     assert!(std::panic::catch_unwind(|| holds(&deeper, false)).is_err());
 }
 
-/// Every `unit_test!` of the kernel crate's module tree hands its tests to one root macro, and for each group
-/// exactly one root that brings in the attribute keeps the group's tests, with and without Clippy.
+/// Every `unit_test!` of the kernel crate's module tree hands its tests to one root macro.
 #[test]
 fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
     let source = top().join("crates/kestrike/src");
@@ -1211,6 +1210,14 @@ fn each_unit_test_of_the_kestrike_builds_in_exactly_one_target() {
                     "{name} brings in the attribute behind the include of the module tree"
                 );
             }
+            if group == "command_unit_test" && !clippy {
+                assert_eq!(
+                    kept,
+                    [OsString::from("cell_unit.rs"), OsString::from("lib.rs")],
+                    "the library's root and cell_unit's keep the commands {paths:?} hand to {group}!"
+                );
+                continue;
+            }
             assert_eq!(
                 kept.len(),
                 1,
@@ -1321,6 +1328,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "build-net",
             "build-failover",
             "build-storage",
+            "build-cell",
             "build-library",
             "build-tools-library",
             "build",
@@ -1350,17 +1358,17 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         r"  same_features workspace\n",
         r#"  same_features build-library "\$\{library\[@\]\}"\n"#,
         r#"  same_features build-tools-library "\$\{tools_library\[@\]\}"\n"#,
-        r#"  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-storage-peak\.txt" "\$EVIDENCE/build-library-peak\.txt" "\$EVIDENCE/build-tools-library-peak\.txt" \\\n    "\$EVIDENCE/build-peak\.txt"\n"#,
-        &recorded("build-worker"), r"--test sim_worker\n",
-        &recorded("build-net"), r"--test net_unit\n",
-        &recorded("build-failover"), r"--test failover_unit\n",
-        &recorded("build-storage"), r"--test storage_unit\n",
+        r#"  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-storage-peak\.txt" "\$EVIDENCE/build-cell-peak\.txt" "\$EVIDENCE/build-library-peak\.txt" \\\n    "\$EVIDENCE/build-tools-library-peak\.txt" "\$EVIDENCE/build-peak\.txt"\n"#,
+        &recorded("build-worker"), r"--test sim_worker\n  compiler_bound build-worker\n",
+        &recorded("build-net"), r"--test net_unit\n  compiler_bound build-net\n",
+        &recorded("build-failover"), r"--test failover_unit\n  compiler_bound build-failover\n",
+        &recorded("build-storage"), r"--test storage_unit\n  compiler_bound build-storage\n",
+        &recorded("build-cell"), r"--test cell_unit\n  compiler_bound build-cell\n",
         &recorded("build-library"), r"--lib \\\n",
-        r#"    "\$\{library\[@\]\}"\n"#,
+        r#"    "\$\{library\[@\]\}"\n  compiler_bound build-library\n"#,
         &recorded("build-tools-library"), r"\\\n",
-        r#"    --lib "\$\{tools_library\[@\]\}"\n"#,
-        &recorded("build"), r"--message-format=json-render-diagnostics\n",
-        r"  compiler_bound build-worker build-net build-failover build-storage build-library build-tools-library build\n",
+        r#"    --lib "\$\{tools_library\[@\]\}"\n  compiler_bound build-tools-library\n"#,
+        &recorded("build"), r"--message-format=json-render-diagnostics\n  compiler_bound build\n",
         r#"  record=\$\(bash scripts/tool\.sh lane-read build-record "\$EVIDENCE/build\.txt"\) \\\n    \|\| fail "[^\n]*"\n"#,
         r#"  cp -p --remove-destination "\$record" "\$EVIDENCE/build-record\.d" \\\n    \|\| fail "[^\n]*"\n"#,
         r#"  summary "[^\n]*"\n  record=\$EVIDENCE/build-record\.d\n"#,
@@ -1378,7 +1386,13 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             &format!(r#"(?m)^name = "({WORD}+)"\npath = "src/{WORD}+\.rs"$"#),
             &manifest
         ),
-        ["sim_worker", "net_unit", "failover_unit", "storage_unit"]
+        [
+            "sim_worker",
+            "net_unit",
+            "failover_unit",
+            "storage_unit",
+            "cell_unit"
+        ]
     );
     assert!(lane.contains("\n  listings --cfg ordinary\n  unheld_case\n  suite_hold\n"));
     assert!(bounded(&compiled(r"deadline \d+s "), lane).is_empty());
@@ -1477,19 +1491,25 @@ fn each_build_step_s_deadline_holds_two_to_three_times_its_recorded_build_and_th
         r"the seven build steps took (\d+) s, (\d+) s, (\d+) s, (\d+) s, (\d+) s, (\d+) s and (\d+) s,",
         &comment,
     );
-    for (index, name) in [
-        "build-worker",
-        "build-net",
-        "build-failover",
-        "build-storage",
-        "build-library",
-        "build-tools-library",
-        "build",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let (took, limit) = (int(&builds[index + 1]), deadline(name));
+    let guide: String = read("docs/agents/ci.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let again = matched(
+        r"`build-failover`, `build-cell` and `build-library` took (\d+), (\d+) and (\d+) seconds,",
+        &guide,
+    );
+    for (name, took) in [
+        ("build-worker", &builds[1]),
+        ("build-net", &builds[2]),
+        ("build-failover", &again[1]),
+        ("build-storage", &builds[4]),
+        ("build-cell", &again[2]),
+        ("build-library", &again[3]),
+        ("build-tools-library", &builds[6]),
+        ("build", &builds[7]),
+    ] {
+        let (took, limit) = (int(took), deadline(name));
         assert!(
             times(took, 2) <= limit && limit <= times(took, 3),
             "{name} has {limit} s for a build of {took} s"

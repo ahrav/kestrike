@@ -1,5 +1,9 @@
 //! The ignored `merge` case combines the files of one run's units. Each unit corresponds to one `measure` command. A merge whose checks pass publishes `cell-samples` ahead of its `cell-record`, and the record of exit 0 states the merge's success. `cell-samples` contains the common header, one span per phase from the earliest `begin_us` to the latest `end_us`, and all units' rows in `KESTRIKE_CELL_UNITS` order. For each phase, `cell-record` reports `rows`, `hit_bytes` and acknowledged `fill_bytes` per unit and in total.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
+}
+
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;

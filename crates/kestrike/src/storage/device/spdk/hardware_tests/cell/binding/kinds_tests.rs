@@ -1148,7 +1148,9 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
 
 #[test]
 fn start_names_this_file_s_owner_case_and_passes_the_entry_s_variables() {
-    let module = module_path!().strip_prefix("kestrike::").unwrap();
+    let module = module_path!()
+        .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+        .unwrap();
     let owner = format!("{}::owner", module.strip_suffix("::tests").unwrap());
     assert_eq!(OWNER_CASE, owner);
     let binder = || Binder::new(Host::system(), PathBuf::from("/nonexistent"));

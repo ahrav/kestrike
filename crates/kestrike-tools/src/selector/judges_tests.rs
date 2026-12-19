@@ -612,6 +612,42 @@ fn a_test_that_two_unit_test_targets_list_is_an_inventory_mismatch() {
     );
 }
 
+fn ignoring(row: &Value, targets: &[&str], test: &str) -> Value {
+    let mut row = row.clone();
+    let Value::Object(members) = &mut row else {
+        panic!("a row is an object");
+    };
+    let Some(Value::Array(ignored)) = members.get_mut("ignored") else {
+        panic!("a row holds its ignored listing");
+    };
+    for target in ignored.iter_mut() {
+        let Value::Array(pair) = target else {
+            panic!("a target and its names");
+        };
+        let [Value::String(name), Value::Array(names)] = &mut pair[..] else {
+            panic!("a target and its names");
+        };
+        if targets.iter().any(|listed| *name == *listed) {
+            names.push(Value::String(Text::from(test)));
+        }
+    }
+    row
+}
+
+#[test]
+fn a_test_that_two_unit_test_targets_list_passes_the_one_target_rule_only_where_both_ignore_it() {
+    let words = " are listed by more than one target, ";
+    let recorded = row("listing", "a test that two unit test targets list");
+    for by in [&[][..], &["alpha"], &["alpha_net"]] {
+        let judged = judged_listing(&ignoring(recorded, by, "extra::one"));
+        refused_with(INVENTORY_MISMATCH, words)(&judged);
+    }
+    let judged = judged_listing(&ignoring(recorded, &["alpha", "alpha_net"], "extra::one"));
+    refused_with(INVENTORY_MISMATCH, " ignores undeclared tests ")(&judged);
+    let reason = str_of(at(at(&judged, "refused"), "reason"));
+    assert!(!reason.contains(words), "{reason}");
+}
+
 #[test]
 fn a_build_for_an_architecture_is_judged_without_its_unbuilt_modules() {
     all("listing", "unbuilt", either);

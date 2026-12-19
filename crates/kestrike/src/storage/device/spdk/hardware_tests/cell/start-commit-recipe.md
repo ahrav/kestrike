@@ -1918,5 +1918,10 @@ as no pair.
 - The `cell::` cases pass in both builds of the start checkout, and the listing of the ignored cases names
   eight: `commands::check`, `commands::fill`, `commands::owner`, `commands::start`, `commands::stop`,
   `measure::built_at_the_shipped_tick`, `measure::measure` and `merge::merge`. A later tree's ignored listing
-  may hold cases the start form lacks. The test files of `cell/` name the binding file's
+  may hold cases the start form lacks. A later tree that holds the test target `cell_unit` builds the commands
+  of `cell/` in the library's executable and every case of `cell/`, the commands among them, in `cell_unit`,
+  so its `cell::` run of the library's executable runs no case, and
+  `cargo test --locked -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::cell::` runs the
+  cases. The start tree has no such target and builds every case of `cell/` in the library's executable.
+  The test files of `cell/` name the binding file's
   own items, so the same text runs over either form.

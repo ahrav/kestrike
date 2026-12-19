@@ -51,3 +51,13 @@ macro_rules! storage_unit_test {
     ($($test:tt)*) => {};
 }
 pub(crate) use storage_unit_test;
+
+macro_rules! cell_unit_test {
+    ($($test:tt)*) => {};
+}
+pub(crate) use cell_unit_test;
+
+macro_rules! command_unit_test {
+    ($($test:tt)*) => {};
+}
+pub(crate) use command_unit_test;
