@@ -272,11 +272,14 @@ A reader takes the record by these rules.
   one, which are no torn append of the wrapper's. A `held` line that is itself cut reads as absent, as any
   torn last line does. A `held` line whose `status` is not null for a kept write, or no whole transfer
   of the write's `len` for a landed one, is no line of the record.
-- A landed hold's line is taken only where the last `write` line the record states at the hold's `start`
-  and `len` has neither a `completed` nor a `refused` line: that write is the one whose completion the hold
-  withheld. The replay keeps that write's digests, and a trip record whose `new` is not those digests is
-  none the reading takes. A kept write has no line, and a kept hold is bound to no write's line. The form
-  of the `held` line does not change by this.
+- A landed hold's line is taken only where the last `write` line the record states over a byte of the
+  hold's range is of the hold's `start` and `len` and has neither a `completed` nor a `refused` line:
+  that write is the one whose completion the hold withheld, and while the hold waits for that
+  completion the wrapper passes on no later write over a byte of the range. A later write that shares
+  a byte with the range at another start or length refuses the record, and one that only begins where
+  the range ends, or ends where it begins, does not. The replay keeps the held write's digests, and a
+  trip record whose `new` is not those digests is none the reading takes. A kept write has no line,
+  and a kept hold is bound to no write's line. The form of the `held` line does not change by this.
 - A record that arms a hold states the regions the hold was armed by, in an `armed` line that is its
   first behind the header: the first byte of the delta region and the first byte of the payload, under
   the header's instant. The record states them itself, bound to its tenure by its header, and no reader

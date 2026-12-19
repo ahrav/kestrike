@@ -108,7 +108,8 @@
 //!   ([`Trip::confirmed`]): a trip record whose publish is not confirmed is none a reading or a check
 //!   takes, and reads `check:reading`; a record whose last line states a hold beside no
 //!   trip record is no cycle that held none, and reads `check:reading`. A landed hold is bound to the
-//!   write whose completion it withheld: the last write the record states at the hold's range has no
+//!   write whose completion it withheld: the last write the record states over a byte of the hold's
+//!   range is of that range and has no
 //!   terminal, and its digests are the trip record's new image. The trip record's old image is what the
 //!   wrapper read at the hold, and is held to the writes the record states ahead of that write: a piece
 //!   under which they state one completed write, no longer than the held piece, and under no unresolved
@@ -2485,7 +2486,8 @@ pub(crate) struct Replay {
     /// nothing, or whose record was cut ahead of its hold's line.
     pub(crate) parked: Option<Parked>,
     /// For a landed hold, the digests of the write whose completion it withheld: the last write the record
-    /// states at the hold's range, which has no terminal. `None` for a kept hold, whose write has no line,
+    /// states over a byte of the hold's range, which is of that range and has no terminal. `None` for a
+    /// kept hold, whose write has no line,
     /// and for a record that states no hold.
     pub(crate) landed: Option<Vec<String>>,
     /// For a landed hold, what the writes ahead of the held write left at each piece of its range, in the
