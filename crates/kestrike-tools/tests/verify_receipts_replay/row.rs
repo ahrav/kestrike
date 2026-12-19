@@ -60,6 +60,9 @@ const LATER_SOURCE: &[Edit] = &[(
     "\"surface\": \"bind/wc job dispenser\",\n      \"path\": \"crates/replay/src/later.rs\"",
 )];
 const SUPPLIED: &str = "pub fn next() -> u64 {\n    COUNTER.fetch_add(1, Ordering::Relaxed)\n}\n";
+/// The file of the work directory that a link of the judged commit leads to, outside the
+/// commit.
+const PART: &str = "part.sh";
 /// The `env` block of the fixture's workflow: the lane's pins that are values, and a place of
 /// the workflow's own host.
 const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\"\n  SPDK_COMMIT: 44b23be7\n  SPDK_VERSION: \"25.5.1\"\n  DPDK_COMMIT: cf36799c\n  DPDK_VERSION: \"25.03.0\"\n  SPDK_PKG_CONFIG_PATH: /opt/spdk/lib/pkgconfig\n";
@@ -319,6 +322,9 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// `ROW_STANDIN=edit-copy` it adds a line to the lane's script of that copy, a tracked file
 /// that no receipt binds: a registry edited there is refused by the credit path already,
 /// whose receipt binds the registries, so the case of the copy's tracked files edits the script.
+/// Where the copy holds a link at `scripts/part.sh`, the stand-in sources it ahead of the
+/// evidence and ends with no evidence where that fails, so a lane run through such a link
+/// rests on the bytes that the link leads to.
 const LANE: &str = r#"
 case "${1-}:${ROW_STANDIN-}" in
   workspace:trace) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran" ;;
@@ -366,6 +372,7 @@ case "${1-}:${ROW_STANDIN-}" in
     [ -z "${CARGO_BUILD_BUILD_DIR-}" ] \
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-held-a-build-directory-of-the-caller"
     [ -z "$(git status --porcelain)" ] || exit 1
+    [ ! -L scripts/part.sh ] || . scripts/part.sh || exit 1
     mkdir -p "$EVIDENCE" && cp fixture/e/* "$EVIDENCE"/
     if [ "${ROW_STANDIN-}" = move-head ]; then
       git -C "${PWD%/tmp/verify-receipts-row-*/tree}/checkout" -c user.name=lane -c user.email=lane@example.invalid \
@@ -681,8 +688,11 @@ struct Case {
     ///
     /// Further values change the judged commit, by [`built`]: `untracked-census` leaves the
     /// census's declaration in the checkout as a file that no commit holds, and `no-manifest`
-    /// takes the root manifest out of the commit and the checkout. Three leave a file in the
-    /// checkout that no commit holds, behind the commit:
+    /// takes the root manifest out of the commit and the checkout. Three add a link at
+    /// `scripts/part.sh`, which the stand-in lane sources where it stands as a link:
+    /// `absolute-link` to the absolute path of a file in the work directory, `leaving-link`
+    /// to that file by parent components that leave the tree, and `held-link` to a file of
+    /// the commit. Three leave a file in the checkout that no commit holds, behind the commit:
     /// `untracked-source` a source under the package's `src` that the committed census names,
     /// `ignored-source` the same file under a rule by which Git ignores it, and
     /// `untracked-beside` a file in the package's directory beside `src`.
@@ -806,7 +816,25 @@ fn built(
             fs::write(file, "the statement\n").expect("a file of an odd name is written");
         }
         let link = odd.join(OsStr::from_bytes(LINKED));
-        std::os::unix::fs::symlink("elsewhere.md", link).expect("the link is made");
+        std::os::unix::fs::symlink(OsStr::from_bytes(TABBED), link).expect("the link is made");
+    }
+    // A link at a path that the stand-in lane sources: to a file outside the commit, by an
+    // absolute path or by parent components that leave the tree, or to a file of the commit.
+    let outside = top.parent().expect("the checkout stands in a directory");
+    let outside = outside.join("work").join(PART);
+    let outside = outside.to_str().expect("a scratch path is UTF-8");
+    for (standin, target) in [
+        ("absolute-link", outside),
+        ("leaving-link", "../../work/part.sh"),
+        ("held-link", "../scripts/part-of-the-lane.sh"),
+    ] {
+        if case.standin == standin {
+            if standin == "held-link" {
+                write("scripts/part-of-the-lane.sh", ":\n");
+            }
+            let link = beneath(top, "scripts/part.sh", false);
+            std::os::unix::fs::symlink(target, link).expect("the link is made");
+        }
     }
     edited(top, case.committed);
     let run = |words: &[&str]| {
@@ -978,6 +1006,10 @@ fn ran(case: &Case) -> Ran {
         panic!("the recorded run holds its evidence");
     };
     plant(&work, &evidence).expect("the recorded evidence is written");
+    // The file outside the commit that a link of the judged commit leads to: the caller's own.
+    if ["absolute-link", "leaving-link"].contains(&case.standin) {
+        planted(&work, PART, Value::String(":\n".into()));
+    }
     edited(&work, case.evidence);
     let path = |path: &Path| path.to_str().expect("a scratch path is UTF-8").to_owned();
     // A file of the evidence is named through `beneath`, so the fixture reads none, and names
@@ -1740,6 +1772,10 @@ const CASES: &[Case] = &[
     Case { name: "a file of the checkout that no commit names, beside a package's sources",
         shows: "the twin of the two rows above: a file that Git does not track in a package's directory beside its src, which no reader of the admission opens, refuses nothing; exit 0 as before",
         standin: "untracked-beside", said: CREDITED, ..GOOD },
+    Case { name: "a link of the judged commit that leaves the tree by parent components",
+        shows: "one full commit: a credit over a file outside the commit: a copy and each comparison hold a link by its own text and never by what it leads to, so a link whose target leaves the tree names bytes that the caller supplies; exit 2 ahead of a credit on a stored lane run",
+        standin: "leaving-link",
+        said: "the judged commit lists a link to a path that leaves the tree, scripts/part.sh to ../../work/part.sh", ..REFUSED },
     Case { name: "an exact test that another target of the lane's run alone passes",
         shows: "no credit without a judgment: exit 0 on a test that the run did not pass in the judge's own target: the library alone reports an ok outcome for the name, the row selects it in the integration test, and the lane's run credits otherwise; exit 1",
         committed: SECOND_TARGET, evidence: SECOND_RAN, judged: true, row: OF_OTHER, exit: 1,
@@ -2017,6 +2053,13 @@ const SCRATCH: &[Case] = &[
     Case { name: "a lock file that the judged commit holds as a link",
         shows: "one full commit: Cargo resolves a copy's build from the lock file it finds there, and a link compares equal by its text while Cargo follows it; the lock file is a regular file of the judged commit, or the run ends at exit 2 ahead of any Cargo child",
         standin: "linked-lock", said: "Cargo.lock is no regular file of the judged commit", ..UNJUDGED },
+    Case { name: "a link of the judged commit to an absolute path, which the lane reads",
+        shows: "one full commit: a lane that passes on a file outside the commit: the lane's script sources the link's referent, a file of the caller's that no commit holds; a link to an absolute path is refused at the copy's making; exit 2 ahead of the lane's start",
+        stored: false, standin: "absolute-link",
+        said: "no scratch copy: the judged commit lists a link to an absolute path, scripts/part.sh to /", ..REFUSED },
+    Case { name: "a link of the judged commit to a file of the commit, which the lane reads",
+        shows: "the twin of the row above: a link whose target, resolved from the link's own directory, is a regular file of the judged commit leads to that commit's bytes in every copy; the lane reads through it and the run credits as before",
+        stored: false, standin: "held-link", said: CREDITED, ..GOOD },
     Case { name: "a receipt whose directory is moved aside during the lane's run",
         shows: "the receipt is the one write: a receipt written where a changed path leads: the lane, which runs the judged commit's code, moves a directory above the receipt aside and leaves a link to the checkout in its place; the receipt's directory is held from the place's check to the write, so no file enters the checkout, the checked directory holds no receipt, and the run ends at exit 2 by the place that moved",
         stored: false, standin: "move-receipts", receipt: "{out}/scripts/r.json",

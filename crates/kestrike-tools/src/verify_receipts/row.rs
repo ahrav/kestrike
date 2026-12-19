@@ -44,7 +44,7 @@ use super::pointer_links::{
 };
 use super::pointer_sides::{Side, Tree, plain};
 use super::report::{Output, TOOL};
-use super::row_copy::{Scratch, git, git_path, mutated};
+use super::row_copy::{Scratch, git, git_path, mutated, tethered};
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
 use super::row_workspace::{STARTUP_FILES, Workspace};
 use super::unheld::LANE_SCRIPT;
@@ -821,7 +821,9 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// of the five declared inputs (the inventory, the registry, the catalog, the hosted workflow
 /// and the lane's script), the lock file, the root manifest or the census's declaration that
 /// the commit lacks as a regular file; an entry among the sources of a package that Git does
-/// not track, by [`unnamed`], ahead of the admission and again at the run's end; a temporary directory of the process that stands inside
+/// not track, by [`unnamed`], ahead of the admission and again at the run's end; a link of the
+/// judged commit whose target leads or can lead outside that commit, by [`tethered`] for a run
+/// on a stored lane run and at the copy's making for every other; a temporary directory of the process that stands inside
 /// the tree, one of its Git directories or the stored evidence, or that cannot be resolved,
 /// ahead of the admission, whose census writes there; a catalog the admission refuses or that lacks an assumed record; exact
 /// tests of a target that the judged commit does not hold, by the arm's plan, or that the
@@ -928,6 +930,13 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     // commit's alone: an entry among them that Git does not track ends the run ahead of the
     // admission, with no receipt and no child of the lane.
     unnamed(top, environ)?;
+    // A link is compared by its own text and never by what it leads to. A run from a clean
+    // tree holds the judged commit's links to the commit where it makes its copy; a run on a
+    // stored lane run may make no copy, and holds them here, ahead of the admission and of a
+    // credit.
+    if stored.is_some() {
+        tethered(top, environ, &commit)?;
+    }
     // The admission's census makes a directory of its own under the process's temporary
     // directory and writes two files there, on every run, a stored one among them. The
     // directory is read here as the census reads it, so that the check and the write name one
