@@ -158,10 +158,19 @@ pub struct Builder<'a> {
     enrolling: Vec<(Shard, u64)>,
     rows: Vec<ExceptionRow>,
     /// The highest attempt counter, generation and next LSN over the shard records read, `None` before the first.
-    maxima: Option<(u64, u64, u64)>,
+    highest: Option<Highest>,
     /// Recorded pairs and the pair caps summed over the active volumes.
     pairs_used: u64,
     pairs_limit: u64,
+}
+
+/// `Highest` tracks the maximum attempt counter, generation, and next LSN across the shard records a tick reads.
+/// Each field takes its maximum independently, so the three values can come from three records.
+#[derive(Debug, Clone, Copy)]
+struct Highest {
+    attempts: u64,
+    generation: u64,
+    lsn: u64,
 }
 
 /// The tenure `(g, 2E)` of `record`, `None` past the activated epochs.
@@ -295,7 +304,7 @@ impl<'a> Builder<'a> {
             unread_stale: BTreeMap::new(),
             enrolling,
             rows: Vec::new(),
-            maxima: None,
+            highest: None,
             pairs_used: 0,
             pairs_limit: 0,
         };
@@ -419,17 +428,15 @@ impl<'a> Builder<'a> {
         {
             count_one(&mut self.part.attaches.closed[closed_at(closed)]);
         }
-        let read = (
-            u64::from(record.attempts),
-            record.generation.get(),
-            suffix_start(record),
-        );
-        self.maxima = Some(self.maxima.map_or(read, |(attempts, generation, lsn)| {
-            (
-                attempts.max(read.0),
-                generation.max(read.1),
-                lsn.max(read.2),
-            )
+        let read = Highest {
+            attempts: u64::from(record.attempts),
+            generation: record.generation.get(),
+            lsn: suffix_start(record),
+        };
+        self.highest = Some(self.highest.map_or(read, |held| Highest {
+            attempts: held.attempts.max(read.attempts),
+            generation: held.generation.max(read.generation),
+            lsn: held.lsn.max(read.lsn),
         }));
         self.stale(record);
     }
@@ -594,7 +601,12 @@ impl<'a> Builder<'a> {
                 limit: self.pairs_limit,
             };
         }
-        if let Some((attempts, generation, lsn)) = self.maxima {
+        if let Some(Highest {
+            attempts,
+            generation,
+            lsn,
+        }) = self.highest
+        {
             part.budgets = Budgets {
                 attempts: Members::Known {
                     used: attempts,

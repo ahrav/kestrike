@@ -404,28 +404,40 @@ fn status_fields_and_fixtures() {
         .filter(|path| !units.contains_key(*path))
         .collect();
     assert!(missing.is_empty(), "fields without a unit: {missing:?}");
-    for (budget, limit) in [
-        ("attempts", u64::from(ATTEMPTS_MAX)),
-        ("generation", u64::from(u32::MAX) - 1),
-        ("lsn", LSN_LIMIT + 1),
+    assert_eq!(LSN_END_MAX, LSN_LIMIT + 1);
+    for (budget, name, limit) in [
+        ("attempts", "ATTEMPTS_MAX", u64::from(ATTEMPTS_MAX)),
+        ("generation", "GENERATION_MAX", part::GENERATION_MAX),
+        ("lsn", "LSN_LIMIT + 1", LSN_END_MAX),
     ] {
-        let unit = units[&format!("zones.budgets.{budget}.limit")].as_str();
-        let stated = unit.and_then(|unit| {
-            let (power, below) = unit
-                .split_once("2^")?
-                .1
-                .split_once(';')?
-                .0
-                .split_once(" - ")?;
-            Some((1u64 << power.parse::<u32>().ok()?) - below.parse::<u64>().ok()?)
-        });
-        assert_eq!(stated, Some(limit), "the limit the unit of {budget} states");
+        let above = limit.checked_next_power_of_two().unwrap();
+        let below = above.checked_sub(limit).unwrap();
+        assert_eq!(
+            units[&format!("zones.budgets.{budget}.limit")],
+            format!(
+                "{name}, 2^{} - {below}; a reader refuses any other limit",
+                above.trailing_zeros()
+            ),
+            "the unit of the {budget} limit names its constant and states its value"
+        );
     }
-    let next = "per shard record the end of its last suffix, or its cut where it holds none";
+    for unit in [
+        "zones.budgets",
+        "zones.budgets.generation",
+        "zones.budgets.generation.used",
+    ] {
+        assert!(
+            (units[unit].as_str()).is_some_and(|unit| unit.contains("capped at GENERATION_MAX")),
+            "the unit of {unit} states the cap on the generation"
+        );
+    }
+    let next = "the highest next LSN, of LSN_LIMIT + 1 = 2^32 - 1: per shard record the end of its last suffix, or \
+                its cut where it holds none, ";
     assert!(
-        (units["zones.budgets.lsn"].as_str()).is_some_and(|unit| unit.contains(next)),
-        "the unit of zones.budgets.lsn states a record's next LSN"
+        (units["zones.budgets.lsn"].as_str()).is_some_and(|unit| unit.starts_with(next)),
+        "the unit of zones.budgets.lsn opens with the highest next LSN and a record's next LSN"
     );
+    assert_eq!(units["zones.budgets.lsn.used"], "the highest next LSN");
     for (name, refusal) in contract["refusals"].as_object().unwrap() {
         let bytes = unhex(refusal["bytes"].as_str().unwrap());
         let error = StatusReader::default().accept(&bytes, key_of).unwrap_err();
@@ -641,11 +653,17 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
         .map(|zone| {
             let mut part = sample(zone, MAX_ROWS);
             let at = u64::from(zone);
+            let none = Members::Unavailable;
+            let (attempts, generation, next) = (
+                known(at, u64::from(ATTEMPTS_MAX)),
+                known(100 + at, u64::from(u32::MAX) - 1),
+                known(1_000 * at, lsn),
+            );
             part.budgets = match zone {
                 1 => Budgets {
-                    attempts: Members::Unavailable,
-                    generation: Members::Unavailable,
-                    lsn: Members::Unavailable,
+                    attempts: none,
+                    generation: none,
+                    lsn: none,
                 },
                 2 => Budgets {
                     lsn: known(0, lsn),
@@ -655,16 +673,48 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_17_kib() {
                     lsn: known(lsn, lsn),
                     ..part.budgets
                 },
+                4 => Budgets {
+                    attempts,
+                    generation: none,
+                    lsn: none,
+                },
+                5 => Budgets {
+                    attempts: none,
+                    generation,
+                    lsn: none,
+                },
+                6 => Budgets {
+                    attempts: none,
+                    generation: none,
+                    lsn: next,
+                },
+                7 => Budgets {
+                    attempts,
+                    generation,
+                    lsn: none,
+                },
+                8 => Budgets {
+                    attempts,
+                    generation: none,
+                    lsn: next,
+                },
+                9 => Budgets {
+                    attempts: none,
+                    generation,
+                    lsn: next,
+                },
                 _ => Budgets {
-                    attempts: known(at, u64::from(ATTEMPTS_MAX)),
-                    generation: known(100 + at, u64::from(u32::MAX) - 1),
-                    lsn: known(1_000 * at, lsn),
+                    attempts,
+                    generation,
+                    lsn: next,
                 },
             };
             part
         })
         .collect();
-    let bytes = sealed(&zones);
+    let bytes = writer()
+        .seal(&zones, SEALED, 0)
+        .expect("each budget member seals known or unavailable beside either state of the others");
     assert_eq!(bytes.len(), MAX_LEN);
     assert_eq!(bytes.len(), 16_640);
     assert!(bytes.len() <= 17 * 1024, "STATUS-BOUNDED");

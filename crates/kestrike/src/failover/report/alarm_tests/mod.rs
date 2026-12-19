@@ -3856,6 +3856,17 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         );
         let steps = [control.clone(), gap, control.clone()].concat();
         assert_eq!(fired(row, &steps).len(), 1, "{signal}");
+        let mut partial = control.clone();
+        for step in &mut partial {
+            if let controls::Step::Status(parts) = step {
+                parts.iter_mut().for_each(|part| part.flags.store = false);
+            }
+        }
+        assert_eq!(
+            fired(row, &partial).len(),
+            1,
+            "{signal}: a control whose every tick reads the store flag false raises the row"
+        );
         let mut unguarded = row.clone();
         let store = |filter: &&Value| !COMPLETENESS.contains(&filter["field"].as_str().unwrap());
         let kept: Vec<Value> = filters(&row["guard"])

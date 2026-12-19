@@ -590,6 +590,63 @@ fn a_build_of_status_schema_2_is_refused_beside_this_build() {
         Err(FormatRefusal::TargetReads(Family::Status)),
         "the first bridge straight to this build"
     );
+    let (ok, no) = (Decision::Accepted, Decision::Refused(Reason::Incompatible));
+    for (what, back, present, target, expected) in [
+        (
+            "a start over a build of schema 2",
+            false,
+            before,
+            current,
+            no,
+        ),
+        ("a start of a build of schema 2", false, current, before, no),
+        (
+            "a rollback over a build of schema 2",
+            true,
+            before,
+            current,
+            no,
+        ),
+        (
+            "a rollback to a build of schema 2",
+            true,
+            current,
+            before,
+            no,
+        ),
+        ("a start over the second bridge", false, second, current, ok),
+        ("a rollback to the second bridge", true, current, second, ok),
+    ] {
+        let outcome = sent(back, present, target);
+        assert_eq!(outcome.decisions, [expected], "{what}");
+        assert_eq!(
+            outcome.admitted.is_empty(),
+            expected == no,
+            "{what}: {:?}",
+            outcome.admitted
+        );
+    }
+}
+
+fn sent(back: bool, present: FormatSet, target: FormatSet) -> TickOutcome {
+    let mut release = release(2, NEW);
+    release.formats = vec![(OLD, present), (NEW, target)];
+    let command = if !back {
+        start(A, release)
+    } else {
+        Command::Rollback {
+            authorization: Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target: NEW,
+                until_us: u64::MAX,
+            },
+            release,
+        }
+    };
+    tick(&mut gate(), &mut solo(), vec![command])
 }
 
 fn with_recovery(set: FormatSet, versions: Versions) -> FormatSet {
@@ -613,26 +670,7 @@ fn a_rollout_onto_a_sealed_writer_and_its_rollback_are_admitted_beside_readers_o
         ("back from a writer to a peer", true, writer, peer, no),
         ("back from an atomic peer", true, peer, current, ok),
     ] {
-        let mut world = solo();
-        let mut gate = gate();
-        let mut release = release(2, NEW);
-        release.formats = vec![(OLD, present), (NEW, target)];
-        let command = if !back {
-            start(A, release)
-        } else {
-            Command::Rollback {
-                authorization: Authorization {
-                    wave: Wave {
-                        zone: ZONE,
-                        color: A,
-                    },
-                    target: NEW,
-                    until_us: u64::MAX,
-                },
-                release,
-            }
-        };
-        let outcome = tick(&mut gate, &mut world, vec![command]);
+        let outcome = sent(back, present, target);
         assert_eq!(outcome.decisions, [expected], "{what}");
         assert_eq!(
             outcome.admitted.is_empty(),

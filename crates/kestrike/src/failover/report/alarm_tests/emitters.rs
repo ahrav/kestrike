@@ -1236,11 +1236,11 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
                 capture: 1,
                 units: 1,
             });
-            r.record.cut = end - 2;
+            r.record.cut = end - 8;
             r.record.ancestry = Ancestry::new(&[Suffix {
                 session,
-                start: end - 2,
-                certified: end - 1,
+                start: end - 8,
+                certified: end - 8,
                 end,
             }])
             .unwrap();
@@ -1251,14 +1251,14 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
         row.shard = record.shard;
         (row, Some(records))
     };
-    let part = |ends: &[u64]| {
+    let built = |store: bool, shards| {
         let mut memory = Memory::default();
+        let mut status = survey::zone(Some(0));
+        status.complete.store = store;
         Tick {
-            status: survey::zone(Some(0)),
+            status,
             hosts: vec![(survey::view(11, HostEvidence::Live, None), false)],
-            shards: (ends.iter().zip(1..))
-                .map(|(&end, number)| shard_at(number, end))
-                .collect(),
+            shards,
             store: (
                 crate::storage::store::Alarm::Clear,
                 crate::storage::store::Tally::default(),
@@ -1267,6 +1267,13 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
             now_us: 5,
         }
         .part()
+    };
+    let part = |ends: &[u64]| {
+        let shards = ends.iter().zip(1..);
+        built(
+            true,
+            shards.map(|(&end, number)| shard_at(number, end)).collect(),
+        )
     };
     let (fault, clean) = (part(&[edge - 1_000, edge]), part(&[edge - 1_000, edge - 1]));
     assert_eq!(
@@ -1292,6 +1299,21 @@ fn the_records_next_lsn_gives_the_lsn_budget_row() {
         fired(&again),
         3,
         "an unavailable tick and a tick below the edge each end a run"
+    );
+    let store_down = crate::failover::zone_loop::observe::Source::Store(StoreError::Unavailable);
+    let mut failed = survey::row(ShardState::Unobserved(store_down), None, false);
+    failed.shard = crate::net::ownership::Shard::new(2).unwrap();
+    let partial = built(false, vec![shard_at(1, edge), (failed, None)]);
+    assert!(!partial.flags.store, "the tick's store flag reads false");
+    assert_eq!(
+        partial.budgets.lsn,
+        controls::budget_lsn().fault,
+        "a shard read at the edge beside a shard whose read failed keeps its next LSN"
+    );
+    assert_eq!(
+        fired(std::slice::from_ref(&partial)),
+        1,
+        "a tick at the edge whose store flag reads false raises the row"
     );
 }
 
