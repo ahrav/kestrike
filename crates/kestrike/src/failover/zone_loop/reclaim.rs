@@ -162,6 +162,8 @@ pub(crate) type Fences = BTreeMap<Shard, Fencing>;
 #[derive(Debug)]
 pub(super) enum Fenced {
     Stop(Verdict),
+    /// A listing shows an instance the witness binds beside a readable one it does not bind.
+    Mixed,
     Listed {
         due: Vec<InstanceId>,
         overdue: bool,
@@ -623,10 +625,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// FLIP-FENCE: `fence` checks both the fresh attachment listing and the survey listing for `witness.volume()`. A
-    /// parseable identifier outside `witness`'s bindings alarms `Foreign`. A bound instance listed in
+    /// parseable identifier outside `witness`'s bindings alarms `Foreign`, and returns `Mixed` where a bound
+    /// instance is listed beside it, so the caller writes its barrier ahead of that alarm. A bound instance listed in
     /// either listing drops the kept listing and returns `Listed`, whose `due` holds the distinct bound instances of
-    /// the fresh listing whose detach is due. A failed fresh read takes the `Unlisted` path immediately. After the
-    /// `Foreign` and `Listed` checks, a missing survey listing or an unreadable identifier also takes that path.
+    /// the fresh listing whose detach is due. A failed fresh read judges the survey's rows and this
+    /// call's earlier sightings: an unbound instance alarms `Foreign`, a bound one returns `Listed` with nothing
+    /// due, and with neither it takes the `Unlisted` path. After the `Foreign` and `Listed` checks, a missing survey listing or an unreadable identifier also takes that path.
     /// `Unlisted` preserves `fencing.kept`. A clean listing taken `detach_settle_us` after the last request's return
     /// becomes the first kept listing, and one taken `detach_settle_us` after that returns `Settled`.
     /// When `from_us` is set, the overdue deadline is `from_us.max(floor).saturating_add(bound)`, with `bound` the
@@ -672,7 +676,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 if ids.iter().any(unbound) {
                     fencing.reach(reached);
                     fencing.kept = None;
-                    return Fenced::Stop(Verdict::Alarm(Reason::Foreign));
+                    return match ids.iter().any(|id| witness.bound(id).is_some()) {
+                        true => Fenced::Mixed,
+                        false => Fenced::Stop(Verdict::Alarm(Reason::Foreign)),
+                    };
                 }
                 if ids.iter().any(|id| witness.bound(id).is_some()) {
                     fencing.kept = None;
@@ -701,7 +708,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if ids().any(|id| readable(id) && witness.bound(id).is_none()) {
             fencing.reach(reached);
             fencing.kept = None;
-            return Fenced::Stop(Verdict::Alarm(Reason::Foreign));
+            return match ids().any(|id| witness.bound(id).is_some()) {
+                true => Fenced::Mixed,
+                false => Fenced::Stop(Verdict::Alarm(Reason::Foreign)),
+            };
         }
         if ids().any(|id| witness.bound(id).is_some()) {
             fencing.kept = None;

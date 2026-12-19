@@ -198,7 +198,8 @@ pub struct ZoneConfig {
     /// The store-writing steps one actuation makes (ONE-ATTEMPT in `zone_loop::actuate`). A step counts once
     /// whatever number of store writes its `Reconciler` call issues; a replacement's flip with the retirement of the
     /// displaced volume issues several. The retry of a displaced volume's retirement spends one unit each.
-    /// A correlated hold's write spends a unit when one is left and proceeds at zero.
+    /// A correlated hold's write spends a unit when one is left and proceeds at zero. The loss fence's barrier
+    /// write-backs spend none: at most four store writes on one `Replace` step, which change no field.
     pub writes_per_tick: u32,
     /// The attach requests, detach requests and replacement creates one actuation sends (ONE-ATTEMPT in
     /// `zone_loop::actuate`). Validation requires it above `enroll_inflight_max`: the attach and detach steps

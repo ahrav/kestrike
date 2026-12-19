@@ -591,6 +591,7 @@ pub(crate) enum Aim {
     AttachRecord(VolumeId),
     /// A write of the shard's record that names a standby the current record does not name.
     Designation(crate::net::ownership::Shard),
+    /// A write of the shard's record that raises its generation over the current record's.
     Flip(crate::net::ownership::Shard),
 }
 
@@ -624,8 +625,8 @@ fn recorded_attach(before: Option<&Item>, write: &Write, volume: VolumeId) -> Op
     added.instance
 }
 
-/// Whether `write` names a standby on `shard`'s record that `before`, the current record, does not name, both values
-/// decoding as records of `shard`; a prior value that decodes as no record of `shard` makes no designation.
+/// Whether `write` raises the generation of `shard`'s record over `before`, the current record, both values decoding
+/// as records of `shard`. A write-back of the record unchanged is no flip.
 fn flips(before: Option<&Item>, write: &Write, shard: crate::net::ownership::Shard) -> bool {
     let record = |bytes: &[u8]| {
         ShardRecord::decode(bytes)
@@ -639,6 +640,8 @@ fn flips(before: Option<&Item>, write: &Write, shard: crate::net::ownership::Sha
         .is_some_and(|(prior, after)| after.generation > prior.generation)
 }
 
+/// Whether `write` names a standby on `shard`'s record that `before`, the current record, does not name, both values
+/// decoding as records of `shard`; a prior value that decodes as no record of `shard` makes no designation.
 fn designates(before: Option<&Item>, write: &Write, shard: crate::net::ownership::Shard) -> bool {
     let record = |bytes: &[u8]| {
         ShardRecord::decode(bytes)
