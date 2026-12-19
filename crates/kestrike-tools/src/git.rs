@@ -1317,7 +1317,7 @@ pub(crate) fn is_object_id(name: &str) -> bool {
     matches!(name.len(), 40 | 64)
         && name
             .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'z').contains(&byte))
 }
 
 fn captured<S: AsRef<OsStr>>(
