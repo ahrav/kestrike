@@ -2204,17 +2204,17 @@ prints `hardware run <number> requires evidence-backed disposition`
 with the record's reason. A disposition records its text and changes
 nothing on the host, so release the host first:
 
-1. Read `stdout` and `stderr` under the run's directory. A sweep's own
-   line names each stopped process group and says to contain it and to
-   remove its marker from the custody directory. An FIS controller's
-   marker is `fis-<episode>.json` in the custody directory, and the
-   guide's section states when it is removed.
+1. Read `stdout` and `stderr` under the run's directory. A sweep names
+   each stopped process group there and says to contain it. An FIS
+   controller's marker is `fis-<episode>.json` in the custody directory,
+   and the guide's section states when it is removed.
 2. End what the child left. A child that had not ended at the grace
    still runs, and so does the child of a supervisor that was killed;
    the record's `argv` is its command line.
-3. Clear the custody directory as the child's text says. While a
-   `.json` entry stands there, each later run is held and takes a
-   disposition of its own.
+3. Clear the custody directory as the child's text says. A sweep
+   removes the marker of a group that has ended when it next starts.
+   While a `.json` entry stands behind a run, that run is held and takes
+   a disposition of its own.
 4. Run `campaign hardware dispose` with the run's number and what you
    confirmed.
 
