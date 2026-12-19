@@ -13463,3 +13463,53 @@ fn a_control_kept_past_its_builder_still_scripts_a_driver_call_unwind() {
         assert_eq!(outer.release().map_err(|_| ()), Ok(Released::Complete));
     }
 }
+
+/// At a two-unit join a fully received upload's one segment waits in a run, and the turn's flush ends the run unwritten: refused `Closed` behind a storage withdrawal, or failed by the device loss that the run's refused submit records.
+/// The PUT ERROR names the cause the flush saved, as a refused receive names it: `Closed` for the withdrawal and `OwnerUnavailable` for the loss.
+#[test]
+fn an_upload_whose_run_the_flush_ends_unwritten_answers_the_cause_the_flush_saved() {
+    for lost in [false, true] {
+        let storage =
+            crate::storage::owner_fixture::storage_joining(2 * crate::storage::IO_UNIT as u32);
+        scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+            let at = request(1, 1);
+            let object = payload(1000, 41);
+            let serial = ready_upload_from(&mut scene, 1, at, 7, &object);
+            let before = scene.owner.volume_report();
+            if lost {
+                scene.control.refuse_next(SubmitRefusal {
+                    reason: RefusalReason::DeviceGone,
+                    code: None,
+                });
+            } else {
+                let _ = scene.storage.withdraw();
+            }
+            let (header, body) = scene.fragment_from(1, at, serial, 7, &object, 0);
+            scene.inject_edited(1, &header, &body, |_| {});
+            scene.turns(4);
+            let report = scene.owner.volume_report();
+            assert_eq!(
+                (
+                    report.write_members - before.write_members,
+                    report.writes_submitted - before.writes_submitted,
+                    report.writes_refused - before.writes_refused
+                ),
+                (0, 0, u64::from(lost)),
+                "premise: the upload's segment joined a run that the flush ended unwritten, lost {lost}"
+            );
+            let errors: Vec<_> = (scene.replies(1).iter())
+                .filter(|reply| reply.request == at)
+                .filter_map(error)
+                .collect();
+            assert_eq!(
+                errors,
+                [if lost {
+                    Status::OwnerUnavailable
+                } else {
+                    Status::Closed
+                }],
+                "lost {lost}"
+            );
+        });
+    }
+}

@@ -2035,7 +2035,10 @@ impl<'m> PutCore<'m> {
                     let progress = fill.progress(volume);
                     put.quiet = 0;
                     if progress.failed {
-                        self.fail(requests, serve, table, Status::DeviceError, now_us);
+                        // A set whose run a flush ended unwritten answers the cause the flush saved, as a refused receive answers it. A failed terminal and a token refused at a terminal answer `DeviceError`.
+                        let status = (fill.flush_refusal(volume))
+                            .map_or(Status::DeviceError, receive_status);
+                        self.fail(requests, serve, table, status, now_us);
                     } else if progress.is_ready() {
                         self.publish(requests, serve, volume, table, coverage, now_us);
                     } else if progress.submitted_units < progress.len_units {

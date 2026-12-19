@@ -859,6 +859,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .map(|record| record.device_failed)
     }
 
+    /// The refusal a flush saved on a live set when it ended a run of the set unwritten: the first such refusal, which every later segment of the set takes.
+    pub(crate) fn write_refusal(&self, set: WriteSet) -> Option<Refusal> {
+        self.writes
+            .get(set.slot, set.generation)
+            .and_then(|record| record.flush_refusal)
+    }
+
     /// Write commands of a live set that await terminal outcomes.
     pub(crate) fn write_outstanding(&self, set: WriteSet) -> Option<u32> {
         self.writes
