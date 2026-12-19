@@ -1887,10 +1887,9 @@ fn a_refused_transfer_s_target_takes_the_shard_over_behind_the_fence_on(root: u6
         .filter(|attempt| attempt.refused.is_none())
         .map(|attempt| (attempt.shard, attempt.host, attempt.round))
         .collect();
-    let [(1, h3, _), (2, 1004, _), (S3, H5, taken)] = acquired[..] else {
-        panic!("root {root}: three takeovers, the handed shard's by H5: {acquired:?}");
+    let [(1, 1004, _), (2, 1004, _), (S3, H5, taken)] = acquired[..] else {
+        panic!("root {root}: H3's takeovers of shards 1 and 2, then H5's of shard 3: {acquired:?}");
     };
-    assert_eq!(h3, 1004, "root {root}");
     let [transfer] = log.transfers[..] else {
         panic!("root {root}: one admitted transfer: {log:?}");
     };
