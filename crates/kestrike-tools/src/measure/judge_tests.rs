@@ -331,6 +331,13 @@ fn other_lines(verdict: &Verdict) -> Vec<String> {
     lines
 }
 
+/// The notes of `verdict` that do not open `refill-time:`.
+fn other_notes(verdict: &Verdict) -> Vec<String> {
+    let mut notes = verdict.notes().to_vec();
+    notes.retain(|note| !note.starts_with("refill-time:"));
+    notes
+}
+
 /// The rendered `refill-time` lines of `verdict` and its notes that open `refill-time:`.
 fn refill_time(verdict: &Verdict) -> (Vec<String>, Vec<String>) {
     let mut lines = rendered(verdict);
@@ -409,6 +416,12 @@ fn refill_time_is_printed_only_where_each_key_below_the_population_is_acknowledg
     let disjoint = || made_with_refills_of_two_units(&[0, 2, 4, 6], &[1, 3, 5, 7]);
     let mut cut_out = disjoint();
     cut_out.rows(0).clear();
+    // Each unit's load was cut behind its fourth key: the load phase holds two acknowledged fills
+    // of each of keys 0 to 3, which are the population's 8 fills and no more.
+    let mut short_loads = disjoint();
+    short_loads.rows(0).truncate(4);
+    let half = short_loads.rows(0).clone();
+    short_loads.rows(0).extend(half);
     let mut another_size = made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6, 7]);
     let small = row(12_150_000, 12_200_003, "fill", 3, 4096, "acked");
     another_size.rows(4).push(small);
@@ -431,6 +444,11 @@ fn refill_time_is_printed_only_where_each_key_below_the_population_is_acknowledg
         (
             "two units whose acknowledged keys are disjoint, one load fill of each key in the file",
             disjoint(),
+            (vec![refill_line("0.199967")], vec![]),
+        ),
+        (
+            "two units whose acknowledged keys are disjoint, each unit's load cut behind key 3",
+            short_loads,
             (vec![refill_line("0.199967")], vec![]),
         ),
         (
@@ -475,12 +493,19 @@ fn refill_time_is_printed_only_where_each_key_below_the_population_is_acknowledg
         ),
     ];
     let one_unit = made().rows(4).clone();
+    // Each row that expects a note holds the made run's four other phases and no refill row that
+    // was refused or failed, so its other notes are those of one complete unit of such rows.
+    let complete = made_with_refill_keys(&[0, 1, 2, 3, 4, 5, 6, 7]);
+    let phase_notes = other_notes(&complete.verdict().expect("judged"));
+    assert_eq!(phase_notes.len(), 5);
     for (name, mut made, expected) in cases {
         let verdict = made.verdict().expect("judged");
         assert_eq!(refill_time(&verdict), expected, "{name}");
         // A note in the place of the `refill-time` line leaves the nine other lines as the four
         // other phases give them: the lines of the same file with the made run's refill rows.
+        // It leaves the five phases' notes as well.
         if expected.0.is_empty() {
+            assert_eq!(other_notes(&verdict), phase_notes, "{name}");
             *made.rows(4) = one_unit.clone();
             let others = other_lines(&made.verdict().expect("judged"));
             assert_eq!(others.len(), 9, "{name}");
@@ -552,6 +577,11 @@ fn a_refill_that_takes_refill_cap_s_or_longer_prints_no_refill_line_and_one_note
     assert_eq!(others[0].len(), 9);
     assert_eq!(others[1], others[0]);
     assert_eq!(others[2], others[0]);
+    // The cap's note stands beside the five phases' notes, which the three files share.
+    let notes = found.each_ref().map(other_notes);
+    assert_eq!(notes[0].len(), 5);
+    assert_eq!(notes[1], notes[0]);
+    assert_eq!(notes[2], notes[0]);
 }
 
 #[test]
@@ -631,6 +661,11 @@ fn a_load_that_acknowledges_more_population_fills_than_keys_prints_no_refill_lin
     assert_eq!(others[0].len(), 9);
     assert_eq!(others[1], others[0]);
     assert_eq!(others[2], others[0]);
+    // The load's note stands beside the five phases' notes, which the three files share.
+    let notes = found.each_ref().map(other_notes);
+    assert_eq!(notes[0].len(), 5);
+    assert_eq!(notes[1], notes[0]);
+    assert_eq!(notes[2], notes[0]);
 }
 
 #[test]
