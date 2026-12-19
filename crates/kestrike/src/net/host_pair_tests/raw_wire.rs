@@ -133,8 +133,9 @@
 //!   as many as one call of the transport moves. The bound this gives a rate part of hits at `d` exchanges in
 //!   flight, on the `d` slots it uses, rests on the turns and on a port's ring. One call of the transport
 //!   moves at most [`BATCH`]
-//!   datagrams. A responder's turn makes one receive and one send, and a pinger's turn one receive, one send
-//!   of a batch and one send for each request it starts. A port's receive ring on the pair surely holds 448
+//!   datagrams. A responder's turn makes one receive and at most one send, and a pinger's turn one receive, at
+//!   most one send of a batch and one send for each request it starts. A port's receive ring on the pair
+//!   surely holds 448
 //!   datagrams: the hardware cases start their port with 1,024 receive buffers, which give a ring of 512
 //!   descriptors; the driver posts one buffer fewer at the port's start, 511, and posts buffers again only
 //!   once 64 are free, an eighth of the ring, so as few as `511 - 63 = 448` stand posted between two
