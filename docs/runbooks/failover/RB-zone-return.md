@@ -471,8 +471,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   further read shows the same `writer.boot` and still no advance, or opens
   [RB-blocker](RB-blocker.md) for
   the shard. A receipt item whose decode is blocked is not judged: stop there and escalate to
-  `{escalation_owner}` with the item's `ver`. For an owner entry whose `entries.tenure.a` is below twice the record's
-  attempt counter at the same generation, read a later report and, with it, the shard record again, strongly
+  `{escalation_owner}` with the item's `ver`. An owner entry whose `entries.tenure.a` is below twice the record's
+  attempt counter at the same generation: read a later report and, with it, the shard record again, strongly
   consistent. Without a usable record and entry the batch is not verified. Follow any preceding deviation
   the new reads meet; where this comparison still applies, open [RB-blocker](RB-blocker.md) for the shard
   if the entry for the owner, active volume and generation then named stays below twice the counter then
