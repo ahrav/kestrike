@@ -9,7 +9,7 @@ use std::fs;
 use std::io;
 use std::net::SocketAddr;
 use std::panic;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -291,4 +291,158 @@ fn no_thread_of_the_process_detaches_a_lookups_helper() {
     thread::spawn(move || drop(lookup)).join().unwrap();
     assert!(eventually(|| Workers::orphans_left() == 0));
     assert_eq!(process_detaches() - before, 0);
+}
+
+fn other() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 2], 80))
+}
+
+static KEPT_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+fn kept_lookup(_: &str) -> io::Result<Vec<SocketAddr>> {
+    KEPT_LOOKUPS.fetch_add(1, Ordering::SeqCst);
+    Ok(vec![local()])
+}
+
+/// KEPT-ANSWER: the second send for a target inside the kept age takes the
+/// recorded addresses and runs no lookup, and a send for another target
+/// runs one.
+#[test]
+fn a_send_inside_the_kept_age_takes_the_kept_answer_and_runs_no_lookup() {
+    let lookup = Lookup::aged(
+        kept_lookup,
+        Duration::from_secs(600),
+        Duration::from_secs(600),
+    );
+    let timeout = Duration::from_secs(1);
+    for _ in 0..3 {
+        let found = lookup.found("kept.invalid:80".to_owned(), within(timeout));
+        assert_eq!(outcome(found), Ok(vec![local()]));
+    }
+    assert_eq!(KEPT_LOOKUPS.load(Ordering::SeqCst), 1);
+    let found = lookup.found("another.invalid:80".to_owned(), within(timeout));
+    assert_eq!(outcome(found), Ok(vec![local()]));
+    assert_eq!(KEPT_LOOKUPS.load(Ordering::SeqCst), 2);
+}
+
+static AGED_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+fn aged_lookup(_: &str) -> io::Result<Vec<SocketAddr>> {
+    AGED_LOOKUPS.fetch_add(1, Ordering::SeqCst);
+    Ok(vec![local()])
+}
+
+/// A kept answer at the kept age serves no send: with a kept age of zero
+/// each send waits for a lookup of its own.
+#[test]
+fn a_send_at_the_kept_age_waits_for_a_lookup() {
+    let lookup = Lookup::aged(aged_lookup, Duration::from_secs(600), Duration::ZERO);
+    for sends in 1..=3 {
+        let found = lookup.found("aged.invalid:80".to_owned(), within(Duration::from_secs(1)));
+        assert_eq!(outcome(found), Ok(vec![local()]));
+        assert_eq!(AGED_LOOKUPS.load(Ordering::SeqCst), sends);
+    }
+}
+
+static LATE_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+static LATE_RELEASED: AtomicBool = AtomicBool::new(false);
+
+/// The first lookup answers once `LATE_RELEASED` is set, and every later
+/// one fails.
+fn late_lookup(_: &str) -> io::Result<Vec<SocketAddr>> {
+    if LATE_LOOKUPS.fetch_add(1, Ordering::SeqCst) > 0 {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    assert!(eventually(|| LATE_RELEASED.load(Ordering::SeqCst)));
+    Ok(vec![local()])
+}
+
+/// KEPT-ANSWER: a helper records its answer where the call that started it
+/// has returned. The first send ends at its 50 ms timeout while its lookup
+/// is held. Every later lookup fails, so the addresses a later send takes
+/// are the ones the first lookup returned behind its caller's timeout.
+#[test]
+fn an_answer_behind_its_callers_timeout_serves_a_later_send() {
+    let lookup = Lookup::aged(
+        late_lookup,
+        Duration::from_secs(600),
+        Duration::from_secs(600),
+    );
+    let send = || {
+        outcome(lookup.found(
+            "late.invalid:80".to_owned(),
+            within(Duration::from_millis(50)),
+        ))
+    };
+    assert_eq!(send(), Err(io::ErrorKind::TimedOut));
+    LATE_RELEASED.store(true, Ordering::SeqCst);
+    assert!(eventually(|| send() == Ok(vec![local()])));
+}
+
+static RENEWED_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+static RENEWED_RELEASED: AtomicBool = AtomicBool::new(false);
+
+/// The first lookup answers `local()` at once. Every later one answers
+/// `other()` once `RENEWED_RELEASED` is set.
+fn renewed_lookup(_: &str) -> io::Result<Vec<SocketAddr>> {
+    if RENEWED_LOOKUPS.fetch_add(1, Ordering::SeqCst) == 0 {
+        return Ok(vec![local()]);
+    }
+    assert!(eventually(|| RENEWED_RELEASED.load(Ordering::SeqCst)));
+    Ok(vec![other()])
+}
+
+/// KEPT-ANSWER: from the renewal age a send takes the kept addresses with
+/// no wait and one lookup renews them. With a renewal age of zero the
+/// second send starts the renewing lookup, which is held: that send and
+/// three more return the first answer inside their 50 ms, and the held
+/// lookup is the only one beside the first. Once the renewing lookup
+/// returns, a send takes its addresses.
+#[test]
+fn from_the_renewal_age_one_lookup_renews_the_kept_answer_while_it_serves() {
+    let lookup = Lookup::aged(renewed_lookup, Duration::ZERO, Duration::from_secs(600));
+    let send = || {
+        outcome(lookup.found(
+            "renewed.invalid:80".to_owned(),
+            within(Duration::from_millis(50)),
+        ))
+    };
+    assert_eq!(send(), Ok(vec![local()]));
+    for _ in 0..4 {
+        assert_eq!(send(), Ok(vec![local()]));
+    }
+    assert!(eventually(|| RENEWED_LOOKUPS.load(Ordering::SeqCst) == 2));
+    assert_eq!(send(), Ok(vec![local()]));
+    assert_eq!(RENEWED_LOOKUPS.load(Ordering::SeqCst), 2);
+    RENEWED_RELEASED.store(true, Ordering::SeqCst);
+    assert!(eventually(|| send() == Ok(vec![other()])));
+}
+
+static FAILING_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+/// The first lookup answers and every later one fails.
+fn failing_lookup(_: &str) -> io::Result<Vec<SocketAddr>> {
+    if FAILING_LOOKUPS.fetch_add(1, Ordering::SeqCst) == 0 {
+        return Ok(vec![local()]);
+    }
+    Err(io::ErrorKind::NotFound.into())
+}
+
+/// A renewing lookup that fails leaves the kept answer in place and clears
+/// the renewing mark: each send takes the first answer, and the failed
+/// renewals keep coming, one behind the other.
+#[test]
+fn a_renewal_that_fails_leaves_the_kept_answer_and_is_made_again() {
+    let lookup = Lookup::aged(failing_lookup, Duration::ZERO, Duration::from_secs(600));
+    let send = || {
+        outcome(lookup.found(
+            "failing.invalid:80".to_owned(),
+            within(Duration::from_secs(1)),
+        ))
+    };
+    assert_eq!(send(), Ok(vec![local()]));
+    assert!(eventually(|| {
+        assert_eq!(send(), Ok(vec![local()]));
+        FAILING_LOOKUPS.load(Ordering::SeqCst) >= 4
+    }));
 }

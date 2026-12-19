@@ -736,8 +736,9 @@ fn pinning_lookup(target: &str) -> io::Result<Vec<SocketAddr>> {
 }
 
 /// Three lookups that do not return for two seconds pin three of the four
-/// helpers. The fourth helper still serves: each of twenty later sends
-/// gets its lookup's answer and reaches the connect, which is refused. A
+/// helpers. The fourth helper still serves: each of twenty later sends, to
+/// a target of its own, takes a lookup,
+/// gets its answer and reaches the connect, which is refused. A
 /// helper reads busy until its lookup has returned, a few instructions
 /// after the answer is out, so a send made within them is refused with
 /// `WouldBlock` and made again, for up to a second.
@@ -748,10 +749,14 @@ fn a_lookup_with_all_but_one_helper_pinned_still_resolves() {
         let (pinned, _) = send_to(&wire, "pinned.invalid:80", Duration::from_millis(20));
         assert_eq!(pinned.unwrap_err().kind, io::ErrorKind::TimedOut);
     }
-    for _ in 0..20 {
+    for n in 0..20 {
         let until = Instant::now() + Duration::from_secs(1);
         let served = loop {
-            let (served, _) = send_to(&wire, "served.invalid:80", Duration::from_secs(1));
+            let (served, _) = send_to(
+                &wire,
+                &format!("served-{n}.invalid:80"),
+                Duration::from_secs(1),
+            );
             let refused = served
                 .as_ref()
                 .is_err_and(|lost| lost.kind == io::ErrorKind::WouldBlock);
