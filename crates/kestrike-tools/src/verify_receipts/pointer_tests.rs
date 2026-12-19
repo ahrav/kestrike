@@ -1046,6 +1046,31 @@ fn a_frozen_list_s_line_with_white_space_other_than_a_space_and_a_dash_alone_are
     }
 }
 
+/// The list's opening line holds nothing behind the key but spaces. A YAML reader takes a
+/// key's colon only with a blank or the line's end behind it, and reads a no-break space, a
+/// wider space or a control character there as a part of a text, so the line names no key
+/// to it, where the chaos contract's reader takes each as a blank and gives the list. A tab
+/// is refused with them, as in a line of the list. Spaces behind the key stay.
+#[test]
+fn a_frozen_list_s_opening_line_holds_nothing_behind_the_key_but_spaces() {
+    let behind = ["\u{a0}", "\u{1f}", "\t", " \u{a0} ", "\u{2003}"];
+    let text = |behind: &str| format!("frozen_paths:{behind}\n  - a\n");
+    let read = |behind: &&str| {
+        let read = frozen_paths(&text(behind)).ok()?;
+        Some(format!("{:?} reads as {read:?}", text(behind)))
+    };
+    let taken: Vec<String> = behind.iter().filter_map(read).collect();
+    assert_eq!(taken, Vec::<String>::new());
+    for behind in behind {
+        let line = format!("frozen_paths:{behind}");
+        let stated = format!(
+            "its line {line:?} holds text behind the key or spells it otherwise, which the list's two readers read differently"
+        );
+        assert_eq!(frozen_paths(&text(behind)), Err(stated), "{behind:?}");
+    }
+    assert_eq!(frozen_paths(&text("  ")), Ok(vec!["a".to_owned()]));
+}
+
 const LIST: &str = "verification/ledgers.txt";
 const LINE: &str = "verification/e/ledger.json";
 

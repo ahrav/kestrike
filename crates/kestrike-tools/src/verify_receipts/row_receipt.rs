@@ -12,7 +12,8 @@
 //! at the name and no write bit for the group or for others, and a receipt stands only where,
 //! ahead of the write and behind it, the held directory and the supplied path both still
 //! resolve to the directory that the placement checked: a directory that was moved, with a
-//! link to it left at its old name, takes no receipt. A run that ends without a receipt leaves no file at a place it
+//! link to it left at its old name, takes no receipt, and neither does a place that one of
+//! the closed directories, resolved again at the write, has come to hold. A run that ends without a receipt leaves no file at a place it
 //! took, and a place it refuses is left as it stood.
 //!
 //! Limits: the receipt is written in a directory of the run's own inside the receipt's
@@ -101,6 +102,8 @@ pub(super) struct Place {
     path: PathBuf,
     supplied: PathBuf,
     parent: PathBuf,
+    /// The directories that hold no receipt, by the names under which the placement read them.
+    closed: Vec<PathBuf>,
     held: OwnedFd,
 }
 
@@ -148,6 +151,26 @@ impl Place {
         refusal(format!(
             "--receipt {shown} names a place that moved during the run: its directory no longer stands where the run checked it, or the path no longer leads there, so the run leaves no receipt"
         ))
+    }
+
+    /// `enclosed` refuses a place that lies, at the time of the call, inside one of the closed
+    /// directories, each resolved again from the name under which the placement read it: a
+    /// name that came to lead, behind the placement, to a directory that holds the receipt's
+    /// place makes the receipt a file of the tree, of a Git directory or of the evidence. A
+    /// closed directory that no longer resolves holds no place.
+    fn enclosed(&self) -> Result<(), Fault> {
+        let holds = |inside: &&PathBuf| {
+            realpath(inside.as_path()).is_ok_and(|inside| self.path.starts_with(inside))
+        };
+        match self.closed.iter().find(holds) {
+            None => Ok(()),
+            Some(inside) => {
+                let (shown, inside) = (self.supplied.display(), inside.display());
+                Err(refusal(format!(
+                    "--receipt {shown} lies inside {inside} at the run's end: a receipt is written outside the tree, its Git directories and the lane's evidence, so the run leaves no receipt"
+                )))
+            }
+        }
     }
 
     /// `cleared` removes a regular file that stands under the receipt's name in the held
@@ -264,6 +287,7 @@ pub(super) fn placed_by(
         path: place,
         supplied: receipt.to_path_buf(),
         parent,
+        closed: closed.to_vec(),
         held: held.into(),
     };
     if !place.led() {
@@ -325,7 +349,8 @@ pub(super) struct Receipt<'a> {
 /// is read by [`Place::led`] ahead of the clearing, so that a directory that moved during the
 /// run is neither cleared nor written in, and once more behind the move: a receipt stands
 /// only where the held directory and the supplied path both still resolve to the directory
-/// that the placement checked.
+/// that the placement checked, and where no closed directory, resolved again by
+/// [`Place::enclosed`], has come to hold the place.
 ///
 /// # Errors
 ///
@@ -370,6 +395,7 @@ pub(super) fn written(place: &Place, receipt: &Receipt<'_>) -> Result<(), Fault>
     if !place.led() {
         return Err(place.moved());
     }
+    place.enclosed()?;
     place.cleared()?;
     let stage = make_temp_dir(".receipt-", &place.entry(OsStr::new(".")))
         .map_err(|error| unwritten("the staging directory", &error))?;
@@ -396,7 +422,7 @@ pub(super) fn written(place: &Place, receipt: &Receipt<'_>) -> Result<(), Fault>
     let emptied = fs::remove_dir_all(&stage);
     let emptied = emptied.map_err(|error| unwritten("the staging directory's removal", &error));
     let ended = moved.and(emptied).and_then(|()| match place.led() {
-        true => Ok(()),
+        true => place.enclosed(),
         false => Err(place.moved()),
     });
     if ended.is_err() {

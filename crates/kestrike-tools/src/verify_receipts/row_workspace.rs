@@ -62,7 +62,7 @@ use super::row::{Arm, LOCK, Run, Verdict};
 use super::row_copy::Scratch;
 use super::row_receipt::{Outcome, absolute, refusal};
 use crate::environ::{self, Environ};
-use crate::json::{self, Text, Value};
+use crate::json::{self, Integer, Text, Value};
 use crate::plants::LOCKFILE_PATH;
 use crate::process::{self, INTERRUPT, Leader};
 use crate::red_green::evidence::STREAMS;
@@ -482,7 +482,10 @@ impl<'a> Attempt<'a> {
 /// attempt alone. A target with a harness of its own can run another test beside the selected
 /// one, so its failed attempt is the selected test's failure only where the outcomes say so.
 /// The names and the count are two readings of one output, which can disagree: a count of two
-/// beside one name leaves a failure that no line names. The output is within the arm's bound
+/// beside one name leaves a failure that no line names. So can the counts of the tests that
+/// passed and that were ignored: a count there beside fewer names leaves a test that ran, or
+/// was listed, beside the selected one and that no line names, whose lines the search for
+/// the row's text does not tell from the selected test's. The output is within the arm's bound
 /// of lines by that parser's line breaks, which [`stream`] holds it to.
 ///
 /// # Errors
@@ -490,7 +493,9 @@ impl<'a> Attempt<'a> {
 /// An output that the parser refuses; and an
 /// output that reports another test as failed, or `test` as failed not once, as passed or as
 /// ignored, or
-/// that holds another count of summary lines than one or another failed count than one. The
+/// that holds another count of summary lines than one or another failed count than one, or
+/// whose count of passed or of ignored tests is another than the count of the tests it names
+/// as such. The
 /// refusal names the selected test and what the output reports, and the run leaves no
 /// receipt.
 fn failed(attempt: &Attempt<'_>, test: &str) -> Result<(), Fault> {
@@ -511,8 +516,34 @@ fn failed(attempt: &Attempt<'_>, test: &str) -> Result<(), Fault> {
     let lines: usize = parsed.iter().map(|(_, counts)| counts.lines()).sum();
     let counted = parsed.iter().map(|(_, counts)| counts.failed().to_string());
     let counted: Vec<String> = counted.collect();
+    // The counts of the one summary line that the output holds, less a count of none.
+    let stated = |of: fn(&Summary) -> &Integer| {
+        let counts = parsed.iter().map(|(_, counts)| of(counts).to_string());
+        counts.filter(|count| count != "0").collect::<Vec<_>>()
+    };
+    let agrees = |stated: &[String], named: usize| match named {
+        0 => stated.is_empty(),
+        named => stated == [named.to_string()],
+    };
     if alone && lines == 1 && counted == ["1"] {
-        return Ok(());
+        // A test that the summary counts as passed or ignored and no line names ran, or was
+        // listed, beside the selected one, and no rule tells its lines from the selected
+        // test's: the search for the row's text would read them as the one test's own.
+        let (passed, ignored) = (stated(Summary::passed), stated(Summary::ignored));
+        let skipped = named(Summary::ignored_names).len();
+        if agrees(&passed, passes.len()) && agrees(&ignored, skipped) {
+            return Ok(());
+        }
+        let shown = |stated: &[String]| match stated {
+            [] => "0".to_owned(),
+            stated => stated.join(" and "),
+        };
+        return Err(refusal(format!(
+            "the rerun of {test} ended as a failed attempt whose output counts {} passed and {} ignored tests beside the {} and {skipped} that it names: a test that the count holds and no line names is not told from the selected test, so the failure's lines are not shown to be its own",
+            shown(&passed),
+            shown(&ignored),
+            passes.len()
+        )));
     }
     if alone {
         return Err(refusal(format!(
@@ -552,7 +583,8 @@ fn beside(output: &str, test: &str) -> Vec<String> {
 /// `own` is `output`, a stream of an attempt that reports the tests `others` beside `test`,
 /// with each line emptied that is not shown to be the selected test's. The lines kept are
 /// those of the one block of `test`: from the header that libtest writes ahead of the
-/// captured output of `test` up to the header of one of `others` or the stream's end, where
+/// captured output of `test` up to the header of one of `others`, the run's summary line, a
+/// target's header or the stream's end, where
 /// the stream holds that header in one line. A stream that holds it in no line, as the
 /// standard error does and the output of a harness that captures nothing, or in more than
 /// one, shows no one block, and each of its lines is emptied: a line under no header is one
@@ -563,7 +595,8 @@ fn beside(output: &str, test: &str) -> Vec<String> {
 /// with or without the note of a test that should panic or of a documentation test; the line
 /// that starts such a test; and each line behind that start up to the next line at which the
 /// parser ends a started test (an outcome line, a start, a target's header, a summary line),
-/// a lone verdict among them.
+/// a lone verdict among them, or up to the header of a test's captured output, behind which
+/// the lines are that header's test's.
 ///
 /// What is still kept: each line of the block, whoever printed it. A test other than `test`
 /// that prints the header of `test` itself, in a stream that holds that header in no other
@@ -578,8 +611,14 @@ fn own(output: &str, test: &str, others: &[String]) -> String {
     // The test that the parser holds as started behind the lines read so far.
     let mut started: Option<&str> = None;
     let lines = output.split('\n').map(|line| {
+        let opens = heads(line, test);
         let left = others.iter().any(|other| heads(line, other));
-        inside = one && (inside || heads(line, test)) && !left;
+        inside = one && (inside || opens) && !left;
+        // The header of a test's captured output ends the lines of a test that the output
+        // started ahead of it: the lines behind the header are the header's test's.
+        if opens || left {
+            started = None;
+        }
         let named = match Line::read(strip_str(line), started.is_some()) {
             Line::Outcome(name, _) => {
                 started = None;
@@ -590,7 +629,10 @@ fn own(output: &str, test: &str, others: &[String]) -> String {
                 started
             }
             Line::Header(_) | Line::Summary => {
+                // The run's summary and the next target's header end the block: a line that
+                // the run prints behind them is none of the selected test's captured output.
                 started = None;
+                inside = false;
                 None
             }
             Line::Verdict(_) | Line::Passed | Line::Marker => started,
@@ -642,6 +684,24 @@ fn stored(
 ) -> Result<Option<String>, Fault> {
     let longest = LINE_BOUNDS.1;
     let found = |output: &str, name: &str| {
+        // The parser of test outcomes reads a line less the white space at its ends, and the
+        // reader of the lines around a failure knows an outcome line at a line's first byte
+        // alone. On the standard output, where the harness writes its outcomes, a line that
+        // the parser takes as the selected test's outcome behind such white space is the
+        // harness's own, by which the attempt's failure was judged, and is emptied ahead of
+        // the search; another test's outcome line is left to [`own`] and to the refusal of a
+        // text outside the block.
+        let spaced = |line: &&str| {
+            let stripped = strip_str(line);
+            let own = |read: Line<'_>| matches!(read, Line::Outcome(named, _) if named == test);
+            stripped.len() != line.len() && own(Line::read(stripped, false))
+        };
+        let lines = output.split('\n');
+        let lines = lines.map(|line| match name == STREAMS[0] && spaced(&line) {
+            true => "",
+            false => line,
+        });
+        let output = lines.collect::<Vec<_>>().join("\n");
         let kept = unframed(output.as_bytes(), &Text::from(test), name);
         let holds = |line: &&[u8]| {
             line.windows(expect.len())
@@ -746,7 +806,8 @@ fn inherited(environ: &Environ) -> Result<Environ, Fault> {
 /// lane's own Cargo: the files of the directories above the worktree and of the Cargo home.
 /// The lane's steps hold no lock file's path in their environment, by [`inherited`], and are
 /// given none: a path set there would reach every Cargo that the steps and their tests
-/// start. Two entries of a configuration file are ways left by which the lane would resolve
+/// start. Two entries of the configuration in effect at the worktree's top are read, by
+/// which the lane would resolve
 /// from another lock file than the judged commit's: a `resolver.lockfile-path`, which the
 /// lane's Cargo reads itself, and an entry of the `env` table under [`LOCKFILE_PATH`],
 /// Cargo's name for that path in the environment, which Cargo sets for its build scripts and
@@ -754,9 +815,10 @@ fn inherited(environ: &Environ) -> Result<Environ, Fault> {
 /// the `env` table is refused by its presence, as a string or as a table with a value,
 /// whatever path or text it holds. The run ends ahead of the lane's first step.
 ///
-/// What still runs: a configuration whose `env` table holds other entries. An entry there
-/// that leads a Cargo which the lane's processes start to another configuration, a Cargo
-/// home say, is not read, and neither is a lock file's path that such a process sets itself.
+/// What still runs: a configuration whose `env` table holds other entries, which are not
+/// read. A Cargo that a process of the lane starts in a directory below the top, a member's
+/// say, reads that directory's configuration as well, which the probe at the top does not
+/// read, and a lock file's path that such a process sets itself is not read either.
 ///
 /// # Errors
 ///
@@ -1542,33 +1604,34 @@ impl Arm for Workspace {
     /// The tests of a record are rerun in the targets that [`worded`] reads of the judged
     /// commit, from Cargo's metadata in the mutant's own copy, ahead of the mutant's line: the
     /// arm's plan read the same commit and hands the run its reported name alone. A signal
-    /// during that reading ends the run as incomplete. The reading and the reruns are two
+    /// during that reading ends the arm ahead of the mutant's line, as the inner `Err`: the
+    /// mutant was not applied, and the run writes no receipt of one. The reading and the
+    /// reruns are two
     /// children of one copy, and [`children`] makes the home directory of each anew and takes
     /// no entry that stands at its name: the reading's home is moved aside here behind the
     /// reading, to the name `home-of-the-reading` beside the worktree, with what the reading
     /// left there, so the first rerun starts under a home that holds nothing, and the
     /// reading's home goes with the copy. One copy holds one reading, so the name is taken
-    /// once. The copy is held to the judged commit behind the reading, ahead of the
-    /// mutant's line: [`rerun`] takes the target as the copy holds it, so a line that the
-    /// reading's child changed there would stand in the text that the mutant is applied to.
+    /// once. That reading starts a
+    /// child in the copy, so the copy is held to the judged commit behind it, its `HEAD` and
+    /// each file: the mutant's line is applied to the commit's own bytes, and the comparison
+    /// of [`rerun`], which takes the changed target as the text it wrote, passes no other
+    /// change of the target.
     ///
     /// # Errors
     ///
     /// The refusals of the reading, of [`worded`] and of [`rerun`]; the reading's home cannot
     /// be moved aside; and the copy's `HEAD` or a file of it differs from the judged commit behind
     /// the reading.
-    fn mutant(&self, run: &Run<'_>) -> Result<Verdict, Fault> {
+    fn mutant(&self, run: &Run<'_>) -> Result<Result<Verdict, String>, Fault> {
         let tests = selected(run)?;
         Scratch::within(run.top, run.environ, run.commit, |copy| {
             let Selection::Record(_) = run.judge.selection else {
-                return rerun(run, copy, &tests);
+                return rerun(run, copy, &tests).map(Ok);
             };
             let words = match listing(run, copy)? {
                 Ok(listing) => worded(&listing, &tests)?,
-                Err(interrupted) => {
-                    let (outcome, code) = (Outcome::Incomplete, "interrupted");
-                    return Ok(Verdict::ended(run.judge, outcome, code, &interrupted));
-                }
+                Err(interrupted) => return Ok(Err(interrupted)),
             };
             let home = copy.beside("home");
             let aside = copy.beside("home-of-the-reading");
@@ -1576,12 +1639,12 @@ impl Arm for Workspace {
             copy.held()?;
             if let Some(other) = copy.differs(None)? {
                 return Err(refusal(format!(
-                    "the scratch copy differs from the judged commit at {other}, behind the reading of the package's targets"
+                    "the scratch copy differs from the judged commit at {other} behind the reading of the record's targets, ahead of the mutant's line"
                 )));
             }
             let tests = tests.iter().zip(&words);
             let tests = tests.map(|(rerun, target)| Rerun { target, ..*rerun });
-            rerun(run, copy, &tests.collect::<Vec<_>>())
+            rerun(run, copy, &tests.collect::<Vec<_>>()).map(Ok)
         })
     }
 }

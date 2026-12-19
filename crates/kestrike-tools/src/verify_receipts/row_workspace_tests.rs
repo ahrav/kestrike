@@ -767,8 +767,14 @@ fn the_search_reads_the_lines_and_the_outcomes_of_the_parser_that_judged_the_att
     let behind = breaks.iter().skip(2);
     let behind = behind.map(|parted| format!("running 2 tests{parted}test unit::other ... ok"));
     for lines in reported.into_iter().chain(behind) {
+        // The summary counts the second test as the harness reports it, passed or ignored: a
+        // count beside no name is a refusal of its own.
+        let (passed, ignored) = match lines.contains("... ignored") {
+            true => (0, 1),
+            false => (1, 0),
+        };
         let output = format!(
-            "\nrunning 2 tests\n{lines}\ntest {test} ... FAILED\n\nfailures:\n    {test}\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n"
+            "\nrunning 2 tests\n{lines}\ntest {test} ... FAILED\n\nfailures:\n    {test}\n\ntest result: FAILED. {passed} passed; 1 failed; {ignored} ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n"
         );
         let refused = judged(&output, other).expect_err("the text stands in another test's line");
         assert!(
@@ -875,6 +881,108 @@ fn a_text_outside_the_one_block_of_the_selected_test_is_no_rejection_beside_a_se
         Ok(Some(line.to_owned())),
         "a line inside the one block of the selected test"
     );
+}
+
+/// The one block of the selected test is its own from its header to the run's summary, and a
+/// second test is known by the summary's counts as by a line that names it. A test that the
+/// output starts on one line and ends on the next, behind the selected test's outcome,
+/// stays the parser's started test up to the next outcome; the header of the selected
+/// test's captured output ends its lines, so the block behind that header is searched and a
+/// rejection stands. The summary line ends the block: a line that the run prints behind it
+/// is none of the selected test's, and the row's text there is refused as outside the block.
+/// A summary that counts a passed test which no line names leaves a test whose lines are not
+/// told from the selected one's, so the attempt is refused ahead of the search, by the
+/// counts and the names that do not agree.
+#[test]
+fn a_block_ends_at_the_summary_and_a_counted_test_that_no_line_names_is_refused() {
+    let scratch = Directory::new("row-block-ends");
+    let [artifacts, tree] = ["artifacts", "tree"].map(|name| scratch.0.join(name));
+    let run = artifacts.join("row-1-row");
+    fs::create_dir_all(&run).expect("the run directory is made");
+    let [stdout, stderr] = STREAMS.map(|stream| run.join(format!("attempt-1.{stream}")));
+    let (test, other, expect) = ("unit::one", "unit::other", "moved by 2");
+    let line = "the counter moved by 2";
+    let read = |output: &str| {
+        fs::write(&stdout, output).expect("the standard output is written");
+        fs::write(&stderr, "").expect("the standard error is written");
+        Attempt::read(&artifacts).expect("the attempt reads")
+    };
+    let judged = |output: &str| {
+        let read = read(output);
+        failed(&read, test).expect("the selected test alone failed");
+        let found = stored(&read, &tree, test, expect);
+        found.map_err(|refused| refused.reason().to_string())
+    };
+    let summary = |passed: u8| {
+        format!(
+            "test result: FAILED. {passed} passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n"
+        )
+    };
+    let block = |text: &str| format!("\nfailures:\n\n---- {test} stdout ----\n{text}\n\n");
+    let pending = format!(
+        "\nrunning 2 tests\ntest {test} ... FAILED\ntest {other} ...\nok\n{}failures:\n    {test}\n\n{}",
+        block(line),
+        summary(1)
+    );
+    assert_eq!(
+        judged(&pending),
+        Ok(Some(line.to_owned())),
+        "a line of the block behind a test that started ahead of the block's header"
+    );
+    let behind = harness(other, test, "the counter stood still") + line + "\n";
+    let refused = judged(&behind).expect_err("a line behind the run's summary");
+    assert!(
+        refused.contains(" outside that test's own block, "),
+        "{refused}"
+    );
+    let unnamed = format!(
+        "\nrunning 2 tests\n{line}\ntest {test} ... FAILED\n\nfailures:\n    {test}\n\n{}",
+        summary(1)
+    );
+    let refused = failed(&read(&unnamed), test).expect_err("a passed test that no line names");
+    let refused = refused.reason().to_string();
+    assert!(
+        refused.contains("counts 1 passed and 0 ignored tests beside the 0 and 0 that it names"),
+        "{refused}"
+    );
+}
+
+/// The harness's own outcome line holds no rejection. The parser of test outcomes reads a
+/// line less the white space at its ends, so a line that reports the selected test as
+/// failed behind a blank, or ahead of one, is the line by which the attempt's one failure was
+/// judged and none that the test printed: a row's text that stands in that line alone, as
+/// the verdict's own word does, is found in no line of the test's. The same line at a line's
+/// first byte holds none either.
+#[test]
+fn an_outcome_line_behind_white_space_holds_no_rejection() {
+    let scratch = Directory::new("row-outcome-line");
+    let [artifacts, tree] = ["artifacts", "tree"].map(|name| scratch.0.join(name));
+    let run = artifacts.join("row-1-row");
+    fs::create_dir_all(&run).expect("the run directory is made");
+    let [stdout, stderr] = STREAMS.map(|stream| run.join(format!("attempt-1.{stream}")));
+    fs::write(&stderr, "").expect("the standard error is written");
+    let test = "unit::one";
+    let judged = |output: &str, expect: &str| {
+        fs::write(&stdout, output).expect("the standard output is written");
+        let read = Attempt::read(&artifacts).expect("the attempt reads");
+        failed(&read, test).expect("the selected test alone failed");
+        let found = stored(&read, &tree, test, expect);
+        found.map_err(|refused| refused.reason().to_string())
+    };
+    let own = failure(test, "the counter stood still");
+    let reported = format!("\ntest {test} ... FAILED\n");
+    assert!(own.contains(&reported), "the fixture's outcome line");
+    for spaced in [
+        format!("\ntest {test} ... FAILED\n"),
+        format!("\n  test {test} ... FAILED\n"),
+        format!("\n\u{a0}test {test} ... FAILED\t\n"),
+        format!("\ntest {test} ... FAILED  \n"),
+    ] {
+        let output = own.replacen(&reported, &spaced, 1);
+        for expect in ["FAILED", "... FAILED"] {
+            assert_eq!(judged(&output, expect), Ok(None), "{spaced:?}: {expect}");
+        }
+    }
 }
 
 /// A failed attempt's streams are read through the verifier's bounded reader, by their names

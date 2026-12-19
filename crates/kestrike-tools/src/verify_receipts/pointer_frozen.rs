@@ -79,7 +79,7 @@ fn plain_key(line: &str) -> bool {
 /// space other than a space, a top-level line holds a double-quoted key with a backslash, a
 /// top-level line that does not name the key is no [`plain_key`], no
 /// top-level line or several name the key, that line is not the
-/// key alone, the list holds a line that is no item, a line of the list, a blank line and a
+/// key alone with nothing but spaces behind it, the list holds a line that is no item, a line of the list, a blank line and a
 /// comment among them, holds white space other than a space, an item stands at another
 /// indentation than the list's first, an item is a dash alone or no [`plain_item`], or the list
 /// reads empty or past the most items.
@@ -132,8 +132,12 @@ pub(super) fn frozen_paths(text: &str) -> Result<Vec<String>, String> {
     let [first] = openers[..] else {
         return Err(format!("it opens {KEY} on {count} lines, not one"));
     };
+    // A YAML reader takes the key's colon only with a blank or the line's end behind it, and
+    // reads another white space there as a part of a text, so the line names no key to it;
+    // the chaos contract's reader takes each such character as a blank. Spaces alone stand
+    // behind the key.
     let behind = first.strip_prefix(&opener);
-    if !behind.is_some_and(|behind| behind.chars().all(|c| is_space(u32::from(c)))) {
+    if !behind.is_some_and(|behind| behind.chars().all(|c| c == ' ')) {
         return Err(format!(
             "its line {first:?} holds text behind the key or spells it otherwise, which the list's two readers read differently"
         ));

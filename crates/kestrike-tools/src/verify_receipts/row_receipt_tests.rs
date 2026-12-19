@@ -315,3 +315,54 @@ fn a_receipt_s_directory_that_moved_behind_a_link_at_its_old_name_takes_no_recei
     let kept = fs::read_to_string(moved.join("r.json")).expect("the child's file reads");
     assert_eq!(kept, "a file of a child");
 }
+
+/// The receipt is the one write, at a place outside the tree, its Git directories and the
+/// lane's evidence: the closed directories are read again at the write, by the names under
+/// which the placement read them. A closed directory whose name comes to lead, behind the
+/// placement, to a directory that holds the receipt's place, as where a child puts a link to
+/// the receipts' directory in the place of the evidence directory, makes the place one
+/// inside it. The write is refused ahead of the clearing, so the receipt's directory gains no
+/// receipt and no staging directory, and a file that a child left there under the receipt's
+/// name stays as it stood.
+#[test]
+fn a_closed_directory_that_comes_to_hold_the_receipt_s_place_takes_no_receipt() {
+    let scratch = Scratch::new("row-receipt-closed");
+    let (out, evidence) = (scratch.0.join("out"), scratch.0.join("evidence"));
+    for directory in [&out, &evidence] {
+        fs::create_dir(directory).expect("a directory is made");
+    }
+    let closed = [evidence.clone()];
+    let place = placed_by(&out.join("r.json"), &closed, &|_| Ok(Vec::new()));
+    let place = place.expect("the place is taken");
+    let receipt = Receipt {
+        row: "a-row",
+        mode: "live",
+        command: &["scripts/tool.sh", "verify-receipts", "row"],
+        inputs: &[],
+        outcome: Outcome::Credited,
+        detail: "a-record: workspace credited at c",
+        started: "s",
+        seconds: 1.5,
+        commit: "c",
+    };
+    fs::remove_dir(&evidence).expect("the evidence directory is taken away");
+    std::os::unix::fs::symlink(&out, &evidence).expect("a link stands in its place");
+    fs::write(out.join("r.json"), "a file of a child").expect("a child's file is written");
+    let refused = written(&place, &receipt).expect_err("a place inside the evidence");
+    let reason = refused.reason().to_string();
+    assert!(
+        reason.contains("lies inside") && reason.contains("at the run's end"),
+        "{reason}"
+    );
+    let left: Vec<_> = fs::read_dir(&out)
+        .expect("the receipts' directory lists")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert_eq!(
+        left,
+        ["r.json"],
+        "the directory holds the child's file alone"
+    );
+    let kept = fs::read_to_string(out.join("r.json")).expect("the child's file reads");
+    assert_eq!(kept, "a file of a child");
+}

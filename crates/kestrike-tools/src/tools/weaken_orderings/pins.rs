@@ -42,12 +42,14 @@ static PIN_LINE: LazyLock<Regex> = LazyLock::new(|| {
 /// native install that the command `verify-receipts row` takes from the workflow, and
 /// `RUSTUP_TOOLCHAIN`, by which a job or a step runs under another toolchain than `STABLE`
 /// names. The name stands as a key: at a line's start or behind a character that is no part of
-/// a name and no `$`, bare or in quotes, with its colon and a blank or the line's end behind it.
+/// a name and no `$`, bare with its colon and a blank or the line's end behind it, or with a
+/// closing quote and its colon behind it, whatever follows the colon: behind a quoted key a
+/// flow mapping takes a value with no blank between, as `{"STABLE":"1.80.0"}`.
 static OVERRIDE: LazyLock<Regex> = LazyLock::new(|| {
     let names = PINS.iter().chain(&NATIVE).copied();
     let names: Vec<&str> = names.chain([TOOLCHAIN]).collect();
     compiled(&format!(
-        r#"(?:^|[^A-Za-z0-9_$])({})["']?[ \t]*:(?:[ \t]|$)"#,
+        r#"(?:^|[^A-Za-z0-9_$])({})(?:["'][ \t]*:|[ \t]*:(?:[ \t]|$))"#,
         names.join("|")
     ))
 });
@@ -87,8 +89,9 @@ pub(crate) type Pins = Vec<(String, String)>;
 /// reader takes as the continuation of an earlier key's quoted value; a bare value that opens with
 /// `[`, `{`, `@`, `%` or a backquote, is `-` or `?` alone or ends in `:`, which YAML reads as a
 /// collection or refuses; a name stated twice,
-/// of which it takes the later; and a workflow that states its jobs under a quoted key, behind which it
-/// scans nothing. A job that sets a pin by a file of the step (`GITHUB_ENV`) or in its script, and a pin
+/// of which it takes the later; a workflow that states its jobs under a quoted key, behind which it
+/// scans nothing; and a key behind `jobs:` that double quotes spell with an escape, which names a pin
+/// to YAML and to the scan no name. A job that sets a pin by a file of the step (`GITHUB_ENV`) or in its script, and a pin
 /// set in a reusable workflow or an action, are no line the scan reads.
 ///
 /// # Errors

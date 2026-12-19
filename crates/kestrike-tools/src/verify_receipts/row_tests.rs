@@ -204,3 +204,71 @@ fn an_entry_git_does_not_track_is_refused_among_a_package_s_sources_alone() {
     let opening = "the checkout holds crates/c/, which Git does not track";
     assert!(said.starts_with(opening), "{said}");
 }
+
+/// A repository that folds the case of names hides from Git's listing a file whose name
+/// differs from a tracked one's by case alone. The system holds it as a second file, and the
+/// admission opens it by its own name, so the listing tells names apart by their case
+/// whatever the repository's setting says, and such a file among a package's sources is
+/// refused. On a file system that folds case itself the two names are one file, and the
+/// case holds nothing there.
+#[test]
+fn a_source_git_does_not_track_is_refused_in_a_repository_that_folds_the_case_of_names() {
+    let scratch = repository(
+        "row-unnamed-case",
+        &[("crates/a/src/Later.rs", b"pub fn a() {}\n")],
+    );
+    let (top, environ) = (scratch.0.as_path(), environ());
+    tracked_tree::commit(top, "a package");
+    git(top, &["config", "core.ignoreCase", "true"]);
+    let held = || unnamed(top, &environ).map_err(|refused| refused.reason().to_string());
+    assert_eq!(held(), Ok(()));
+    let second = top.join("crates/a/src/later.rs");
+    if second.exists() {
+        return;
+    }
+    fs::write(&second, "pub fn later() {}\n").expect("the file is written");
+    let said = held().expect_err("a second file under the tracked one's name in another case");
+    let opening = "the checkout holds crates/a/src/later.rs, which Git does not track";
+    assert!(said.starts_with(opening), "{said}");
+}
+
+/// A listing that ends well and warns of a directory it could not open is no whole one: its
+/// silence shows no file. A directory among a package's sources that its owner may search
+/// and not read hides its entries from Git, and a reader that is given a file's name there
+/// still opens the file, so the checkout is refused by the warning's own line. A user whom
+/// the directory's mode does not bind reads it all the same, and the case holds nothing
+/// there.
+#[test]
+fn a_listing_that_warns_of_a_directory_it_could_not_open_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = repository(
+        "row-unnamed-closed",
+        &[("crates/a/src/lib.rs", b"pub fn a() {}\n")],
+    );
+    let (top, environ) = (scratch.0.as_path(), environ());
+    tracked_tree::commit(top, "a package");
+    let held = || unnamed(top, &environ).map_err(|refused| refused.reason().to_string());
+    let closed = top.join("crates/a/src/closed");
+    fs::create_dir(&closed).expect("the directory is made");
+    fs::write(closed.join("later.rs"), "pub fn later() {}\n").expect("the file is written");
+    let mode = |mode: u32| {
+        fs::set_permissions(&closed, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    mode(0o311);
+    if fs::read_dir(&closed).is_ok() {
+        mode(0o755);
+        return;
+    }
+    let said = held();
+    mode(0o755);
+    let said = said.expect_err("a directory that Git could not open");
+    let opening = "git lists no whole set of the entries it does not track under crates: ";
+    assert!(
+        said.starts_with(opening) && said.contains("crates/a/src/closed"),
+        "{said}"
+    );
+    let said = held().expect_err("the directory's file, once Git can list it");
+    let opening = "the checkout holds crates/a/src/closed/later.rs, which Git does not track";
+    assert!(said.starts_with(opening), "{said}");
+}

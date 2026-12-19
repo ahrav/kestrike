@@ -184,6 +184,7 @@ const EXPECT_PLACE: &str = "e-expects-a-place-in-the-copy";
 const EXPECT_ID: &str = "e-expects-its-test-s-id";
 const EXPECT_SPACED: &str = "e-expects-a-text-that-opens-with-a-space";
 const EXPECT_REPLACED: &str = "e-expects-the-replacement-character";
+const EXPECT_ROOTED: &str = "e-expects-a-text-that-opens-with-a-slash";
 const EXPECT_OTHER: &str = "e-expects-another-test-s-id";
 const OF_BINARY: &str = "e-selects-tests-of-a-binary";
 const OF_OTHER: &str = "e-selects-a-test-that-another-target-passes";
@@ -257,11 +258,11 @@ const PROJECTS: [(&str, &str); 4] = [
 /// mutant holds no expected text, two whose judge names its project file and one that names a
 /// project file no commit holds, one whose statement file no commit holds, one of a lane no
 /// arm serves, one whose judge holds a word that is none of the form, one whose project file
-/// names a directory of the target's name, and seven whose mutant expects a text that no
+/// names a directory of the target's name, and eight whose mutant expects a text that no
 /// rejection may rest on: one with a control character, one with the line separator and one
 /// with the paragraph separator, one that the copy's own path completes,
-/// one that is part of its test's id, one that opens with a space and one with the
-/// replacement character; one whose mutant expects the id of a test that the stand-in harness
+/// one that is part of its test's id, one that opens with a space, one with the
+/// replacement character and one that opens with a slash; one whose mutant expects the id of a test that the stand-in harness
 /// runs beside the selected one; one that selects a test of the package's binary; one that
 /// selects, in the package's integration test, a test that its library alone holds; one
 /// that names that integration test with a `-` where its name holds a `_`; one that
@@ -306,6 +307,7 @@ fn ledger(mutant: [&str; 2]) -> String {
         expects(EXPECT_ID, "unit::one"),
         expects(EXPECT_SPACED, " moved by 2"),
         expects(EXPECT_REPLACED, r"moved\ufffdby 2"),
+        expects(EXPECT_ROOTED, "/src/lib.rs:6:5"),
         expects(EXPECT_OTHER, "unit::other"),
         plain(OF_BINARY, tests(OF_BINARY, "--test unit::one"))
             .replace("--target lib", "--target replay-tool"),
@@ -539,7 +541,9 @@ exec "$git" "$@"
 /// Cargo does not test and whose integration test bears the name of the first package's,
 /// which the first package builds under a feature alone; under `second-member-apart` the
 /// second package's integration test bears a name of its own, `guest_it`, and the first
-/// package builds its own under no feature.
+/// package builds its own under no feature. Under `spoil-target` the listing that the command
+/// asks with no dependencies adds a line to the target of the fixture's mutant, in the copy
+/// it runs in; the reproducer's own listing adds none.
 /// A build is asked over the workspace's packages, with `--workspace` and no `-p`, and fails
 /// otherwise. It names two test executables of the target's kind and name, each by the
 /// identity of its package as the metadata states it: first that of a sibling package
@@ -640,6 +644,9 @@ case "$1" in
       metadata-edit:*/tmp/verify-receipts-row-*/tree)
         grep -q 'a line that the reading of the targets left' crates/replay/src/lib.rs \
           || printf '// a line that the reading of the targets left\n' >> crates/replay/src/lib.rs ;;
+    esac
+    case "${ROW_STANDIN-}: $* " in
+      spoil-target:*" --no-deps "*) echo '// A line of the listing.' >> crates/replay/src/lib.rs ;;
     esac
     library='{"kind": ["lib"], "name": "replay", "doctest": false}'
     guest='{"kind": ["lib"], "name": "replay_guest", "test": false, "doctest": false}'
@@ -1947,7 +1954,7 @@ const CASES: &[Case] = &[
     Case { name: "a signal that also ends the Git child of the closing listing of untracked sources",
         shows: "an interrupted run: the closing comparison ends with a listing of the entries that Git does not track among a package's sources, and a signal that ends that listing's Git child ends the run as it ends one inside the comparison of the commit's entries; exit 3 and no receipt",
         row: UNITS, standin: "cut-listing", exit: 3,
-        said: "replay lib: workspace interrupted: signal 15 ahead of the verdict, and the closing comparison of the checkout did not pass: git --work-tree=. -c core.fsmonitor=false -c core.untrackedCache=false --no-optional-locks ls-files --others -- crates failed", leaves: "", ..GOOD },
+        said: "replay lib: workspace interrupted: signal 15 ahead of the verdict, and the closing comparison of the checkout did not pass: git lists no whole set of the entries it does not track under crates: git ls-files failed", leaves: "", ..GOOD },
     Case { name: "a temporary directory inside the stored evidence directory",
         shows: "the receipt is the one write: a file written into the stored evidence: the admission's census makes its directory under the process's temporary directory and writes two files there on every run, so a temporary directory inside the tree, its Git directories or the stored evidence is refused ahead of the census; exit 2 with no receipt and nothing made there. Every stored row of the table is the control with a temporary directory outside",
         standin: "tmp-in-evidence", said: "stands inside", ..REFUSED },
@@ -2154,6 +2161,9 @@ const CASES: &[Case] = &[
     Case { name: "a row whose expected text holds the replacement character",
         shows: "the rejection is the row's own check's: the reading of a line that is no UTF-8 writes that character, so such a text could stand in a published line where the test printed none; exit 2 where the row is read",
         row: EXPECT_REPLACED, said: "its mutant.expect, holds the replacement character", ..REFUSED },
+    Case { name: "a row whose expected text opens with a slash",
+        shows: "equal keys: a rejection that no key can hold: a rejection's detail holds the row's expected text as words of its own, and a word that opens with a slash is an absolute path to the reading of a key, though the test's line holds it inside a relative path; such a text is one no rejection rests on; exit 2 where the row is read",
+        row: EXPECT_ROOTED, said: "its mutant.expect, holds an absolute path", ..REFUSED },
     Case { name: "an option of another command",
         shows: "exit 2 for words that are not the judge's, ahead of the reading of the receipt's place",
         words: &["{judge}", "--evidence", "e"], receipt: "", said: "--evidence is no option of row", ..REFUSED },
@@ -2422,9 +2432,12 @@ const SCRATCH: &[Case] = &[
         standin: "interrupt-copy", mutated: true, exit: 3,
         said: "unit-one: workspace interrupted: signal 15 stopped the reading of the package's targets", leaves: "", ..GOOD },
     Case { name: "a signal while the mutant's copy is added",
-        shows: "the receipt is the one write: a scratch copy left behind by a signal behind the live judgment: the mutant's copy, the second of a record's mutant run on a stored lane run, reads the record's targets ahead of the mutant's line, and a signal there ends the run as incomplete; exit 3 behind the copy's removal",
+        shows: "the receipt is the one write: a scratch copy left behind by a signal behind the live judgment: the mutant's copy, the second of a record's mutant run on a stored lane run, reads the record's targets ahead of the mutant's line, and a signal there ends the run as incomplete; exit 3 behind the copy's removal, and no mutant receipt from a line that was never applied",
         standin: "interrupt-second-copy", mutated: true, exit: 3,
-        said: "unit-one: workspace interrupted: signal 15 stopped the reading of the package's targets", leaves: "incomplete", ..GOOD },
+        said: "unit-one: workspace interrupted: signal 15 stopped the reading of the package's targets", leaves: "", ..GOOD },
+    Case { name: "a reading of a record's targets that changes the mutant's target in its copy",
+        shows: "the rejection is the row's own check's: a rejection on other bytes than the commit's with the mutant's one line: the reading of a record's targets starts a child in the mutant's copy ahead of the mutant's line, and a child that changed the target there would hand the mutant another text to change; the copy is held to the judged commit behind that reading; exit 2 and no receipt",
+        standin: "spoil-target", said: "the scratch copy differs from the judged commit at crates/replay/src/lib.rs behind the reading of the record's targets", ..UNJUDGED },
     Case { name: "a signal while the lane's copy is removed",
         shows: "an interrupted run: a signal recorded by the end of the live judgment ends the run ahead of the mutant's copy; exit 3, and no mutant receipt from a line that was never applied; the lane's copy is the second of a record's mutant run from a clean tree, behind the copy that reads the record's targets",
         stored: false, standin: "interrupt-second-removal", mutated: true, exit: 3,
@@ -2575,7 +2588,7 @@ const SCRATCH: &[Case] = &[
     Case { name: "a reading of the package's targets that changes the mutant's target in the copy",
         shows: "the mutant: one line and no other: the mutant's own copy is held to the judged commit behind the reading of the package's targets, ahead of the mutant's line; the stand-in Cargo adds a line to the target as it lists the packages, and the run ends at exit 2 with no receipt, where a rerun would give a verdict on a text that is not the commit's with the row's one line changed",
         standin: "metadata-edit",
-        said: "the scratch copy differs from the judged commit at crates/replay/src/lib.rs, behind the reading of the package's targets", ..UNJUDGED },
+        said: "the scratch copy differs from the judged commit at crates/replay/src/lib.rs behind the reading of the record's targets, ahead of the mutant's line", ..UNJUDGED },
     Case { name: "a failure of another test of the target's own harness, beside the selected test that passed",
         shows: "the rejection is the row's own check's: a rejection from another test's failure: the reproducer's exit states a failed attempt by its summary's count, whichever test failed, and the other test's line holds the row's text; the attempt's outcomes name the other test alone as failed; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(13, Ordering::Relaxed)"],
