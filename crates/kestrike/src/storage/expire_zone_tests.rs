@@ -284,6 +284,38 @@ fn negative_control_an_omitted_zone_least_raises_the_bound_above_a_bind_behind_t
     bind_behind_the_cursor_of_a_tracked_zone(true);
 }
 
+/// A run that enters a zone behind its first slot leaves the zone's bound
+/// as it is when it passes the zone's last slot, since it examined only
+/// part of the zone. The second zone's first slot holds the one early
+/// resident, the cursor is placed six slots past it, and a call funded for
+/// exactly the zone's remaining slots passes them, every resident there
+/// late. The bound stays at the early deadline, so the next call, which
+/// passes every other zone on its bound, examines the zone and removes the
+/// early resident.
+#[test]
+fn a_run_that_enters_a_zone_behind_its_first_slot_keeps_the_zone_s_bound() {
+    let at = DEADLINE_ZONE;
+    let storage = full_but_for(at);
+    ticks(&storage, &[Some(50)]);
+    {
+        let live = storage.live_pool().unwrap();
+        let mut access = live.lock().unwrap();
+        access.tables().state.cursor_expiry = at + 6;
+    }
+    let report = expire_funded(&storage, DEADLINE_ZONE - 6);
+    assert_eq!(
+        (removed(&report), report.visited, cursor(&storage)),
+        (None, DEADLINE_ZONE - 6, 2 * DEADLINE_ZONE),
+        "the run ends at the zone's last slot"
+    );
+    assert_eq!(zone_bounds(&storage)[1], 10, "the bound the bind left");
+    assert_bounds_hold(&storage, "after the partial zone");
+    let report = expire(&storage);
+    assert_eq!(removed(&report), Some(at));
+    assert_eq!(report.visited, ZONES - 1 + 1, "three zones and one slot");
+    drain(&storage);
+}
+
 /// An expired resident a lease holds keeps its zone's bound at its
 /// deadline: every pass examines that zone, counts the resident held and
 /// passes the other zones on their bounds, and the pass after the release
