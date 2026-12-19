@@ -324,6 +324,50 @@ fn a_join_takes_no_room_and_a_segment_past_a_gap_refuses_table_full_at_zero_room
 }
 
 #[test]
+fn a_device_held_buffer_at_zero_room_is_refused_table_full_ahead_of_the_hold_assertion() {
+    for join in [0, JOIN] {
+        let storage = storage_changed(4, |volume| volume.write_join = join).expect("valid");
+        let arena = arena_with(4, 16);
+        let (mut volume, _control) = attach(&storage, &arena, TICK);
+        let room = volume.write_room() as usize;
+        let sets = adjacent(&storage, &mut volume, &vec![2; room + 1]);
+        for index in 0..room {
+            assert_eq!(
+                last_unit(&mut volume, &arena, sets[index].1, index, 1),
+                Ok(())
+            );
+        }
+        assert_eq!(
+            volume.write_room(),
+            0,
+            "premise: join {join}: no write room"
+        );
+        let (reservation, set) = &sets[room];
+        let before = volume.write_progress(*set);
+        let buffer = arena
+            .acquire(PoolKind::ReceiveWrite)
+            .expect("a free buffer");
+        let place = buffer.bytes().as_ptr();
+        let hold =
+            (buffer.source(0..IO_UNIT).expect("in range").hold()).expect("a device reference");
+        assert!(buffer.device_held(), "premise: the device holds the buffer");
+        let (back, refusal) = volume
+            .write_at(*set, buffer, 1)
+            .expect_err("refused at zero room");
+        assert!(
+            matches!(refusal, Refusal::TableFull { .. }),
+            "join {join}: {refusal:?}"
+        );
+        assert_eq!(back.bytes().as_ptr(), place, "join {join}: the same buffer");
+        drop(back);
+        drop(hold);
+        assert_eq!(volume.write_progress(*set), before, "join {join}");
+        assert_eq!(slot_refs(&storage, reservation), 0, "join {join}");
+        held_matches_census(&volume, "the refusal");
+    }
+}
+
+#[test]
 fn a_segment_under_another_token_opens_its_own_run_and_the_older_run_is_refused_at_the_flush() {
     let storage = joined_storage(JOIN);
     let arena = arena_with(4, 8);

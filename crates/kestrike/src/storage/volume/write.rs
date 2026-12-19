@@ -443,17 +443,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         } else if !buffer.belongs_to(self.table.pools()) {
             Some(Refusal::ForeignArena)
         } else {
-            assert!(
-                !buffer.device_held(),
-                "a buffer a device reads takes no device write"
-            );
-            (len as usize > buffer.capacity()).then_some(Refusal::SpanTooLong)
+            None
         };
         if let Some(refusal) = refusal {
             return Err((buffer, refusal));
         }
-        #[cfg(test)]
-        super::write_guard::check(self.storage, record.id, range);
         let (join, members) = (self.write_join, self.write_join as usize / IO_UNIT);
         let runs = &self.runs;
         let capacity = buffer.capacity();
@@ -476,6 +470,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 },
             ));
         }
+        assert!(
+            !buffer.device_held(),
+            "a buffer a device reads takes no device write"
+        );
+        if len as usize > buffer.capacity() {
+            return Err((buffer, Refusal::SpanTooLong));
+        }
+        #[cfg(test)]
+        super::write_guard::check(self.storage, record.id, range);
         // SAFETY: `begin_fill` asserted the set's slot is below this storage's `O`.
         let slot_word = unsafe { self.storage.pool().slot_word(record.id.slot().0) };
         if record.progress.outstanding_commands == 0
