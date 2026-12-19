@@ -1761,15 +1761,253 @@ fn a_handed_shard_whose_last_recovery_stands_at_the_tenure_its_request_binds_rea
     assert_eq!(unreached(early), [recovered]);
 }
 
-/// The unread takeover ends as its cell states on roots 1, 2 and 3: the deploy gate keeps the transfer whose shard its
-/// target took over unreleased, and the run earns credit.
 #[test]
-fn a_takeover_by_a_refused_transfer_s_target_that_the_loop_never_read_keeps_the_transfer_unreleased_on_roots_1_to_3()
+fn a_refused_transfer_s_target_takes_the_shard_over_behind_the_loop_s_read_and_fence_of_the_restart_and_keeps_the_transfer_unreleased_on_roots_1_to_3()
  {
-    let fault = super::handoff_faults::HandoffFault::UnreadTakeover;
     for root in 1..=3 {
-        a_planned_handoff_fault_cell_ends_as_its_cell_states_on(root, fault);
+        a_refused_transfer_s_target_takes_the_shard_over_behind_the_fence_on(root);
     }
+}
+
+fn a_refused_transfer_s_target_takes_the_shard_over_behind_the_fence_on(root: u64) {
+    use super::handoff_faults::{Answered, HandoffFault, Reply, Step as Write, UNREAD_ROUNDS};
+    use crate::failover::planned::Binding;
+    use crate::failover::report::ExitStatus;
+    use crate::failover::zone_loop::plan::Step;
+    let order = "H0's transfer write is refused and H0 restarts shard 3 in place; the loop reads H0's exit withdrawn, \
+                 and its store requests then fail for the outage's rounds while H0's host is lost and H5, the \
+                 record's standby, waits on the fence's mark. Once the outage heals the loop reads the record at the \
+                 tenure of H0's restart, ends H0's attach in that tick, detaches it and marks it, and H5's takeover \
+                 commits behind the mark; the loop's next read names H5 two attempts above the admitted tenure, and \
+                 the gate halts Takeover and keeps the transfer unreleased";
+    let fault = HandoffFault::UnreadTakeover;
+    let config = Config::handoff_fault(root, fault);
+    let report = run_shared(&config).expect("a run inside the limits");
+    assert_eq!(
+        replay(&config, &report.recording()),
+        Ok(report.clone()),
+        "root {root}: the run's replay"
+    );
+    assert_eq!(report.failures().next(), None, "root {root}");
+    assert_eq!(hosts::unscripted_exit(&report), None, "root {root}");
+    for (name, verdict) in report.verdicts.named() {
+        if report.config.scenario.judges(name) {
+            assert_eq!(verdict, &Verdict::Pass, "root {root}: {name}");
+        }
+    }
+    assert_eq!(report.verdicts.untouched, Verdict::Pass, "root {root}");
+    assert_eq!(
+        super::waves::fault_witnesses(&report, fault),
+        [
+            (true, hosts::FAULT_MET),
+            (true, hosts::OUTGOING_LOST),
+            (false, hosts::TAKEOVER_UNREAD)
+        ],
+        "{order}: root {root}"
+    );
+    assert_eq!(
+        report.credit(),
+        Verdict::Unrun(hosts::TAKEOVER_UNREAD),
+        "{}",
+        report.summary()
+    );
+    let (_, versions) = &report.evidence.histories[HANDED];
+    let first = versions[0];
+    for version in versions {
+        assert_eq!(
+            (version.generation, version.active),
+            (first.generation, first.active),
+            "root {root}"
+        );
+    }
+    let volumes = &report.volumes;
+    assert_eq!((volumes.made, volumes.flipped), (0, 0), "root {root}");
+    assert_eq!(report.evidence.volumes.flips, 0, "root {root}");
+    for other in [0, 1] {
+        let neighbour = &report.shards[other].recoveries;
+        assert_eq!(neighbour.len(), 2, "root {root}: shard {}", other + 1);
+    }
+    let shard = &report.shards[HANDED];
+    let served: Vec<u64> = (shard.recoveries.iter()).map(|r| r.host.get()).collect();
+    assert_eq!(served, [H0, H0, H5], "root {root}");
+    let boot = shard.recoveries[0].tenure;
+    let exits: Vec<_> = (report.duties.exits.iter())
+        .filter(|(of, ..)| *of == S3)
+        .map(|(_, tenure, exit, _)| (*tenure, exit.clone()))
+        .collect();
+    let planned = crate::host::Exit::Rerun(crate::host::Rerun::Planned);
+    assert_eq!(exits, [(boot, planned)], "root {root}");
+    let requests: Vec<(u64, u32)> = (report.waves.handed.iter())
+        .map(|handed| (handed.host, handed.shard))
+        .collect();
+    assert_eq!(requests, [(H0, S3)], "root {root}");
+    let refused = Answered {
+        step: Write::Transfer,
+        reply: Reply::Refused,
+        wrote: false,
+    };
+    let log = &report.waves;
+    assert_eq!(log.answered, [refused], "root {root}");
+    assert_eq!(log.down_rounds, 0, "root {root}");
+    assert_eq!(log.bound, [Binding::Accept], "root {root}");
+    assert_eq!(report.crashes, 1, "root {root}");
+    let statuses: Vec<ExitStatus> = (log.exits.iter())
+        .filter(|(_, of, _)| *of == S3)
+        .map(|(.., status)| *status)
+        .collect();
+    assert_eq!(
+        statuses,
+        [ExitStatus::Draining, ExitStatus::Withdrawn],
+        "root {root}"
+    );
+    let at_boot = versions[1].attempts;
+    let at = (versions.iter()).position(|v| v.owner.get() == H5).unwrap();
+    let (bumped, taken_version) = (versions[at - 1], versions[at]);
+    assert_eq!(
+        (bumped.owner.get(), bumped.attempts, bumped.standby),
+        (H0, at_boot + 1, Some(taken_version.owner)),
+        "root {root}: the restart's bump keeps H5 the record's standby"
+    );
+    assert_eq!(
+        (taken_version.attempts, taken_version.standby),
+        (at_boot + 2, None),
+        "root {root}: the takeover's write names H5 owner one attempt higher with no standby"
+    );
+    let last = *versions.last().unwrap();
+    assert_eq!(
+        (last.owner.get(), last.attempts),
+        (H5, at_boot + 2),
+        "root {root}"
+    );
+    assert!(
+        last.standby.is_some(),
+        "root {root}: a standby is enrolled again"
+    );
+    let acquired: Vec<(u32, u64, u64)> = (report.hosts.takeovers.iter())
+        .filter(|attempt| attempt.refused.is_none())
+        .map(|attempt| (attempt.shard, attempt.host, attempt.round))
+        .collect();
+    let [(1, h3, _), (2, 1004, _), (S3, H5, taken)] = acquired[..] else {
+        panic!("root {root}: three takeovers, the handed shard's by H5: {acquired:?}");
+    };
+    assert_eq!(h3, 1004, "root {root}");
+    let [transfer] = log.transfers[..] else {
+        panic!("root {root}: one admitted transfer: {log:?}");
+    };
+    let withdrawn = (log.exits.iter())
+        .find(|(.., status)| *status == ExitStatus::Withdrawn)
+        .map(|(round, ..)| *round)
+        .unwrap();
+    let [Some(outage), Some(crash)] = report.hosts.fired[..] else {
+        panic!("root {root}: both episodes fire: {:?}", report.hosts.fired);
+    };
+    let healed = outage + UNREAD_ROUNDS;
+    let swept: Vec<u64> = (report.hosts.sweeps.iter())
+        .filter(|(of, ..)| *of == S3)
+        .map(|&(_, _, ended)| ended)
+        .collect();
+    let [restarted, _] = swept[..] else {
+        panic!("root {root}: two sweeps of shard 3 after the boot: {swept:?}");
+    };
+    assert!(
+        outage < restarted && restarted <= crash,
+        "root {root}: the restart's sweep ended at {restarted}, outage from {outage}, crash at {crash}"
+    );
+    let [
+        (listed, S3, H0, admitted),
+        (fenced, S3, H0, restart),
+        (read, S3, H5, next),
+    ] = log.owners[..]
+    else {
+        panic!(
+            "{order}: root {root}: three reads of the record: {:?}",
+            log.owners
+        );
+    };
+    assert_eq!(
+        (listed, admitted, restart, next),
+        (transfer.round, at_boot, at_boot + 1, at_boot + 2),
+        "{order}: root {root}"
+    );
+    let advanced = |fence: &dyn Fn(&Step) -> bool| {
+        (report.recon.outcomes.iter())
+            .find(|row| fence(&row.step) && row.advanced())
+            .map(|row| row.round)
+    };
+    let of_h0 = |shard: &crate::net::ownership::Shard, host: &crate::failover::records::Host| {
+        (shard.get(), host.get()) == (S3, H0)
+    };
+    let ended = advanced(&|step| matches!(step, Step::End { shard, host } if of_h0(shard, host)));
+    let detached =
+        advanced(&|step| matches!(step, Step::Detach { shard, host } if of_h0(shard, host)));
+    let marked =
+        advanced(&|step| matches!(step, Step::ReleaseAttach { shard, host } if of_h0(shard, host)));
+    let (Some(ended), Some(detached), Some(marked)) = (ended, detached, marked) else {
+        panic!("{order}: root {root}: the loop's fence of H0: {ended:?} {detached:?} {marked:?}");
+    };
+    assert!(
+        withdrawn < outage
+            && outage < crash
+            && healed <= fenced
+            && fenced == ended
+            && ended < detached
+            && detached < marked
+            && marked < taken
+            && taken < read,
+        "{order}: root {root}: withdrawal read at {withdrawn}, outage from {outage} to {healed}, crash at \
+         {crash}, the restart's tenure read at {fenced}, End at {ended}, Detach at {detached}, mark at {marked}, \
+         takeover at {taken}, H5 read at {read}"
+    );
+    let waited: Vec<_> = (report.hosts.takeovers.iter())
+        .filter(|attempt| (attempt.shard, attempt.host) == (S3, H5) && attempt.round < taken)
+        .collect();
+    assert!(
+        !waited.is_empty()
+            && waited.iter().all(|attempt| {
+                attempt.refused.as_deref() == Some("Stopped")
+                    && attempt.commands.is_empty()
+                    && crash < attempt.round
+            })
+            && waited[0].round < fenced,
+        "{order}: root {root}: H5's periods end Stopped with no device command until the mark at {marked}: \
+         {waited:?}"
+    );
+    let held = (log.states.iter()).any(|(round, _, state, reason)| {
+        (outage..healed).contains(round)
+            && *state == State::Held
+            && reason.as_deref() == Some("Store")
+    });
+    assert!(held, "root {root}: {:?}", log.states);
+    let (halted, _, state, reason) = log.states.last().expect("the gate's states").clone();
+    assert_eq!(
+        (halted, state, reason.as_deref()),
+        (read, State::Halted, Some("Takeover")),
+        "{order}: root {root}: {:?}",
+        log.states
+    );
+    let tenure = crate::oracle::Tenure {
+        g: last.generation.get(),
+        a: u64::from(last.attempts) * 2,
+    };
+    let Some((reported, at_tenure, kind, outcome)) = transfer.recovered else {
+        panic!("root {root}: no report the loop read of H5 names a recovery kind: {transfer:?}");
+    };
+    assert_eq!(
+        (at_tenure, kind, outcome),
+        (
+            tenure,
+            crate::failover::report::RecoveryKind::Takeover,
+            Some(crate::failover::report::RecoveryOutcome::Completed)
+        ),
+        "root {root}"
+    );
+    assert!(taken < reported, "root {root}: {transfer:?}");
+    assert_eq!(
+        log.released,
+        [],
+        "{order}: root {root}: the transfer stays unreleased"
+    );
+    assert_eq!(super::waves::checked(&report), None, "root {root}");
 }
 
 /// The unread takeover's run on root 1 and the acquired takeover of shard 3 by H5 in its host log, by index.
@@ -1944,15 +2182,8 @@ fn control_a_released_row_is_a_transfer_its_gate_listed_and_lists_no_longer_with
     assert_eq!(idle, Some(released.round), "{:?}", moved.waves.states);
 }
 
-/// Control of the unread takeover's witnesses, one altered report for each clause. The run's report reaches both.
-/// With no crash counted it reads the host's loss missing. It reads the unread takeover missing with no withdrawn
-/// exit among the statuses the loop read; with H5's takeover logged for another shard, for another host, or
-/// refused; with the loop's first read of the record naming another owner than H0; with its second read naming H0,
-/// naming H5 one attempt above the admitted tenure, which is the tenure a transfer writes, or coming after a read
-/// of H0 at the tenure of its restart; and with one read alone. The run's required outcome reads them: it passes
-/// as the run logged it and reads the host's loss missing with no crash counted.
 #[test]
-fn control_the_unread_takeover_s_witnesses_read_the_host_s_loss_the_target_s_takeover_and_the_loop_s_two_reads()
+fn control_the_loop_s_read_of_the_restart_ahead_of_the_fenced_takeover_leaves_the_unread_takeover_witness_missing_and_each_clause_has_its_control()
  {
     use super::handoff_faults::HandoffFault;
     use crate::failover::report::ExitStatus;
@@ -1962,11 +2193,30 @@ fn control_the_unread_takeover_s_witnesses_read_the_host_s_loss_the_target_s_tak
         (hosts::OUTGOING_LOST, hosts::TAKEOVER_UNREAD),
         (lost, unread)
     );
-    let (report, at) = unread_takeover();
-    let [(_, S3, H0, admitted), (read, S3, H5, _)] = report.waves.owners[..] else {
-        panic!("two reads of the record: {:?}", report.waves.owners);
+    let clauses = "the unread takeover's witness reads the host's loss, the target's acquired takeover, the owner's \
+                   exit withdrawn and the loop's first two reads of the record, H0 at the admitted tenure and then \
+                   H5 two attempts higher; the fenced run's loop reads H0 at the tenure of its restart between the \
+                   two, so the run reads the witness missing, and its reads with that one taken out reach it";
+    let (logged, at) = unread_takeover();
+    let [
+        (_, S3, H0, admitted),
+        (fenced, S3, H0, restart),
+        (read, S3, H5, _),
+    ] = logged.waves.owners[..]
+    else {
+        panic!(
+            "{clauses}: three reads of the record: {:?}",
+            logged.waves.owners
+        );
     };
-    let missing = |edit: &dyn Fn(&mut Report)| -> Vec<&'static str> {
+    assert!(
+        restart == admitted + 1 && fenced < logged.hosts.takeovers[at].round && fenced < read,
+        "{clauses}: the restart's tenure read at {fenced}, the takeover at {}",
+        logged.hosts.takeovers[at].round
+    );
+    let mut report = logged.clone();
+    report.waves.owners.remove(1);
+    let missing = |report: &Report, edit: &dyn Fn(&mut Report)| -> Vec<&'static str> {
         let mut altered = report.clone();
         edit(&mut altered);
         let witnesses = super::waves::fault_witnesses(&altered, HandoffFault::UnreadTakeover);
@@ -1976,57 +2226,66 @@ fn control_the_unread_takeover_s_witnesses_read_the_host_s_loss_the_target_s_tak
             .collect()
     };
     let cases = [
-        ("as the run logged it", missing(&|_| ()), vec![]),
-        ("no crash", missing(&|r| r.crashes = 0), vec![lost]),
+        (
+            "as the run logged it",
+            missing(&logged, &|_| ()),
+            vec![unread],
+        ),
+        (
+            "with the restart's read taken out",
+            missing(&report, &|_| ()),
+            vec![],
+        ),
+        ("no crash", missing(&report, &|r| r.crashes = 0), vec![lost]),
         (
             "no withdrawn exit read",
-            missing(&|r| (r.waves.exits).retain(|(.., status)| *status != ExitStatus::Withdrawn)),
+            missing(&report, &|r| {
+                (r.waves.exits).retain(|(.., status)| *status != ExitStatus::Withdrawn)
+            }),
             vec![unread],
         ),
         (
             "another shard's takeover",
-            missing(&|r| r.hosts.takeovers[at].shard = S3 + 1),
+            missing(&report, &|r| r.hosts.takeovers[at].shard = S3 + 1),
             vec![unread],
         ),
         (
             "another host's takeover",
-            missing(&|r| r.hosts.takeovers[at].host = H0),
+            missing(&report, &|r| r.hosts.takeovers[at].host = H0),
             vec![unread],
         ),
         (
             "a refused takeover",
-            missing(&|r| r.hosts.takeovers[at].refused = Some("Stopped".into())),
+            missing(&report, &|r| {
+                r.hosts.takeovers[at].refused = Some("Stopped".into())
+            }),
             vec![unread],
         ),
         (
             "a first read of another owner",
-            missing(&|r| r.waves.owners[0].2 = H5),
+            missing(&report, &|r| r.waves.owners[0].2 = H5),
             vec![unread],
         ),
         (
             "a second read of the outgoing owner",
-            missing(&|r| r.waves.owners[1].2 = H0),
+            missing(&report, &|r| r.waves.owners[1].2 = H0),
             vec![unread],
         ),
         (
             "a second read at the tenure a transfer writes",
-            missing(&|r| r.waves.owners[1].3 = admitted + 1),
-            vec![unread],
-        ),
-        (
-            "a read of the restart's tenure between the two",
-            missing(&|r| r.waves.owners.insert(1, (read - 2, S3, H0, admitted + 1))),
+            missing(&report, &|r| r.waves.owners[1].3 = admitted + 1),
             vec![unread],
         ),
         (
             "one read alone",
-            missing(&|r| r.waves.owners.truncate(1)),
+            missing(&report, &|r| r.waves.owners.truncate(1)),
             vec![unread],
         ),
     ];
     for (case, missing, expected) in cases {
-        assert_eq!(missing, expected, "{case}");
+        assert_eq!(missing, expected, "{clauses}: {case}");
     }
+    assert_eq!(hosts::expected(&logged), Verdict::Unrun(unread));
     assert_eq!(hosts::expected(&report), Verdict::Pass);
     let mut uncrashed = report.clone();
     uncrashed.crashes = 0;
