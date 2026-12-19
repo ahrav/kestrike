@@ -44,11 +44,11 @@ use crate::json::{self, Text, Value};
 use crate::plants::LOCKFILE_PATH;
 use crate::process::{self, INTERRUPT, Leader};
 use crate::red_green::evidence::STREAMS;
-use crate::red_green::expected::{heads, opening, unframed};
+use crate::red_green::expected::{heads, unframed};
 use crate::red_green::runner::{INTERRUPTED, NOT_REPRODUCED, REPRODUCED, WATCHDOG};
-use crate::selector::{self, Summary, parse_summaries};
+use crate::selector::{self, Line, Summary, parse_summaries};
 use crate::test_run::{Stop, Supervised, supervised};
-use crate::text::newlines;
+use crate::text::strip_str;
 use crate::tools::cargo_config::{LIMIT, merged};
 use crate::tools::weaken_orderings::{TERM, scalars};
 
@@ -376,26 +376,35 @@ fn run_directory(artifacts: &Path) -> Result<OsString, Fault> {
 /// `stream` is the text of the stream `stream` of the one attempt in the run directory `run`
 /// under `artifacts`, read as the reproducer's own reader takes it, by the stream's name,
 /// through the verifier's bounded reader, by its name below `artifacts` with no link followed,
-/// the run directory's own name among the names that are no link. Each line break of the text
-/// is one line feed, by [`newlines`]: a carriage return with its line feed and a lone carriage
-/// return alike. [`failed`] reads its outcome lines and [`stored`] searches the test's own
-/// lines in this one parting, and of one read of the standard output, by [`Attempt::read`], so a line of the harness is the same line to both.
+/// the run directory's own name among the names that are no link. The text is parted once, as
+/// the parser of test outcomes parts a run, by [`Text::line_ranges`]: each line of that
+/// parser, with one line feed behind it, so that a line feed is the text's one line break. A
+/// carriage return, with its line feed or alone, a vertical tab, a form feed, a next-line
+/// character and each separator at which that parser ends a line are line breaks alike.
+/// [`failed`] reads its outcome lines and [`stored`] searches the test's own lines in this
+/// one parting, and of one read of the standard output, by [`Attempt::read`], so a line of
+/// the harness is the same line to both; the standard error is parted and bounded alike.
 ///
 /// # Errors
 ///
 /// The stream is no regular file, stands behind a link, or holds more than [`STREAM_LIMIT`]
-/// bytes or, in that parting, more lines than the first of [`LINE_BOUNDS`]: such a stream is no output the arm
-/// reads, and the run leaves no receipt.
+/// bytes or, by that parser's line breaks, more lines than the first of [`LINE_BOUNDS`]: such
+/// a stream is no output the arm reads, and the run leaves no receipt.
 fn stream(artifacts: &Path, run: &OsStr, stream: &str) -> Result<String, Fault> {
     let name = Path::new(run).join(format!("attempt-1.{stream}"));
     let output = read_once(artifacts, &name, STREAM_LIMIT)?;
-    let output = newlines(String::from_utf8_lossy(&output).into_owned());
+    let output = Text::from(String::from_utf8_lossy(&output).into_owned());
     let most = LINE_BOUNDS.0;
-    if output.bytes().filter(|byte| *byte == b'\n').count() > most {
+    if output.line_ranges().count() > most {
         let name = name.display();
         return Err(refusal(format!("{name}: it holds more than {most} lines")));
     }
-    Ok(output)
+    let mut parted = String::with_capacity(output.as_bytes().len() + 1);
+    for line in output.line_ranges() {
+        parted.push_str(&String::from_utf8_lossy(&output.as_bytes()[line]));
+        parted.push('\n');
+    }
+    Ok(parted)
 }
 
 /// The one attempt of a rerun as the arm reads it: the artifacts directory, the name of its
@@ -435,12 +444,12 @@ impl<'a> Attempt<'a> {
 /// attempt alone. A target with a harness of its own can run another test beside the selected
 /// one, so its failed attempt is the selected test's failure only where the outcomes say so.
 /// The names and the count are two readings of one output, which can disagree: a count of two
-/// beside one name leaves a failure that no line names.
+/// beside one name leaves a failure that no line names. The output is within the arm's bound
+/// of lines by that parser's line breaks, which [`stream`] holds it to.
 ///
 /// # Errors
 ///
-/// An output of more lines than the first
-/// of [`LINE_BOUNDS`] by the parser's own line breaks, or one that the parser refuses; and an
+/// An output that the parser refuses; and an
 /// output that reports another test as failed, or `test` as failed not once, as passed or as
 /// ignored, or
 /// that holds another count of summary lines than one or another failed count than one. The
@@ -448,12 +457,6 @@ impl<'a> Attempt<'a> {
 /// receipt.
 fn failed(attempt: &Attempt<'_>, test: &str) -> Result<(), Fault> {
     let output = Text::from(attempt.output.as_str());
-    let most = LINE_BOUNDS.0;
-    if output.line_ranges().count() > most {
-        return Err(refusal(format!(
-            "the output of the rerun of {test} holds more than {most} lines, which the arm does not read as test outcomes"
-        )));
-    }
     let unparsed = |error: selector::Error| {
         refusal(format!(
             "the rerun of {test} ended as a failed attempt whose output does not read as test outcomes: {error}"
@@ -513,20 +516,44 @@ fn beside(output: &str, test: &str) -> Vec<String> {
 /// the header that libtest writes ahead of the captured output of `test`, the lines kept are
 /// those from that header up to the header of one of `others` or the stream's end. Where it
 /// holds none, as on the standard error and in the output of a harness that captures nothing,
-/// every line is kept but the outcome line of one of `others`; a line that such a test itself
-/// prints is then still kept. Both forms are the reproducer's own, by which [`unframed`]
-/// reads the same lines.
+/// every line is kept. Of the lines so kept, each is emptied that the parser of test outcomes
+/// gives a test other than `test`, read by that parser's own rules, through [`Line::read`]
+/// on the line less the white space at its ends: the line that states such a test's outcome,
+/// with or without the note of a test that should panic or of a documentation test; the line
+/// that starts such a test; and each line behind that start up to the next line at which the
+/// parser ends a started test (an outcome line, a start, a target's header, a summary line),
+/// a lone verdict among them.
+///
+/// What is still kept: a line that a test other than `test` prints itself, in none of those
+/// forms and behind no start of its own, where the stream holds no header of `test`; and each
+/// line behind the first line that equals the header of `test`, whoever printed that line.
 fn own(output: &str, test: &str, others: &[String]) -> String {
     let heads = |line: &str, test: &str| heads(line.as_bytes(), test.as_bytes());
     let headed = output.split('\n').any(|line| heads(line, test));
     let mut inside = !headed;
+    // The test that the parser holds as started behind the lines read so far.
+    let mut started: Option<&str> = None;
     let lines = output.split('\n').map(|line| {
         if headed {
             let left = others.iter().any(|other| heads(line, other));
             inside = (inside || heads(line, test)) && !left;
         }
-        let reports = |other: &String| opening(line.as_bytes(), other.as_bytes()).is_some();
-        if inside && !others.iter().any(reports) {
+        let named = match Line::read(strip_str(line), started.is_some()) {
+            Line::Outcome(name, _) => {
+                started = None;
+                Some(name)
+            }
+            Line::Start(name) => {
+                started = Some(name);
+                started
+            }
+            Line::Header(_) | Line::Summary => {
+                started = None;
+                None
+            }
+            Line::Verdict(_) | Line::Passed | Line::Marker => started,
+        };
+        if inside && named.is_none_or(|named| named == test) {
             line
         } else {
             ""
@@ -541,7 +568,8 @@ fn own(output: &str, test: &str, others: &[String]) -> String {
 /// so is one that holds it only across the place of that cut, where the parts beside the
 /// worktree's path spell it together: the text stands whole in a part the detail keeps, so a
 /// detail that names a rejection holds the row's text as the test printed it. `None` where no
-/// such line holds the text. Where the attempt reports the selected test alone, every line of
+/// such line holds the text. A line is one of the parting of [`stream`], the outcome
+/// parser's own, in both streams. Where the attempt reports the selected test alone, every line of
 /// each stream is searched; where a stream read so far reports another test beside it, by
 /// [`beside`], the lines
 /// of [`own`] alone are. The standard output is the one that `attempt` holds, the reading

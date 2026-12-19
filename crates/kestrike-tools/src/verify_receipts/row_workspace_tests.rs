@@ -516,6 +516,84 @@ fn a_failed_attempt_is_judged_and_searched_on_one_read_of_its_output() {
     assert!(reason.contains("reports unit::other as failed"), "{reason}");
 }
 
+/// The rejection is the row's own check's: the search for the row's text reads the lines of
+/// the parser of test outcomes, by which the attempt's one failure was judged, and knows
+/// another test's lines by that parser's rules. A line that the harness prints around a
+/// failure, behind each line break of the parser's that is no line feed, is a line of its own
+/// and no part of the test's line ahead of it. In an attempt that reports a second test, the
+/// line by which the output reports that test as passed holds no rejection in any form the
+/// parser takes: behind such a line break, behind white space, with a note of a documentation
+/// test ahead of its verdict, and as the line that starts the test with its verdict on the
+/// next line. The standard error is held to the bound of lines by the same line breaks.
+#[test]
+fn the_search_reads_the_lines_and_the_outcomes_of_the_parser_that_judged_the_attempt() {
+    let scratch = Directory::new("row-parting");
+    let [artifacts, tree] = ["artifacts", "tree"].map(|name| scratch.0.join(name));
+    let run = artifacts.join("row-1-row");
+    fs::create_dir_all(&run).expect("the run directory is made");
+    let [stdout, stderr] = STREAMS.map(|stream| run.join(format!("attempt-1.{stream}")));
+    fs::write(&stderr, "").expect("the standard error is written");
+    let (test, other) = ("unit::one", "unit::other");
+    let judged = |output: &str, expect: &str| {
+        fs::write(&stdout, output).expect("the standard output is written");
+        let read = Attempt::read(&artifacts).expect("the attempt reads");
+        failed(&read, test).expect("the selected test alone failed");
+        let found = stored(&read, &tree, test, expect);
+        found.map_err(|refused| refused.reason().to_string())
+    };
+    let breaks = [
+        "\r", "\r\n", "\u{b}", "\u{c}", "\u{1c}", "\u{1d}", "\u{1e}", "\u{85}", "\u{2028}",
+        "\u{2029}",
+    ];
+    for parted in breaks {
+        let note = format!("another step{parted}note: run with the counter moved by 2");
+        assert_eq!(
+            judged(&failure(test, &note), "moved by 2"),
+            Ok(None),
+            "the harness's line behind {parted:?}"
+        );
+        let own = format!("the counter moved by 2{parted}note: run with another setting");
+        assert_eq!(
+            judged(&failure(test, &own), "moved by 2")
+                .as_ref()
+                .map(Option::as_deref),
+            Ok(Some("the counter moved by 2")),
+            "the test's own line ahead of {parted:?}"
+        );
+    }
+    let reported = [
+        "test unit::other ... ok".to_owned(),
+        " test unit::other ... ok".to_owned(),
+        "\u{a0}test unit::other ... ok\t".to_owned(),
+        "test unit::other ...\nok".to_owned(),
+        "test unit::other ... \n  ok  ".to_owned(),
+        "test unit::other - should panic ... ok".to_owned(),
+        "test unit::other - compile fail ... ok".to_owned(),
+        "test unit::other - compile ... ok".to_owned(),
+        "test unit::other ... ignored, a reason".to_owned(),
+    ];
+    let behind = breaks.iter().skip(2);
+    let behind = behind.map(|parted| format!("running 2 tests{parted}test unit::other ... ok"));
+    for lines in reported.into_iter().chain(behind) {
+        let output = format!(
+            "\nrunning 2 tests\n{lines}\ntest {test} ... FAILED\n\nfailures:\n    {test}\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n"
+        );
+        let refused = judged(&output, other).expect_err("the text stands in another test's line");
+        assert!(
+            refused.contains("outside that test's own lines"),
+            "{lines:?}: {refused}"
+        );
+    }
+    let most = LINE_BOUNDS.0;
+    fs::write(&stderr, "\u{b}".repeat(most + 1)).expect("the standard error is written");
+    let refused = judged(&failure(test, "another text"), "moved by 2");
+    let refused = refused.expect_err("a standard error of more lines than the arm reads");
+    assert!(
+        refused.ends_with(&format!("it holds more than {most} lines")),
+        "{refused}"
+    );
+}
+
 /// A failed attempt's streams are read through the verifier's bounded reader, by their names
 /// below the artifacts directory with no link followed. A line of the test's output that holds
 /// the row's text is found; a stream past the bound is refused unread; and a link in a
