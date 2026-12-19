@@ -1011,6 +1011,67 @@ fn a_loss_latched_in_a_refused_submit_of_another_reason_fails_every_run_as_a_dev
     }
 }
 
+/// With a taken terminal in `scratch`, `poll_terminals` seals the open run on a live volume and fails every open run once the table records a loss.
+#[test]
+fn a_flush_behind_a_taken_terminal_seals_its_runs_and_on_loss_fails_them() {
+    let storage = joined_storage(JOIN);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let sets = adjacent(&storage, &mut volume, &[1, 1, 1]);
+    assert_eq!(segment(&mut volume, &arena, sets[0].1, 0, 1), Ok(()));
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    assert_eq!(
+        volume.report().writes_submitted,
+        1,
+        "premise: the first run is out"
+    );
+    assert_eq!(segment(&mut volume, &arena, sets[1].1, 1, 1), Ok(()));
+    control.tick(64);
+    volume.table.poll(&mut volume.scratch);
+    assert!(
+        volume.scratch.len() == 1 && !volume.table.recorded_loss(),
+        "premise: a live volume holds the first run's taken terminal"
+    );
+    let full = Vec::new();
+    volume.poll_terminals(0, &full);
+    assert_eq!(
+        (volume.scratch.len(), volume.open_runs.len()),
+        (1, 1),
+        "the flush defers behind the taken terminal"
+    );
+    assert_eq!(segment(&mut volume, &arena, sets[2].1, 2, 1), Ok(()));
+    assert_eq!(
+        volume.open_runs.len(),
+        2,
+        "the deferred flush sealed its run, so the adjacent segment of the next pass opens its own"
+    );
+    let first = volume.open_runs[0] as usize;
+    assert_eq!(volume.runs[first].members.len(), 1);
+    held_matches_census(&volume, "the deferred flush");
+    control.set_gone();
+    volume.table.poll(&mut volume.scratch);
+    assert!(
+        volume.scratch.len() == 1 && volume.table.recorded_loss(),
+        "premise: the loss is recorded behind the same taken terminal"
+    );
+    volume.poll_terminals(0, &full);
+    assert_eq!(
+        volume.open_runs.len(),
+        0,
+        "the loss fails both waiting runs"
+    );
+    for index in [1, 2] {
+        assert_eq!(
+            volume.write_terminal_failed(sets[index].1),
+            Some(true),
+            "set {index}"
+        );
+        assert_eq!(slot_refs(&storage, &sets[index].0), 0, "set {index}");
+    }
+    held_matches_census(&volume, "the loss behind the taken terminal");
+}
+
 /// When the table has recorded a loss and output has zero capacity, `poll_terminals` fails every open run in the same call. The taken terminal stays in `scratch`.
 #[test]
 fn a_lost_volume_fails_its_open_runs_behind_a_taken_terminal() {

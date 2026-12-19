@@ -5328,6 +5328,7 @@
             "storage::volume::write_join_tests::a_device_held_buffer_of_the_volume_s_own_arena_meets_the_hold_assertion",
             "storage::volume::write_join_tests::a_device_held_foreign_or_reservation_buffer_is_refused_ahead_of_the_hold_assertion",
             "storage::volume::write_join_tests::a_failed_terminal_fails_every_member_of_its_command",
+            "storage::volume::write_join_tests::a_flush_behind_a_taken_terminal_seals_its_runs_and_on_loss_fails_them",
             "storage::volume::write_join_tests::a_full_device_queue_at_the_flush_ends_the_ticks_submit_attempts",
             "storage::volume::write_join_tests::a_full_device_queue_keeps_the_run_and_any_other_refusal_fails_every_member",
             "storage::volume::write_join_tests::a_full_queue_seals_the_runs_queued_behind_the_refused_one",
