@@ -5612,16 +5612,18 @@ with `quint run --mbt`: seven directed recipes and six traces of sixteen
 steps of the model's own `step` under pinned seeds, which together reach
 `init` and every choice of `step` with each outcome; the test asserts that
 set, and it requires the model's text to hold the `step` line that list is
-written for, through a function of that text: a text whose `step` holds
-one more choice is refused. Each trace names the model's sha256. The replay
+written for, through a function of that text: the examples with one more
+choice are refused. Comments count in both checks: some line must match
+exactly, and the text without whitespace must contain `actionstep` exactly
+once. Each trace names the model's sha256. The replay
 refuses, before any state replays, a trace that holds no state or whose
 state count differs from its recorded steps plus one; recorded steps of
 -1, of null or of no member are refused there, with or without a state. It
 fails a trace whose first state is another action than `init`, and a state
 whose pin rows name other readers than 0 and then 1: a missing row, a
 prepended reader-0 row, two rows of one reader, the two reader IDs in the
-other order and
-a further row behind the two fail at their state. It fails as well a state whose pass records a
+other order, a further row behind the two and the committed eras under IDs
+0 and 2 fail at their state. It fails as well a state whose pass records a
 negative smallest pin, in a pass or outside one: -9223372036854775806,
 whose production era is `u64::MAX`, does not read as the value that the
 cursor reports while its pass has seen no pin, for which the model records
@@ -5635,8 +5637,8 @@ one that skips the unpin each fail at the step they change, and a trace
 with a raised certified era fails at its state. A trace altered in one
 member of one recorded event (a pin's outcome, a retirement's value or its
 closing flag) fails at that step, through the comparison of the call's
-mapped return with the event, and a state altered in its era, in a pin or
-in an active pass's recorded start, low or next
+mapped return with the event, and a state altered in its era, in a pin,
+in the pass's flag or in an active pass's recorded start, low or next
 field fails at that state. A state's label is its
 event's action or the wrapper `step` gives that action, compared
 case-sensitively: a state relabelled `RETIRE`, `someRetire` or `somePIN`
@@ -5918,16 +5920,18 @@ whole calls, with the orderings inside a call left to the loom kernel
 of the model's own `step` under pinned seeds, which together reach `init`
 and every choice of `step` with each outcome; the test asserts that set,
 and it requires the model's text to hold the `step` line that list is
-written for, through a function of that text: a text whose `step` holds one
-more choice is refused. Each trace names the model's sha256. The replay
+written for, through a function of that text: the examples with one more
+choice are refused. Comments count in both checks: some line must match
+exactly, and the text without whitespace must contain `actionstep` exactly
+once. Each trace names the model's sha256. The replay
 refuses, before any state replays, a trace that holds no state or whose
 state count differs from its recorded steps plus one; recorded steps of
 -1, of null or of no member are refused there, with or without a state. It
 fails a trace whose first state is another action than `init`, a state
 whose pin rows name other readers than 0 and then 1 (a missing row, a
 prepended reader-0 row, two rows of one reader, the two reader IDs in the
-other order and
-a further row behind the two fail at their state), and a state
+other order, a further row behind the two and the committed eras under IDs
+0 and 2 fail at their state), and a state
 whose recorded incarnation lies outside `u32`: neither 2^32 + 1 nor
 1 - 2^32 reads as incarnation 1. It fails as well a state whose pass
 records a negative smallest pin, in a pass or outside one: -1 does not
@@ -5941,7 +5945,8 @@ trace altered in one member of one recorded event (a certification's
 outcome or its value, a service's released or returned flag) fails at that
 step, through the comparison of the call's mapped return with the event,
 and a state altered in one member the replay compares (the era, a pin, the
-slot's incarnation, its count, its stamp, a field of its pass, what is
+slot's incarnation, its count, its stamp while retired, the pass's flag,
+an active pass's recorded start, low or next field, what is
 outstanding) fails at that state. A
 state's label is its event's action or the wrapper `step` gives that
 action, compared case-sensitively: a state relabelled `RETIRE`,
