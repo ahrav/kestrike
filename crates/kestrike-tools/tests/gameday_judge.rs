@@ -10,8 +10,9 @@ use kestrike_tools::gameday::{CATALOG, FILE_LIMIT, FleetBounds, PROFILES, parse_
 use kestrike_tools::host_stop::Disk;
 use kestrike_tools::json::{Value, indented_by, line, parse_unique};
 use kestrike_tools::python::hexdigest;
-use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
+
+use crate::paths::tests::Scratch;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
@@ -24,26 +25,6 @@ fn tree() -> PathBuf {
 
 fn held() -> PathBuf {
     tree().join("scripts/gameday-fixtures/held")
-}
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let parent = std::env::temp_dir()
-            .canonicalize()
-            .expect("the temporary directory resolves");
-        Self(
-            make_temp_dir("kestrike-tools-gameday-judge-", &parent)
-                .expect("the scratch directory is made"),
-        )
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 fn input(path: &Path, what: &str) -> Value {
@@ -195,7 +176,7 @@ fn verdict(record: &Path) -> (Value, Value) {
 
 #[test]
 fn the_command_writes_once_exits_by_the_verdict_and_matches_an_in_process_run() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("gameday-judge");
     let record = scratch.0.join("record.json");
     let first = Command::new("/bin/sh")
         .args([
@@ -280,7 +261,7 @@ fn the_command_writes_once_exits_by_the_verdict_and_matches_an_in_process_run() 
 
 #[test]
 fn the_identity_line_and_named_inputs_leave_the_judgment_as_the_tracked_inputs_give_it() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("gameday-judge");
     let plain = scratch.0.join("plain.json");
     let output = judge(&held(), &plain).output().expect("the judge runs");
     let judged = output.status.code();
@@ -443,7 +424,7 @@ fn limited(
 
 #[test]
 fn a_refused_command_line_the_help_and_a_file_size_limit_end_with_the_tools_codes() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("gameday-judge");
     let usage = "usage: gameday-judge [-h] --evidence EVIDENCE --record RECORD [--catalog CATALOG] \
 [--profiles PROFILES] [--identity]\n";
     let unrecorded = || {
@@ -524,7 +505,7 @@ fn ceiling() -> u64 {
 /// [`Step::Raised`] raises the soft file size limit to the hard limit.
 #[test]
 fn a_raised_start_below_a_finite_hard_file_size_limit_runs_the_judge_at_that_limit() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("gameday-judge");
     let ceiling = ceiling();
     let no_room_for_a_record = Some((0, ceiling));
     let shown = behind_the_limit_step(Step::Raised, no_room_for_a_record)
@@ -568,7 +549,7 @@ fn a_raised_start_below_a_finite_hard_file_size_limit_runs_the_judge_at_that_lim
 
 #[test]
 fn a_limit_step_above_the_hard_file_size_limit_is_refused_and_starts_no_judge() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("gameday-judge");
     let ceiling = ceiling();
     let record = scratch.0.join("record.json");
     let room_for_a_record = Some((ceiling, ceiling));
@@ -614,7 +595,7 @@ fn restored_before_the_start(to: &Path, sealed: bool) {
 
 #[test]
 fn an_unsealed_restoration_dated_before_the_run_window_exits_2_and_a_sealed_one_is_judged() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("gameday-judge");
     let (named, unnamed) = (scratch.0.join("named"), scratch.0.join("unnamed"));
     restored_before_the_start(&named, true);
     restored_before_the_start(&unnamed, false);
@@ -666,13 +647,7 @@ fn a_catalog_is_read_as_readiness_reads_it_and_a_digest_input_it_lacks_is_exit_2
     let catalog = parsed(raw.as_bytes(), "catalog");
     let budget = member(member(member(&catalog, "budgets"), "origin-load"), "value");
     assert_eq!(budget, &Value::Float(2.0));
-    let scratch = Scratch(
-        make_temp_dir(
-            "kestrike-tools-gameday-judge-",
-            crate::scratch_support::scratch_root(),
-        )
-        .expect("the scratch directory is made"),
-    );
+    let scratch = Scratch::within(crate::scratch_support::scratch_root(), "gameday-judge");
     let launched = |name: &str, written: &str| {
         let path = scratch.0.join(format!("{name}.json"));
         fs::write(&path, written).expect("the catalog is written");

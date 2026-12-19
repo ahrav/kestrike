@@ -155,6 +155,10 @@ const CONFINED: u64 = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS | libc
 const STATUS_BOUND: u64 = 1 << 20;
 const FDINFO_BOUND: u64 = 4 << 10;
 
+/// `ENVIRON_BOUND` exceeds the 6 MiB that Linux admits for the argument and environment strings
+/// of an `execve`.
+const ENVIRON_BOUND: u64 = 8 << 20;
+
 /// musl's `syscall` reads six operand words for every call. The kernel ignores each word past
 /// the call's own arguments, and a caller passes zero there.
 ///
@@ -479,6 +483,10 @@ fn shows(root: &fs::File, opened: libc::c_int, pid: libc::pid_t, device: u64) ->
 /// record's read, and `InvalidData` for a `/proc` of another PID namespace, for a value of 0 and
 /// for one whose fdinfo names another id or none. A refused value stays open and unowned.
 pub(crate) fn opened(pid: libc::pid_t) -> io::Result<OwnedFd> {
+    opened_beneath(pid).map(|(_, held)| held)
+}
+
+fn opened_beneath(pid: libc::pid_t) -> io::Result<(fs::File, OwnedFd)> {
     if pid < 1 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -515,7 +523,8 @@ pub(crate) fn opened(pid: libc::pid_t) -> io::Result<OwnedFd> {
     // SAFETY: `opened` is a descriptor of this thread's table that `/proc` shows as a pidfd of the
     // process that holds `pid`. Where the kernel answered the `pidfd_open` above, it is the new
     // descriptor of that call, and the result alone owns it.
-    Ok(unsafe { OwnedFd::from_raw_fd(opened) })
+    let held = unsafe { OwnedFd::from_raw_fd(opened) };
+    Ok((root, held))
 }
 
 /// Whether the process of the pidfd `held` has exited: the pidfd then polls readable.
@@ -557,8 +566,7 @@ impl Pinned {
         }
     }
 
-    /// `carrying` opens a pidfd for `pid` through [`opened`], which requires that `/proc` shows `pid`
-    /// for it, so the pidfd and `/proc/<pid>` name one process. It then reads `/proc/<pid>/environ` and returns
+    /// `carrying` returns
     /// the `Pinned` handle if an entry equals `name=value` and the pidfd then shows a process that has
     /// not exited. A process that lived across the read kept its id, so the environment read was its
     /// own. A living process inside `execve` shows an empty environment, so `carrying` reads again for
@@ -571,7 +579,7 @@ impl Pinned {
     /// only the `OwnedFd`. Only a successful `carrying` call returns a `Pinned` whose destructor
     /// sends `SIGKILL`.
     pub(crate) fn carrying(pid: libc::pid_t, name: &str, value: &OsStr) -> io::Result<Self> {
-        let held = opened(pid)?;
+        let (root, held) = opened_beneath(pid)?;
         let refused = |what: &str| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -579,13 +587,15 @@ impl Pinned {
             )
         };
         let token = [name.as_bytes(), b"=", value.as_bytes()].concat();
+        let record = format!("{pid}/environ");
         let begun = Instant::now();
         loop {
-            let environ = fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
-            let carried = environ.split(|&byte| byte == 0).any(|entry| entry == token);
+            let environ = proc_record(&root, &record, ENVIRON_BOUND);
             if exited(&held) {
                 return Err(refused("has exited"));
             }
+            let (environ, _) = environ?;
+            let carried = environ.split(|&byte| byte == 0).any(|entry| entry == token);
             if carried {
                 return Ok(Self {
                     pid,
@@ -1213,11 +1223,14 @@ impl Drop for Reaped {
 /// below 1. The test bind-mounts a directory containing the copied `fdinfo` record over
 /// `/proc/thread-self/fdinfo`, and a copy of the caller's status over that status, in a mount
 /// namespace of its own: a read by path takes each copy, and the reads beneath the held `/proc`
-/// refuse each with `EXDEV`. The case skips the namespace legs on a host where `unshare` cannot
-/// make a user and a mount namespace.
+/// refuse each with `EXDEV`. The test bind-mounts a copy of a carrier's environment, which holds
+/// the token, over the `environ` record of a child that holds none: [`Pinned::carrying`] pins the
+/// carrier and refuses the child with `EXDEV` while the child's pidfd still opens. The case skips
+/// the namespace legs on a host where `unshare` cannot make a user and a mount namespace.
 #[test]
 fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
     use std::process::{Command, Stdio};
+    const CARRIED: &str = "KESTRIKE_PROCESS_SUPPORT_CARRIED";
     let module = module_path!()
         .split_once("::")
         .map_or("", |(_, module)| module);
@@ -1279,6 +1292,29 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
     let device = own_namespace(&root).expect("premise: `/proc` numbers the case");
     let held = opened(pid).expect("premise: a child's pidfd is owned");
     let shown = shows(&root, held.as_raw_fd(), pid, device);
+    let carrier = Command::new("sleep")
+        .arg("60")
+        .env(CARRIED, &id)
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("premise: `sleep` starts");
+    let carrier = Reaped(carrier);
+    let carrying = libc::pid_t::try_from(carrier.0.id()).expect("a process id fits pid_t");
+    let token = [CARRIED.as_bytes(), b"=", id.as_bytes()].concat();
+    let carries = |environ: &[u8]| environ.split(|&byte| byte == 0).any(|entry| entry == token);
+    let environ = format!("/proc/{pid}/environ");
+    let own = fs::read(&environ).expect("premise: the child's environment reads by its path");
+    let pinned = Pinned::carrying(carrying, CARRIED, OsStr::new(&id)).map(Pinned::released);
+    let genuine = fs::read(format!("/proc/{carrying}/environ"))
+        .expect("premise: the carrier's environment reads by its path");
+    let copy = scratch
+        .file("environ", &genuine)
+        .expect("the copy is written");
+    bound(&copy, &environ);
+    let taken = fs::read(&environ).ok();
+    let armed = Pinned::carrying(pid, CARRIED, OsStr::new(&id)).map(Pinned::released);
+    let reopened = opened(pid).map(drop);
+    drop(carrier);
     let number = held.as_raw_fd().to_string();
     let info = format!("/proc/thread-self/fdinfo/{number}");
     let status = "/proc/thread-self/status";
@@ -1304,6 +1340,26 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
     drop(child);
     let _ = scratch.removed();
     assert_eq!(shown.ok(), Some(true), "a genuine fdinfo names no pidfd");
+    assert!(
+        !carries(&own),
+        "premise: the child's environment holds no token"
+    );
+    pinned.expect("the carrier is pinned by its own environment");
+    assert!(
+        carries(&genuine),
+        "premise: the carrier's environment holds the token"
+    );
+    assert!(
+        taken.is_some_and(|taken| taken == genuine),
+        "premise: a read by path takes the copy of environ"
+    );
+    reopened.expect("premise: the child's pidfd opens beside the mounted copy");
+    let refused = armed.expect_err("a copy of another process's environment arms a pin");
+    assert_eq!(
+        refused.raw_os_error(),
+        Some(libc::EXDEV),
+        "environ: {refused}"
+    );
     for (name, mounted, beneath) in crossed {
         assert!(mounted, "premise: a read by path takes the copy of {name}");
         let refused = beneath.expect_err("a record on another mount is read");

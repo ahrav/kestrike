@@ -150,25 +150,18 @@ fn a_peer_binder_inside_the_flip_s_step_and_the_flip_never_both_commit() {
         );
         assert_eq!(
             recorded,
-            Ok(()),
-            "{site}: the binder's write-back lands first"
+            Err(ReconcileError::Conflict),
+            "{site}: SPARE-CLOSES-ATTACH refuses the binder ahead of its volume write"
         );
         let entry = own_events(&record_of(&cell, lost.active), third);
-        assert_eq!(
-            entry,
-            [(EventKind::Attach, Some(instance(third.get())))],
-            "{site}"
-        );
+        assert_eq!(entry, [], "{site}: the refused binder wrote no entry");
         turns_to_flip(&mut cell, &lost);
         flipped_once(&cell, &lost);
         let closed = own_events(&record_of(&cell, lost.active), third);
         assert_eq!(
             closed,
-            [
-                (EventKind::Ended, Some(instance(third.get()))),
-                (EventKind::Detach, None)
-            ],
-            "{site}: the flip's mark closes the binder's entry"
+            [],
+            "{site}: the retired record holds no entry of the binder's host"
         );
     }
 }

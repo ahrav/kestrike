@@ -1954,6 +1954,54 @@ fn the_source_the_output_and_the_quint_path_are_resolved() {
     }
 }
 
+/// A dangling symlink occupies an ancestor of `--output`, so `mkdir` returns `EEXIST` for the
+/// symlink's path.
+#[test]
+fn an_output_parent_that_cannot_be_made_is_named_and_stays_as_it_was() {
+    let row = row("the-record-names-no-run");
+    for below in ["out", "gap/out"] {
+        let (scratch, top, model) = laid_out(row);
+        let dangling = scratch.0.join("dangling");
+        symlink(scratch.0.join("gone"), &dangling).unwrap();
+        let args = [
+            OsString::from("--quint"),
+            scratch.0.join("quint").into_os_string(),
+            OsString::from("--output"),
+            dangling.join(below).into_os_string(),
+        ];
+        let environ = environ_of(row, &scratch);
+        let interrupt = Interrupt::new();
+        let setting = Setting {
+            dispatch: &MADE_DISPATCH,
+            environ: &environ,
+            bound: START_BOUND,
+            now: reading,
+            interrupt: &interrupt,
+        };
+        let calls = RefCell::new(Vec::new());
+        let mut run = made_run(object(member(row, "ends")), &model, &calls);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = command(&setting, &top.0, &args, &mut run, &mut out, &mut err);
+        let refusal = format!(
+            "quint-check: {}: File exists (os error 17)\n",
+            dangling.display()
+        );
+        assert_eq!(
+            (exit, String::from_utf8(err).unwrap()),
+            (1, refusal),
+            "{below}"
+        );
+        assert!(out.is_empty(), "{below}: no evidence line");
+        assert!(calls.borrow().is_empty(), "{below}: no case ran");
+        assert_eq!(
+            fs::read_link(&dangling).unwrap(),
+            scratch.0.join("gone"),
+            "{below}"
+        );
+        assert!(!scratch.0.join("gone").exists(), "{below}");
+    }
+}
+
 fn root_taken(roots: &[(&str, &str)], made: &[&str]) -> PathBuf {
     let scratch = Scratch::new("quint-command-roots");
     for name in made {
@@ -1982,6 +2030,28 @@ fn the_named_roots_are_tried_in_their_order_with_dot_dot_read_by_its_text() {
     assert_eq!(root_taken(&all[1..], &["c"]), Path::new("c"));
     let behind_absent = [("TMPDIR", "missing/../a"), ("TEMP", "b")];
     assert_eq!(root_taken(&behind_absent, &["a", "b"]), Path::new("a"));
+}
+
+#[test]
+fn an_unmade_scratch_names_the_parent_that_ended_the_search_or_lists_each_refused_parent() {
+    let sentence = |untaken: Untaken| match unmade(untaken) {
+        Stop::Failed(sentence) => sentence.to_string(),
+        _ => panic!("an unmade scratch fails the run"),
+    };
+    let first = || PathBuf::from("/first");
+    let drawn = Untaken::Random {
+        parent: first(),
+        error: io::Error::from_raw_os_error(libc::EIO),
+    };
+    assert_eq!(sentence(drawn), "/first: Input/output error (os error 5)");
+    assert_eq!(
+        sentence(Untaken::Exhausted { parent: first() }),
+        "/first: no usable temporary directory name found"
+    );
+    assert_eq!(
+        sentence(Untaken::Refused(vec![first(), PathBuf::from("/second")])),
+        "No usable temporary directory found in ['/first', '/second']"
+    );
 }
 
 fn sleeping() -> Child {

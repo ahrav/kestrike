@@ -64,6 +64,19 @@ pub(crate) struct Faults {
     /// Listings return `Err(Unlisted)` when `attachments` is true or `unlisted` contains the volume. Otherwise, each
     /// listing consumes the volume's next queued reply or looks up the row if the queue is empty.
     pub(crate) listings: BTreeMap<VolumeId, VecDeque<Vec<String>>>,
+    /// A callback the double runs once, behind its next attachment listing of the hook's volume.
+    pub(crate) listed: Option<ListingHook>,
+    /// The sightings `VolumeSource::sighted` takes behind a volume listing that `volumes` refuses.
+    pub(crate) sightings: Vec<(VolumeId, Vec<String>)>,
+}
+
+/// A volume and the callback [`Faults::listed`] runs behind that volume's next attachment listing.
+pub(crate) struct ListingHook(pub(crate) VolumeId, pub(crate) Box<dyn FnOnce()>);
+
+impl std::fmt::Debug for ListingHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ListingHook").field(&self.0).finish()
+    }
 }
 
 /// A scripted detach reply: an unknown reply after a detach that `detached` says landed or did not, or an accepted
@@ -166,6 +179,15 @@ impl World {
 
     /// One attachment listing of `volume`, logged at the end of `log`.
     fn listing(&mut self, volume: VolumeId) -> Result<Vec<String>, Unlisted> {
+        let listed = self.listed_now(volume);
+        let due = matches!(&self.faults.listed, Some(ListingHook(at, _)) if *at == volume);
+        if let Some(ListingHook(_, then)) = self.faults.listed.take_if(|_| due) {
+            then();
+        }
+        listed
+    }
+
+    fn listed_now(&mut self, volume: VolumeId) -> Result<Vec<String>, Unlisted> {
         self.record(Event::Attachments(volume));
         let answer = self.next_listing(volume);
         if answer.is_ok()
@@ -187,8 +209,18 @@ impl World {
             return Ok(scripted.clone());
         }
         let listed = self.volumes.iter().find(|listed| listed.volume == volume);
+        let in_use = |listed: &ListedVolume| {
+            use crate::failover::zone_loop::evidence::ListedVolumeState::InUse;
+            listed.condition.state == InUse
+        };
+        // As the EC2 adapter lists it, a row `in-use` with no attachment record holds one unreadable entry.
         listed
-            .map(|listed| listed.attachments.clone())
+            .map(
+                |listed| match listed.attachments.is_empty() && in_use(listed) {
+                    true => vec![String::new()],
+                    false => listed.attachments.clone(),
+                },
+            )
             .ok_or(Unlisted)
     }
 
@@ -284,6 +316,13 @@ impl VolumeSource for World {
         match self.faults.volumes {
             true => Err(Unlisted),
             false => Ok(self.volumes.clone()),
+        }
+    }
+
+    fn sighted(&mut self) -> Vec<(VolumeId, Vec<String>)> {
+        match self.faults.volumes {
+            true => std::mem::take(&mut self.faults.sightings),
+            false => Vec::new(),
         }
     }
 }
