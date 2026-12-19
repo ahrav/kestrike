@@ -1559,12 +1559,16 @@ fn without(source: &str, strips: fn(&[&str]) -> bool) -> Vec<&str> {
 /// guard reads one ([`item_end`]): the range ends inside the list or block that holds the attribute, so a
 /// stripped field or arm takes no item behind its list with it. That reader ends an item at the first comma of
 /// its `where` clause, which rustfmt writes behind a single bound as well; such an item ends here at the close
-/// of its body, so a stripped function, `impl` or type with a `where` clause is left out whole. Three ranges
-/// have no end and are kept: one that reader flags, which reaches its block's end past an open `<`; an item
-/// whose `where` clause holds a comma and no body follows; and one that passes a `|` outside its own
-/// brackets. Such a `|` can close a closure's parameter list, and the range of a closure's last parameter
-/// would then hold the closure's body, which every build compiles. A stripped statement or constant that
-/// holds a closure, an alternative of a pattern or a bitwise or outside brackets is kept by the same reading.
+/// of its body, so a stripped function, `impl` or type with a `where` clause is left out whole. The clause is
+/// read by its keyword alone: the tokens drop the `r#` of a raw identifier, so the source text directly ahead
+/// of a `where` token says whether it is the keyword, and a field or a binding named `r#where` ends at its own
+/// comma. Three ranges have no end and are kept: one that reader flags, which reaches its block's end past an
+/// open `<`; an item whose `where` clause holds a comma and whose body does not follow inside the list or
+/// block that holds the attribute, where the search for it meets a `;` or a closing bracket of that list or
+/// block first; and one that passes a `|` outside its own brackets. Such a `|` can close a closure's
+/// parameter list, and the range of a closure's last parameter would then hold the closure's body, which
+/// every build compiles. A stripped statement or constant that holds a closure, an alternative of a pattern
+/// or a bitwise or outside brackets is kept by the same reading.
 fn stripped_end(source: &str, tokens: &[&str], from: usize) -> Option<usize> {
     let (end, false) = item_end(source, tokens, from) else {
         return None;
@@ -1584,8 +1588,31 @@ fn stripped_end(source: &str, tokens: &[&str], from: usize) -> Option<usize> {
     if outer.contains(&"|") {
         return None;
     }
-    if outer.contains(&"where") && tokens[end - 1] == "," {
-        return body_of(tokens, end).map(|open| closing(tokens, open) + 1);
+    // A `where` token is a slice of `source`, where a raw identifier's `r#` stands directly ahead of it.
+    let keyword = |token: &&str| {
+        *token == "where" && {
+            let at = token.as_ptr() as usize - source.as_ptr() as usize;
+            !source[..at].ends_with("r#")
+        }
+    };
+    if outer.iter().any(keyword) && tokens[end - 1] == "," {
+        let open = body_of(tokens, end)?;
+        // A closing bracket ahead of the body that closes no group opened behind `end` closes the list or
+        // block that holds the attribute, and the body behind it is another item's.
+        let mut depth = 0usize;
+        let leaves = tokens[end..open].iter().any(|token| match *token {
+            "(" | "[" | "{" => {
+                depth += 1;
+                false
+            }
+            ")" | "]" | "}" => {
+                let unmatched = depth == 0;
+                depth = depth.saturating_sub(1);
+                unmatched
+            }
+            _ => false,
+        });
+        return (!leaves).then(|| closing(tokens, open) + 1);
     }
     Some(end)
 }
@@ -1933,7 +1960,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const CONSTRUCTOR: &str = "#[cfg(kestrike_lab)]\npub fn lab_clock()";
     const MODULE_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles a module or an include of the fixture's file";
     const CONSTRUCTOR_FINDING: &str = "clause 6: crates/kestrike/src/storage/portable/scripted.rs: a build without test compiles another constructor of the lab clock than lab_clock";
-    let plants: [(&str, &str, &str, &str); 130] = [
+    let plants: [(&str, &str, &str, &str); 134] = [
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_client<'l>(",
@@ -2215,6 +2242,30 @@ fn each_planted_opening_fails_its_own_clause() {
             CONFIG,
             "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
             "fn above() {\n    let _listing = |#[cfg(kestrike_lab)] _: ()| LabListing::clone;\n}\n\n#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
+            "clause 6: crates/kestrike/src/host/config.rs: a build without kestrike_lab compiles LabListing",
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "struct Above {\n    #[cfg(test)]\n    r#where: u8,\n}\n\nmod second {}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            MODULE_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_MADE,
+            "    let _spare = match 0u8 {\n        #[cfg(test)]\n        r#where => r#where,\n        _ => {\n            mod second {}\n            0\n        }\n    };\n    Box::new(LabClock)\n}",
+            MODULE_FINDING,
+        ),
+        (
+            SCRIPTED,
+            PROVIDER_DECLARED,
+            "spare! {\n    #[cfg(test)]\n    impl<T> Spare for T where T: Send,\n}\n\nmod second {}\n\n#[cfg(kestrike_lab)]\nstruct LabClock;",
+            MODULE_FINDING,
+        ),
+        (
+            CONFIG,
+            "#[cfg(kestrike_lab)]\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
+            "struct Above {\n    #[cfg(kestrike_lab)]\n    r#where: u8,\n}\n\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct LabListing {",
             "clause 6: crates/kestrike/src/host/config.rs: a build without kestrike_lab compiles LabListing",
         ),
         (
