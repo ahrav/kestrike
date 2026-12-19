@@ -94,6 +94,17 @@ fn interrupt(fx: &Fixture, point: &Point<'_>) {
                 Some(holder),
                 "the worker {worker} is a child of the stand-in that holds the leg"
             );
+            let streams = |process: i32| {
+                [0, 1, 2].map(|stream| {
+                    fs::read_link(format!("/proc/{process}/fd/{stream}"))
+                        .unwrap_or_else(|error| panic!("stream {stream} of {process}: {error}"))
+                })
+            };
+            assert_eq!(
+                streams(worker),
+                streams(holder),
+                "the worker {worker} holds the three streams of the stand-in that holds the leg"
+            );
         }
         before();
         running.signal(signal);
@@ -266,8 +277,8 @@ fn a_sigterm_during_a_build_stops_the_leg_and_removes_the_worktrees() {
     assert_ne!(session, own.to_string());
 }
 
-/// A SIGTERM during an attempt that ignores SIGTERM stops the leg: the run waits through a second
-/// SIGTERM for the runner's exit before the first worktree removal.
+/// A SIGTERM during an attempt that ignores SIGTERM, as its worker does, stops the leg: the run waits
+/// through a second SIGTERM for the runner's exit before the first worktree removal.
 #[test]
 fn a_sigterm_during_an_attempt_stops_the_leg_and_removes_the_worktrees() {
     let fx = Fixture::new();
@@ -293,17 +304,24 @@ fn a_sigterm_during_an_attempt_stops_the_leg_and_removes_the_worktrees() {
         assert!(status.success());
         assert!(alive.exists(), "the probe sees the running runner");
         fs::remove_file(&alive).expect("the probe's mark is removed");
-        let attempt = pid_in(&fx.state.join("supervised.pid"));
-        let ignored = read(&PathBuf::from(format!("/proc/{attempt}/status")))
-            .lines()
-            .find_map(|line| line.strip_prefix("SigIgn:"))
-            .map(|mask| u64::from_str_radix(mask.trim(), 16).expect("a SigIgn mask is hexadecimal"))
-            .expect("the status names SigIgn");
-        assert_ne!(
-            ignored & (1 << (libc::SIGTERM - 1)),
-            0,
-            "the attempt ignores SIGTERM: {ignored:x}"
-        );
+        for (file, held) in [
+            ("supervised.pid", "the attempt"),
+            ("grandchild.pid", "the attempt's worker"),
+        ] {
+            let process = pid_in(&fx.state.join(file));
+            let ignored = read(&PathBuf::from(format!("/proc/{process}/status")))
+                .lines()
+                .find_map(|line| line.strip_prefix("SigIgn:"))
+                .map(|mask| {
+                    u64::from_str_radix(mask.trim(), 16).expect("a SigIgn mask is hexadecimal")
+                })
+                .expect("the status names SigIgn");
+            assert_ne!(
+                ignored & (1 << (libc::SIGTERM - 1)),
+                0,
+                "{held} ignores SIGTERM: {ignored:x}"
+            );
+        }
     };
     interrupt(
         &fx,
@@ -590,7 +608,10 @@ fn a_signal_during_a_spawn_takes_effect_once_the_runner_is_registered() {
 /// `Shell::start` launches the shell with SIGTERM's default action, piped stdin and the fixture's
 /// environment, in the fixture's state directory. The shell's `$0` is this test executable and its
 /// environment names the fixture's directory of starts in [`STANDIN_STARTS`], which the recorder's
-/// shell texts read. The guard sends it SIGKILL through a pidfd when the case ends or unwinds.
+/// shell texts read. Its `PATH` names one directory, which does not exist: a shell text starts each
+/// program by its whole path, and one that started a program by its name, an interpreter of the host
+/// among them, would find none. The guard sends it SIGKILL through a pidfd when the case ends or
+/// unwinds.
 struct Shell {
     child: Child,
     _guard: Pinned,
@@ -605,6 +626,7 @@ impl Shell {
             .env_clear()
             .envs(fx.env.iter().cloned())
             .env(STANDIN_STARTS, &fx.starts)
+            .env("PATH", fx.root.join("no-programs"))
             .current_dir(&fx.state)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -724,7 +746,8 @@ fn a_signal_by_a_stand_in_s_record_reaches_the_parent_the_kernel_names_and_no_ot
     assert!(status.success(), "the refused parent ended with {status}");
 
     let waiting = format!(
-        "i=0; while [ ! -e go ]; do [ $i -lt 600 ] || exit 1; sleep 0.05; i=$((i + 1)); done; {}",
+        "i=0; while [ ! -e go ]; do [ $i -lt 600 ] || exit 1; /usr/bin/sleep 0.05; i=$((i + 1)); \
+         done; {}",
         recorder_exec()
     );
     let late = "/bin/sh -c \"$2\" \"$0\" \"$1\" & exit 0";
