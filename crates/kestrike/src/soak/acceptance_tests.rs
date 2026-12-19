@@ -679,7 +679,7 @@ fn terminate() {
 fn stopped_by_the_request(ran: Ran, out: &[u8]) {
     assert!(out.is_empty(), "the step printed {out:?}");
     assert_eq!(ran.judged, Judged::Refused);
-    assert_eq!(ran.printed, unprinted(STOPPED));
+    assert_eq!(ran.printed, unprinted(&format!("SIGTERM: {STOPPED}")));
     assert_eq!(ran.log, TORN);
     assert_eq!(
         exit_status(ran.outcome),
@@ -4339,7 +4339,7 @@ fn a_sigterm_at_the_start_of_the_mode_s_native_half_reaches_the_mode_s_guard_and
             assert_eq!(log.take(), TORN);
             assert_eq!(
                 exit_status(outcome),
-                (2, Some(format!("kestrike-soak: {STOPPED}")))
+                (2, Some(format!("kestrike-soak: SIGTERM: {STOPPED}")))
             );
             assert_eq!(
                 std::fs::read(unprinted.join("out")).unwrap(),
@@ -4414,5 +4414,54 @@ fn each_run_starts_with_sigxfsz_ignored_by_the_process() {
                 "the acceptance mode's start, with its selector"
             );
         },
+    );
+}
+
+fn stopped_inside_connect(signal: libc::c_int, name: &str) {
+    // SAFETY: `signal` sets one disposition of this process and takes both arguments by value.
+    assert_ne!(
+        unsafe { libc::signal(signal, libc::SIG_DFL) },
+        libc::SIG_ERR
+    );
+    let _serving = crate::net::serving::Serving::try_installed().unwrap();
+    let mut out = Vec::new();
+    let ran = hooked(0, Live::Recorded, "0000:5c:1a.6", &mut out, || {
+        Scripted::on_connect(Box::new(move || {
+            // SAFETY: `only` returns an initialized set, a null old mask is valid, and `raise` takes its
+            // argument by value.
+            unsafe {
+                let open = crate::net::serving::only(signal);
+                assert_eq!(
+                    libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()),
+                    0
+                );
+                assert_eq!(libc::raise(signal), 0);
+            }
+        }));
+    });
+    assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
+    assert!(out.is_empty(), "{name}: the step printed {out:?}");
+    assert_eq!(ran.judged, Judged::Refused, "{name}");
+    assert_eq!(ran.printed, unprinted(&format!("{name}: {STOPPED}")));
+    assert_eq!(ran.log, TORN, "{name}");
+    assert_eq!(
+        exit_status(ran.outcome),
+        (2, Some(format!("kestrike-soak: {name}: {STOPPED}")))
+    );
+}
+
+#[test]
+fn a_sigint_during_a_connect_that_returns_a_driver_stops_it_unprinted_with_status_2() {
+    child(
+        "a_sigint_during_a_connect_that_returns_a_driver_stops_it_unprinted_with_status_2",
+        || stopped_inside_connect(libc::SIGINT, "SIGINT"),
+    );
+}
+
+#[test]
+fn a_sighup_during_a_connect_that_returns_a_driver_stops_it_unprinted_with_status_2() {
+    child(
+        "a_sighup_during_a_connect_that_returns_a_driver_stops_it_unprinted_with_status_2",
+        || stopped_inside_connect(libc::SIGHUP, "SIGHUP"),
     );
 }

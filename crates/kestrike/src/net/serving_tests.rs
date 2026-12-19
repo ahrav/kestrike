@@ -736,3 +736,74 @@ fn a_guard_s_end_restores_the_action_with_sigterm_blocked_again_and_ownership_he
         );
     });
 }
+
+const BESIDE: &str = "net::serving_tests::a_guard_takes_sigint_and_sighup_as_close_requests_and_restores_both_at_its_drop";
+const IGNORED: &str =
+    "net::serving_tests::a_guard_keeps_an_inherited_ignore_of_sigint_and_of_sighup";
+
+/// The child sets `signal` to `SIG_DFL` or `SIG_IGN` to model an inherited disposition.
+fn inherit(signal: libc::c_int, action: libc::sighandler_t) {
+    // SAFETY: `signal` sets one disposition of this process and reads no memory.
+    assert_ne!(unsafe { libc::signal(signal, action) }, libc::SIG_ERR);
+}
+
+fn terminal_actions() -> [Action; 2] {
+    [action_of(libc::SIGINT), action_of(libc::SIGHUP)]
+}
+
+#[test]
+fn a_guard_takes_sigint_and_sighup_as_close_requests_and_restores_both_at_its_drop() {
+    crate::exact_child::run(BESIDE, DEADLINE, || {
+        let signals = [
+            (libc::SIGINT, "SIGINT"),
+            (libc::SIGHUP, "SIGHUP"),
+            (libc::SIGTERM, "SIGTERM"),
+        ];
+        for (signal, name) in signals {
+            inherit(libc::SIGINT, libc::SIG_DFL);
+            inherit(libc::SIGHUP, libc::SIG_DFL);
+            mask_one(libc::SIG_UNBLOCK, signal);
+            let inherited = terminal_actions();
+            let guard = Serving::try_installed().unwrap();
+            let held = sigterm_action().0;
+            assert_eq!(
+                terminal_actions().map(|action| action.0),
+                [held; 2],
+                "{name}: SIGINT and SIGHUP take the handler SIGTERM takes"
+            );
+            assert!(
+                !Serving::requested(),
+                "{name}: the install clears the request"
+            );
+            // SAFETY: `raise` takes a signal number and reads no memory; the guard's handler takes the signal.
+            assert_eq!(unsafe { libc::raise(signal) }, 0);
+            assert!(Serving::requested(), "{name} requested the close");
+            assert_eq!(Serving::asked(), name);
+            drop(guard);
+            assert_eq!(
+                terminal_actions(),
+                inherited,
+                "{name}: the drop restored both"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_guard_keeps_an_inherited_ignore_of_sigint_and_of_sighup() {
+    crate::exact_child::run(IGNORED, DEADLINE, || {
+        inherit(libc::SIGINT, libc::SIG_IGN);
+        inherit(libc::SIGHUP, libc::SIG_IGN);
+        let inherited = terminal_actions();
+        let guard = Serving::try_installed().unwrap();
+        assert_eq!(terminal_actions(), inherited, "the live guard");
+        for signal in [libc::SIGINT, libc::SIGHUP] {
+            mask_one(libc::SIG_UNBLOCK, signal);
+            // SAFETY: `raise` takes a signal number and reads no memory; the kernel discards an ignored signal.
+            assert_eq!(unsafe { libc::raise(signal) }, 0);
+        }
+        assert!(!Serving::requested(), "an ignored signal requests no close");
+        drop(guard);
+        assert_eq!(terminal_actions(), inherited, "the drop");
+    });
+}

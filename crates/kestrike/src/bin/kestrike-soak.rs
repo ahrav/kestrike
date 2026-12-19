@@ -15,6 +15,8 @@
 //! environment finish or arena release error of a run that recorded no
 //! failure. A stop that stays unproven keeps the process parked with its
 //! mappings and outstanding commands held.
+//! SIGTERM, SIGINT or SIGHUP requests an early close. The soak run then
+//! reports `Interrupted`.
 //! `kestrike-soak` checks `AttachShape::EBS` before volume attach. The check returns `Table(DepthExceedsDevice { .. })` for an effective queue depth below 16, then `Transfer { .. }` for a usable largest transfer below 262,144 bytes if the depth check passes. After a proven controller stop, `kestrike-soak` reports the refusal as `kestrike-soak: attach shape: {refusal:?} of {SHAPE:?}` and exits 2. A stop error takes precedence; an unproven stop parks the process.
 //!
 //! The state directory must be a 0700 directory of the running user under

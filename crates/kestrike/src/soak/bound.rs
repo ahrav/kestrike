@@ -1021,7 +1021,8 @@ pub(super) fn soaked<'s, 'a, P: Platform, D: Disk, W: Write>(
         }
         if Serving::requested() {
             notice(format_args!(
-                "close requested by SIGTERM after {:?}",
+                "close requested by {} after {:?}",
+                Serving::asked(),
                 started.elapsed()
             ));
             soak.interrupt();

@@ -305,8 +305,8 @@ pub enum SoakFailure {
         contended: usize,
         clock_unavailable: bool,
     },
-    /// A SIGTERM ended the run before its duration; the run proves nothing
-    /// past that point.
+    /// A SIGTERM, SIGINT or SIGHUP ended the run before its duration; the run
+    /// covers only the interval through the interruption.
     Interrupted,
     /// The receipt could not be written.
     Receipt,
@@ -639,8 +639,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         self.failure.get_or_insert(failure);
     }
 
-    /// Records that a SIGTERM ended the run, so the run fails as
-    /// [`SoakFailure::Interrupted`] and its receipt says so.
+    /// A held signal ends the run with [`SoakFailure::Interrupted`].
     pub fn interrupt(&mut self) {
         self.fail(SoakFailure::Interrupted);
     }

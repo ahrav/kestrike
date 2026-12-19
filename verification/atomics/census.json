@@ -90,13 +90,13 @@
       "surface": "net/serving signal word",
       "path": "crates/kestrike/src/net/serving.rs",
       "operations": [
-        "REQUESTED.store(true, Ordering::Relaxed);",
+        "REQUESTED.store(signal, Ordering::Relaxed);",
         "if ACTIVE.swap(true, Ordering::Relaxed) {",
-        "REQUESTED.store(false, Ordering::Relaxed);",
+        "REQUESTED.store(0, Ordering::Relaxed);",
         "ACTIVE.store(false, Ordering::Relaxed);"
       ],
       "writers": [
-        {"fn": "request_close", "actor": "the SIGTERM handler, on whichever thread the signal interrupts", "evidence": "action.sa_sigaction = request_close as extern \"C\" fn(libc::c_int) as libc::sighandler_t;"},
+        {"fn": "request_close", "actor": "the close handler of SIGTERM, SIGINT and SIGHUP, on whichever thread the signal interrupts", "evidence": "action.sa_sigaction = request_close as extern \"C\" fn(libc::c_int) as libc::sighandler_t;"},
         {"fn": "installed_on", "actor": "the thread that starts a serving loop or the acceptance mode's SIGTERM guard", "evidence": "pub(super) fn installed_on(signal: libc::c_int) -> std::io::Result<Self> {"},
         {"fn": "drop", "actor": "the thread that drops the serving loop", "evidence": "impl Drop for Serving {"},
         {"fn": "claimed", "actor": "the thread that sets SIGTERM's action for a hosted start, ahead of that start's serving guard", "evidence": "pub(crate) fn claimed() -> std::io::Result<Claim> {"},
@@ -108,7 +108,7 @@
         "net::composed_tests::a_serving_owner_stops_serving_on_sigterm_and_closes_once_its_work_in_flight_drains"
       ],
       "witness": {"check": "net::composed_tests::a_serving_owner_stops_serving_on_sigterm_and_closes_once_its_work_in_flight_drains", "test": "net::composed_tests::a_serving_owner_stops_serving_on_sigterm_and_closes_once_its_work_in_flight_drains", "kind": "fault", "observes": "assert_eq!( served, 8, \"the loop stops at the first check after the signal\" );"},
-      "argument": "REQUESTED is one word the handler raises with an async-signal-safe store and the loop polls; it publishes no payload. ACTIVE's Relaxed swap elects the one serving loop that owns the SIGTERM disposition and orders only ACTIVE itself: a handoff from one loop's restore in drop to the next loop's install across threads rests on sigaction being a kernel-serialized system call, a platform assumption outside the language model. A claim takes ACTIVE by the same swap and installs no handler: while it lives no serving loop stands and none installs, so its holder sets SIGTERM's action and takes no live guard's handler away, and its drop gives the word back. An earlier loop's handler still running when drop restores the action can store REQUESTED after the next start clears it, so the next loop may see that earlier SIGTERM; that epoch residual stays with the signal lifecycle owner."
+      "argument": "REQUESTED is one word the handler sets to its signal's number with an async-signal-safe store and the loop polls against 0; the number names the signal in the close notice and publishes no other payload. ACTIVE's Relaxed swap elects the one serving loop that owns the SIGTERM disposition and orders only ACTIVE itself: a handoff from one loop's restore in drop to the next loop's install across threads rests on sigaction being a kernel-serialized system call, a platform assumption outside the language model. A claim takes ACTIVE by the same swap and installs no handler: while it lives no serving loop stands and none installs, so its holder sets SIGTERM's action and takes no live guard's handler away, and its drop gives the word back. An earlier loop's handler still running when drop restores the action can store REQUESTED after the next start clears it, so the next loop may see that earlier signal; that epoch residual stays with the signal lifecycle owner."
     },
     {
       "surface": "net/client shard route binding",

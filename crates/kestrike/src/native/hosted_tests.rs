@@ -2846,3 +2846,78 @@ fn the_stages_a_native_start_hands_its_guard_keep_the_environment_s_native_log()
         "the premise: the plain form keeps no log"
     );
 }
+
+const INTERRUPTED: &str =
+    "native::hosted_tests::a_sigint_behind_ready_ends_a_served_start_at_zero_with_its_end_record";
+const HUNG_UP: &str =
+    "native::hosted_tests::a_sighup_behind_ready_ends_a_served_start_at_zero_with_its_end_record";
+
+fn served_until(signal: libc::c_int, name: &str) {
+    // SAFETY: `signal` sets one disposition of this process; `only` returns an initialized set, and a null
+    // old mask is valid.
+    unsafe {
+        assert_ne!(libc::signal(signal, libc::SIG_DFL), libc::SIG_ERR);
+        let open = crate::net::serving::only(signal);
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()),
+            0
+        );
+    }
+    let state = scratch(name);
+    let socket = format!("kestrike-hosted-{}", state.file_name().unwrap().display());
+    let address = SocketAddr::from_abstract_name(&socket).unwrap();
+    let manager = UnixDatagram::bind_addr(&address).unwrap();
+    manager.set_read_timeout(Some(DEADLINE / 2)).unwrap();
+    let (released, release) = mpsc::channel();
+    let stop = std::thread::spawn(move || {
+        let mut datagram = [0; 64];
+        let read = manager.recv(&mut datagram).expect("the unit reports ready");
+        assert_eq!(&datagram[..read], b"READY=1");
+        let early = release.recv_timeout(Duration::from_millis(400));
+        assert!(early.is_err(), "the start waits for the stop");
+        // SAFETY: `getpid()` identifies the calling process, and `kill` takes both arguments by value.
+        assert_eq!(unsafe { libc::kill(libc::getpid(), signal) }, 0);
+    });
+    let mut counts = VecDeque::from(no_share(free(10), free(6), free(10)));
+    let mut read = || {
+        if counts.len() == 1 {
+            let _ = released.send(());
+        }
+        counts.pop_front().expect("a count the case scripted")
+    };
+    let served = serve_guarded(&state, &mut read, Some(&format!("@{socket}")));
+    stop.join().expect("the second thread saw ready and sent");
+    let lines = served.lines;
+    assert_eq!(served.status, 0, "{name}");
+    assert_eq!(served.said, [], "{name}");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].starts_with("READY format=1 word=serve"),
+        "{lines:?}"
+    );
+    assert!(lines[1].contains(" ready=true ") && lines[1].contains(" ok=true"));
+    assert_eq!(value(&record(&state, "end"), "ok"), "true", "{name}");
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_sigint_behind_ready_ends_a_served_start_at_zero_with_its_end_record() {
+    crate::exact_child::run(INTERRUPTED, DEADLINE, || {
+        served_until(libc::SIGINT, "interrupted");
+    });
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_sighup_behind_ready_ends_a_served_start_at_zero_with_its_end_record() {
+    crate::exact_child::run(HUNG_UP, DEADLINE, || {
+        served_until(libc::SIGHUP, "hung-up");
+    });
+}

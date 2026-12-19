@@ -266,6 +266,8 @@
 //! process of a container is, since the kernel sends such a process no
 //! signal whose action is the default. Either start goes on to its guard,
 //! and a stop sent behind `READY` reaches it.
+//! When the guard handles SIGINT or SIGHUP, it requests the same stop as for SIGTERM.
+//! The guard preserves inherited ignore dispositions for SIGINT and SIGHUP.
 //! A start ignores SIGXFSZ from ahead of its output streams and its locks:
 //! a write of a line or of a record that meets the process's file size
 //! limit fails as a write, and the start ends by its exit status. A

@@ -2235,3 +2235,75 @@ fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_m
     assert!(ended.unwrap_err().starts_with("mappings: "));
     assert_eq!(store_files(&setup.state), before);
 }
+
+fn closed_by(signal: libc::c_int, name: &str) {
+    const ADDRESS: &str = "scripted:soak-stop";
+    // SAFETY: `signal` sets one disposition of this process; `only` returns an initialized set, and a null
+    // old mask is valid.
+    unsafe {
+        assert_ne!(libc::signal(signal, libc::SIG_DFL), libc::SIG_ERR);
+        let open = crate::net::serving::only(signal);
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()),
+            0
+        );
+    }
+    let _serving = crate::net::serving::Serving::start(Duration::from_secs(600));
+    let sender = std::thread::spawn(move || {
+        let began = std::time::Instant::now();
+        while !scripted_attached(ADDRESS) {
+            assert!(began.elapsed() < Duration::from_secs(30), "no attach");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        // SAFETY: `getpid()` identifies the calling process, and `kill` takes both arguments by value.
+        assert_eq!(unsafe { libc::kill(libc::getpid(), signal) }, 0);
+    });
+    let env = Environment::detached();
+    let arena = serving_arena();
+    let mut storage = smoke_storage();
+    let mut registration = registration_tests::registered(&env, &arena);
+    let mut disk = granting(ADDRESS, &mut registration);
+    disk.set_authority(crate::bind::authority_tests::prepared());
+    serve(&mut disk);
+    let bound = BoundConfig {
+        run: Duration::from_secs(60),
+        ..SMOKE_BOUND
+    };
+    let began = std::time::Instant::now();
+    let (outcome, _watchdog) = drive(
+        &mut storage,
+        &arena,
+        registration,
+        disk,
+        PATIENT,
+        (serving(), crate::storage::next_session()),
+        &bound,
+        Vec::new(),
+    )
+    .expect("the controller stopped, so the run hands its outcome and watchdog back");
+    sender.join().expect("the sender saw the attach and sent");
+    assert!(began.elapsed() < Duration::from_secs(30), "{name}");
+    assert_eq!(outcome, Ok(Some(SoakFailure::Interrupted)), "{name}");
+    assert_eq!(crate::net::serving::Serving::asked(), name);
+    assert!(!scripted_attached(ADDRESS), "{name}");
+    assert_eq!(storage.phase(), Phase::Drained, "{name}");
+}
+
+#[test]
+fn a_sigint_inside_a_run_closes_it_interrupted_with_the_controller_detached() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sigint_inside_a_run_closes_it_interrupted_with_the_controller_detached",
+        Duration::from_secs(120),
+        || closed_by(libc::SIGINT, "SIGINT"),
+    );
+}
+
+#[test]
+fn a_sighup_inside_a_run_closes_it_interrupted_with_the_controller_detached() {
+    crate::exact_child::run(
+        "soak::bound_tests::a_sighup_inside_a_run_closes_it_interrupted_with_the_controller_detached",
+        Duration::from_secs(120),
+        || closed_by(libc::SIGHUP, "SIGHUP"),
+    );
+}

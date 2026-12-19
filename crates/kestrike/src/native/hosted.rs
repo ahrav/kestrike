@@ -128,6 +128,8 @@
 //!   start in a process where a start's guard stands is refused at once,
 //!   ahead of the change and of every lock, and takes no live start's
 //!   handler away.
+//!   When the guard handles SIGINT or SIGHUP, it requests the same stop as for SIGTERM.
+//!   The guard preserves inherited ignore dispositions for SIGINT and SIGHUP.
 //!   The thread that holds the port releases it and publishes the end
 //!   record inside a bound that no reader of the start's two output
 //!   streams can extend: each wait of that thread on a stream is bounded.
