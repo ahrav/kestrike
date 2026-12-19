@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::{self, Write};
+use std::path::PathBuf;
 
 use kestrike::failover::attachments::Unlisted;
 use kestrike::failover::records::{Layout, VolumeId};
@@ -9,6 +10,7 @@ use kestrike::failover::zone_loop::sources::{ListedVolume, VolumeSource};
 use serde_json::json;
 
 use super::{Exit, report};
+use crate::cli::{self, Command};
 use crate::config::{Service, load};
 use crate::fixture::Scratch;
 
@@ -43,7 +45,7 @@ fn read(service: &Service, answer: Result<Vec<ListedVolume>, Unlisted>) -> (Stri
         calls: Vec::new(),
     };
     let mut out = Vec::new();
-    let exit = report(service, &mut volumes, || Ok(7), &mut out);
+    let exit = report(&service.bounds, &mut volumes, || Ok(7), &mut out);
     (String::from_utf8(out).unwrap(), exit.code(), volumes.calls)
 }
 
@@ -57,7 +59,8 @@ fn head(volumes: &str, listed: Option<usize>) -> String {
 }
 
 /// The rows arrive out of ID order and one volume arrives twice in one form, its attachments in another order:
-/// the read is complete, each volume prints once in ID order, and the one call names the configured zone.
+/// the read is complete, each volume prints once, in the order of `VolumeId` (the shorter ID first, then IDs of
+/// one length by their bytes), and the one call names the configured zone.
 #[test]
 fn a_complete_read_prints_the_first_line_and_a_line_for_each_listed_volume_and_ends_0() {
     let scratch = Scratch::new("verdict-complete");
@@ -74,15 +77,17 @@ fn a_complete_read_prints_the_first_line_and_a_line_for_each_listed_volume_and_e
         ),
         attached(["i-0000000000000000b", "i-0000000000000000c"]),
         volume("vol-0a", ListedVolumeState::InUse, VolumeStatus::Ok),
+        volume("vol-f", ListedVolumeState::Available, VolumeStatus::Ok),
         attached(["i-0000000000000000c", "i-0000000000000000b"]),
     ];
     let (text, code, calls) = read(&service, Ok(listing));
     let lines = [
+        "volume=vol-f state=Available status=Ok verdict=Available\n",
         "volume=vol-0a state=InUse status=Ok verdict=Available\n",
         "volume=vol-0b state=InUse status=Warning verdict=Impaired\n",
         "volume=vol-0c state=Available status=Impaired verdict=Impaired\n",
     ];
-    assert_eq!(text, head("complete", Some(3)) + &lines.concat());
+    assert_eq!(text, head("complete", Some(4)) + &lines.concat());
     assert_eq!(code, 0);
     assert_eq!(calls, [Zone(1)]);
 }
@@ -180,7 +185,7 @@ fn a_volume_in_a_state_other_than_in_use_or_available_prints_impaired_under_ok()
 }
 
 /// Two rows of one volume that differ in the condition, the attachment entries, the capacity or the stated layout
-/// name it in two forms.
+/// name it in two forms. The run reads such a listing incomplete behind its one call and lists no second time.
 #[test]
 fn a_volume_named_in_two_forms_reads_incomplete() {
     let scratch = Scratch::new("verdict-two-forms");
@@ -209,9 +214,10 @@ fn a_volume_named_in_two_forms_reads_incomplete() {
     ];
     for second in seconds {
         let other = volume("vol-0b", ListedVolumeState::InUse, VolumeStatus::Ok);
-        let (text, code, _) = read(&service, Ok(vec![first(), other, second.clone()]));
+        let (text, code, calls) = read(&service, Ok(vec![first(), other, second.clone()]));
         assert_eq!(text, head("incomplete", None), "{second:?}");
         assert_eq!(code, 5, "{second:?}");
+        assert_eq!(calls, [Zone(1)], "{second:?}");
     }
 }
 
@@ -226,7 +232,7 @@ fn a_boot_clock_that_fails_to_read_ends_1_with_no_line_and_no_call() {
     };
     let mut out = Vec::new();
     let clock = || Err(io::Error::other("no clock"));
-    let exit = report(&service, &mut volumes, clock, &mut out);
+    let exit = report(&service.bounds, &mut volumes, clock, &mut out);
     assert!(matches!(exit, Exit::Clock(_)), "{exit:?}");
     assert_eq!(exit.code(), 1);
     assert!(out.is_empty());
@@ -255,7 +261,7 @@ fn the_exit_status_stands_when_the_writer_refuses_the_lines() {
             answer,
             calls: Vec::new(),
         };
-        let exit = report(&service, &mut volumes, || Ok(7), &mut Refusing);
+        let exit = report(&service.bounds, &mut volumes, || Ok(7), &mut Refusing);
         assert_eq!(exit.code(), code);
     }
 }
@@ -286,7 +292,7 @@ fn a_run_creates_no_entry_at_the_configured_state_path() {
         calls: Vec::new(),
     };
     let clock = || Err(io::Error::other("no clock"));
-    report(&service, &mut volumes, clock, &mut Vec::new());
+    report(&service.bounds, &mut volumes, clock, &mut Vec::new());
     assert!(fs::symlink_metadata(&state).is_err());
     assert_eq!(entries(), before);
 }
@@ -312,5 +318,44 @@ fn the_module_names_neither_the_state_directory_the_store_client_nor_the_table()
     ];
     for (what, name) in names {
         assert!(!source.contains(name), "{what}: {name}");
+    }
+}
+
+#[test]
+fn the_command_line_takes_the_word_with_its_configuration() {
+    let words = [
+        "verdict",
+        "--config",
+        "/etc/kestrike-reconciler/config.json",
+    ];
+    let config = PathBuf::from(words[2]);
+    assert_eq!(
+        cli::parse(&words.map(str::to_owned)),
+        Ok(Command::Verdict { config })
+    );
+}
+
+/// No write: no case may run the binary's `verdict` over a configuration that loads, since it would call the
+/// provider, so this case reads the binary's text. The dispatch hands the word to `fn verdict`, and that function,
+/// which runs to the end of the file, hands `verdict::report` the zone's bounds, the volume listing and standard
+/// output, and names neither the state directory, the table, the service's run nor `init`.
+#[test]
+fn the_binary_hands_the_command_the_volume_listing_and_standard_output_alone() {
+    let main = include_str!("main.rs");
+    assert!(main.contains("        Command::Verdict { .. } => verdict(&service),\n"));
+    let (_, body) = main
+        .split_once("\nfn verdict(service: &Service) -> u8 {\n")
+        .unwrap();
+    for held in [
+        "aws::listings(service)",
+        "verdict::report(",
+        "service.bounds(),",
+        "&mut volumes,",
+        "&mut std::io::stdout(),",
+    ] {
+        assert!(body.contains(held), "{held}");
+    }
+    for name in ["State", ".state", "aws::table", "run::", "init(", "stderr"] {
+        assert!(!body.contains(name), "{name}");
     }
 }

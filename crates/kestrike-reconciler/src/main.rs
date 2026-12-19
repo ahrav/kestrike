@@ -5,9 +5,9 @@
 //! `run::serve`. The run sends only `DescribeTable`, `GetItem`, `DescribeVolumes`, `DescribeVolumeStatus` and
 //! `DescribeInstanceStatus`.
 //!
-//! `verdict` constructs the zone listings, which sends no request, and hands the volume listing alone to
-//! `verdict::report`. It sends only `DescribeVolumes` and `DescribeVolumeStatus`, and it opens neither the state
-//! directory nor the store table.
+//! `verdict` constructs the zone listings, which sends no request, and hands `verdict::report` the zone's bounds,
+//! the volume listing and standard output alone. It sends only `DescribeVolumes` and `DescribeVolumeStatus`, and
+//! it opens neither the state directory nor the store table.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -91,7 +91,7 @@ fn verdict(service: &Service) -> u8 {
     let (_, mut volumes) =
         aws::listings(service).expect("config::load accepted the zone's listings");
     let exit = verdict::report(
-        service,
+        service.bounds(),
         &mut volumes,
         signal::boot_us,
         &mut std::io::stdout(),

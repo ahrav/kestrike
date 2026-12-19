@@ -64,8 +64,12 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   reads no watermark and publishes no status file. The `state` path and the
   `table` name of its configuration are checked as words and never opened,
   so it runs beside a running service and on a host where `init` never ran.
-  It is no service: the unit never starts it, and it ends after its one
-  read.
+  Run it as the service's user, as `init` is run
+  (`sudo -u kestrike-reconciler kestrike-reconciler verdict --config ...`):
+  the loader takes the directory file and the status key file only from a
+  process of the user that owns them, and exits 2 for any other user, root
+  included. Leave the files' owner and mode as they are. It is no service:
+  the unit never starts it, and it ends after its one read.
 
 Each command checks the configuration file, then the directory file, then
 the zone values, then the status key file, then that the zone name extends
@@ -473,12 +477,16 @@ the loop's count of consecutive complete `error` observations ahead of
 (`crates/kestrike/src/failover/zone_loop/evidence.rs`), and `<n>` counts the
 volume lines.
 
-For a complete read one line follows for each listed volume, in the order of
-the volume IDs:
+For a complete read one line follows for each listed volume:
 
 ```text
 volume=<id> state=<state> status=<status> verdict=<Available|Impaired|Lost|none>
 ```
+
+The lines stand in the order the loop's volume memory keeps its volumes
+(`VolumeId`): a shorter ID ahead of a longer one, and IDs of one length in
+the order of their bytes. A plain text sort of the IDs gives another order
+where the IDs differ in length.
 
 `<state>` is `Creating`, `Available`, `InUse`, `Deleting`, `Deleted` or
 `Error`, and `<status>` is `Ok`, `Warning`, `Impaired` or
@@ -490,7 +498,9 @@ in any other state reads `Impaired` under each of those three statuses; and
 every state reads `none` under `InsufficientData`. The zone filter selects
 the account's volumes of every workload, so the lines name each volume of
 the account in the zone and not the cache's alone. An incomplete read prints
-the first line and no volume line.
+the first line and no volume line. The exit status is the read's also where
+standard output refuses a line; `listed=<n>` tells a reader of the output
+whether it holds every volume line.
 
 The command has two limits:
 
@@ -565,7 +575,11 @@ other action at the deployment.
 `verdict` signs with the same credential source and sends
 `DescribeVolumes` and `DescribeVolumeStatus` alone, so a role that allows
 `ec2:DescribeVolumes` and `ec2:DescribeVolumeStatus` runs it. Its module
-takes the volume listing as its one source: it builds no store table, and a
-crate test holds its text free of the names that reach the state directory,
-the store client and the table. A second test holds that a run creates no
-entry at the configured `state` path.
+takes the zone's bounds, the volume listing and a writer, and nothing else:
+it builds no store table, and a crate test holds its text free of the names
+that reach the state directory, the store client and the table. A second
+test holds that the module's run creates no entry at the configured `state`
+path, and a third that the binary hands that run the bounds, the volume
+listing and standard output alone. The third reads the binary's text: no
+test runs the binary's `verdict` over a configuration that loads, since
+that run would call EC2.
