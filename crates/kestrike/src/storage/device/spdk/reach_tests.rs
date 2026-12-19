@@ -3255,14 +3255,14 @@ fn native_driver<'l>(
     (disk, super::limits::completion_cap(entries))
 }
 
-fn overdue_probe<R>(
+fn overdue_probe(
     bdf: &str,
     body: impl FnOnce(
         &crate::storage::Storage<crate::storage::test_platform::TestPlatform>,
         &mut NativeVolume<'_, '_, '_>,
         Overdue,
-    ) -> R,
-) -> R {
+    ),
+) {
     use crate::storage::portable::scripted::ScriptedClock;
     use crate::storage::{MetadataOutcome, ServingAuthority, Volume};
     let setup = recorded_attach(1, Live::Recorded, bdf);
@@ -3331,7 +3331,7 @@ fn overdue_probe<R>(
     let metadata_done = volume.report().metadata_done;
     storage.platform.ticks(&[Some(T0 + BOUND + 1)]);
     drop(out);
-    let seen = body(
+    body(
         &storage,
         &mut volume,
         Overdue {
@@ -3341,7 +3341,6 @@ fn overdue_probe<R>(
         },
     );
     finish(released_driver(volume), registration);
-    seen
 }
 
 #[derive(Debug)]
@@ -3575,7 +3574,7 @@ fn warm_overdue(
     assert_eq!(
         SCRIPT.with_borrow(|script| script.allocated.map(|allocated| allocated.0)),
         Some(entries),
-        "premise: the attach allocated a qpair of {entries} entries"
+        "{entries} entries: premise: the attach allocated a qpair of {entries} entries"
     );
     ready_reads(512);
     assert_eq!(
@@ -3587,7 +3586,7 @@ fn warm_overdue(
             SupplyVerdict::Accepted(Mechanism::Sealed),
             Some(BlockWrite::Sealed)
         ),
-        "premise: the nvme record's attach hands the volume the sealed verdict"
+        "{entries} entries: premise: the nvme record's attach hands the volume the sealed verdict"
     );
     copy_into_fake(&media);
     let copied = SCRIPT.with_borrow(|script| script.media.clone());
@@ -3621,11 +3620,11 @@ fn warm_overdue(
         &mut crate::storage::EngineBudget::new(1 << 25),
     )
     .map_err(|(error, _)| error)
-    .expect("attach");
+    .unwrap_or_else(|error| panic!("{entries} entries: attach: {error:?}"));
     assert_eq!(
         volume.label(),
         label,
-        "premise: the attempt decides its root pair under the committed label"
+        "{entries} entries: premise: the attempt decides its root pair under the committed label"
     );
     inline(|| {
         let mut out = Vec::with_capacity(16);
@@ -3638,7 +3637,7 @@ fn warm_overdue(
         assert_eq!(
             READS.with_borrow(Vec::len),
             0,
-            "premise: the attempt reads nothing ahead of its naming read"
+            "{entries} entries: premise: the attempt reads nothing ahead of its naming read"
         );
         let slot =
             |start: u64| start >= ROOT_BYTES && start < u64::from(block_unit(0)) * IO_UNIT as u64;
@@ -3653,11 +3652,13 @@ fn warm_overdue(
             let _ = volume.poll_storage(0, &mut out);
             out.clear();
         }
-        let (token, _) = held.expect("premise: the warm attempt submits its slot read");
+        let (token, _) = held.unwrap_or_else(|| {
+            panic!("{entries} entries: premise: the warm attempt submits its slot read")
+        });
         assert_eq!(
             root_reads(),
             [0, IO_UNIT as u64],
-            "premise: the gate's two root probes precede the slot read"
+            "{entries} entries: premise: the gate's two root probes precede the slot read"
         );
         assert_eq!(
             (
@@ -3666,7 +3667,7 @@ fn warm_overdue(
                 volume.readiness()
             ),
             (1, MetadataOutcome::Bootstrapping, Readiness::Loading),
-            "premise: the native layer owes the slot read's callback alone and the attempt loads"
+            "{entries} entries: premise: the native layer owes the slot read's callback alone and the attempt loads"
         );
         let metadata_done = volume.report().metadata_done;
         storage.platform.ticks(&[Some(T0 + BOUND + 1)]);
@@ -3693,55 +3694,91 @@ fn account(volume: &NativeVolume<'_, '_, '_>) -> impl PartialEq + std::fmt::Debu
     )
 }
 
-fn custody(volume: &NativeVolume<'_, '_, '_>) -> (Vec<u64>, u32, u32, bool) {
+fn custody(
+    volume: &NativeVolume<'_, '_, '_>,
+) -> (Vec<u64>, u32, u32, crate::storage::device::Admission) {
     let held = (volume.table_tokens().into_iter())
         .filter(|(_, held)| *held)
         .map(|(token, _)| token.raw())
         .collect();
     let table = volume.table_report();
-    let open = table.admission == crate::storage::device::Admission::Open;
-    (held, table.pending, table.abandoned, open)
+    (held, table.pending, table.abandoned, table.admission)
 }
 
-fn opens_warm_behind_a_spent_poll(bdf: &str, entries: u32, limit_to_cap: std::cmp::Ordering) {
+#[derive(Debug, Clone, Copy)]
+struct Qpair {
+    entries: u32,
+    cap: u32,
+    limit_to_cap: std::cmp::Ordering,
+}
+
+const WIDE: Qpair = Qpair {
+    entries: 256,
+    cap: 64,
+    limit_to_cap: std::cmp::Ordering::Less,
+};
+
+const NARROW: Qpair = Qpair {
+    entries: 16,
+    cap: 4,
+    limit_to_cap: std::cmp::Ordering::Greater,
+};
+
+fn spent_tick(volume: &mut NativeVolume<'_, '_, '_>, overdue: Overdue, qpair: Qpair) -> Ticked {
+    let Qpair {
+        entries,
+        cap,
+        limit_to_cap,
+    } = qpair;
+    assert_eq!(
+        overdue.cap, cap,
+        "{entries} entries: premise: a qpair of {entries} entries caps a native poll at {cap} completions"
+    );
+    SCRIPT.with_borrow_mut(|script| script.spend.push_back(cap));
+    let spent = ticked(volume);
+    let (native, returned) = spent.native;
+    let limit = u32::try_from(spent.pick.limit).expect("a pick's limit fits u32");
+    assert!(
+        limit > 0,
+        "{entries} entries: premise: the pick ran with room: {spent:?}"
+    );
+    assert_eq!(
+        native, limit,
+        "{entries} entries: premise: the pick certifies nothing ahead of its poll and the driver's depth holds the pick's limit, so the native poll runs with that limit: {spent:?}"
+    );
+    assert_eq!(
+        limit.cmp(&cap),
+        limit_to_cap,
+        "{entries} entries: premise: the pick's limit {limit} compares {limit_to_cap:?} to the completion cap {cap}"
+    );
+    assert_eq!(
+        returned,
+        i32::try_from(limit.min(cap)).unwrap(),
+        "{entries} entries: premise: the native poll returned its effective budget min({limit}, {cap})"
+    );
+    assert_eq!(
+        (spent.delivered, spent.stale, spent.word, spent.flag),
+        (0, 0, false, false),
+        "{entries} entries: the tick's poll report: nothing delivered, nothing stale, the word false, and the tick's flag false: {spent:?}"
+    );
+    assert_eq!(
+        (spent.pick.staged, spent.pick.certified, spent.pick.accepted),
+        (0, 0, 1),
+        "{entries} entries: no terminal is staged and the slot read is outstanding"
+    );
+    spent
+}
+
+fn opens_warm_behind_a_spent_poll(bdf: &str, qpair: Qpair) {
     use crate::storage::{IO_UNIT, MetadataOutcome, Readiness};
+    let entries = qpair.entries;
     warm_overdue(bdf, entries, |storage, volume, overdue, copied| {
-        let before = account(volume);
-        SCRIPT.with_borrow_mut(|script| script.spend.push_back(overdue.cap));
-        let spent = ticked(volume);
-        let (native, returned) = spent.native;
         assert!(
-            native > 0,
-            "premise: the native poll ran with a positive limit"
+            !volume.warm_decided(),
+            "{entries} entries: premise: with its slot read outstanding the attempt has decided no warm load"
         );
-        assert_eq!(
-            native.cmp(&overdue.cap),
-            limit_to_cap,
-            "premise: the pick's limit {native} compares {limit_to_cap:?} to the completion cap {} of a qpair of {entries} entries",
-            overdue.cap
-        );
-        assert_eq!(
-            returned,
-            i32::try_from(native.min(overdue.cap)).unwrap(),
-            "premise: the native poll returned its effective budget min({native}, {})",
-            overdue.cap
-        );
-        assert_eq!(
-            (
-                spent.pick.limit > 0,
-                spent.delivered,
-                spent.stale,
-                spent.word,
-                spent.flag
-            ),
-            (true, 0, 0, false, false),
-            "the tick's poll report: a positive limit, nothing delivered, nothing stale, the word false, and the tick's flag false: {spent:?}"
-        );
-        assert_eq!(
-            (spent.pick.staged, spent.pick.certified, spent.pick.accepted),
-            (0, 0, 1),
-            "no terminal is staged and the slot read is outstanding"
-        );
+        let before = account(volume);
+        spent_tick(volume, overdue, qpair);
         assert_eq!(
             (
                 volume.metadata_outcome(),
@@ -3749,23 +3786,23 @@ fn opens_warm_behind_a_spent_poll(bdf: &str, entries: u32, limit_to_cap: std::cm
                 storage.is_closed()
             ),
             (MetadataOutcome::Bootstrapping, Readiness::Loading, false),
-            "the overdue slot read behind the spent poll does not end the open held"
+            "{entries} entries: the overdue slot read behind the spent poll does not end the open held"
         );
-        assert!(
-            account(volume) == before,
-            "the deferral leaves the warm report, the failed count and the warm decision as they stood: {:?}",
-            account(volume)
+        assert_eq!(
+            account(volume),
+            before,
+            "{entries} entries: the deferral leaves the warm report, the failed count and the warm decision as they stood"
         );
         let applied = ticked(volume);
         assert_eq!(
             (applied.pick.tokens.clone(), applied.delivered, applied.flag),
             (vec![overdue.token], 1, false),
-            "the next pick delivers the slot read's own token: {applied:?}"
+            "{entries} entries: the next pick delivers the slot read's own token: {applied:?}"
         );
         assert_eq!(
             volume.report().metadata_done,
             overdue.metadata_done + 1,
-            "the owner applies the slot read's terminal"
+            "{entries} entries: the owner applies the slot read's terminal"
         );
         let mut out = Vec::with_capacity(16);
         for _ in 0..512 {
@@ -3778,14 +3815,18 @@ fn opens_warm_behind_a_spent_poll(bdf: &str, entries: u32, limit_to_cap: std::cm
         assert_eq!(
             (volume.metadata_outcome(), storage.is_closed()),
             (MetadataOutcome::Open, false),
-            "the sealed warm attempt opens"
+            "{entries} entries: the sealed warm attempt opens"
+        );
+        assert!(
+            volume.warm_decided(),
+            "{entries} entries: the opened attempt's warm load reached its deciding result"
         );
         assert_eq!(
             volume
                 .format_id()
                 .map(crate::storage::recovery::Labeled::Committed),
             Some(volume.label()),
-            "the root gate opens on roots that carry the committed label's format ID"
+            "{entries} entries: the root gate opens on roots that carry the committed label's format ID"
         );
         let warm = volume.recovery_report().warm;
         assert_eq!(
@@ -3797,17 +3838,17 @@ fn opens_warm_behind_a_spent_poll(bdf: &str, entries: u32, limit_to_cap: std::cm
                 warm.suffix_unread
             ),
             (false, 0, 0, 0, 0),
-            "the attempt verifies the slot and the suffix whole: {warm:?}"
+            "{entries} entries: the attempt verifies the slot and the suffix whole: {warm:?}"
         );
         assert_eq!(
             warm.installed,
             u64::from(crate::storage::volume::REMOVAL_TENURE_OBJECTS - 1),
-            "the load installs the checkpoint's objects but the one the suffix removes: {warm:?}"
+            "{entries} entries: the load installs the checkpoint's objects but the one the suffix removes: {warm:?}"
         );
         assert_eq!(
             root_reads(),
             [0, IO_UNIT as u64],
-            "the attempt reads the root area with the gate's two probes alone"
+            "{entries} entries: the attempt reads the root area with the gate's two probes alone"
         );
         let written = SCRIPT.with_borrow(|script| {
             let writes = script.submits.iter().filter(|submitted| submitted.write);
@@ -3816,7 +3857,7 @@ fn opens_warm_behind_a_spent_poll(bdf: &str, entries: u32, limit_to_cap: std::cm
         assert_eq!(
             written,
             (0, true),
-            "the warm attempt writes nothing to the medium, so the checkpoint and its roots stand as the tenure left them"
+            "{entries} entries: the warm attempt writes nothing to the medium, so the checkpoint and its roots stand as the tenure left them"
         );
         let live = match volume.begin_replay(storage.feed_contract(), 0) {
             Ok(Readiness::Replaying) => volume.complete_replay(),
@@ -3825,7 +3866,7 @@ fn opens_warm_behind_a_spent_poll(bdf: &str, entries: u32, limit_to_cap: std::cm
         assert_eq!(
             live,
             Ok(Readiness::Live),
-            "premise: the opened volume goes live"
+            "{entries} entries: premise: the opened volume goes live"
         );
         let mut reader = storage.register().expect("a registration");
         let found: Vec<_> = (1..=crate::storage::volume::REMOVAL_TENURE_OBJECTS)
@@ -3844,50 +3885,40 @@ fn opens_warm_behind_a_spent_poll(bdf: &str, entries: u32, limit_to_cap: std::cm
             .collect();
         assert_eq!(
             found, expected,
-            "the restored index finds each checkpoint object but the one the suffix removes"
+            "{entries} entries: the restored index finds each checkpoint object but the one the suffix removes"
         );
     });
 }
 
-#[test]
-fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_the_sealed_attempt_opens_warm()
- {
-    use std::cmp::Ordering;
-
+fn ends_held_behind_a_proved_empty_poll(bdf: &str, qpair: Qpair) {
     use crate::storage::{MetadataOutcome, Readiness};
-    opens_warm_behind_a_spent_poll("0000:6a:00.2", 256, Ordering::Less);
-    opens_warm_behind_a_spent_poll("0000:6a:00.4", 16, Ordering::Greater);
-    warm_overdue("0000:6a:00.3", 256, |storage, volume, overdue, _| {
+    let entries = qpair.entries;
+    warm_overdue(bdf, entries, |storage, volume, overdue, _| {
+        assert!(
+            !volume.warm_decided(),
+            "{entries} entries: premise: with its slot read outstanding the control's attempt has decided no warm load"
+        );
         let before = account(volume);
-        SCRIPT.with_borrow_mut(|script| script.spend.push_back(overdue.cap));
-        let spent = ticked(volume);
+        spent_tick(volume, overdue, qpair);
         assert_eq!(
             (
-                spent.word,
-                spent.flag,
                 volume.metadata_outcome(),
                 volume.readiness(),
                 storage.is_closed()
             ),
-            (
-                false,
-                false,
-                MetadataOutcome::Bootstrapping,
-                Readiness::Loading,
-                false
-            ),
-            "premise: the control's read waits behind the same spent poll: {spent:?}"
+            (MetadataOutcome::Bootstrapping, Readiness::Loading, false),
+            "{entries} entries: premise: the control's read waits behind the same spent poll"
         );
-        assert!(
-            account(volume) == before,
-            "premise: the control's deferral leaves the warm report, the failed count and the warm decision as they stood: {:?}",
-            account(volume)
+        assert_eq!(
+            account(volume),
+            before,
+            "{entries} entries: premise: the control's deferral leaves the warm report, the failed count and the warm decision as they stood"
         );
         SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
         let proved = ticked(volume);
         assert!(
             proved.native.0 > 0 && proved.native.1 == 0,
-            "premise: the native poll ran with a positive limit and returned nothing: {proved:?}"
+            "{entries} entries: premise: the native poll ran with a positive limit and returned nothing: {proved:?}"
         );
         assert_eq!(
             (
@@ -3898,7 +3929,7 @@ fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_th
                 proved.flag
             ),
             (true, 0, 0, true, true),
-            "premise: the poll below its budget proves the queue empty and the tick's flag holds: {proved:?}"
+            "{entries} entries: premise: the poll below its budget proves the queue empty and the tick's flag holds: {proved:?}"
         );
         assert_eq!(
             (
@@ -3908,22 +3939,27 @@ fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_th
                 SCRIPT.with_borrow(|script| script.queued.len())
             ),
             (0, 0, 1, 1),
-            "premise: the slot read stays with the driver and the native layer still owes it: {proved:?}"
+            "{entries} entries: premise: the slot read stays with the driver and the native layer still owes it: {proved:?}"
         );
         assert_eq!(
             volume.report().metadata_done,
             overdue.metadata_done,
-            "premise: no terminal applies"
+            "{entries} entries: premise: no terminal applies"
         );
-        assert!(
-            account(volume) == before,
-            "the expiry ends the open held and leaves the warm report, the failed count and the warm decision as they stood ahead of both overdue ticks: {:?}",
-            account(volume)
+        assert_eq!(
+            account(volume),
+            before,
+            "{entries} entries: the expiry ends the open held and leaves the warm report, the failed count and the warm decision as they stood ahead of both overdue ticks"
         );
         assert_eq!(
             custody(volume),
-            (vec![overdue.token], 1, 0, true),
-            "behind the expiry the command table, its admission open, holds the slot read's token as its one pending command and abandoned none"
+            (
+                vec![overdue.token],
+                1,
+                0,
+                crate::storage::device::Admission::Open
+            ),
+            "{entries} entries: behind the expiry the command table, its admission open, holds the slot read's token as its one pending command and abandoned none"
         );
         assert_eq!(
             (
@@ -3932,9 +3968,22 @@ fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_th
                 storage.is_closed()
             ),
             (MetadataOutcome::Bootstrapping, Readiness::Withheld, true),
-            "premise: the arrangement stamps its slot read at T0 and the spent poll gives it no later stamp, so a proved empty poll at the same clock reading ends the open held"
+            "{entries} entries: premise: the arrangement stamps its slot read at T0 and the spent poll gives it no later stamp, so a proved empty poll at the same clock reading ends the open held"
+        );
+        assert!(
+            !volume.is_lost(),
+            "{entries} entries: the expiry behind a healthy native poll leaves the volume with no device loss"
         );
     });
+}
+
+#[test]
+fn an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_the_sealed_attempt_opens_warm()
+ {
+    opens_warm_behind_a_spent_poll("0000:6a:00.2", WIDE);
+    opens_warm_behind_a_spent_poll("0000:6a:00.4", NARROW);
+    ends_held_behind_a_proved_empty_poll("0000:6a:00.3", WIDE);
+    ends_held_behind_a_proved_empty_poll("0000:6a:00.5", NARROW);
 }
 
 #[test]
@@ -3942,11 +3991,16 @@ fn an_overdue_bootstrap_read_the_native_layer_never_completes_ends_the_open_held
  {
     use crate::storage::{MetadataOutcome, Readiness};
     overdue_probe("0000:6a:00.1", |storage, volume, probe| {
+        assert!(
+            !volume.warm_decided(),
+            "premise: the cold bootstrap, which carries no warm source, records no warm decision"
+        );
         let before = account(volume);
         SCRIPT.with_borrow_mut(|script| script.spend.push_back(probe.cap));
         let spent = ticked(volume);
         assert_eq!(
             (
+                spent.native.0 > 0,
                 spent.native.1,
                 spent.delivered,
                 spent.stale,
@@ -3954,13 +4008,19 @@ fn an_overdue_bootstrap_read_the_native_layer_never_completes_ends_the_open_held
                 spent.flag
             ),
             (
+                true,
                 i32::try_from(spent.native.0.min(probe.cap)).unwrap(),
                 0,
                 0,
                 false,
                 false
             ),
-            "premise: the first native poll spends its effective budget, moves nothing and leaves the tick's flag false: {spent:?}"
+            "premise: the first native poll runs with a positive limit, spends its effective budget, moves nothing and leaves the tick's flag false: {spent:?}"
+        );
+        assert_eq!(
+            (spent.pick.staged, spent.pick.certified, spent.pick.accepted),
+            (0, 0, 1),
+            "premise: no terminal is staged and the probe read is outstanding behind the spent poll"
         );
         assert_eq!(
             (
@@ -3971,10 +4031,10 @@ fn an_overdue_bootstrap_read_the_native_layer_never_completes_ends_the_open_held
             (MetadataOutcome::Bootstrapping, Readiness::Loading, false),
             "premise: the overdue read stays loading behind the spent poll"
         );
-        assert!(
-            account(volume) == before,
-            "premise: the deferral leaves the warm report, the failed count and the warm decision as they stood: {:?}",
-            account(volume)
+        assert_eq!(
+            account(volume),
+            before,
+            "premise: the deferral leaves the warm report, the failed count and the warm decision as they stood"
         );
         SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
         let proved = ticked(volume);
@@ -4026,15 +4086,24 @@ fn an_overdue_bootstrap_read_the_native_layer_never_completes_ends_the_open_held
             probe.metadata_done,
             "no terminal was applied"
         );
-        assert!(
-            account(volume) == before,
-            "the expiry leaves the warm report, the failed count and the warm decision as they stood ahead of both overdue ticks: {:?}",
-            account(volume)
+        assert_eq!(
+            account(volume),
+            before,
+            "the expiry leaves the warm report, the failed count and the warm decision as they stood ahead of both overdue ticks"
         );
         assert_eq!(
             custody(volume),
-            (vec![probe.token], 1, 0, true),
+            (
+                vec![probe.token],
+                1,
+                0,
+                crate::storage::device::Admission::Open
+            ),
             "behind the expiry the command table, its admission open, holds the probe read's token as its one pending command and abandoned none"
+        );
+        assert!(
+            !volume.is_lost(),
+            "the expiry behind a healthy native poll leaves the volume with no device loss"
         );
     });
 }
