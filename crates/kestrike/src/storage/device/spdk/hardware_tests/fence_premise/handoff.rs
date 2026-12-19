@@ -33,7 +33,10 @@ pub(super) struct Handoff {
     pub(super) holders: Vec<u64>,
     /// The nonce of the issuer's run.
     pub(super) issuer: u64,
-    /// What the issuer read: `counted` or `apart`. A trial that read a landing or a failure has no word.
+    /// What the issuer read ahead of its closing scans: `counted`, where its fence completed, a Report confirmed
+    /// it, and the scans of its window found neither a landing nor a failure. An issuer writes nothing, so its
+    /// trial never reads `apart`, which the line's form takes all the same, and the word holds no witness of a
+    /// write: that is read from the holder's record. A trial that read a landing or a failure has no word.
     pub(super) read: Word,
 }
 

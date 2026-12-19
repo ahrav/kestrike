@@ -23,13 +23,16 @@ pub(super) enum Word {
     /// meeting's counts say what the writes in flight ended with: conflicts alone, a success with no abort, no
     /// end, or none in flight.
     Apart,
-    /// This host's word alone: on the side's own record it places a success ahead of the round that met the
-    /// fence, and a witness among the writes in flight at the meeting. In the other keys' form the witness is a
-    /// write that the fence aborted. In the restart's form it is a write that had no end when the controller's
-    /// disable met it, which shows no status of the fence. The word is needed for a counted trial and does not
-    /// make one. In the other keys' form, whether a stamped write of the trial completed ahead of the fence's
-    /// start is read over the holder's record and the fencing side's together. In the restart's form one
-    /// process holds the writes and the fence, so no second side's record stands to be read beside this one.
+    /// One side's word alone, by what that side recorded. For a side that wrote, it places a success ahead of
+    /// the round that met the fence, and a witness among the writes in flight at the meeting: in the other keys'
+    /// form a write that the fence aborted, and in the restart's form a write that had no end when the
+    /// controller's disable met it, which shows no status of the fence. For a side that sent the fence and wrote
+    /// nothing, the issuer of the other keys' form, it says that the fence completed, that a Report confirmed
+    /// it, and that the scans of the window found neither a landing nor a failure: it holds no witness of a
+    /// write, and it stands ahead of the closing scan, which can still turn it. The word is needed for a counted
+    /// trial and does not make one. In the other keys' form, whether a stamped write of the trial completed
+    /// ahead of the fence's start is read over the holder's record and the issuer's together. In the restart's
+    /// form one process holds the writes and the fence, and the trial's one record holds both.
     Counted,
 }
 

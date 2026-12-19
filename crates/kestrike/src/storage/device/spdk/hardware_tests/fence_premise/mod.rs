@@ -112,18 +112,27 @@
 //! hand on a trial that is not the last, the issuer fences no further trial, since the holder would start none:
 //! its record takes an `unadmitted` line with the trial it does not fence, it takes its closing scans, and its
 //! side ends at a status other than 0. Both sides' lines hold
-//! both clocks, so the time from the word's save to the holder's admission reads from the two records.
+//! both clocks. The word shows an order alone: the issuer's `handoff` line stands ahead of the holder's line
+//! that holds the word. No time between the two reads from the records: each side's monotonic clock counts
+//! from that side's own start, and a difference of the two realtime readings holds the hosts' clock offset,
+//! which no record bounds.
 //!
 //! The issuer starts first: it waits the window and a minute for the holder's pair to hold, and behind its
 //! first trial the margin of its word longer. The holder writes,
 //! and keeps every write in memory, until the fence meets it, the window and a minute pass, or its budget of
 //! 8,388,608 writes a trial is spent. A side writes its record's header ahead of its attach, and a reader
-//! tells three ends of a record apart. A header and an end line of zero counts, with a `RESULT` that counts
-//! nothing and a status other than 0, is a holder's or an issuer's bring-up that failed behind a proven stop
-//! or with nothing attached: the case's panic names the step that failed. A header alone under a process that
-//! has not ended is a park, with custody held: the hold's line stands on standard error where standard error
-//! took it. A record with no end line under a process that has ended is a side that ended with no proven
-//! stop, by the guard's abort, a signal or an unwind.
+//! reads a record's end beside the state of the side's process and its standard error: the record's shape
+//! alone names no cause. A header and an end line of zero counts, with a `RESULT` that counts nothing and a
+//! status other than 0, is a holder's or an issuer's bring-up that failed behind a proven stop or with nothing
+//! attached, where the record's file and the output took those lines: the case's panic names the step that
+//! failed. A header alone under a process that has not ended is a side in its bring-up or in its first trial,
+//! whose line is written at the trial's end, or a park with custody held: the hold's line on standard error
+//! tells the park where standard error took it. A record with no end line under a process that has ended is a
+//! side that ended with no proven stop, by the guard's abort, a signal or an unwind, or a side whose record's
+//! file refused a line. Such a side ends behind its proven stop and then says the refusal on standard error,
+//! where standard error takes it; where the refused line is the end of a failed bring-up, the case's panic
+//! names the failed step and nothing names the refusal. A record that is whole, with its end line and its
+//! `RESULT`, does not show the stop of the driver, since both are written ahead of it.
 //! A line that the record's file or the side's output refuses ends the side at a status other than 0 behind its
 //! proven stop. The record holds a latch for each of the two: the one that refused takes no line behind the
 //! refused one, and the other goes on, so the file holds the side's lines through its stop and its end behind a
