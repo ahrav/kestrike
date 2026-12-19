@@ -916,13 +916,6 @@ impl Unflipped {
             unwritten: true,
         }
     }
-
-    fn behind(error: ReconcileError) -> Self {
-        Self {
-            error,
-            unwritten: false,
-        }
-    }
 }
 
 /// The outcome of a flip of one tenure.
@@ -2413,7 +2406,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         if attempt != Some((witness.request, witness.attempt, created)) {
             return Err(Unflipped::ahead(ReconcileError::Conflict));
         }
-        self.flip_over(read, Some(witness))
+        let mut writing = false;
+        (self.flip_over(read, Some(witness), &mut writing)).map_err(|error| Unflipped {
+            error,
+            unwritten: !writing,
+        })
     }
 
     /// SINGLE-REACH-SUCCESSOR: the successor write commits only over a read that [`single_reach`] provisions, and the
@@ -2571,45 +2568,35 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     fn flip_read(&mut self, read: Read<ShardRecord>) -> Result<Flip, ReconcileError> {
         shared(read.value())?;
-        self.flip_over(read, None).map_err(|refused| refused.error)
+        self.flip_over(read, None, &mut false)
     }
 
-    /// The flip's reads and checks, each refusal ahead of every write, then its writes (`Self::flip_written`).
+    /// The flip's reads and checks, then its writes. `writing` turns true ahead of the first write, the spare
+    /// record's, so a refusal with `writing` false came ahead of every write of the flip.
     fn flip_over(
         &mut self,
         read: Read<ShardRecord>,
         witness: Option<&Displacement>,
-    ) -> Result<Flip, Unflipped> {
-        let after = flipped(read.value())
-            .map_err(StoreError::Flip)
-            .map_err(Unflipped::ahead)?;
-        let spare = (self.client.read::<VolumeRecord>(Key::Volume(after.active)))
-            .map_err(Unflipped::ahead)?;
-        if !unused(spare.value(), after.owner) {
-            return Err(Unflipped::ahead(ReconcileError::Conflict));
-        }
-        belongs(spare.value(), after.shard).map_err(Unflipped::ahead)?;
-        let active = (self
+        writing: &mut bool,
+    ) -> Result<Flip, ReconcileError> {
+        let after = flipped(read.value()).map_err(StoreError::Flip)?;
+        let spare = self
             .client
-            .read::<VolumeRecord>(Key::Volume(read.value().active)))
-        .map_err(Unflipped::ahead)?;
-        nameable(active.value(), after.shard).map_err(Unflipped::ahead)?;
+            .read::<VolumeRecord>(Key::Volume(after.active))?;
+        if !unused(spare.value(), after.owner) {
+            return Err(ReconcileError::Conflict);
+        }
+        belongs(spare.value(), after.shard)?;
+        let active = self
+            .client
+            .read::<VolumeRecord>(Key::Volume(read.value().active))?;
+        nameable(active.value(), after.shard)?;
         let entries = witness.map(|witness| witness.entries.as_slice());
         if entries.is_some_and(|entries| bound_entries(active.value()) != entries) {
-            return Err(Unflipped::ahead(ReconcileError::Conflict));
+            return Err(ReconcileError::Conflict);
         }
-        (self.flip_written(read, (after, spare, active), witness)).map_err(Unflipped::behind)
-    }
-
-    /// The flip's writes behind `flip_over`'s checks: the spare record's write first, so each refusal here can
-    /// follow a write.
-    fn flip_written(
-        &mut self,
-        read: Read<ShardRecord>,
-        (after, spare, active): (ShardRecord, Read<VolumeRecord>, Read<VolumeRecord>),
-        witness: Option<&Displacement>,
-    ) -> Result<Flip, ReconcileError> {
         let shard = Some(after.shard);
+        *writing = true;
         // ACTIVATION-FENCE: the write stores the spare's record as read, so it raises the version and names nothing.
         self.client.replace(&spare, spare.value().clone())?;
         if let Some(witness) = witness {
