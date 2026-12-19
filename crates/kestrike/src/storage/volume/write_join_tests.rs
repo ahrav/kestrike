@@ -331,11 +331,8 @@ fn a_device_held_buffer_at_zero_room_is_refused_table_full_ahead_of_the_hold_ass
         let (mut volume, _control) = attach(&storage, &arena, TICK);
         let room = volume.write_room() as usize;
         let sets = adjacent(&storage, &mut volume, &vec![2; room + 1]);
-        for index in 0..room {
-            assert_eq!(
-                last_unit(&mut volume, &arena, sets[index].1, index, 1),
-                Ok(())
-            );
+        for (index, (_, set)) in sets.iter().enumerate().take(room) {
+            assert_eq!(last_unit(&mut volume, &arena, *set, index, 1), Ok(()));
         }
         assert_eq!(
             volume.write_room(),
