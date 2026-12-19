@@ -322,7 +322,6 @@ impl<'t> Takeover<'t> {
     /// # Errors
     ///
     /// `boundary` returns `Err` if both tenures name one cell or neither tenure names `cell`.
-    #[cfg(test)]
     pub(crate) fn boundary(&self, cell: Cell<'_>) -> Result<Boundary<'t>, String> {
         if self.former.cell == self.successor.cell {
             return Err("the takeover names one cell as its former and its successor".to_owned());
