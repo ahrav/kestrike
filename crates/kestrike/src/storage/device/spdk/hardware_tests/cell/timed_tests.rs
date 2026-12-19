@@ -2059,10 +2059,15 @@ fn a_planted_busy_share_matches_the_thread_s_schedstat_less_its_idle_turns() {
     );
 
     let idle_ns = turns.idle * turn_ns;
-    let stated_ns = turns.busy_us * 1_000 + idle_ns + WORK_US * 1_000;
+    let busy_ns = turns.busy_us * 1_000 + WORK_US * 1_000;
     assert!(
-        stated_ns.abs_diff(ran_ns) <= ran_ns / 20,
-        "{turns:?} and {idle_ns} ns of idle turns against {ran_ns} ns on a processor"
+        busy_ns <= ran_ns,
+        "{turns:?} and the first start against {ran_ns} ns on a processor"
+    );
+    let rest_ns = ran_ns - busy_ns;
+    assert!(
+        (idle_ns / 2..=idle_ns * 2).contains(&rest_ns),
+        "{turns:?} leaves {rest_ns} ns of {ran_ns} ns on a processor beside {idle_ns} ns of idle turns"
     );
     let share_pct = turns.busy_us * 100_000 / ran_ns;
     assert!(
