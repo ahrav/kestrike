@@ -1988,3 +1988,37 @@ fn a_volume_record_read_through_the_table_reads_equal_bytes_until_a_write_change
     );
     assert_eq!(written.version().get(), 3);
 }
+
+#[test]
+fn a_create_behind_a_read_with_a_second_reply_reads_its_own_refusal() {
+    let count = Mutex::new(0);
+    let server = serve(move |_| {
+        let mut count = count.lock().unwrap();
+        *count += 1;
+        match *count {
+            1 => {
+                let absent = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+                Answer::Keep([absent.as_slice(), absent.as_slice()].concat())
+            }
+            _ => {
+                let body = format!("{{\"__type\":\"{CONDITION_FAILED}\"}}");
+                let head = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                Answer::Keep([head.into_bytes(), body.into_bytes()].concat())
+            }
+        }
+    });
+    let mut store = Dynamo(table_at(Https::plain(), &server.host(), DEADLINE));
+    let key = Key::Shard(Shard::new(7).unwrap());
+    assert_eq!(store.read(&key), Ok(None));
+    assert_eq!(
+        store.write(&key, &Write::Create(vec![1])),
+        Outcome::NotCommitted(Refusal::Condition)
+    );
+    assert_eq!(
+        (server.served.connections(), server.served.requests()),
+        (2, 2)
+    );
+}

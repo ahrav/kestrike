@@ -259,6 +259,44 @@ fn an_idle_connection_older_than_the_idle_age_is_replaced() {
     );
 }
 
+#[test]
+fn a_reply_written_behind_another_is_never_the_next_sends_reply() {
+    let framed = |body: &str| {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    };
+    let chunked =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n".to_vec();
+    let long = "x".repeat(1000);
+    let firsts = [
+        ("a short reply", framed("{}"), b"{}".to_vec()),
+        ("a chunked reply", chunked, b"{}".to_vec()),
+        ("a long body", framed(&long), long.into_bytes()),
+    ];
+    for (name, first, body) in firsts {
+        let unasked = framed("{\"unasked\":1}");
+        let own = framed("{\"own\":2}");
+        let count = AtomicUsize::new(0);
+        let server = serve(move |_| match count.fetch_add(1, Ordering::SeqCst) {
+            0 => Answer::Keep([first.clone(), unasked.clone()].concat()),
+            _ => Answer::Keep(own.clone()),
+        });
+        let wire = Https::plain();
+        let (outcome, _) = send_to(&wire, &server.host(), Duration::from_secs(1));
+        assert_eq!(outcome.unwrap().body, body, "{name}");
+        let (outcome, _) = send_to(&wire, &server.host(), Duration::from_secs(1));
+        assert_eq!(outcome.unwrap().body, b"{\"own\":2}", "{name}");
+        assert_eq!(
+            (server.served.connections(), server.served.requests()),
+            (2, 2),
+            "{name}"
+        );
+    }
+}
+
 const PROXY: &str = "KESTRIKE_AWS_PROXY";
 
 const PROXY_VARIABLES: [&str; 6] = [
