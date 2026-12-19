@@ -277,22 +277,25 @@ impl Leg {
 
 /// `snapshot` is each file under `tree` that is not named `.git`, keyed by its path below `tree`, with
 /// its content as text: each byte outside UTF-8 as the surrogate [`Text::from_os`] gives, and `\r\n`
-/// and `\r` read as `\n`. A link to a directory is no file and is not entered, and a directory that
-/// cannot be listed adds nothing.
+/// and `\r` read as `\n`. A link to a directory is no file and is not entered. A directory's entries
+/// are taken whole or not at all, so one that cannot be listed to its end adds nothing, and each is a
+/// directory where its entry says so: a directory that can be listed and not searched gives each
+/// directory in it as one, which then cannot be listed.
 fn snapshot(tree: &Path) -> Value {
     let (crlf, cr, lf) = (Text::from("\r\n"), Text::from("\r"), Text::from("\n"));
     let mut files = Object::new();
     let mut directories = vec![tree.to_path_buf()];
     while let Some(directory) = directories.pop() {
-        let Ok(entries) = fs::read_dir(&directory) else {
+        let listed = fs::read_dir(&directory).and_then(Iterator::collect::<io::Result<Vec<_>>>);
+        let Ok(entries) = listed else {
             continue;
         };
-        for path in entries.flatten().map(|entry| entry.path()) {
-            if path.is_dir() {
-                if !path.is_symlink() {
-                    directories.push(path);
-                }
-            } else if path.file_name() != Some(OsStr::new(".git")) {
+        for entry in entries {
+            let (path, kind) = (entry.path(), entry.file_type());
+            let linked = kind.as_ref().is_ok_and(fs::FileType::is_symlink) && path.is_dir();
+            if kind.is_ok_and(|kind| kind.is_dir()) {
+                directories.push(path);
+            } else if !linked && path.file_name() != Some(OsStr::new(".git")) {
                 let bytes =
                     fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
                 let content = Text::from_os(OsStr::from_bytes(&bytes));
@@ -872,14 +875,23 @@ fn a_planted_receipt_replaces_no_entry_that_stands() {
     }
 }
 
-/// The snapshot holds each file below the tree by its path and as text, `\r\n` and `\r` read as `\n`.
-/// It holds no file named `.git`, enters no link to a directory, and takes nothing from a directory it
-/// cannot list; a user who can list every directory, as root can, lists that one too.
+/// The snapshot holds each file below the tree by its path and as text, `\r\n` and `\r` read as `\n`
+/// and a byte outside UTF-8 as its surrogate, which is no replacement character. It holds no file
+/// named `.git`, enters no link to a directory, and takes nothing from a directory it cannot list,
+/// which a directory inside one that can be listed and not searched is; a user who can list every
+/// directory, as root can, lists those too.
 #[test]
 fn a_snapshot_reads_each_file_as_text_and_enters_no_linked_or_unlistable_directory() {
     let fx = Fixture::new();
     let tree = fx.root.join("tree");
-    for directory in [&tree, &tree.join("sub"), &tree.join("sealed")] {
+    let below = tree.join("closed/below");
+    for directory in [
+        &tree,
+        &tree.join("sub"),
+        &tree.join("sealed"),
+        &tree.join("closed"),
+        &below,
+    ] {
         private_dir(directory);
     }
     for (path, content) in [
@@ -887,20 +899,36 @@ fn a_snapshot_reads_each_file_as_text_and_enters_no_linked_or_unlistable_directo
         (".git", "gitdir: elsewhere\n"),
         ("sub/inner.rs", "inner\n"),
         ("sealed/hidden.rs", "hidden\n"),
+        ("closed/below/deep.rs", "deep\n"),
     ] {
         write(&tree.join(path), content);
     }
+    write(&tree.join("raw.txt"), b"a\xffb\n");
     std::os::unix::fs::symlink(tree.join("sub"), tree.join("linked")).expect("the link is made");
     chmod(&tree.join("sealed"), 0o000);
-    let mut expected = vec![("returns.txt", "a\nb\nc\n"), ("sub/inner.rs", "inner\n")];
+    chmod(&tree.join("closed"), 0o400);
+    let mut expected = vec![
+        ("raw.txt", "a\u{fffd}b\n"),
+        ("returns.txt", "a\nb\nc\n"),
+        ("sub/inner.rs", "inner\n"),
+    ];
     if fs::read_dir(tree.join("sealed")).is_ok() {
         expected.push(("sealed/hidden.rs", "hidden\n"));
+    }
+    if fs::read_dir(&below).is_ok() {
+        expected.push(("closed/below/deep.rs", "deep\n"));
     }
     let expected: BTreeMap<String, String> = expected
         .into_iter()
         .map(|(path, content)| (path.to_owned(), content.to_owned()))
         .collect();
-    assert_eq!(members(&snapshot(&tree)), expected);
+    let taken = snapshot(&tree);
+    assert_eq!(members(&taken), expected);
+    let Value::Object(files) = &taken else {
+        panic!("a snapshot is an object: {taken:?}");
+    };
+    let raw = Value::String(Text::from_os(OsStr::from_bytes(b"a\xffb\n")));
+    assert_eq!(files.get("raw.txt"), Some(&raw), "{taken:?}");
 }
 
 const STUB_STARTS: &str = "RED_GREEN_STUB_STARTS";
