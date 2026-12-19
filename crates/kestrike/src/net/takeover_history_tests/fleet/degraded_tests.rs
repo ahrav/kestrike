@@ -4640,24 +4640,23 @@ fn excused(report: &Report, edit: impl FnOnce(&mut Report)) -> (Option<Verdict>,
     (oracles::degraded(&report), report.judged().settles)
 }
 
-/// An unserved shard's `VolumeImpaired` excuses it only while the impairment is in force when the run ends. Round 7
-/// of the drawn cycles on root 4 impairs s14's volume for [`hosts::IMPAIRED_ROUNDS`] rounds, and later rounds lose
-/// hosts that hold it. Under `BlockerKept` at s14 the loop's rows name `VolumeImpaired` for s14 from the impairment
-/// to the end of the run, past the heal the volume log records, and its plans hold no step of s14. The run ends with
-/// s14 alone unserved, under the blocker its log entered last. The recovery judgment, F5 and the run's credit each
-/// fail by the rule's text at s14, and every other named verdict passes. The script's own rounds state the heal
-/// apart from the volume log: the impairment fired at its drawn round and its episode heals. With the heal taken
-/// out of the volume log alone, a span the injector left open, the report still fails both judgments at s14. With
-/// the report's end round also moved to the round before the heal fell due, F5 fails the same: no round a report
-/// states as its end is read.
 #[test]
-fn a_loop_that_names_volume_impaired_past_the_heal_leaves_its_unserved_shard_unexcused() {
+fn a_loop_that_names_volume_impaired_past_the_heal_withholds_the_fence_s_mark_so_the_owner_returns_to_serve_and_an_unserved_copy_is_unexcused()
+ {
     use super::cycles::{FIRST_ROUND, Kind, SPAN_ROUNDS};
+    use super::degraded::Kind as Planned;
     let unexcused = "a shard ended unserved under a volume blocker whose fault was not in force at the run's end";
     assert_eq!(unexcused, oracles::UNEXCUSED);
     const CELL: u32 = 13;
     const SHARD: u32 = CELL + 1;
+    let withheld = "round 7 of the drawn cycles on root 4 impairs s14's volume and a later round loses s14's owner; \
+                    under BlockerKept at s14 the loop's rows name VolumeImpaired for s14 past the heal and its plans \
+                    hold no step of s14, the fence's End, Detach and mark of the lost owner among them, so the \
+                    standby's takeover periods end Stopped with no device command while they wait on the mark, \
+                    past the round the unplanted run's takeover commits behind its mark; the owner's host returns, \
+                    its restart bumps the record and serves s14, and s14 ends served under the kept blocker";
     let report = planted(volume_cycles(4), Plant::BlockerKept, CELL);
+    let fenced = run_shared(&volume_cycles(4)).expect("a run inside the limits");
     assert_eq!(
         report.cycles.kinds[6],
         (Kind::VolumeImpair, u64::from(CELL))
@@ -4674,22 +4673,114 @@ fn a_loop_that_names_volume_impaired_past_the_heal_leaves_its_unserved_shard_une
     assert_eq!(*last, (SHARD, Blocker::VolumeImpaired, fired, None));
     let entered = super::volume_tests::entered(&report, SHARD);
     assert_eq!(entered.last(), Some(&Blocker::VolumeImpaired));
-    assert_eq!(unserved(&report), [(SHARD, Some(Blocker::VolumeImpaired))]);
-
-    let lapsed = Verdict::Fail(unexcused, format!("shard {SHARD} VolumeImpaired"));
-    assert_eq!(oracles::degraded(&report), Some(lapsed.clone()));
-    assert_eq!(report.verdicts.settles, lapsed);
-    assert_eq!(hosts::expected(&report), lapsed);
-    assert_eq!(report.credit(), lapsed);
+    let history = |report: &Report| -> Vec<(u64, u32, Option<u64>)> {
+        let (_, versions) = (report.evidence.histories.iter())
+            .find(|(of, _)| of.get() == SHARD)
+            .expect("s14's history");
+        (versions.iter())
+            .map(|v| (v.owner.get(), v.attempts, v.standby.map(|host| host.get())))
+            .collect()
+    };
+    let versions = history(&report);
+    let (owner, booted, Some(standby)) = versions[1] else {
+        panic!("{withheld}: s14's boot bump names its standby: {versions:?}");
+    };
+    let fence = |report: &Report| -> Vec<(Planned, u64)> {
+        (report.recon.outcomes.iter())
+            .filter(|row| row.advanced())
+            .filter_map(|row| {
+                let (kind, shard) = row.planned();
+                let fence = matches!(
+                    kind,
+                    Planned::End | Planned::Detach | Planned::ReleaseAttach
+                );
+                (fence && shard == SHARD).then_some((kind, row.round))
+            })
+            .collect()
+    };
+    let attempts = |report: &Report| -> Vec<(Option<String>, bool, u64)> {
+        (report.hosts.takeovers.iter())
+            .filter(|attempt| (attempt.shard, attempt.host) == (SHARD, standby))
+            .map(|attempt| {
+                (
+                    attempt.refused.clone(),
+                    attempt.commands.is_empty(),
+                    attempt.round,
+                )
+            })
+            .collect()
+    };
+    let unplanted = fence(&fenced);
+    let [
+        (Planned::End, ended),
+        (Planned::Detach, detached),
+        (Planned::ReleaseAttach, marked),
+        ..,
+    ] = unplanted[..]
+    else {
+        panic!("{withheld}: the unplanted loop's fence of s14: {unplanted:?}");
+    };
+    let acquired = attempts(&fenced);
+    let taken = (acquired.iter())
+        .find(|(refused, ..)| refused.is_none())
+        .map(|&(.., round)| round)
+        .expect("the unplanted run's takeover of s14");
+    assert!(
+        ended < detached && detached < marked && marked < taken,
+        "{withheld}: End at {ended}, Detach at {detached}, mark at {marked}, takeover at {taken}"
+    );
+    assert_eq!(fence(&report), [], "{withheld}");
+    let waited = attempts(&report);
+    let stopped = Some("Stopped".to_owned());
+    assert!(
+        !waited.is_empty()
+            && (waited.iter()).all(|(refused, idle, _)| *refused == stopped && *idle)
+            && (waited.iter()).any(|&(.., round)| round >= taken),
+        "{withheld}: {waited:?} against the unplanted takeover at {taken}"
+    );
+    assert!(
+        (versions.iter()).all(|&(of, ..)| of == owner)
+            && versions.last().map(|v| v.1) == Some(booted + 1),
+        "{withheld}: {versions:?}"
+    );
+    let served = report.shards[CELL as usize].recoveries.last();
+    let served = served.expect("s14's recoveries");
+    assert!(
+        served.host.get() == owner
+            && served.after_crash
+            && served
+                .sweep
+                .is_some_and(|(of, swept)| of > 0 && of == swept),
+        "{withheld}: {served:?}"
+    );
+    assert_eq!(unserved(&report), [], "{withheld}");
+    let settled = (report.evidence.settled.iter()).find(|settled| settled.shard.get() == SHARD);
+    let settled = *settled.expect("s14's settle state");
+    assert_eq!(
+        (settled.served, settled.blocker),
+        (true, Some(Blocker::VolumeImpaired)),
+        "{withheld}"
+    );
+    assert_eq!(oracles::degraded(&report), None);
     for (name, verdict) in report.verdicts.named() {
-        if name != "settle or blocker" {
-            assert_eq!(*verdict, Verdict::Pass, "{name}");
-        }
+        assert_eq!(*verdict, Verdict::Pass, "{name}");
     }
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    assert_eq!(report.credit(), Verdict::Unrun(super::HOSTILE));
     assert_eq!(report.end_faults(), oracles::EndFaults::default());
-    let unhealed = excused(&report, |r| r.volumes.impaired[0].2 = None);
+    let mut unserved_copy = report.clone();
+    let copied = (unserved_copy.evidence.settled.iter_mut()).find(|of| of.shard.get() == SHARD);
+    copied.expect("s14's settle state").served = false;
+    assert_eq!(
+        unserved(&unserved_copy),
+        [(SHARD, Some(Blocker::VolumeImpaired))]
+    );
+    let lapsed = Verdict::Fail(unexcused, format!("shard {SHARD} VolumeImpaired"));
+    let judged = excused(&unserved_copy, |_| ());
+    assert_eq!(judged, (Some(lapsed.clone()), lapsed.clone()));
+    let unhealed = excused(&unserved_copy, |r| r.volumes.impaired[0].2 = None);
     assert_eq!(unhealed, (Some(lapsed.clone()), lapsed.clone()));
-    let (_, early) = excused(&report, |r| {
+    let (_, early) = excused(&unserved_copy, |r| {
         r.volumes.impaired[0].2 = None;
         r.degraded.end = fired + hosts::IMPAIRED_ROUNDS - 1;
     });
