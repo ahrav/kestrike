@@ -203,7 +203,6 @@ pub(crate) struct Live(());
 
 #[cfg(test)]
 impl Live {
-    #[cfg(test)]
     pub(crate) fn enter() -> Self {
         observed(Edge::Start);
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
@@ -213,7 +212,6 @@ impl Live {
 
 #[cfg(test)]
 impl Drop for Live {
-    #[cfg(test)]
     fn drop(&mut self) {
         observed(Edge::End);
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
@@ -412,7 +410,6 @@ pub(crate) struct ReplayScratch(PathBuf);
 
 #[cfg(test)]
 impl ReplayScratch {
-    #[cfg(test)]
     pub(crate) fn create(base: &Path, name: &str) -> Self {
         Self(crate::scratch::own_dir(
             base,
@@ -421,12 +418,10 @@ impl ReplayScratch {
         ))
     }
 
-    #[cfg(test)]
     pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 
-    #[cfg(test)]
     pub(crate) fn tool(name: &str, tool: &str, args: &[&str]) -> Self {
         let scratch = Self::create(&temp_base(), name);
         let status = status_quiet(&mut replay_tool(tool, args, scratch.path())).unwrap();
@@ -434,7 +429,6 @@ impl ReplayScratch {
         scratch
     }
 
-    #[cfg(test)]
     pub(crate) fn trace(&self, name: &str) -> String {
         fs::read_to_string(self.path().join(format!("{name}.itf.json"))).unwrap()
     }
@@ -539,14 +533,12 @@ impl Fixture {
     /// An instance with the volume's controller `nvme1` at [`BDF`] on `nvme`,
     /// one namespace of `sector`-byte sectors, beside the boot volume `nvme0`,
     /// `vfio-pci` loaded and VFIO in no-IOMMU mode.
-    #[cfg(test)]
     pub(super) fn new(sector: u32) -> Self {
         Self::under(&temp_base(), sector)
     }
 
     /// [`new`](Self::new) with the fixture's tree under `base`, for a test
     /// whose premise depends on the filesystem that holds the tree.
-    #[cfg(test)]
     pub(super) fn under(base: &Path, sector: u32) -> Self {
         let root = crate::scratch::own_dir(base, "bind-fixture", 0o700);
         let host = host_at(&root);
@@ -626,7 +618,6 @@ impl Fixture {
     }
 
     /// Adds `line` to the neighbor entries of `netdev`, as `ip neigh` prints them.
-    #[cfg(test)]
     pub(super) fn neighbor(&self, netdev: &str, line: &str) {
         let path = self.root.join("neigh").join(netdev);
         let table = fs::read_to_string(&path).unwrap_or_default();
@@ -637,7 +628,6 @@ impl Fixture {
     /// A network device `name` of function `bdf` on `ena` with an ENA PCI
     /// ID, MAC `mac` and interface flags `flags`. Its interface index is the
     /// function's PCI device number, so `0000:00:06.0` is `if6`.
-    #[cfg(test)]
     pub(super) fn netdev(&self, name: &str, bdf: &str, mac: &str, flags: u32) {
         let slot = bdf
             .rsplit(':')
@@ -671,7 +661,6 @@ impl Fixture {
     }
 
     /// Adds `name` to `proc/net/dev`, the kernel's listing of devices by their current names.
-    #[cfg(test)]
     pub(super) fn live_netdev(&self, name: &str) {
         let path = self.host.proc.join("thread-self/net/dev");
         let listing = fs::read_to_string(&path).unwrap_or_else(|_| NET_DEV_HEADER.to_owned());
@@ -679,7 +668,6 @@ impl Fixture {
     }
 
     /// The manifest approving the kernel and module of the fixture host `host`.
-    #[cfg(test)]
     pub(super) fn manifest_of(host: &Host) -> WcManifest {
         let digest = |relative: &str| sha256(&fs::read(host.root.join(relative)).unwrap());
         WcManifest {
@@ -696,7 +684,6 @@ impl Fixture {
     }
 
     /// Places `bdf` alone in IOMMU group [`group_of`]`(bdf)`, linked as sysfs links it.
-    #[cfg(test)]
     pub(super) fn group(&self, bdf: &str) {
         let group = self
             .host
@@ -707,7 +694,6 @@ impl Fixture {
         symlink(&group, self.host.pci(bdf).join("iommu_group")).unwrap();
     }
 
-    #[cfg(test)]
     pub(super) fn file(&self, relative: &str, text: &str) {
         let path = self.root.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -717,7 +703,6 @@ impl Fixture {
     /// `mounts` accepts the same table format as [`mountinfo`] and writes
     /// the records to the fixture's `proc/thread-self/mountinfo` with `/` as each
     /// mount root.
-    #[cfg(test)]
     pub(super) fn mounts(&self, table: &str) {
         self.rooted_mounts(&[(table, "/")]);
     }
@@ -725,7 +710,6 @@ impl Fixture {
     /// `rooted_mounts` writes the fixture's `proc/thread-self/mountinfo` from
     /// `parts` in their order, each table's lines as records whose root is
     /// the part's root.
-    #[cfg(test)]
     pub(super) fn rooted_mounts(&self, parts: &[(&str, &str)]) {
         let mut records = String::new();
         for &(table, root) in parts {
@@ -734,7 +718,6 @@ impl Fixture {
         self.table(&records);
     }
 
-    #[cfg(test)]
     pub(super) fn root_mount(&self, id: Option<u64>) {
         let path = self.host.proc.join(super::identity::PLANTED_ROOT);
         match id {
@@ -747,7 +730,6 @@ impl Fixture {
     /// Each `.mount-id` models the configfs mount visible to path lookup: a
     /// configfs record shadows its configfs ancestors at the same mount
     /// point; among the rest, the last record is the visible one.
-    #[cfg(test)]
     pub(super) fn table(&self, records: &str) {
         use super::identity::{beneath_root, unescaped};
         self.file("proc/thread-self/mountinfo", records);
@@ -788,7 +770,6 @@ impl Fixture {
     /// `backing`: its `backing_file` names `backing`, and its node is a hard
     /// link of that file, which stands in for the kernel's record of the
     /// backing file.
-    #[cfg(test)]
     pub(super) fn loop_device(&self, name: &str, backing: &str) {
         self.file(
             &format!("sys/block/{name}/loop/backing_file"),
@@ -802,7 +783,6 @@ impl Fixture {
     }
 
     /// An NVMe controller with its node, one namespace `<name>n1` and its PCI device on `nvme`.
-    #[cfg(test)]
     pub(super) fn controller(&self, name: &str, bdf: &str, serial: &str, sector: u32) {
         let pci = self.host.pci(bdf);
         self.file(&format!("sys/bus/pci/devices/{bdf}/vendor"), "0x1d0f\n");
@@ -852,7 +832,6 @@ impl Fixture {
     /// Plants the filesystem device of regular file `node` as the sysfs
     /// device number of block device `name`, the identity the fixture host's
     /// claim compares a regular-file node against.
-    #[cfg(test)]
     fn number(&self, name: &str, node: &Path) {
         let device = fs::metadata(node).unwrap().dev();
         self.file(
@@ -861,7 +840,6 @@ impl Fixture {
         );
     }
 
-    #[cfg(test)]
     pub(super) fn partition(&self, namespace: &str, partition: &str) {
         fs::create_dir_all(
             self.host
@@ -878,14 +856,12 @@ impl Fixture {
     /// A VFIO group file the kernel refuses to open, as it does while a
     /// process holds the group or one of its devices; a directory stands in,
     /// which [`FakeKernel::open_group`] refuses with `EBUSY`.
-    #[cfg(test)]
     pub(super) fn hold(&self, group_file: &Path) {
         let _ = fs::remove_file(group_file);
         fs::create_dir_all(group_file).unwrap();
     }
 
     /// Ends [`hold`](Self::hold): the group file is the group's character device again.
-    #[cfg(test)]
     pub(super) fn unhold(&self, group_file: &Path) {
         fs::remove_dir(group_file).unwrap();
         symlink(GROUP_NODE, group_file).unwrap();
@@ -894,7 +870,6 @@ impl Fixture {
     /// A process `pid` whose leader shows a start tick, so a listing of the
     /// process table can tell it from another process under its ID. A
     /// leader with no start recorded yet gets start tick 0.
-    #[cfg(test)]
     pub(super) fn process(&self, pid: u32) {
         if fs::symlink_metadata(self.root.join(format!("proc/{pid}/task/{pid}/stat"))).is_err() {
             self.thread_started(pid, pid, 0);
@@ -902,7 +877,6 @@ impl Fixture {
     }
 
     /// A process `pid` holding a descriptor open on `target`.
-    #[cfg(test)]
     pub(super) fn open(&self, pid: u32, target: &Path) {
         self.process(pid);
         Self::hold_in(&self.root.join(format!("proc/{pid}/fd")), target);
@@ -912,7 +886,6 @@ impl Fixture {
     /// its own table, as after `unshare(CLONE_FILES)`. The process's `task`
     /// directory lists its leader too, as procfs does. A thread with no start
     /// recorded yet gets start tick 0.
-    #[cfg(test)]
     pub(super) fn open_on_thread(&self, pid: u32, tid: u32, target: &Path) {
         self.process(pid);
         fs::create_dir_all(self.root.join(format!("proc/{pid}/task/{pid}/fd"))).unwrap();
@@ -924,7 +897,6 @@ impl Fixture {
 
     /// Records that thread `tid` of process `pid` started `ticks` clock ticks
     /// after boot, in the thread's procfs `stat` entry.
-    #[cfg(test)]
     pub(super) fn thread_started(&self, pid: u32, tid: u32, ticks: u64) {
         let fields = " 0".repeat(18);
         self.file(
@@ -934,7 +906,6 @@ impl Fixture {
     }
 
     /// Adds a descriptor open on `target`, created empty when absent, to the table at `fd`.
-    #[cfg(test)]
     fn hold_in(fd: &Path, target: &Path) {
         if fs::symlink_metadata(target).is_err() {
             fs::create_dir_all(target.parent().unwrap()).unwrap();
@@ -948,23 +919,19 @@ impl Fixture {
     /// Leaves [`LIVE`], so a test that holds this fixture can spawn a child
     /// process: the fixture holds files alone, and the test opens no lock
     /// while it spawns.
-    #[cfg(test)]
     pub(super) fn unlisted(mut self) -> Self {
         self.live = None;
         self
     }
 
-    #[cfg(test)]
     pub(super) fn state_dir(&self) -> PathBuf {
         self.root.join("run")
     }
 
-    #[cfg(test)]
     pub(super) fn device_locks(&self) -> PathBuf {
         self.host.under_root(Path::new(DEVICE_LOCKS))
     }
 
-    #[cfg(test)]
     pub(super) fn lock_device(&self, bdf: &str) -> DeviceLock {
         DeviceLock::acquire(&self.device_locks(), bdf).unwrap()
     }
@@ -1002,7 +969,6 @@ impl StandInOverflow {
     /// # Panics
     ///
     /// When another guard of the calling thread lives.
-    #[cfg(test)]
     pub(crate) fn reading(path: &Path) -> Self {
         super::lock::STAND_IN_OVERFLOW.with_borrow_mut(|standing| {
             assert!(
@@ -1023,7 +989,6 @@ impl StandInOverflow {
     /// # Panics
     ///
     /// When another guard of the calling thread lives, or when the file's creation or write fails.
-    #[cfg(test)]
     pub(crate) fn holding(dir: &Path, text: &str) -> Self {
         use std::io::Write;
         let path = dir.join("overflowuid");
@@ -1042,7 +1007,6 @@ impl StandInOverflow {
 
 #[cfg(test)]
 impl Drop for StandInOverflow {
-    #[cfg(test)]
     fn drop(&mut self) {
         drop(super::lock::STAND_IN_OVERFLOW.try_with(|standing| standing.replace(None)));
         if let Some(made) = &self.made {
@@ -1056,7 +1020,6 @@ impl Drop for StandInOverflow {
 
 #[cfg(test)]
 impl Drop for Fixture {
-    #[cfg(test)]
     fn drop(&mut self) {
         use std::io::Write;
         if std::thread::panicking()
@@ -1325,7 +1288,6 @@ pub(super) struct Journal {
 
 #[cfg(test)]
 impl Journal {
-    #[cfg(test)]
     fn append(&mut self, entry: &str) {
         use std::io::Write;
         self.log.write_all(format!("{entry}\n").as_bytes()).unwrap();
@@ -1366,7 +1328,6 @@ impl FakeKernel {
             .collect()
     }
 
-    #[cfg(test)]
     pub(super) fn new(host: &Host) -> Self {
         let outputs = HashMap::from([
             (
@@ -1686,7 +1647,6 @@ impl Kernel for FakeKernel {
 
     /// `-batch -` runs each input line as its own command line, after the
     /// other options, and stops at the first that fails.
-    #[cfg(test)]
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
         let (options, commands): (&[&str], Vec<&str>) = match args {
             [options @ .., "-batch", "-"] => (options, input.lines().collect()),
@@ -1743,7 +1703,6 @@ impl Kernel for FakeKernel {
         Ok(stdout)
     }
 
-    #[cfg(test)]
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
         let file = path.file_name().unwrap().to_str().unwrap();
         // A `driver_override` path names its device in its parent directory;
@@ -1770,7 +1729,6 @@ impl Kernel for FakeKernel {
 #[cfg(test)]
 impl FakeKernel {
     /// The kernel's handling of one driver write.
-    #[cfg(test)]
     fn apply(&self, path: &Path, value: &str) -> io::Result<()> {
         let relative = path
             .strip_prefix(&self.host.sys)
@@ -1922,7 +1880,6 @@ pub(super) struct FakeMetadata(pub(super) Mutex<HashMap<String, String>>);
 
 #[cfg(test)]
 impl FakeMetadata {
-    #[cfg(test)]
     pub(super) fn new() -> Self {
         let base = "network/interfaces/macs/";
         let mut paths =
