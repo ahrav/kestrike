@@ -1792,11 +1792,12 @@ fn the_walk_names_a_member_that_another_account_owns() {
 /// procfs, whatever process that procfs numbers as its own, which the case takes from readings
 /// of its own that call nothing of the helper, and the file opens beneath it as a regular file
 /// on that procfs, `root_id` is that file's owner; where the case's readings find no such root
-/// or no such file, `root_id` is 0. That last assertion has two limits. The case reads the file
-/// by its names beneath the root it holds, each with no link followed, a lookup of its own
-/// beside the helper's, so the two can read different files where a name changes between them.
-/// And where the file belongs to the id 0, as on a host outside a user namespace, a `root_id`
-/// that returned a constant 0 would pass it.
+/// or no such file, `root_id` is 0. The case takes the owner from its own descriptor and closes
+/// that descriptor ahead of its call of `root_id`. That last assertion has two limits. The case
+/// reads the file by its names beneath the root it holds, each with no link followed, a lookup
+/// of its own beside the helper's, so the two can read different files where a name changes
+/// between them. And where the file belongs to the id 0, as on a host outside a user namespace,
+/// a `root_id` that returned a constant 0 would pass it.
 #[test]
 fn the_further_root_id_is_the_owner_of_a_file_on_a_procfs_and_of_no_other() {
     let scratch = Scratch::new("paths-root-id");
@@ -1829,7 +1830,8 @@ fn the_further_root_id_is_the_owner_of_a_file_on_a_procfs_and_of_no_other() {
             "the kernel's file reads as one on a procfs"
         );
     }
-    assert_eq!(root_id(), kernel.map_or(0, |(_, status)| status.uid()));
+    let owner = kernel.map_or(0, |(_, status)| status.uid());
+    assert_eq!(root_id(), owner);
 }
 
 /// `beneath` opens `names` one by one beneath the held directory `root`, each for reading with
