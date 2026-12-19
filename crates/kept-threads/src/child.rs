@@ -22,7 +22,8 @@
 //! through `/proc/self/exe`. Each wait goes through that descriptor with
 //! `waitid`, and `signal` sends each `SIGKILL` through it with
 //! `pidfd_send_signal`, so a `SIGKILL` to a child the kernel has released
-//! fails with `ESRCH`. The launch takes ownership of that descriptor once
+//! fails with `ESRCH`. [`ExactChild::terminate`] sends a `SIGTERM` the same
+//! way, for a case whose child takes that signal. The launch takes ownership of that descriptor once
 //! a wait on the descriptor has found a process and the launch has read
 //! the child's thread ID from the report pipe. A launch that
 //! reads the complete thread ID within 60 seconds confirms the child: the
@@ -471,6 +472,23 @@ impl ExactChild {
     /// The child's process ID.
     pub fn id(&self) -> u32 {
         self.pid
+    }
+
+    /// Sends `SIGTERM` to the child through its process descriptor, for a
+    /// case whose child takes the signal. The descriptor names the child
+    /// whatever its process ID names by then. A settled supervisor makes no
+    /// call: its child is reaped or stands in [`UNREAPED`].
+    ///
+    /// # Errors
+    ///
+    /// `ESRCH` for a settled supervisor, and otherwise the
+    /// `pidfd_send_signal` error, `ESRCH` once the kernel has released the
+    /// child.
+    pub fn terminate(&self) -> io::Result<()> {
+        match &self.started {
+            Some(launched) if !self.settled => launched.terminate(),
+            _ => Err(io::Error::from_raw_os_error(libc::ESRCH)),
+        }
     }
 
     fn child(&mut self) -> &mut Launched {

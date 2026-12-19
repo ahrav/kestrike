@@ -730,11 +730,12 @@ fn guarded_stop() {
 /// guard holds the signal: a second install is refused while the first lives, ahead of the signal with the
 /// flag left unset and behind it with the request left set, and admitted behind its drop, where it clears
 /// the flag ([`guarded_stop`]). The guard lives in a child process of the case alone, so the test runner
-/// keeps its own action for SIGTERM. The case itself owns the sender: it starts the `kill` command only
-/// behind the child's report that its guard stands, on the ID of its own child, which names no other process
-/// while that child is unreaped, and it kills and reaps the sender at the deadline, ahead of the child's
-/// reaping ([`sent`]). The sender's streams are the null device, so nothing it prints enters the supervisor's
-/// transcript. The case holds [`sent`] to both rules first: a sender finds its three streams at the null
+/// keeps its own action for SIGTERM. The case sends the signal only behind the child's report that its guard
+/// stands, and through the process descriptor its supervisor holds for that child
+/// ([`ExactChild::terminate`]): the descriptor names that child whatever its process ID names by then, and a
+/// supervisor whose first wait reaped the child sends nothing, so the case fails on that refusal and signals
+/// no other process. The case holds [`sent`], through which the fixture's rules start a program, to both of
+/// its rules first: a sender finds its three streams at the null
 /// device, and one that runs past its deadline is killed and reaped there.
 #[test]
 fn the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal() {
@@ -775,14 +776,13 @@ fn the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal
     let mut guarded = ExactChild::spawn(STOP_CASE, &[])
         .unwrap_or_else(|error| panic!("spawn {STOP_CASE}: {error}"));
     let armed = std::iter::from_fn(|| guarded.next_report(deadline)).any(|report| report == ARMED);
-    let target = guarded.id().to_string();
-    let delivered = armed.then(|| sent("kill", &["-TERM", &target], deadline));
+    let delivered = armed.then(|| guarded.terminate().map_err(|error| error.to_string()));
     let outcome = guarded.finish(deadline);
     assert!(armed, "the child's guard never stood: {outcome:?}");
     assert_eq!(
-        delivered.map(|sent| sent.map(|status| status.success())),
-        Some(Ok(true)),
-        "the kill command delivers the signal"
+        delivered,
+        Some(Ok(())),
+        "the signal goes to the child through its process descriptor"
     );
     assert!(
         child::credited(STOP_CASE, &outcome),
