@@ -650,7 +650,13 @@ fn two_reconcilers_statuses_stand_apart_in_the_cap_warning_and_the_hold_count() 
 /// with reconciler 1 ticking alone. It is also above the round in which the last recovery's sweep of that run ends:
 /// a sweep's turns run inside one pass of the host loop, which reads its horizon once a pass, so the stall comes in
 /// the first round past this bound. In that run the last sweep ends at round 224.
-const ALONE_HORIZON: u64 = 240;
+const ALONE_HORIZON: u64 = 200 + FENCE_ROUNDS;
+
+/// The fence's bound in rounds on the fleet loop's clock: two detach settles (`detach_settle_us`, the settle floor
+/// plus one round) and one tick.
+const FENCE_ROUNDS: u64 = 2 * (reconcile::SETTLE_FLOOR_US + super::super::ROUND_US)
+    / super::super::ROUND_US
+    + reconcile::TICK_ROUNDS;
 
 /// `config` on two reconcilers of its zone with reconciler 0 down from the hosts' start, so that every tick of the
 /// run is reconciler 1's. The settle phase waits for every reconciler to run, so the run never settles: it stops
