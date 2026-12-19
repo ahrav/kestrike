@@ -161,9 +161,19 @@ const APART: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_APART";
 const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
-const REGISTRY_SHA256: &str = "5a9d9ac9e052b04d3485fb4f094beb7d37428fee8c76b5764ed370e8903d5716";
-const AGAIN_PROGRAM: &str = include_str!("tenure_fixtures_program_recorded.json");
-const AGAIN_PROGRAM_PATH: &str = "quint/tenure_fixtures.py";
+const REGISTRY_SHA256: &str = "a3e7c984446ab385b5a159cf2774a1b8c161417423680f0e97f090e400d0a15f";
+const AGAIN_PROGRAMS: [(&str, &str, &str); 2] = [
+    (
+        "quint/tenure_check.py",
+        "crates/kestrike-tools/tests/tenure_check_program_recorded.json",
+        include_str!("tenure_check_program_recorded.json"),
+    ),
+    (
+        "quint/tenure_fixtures.py",
+        "crates/kestrike-tools/tests/tenure_fixtures_program_recorded.json",
+        include_str!("tenure_fixtures_program_recorded.json"),
+    ),
+];
 /// `LOSS_MODEL` is the loss model's path and the blob it held in the tree the rows were recorded
 /// from, where it stood beside the paths of `over`.
 const LOSS_MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb0665177218468ee5906710bfe");
@@ -544,11 +554,10 @@ fn invocation(
          crates/kestrike-tools/src/quint_check/watermark_check_recorded.json, each with a line \
          feed behind it. Then `git restore --source {second} --worktree -- {restored}` for the \
          paths of again.paths outside again.changed, `git add --intent-to-add -- {added}` for the \
-         paths of again.added, and the text of the blob again.blobs names for {program} written \
-         at that path from the lines of \
-         crates/kestrike-tools/tests/tenure_fixtures_program_recorded.json, each with a line feed \
-         behind it. Then the loss family's files, which the head's note states: {model} and each \
-         of the {count} traces of {traces} written as the commit that holds these rows holds \
+         paths of again.added, for each path of again.changed the text of the blob again.blobs \
+         names written at that path from the lines of its document, each with a line feed behind \
+         it: {programs}. Then the loss family's files, which the head's note states: {model} and \
+         each of the {count} traces of {traces} written as the commit that holds these rows holds \
          them, and at {check} the base's text with the declarations of \
          crates/kestrike-tools/src/quint_check/loss.rs entered by hand. Then the registry of \
          SHA-256 {sha256} written at {registry}: the registry of the commit that holds these rows \
@@ -575,7 +584,11 @@ fn invocation(
         second = again.commit,
         restored = restored.join(" "),
         added = again.added.join(" "),
-        program = AGAIN_PROGRAM_PATH,
+        programs = AGAIN_PROGRAMS
+            .iter()
+            .map(|(path, document, _)| format!("{path} from {document}"))
+            .collect::<Vec<_>>()
+            .join(", "),
         again_pinned = again_pinned.join(", "),
     )
 }
@@ -587,12 +600,13 @@ struct Again {
     added: Vec<String>,
 }
 
-fn program_blob() -> Result<String, String> {
-    let of = "the document of quint/tenure_fixtures.py";
-    let parsed = json::parse_unique(AGAIN_PROGRAM).map_err(|error| format!("{of}: {error:?}"))?;
+fn program_blob(path: &str, document: &str) -> Result<String, String> {
+    let of = format!("the document of {path}");
+    let of = of.as_str();
+    let parsed = json::parse_unique(document).map_err(|error| format!("{of}: {error:?}"))?;
     let whole = object_of(&parsed, of)?;
     let head = object_of(member(whole, "recorded", of)?, of)?;
-    if text_of(member(head, "path", of)?, of)? != AGAIN_PROGRAM_PATH {
+    if text_of(member(head, "path", of)?, of)? != path {
         return Err(format!("{of} names another path"));
     }
     let mut text = String::new();
@@ -633,19 +647,23 @@ fn again_of(head: &Object) -> Result<Again, String> {
             "again names {path}, which again.paths does not list"
         ));
     }
-    if changed != [AGAIN_PROGRAM_PATH] {
-        return Err(format!(
-            "again.changed names other paths than {AGAIN_PROGRAM_PATH}"
-        ));
-    }
-    let named = blobs
+    if !changed
         .iter()
-        .find(|(path, _)| path == AGAIN_PROGRAM_PATH)
-        .map(|(_, blob)| blob.clone());
-    if named != Some(program_blob()?) {
-        return Err(format!(
-            "again.blobs names another blob of {AGAIN_PROGRAM_PATH} than its document's lines"
-        ));
+        .map(String::as_str)
+        .eq(AGAIN_PROGRAMS.iter().map(|(path, _, _)| *path))
+    {
+        return Err("again.changed names other paths than the overlay's programs".into());
+    }
+    for (program, _, document) in AGAIN_PROGRAMS {
+        let named = blobs
+            .iter()
+            .find(|(path, _)| path == program)
+            .map(|(_, blob)| blob.clone());
+        if named != Some(program_blob(program, document)?) {
+            return Err(format!(
+                "again.blobs names another blob of {program} than its document's lines"
+            ));
+        }
     }
     Ok(Again {
         commit,
@@ -2971,12 +2989,14 @@ fn a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_ref
             .insert("commit", word(&other))),
         invoked
     );
-    let program = "quint/tenure_fixtures.py";
-    assert_eq!(
-        refused(sweep, &|head| nested(nested(head, "again"), "blobs")
-            .insert(program, word(&other))),
-        format!("again.blobs names another blob of {program} than its document's lines")
-    );
+    for program in ["quint/tenure_check.py", "quint/tenure_fixtures.py"] {
+        assert_eq!(
+            refused(sweep, &|head| nested(nested(head, "again"), "blobs")
+                .insert(program, word(&other))),
+            format!("again.blobs names another blob of {program} than its document's lines"),
+            "{program}"
+        );
+    }
     let stated = text_of(head.get("command").expect("a command"), "the command").unwrap();
     let program = text_of(head.get("program").expect("a program"), "the program").unwrap();
     assert_eq!(

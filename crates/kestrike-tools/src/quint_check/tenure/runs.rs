@@ -25,13 +25,13 @@ pub static FRESH_H1: LazyLock<Vec<String>> = LazyLock::new(|| [
 
 #[rustfmt::skip]
 pub static CHAIN: LazyLock<Vec<String>> = LazyLock::new(|| [
-    "nameStandby(\"h3\")", "takeoverStart(\"h3\")", "decideAny", "reply(3)", "takeoverReport1(3)",
+    "nameStandby(\"h3\")", "fenceEnd", "fenceMark", "takeoverStart(\"h3\")", "decideAny", "reply(3)", "takeoverReport1(3)",
 ].map(String::from).into());
 
 #[rustfmt::skip]
 pub static INTERRUPTED: LazyLock<Vec<String>> = LazyLock::new(|| [
     FRESH_H1.as_slice(),
-    &["takeoverStart(\"h2\")", "decideAny", "reply(2)", "takeoverCrash(2)"].map(String::from),
+    &["fenceEnd", "fenceMark", "takeoverStart(\"h2\")", "decideAny", "reply(2)", "takeoverCrash(2)"].map(String::from),
     &CHAIN,
 ].concat());
 
@@ -39,44 +39,62 @@ pub static INTERRUPTED: LazyLock<Vec<String>> = LazyLock::new(|| [
 pub static THREE_HOP: LazyLock<Vec<String>> = LazyLock::new(|| [
     &INTERRUPTED[..INTERRUPTED.len() - 1],
     &[
-        "takeoverCrash(3)", "nameStandby(\"h2\")", "takeoverStart(\"h2\")", "decideAny", "reply(4)",
-        "takeoverReport1(4)",
+        "takeoverCrash(3)", "recordAttach(\"h4\")", "attachRequest(4, true)", "enroll(4)", "nameStandby(\"h4\")",
+        "fenceEnd", "fenceMark", "takeoverStart(\"h4\")", "decideAny", "reply(4)", "takeoverReport1(4)",
     ].map(String::from),
 ].concat());
 
 #[rustfmt::skip]
 pub static PAUSED_SUCCESSOR: LazyLock<Vec<String>> = LazyLock::new(|| [
     FRESH_H1.as_slice(),
-    &["takeoverStart(\"h2\")", "decideAny", "reply(2)"].map(String::from),
+    &["fenceEnd", "fenceMark", "takeoverStart(\"h2\")", "decideAny", "reply(2)"].map(String::from),
     &CHAIN,
     &["takeoverPreempt(3)", "restartReport2(3)", "takeoverReport1(2)"].map(String::from),
 ].concat());
 
 #[rustfmt::skip]
-pub static REUSED_KEY: LazyLock<Vec<String>> = LazyLock::new(|| [
+pub static REVISIT: LazyLock<Vec<String>> = LazyLock::new(|| [
     FRESH_H1.as_slice(),
     &[
-        "takeoverStart(\"h2\")", "decideAny", "reply(2)", "takeoverReport1(2)", "nameStandby(\"h1\")",
-        "takeoverStart(\"h1\")", "decideAny", "reply(3)", "takeoverReport1(3)", "observe(1, \"laterTenure\")",
-        "restartRecords(\"h1\")", "restartReady(4)", "restartReport1(4)", "restartBump(4)", "decideAny", "reply(4)",
-        "restartPreempt(4, false)", "restartReport2(4)", "takeoverPreempt(2)", "restartReport2(2)",
-        "statusDeposition(false)", "reportPoll",
+        "planDrain(1)", "transferStart(1)", "decideAny", "transferReply(1)", "nameStandby(\"h3\")", "fenceEnd",
+        "fenceMark", "takeoverStart(\"h3\")", "decideAny", "reply(2)", "recordAttach(\"h4\")", "attachRequest(4, true)",
+        "enroll(4)", "nameStandby(\"h4\")", "fenceEnd", "fenceMark", "takeoverStart(\"h4\")", "decideAny", "reply(3)",
+        "takeoverReport1(3)", "takeoverPreempt(3)", "restartReport2(3)", "takeoverReport1(2)", "nameStandby(\"h1\")",
+        "fenceEnd", "fenceMark", "takeoverStart(\"h1\")", "decideAny", "takeoverPreempt(2)",
     ].map(String::from),
 ].concat());
 
+#[rustfmt::skip]
+pub static REUSED_KEY: LazyLock<Vec<String>> = LazyLock::new(|| [
+    "planDrain(1)", "transferStart(1)", "decideAny", "transferReply(1)", "nameStandby(\"h3\")", "fenceEnd",
+    "fenceMark", "takeoverStart(\"h3\")", "decideAny", "reply(2)", "takeoverReport1(2)", "nameStandby(\"h1\")",
+    "fenceEnd", "fenceMark", "takeoverStart(\"h1\")", "decideAny", "reply(3)", "takeoverReport1(3)",
+    "restartRecords(\"h1\")", "restartReady(4)", "restartReport1(4)", "restartBump(4)", "decideAny", "reply(4)",
+    "restartPreempt(4, false)", "restartReport2(4)", "takeoverPreempt(2)", "restartReport2(2)",
+    "statusDeposition(false)", "reportPoll",
+].map(String::from).into());
+
+pub const RECLAIM_ROOTED_RUNS: [&str; 2] =
+    ["reusedAttachmentKey", "reusedAttachmentKeyRestartReachesFb"];
+
 pub const EMAX_FOUR: Replacement = ("pure val EMAX = 3", "pure val EMAX = 4");
+pub const EMAX_FIVE: Replacement = ("pure val EMAX = 3", "pure val EMAX = 5");
+pub const HOSTS_FOUR: Replacement = (
+    "pure val HOSTS = Set(\"h1\", \"h2\", \"h3\")",
+    "pure val HOSTS = Set(\"h1\", \"h2\", \"h3\", \"h4\")",
+);
 
 /// Each row is a run's name and the model edits applied in order before its check.
 #[rustfmt::skip]
 pub const RUN_MUTATIONS: [(&str, &[Replacement]); 9] = [
-    ("reusedAttachmentKey", &[EMAX_FOUR]),
-    ("threeHopFreshHostRecovers", &[EMAX_FOUR]),
+    ("reusedAttachmentKey", &[EMAX_FIVE]),
+    ("threeHopFreshHostRecovers", &[EMAX_FOUR, HOSTS_FOUR]),
     ("recordedRefusalRerun", &[EMAX_FOUR]),
     ("armRerunReachesFb", &[EMAX_FOUR]),
     ("armRereadRefusesMovedRecord", &[EMAX_FOUR]),
     ("armRegisterFailRerunReachesFb", &[EMAX_FOUR]),
     ("reusedAttachmentKeyRestartReachesFb", &[
-        ("pure val EMAX = 3", "pure val EMAX = 5"),
+        ("pure val EMAX = 3", "pure val EMAX = 6"),
         ("pure val REQUESTS = 4", "pure val REQUESTS = 5"),
     ]),
     ("armPausedAcrossTakeoverRefusesWrongHolder", &[
@@ -103,7 +121,7 @@ pub static REUSED_KEY_CONTROLS: LazyLock<[(&str, Replacement, usize); 2]> = Lazy
 pub static UNKNOWN_RESTART: LazyLock<Vec<String>> = LazyLock::new(|| [
     FRESH_H1.as_slice(),
     &[
-        "takeoverStart(\"h2\")", "decideAny", "timeout(2)", "restartRecords(\"h2\")", "restartReady(3)",
+        "fenceEnd", "fenceMark", "takeoverStart(\"h2\")", "decideAny", "timeout(2)", "restartRecords(\"h2\")", "restartReady(3)",
         "restartReport1(3)",
     ].map(String::from),
 ].concat());
@@ -112,7 +130,7 @@ pub static UNKNOWN_RESTART: LazyLock<Vec<String>> = LazyLock::new(|| [
 pub static CRASHED_RESTART: LazyLock<Vec<String>> = LazyLock::new(|| [
     FRESH_H1.as_slice(),
     &[
-        "takeoverStart(\"h2\")", "decideAny", "reply(2)", "takeoverCrash(2)", "restartRecords(\"h2\")",
+        "fenceEnd", "fenceMark", "takeoverStart(\"h2\")", "decideAny", "reply(2)", "takeoverCrash(2)", "restartRecords(\"h2\")",
         "restartReady(3)", "restartReport1(3)",
     ].map(String::from),
 ].concat());
@@ -121,7 +139,7 @@ pub static CRASHED_RESTART: LazyLock<Vec<String>> = LazyLock::new(|| [
 pub static REGISTERED_CRASH_RESTART: LazyLock<Vec<String>> = LazyLock::new(|| [
     FRESH_H1.as_slice(),
     &[
-        "takeoverStart(\"h2\")", "decideAny", "reply(2)", "takeoverReport1(2)", "takeoverCrash(2)",
+        "fenceEnd", "fenceMark", "takeoverStart(\"h2\")", "decideAny", "reply(2)", "takeoverReport1(2)", "takeoverCrash(2)",
         "restartRecords(\"h2\")", "restartReady(3)", "restartReport1(3)",
     ].map(String::from),
 ].concat());
@@ -150,7 +168,7 @@ pub static ARM_MOVED: LazyLock<Vec<String>> = LazyLock::new(|| [
     UNKNOWN_RESTART.as_slice(),
     &[
         "restartBump(3)", "decideAny", "reply(3)", "restartRegister(3)", "nameStandby(\"h3\")",
-        "takeoverStart(\"h3\")", "decideAny", "restartReread(3)",
+        "fenceEnd", "fenceMark", "takeoverStart(\"h3\")", "decideAny", "restartReread(3)",
     ].map(String::from),
 ].concat());
 
@@ -159,7 +177,7 @@ pub static ARM_PAUSED: LazyLock<Vec<String>> = LazyLock::new(|| [
     UNKNOWN_RESTART.as_slice(),
     &[
         "restartBump(3)", "decideAny", "reply(3)", "restartRegister(3)", "restartReread(3)", "nameStandby(\"h3\")",
-        "takeoverStart(\"h3\")", "decideAny", "reply(4)", "takeoverReport1(4)", "restartLineagePreempt(3)",
+        "fenceEnd", "fenceMark", "takeoverStart(\"h3\")", "decideAny", "reply(4)", "takeoverReport1(4)", "restartLineagePreempt(3)",
         "takeoverPreempt(4)", "restartReport2(3)",
     ].map(String::from),
 ].concat());
@@ -168,7 +186,7 @@ pub static ARM_PAUSED: LazyLock<Vec<String>> = LazyLock::new(|| [
 pub static UNRECORDED_ARM: LazyLock<Vec<String>> = LazyLock::new(|| [
     FRESH_H1.as_slice(),
     &[
-        "statusDeposition(true)", "takeoverStart(\"h2\")", "decideAny", "timeout(2)", "restartRecords(\"h2\")",
+        "statusDeposition(true)", "fenceEnd", "fenceMark", "takeoverStart(\"h2\")", "decideAny", "timeout(2)", "restartRecords(\"h2\")",
         "restartReady(3)", "restartReport1(3)", "restartBump(3)", "decideAny", "reply(3)", "restartRegister(3)",
         "restartReread(3)", "restartLineagePreempt(3)",
     ].map(String::from),
@@ -189,7 +207,9 @@ pub const ARM_WITNESSES: [&str; 4] = [
 pub const SKIPS_REREAD: Replacement = ("val passes = named", "val passes = true");
 
 pub static ARM_REPORT2_SKIPS_TENURE: LazyLock<Replacement> = LazyLock::new(|| {
-    let skips = CONFIRMED.replace("(not(q.takeover) and q.prkey == \"\")", "not(q.takeover)");
+    let skips = CONFIRMED
+        .replace("(not(q.takeover) and q.prkey == \"\")", "not(q.takeover)")
+        .replace("\n      and liveKey(q.key)", "");
     (CONFIRMED, skips.leak())
 });
 pub const REPORT2_SKIPS_HOLDER: Replacement = (
@@ -206,7 +226,7 @@ pub static PAUSED_ACROSS_TAKEOVER: LazyLock<Vec<String>> = LazyLock::new(|| [
     UNKNOWN_RESTART.as_slice(),
     &[
         "restartBump(3)", "decideAny", "reply(3)", "restartRegister(3)", "restartReread(3)", "nameStandby(\"h3\")",
-        "takeoverStart(\"h3\")", "decideAny", "timeout(4)", "restartRecords(\"h3\")", "restartReady(5)",
+        "fenceEnd", "fenceMark", "takeoverStart(\"h3\")", "decideAny", "timeout(4)", "restartRecords(\"h3\")", "restartReady(5)",
         "restartReport1(5)", "restartBump(5)", "decideAny", "reply(5)", "restartRegister(5)", "restartReread(5)",
         "restartLineagePreempt(3)", "restartLineagePreempt(5)",
     ].map(String::from),
@@ -224,8 +244,9 @@ pub static ARM_ROOT_MUTANTS: LazyLock<[(&str, &str, Replacement); 2]> = LazyLock
     ]
 });
 pub const RESTART_WON: &str = concat!(
-    "fb.keys().contains(2) and not(fb.keys().contains(3)) and procs.get(3).phase == \"refused\" ",
-    "and rec.g == 1 and rec.active == \"v1\" and rec.owner == \"h1\" and rec.e == 2",
+    "not(fb.keys().contains(2)) and procs.get(2).phase == \"refused\" ",
+    "and not(fb.keys().contains(3)) and procs.get(3).phase == \"refused\" and rc.attaches.get(1).state == \"ended\" ",
+    "and rec.g == 1 and rec.active == \"v1\" and rec.owner == \"h1\" and rec.e == 2 and not(retired.contains(\"v1\"))",
 );
 pub const RACE_LOST: &str = concat!(
     "fb.keys().contains(3) and not(fb.keys().contains(2)) and procs.get(2).phase == \"refused\" ",
@@ -261,8 +282,8 @@ pub static RUNS: LazyLock<[(&str, Vec<String>, &str); 38]> = LazyLock::new(|| [
         THREE_HOP.as_slice(),
         &["takeoverPreempt(4)", "restartReport2(4)"].map(String::from),
     ].concat(), concat!(
-        "fb.keys().contains(4) and holder == \"h2\" and preempts == Set((\"h2\", \"h1\", true)) ",
-        "and rec.owner == \"h2\" and rec.e == 4 and rec.active == \"v1\" ",
+        "fb.keys().contains(4) and holder == \"k4\" and preempts == Set((\"h4\", \"h1\", true)) ",
+        "and rec.owner == \"h4\" and rec.e == 4 and rec.active == \"v1\" ",
         "and not(retired.contains(\"v1\")) and witnessSupersededPreempt",
     )),
     ("pausedSuccessorRefusesLaterHolder", PAUSED_SUCCESSOR.clone(), concat!(
@@ -271,7 +292,7 @@ pub static RUNS: LazyLock<[(&str, Vec<String>, &str); 38]> = LazyLock::new(|| [
     )),
     ("staleStandbyDesignation", [
         FRESH_H1.as_slice(),
-        &["takeoverStart(\"h2\")", "nameStandby(\"h3\")", "decideAny", "reply(2)"].map(String::from),
+        &["fenceEnd", "fenceMark", "takeoverStart(\"h2\")", "nameStandby(\"h3\")", "decideAny", "reply(2)"].map(String::from),
     ].concat(), concat!(
         "procs.get(2).phase == \"refused\" and not(deviceActs.contains(2)) and rec.owner == \"h1\" ",
         "and rec.standby == \"h3\"",
@@ -279,7 +300,7 @@ pub static RUNS: LazyLock<[(&str, Vec<String>, &str); 38]> = LazyLock::new(|| [
     ("twoAttachedOneNamed", [
         FRESH_H1.as_slice(),
         &[
-            "takeoverStart(\"h3\")", "takeoverStart(\"h2\")", "decideAny", "reply(3)", "takeoverReport1(3)",
+            "takeoverStart(\"h3\")", "fenceEnd", "fenceMark", "takeoverStart(\"h2\")", "decideAny", "reply(3)", "takeoverReport1(3)",
             "takeoverPreempt(3)", "restartReport2(3)",
         ].map(String::from),
     ].concat(), concat!(
@@ -348,13 +369,14 @@ pub static RUNS: LazyLock<[(&str, Vec<String>, &str); 38]> = LazyLock::new(|| [
         "and rec.owner == \"h3\" and rec.e == 5 and not(retired.contains(\"v1\"))",
     )),
     ("reusedAttachmentKey", REUSED_KEY.clone(), concat!(
-        "rec.owner == \"h1\" and holder == \"h2\" and procs.get(2).phase == \"refused\" and not(fb.keys().contains(2)) ",
-        "and ev.act == \"reportHold\" and not(retired.contains(\"v1\")) and procs.get(4).phase == \"withdrawn\"",
+        "rec.owner == \"h1\" and holder == \"h3\" and procs.get(2).phase == \"refused\" and not(fb.keys().contains(2)) ",
+        "and ev.act == \"reportHold\" and not(retired.contains(\"v1\")) and procs.get(4).phase == \"withdrawn\" ",
+        "and handoffs.size() == 1 and deposed(\"h3\") and attachKey(\"h1\") == \"h1\"",
     )),
     ("takeoverPredecessorLanding", [
         FRESH_H1.as_slice(),
         &[
-            "midTenure(1, \"abort\", true)", "takeoverStart(\"h2\")", "decideAny", "reply(2)", "takeoverReport1(2)",
+            "midTenure(1, \"abort\", true)", "fenceEnd", "fenceMark", "takeoverStart(\"h2\")", "decideAny", "reply(2)", "takeoverReport1(2)",
             "takeoverPreempt(2)", "restartReport2(2)", "land",
         ].map(String::from),
     ].concat(), concat!(
@@ -363,7 +385,7 @@ pub static RUNS: LazyLock<[(&str, Vec<String>, &str); 38]> = LazyLock::new(|| [
         "and rec.owner == \"h2\"",
     )),
     ("takeoverSuccessorLanding", [
-        "start(\"h1\")", "decideAny", "reply(1)", "freshReport(1)", "takeoverStart(\"h2\")", "decideAny",
+        "start(\"h1\")", "decideAny", "reply(1)", "freshReport(1)", "fenceEnd", "fenceMark", "takeoverStart(\"h2\")", "decideAny",
         "reply(2)", "takeoverReport1(2)", "takeoverPreempt(2)", "restartReport2(2)",
         "midTenure(2, \"abort\", true)", "land",
     ].map(String::from).into(), concat!(
@@ -371,7 +393,7 @@ pub static RUNS: LazyLock<[(&str, Vec<String>, &str); 38]> = LazyLock::new(|| [
         "and landed.size() == 1 and rec.owner == \"h2\"",
     )),
     ("unheldTakeoverRestartHolds", [
-        "start(\"h1\")", "decideAny", "reply(1)", "takeoverStart(\"h2\")", "decideAny", "reply(2)",
+        "start(\"h1\")", "decideAny", "reply(1)", "fenceEnd", "fenceMark", "takeoverStart(\"h2\")", "decideAny", "reply(2)",
         "takeoverReport1(2)", "restartRecords(\"h2\")", "restartReady(3)", "restartReport1(3)",
     ].map(String::from).into(), concat!(
         "procs.get(2).phase == \"refused\" and procs.get(3).phase == \"refusedUnheld\" ",
@@ -417,14 +439,14 @@ pub static RUNS: LazyLock<[(&str, Vec<String>, &str); 38]> = LazyLock::new(|| [
         &["restartRecords(\"h1\")", "restartReady(5)", "restartReport1(5)"].map(String::from),
         &arm(5),
     ].concat(), concat!(
-        "fb.keys().contains(5) and holder == \"h1\" and rec.owner == \"h1\" and rec.e == 5 ",
-        "and preempts.contains((\"h1\", \"h2\", true)) and procs.get(4).phase == \"withdrawn\" ",
+        "fb.keys().contains(5) and holder == \"h1\" and rec.owner == \"h1\" and rec.e == 6 ",
+        "and preempts.contains((\"h1\", \"h3\", true)) and procs.get(4).phase == \"withdrawn\" ",
         "and not(retired.contains(\"v1\"))",
     )),
     ("unknownTakeoverRestartDeviceFailHolds", [
         FRESH_H1.as_slice(),
         &[
-            "takeoverStart(\"h2\")", "decideAny", "timeout(2)", "restartRecords(\"h2\")", "restartDeviceFail(3)",
+            "fenceEnd", "fenceMark", "takeoverStart(\"h2\")", "decideAny", "timeout(2)", "restartRecords(\"h2\")", "restartDeviceFail(3)",
         ].map(String::from),
     ].concat(), concat!(
         "decided.get(2) and procs.get(3).phase == \"refusedDevice\" ",
@@ -434,7 +456,7 @@ pub static RUNS: LazyLock<[(&str, Vec<String>, &str); 38]> = LazyLock::new(|| [
     ("interruptedTakeoverReport1FailHolds", [
         FRESH_H1.as_slice(),
         &[
-            "takeoverStart(\"h2\")", "decideAny", "reply(2)", "takeoverCrash(2)", "restartRecords(\"h2\")",
+            "fenceEnd", "fenceMark", "takeoverStart(\"h2\")", "decideAny", "reply(2)", "takeoverCrash(2)", "restartRecords(\"h2\")",
             "restartReady(3)", "restartDeviceFail(3)",
         ].map(String::from),
     ].concat(), concat!(
@@ -442,7 +464,7 @@ pub static RUNS: LazyLock<[(&str, Vec<String>, &str); 38]> = LazyLock::new(|| [
         "and rec.owner == \"h2\" and not(retired.contains(\"v1\"))",
     )),
     ("unheldThenDeviceFailHolds", [
-        "start(\"h1\")", "decideAny", "reply(1)", "takeoverStart(\"h2\")", "decideAny", "reply(2)",
+        "start(\"h1\")", "decideAny", "reply(1)", "fenceEnd", "fenceMark", "takeoverStart(\"h2\")", "decideAny", "reply(2)",
         "takeoverReport1(2)", "restartRecords(\"h2\")", "restartReady(3)", "restartReport1(3)",
         "restartRecords(\"h2\")", "restartDeviceFail(4)",
     ].map(String::from).into(), concat!(
@@ -467,7 +489,7 @@ pub static RUNS: LazyLock<[(&str, Vec<String>, &str); 38]> = LazyLock::new(|| [
         FRESH_H1.as_slice(),
         &[
             "midTenure(1, \"abort\", true)", "restartRecords(\"h1\")", "restartDeviceFail(2)",
-            "takeoverStart(\"h2\")", "decideAny", "reply(3)", "takeoverReport1(3)", "takeoverPreempt(3)",
+            "fenceEnd", "fenceMark", "takeoverStart(\"h2\")", "decideAny", "reply(3)", "takeoverReport1(3)", "takeoverPreempt(3)",
             "restartReport2(3)",
         ].map(String::from),
     ].concat(), concat!(
@@ -477,13 +499,13 @@ pub static RUNS: LazyLock<[(&str, Vec<String>, &str); 38]> = LazyLock::new(|| [
     )),
     ("restartTakeoverRace", [
         "start(\"h1\")", "decideAny", "reply(1)", "freshReport(1)", "midTenure(1, \"abort\", true)",
-        "restartRecords(\"h1\")", "land", "restartReady(2)", "restartReport1(2)", "takeoverStart(\"h2\")",
+        "restartRecords(\"h1\")", "land", "restartReady(2)", "restartReport1(2)", "fenceEnd", "fenceMark", "takeoverStart(\"h2\")",
         "restartBump(2)", "decideOf(3)", "decideOf(2)", "reply(2)", "reply(3)", "takeoverReport1(3)",
         "takeoverPreempt(3)", "restartReport2(3)",
     ].map(String::from).into(), RACE_LOST),
     ("takeoverLosesToRestart", [
         "start(\"h1\")", "decideAny", "reply(1)", "freshReport(1)", "midTenure(1, \"abort\", true)",
-        "restartRecords(\"h1\")", "land", "restartReady(2)", "restartReport1(2)", "takeoverStart(\"h2\")",
+        "restartRecords(\"h1\")", "land", "restartReady(2)", "restartReport1(2)", "fenceEnd", "fenceMark", "takeoverStart(\"h2\")",
         "restartBump(2)", "decideOf(2)", "decideOf(3)", "reply(2)", "reply(3)", "restartPreempt(2, false)",
         "restartReport2(2)",
     ].map(String::from).into(), RESTART_WON),

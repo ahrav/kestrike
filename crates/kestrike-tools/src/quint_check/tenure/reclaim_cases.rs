@@ -270,7 +270,7 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
     let name = "tenure-mutant-reclaim-tenure-key-ignores-bump";
     cases.push(violated(directed(name, "pollEnd", recipe, rekeys, &end))?);
 
-    let recipe = [r_cas("h2", 2), FOREIGN_POLL.clone()].concat();
+    let recipe = [r_fenced_cas("h2", 2), FOREIGN_POLL.clone()].concat();
     let len = recipe.len();
     let end = format!(
         "ev.act == \"pollRetired\" and retired.contains(\"v1\") and procs.get(2).phase == \"withdrawn\" \
@@ -351,7 +351,7 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
         name,
         "rejudgeEnd",
         recipe,
-        &processes(5),
+        &[processes(5), unfenced()].concat(),
         &extra,
         REJUDGED_HOLDER_END,
     )?);
@@ -412,13 +412,20 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
         &refused,
     ))?);
 
+    let attached = r_attach("h4", 4);
     let bounds = [
-        ("witnessFourthEntry", "takenOver", Some(NO_END)),
-        ("witnessFourthAttach", "ended", None),
+        (
+            "witnessFourthEntry",
+            "serving",
+            &[][..],
+            Some([NO_END, NO_FENCE]),
+        ),
+        ("witnessFourthAttach", "takenOver", &attached[..], None),
     ];
-    for (witness, root_name, no_end) in bounds {
+    for (witness, root_name, suffix, no_end) in bounds {
         let at = format!("tenure-reach-{witness}");
-        let (_, prefix, turns) = root(roots, &at, root_name)?;
+        let (_, rooted, turns) = root(roots, &at, root_name)?;
+        let prefix = &[rooted.as_slice(), suffix].concat();
         let bound = bounded(&at, prefix.len(), *turns)?;
         let extra = format!(
             "{RECLAIM_INIT}{}  val unreached = not({witness})\n",
@@ -430,11 +437,11 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
             extra.clone(),
         );
         cases.push(beyond(f, prefix.len())?);
-        if let Some(mutation) = no_end {
+        if let Some(mutations) = no_end {
             let f = declared(
                 "tenure-mutant-reclaim-no-end",
                 "unreached",
-                [FOUR.clone(), vec![edit(mutation)]].concat(),
+                [FOUR.clone(), mutations.map(edit).to_vec()].concat(),
             );
             cases.push(passing(searched(f, bound, extra), bound)?);
         }
@@ -454,13 +461,13 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
     let witnesses = [
         ("witnessClosedAtLive", vec![attach("h4")], FOUR.clone()),
         ("witnessClosedAtEvents", closed_at_events.concat(), vec![hosts(5)]),
-        ("witnessEndedRegistrantKept", LATE_REGISTER.clone(), Vec::new()),
-        ("witnessEndedPreemptRemoves", [LATE_REGISTER.as_slice(), &ended_preempt].concat(), Vec::new()),
+        ("witnessEndedRegistrantKept", LATE_REGISTER.clone(), stale_register()),
+        ("witnessEndedPreemptRemoves", [REGISTERED_ENDED.as_slice(), &ended_preempt].concat(), Vec::new()),
         ("witnessReattach", reattach.to_vec(), FOUR.clone()),
         ("witnessKeptBesideEnded", kept_beside, Vec::new()),
         ("witnessOwnerEntryEnded", OWNER_ENDED.clone(), Vec::new()),
         ("witnessReclaimPollRetires", FOREIGN_POLL.clone(), Vec::new()),
-        ("witnessEndedPreemptMovesHolder", ENDED_PREEMPT_MOVES.clone(), processes(5)),
+        ("witnessEndedPreemptMovesHolder", ENDED_PREEMPT_MOVES.clone(), [processes(5), unfenced()].concat()),
     ];
     for (witness, recipe, mutations) in witnesses {
         let unreached = format!("  val unreached = not({witness})\n");

@@ -18,7 +18,7 @@ static NAMES: LazyLock<Vec<(String, String)>> = LazyLock::new(|| {
     let rows = rows("names");
     assert_eq!(
         rows.len(),
-        2723,
+        2734,
         "recorded name count differs from the reviewed count"
     );
     let mut seen = BTreeSet::new();

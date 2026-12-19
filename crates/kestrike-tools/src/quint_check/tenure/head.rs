@@ -25,7 +25,7 @@ pub const INVARIANTS: [&str; 15] = [
     "OwnBumpBeforeFB",
 ];
 
-pub const TAKEOVER_INVARIANTS: [&str; 12] = [
+pub const TAKEOVER_INVARIANTS: [&str; 13] = [
     "NoEpochReuse",
     "OwnBumpBeforeFB",
     "RecordsBeforeDevice",
@@ -37,6 +37,7 @@ pub const TAKEOVER_INVARIANTS: [&str; 12] = [
     "RestartRetiresOnlyOnObservation",
     "DeviceFailureRetainsVolume",
     "OwnBumpBeforePreempt",
+    "TakeoverBehindFence",
     "ArmFbConfirmed",
 ];
 
@@ -101,6 +102,8 @@ pub const CONFIRMED: &str = concat!(
 );
 pub const TAKEOVER_HOLDER: &str = "val recordedHolder = holding and holder != q.key and paired(holder) and keyHost(holder) != q.host";
 pub const NAMED: &str = "val named = rec.standby == h and live(h) and paired(attachKey(h))";
+pub const FENCE_GUARD: &str =
+    "not(named) or deposed(rec.owner), advance(\"takeoverStart\", nextId),";
 pub const TENURE_CHECK: &str =
     "val current = rec.g == q.g and rec.owner == q.host and rec.e == q.n + 1 and liveKey(q.key)";
 pub const BIND_WITHOUT_EVENT: Replacement = (
@@ -162,7 +165,7 @@ const _: () = assert!(
 );
 
 #[rustfmt::skip]
-pub const MUTANTS: [ModelMutant; 51] = [
+pub const MUTANTS: [ModelMutant; 53] = [
     mutant("flip-without-condition", "OneActiveVolumePerShard", &[(FLIP_CONDITION, "true")]),
     mutant("bump-on-counter-alone", "NoBumpAfterFlip", &[
         ("r.g == s.g and r.active == s.active and r.owner == s.owner and r.e == s.e", "r.e == s.e"),
@@ -269,6 +272,13 @@ pub const MUTANTS: [ModelMutant; 51] = [
         ("q.phase == \"bumped\", advance(\"takeoverReport1\", p)",
          "(q.phase == \"bumped\" or q.phase == \"sent\"), advance(\"takeoverReport1\", p)"),
     ]),
+    mutant("takeover-skips-fence", "TakeoverBehindFence", &[(FENCE_GUARD, "advance(\"takeoverStart\", nextId),")]),
+    mutant("takeover-fence-on-end-alone", "TakeoverBehindFence", &[
+        (FENCE_GUARD, concat!(
+            "not(named) or (newest(rec.owner) > 0 and rc.attaches.get(newest(rec.owner)).state == \"ended\"), ",
+            "advance(\"takeoverStart\", nextId),",
+        )),
+    ]),
     mutant("takeover-unnamed-standby", "NamedStandbyTakesOver", &[
         (NAMED, "val named = true"),
         ("bumpHolds(r, s) and s.standby == r.to", "bumpHolds(r, s)"),
@@ -333,6 +343,16 @@ pub const RESTART_ONLY: [&str; 5] = [
 /// Each listed invariant takes a restart case under [`RESTART_STEP`] beside its free case.
 pub const RESTART_ALSO: [&str; 1] = ["NoEpochReuse"];
 
+pub const FENCE: [&str; 2] = ["fenceEnd", "fenceMark"];
+
+pub fn fenced_start(h: &str) -> Vec<String> {
+    vec![
+        FENCE[0].into(),
+        FENCE[1].into(),
+        format!("takeoverStart(\"{h}\")"),
+    ]
+}
+
 /// `step` names the action a case steps under; `settings` assigns its constants.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Schedule {
@@ -346,8 +366,9 @@ pub const RESTART_STEP: Schedule = Schedule {
 };
 pub const TAKEOVER_STEP: Schedule = Schedule {
     step: "takeoverStep",
-    settings: &[("BOUND", "12")],
+    settings: &[("BOUND", "14")],
 };
+pub const FENCED_REACH: (&str, usize) = ("witnessSupersededPreempt", 12);
 
 pub static RESTART_CASES: LazyLock<Vec<&str>> = LazyLock::new(|| {
     let named = [
