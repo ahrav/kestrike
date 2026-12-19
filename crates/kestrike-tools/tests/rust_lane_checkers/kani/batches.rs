@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use kestrike_tools::json::Value;
 use kestrike_tools::python::{equal, hexdigest};
 use regex::Regex;
+use toml::de::{DeTable, DeValue};
 
 use super::super::{
     checkout, count, exists, items, made, member, names, object, read_file,
@@ -135,13 +136,82 @@ fn a_kani_listing_that_writes_no_file_fails_the_lane_and_leaves_an_earlier_listi
     assert_eq!(step.code, Some(1), "{step:?}");
     let failure = fixture.lane.read("evidence/failure.txt");
     assert!(
-        failure.contains("cargo kani list wrote no kani-list.json"),
+        failure.contains("cargo kani --lib list wrote no kani-list.json"),
         "{failure}"
     );
     assert!(
         !exists(&fixture.evidence.join("kani-list.json")),
         "the lane took an earlier run's listing"
     );
+}
+
+fn gated_targets(manifest: &str) -> Vec<(String, Vec<String>)> {
+    let document = DeTable::parse(manifest).expect("the package manifest parses");
+    let mut gated = Vec::new();
+    for kind in ["lib", "bin", "test", "example", "bench"] {
+        let tables = match document.get_ref().get(kind).map(|value| value.get_ref()) {
+            Some(DeValue::Array(items)) => items.iter().map(|item| item.get_ref()).collect(),
+            Some(table) => vec![table],
+            None => Vec::new(),
+        };
+        for table in tables {
+            let DeValue::Table(table) = table else {
+                panic!("a {kind} target is a table")
+            };
+            let Some(features) = table.get("required-features").map(|value| value.get_ref()) else {
+                continue;
+            };
+            let DeValue::Array(features) = features else {
+                panic!("a target's required-features is an array")
+            };
+            let word = |value: &DeValue| match value {
+                DeValue::String(text) => text.to_string(),
+                other => panic!("a name is a string, not {other:?}"),
+            };
+            let name = table
+                .get("name")
+                .map(|name| word(name.get_ref()))
+                .expect("a gated target names itself");
+            gated.push((
+                name,
+                features
+                    .iter()
+                    .map(|feature| word(feature.get_ref()))
+                    .collect(),
+            ));
+        }
+    }
+    gated
+}
+
+#[test]
+fn a_package_target_with_required_features_stays_outside_the_lane_s_listing_and_batches() {
+    let gated = gated_targets(&read_file(&checkout("crates/kestrike/Cargo.toml")));
+    assert!(
+        gated
+            .iter()
+            .any(|(name, features)| name == "kestrike-measure" && features == &["measure"]),
+        "{gated:?}"
+    );
+    let (name, features) = &gated[0];
+    let features: Vec<String> = features
+        .iter()
+        .map(|feature| format!("`{feature}`"))
+        .collect();
+    let refusal = format!(
+        "target `{name}` in package `kestrike` requires the features: {}",
+        features.join(", ")
+    );
+    let fixture = BatchLane::new();
+    let step = fixture.run("pr", &[("STUB_GATED", &refusal)]);
+    let report = fixture.report(&step);
+    assert_eq!(&fixture.ran(), &fixture.pr, "{step:?}");
+    assert_eq!(
+        (step.code, member(&report, "code")),
+        (Some(0), &count(0)),
+        "{step:?} {report:?}"
+    );
+    assert!(!step.stderr.contains(&refusal), "{step:?}");
 }
 fn batch_files(total: usize, index: usize) -> [(&'static str, String); 3] {
     let stem = if total == 1 {

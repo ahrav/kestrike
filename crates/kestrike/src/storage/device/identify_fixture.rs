@@ -13,12 +13,15 @@ use super::identify::{
 
 pub(crate) const SERIAL: &str = "vol0123456789abcdef0";
 const EBS_MODEL: &str = "Amazon Elastic Block Store";
+#[cfg(test)]
 pub(crate) const INSTANCE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
 /// 64 GiB of 512-byte blocks.
+#[cfg(test)]
 pub(crate) const SECTORS: u64 = 1 << 27;
 /// SPDK's PCIe transport caps each command at 503 controller memory pages.
 /// The fixtures use 4,096-byte pages. A namespace's largest transfer is the
 /// smaller of this cap and the transfer MDTS admits.
+#[cfg(test)]
 pub(crate) const PCIE_MAX_TRANSFER: u32 = 503 * 4096;
 
 /// The Identify fields a fixture sets beside its fixed firmware and version and its size.
@@ -77,6 +80,7 @@ pub(crate) const EBS: Fields = Fields {
 
 /// An [`EBS`] volume that reports extended host IDs (CTRATT bit 0) and
 /// reservations (ONCS bit 5).
+#[cfg(test)]
 pub(crate) const RESERVING_EBS: Fields = Fields {
     ctratt: 1,
     oncs: 1 << 5,
@@ -84,6 +88,7 @@ pub(crate) const RESERVING_EBS: Fields = Fields {
 };
 
 /// The `nvme` device at PCI ID `1d0f:cd01`.
+#[cfg(test)]
 pub(crate) const NVME_CD01: Fields = Fields {
     vid: 0x1d0f,
     serial: "AWS1F2E3D4C5B6A79801",
@@ -110,6 +115,7 @@ pub(crate) const NVME_CD01: Fields = Fields {
 
 /// The `hdd` device at PCI ID `1d0f:cd02`. MDTS 9 admits 2,097,152 bytes;
 /// the namespace maximum is [`PCIE_MAX_TRANSFER`], the smaller of the two.
+#[cfg(test)]
 pub(crate) const HDD_CD02: Fields = Fields {
     vid: 0x1d0f,
     serial: "AWS1F2E3D4C5B6A79802",
@@ -136,6 +142,7 @@ pub(crate) const HDD_CD02: Fields = Fields {
 
 /// The `hdd` device at PCI ID `1d0f:8061`, an EBS volume. The fixture
 /// assumes [`EBS`]'s vendor unit triple, so NTWPU equals NAWUPF.
+#[cfg(test)]
 pub(crate) const HDD_8061: Fields = Fields {
     vid: 0x1d0f,
     serial: SERIAL,
@@ -177,6 +184,7 @@ fn padded(text: &str, width: usize) -> Vec<u8> {
 }
 
 /// [`facts_sized`] over the 64 GiB [`SECTORS`].
+#[cfg(test)]
 pub(crate) fn facts(fields: Fields) -> AttachFacts {
     facts_sized(fields, SECTORS)
 }

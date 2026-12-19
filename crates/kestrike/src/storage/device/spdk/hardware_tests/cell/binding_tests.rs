@@ -771,6 +771,7 @@ const SOAK: &str = "soak";
 const INSTALL: &str = "install";
 const FIXTURE: &str = "fixture";
 const HELD: &str = "held";
+const RECORD: &str = "record";
 const TENURE: &str = "tenure";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
@@ -897,8 +898,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name.
-const REPLACEMENTS: [(&str, &str, &str); 55] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures.
+const REPLACEMENTS: [(&str, &str, &str); 56] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -924,7 +925,22 @@ const REPLACEMENTS: [(&str, &str, &str); 55] = [
             "    VfioPosture, WcManifest, serial_of,\n",
         ),
     ),
-    (ADAPTER, "mod kinds;\n\n", ""),
+    (
+        ADAPTER,
+        concat!(
+            "mod kinds;\n",
+            "pub(crate) use kinds::kinds_subcommand;\n",
+            "\n",
+        ),
+        concat!(
+            "pub(crate) fn kinds_subcommand(_: super::subcommands::Kinds) -> ! {\n",
+            "    super::said::entered();\n",
+            "    super::said::written(&super::subcommands::list());\n",
+            "    std::process::exit(super::subcommands::LISTED)\n",
+            "}\n",
+            "\n",
+        ),
+    ),
     (
         ADAPTER,
         "pub(crate) struct Recorded(NvmeBinding, Mappings);\n",
@@ -938,7 +954,7 @@ const REPLACEMENTS: [(&str, &str, &str); 55] = [
     ),
     (
         ADAPTER,
-        "        (self.0.resolve(&DeviceRequest::ebs(serial)))\n",
+        "        (self.0.resolve(&DeviceRequest::stated(None, serial, None)))\n",
         "        (self.0.resolve(serial))\n",
     ),
     (
@@ -950,7 +966,7 @@ const REPLACEMENTS: [(&str, &str, &str); 55] = [
             "\n",
             "    pub(crate) fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {\n",
             "        self.0\n",
-            "            .resolve(&DeviceRequest::ebs(serial))\n",
+            "            .resolve(&DeviceRequest::stated(None, serial, None))\n",
             "            .map(Resolved)\n",
             "            .map_err(unlocated)\n",
             "    }\n",
@@ -982,7 +998,7 @@ const REPLACEMENTS: [(&str, &str, &str); 55] = [
     ),
     (
         ADAPTER,
-        "        match self.0.resolve(&DeviceRequest::ebs(serial)) {\n",
+        "        match self.0.resolve(&DeviceRequest::stated(None, serial, None)) {\n",
         "        match self.0.resolve(serial) {\n",
     ),
     (
@@ -1050,6 +1066,7 @@ const REPLACEMENTS: [(&str, &str, &str); 55] = [
         VERDICT,
         concat!(
             "\n",
+            "#[cfg(test)]\n",
             "mod verdict_tests {\n",
             "    use super::super::ops::{Op, Outcome};\n",
             "    use super::super::owner::{CellRig, Opened, Storages, stop};\n",
@@ -1063,8 +1080,8 @@ const REPLACEMENTS: [(&str, &str, &str); 55] = [
             "    use crate::storage::Disk;\n",
             "    use crate::storage::PersistenceProfile;\n",
             "    use crate::storage::device::BlockWrite;\n",
-            "    use crate::storage::owner_fixture::TestPlatform;\n",
             "    use crate::storage::recovery::AreaRefusal;\n",
+            "    use crate::storage::test_platform::TestPlatform;\n",
             "    use crate::storage::volume_fixture::OneBlock;\n",
             "\n",
             "    #[test]\n",
@@ -1141,7 +1158,7 @@ const REPLACEMENTS: [(&str, &str, &str); 55] = [
         "",
     ),
     (FORWARD, FORWARD_HEAD, FORWARD_START),
-    (FORWARD, "\nmod forward_tests;\n", ""),
+    (FORWARD, "\n#[cfg(test)]\nmod forward_tests;\n", ""),
     (
         REFUSAL,
         concat!(
@@ -1475,7 +1492,7 @@ const REPLACEMENTS: [(&str, &str, &str); 55] = [
     ),
     (
         ADAPTER,
-        "        device: Some(DeviceRequest::ebs(serial)),\n",
+        "        device: Some(DeviceRequest::stated(None, serial, None)),\n",
         "        volume: Some(serial),\n",
     ),
     (
@@ -1666,6 +1683,7 @@ const REPLACEMENTS: [(&str, &str, &str); 55] = [
     (
         SOAK,
         concat!(
+            "#[cfg(test)]\n",
             "pub(crate) use crate::failover::records::Reach;\n",
             "use crate::",
             "soak::{CLOSED_READS, SoakFailure, Step};\n",
@@ -1737,6 +1755,72 @@ const REPLACEMENTS: [(&str, &str, &str); 55] = [
             "\n",
             "    pub(crate) fn aside() {}\n",
             "}\n",
+        ),
+    ),
+    (
+        RECORD,
+        concat!(
+            "    use std::num::{NonZeroU16, NonZeroU32};\n",
+            "\n",
+            "    use crate::failover::records::{Ancestry, Host, Reach, ShardRecord, VolumeId};\n",
+            "    use crate::net::ownership::{Shard, ShardGeneration};\n",
+            "    ShardRecord {\n",
+            "        shard: Shard::new(7).expect(\"nonzero shard\"),\n",
+            "        generation: ShardGeneration::new(3).expect(\"a generation above zero\"),\n",
+            "        active: VolumeId::new(\"vol-0a\").expect(\"a volume ID\"),\n",
+            "        owner: Host::new(PLANNED_OWNER).expect(\"nonzero host\"),\n",
+            "        attempts: 0,\n",
+            "        spare: Some((\n",
+            "            VolumeId::new(\"vol-0b\").expect(\"a volume ID\"),\n",
+            "            Host::new(PLANNED_OWNER + 1).expect(\"nonzero host\"),\n",
+            "        )),\n",
+            "        checkpoint: None,\n",
+            "        cut: 0,\n",
+            "        pages: NonZeroU16::new(2).expect(\"nonzero pages\"),\n",
+            "        page_cap: NonZeroU32::new(4096).expect(\"a nonzero page cap\"),\n",
+            "        namespace: crate::storage::store::sim::NAMESPACE,\n",
+            "        ancestry: Ancestry::default(),\n",
+            "        standby: None,\n",
+            "        reach: Reach::Shared,\n",
+            "        label: None,\n",
+            "        binding: None,\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "const PLANNED_OWNER: u64 = 11;\n",
+            "\n",
+            "/// The acknowledged bump activates a session at `generation` with attempt number `attempts + 1`.\n",
+            "pub(crate) fn session_at(generation: u64, attempts: u32) -> crate::storage::recovery::Session {\n",
+            "    use crate::failover::records::ShardRecord;\n",
+            "    use crate::net::ownership::ShardGeneration;\n",
+            "    use crate::storage::recovery::Session;\n",
+            "    use crate::storage::store::sim::{MemLog, Shared};\n",
+            "    use crate::storage::store::{Client, Key};\n",
+            "    let store = Shared::new();\n",
+            "    let record = ShardRecord {\n",
+            "        generation: ShardGeneration::new(generation).expect(\"a generation above zero\"),\n",
+            "        attempts,\n",
+            "        ..planned_record()\n",
+            "    };\n",
+            "    let shard = record.shard;\n",
+            "    let created = Client::open(store.clone(), MemLog::default())\n",
+            "        .map(|mut client| client.create_shard(record));\n",
+            "    assert!(\n",
+            "        matches!(created, Ok(Ok(_))),\n",
+            "        \"the simulated store takes the record\"\n",
+            "    );\n",
+            "    let mut client =\n",
+            "        Client::open(store, MemLog::default()).expect(\"a client over the simulated store\");\n",
+            "    let read = (client.read::<ShardRecord>(Key::Shard(shard))).expect(\"the record reads\");\n",
+            "    let bumped = client.bump(&read).expect(\"the bump is acknowledged\");\n",
+            "    Session::activate(bumped).expect(\"the bump activates a session\")\n",
+            "}\n",
+        ),
+        concat!(
+            "    crate::storage::store_tests::record()\n",
+            "}\n",
+            "\n",
+            "pub(crate) use crate::storage::recovery::session_at;\n",
         ),
     ),
 ];
@@ -1828,7 +1912,7 @@ fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_method_and_four_functions()
         }
     }
     let sizes: Vec<usize> = hunks.iter().map(Vec::len).collect();
-    assert_eq!(sizes, [4, 70], "{hunks:#?}");
+    assert_eq!(sizes, [4, 71], "{hunks:#?}");
     let starts: [&[&str]; 2] = [
         &["    fn read_failure(&self) -> Option<String> {"],
         &[
@@ -1856,6 +1940,209 @@ fn the_patch_of_warmed_adds_the_lines_of_this_tree_s_method_and_four_functions()
     ];
     let returns = added.windows(accessor.len()).filter(|run| *run == accessor);
     assert_eq!(returns.count(), 1, "{added:#?}");
+}
+
+fn patched(start: &str, patch: &str, path: &str) -> String {
+    let lines: Vec<&str> = start.split_inclusive('\n').collect();
+    let header = format!("+++ b/{path}\n");
+    let section = patch
+        .split("\n--- a/")
+        .find(|section| section.contains(&header))
+        .unwrap_or_else(|| panic!("the patch changes {path}"));
+    let (mut out, mut at) = (String::new(), 0);
+    for hunk in section.split("\n@@ -").skip(1) {
+        let (range, body) = hunk.split_once('\n').expect("a hunk's body");
+        let counts: Vec<usize> = (range.split(" @@").next())
+            .into_iter()
+            .flat_map(|ranges| ranges.split([' ', ',', '+']))
+            .filter(|word| !word.is_empty())
+            .map(|word| word.parse().expect("a hunk's range is four numbers"))
+            .collect();
+        let [first, old, _, new] = counts[..] else {
+            panic!("{path}: the hunk's range {range:?} is no -a,b +c,d");
+        };
+        let body: Vec<&str> = body
+            .lines()
+            .take_while(|line| !line.starts_with("--- "))
+            .collect();
+        let kept = |sign: char| body.iter().filter(|line| !line.starts_with(sign)).count();
+        assert_eq!((kept('+'), kept('-')), (old, new), "{path}: {range}");
+        let from = if old == 0 { first } else { first - 1 };
+        out.extend(lines[at..from].iter().copied());
+        at = from;
+        for line in body {
+            if let Some(added) = line.strip_prefix('+') {
+                out.push_str(added);
+                out.push('\n');
+                continue;
+            }
+            let (kept, removed) = match line.strip_prefix('-') {
+                Some(removed) => (removed, true),
+                None => (line.strip_prefix(' ').expect("a context line"), false),
+            };
+            assert_eq!(
+                lines[at].strip_suffix('\n'),
+                Some(kept),
+                "{path}: line {}",
+                at + 1
+            );
+            if !removed {
+                out.push_str(lines[at]);
+            }
+            at += 1;
+        }
+    }
+    out.extend(lines[at..].iter().copied());
+    out
+}
+
+fn pinned<'r>(recipe: &'r str, file: &str) -> &'r str {
+    let suffix = format!("  $tree/{file}");
+    let mut pins = recipe
+        .lines()
+        .filter_map(|line| line.strip_suffix(suffix.as_str()));
+    let pin = pins.next().unwrap_or_else(|| panic!("no pin of {file}"));
+    assert!(pins.next().is_none(), "{file} has two pins");
+    pin
+}
+
+fn git_in(root: &std::path::Path, words: &[&str]) -> std::process::Output {
+    let mut git = std::process::Command::new("git");
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"GIT_") {
+            git.env_remove(name);
+        }
+    }
+    git.arg("-C")
+        .arg(root)
+        .args(words)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_NO_REPLACE_OBJECTS", "1");
+    output_quiet(&mut git).expect("git starts")
+}
+
+fn shallow(root: &std::path::Path) -> bool {
+    let told = git_in(root, &["rev-parse", "--is-shallow-repository"]);
+    assert!(
+        told.status.success(),
+        "{}",
+        String::from_utf8_lossy(&told.stderr)
+    );
+    match told.stdout.as_slice() {
+        b"true\n" => true,
+        b"false\n" => false,
+        other => panic!(
+            "git reads the clone as {:?}",
+            String::from_utf8_lossy(other)
+        ),
+    }
+}
+
+#[test]
+fn a_clone_of_depth_one_reads_as_shallow_and_its_source_as_whole() {
+    let scratch = Scratch::new();
+    let source = scratch.path().join("source");
+    let clone = scratch.path().join("clone");
+    std::fs::create_dir(&source).expect("the source directory");
+    let made = |words: &[&str]| {
+        let told = git_in(&source, words);
+        assert!(
+            told.status.success(),
+            "{words:?}: {}",
+            String::from_utf8_lossy(&told.stderr)
+        );
+    };
+    made(&["init", "--quiet"]);
+    for message in ["one", "two"] {
+        made(&[
+            "-c",
+            "user.name=cell",
+            "-c",
+            "user.email=cell@example.invalid",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            message,
+        ]);
+    }
+    let url = format!("file://{}", source.display());
+    let cloned = git_in(
+        scratch.path(),
+        &["clone", "--quiet", "--depth", "1", &url, "clone"],
+    );
+    assert!(
+        cloned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cloned.stderr)
+    );
+    assert!(shallow(&clone));
+    assert!(!shallow(&source));
+}
+
+/// The test skips shallow clones because their history may omit the recipe's `start` commit.
+#[test]
+fn the_overlaid_pins_are_the_start_files_with_the_patches_and_the_cell_line() {
+    let recipe = include_str!("start-commit-recipe.md");
+    let start = (recipe.lines())
+        .find_map(|line| line.strip_prefix("start="))
+        .expect("the recipe names its start");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let held = git_in(&root, &["cat-file", "-e", &format!("{start}^{{commit}}")]);
+    if !held.status.success() && shallow(&root) {
+        eprintln!("the shallow clone holds no start commit {start}");
+        return;
+    }
+    let blob = |path: &str| {
+        let shown = git_in(
+            &root,
+            &["show", &format!("{start}:crates/kestrike/src/{path}")],
+        );
+        assert!(
+            shown.status.success(),
+            "{path} at {start}: {}",
+            String::from_utf8_lossy(&shown.stderr)
+        );
+        String::from_utf8(shown.stdout).expect("the start's file is UTF-8")
+    };
+    let cycle = "storage/volume/warm_cycle_tests.rs";
+    let cycle_file = patched(
+        &blob(cycle),
+        include_str!("warmed.patch"),
+        &format!("crates/kestrike/src/{cycle}"),
+    );
+    let warm = "storage/volume/warm.rs";
+    let warm_file = patched(
+        &blob(warm),
+        include_str!("tick.patch"),
+        &format!("crates/kestrike/src/{warm}"),
+    );
+    let parent = blob("storage/device/spdk/hardware_tests.rs");
+    assert_eq!(parent.matches("\nmod warm_cycle;\n").count(), 1);
+    let parent_file = parent.replace("\nmod warm_cycle;\n", "\nmod cell;\nmod warm_cycle;\n");
+    for (file, text) in [
+        ("$volume/warm_cycle_tests.rs", &cycle_file),
+        ("$volume/warm.rs", &warm_file),
+        ("$parent", &parent_file),
+    ] {
+        assert_eq!(sha256_of(text.as_bytes()), pinned(recipe, file), "{file}");
+    }
+}
+
+#[test]
+fn the_planned_record_and_session_are_the_store_and_recovery_fixtures() {
+    assert_eq!(
+        super::binding::planned_record(),
+        crate::storage::store_tests::record()
+    );
+    for (generation, attempts) in [(1, 0), (3, 0), (3, 64), (7, 5)] {
+        assert_eq!(
+            super::binding::session_at(generation, attempts),
+            crate::storage::recovery::session_at(generation, attempts),
+            "{generation} {attempts}"
+        );
+    }
 }
 
 /// `one_hunk` requires one hunk whose changes follow `#[cfg(test)]` and end with one blank context line. The added lines must form one contiguous block in `file`, directly behind a `#[cfg(test)]` line and ahead of a blank line. Any removed line found in `file` causes `one_hunk` to return `Err`.
@@ -12878,7 +13165,7 @@ fn kinds_named(tree: &[(String, String)]) -> Vec<(String, String)> {
     named
 }
 
-/// `binding/kinds.rs` and `binding/kinds_tests.rs` may use `kinds` freely. Across the remaining sources, the case requires exactly one `kinds` token (`mod kinds;` in `binding.rs`) when `binding.rs` differs from `binding_start.rs`, and zero when the files match.
+/// `binding/kinds.rs` and `binding/kinds_tests.rs` may use `kinds` freely. Elsewhere in the cell sources, the test expects zero `kinds` tokens when `binding.rs` matches `binding_start.rs`. When the files differ, it expects exactly two, both in `binding.rs`: one in `mod kinds;` and one in `use kinds::`.
 #[test]
 fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
     let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -12890,7 +13177,11 @@ fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
     let cases = ("binding/held_log.rs".to_owned(), "#[path".to_owned());
     let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
         true => vec![cases],
-        false => vec![("binding.rs".to_owned(), "modkinds;".to_owned()), cases],
+        false => vec![
+            ("binding.rs".to_owned(), "modkinds;".to_owned()),
+            ("binding.rs".to_owned(), "usekinds::".to_owned()),
+            cases,
+        ],
     };
     assert_eq!(kinds_named(&tree), expected);
 
