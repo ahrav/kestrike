@@ -13,7 +13,9 @@
 //!   ASCII or ends in a period or a space, whether an entry of the owner's spells so or not; one that stands
 //!   at or below the store directory, whose every regular file a
 //!   reset removes, and one that reaches either file through a directory another user can write
-//!   or through a path at or below a `proc` file system, where a link names a process's own view: the two
+//!   or through a path at or below a `proc` file system, where a link names a process's own view, or whose
+//!   last component is a link, which the loader does not follow and whose target's directory no walk
+//!   judged: the two
 //!   paths then name one file each for the writer and for every start, and a reset removes neither, while the
 //!   paths stay as they were admitted. The places are judged once, here: the admission holds the state
 //!   directory by a descriptor and the store directory by the identity it read of it, which a reset compares
@@ -171,6 +173,9 @@ enum Unplaced {
     /// directory under a name the owner uses there or under a staging name, or an entry of the store
     /// directory.
     Through(Place, PathBuf),
+    /// The path's last component is a link, which the loader does not follow: the path names no file a start
+    /// reads, whatever the link names.
+    Link(Place, PathBuf),
     /// The file stands in the state directory under a name the owner uses there.
     Entry(Place),
     /// The file stands in the state directory under a name that is not plain ASCII or that ends in a period
@@ -205,6 +210,11 @@ impl fmt::Display for Unplaced {
                 f,
                 "the path of {place} runs through {}, an entry that a record write or a reset removes",
                 entry.display()
+            ),
+            Self::Link(place, link) => write!(
+                f,
+                "the path of {place} ends in a link at {}, which no start follows",
+                link.display()
             ),
             Self::Entry(place) => {
                 write!(
@@ -352,7 +362,9 @@ fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
 /// ([`emptied`]); for a file that does not stand yet the state
 /// directory stands on a file system with no such rule, and no code checks that. The path is split as the record
 /// writer splits it, the file's directory is held to a directory, and the file's own path to no mount of a
-/// `proc` file system. The store directory's identity is the one the admission read ahead of this walk: a
+/// `proc` file system and, behind the read of its resolution, to no link: the loader follows no final link,
+/// and the walk judged the directory the link stands in and not the one its target does. The store
+/// directory's identity is the one the admission read ahead of this walk: a
 /// store directory that an owner's open makes between that read and this walk is not compared here. A reset
 /// holds each entry of the store directory it empties against both files by identity, whenever that
 /// directory was made.
@@ -407,9 +419,18 @@ fn placed(
     // The path as it is written is held above. Its resolution is read last, so a path that names such a
     // place itself keeps the refusal that says which.
     match removed_entry(path, places) {
-        Ok(None) => Ok(()),
-        Ok(Some(entry)) => Err(Unplaced::Through(place, entry)),
-        Err(_) => Err(Unplaced::Above(place, path.to_path_buf())),
+        Ok(None) => {}
+        Ok(Some(entry)) => return Err(Unplaced::Through(place, entry)),
+        Err(_) => return Err(Unplaced::Above(place, path.to_path_buf())),
+    }
+    // The loader opens the file with no final link followed, so a path whose last component is a link names
+    // no file a start reads, and the walk above judged the link's own directory and not its target's: a link
+    // that names nothing is refused with one that names a file. A name that links nothing is a file to write.
+    match std::fs::symlink_metadata(&leaf) {
+        Ok(entry) if entry.file_type().is_symlink() => Err(Unplaced::Link(place, leaf)),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(Unplaced::Above(place, leaf)),
     }
 }
 
@@ -640,7 +661,7 @@ impl Provision {
     /// In order: `Host`; `State`, for a state directory that fails the walk, for one whose identity, or
     /// whose store directory's, cannot be read, and for one whose path runs through an entry the commands
     /// remove; for the configuration and then for the key file, `Path`,
-    /// `Staging`, `Above`, `Spelling`, `Entry`, `Store` and `Through`; then `Keys`.
+    /// `Staging`, `Above`, `Spelling`, `Entry`, `Store`, `Through` and `Link`; then `Keys`.
     fn admitted(path: &Path, config: &Config, host: &Host) -> Result<Self, Unplaced> {
         let user = user().map_err(|_| Unplaced::Host)?;
         let procs = host.proc_mounts().map_err(|_| Unplaced::Host)?;

@@ -1123,7 +1123,8 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 /// A bad configuration exits 2 before the owner lock is taken, for `init` and for `reset`: a configuration
 /// file that is absent, and one whose key file is named as a record's staging name, as an entry of the state
 /// directory, as a file of the store directory, which a reset empties, by a path that continues past its
-/// file's name, or by one whose directory is a regular file, which the record writer refuses. A command line of one of the two
+/// file's name, by one whose directory is a regular file, which the record writer refuses, or by one whose
+/// last component is a link, which no start follows. A command line of one of the two
 /// words in another form than the usage's exits 2
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
 /// word is neither word, `run` among them, is left to the binary's refusal and prints nothing.
@@ -1163,6 +1164,19 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         std::fs::write(&plain, b"a file").expect("a regular file");
         plain.join("principals.1")
     };
+    // A key path whose last component is a link to a file under a directory another user can write: the
+    // admission judged the link's own directory, and the loader follows no final link.
+    let ended: &dyn Fn(&Path) -> PathBuf = &|state| {
+        let open = state.join("open");
+        std::fs::create_dir(&open).expect("a directory");
+        let wide = <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o777);
+        std::fs::set_permissions(&open, wide).expect("the directory's mode");
+        let exposed = open.join("keys");
+        std::fs::write(&exposed, b"a file another user can replace").expect("a file");
+        let link = state.join("principals.1");
+        std::os::unix::fs::symlink(&exposed, &link).expect("a link");
+        link
+    };
     let rows = [
         ("staged", Some(staged), "staging name"),
         (
@@ -1177,6 +1191,7 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         // The refusal names the file in the directory's place, where the admission ends, and not the path
         // below it.
         ("under", Some(under), "/plain\n"),
+        ("ended", Some(ended), "ends in a link at"),
     ];
     for (row, keys, refusal) in rows {
         let (files, state, config) = lab_host(row, keys);

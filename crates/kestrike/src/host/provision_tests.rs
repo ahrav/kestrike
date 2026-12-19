@@ -1314,6 +1314,51 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
     assert!(!fs::exists(state.join("bind.lock")).unwrap(), "no lock");
 }
 
+/// PLACES-BEFORE-LOCK: a key path whose last component is a link is refused by the admission both commands
+/// take, whatever the link names: a file under a directory another user can write, whose directory no walk
+/// of the link's own directory judged, a file of this user beside the link, and nothing. The refusal names
+/// the link, the link stands, and nothing is written and no lock taken. The same path with nothing under its
+/// name, and with a regular file there, is admitted.
+#[test]
+fn a_key_path_whose_last_component_is_a_link_is_refused_ahead_of_the_lock() {
+    let rig = Rig::new();
+    let host = Host::system();
+    let own = rig.files.path("principals.1");
+    let (path, config) = rig.configured("owner.conf", &own, &[]);
+    let admitted = || Provision::admitted(&path, &config, &host).map(drop);
+    assert_eq!(admitted(), Ok(()), "a name that links nothing");
+    let open = rig.files.path("open");
+    fs::create_dir(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    let exposed = open.join("keys");
+    fs::write(&exposed, b"a file another user can replace").unwrap();
+    let beside = rig.files.path("beside");
+    fs::write(&beside, b"a file of this user").unwrap();
+    let before = rig.entries();
+    let files = fs::canonicalize(rig.files.path("")).unwrap();
+    let refused = Unplaced::Link(Place::Keys, files.join("principals.1"));
+    for target in [exposed.clone(), beside.clone(), rig.files.path("nothing")] {
+        symlink(&target, &own).unwrap();
+        assert_eq!(admitted(), Err(refused.clone()), "{target:?}");
+        assert_eq!(fs::read_link(&own).unwrap(), target, "the link stands");
+        fs::remove_file(&own).unwrap();
+    }
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the path of the principal key file ends in a link at {}, which no start follows",
+            files.join("principals.1").display()
+        )
+    );
+    assert_eq!(rig.entries(), before, "a refusal writes nothing");
+    let lock = rig.state.path("bind.lock");
+    assert!(!fs::exists(lock).unwrap(), "no lock");
+    fs::write(&own, b"a regular file").unwrap();
+    assert_eq!(admitted(), Ok(()), "a regular file under the name");
+    fs::remove_file(&exposed).unwrap();
+    fs::remove_dir(&open).unwrap();
+}
+
 /// The writer's rule for a later change, with the later writer played by the test: it writes a whole new key
 /// file under a new name and then replaces the configuration, whose `keys` line names the new file. A start
 /// that read the earlier configuration before the replacement still loads the key file that configuration
