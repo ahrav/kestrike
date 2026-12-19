@@ -1,14 +1,16 @@
-//! The probe drives the cell's own operations over the simulated device under the cell's composition and under shape records. Its cases that run with the crate's cases hold the device commands of a hit and a fill of each `ebs` object class, the order of the load's writes, and the agreement of the pattern compare by words with a compare by slices. Its other cases print the owner loop's rate against a device that completes every command at the next tick, the compare's time in both forms, the commands of a clean stop and of the warm open behind it, the load, the steady tape and the saturation under the device's clock with stated device terms, an open tape of gets under that clock while the reads of one object's device range take a set time, and how gets, a fill, an invalidation, a stop and the next open end on a device that fails every write.
+//! The probe drives the cell's own operations over the simulated device under the cell's composition and under shape records. Its cases that run with the crate's cases hold the device commands of a hit and a fill of each `ebs` object class, the order of the load's writes, the agreement of the pattern compare by words with a compare by slices, and the end of every later hit behind four read commands, and of every later fill behind four write commands, that the device never answers. Its other cases print the owner loop's rate against a device that completes every command at the next tick, the compare's time in both forms, the commands of a clean stop and of the warm open behind it, the load, the steady tape and the saturation under the device's clock with stated device terms, an open tape of gets under that clock while the reads of one object's device range take a set time, an open tape of gets with a deadline over a disk that slows, stalls or leaves commands unanswered, the clean stop behind unanswered reads, and how gets, a fill, an invalidation, a stop and the next open end on a device that fails every write.
 
 use std::num::NonZeroUsize;
 use std::time::Instant;
 
 use super::measure::PATTERN_BYTES;
-use super::ops::{Class, Local, Op, Ops, Outcome, Pattern, REFUSAL, Request, content};
+use super::ops::{
+    Class, Local, Op, Ops, Outcome, Pattern, READ_DEADLINE, REFUSAL, Request, TIMED_OUT, content,
+};
 use super::owner::{Opened, Shape, Storages, open};
 use super::owner_tests::Scratch;
 use super::shape::Record;
-use super::sim::Sim;
+use super::sim::{CLOCK, Sim};
 use super::timed::{Bounds, Ends, Mode, Row, Sample, run};
 use crate::storage::device::profile::OUTSIDE_COVERED;
 use crate::storage::device::sim::{
@@ -434,6 +436,61 @@ struct Clocked<'c, O> {
     /// While set, `settle` keeps each `Acked` outcome in `held`, with the device's count of executed writes at that settle, and hands it on once a flush step covers that count.
     hold: bool,
     held: Vec<(u64, Outcome, u64)>,
+    late: Option<Late>,
+}
+
+/// `Late` models device delays and estimates read latency for get admission.
+#[derive(Debug, Clone, Default)]
+struct Late {
+    from_us: u64,
+    slow_pct: u64,
+    stall_us: u64,
+    stuck: [u64; 2],
+    deadline_us: u64,
+    shed: bool,
+    large: u64,
+    share: u64,
+    submits: [[u64; 2]; 2],
+    flying: Vec<(u64, u64)>,
+    recent_us: f64,
+    live: Vec<u64>,
+    shed_gets: u64,
+}
+
+impl Late {
+    fn command_us(&mut self, now: u64) -> f64 {
+        let mut youngest = 0;
+        let mut at = 0;
+        while at < self.flying.len() {
+            let (submit, due) = self.flying[at];
+            let took = (due - submit) as f64;
+            if due <= now {
+                self.recent_us = match self.recent_us > 0.0 {
+                    true => 0.8 * self.recent_us + 0.2 * took,
+                    false => took,
+                };
+                self.flying.swap_remove(at);
+            } else {
+                youngest = youngest.max(submit);
+                at += 1;
+            }
+        }
+        let unanswered = match self.flying.len() as u64 >= self.share {
+            true => now - youngest,
+            false => 0,
+        };
+        self.recent_us.max(unanswered as f64)
+    }
+
+    fn sheds(&mut self, now: u64, class: usize) -> bool {
+        let command_us = self.command_us(now);
+        let commands = if class == 2 { self.large } else { 1 };
+        if !self.shed || self.deadline_us == 0 || (commands == 1 && self.flying.is_empty()) {
+            return false;
+        }
+        let waiting = (self.live.len() as u64 + 1).max(self.share) as f64 / self.share as f64;
+        commands as f64 * command_us * waiting > self.deadline_us as f64
+    }
 }
 
 /// Each captured read whose device range holds byte `at` takes `us` microseconds of device time while `begun < most`. `begun` counts those reads.
@@ -483,14 +540,38 @@ impl<O: Ops> Clocked<'_, O> {
                         slow.begun += 1;
                     }
                 }
+                let kind = usize::from(operation == Operation::Write);
+                let mut slowed = 1.0;
+                if let Some(late) = self.late.as_mut() {
+                    let behind = now >= late.from_us;
+                    late.submits[usize::from(behind)][kind] += 1;
+                    if behind {
+                        slowed = late.slow_pct as f64 / 100.0;
+                        took *= slowed;
+                        if late.stuck[kind] > 0 {
+                            late.stuck[kind] -= 1;
+                            took = 1e15;
+                        }
+                    }
+                }
                 let mut begin = now as f64;
                 if self.cap > 0.0 {
-                    let gap = 1e6 / self.cap;
+                    let gap = 1e6 / self.cap * slowed;
                     begin = begin.max(self.free_us - (self.burst - 1.0) * gap);
                     self.free_us = self.free_us.max(now as f64) + gap;
                 }
                 let due = (begin + took).round() as u64;
-                self.control.delay(token, due.max(now + 1));
+                let mut due = due.max(now + 1);
+                if let Some(late) = self.late.as_mut() {
+                    let end = late.from_us + late.stall_us;
+                    if due >= late.from_us && (begin as u64) < end {
+                        due = end + took.round() as u64;
+                    }
+                    if kind == 0 {
+                        late.flying.push((now, due));
+                    }
+                }
+                self.control.delay(token, due);
                 if operation == Operation::Read {
                     self.flying.push((token, bytes as u64));
                 }
@@ -506,7 +587,23 @@ impl<O: Ops> Ops for Clocked<'_, O> {
     }
 
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        let now = self.control.now();
+        let get = request.op == Op::Get;
+        if let (true, Some(late)) = (get, self.late.as_mut()) {
+            if late.sheds(now, request.class) {
+                late.shed_gets += 1;
+                return Some(Outcome::Refused);
+            }
+            READ_DEADLINE.set(match late.deadline_us {
+                0 => u64::MAX,
+                deadline_us => now + deadline_us,
+            });
+        }
         let outcome = self.ops.start(id, request);
+        READ_DEADLINE.set(u64::MAX);
+        if let (true, None, Some(late)) = (get, outcome, self.late.as_mut()) {
+            late.live.push(id);
+        }
         self.delay_new();
         outcome
     }
@@ -535,7 +632,11 @@ impl<O: Ops> Ops for Clocked<'_, O> {
                 break;
             }
         }
+        if self.late.is_some() {
+            CLOCK.set(Some((self.control.now(), 0)));
+        }
         self.ops.poll();
+        CLOCK.set(None);
         self.delay_new();
     }
 
@@ -549,6 +650,10 @@ impl<O: Ops> Ops for Clocked<'_, O> {
         self.owed_ns += half;
         self.spend();
         self.ops.settle(ended);
+        if let Some(late) = self.late.as_mut() {
+            late.live
+                .retain(|id| ended.iter().all(|(ended, _)| ended != id));
+        }
         self.delay_new();
         self.owed_ns += half;
         self.spend();
@@ -740,6 +845,7 @@ fn outside_probe_runs_the_phases_under_a_device_clock() {
             learning: false,
             hold: cache.as_deref() == Some("held"),
             held: Vec::new(),
+            late: None,
         };
         let mut clock = || Some(control.now());
         let row = |op, key, offset_us| Row {
@@ -932,6 +1038,7 @@ fn outside_probe_runs_a_tape_over_a_slow_key() {
             learning: false,
             hold: false,
             held: Vec::new(),
+            late: None,
         };
         let mut clock = || Some(control.now());
         let row = |op, key, offset_us| Row {
@@ -1018,6 +1125,510 @@ fn outside_probe_runs_a_tape_over_a_slow_key() {
             ended.err().map(|cut| cut.what),
         );
     }
+}
+
+struct Tape {
+    shape: &'static str,
+    population: u64,
+    unloaded: u64,
+    fresh_every: u64,
+    rate: u64,
+    steady_s: u64,
+    from_us: u64,
+    grace_s: u64,
+    slots: u64,
+    read: Term,
+    write: Term,
+    quantum_us: u64,
+    cap: u64,
+    burst: u64,
+    seed: u64,
+    late: Late,
+}
+
+#[derive(Debug)]
+struct Seen {
+    seconds: Vec<[u64; 6]>,
+    sides: [[u64; 7]; 2],
+    took: [Vec<u64>; 2],
+    waited: [Vec<u64>; 2],
+    late: Late,
+    timed_out: u64,
+    outstanding: usize,
+    span_us: u64,
+    cut: Option<String>,
+    causes: Vec<(String, u64)>,
+}
+
+/// Loads `population - unloaded` keys, sets `late` with its `from_us` counted from the load's end, and runs an open tape of gets at `rate` for `steady_s` seconds. Every `fresh_every`th row asks for an unloaded key.
+/// `Seen` holds six counts by a row's second and by its side of `from_us`: hits, gets that ended in an error, gets refused, misses, fills acknowledged and fills that ended otherwise. `sides` also holds the read commands of the gets that hit.
+fn late_tape(tape: Tape) -> Seen {
+    let Tape {
+        population,
+        unloaded,
+        fresh_every,
+        rate,
+        steady_s,
+        ..
+    } = tape;
+    let loaded = population - unloaded.min(population - 1);
+    let (name, record) = shapes()
+        .into_iter()
+        .find(|(name, _)| *name == tape.shape)
+        .expect("a shape of the probe's list");
+    let shape = shaped(population, record);
+    let scratch = Scratch::new();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &shape);
+    super::owner::zero(&mut rig, scratch.path(), &shape, &mut || Ok(())).unwrap();
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let control = rig.control().cloned().expect("an attached disk");
+    let classes = shape.classes.clone();
+    let local = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+    control.clear_capture();
+    let mut ops = Clocked {
+        ops: local,
+        control: &control,
+        read: tape.read,
+        write: tape.write,
+        draws: Draws(SplitMix64::new(tape.seed)),
+        quantum_us: tape.quantum_us.max(1),
+        loop_ns: (0.0, 0.0, 0.0),
+        owed_ns: 0.0,
+        compare_ns: 0.0,
+        flying: Vec::new(),
+        cap: tape.cap as f64,
+        burst: tape.burst.max(1) as f64,
+        free_us: 0.0,
+        slow: None,
+        learning: false,
+        hold: false,
+        held: Vec::new(),
+        late: None,
+    };
+    let mut clock = || Some(control.now());
+    let row = |op, key, offset_us| Row {
+        offset_us,
+        request: request(op, key),
+    };
+    let load: Vec<Row> = (0..loaded).map(|key| row(Op::Fill, key, None)).collect();
+    run(
+        &mut ops,
+        &mut clock,
+        (&load, &classes),
+        Mode::Closed,
+        bounds("load", true),
+        &mut |sample: Sample| {
+            assert_eq!(sample.outcome, Outcome::Acked);
+            Ok(())
+        },
+    )
+    .unwrap_or_else(|cut| panic!("{}", cut.what));
+    let begin_us = control.now();
+    let from_us = begin_us + tape.from_us;
+    let large = u64::from(large_commands(name));
+    TIMED_OUT.set(0);
+    REFUSAL.take();
+    ops.late = Some(Late {
+        from_us,
+        large,
+        ..tape.late
+    });
+    let mut draws = SplitMix64::new(tape.seed + 1);
+    let rows: Vec<Row> = (0..rate * steady_s)
+        .map(|at| {
+            let offset_us = Some(at * 1_000_000 / rate);
+            let drawn = (draws.next_u64() >> 8) % loaded;
+            let fresh =
+                fresh_every > 0 && loaded < population && at % fresh_every == fresh_every - 1;
+            let key = match fresh {
+                true => loaded + (at / fresh_every) % (population - loaded),
+                false => drawn,
+            };
+            row(Op::Get, key, offset_us)
+        })
+        .collect();
+    let mut seconds = vec![[0u64; 6]; steady_s as usize + 1];
+    let mut sides = [[0u64; 7]; 2];
+    let mut took: [Vec<u64>; 2] = [Vec::new(), Vec::new()];
+    let mut waited: [Vec<u64>; 2] = [Vec::new(), Vec::new()];
+    let mut limits = bounds("steady", false);
+    limits.concurrency = NonZeroUsize::new(tape.slots.max(1) as usize).expect("a slot");
+    limits.cut_us = begin_us + (steady_s + tape.grace_s) * 1_000_000;
+    let until_us = Some(begin_us + steady_s * 1_000_000);
+    let ended = run(
+        &mut ops,
+        &mut clock,
+        (&rows, &classes),
+        Mode::Open { begin_us, until_us },
+        limits,
+        &mut |sample: Sample| {
+            let second = ((sample.intended_us - begin_us) / 1_000_000) as usize;
+            let side = usize::from(sample.intended_us >= from_us);
+            let column = match (sample.op, sample.outcome) {
+                (Op::Get, Outcome::Hit) => 0,
+                (Op::Get, Outcome::Error) => 1,
+                (Op::Get, Outcome::Refused) => 2,
+                (Op::Get, _) => 3,
+                (_, Outcome::Acked) => 4,
+                (_, _) => 5,
+            };
+            seconds[second.min(steady_s as usize)][column] += 1;
+            sides[side][column] += 1;
+            let span = sample.end_us - sample.intended_us;
+            match column {
+                0 => {
+                    sides[side][6] += if sample.key % 4 == 2 { large } else { 1 };
+                    took[side].push(span);
+                }
+                1 | 2 => waited[side].push(span),
+                _ => {}
+            }
+            Ok(())
+        },
+    );
+    let mut causes: Vec<(String, u64)> = Vec::new();
+    for cause in REFUSAL.take() {
+        match causes.iter_mut().find(|(known, _)| *known == cause) {
+            Some((_, count)) => *count += 1,
+            None => causes.push((cause, 1)),
+        }
+    }
+    Seen {
+        seconds,
+        sides,
+        took,
+        waited,
+        late: ops.late.take().expect("the run's plant"),
+        timed_out: TIMED_OUT.get(),
+        outstanding: control.outstanding(),
+        span_us: control.now() - begin_us,
+        cut: ended.err().map(|cut| cut.what),
+        causes,
+    }
+}
+
+/// The case prints what [`late_tape`] saw under the settings of the `OUTSIDE_PROBE_*` and `OUTSIDE_LATE_*` variables.
+#[test]
+fn outside_probe_runs_a_tape_over_a_disk_that_answers_late() {
+    if !asked() {
+        return;
+    }
+    let asked_shape = std::env::var("OUTSIDE_PROBE_SHAPE").unwrap_or_else(|_| "cell".to_owned());
+    let (name, _) = shapes()
+        .into_iter()
+        .find(|(name, _)| *name == asked_shape)
+        .expect("a shape of the probe's list");
+    let (rate, steady_s) = (
+        number("OUTSIDE_PROBE_RATE", 1200),
+        number("OUTSIDE_PROBE_STEADY_S", 20),
+    );
+    let from_s = number("OUTSIDE_LATE_FROM_S", 5);
+    let late = Late {
+        slow_pct: number("OUTSIDE_LATE_SLOW_PCT", 100),
+        stall_us: number("OUTSIDE_LATE_STALL_MS", 0) * 1000,
+        stuck: [
+            number("OUTSIDE_LATE_STUCK_READS", 0),
+            number("OUTSIDE_LATE_STUCK_WRITES", 0),
+        ],
+        deadline_us: number("OUTSIDE_LATE_DEADLINE_MS", 0) * 1000,
+        shed: number("OUTSIDE_LATE_SHED", 0) > 0,
+        share: number("OUTSIDE_LATE_SHARE", 4).max(1),
+        ..Late::default()
+    };
+    let plant = format!(
+        "{:?}",
+        (
+            late.slow_pct,
+            late.stall_us,
+            late.stuck,
+            late.deadline_us,
+            late.shed
+        )
+    );
+    let mut seen = late_tape(Tape {
+        shape: name,
+        population: number("OUTSIDE_PROBE_KEYS", 4000),
+        unloaded: number("OUTSIDE_LATE_UNLOADED", 0),
+        fresh_every: number("OUTSIDE_LATE_FRESH_EVERY", 0),
+        rate,
+        steady_s,
+        from_us: from_s * 1_000_000,
+        grace_s: number("OUTSIDE_LATE_GRACE_S", 3),
+        slots: number("OUTSIDE_LATE_SLOTS", 64),
+        read: term(
+            "OUTSIDE_PROBE_READ",
+            Term {
+                base_us: 58.5,
+                bytes_per_us: 2300.0,
+                sigma: 0.12,
+            },
+        ),
+        write: term(
+            "OUTSIDE_PROBE_WRITE",
+            Term {
+                base_us: 12.0,
+                bytes_per_us: 2000.0,
+                sigma: 0.1,
+            },
+        ),
+        quantum_us: number("OUTSIDE_PROBE_QUANTUM_US", 1),
+        cap: number("OUTSIDE_PROBE_CAP", 0),
+        burst: number("OUTSIDE_PROBE_BURST", 1),
+        seed: number("OUTSIDE_LATE_SEED", SEED),
+        late,
+    });
+    let ms = |values: &mut [u64], share| quantile(values, share) / 1e3;
+    for (side, word) in ["ahead", "behind"].into_iter().enumerate() {
+        let [hits, errors, refused, misses, acked, unfilled, hit_reads] = seen.sides[side];
+        println!(
+            "LATE side={word} shape={name} rate={rate} seconds={steady_s} from_s={from_s} plant={plant} hits={hits} errors={errors} refused={refused} misses={misses} fills_acked={acked} fills_other={unfilled} reads={} writes={} hit_reads={hit_reads} hit_p50_ms={:.3} hit_p99_ms={:.3} hit_max_ms={:.3} wait_p50_ms={:.3} wait_max_ms={:.3}",
+            seen.late.submits[side][0],
+            seen.late.submits[side][1],
+            ms(&mut seen.took[side], 0.5),
+            ms(&mut seen.took[side], 0.99),
+            ms(&mut seen.took[side], 1.0),
+            ms(&mut seen.waited[side], 0.5),
+            ms(&mut seen.waited[side], 1.0),
+        );
+    }
+    println!(
+        "LATE end shape={name} plant={plant} timed_out={} shed={} outstanding={} live={} span_s={:.3} cut={:?}",
+        seen.timed_out,
+        seen.late.shed_gets,
+        seen.outstanding,
+        seen.late.live.len(),
+        seen.span_us as f64 / 1e6,
+        seen.cut,
+    );
+    println!(
+        "LATE causes shape={name} plant={plant} causes={:?}",
+        seen.causes
+    );
+    for (second, counts) in seen.seconds.iter().enumerate() {
+        println!("LATESEC second={second} plant={plant} counts={counts:?}");
+    }
+}
+
+/// A tape of 600 gets in 0.3 s over 64 keys on the cell's composition, each get with a deadline of 5 ms, on a disk that never answers the first `stuck_reads` read commands and the first `stuck_writes` write commands.
+fn stuck(stuck_reads: u64, stuck_writes: u64, unloaded: u64) -> Seen {
+    late_tape(Tape {
+        shape: "cell",
+        population: 64,
+        unloaded,
+        fresh_every: if unloaded > 0 { 4 } else { 0 },
+        rate: 2000,
+        steady_s: 1,
+        from_us: 0,
+        grace_s: 1,
+        slots: 64,
+        read: Term {
+            base_us: 58.5,
+            bytes_per_us: 2300.0,
+            sigma: 0.0,
+        },
+        write: Term {
+            base_us: 12.0,
+            bytes_per_us: 2000.0,
+            sigma: 0.0,
+        },
+        quantum_us: 50,
+        cap: 0,
+        burst: 1,
+        seed: SEED,
+        late: Late {
+            slow_pct: 100,
+            stuck: [stuck_reads, stuck_writes],
+            deadline_us: 5000,
+            share: 4,
+            ..Late::default()
+        },
+    })
+}
+
+/// Four read commands the device never answers take the composition's four read commands: the device holds four commands at the tape's end, no get hits, and every get ends timed out, refused or with its command outstanding. With three such commands 1,900 or more of the other gets hit and none ends in an error.
+#[test]
+fn outside_probe_four_reads_the_device_never_answers_end_every_later_hit() {
+    let four = stuck(4, 0, 0);
+    let [hits, errors, refused, ..] = four.sides[1];
+    assert_eq!((four.outstanding, hits), (4, 0), "{four:?}");
+    assert_eq!(four.late.live.len(), 4, "{four:?}");
+    assert_eq!(four.late.submits[1][0], 4, "{four:?}");
+    assert!(errors > 0 && refused > 0, "{four:?}");
+    assert_eq!(errors + refused + 4, 2000, "{four:?}");
+    assert_eq!(four.timed_out, errors + 4, "{four:?}");
+    assert_eq!(four.cut.as_deref(), Some("limit"), "{four:?}");
+    let three = stuck(3, 0, 0);
+    let [hits, errors, refused, ..] = three.sides[1];
+    assert_eq!(
+        (three.outstanding, three.late.live.len()),
+        (3, 3),
+        "{three:?}"
+    );
+    assert_eq!((hits + refused, errors), (1997, 0), "{three:?}");
+    assert!(hits >= 1900, "{three:?}");
+}
+
+/// Four write commands the device never answers take the storage's fill slots: every later fill is refused with `FillSlotsFull` and the gets of loaded keys hit. With three such commands the other fills are acknowledged.
+#[test]
+fn outside_probe_four_writes_the_device_never_answers_end_every_later_fill() {
+    let four = stuck(0, 4, 32);
+    let [hits, errors, refused, misses, acked, unfilled, _] = four.sides[1];
+    assert_eq!((four.outstanding, acked), (4, 0), "{four:?}");
+    assert_eq!((errors, refused), (0, 0), "{four:?}");
+    assert!(hits >= 1500 && misses > 32 && unfilled > 0, "{four:?}");
+    let full = |causes: &[(String, u64)]| {
+        causes
+            .iter()
+            .find(|(cause, _)| cause == "BeginFillSlotsFull")
+            .map_or(0, |(_, count)| *count)
+    };
+    assert!(full(&four.causes) > 0, "{four:?}");
+    let three = stuck(0, 3, 32);
+    let acked = three.sides[1][4];
+    assert_eq!(
+        (three.outstanding, full(&three.causes)),
+        (3, 0),
+        "{three:?}"
+    );
+    assert!(acked >= 25, "{three:?}");
+}
+
+/// The case loads the population, starts 64 gets on a disk that never answers its first `OUTSIDE_LATE_STUCK_READS` read commands, and then runs the cell's clean stop and its open. It prints the commands the device holds ahead of the stop and behind it, the stop's end, the open's kind and the outcome of one get behind the open.
+#[test]
+fn outside_probe_stops_and_opens_behind_reads_the_device_never_answers() {
+    if !asked() {
+        return;
+    }
+    let keys = number("OUTSIDE_PROBE_KEYS", 400);
+    let stuck_reads = number("OUTSIDE_LATE_STUCK_READS", 4);
+    let shape = shaped(keys, None);
+    let scratch = Scratch::new();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &shape);
+    super::owner::zero(&mut rig, scratch.path(), &shape, &mut || Ok(())).unwrap();
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let control = rig.control().cloned().expect("an attached disk");
+    let classes = shape.classes.clone();
+    let mut tally = [0u64; 5];
+    {
+        let local = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+        control.clear_capture();
+        let mut ops = Clocked {
+            ops: local,
+            control: &control,
+            read: Term {
+                base_us: 58.5,
+                bytes_per_us: 2300.0,
+                sigma: 0.0,
+            },
+            write: Term {
+                base_us: 12.0,
+                bytes_per_us: 2000.0,
+                sigma: 0.0,
+            },
+            draws: Draws(SplitMix64::new(SEED)),
+            quantum_us: 50,
+            loop_ns: (0.0, 0.0, 0.0),
+            owed_ns: 0.0,
+            compare_ns: 0.0,
+            flying: Vec::new(),
+            cap: 0.0,
+            burst: 1.0,
+            free_us: 0.0,
+            slow: None,
+            learning: false,
+            hold: false,
+            held: Vec::new(),
+            late: None,
+        };
+        let mut clock = || Some(control.now());
+        let load: Vec<Row> = (0..keys)
+            .map(|key| Row {
+                offset_us: None,
+                request: request(Op::Fill, key),
+            })
+            .collect();
+        run(
+            &mut ops,
+            &mut clock,
+            (&load, &classes),
+            Mode::Closed,
+            bounds("load", true),
+            &mut |sample: Sample| {
+                assert_eq!(sample.outcome, Outcome::Acked);
+                Ok(())
+            },
+        )
+        .unwrap_or_else(|cut| panic!("{}", cut.what));
+        ops.late = Some(Late {
+            from_us: control.now(),
+            slow_pct: 100,
+            stuck: [stuck_reads, 0],
+            deadline_us: 5000,
+            share: 4,
+            large: 15,
+            ..Late::default()
+        });
+        let mut ended = Vec::new();
+        for id in 0..64 {
+            ended.extend(
+                ops.start(id, request(Op::Get, id % keys))
+                    .map(|outcome| (id, outcome)),
+            );
+            for _ in 0..40 {
+                ops.step(&mut ended);
+            }
+        }
+        for _ in 0..400 {
+            ops.step(&mut ended);
+        }
+        for (_, outcome) in ended {
+            tally[match outcome {
+                Outcome::Hit => 0,
+                Outcome::Miss => 1,
+                Outcome::Acked => 2,
+                Outcome::Refused => 3,
+                Outcome::Error => 4,
+            }] += 1;
+        }
+    }
+    let before = control.outstanding();
+    let mut turns = 0u64;
+    let stopped = super::owner::clean_stop(&mut rig, tenure, &mut || {
+        turns += 1;
+        match turns > 1_000_000 {
+            true => Err(super::owner::Cut::new("the probe's bound on the stop")),
+            false => Ok(()),
+        }
+    });
+    let stop = stopped.as_ref().map(|_| ()).map_err(|cut| cut.what.clone());
+    println!(
+        "STOP stuck={stuck_reads} gets_hit={} gets_refused={} gets_error={} outstanding_ahead={before} stop={stop:?} turns={turns}",
+        tally[0], tally[3], tally[4]
+    );
+    if stopped.is_err() {
+        return;
+    }
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let opened = rig.control().cloned().expect("an attached disk");
+    println!(
+        "OPEN stuck={stuck_reads} open={:?} cut={:?} outstanding_behind={}",
+        record.open,
+        record.cut,
+        opened.outstanding()
+    );
+    let Some(mut tenure) = tenure else {
+        return;
+    };
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+    let (outcome, _) = one(&mut ops, &opened, 0, request(Op::Get, 2));
+    println!("GET stuck={stuck_reads} behind the open: {outcome:?}");
 }
 
 /// The load's device writes in submit order cover one span of the device with no hole, and under a shape of one command an object each write begins where the write submitted before it ended. The case prints how many writes follow the one before them and how many begin at the end of one of the last eight distinct runs, the closed loop's concurrency.

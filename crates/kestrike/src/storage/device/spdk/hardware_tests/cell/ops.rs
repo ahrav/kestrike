@@ -196,6 +196,8 @@ thread_local! {
     pub(super) static TURN_EXTENTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     pub(super) static TURN_WAITS: std::cell::Cell<u32> = const { std::cell::Cell::new(256) };
     pub(super) static FILLED: std::cell::RefCell<Vec<(u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+    pub(super) static READ_DEADLINE: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+    pub(super) static TIMED_OUT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 struct Placing<'s> {
@@ -438,7 +440,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             }
             Err(_) => return Some(Outcome::Error),
         };
-        match self.volume.read(lease, u64::MAX) {
+        match self
+            .volume
+            .read(lease, READ_DEADLINE.with(std::cell::Cell::get))
+        {
             Ok(op) => {
                 self.reads.push(Reading {
                     id,
@@ -724,6 +729,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     }
                 }
                 ReadEvent::Done { op, info, status } => {
+                    if status == ReadStatus::TimedOut {
+                        TIMED_OUT.with(|count| count.set(count.get() + 1));
+                    }
                     let Some(at) = self.reads.iter().position(|reading| reading.op == op) else {
                         continue;
                     };
