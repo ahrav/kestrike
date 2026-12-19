@@ -271,8 +271,9 @@
 //!   last published it, samples the monotonic clock once per call, before
 //!   taking the pool gate, and walks slots from a
 //!   persistent cursor when the sample's whole seconds reach the bound,
-//!   passing for one visit each zone of 64 slots whose own bound, at or
-//!   below its residents' deadlines, the sample has not reached; the
+//!   passing for one visit each zone of 64 slots and each region of 64
+//!   zones whose own bound, at or below its residents' deadlines, the
+//!   sample has not reached; the
 //!   first resident, unflagged, anchor-only slot whose deadline seconds the
 //!   sample's whole seconds have reached (equality is expired) is removed by
 //!   exact identity after the gate is released, without the replacement

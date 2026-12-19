@@ -317,21 +317,52 @@ fn a_range_split_install_equals_the_one_at_a_time_install_in_lane_order() {
     }
 }
 
-/// A fold that installed a resident ends the expiry sweep's tracking of the zone under its cursor: a lane folds its
-/// deadlines into the zones' bounds and not into the least the sweep keeps for the zone it is examining, so the sweep
-/// must not store that least at the zone's last slot. A fold that installed nothing leaves the tracking as it was.
+/// A fold that installed a resident ends the expiry sweep's tracking of the zone and of the region under its cursor:
+/// a lane folds its deadlines into the zones' bounds and not into the least the sweep keeps for the zone or the region
+/// it is passing, so the sweep must not store either least at the last slot. A fold that installed nothing leaves
+/// the tracking as it was.
 #[test]
-fn a_fold_that_installs_ends_the_sweep_s_tracking_of_its_zone() {
+fn a_fold_that_installs_ends_the_sweep_s_tracking_of_its_zone_and_region() {
     let storage = storage(SLOTS);
     let live = storage.live_pool().unwrap();
     let mut access = live.lock().unwrap();
     let mut tables = access.tables();
-    (tables.state.cursor_expiry, tables.state.zone_resume) = (70, 70);
+    tables.state.cursor_expiry = 70;
+    (tables.state.zone_resume, tables.state.region_resume) = (70, 70);
     parallel(&mut tables, live, &[], 4, Plant::None);
-    assert_eq!(tables.state.zone_resume, 70, "no lane installed");
+    let tracked = (tables.state.zone_resume, tables.state.region_resume);
+    assert_eq!(tracked, (70, 70), "no lane installed");
     let restored = bindings(&mut SplitMix64::new(11), 8, SLOTS);
     parallel(&mut tables, live, &restored, 4, Plant::None);
-    assert_eq!(tables.state.zone_resume, usize::MAX);
+    let tracked = (tables.state.zone_resume, tables.state.region_resume);
+    assert_eq!(tracked, (usize::MAX, usize::MAX));
+    access.release();
+}
+
+/// After a range-split install over 5,000 slots, which two regions hold, the bound of each installed binding's zone
+/// and region lies at or below the binding's deadline, so the sweep passes neither while the binding can be expired.
+#[test]
+fn a_range_split_install_bounds_each_installed_deadline_by_its_zone_and_region() {
+    use super::super::{DEADLINE_REGION, DEADLINE_ZONE};
+    let slots = 5000;
+    let storage = storage(slots);
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    let mut tables = access.tables();
+    let restored = bindings(&mut SplitMix64::new(29), 300, slots);
+    parallel(&mut tables, live, &restored, 3, Plant::None);
+    for binding in &restored {
+        let slot = binding.id.slot_index();
+        let bounds = (
+            tables.deadline_zones[slot / DEADLINE_ZONE],
+            tables.deadline_regions[slot / DEADLINE_REGION],
+        );
+        assert!(
+            bounds.0 <= binding.expires_at_s && bounds.1 <= binding.expires_at_s,
+            "slot {slot} of deadline {} under bounds {bounds:?}",
+            binding.expires_at_s
+        );
+    }
     access.release();
 }
 

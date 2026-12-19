@@ -16,8 +16,10 @@
 //!   ledger, the capture membership count, the insertion clock at the last step a lane gave and the earliest
 //!   deadline.
 //!   A lane installs with the capture lock and the pool gate held by the caller, so the result equals installing the
-//!   same bindings one at a time in lane order, but for the expiry sweep's two zone words: the fold ends the sweep's
-//!   tracking of the zone under its cursor, where a bind folds its deadline into the least the sweep keeps for it.
+//!   same bindings one at a time in lane order, but for the expiry sweep's tracking words and the regions' bounds:
+//!   the fold ends the sweep's tracking of a zone and of a region, where a bind folds its deadline into the least
+//!   the sweep keeps for each, and it lowers every region's bound to the lanes' earliest deadline, where a bind
+//!   lowers its own region's.
 
 use std::sync::MutexGuard;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -198,8 +200,14 @@ impl<'t> Tables<'t> {
         live.eligible.fetch_add(installed, Ordering::Relaxed);
         live.member_rows.fetch_add(rows, Ordering::Relaxed);
         if installed > 0 {
-            // A lane may have installed behind the expiry cursor in the zone the sweep tracks.
+            // A lane may have installed behind the expiry cursor in the zone or the region the sweep tracks.
             self.state.zone_resume = usize::MAX;
+            self.state.region_resume = usize::MAX;
+            // A region spans lanes, so the lanes fold no region's bound: every region takes the lanes' earliest
+            // deadline, at or below each deadline a lane installed.
+            for bound in self.deadline_regions.iter_mut() {
+                *bound = (*bound).min(earliest);
+            }
         }
         installed > 0 && self.state.note_deadline(earliest)
     }

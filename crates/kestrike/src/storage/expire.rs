@@ -94,6 +94,19 @@
 //! undetached by that run, as every resident does in a call whose sample lies
 //! below the volume's bound; an expired one holds its zone's bound at or
 //! below the sample and is met on every pass.
+//!
+//! Regions. One level up, the zones divide into regions of 64 zones,
+//! [`DEADLINE_REGION`] slots, each with a bound at or below the deadline of
+//! every resident of the region, kept as a zone's is: `bind` lowers its
+//! region's bound, a fold of restore lanes lowers every region's to the
+//! earliest deadline the lanes installed, and at a region's first slot the
+//! sweep passes the region for one visit where the sample lies below its
+//! bound, in a table of more than one region and while the call's pass still
+//! holds the whole region. The sweep tracks a region it enters at the first
+//! slot: it keeps the least of the zones' bounds as each stood when the sweep
+//! passed that zone's last slot, with each deadline `bind` makes resident in
+//! the tracked region, and stores that least as the region's bound at the
+//! region's last slot.
 
 use std::sync::atomic::Ordering;
 
@@ -108,14 +121,14 @@ use super::policy::{POLICY_NONE, PolicySlot};
 use super::prefetch::hint;
 use super::probe::{self, Event};
 use super::slot::{Record, expired};
-use super::tables::{DEADLINE_ZONE, SlotState, Tables};
+use super::tables::{DEADLINE_REGION, DEADLINE_ZONE, SlotState, Tables};
 use super::word::{self, ABANDONED, RESERVED, STATE};
 
 /// One expiry step's exact counts, for this call only.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ExpiryReport {
     /// Visits the run made: one for each slot it examined and one for each
-    /// zone it passed on the zone's bound.
+    /// zone or region it passed on its bound.
     pub visited: usize,
     /// Residents retained because a lease holds them.
     pub held: usize,
@@ -216,7 +229,11 @@ impl<P: Platform> Storage<P> {
 /// call and the ones that resume it, and the run that passes a tracked
 /// zone's last slot stores the least the sweep kept for the zone as the
 /// zone's bound. A table of one zone is examined slot by slot whenever the
-/// sample has reached the volume's bound.
+/// sample has reached the volume's bound. At the first slot of a region
+/// the run reads the region's bound in the same way, ahead of the zone's:
+/// a sample below it passes the whole region for one visit, and otherwise
+/// the run tracks the region, folds each zone's bound as it passes the
+/// zone's last slot, and stores the least at the region's last slot.
 ///
 /// Passes non-resident slots and only unflagged, anchored-only, unexpired
 /// residents. `retention` decides every stopped
@@ -257,65 +274,103 @@ pub(super) fn sweep(
     // run resumes the tracking only where the tracking run left the cursor.
     let mut zone_earliest = tables.state.zone_earliest;
     let mut zone_tracked = tables.state.zone_resume == cursor;
+    // The same pair for the region under the cursor.
+    let mut region_earliest = tables.state.region_earliest;
+    let mut region_tracked = tables.state.region_resume == cursor;
     while left > 0 && ahead > 0 {
         let zone = cursor / DEADLINE_ZONE;
         let zone_end = count.min((zone + 1) * DEADLINE_ZONE);
         let entered = cursor.is_multiple_of(DEADLINE_ZONE);
+        let region = cursor / DEADLINE_REGION;
+        let region_end = count.min((region + 1) * DEADLINE_REGION);
+        let region_entered = cursor.is_multiple_of(DEADLINE_REGION);
+        // A region, as a zone, is passed on its bound only whole and only in
+        // a table of more than one region.
+        let region_passable =
+            region_entered && count > DEADLINE_REGION && ahead >= region_end - cursor;
         // A zone is passed on its bound only whole, from its first slot with
         // every slot still ahead in the call's pass, and only in a table of
         // more than one zone: the volume's bound decides a table of one.
         let passable = entered && count > DEADLINE_ZONE && ahead >= zone_end - cursor;
         // The slot the scan stopped at, if it stopped, and the slot past the
         // last one the run passed.
-        let (stop, end) = if passable && !expired(sample, tables.deadline_zones[zone]) {
-            // No resident of the zone has a deadline the sample has reached,
-            // so none of its slots is a candidate: the zone costs one visit.
-            pass_earliest = pass_earliest.min(tables.deadline_zones[zone]);
+        let (stop, end) = if region_passable && !expired(sample, tables.deadline_regions[region]) {
+            // No resident of the region has a deadline the sample has
+            // reached: its 64 zones cost one visit.
+            pass_earliest = pass_earliest.min(tables.deadline_regions[region]);
             left -= 1;
-            ahead -= zone_end - cursor;
-            zone_tracked = false;
-            (None, zone_end)
+            ahead -= region_end - cursor;
+            (zone_tracked, region_tracked) = (false, false);
+            (None, region_end)
         } else {
-            if entered {
-                (zone_earliest, zone_tracked) = (u32::MAX, true);
+            if region_entered {
+                (region_earliest, region_tracked) = (u32::MAX, true);
             }
-            let stretch = &records[cursor..zone_end.min(cursor + left.min(ahead))];
-            let len = stretch.len();
-            // The stretch's first slot is tested here: a wave of expiry
-            // stops every call there, and needs no out-of-line scan.
-            let first = stop_bit(&stretch[0], sample) != 0;
-            let stop = if first {
-                Some(0)
-            } else {
-                first_stop(&stretch[1..len], predictable, sample).map(|at| at + 1)
-            };
-            let passed = stop.map_or(len, |at| at + 1);
-            // The records just scanned are in cache; the fold over them is
-            // what the bounds cost the walk.
-            let mut least = u32::MAX;
-            for record in &stretch[..passed] {
-                if is_resident(record.ident.load(Ordering::Relaxed)) {
-                    least = least.min(record.expires_at_s());
-                }
-            }
-            pass_earliest = pass_earliest.min(least);
-            zone_earliest = zone_earliest.min(least);
-            left -= passed;
-            ahead -= passed;
-            let end = cursor + passed;
-            // A zone the sweep examined from its first slot to its last
-            // takes the least deadline of the residents it passed and of
-            // those bound there meanwhile, a chosen candidate's among them:
-            // the removal commits after the hold, and a commit that fails
-            // leaves the resident for the next pass to find.
-            if end == zone_end {
-                if zone_tracked {
-                    tables.deadline_zones[zone] = zone_earliest;
-                }
+            if passable && !expired(sample, tables.deadline_zones[zone]) {
+                // No resident of the zone has a deadline the sample has
+                // reached, so none of its slots is a candidate: the zone
+                // costs one visit.
+                let bound = tables.deadline_zones[zone];
+                pass_earliest = pass_earliest.min(bound);
+                region_earliest = region_earliest.min(bound);
+                left -= 1;
+                ahead -= zone_end - cursor;
                 zone_tracked = false;
+                (None, zone_end)
+            } else {
+                if entered {
+                    (zone_earliest, zone_tracked) = (u32::MAX, true);
+                }
+                let stretch = &records[cursor..zone_end.min(cursor + left.min(ahead))];
+                let len = stretch.len();
+                // The stretch's first slot is tested here: a wave of expiry
+                // stops every call there, and needs no out-of-line scan.
+                let first = stop_bit(&stretch[0], sample) != 0;
+                let stop = if first {
+                    Some(0)
+                } else {
+                    first_stop(&stretch[1..len], predictable, sample).map(|at| at + 1)
+                };
+                let passed = stop.map_or(len, |at| at + 1);
+                // The records just scanned are in cache; the fold over them
+                // is what the bounds cost the walk.
+                let mut least = u32::MAX;
+                for record in &stretch[..passed] {
+                    if is_resident(record.ident.load(Ordering::Relaxed)) {
+                        least = least.min(record.expires_at_s());
+                    }
+                }
+                pass_earliest = pass_earliest.min(least);
+                zone_earliest = zone_earliest.min(least);
+                left -= passed;
+                ahead -= passed;
+                let end = cursor + passed;
+                // A zone the sweep examined from its first slot to its last
+                // takes the least deadline of the residents it passed and
+                // of those bound there meanwhile, a chosen candidate's
+                // among them: the removal commits after the hold, and a
+                // commit that fails leaves the resident for the next pass
+                // to find. The region takes the zone's bound as it now
+                // stands, stored or not.
+                if end == zone_end {
+                    if zone_tracked {
+                        tables.deadline_zones[zone] = zone_earliest;
+                    }
+                    zone_tracked = false;
+                    region_earliest = region_earliest.min(tables.deadline_zones[zone]);
+                }
+                (stop.map(|at| cursor + at), end)
             }
-            (stop.map(|at| cursor + at), end)
         };
+        // A region the sweep passed from its first slot to its last takes
+        // the least of its zones' bounds and of the deadlines bound there
+        // meanwhile.
+        if end == region_end {
+            if region_tracked {
+                tables.deadline_regions[region] = region_earliest;
+            }
+            region_tracked = false;
+        }
         cursor = if end == count {
             tables.state.earliest_deadline = std::mem::replace(&mut pass_earliest, u32::MAX);
             live.publish_deadline_bound(tables.state.earliest_deadline);
@@ -358,6 +413,8 @@ pub(super) fn sweep(
     tables.state.pass_earliest = pass_earliest;
     tables.state.zone_earliest = zone_earliest;
     tables.state.zone_resume = if zone_tracked { cursor } else { usize::MAX };
+    tables.state.region_earliest = region_earliest;
+    tables.state.region_resume = if region_tracked { cursor } else { usize::MAX };
     report.visited = visits - left;
     report.wrapped = wrapped;
     // A run that chose no candidate and left slots of its pass ahead ran out

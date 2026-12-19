@@ -42,7 +42,9 @@
 //! [`DEADLINE_ZONE`] slots, at or below the deadline of every resident among
 //! them: the hold that makes a slot resident lowers its zone's bound, the
 //! expiry sweep alone raises one, and the sweep passes a zone whose bound
-//! its sample has not reached without loading the zone's records.
+//! its sample has not reached without loading the zone's records. The
+//! deadline regions hold one such bound per [`DEADLINE_REGION`] slots, by
+//! which the sweep passes 64 zones without loading their bounds.
 //! Only the gate holder, or a restore lane worker it starts and joins within
 //! its hold (`word` module), changes a slot's incarnation or state: the claim
 //! installs the next incarnation after the slot's extent is reserved. A
@@ -169,6 +171,17 @@ pub(crate) struct PoolState {
     /// the sweep tracks no zone. A run resumes the tracking only from this
     /// cursor, and a run from any other cursor ends it.
     pub zone_resume: usize,
+    /// While `region_resume` names a cursor: the least among the bounds of
+    /// the zones the expiry sweep passed in the region of that cursor since
+    /// it entered the region, each as it stood when the sweep passed the
+    /// zone's last slot, and among the deadlines bound in that region
+    /// since. The sweep stores it as the region's bound when it passes the
+    /// region's last slot.
+    pub region_earliest: u32,
+    /// The cursor at which the expiry sweep left a region it tracks, which
+    /// it entered at the region's first slot; `usize::MAX` while it tracks
+    /// none. A run resumes the tracking only from this cursor.
+    pub region_resume: usize,
     /// The number of slots the waiting set marks.
     pub waiting: usize,
     /// The durable prefix the waiting set's marks were made under.
@@ -179,6 +192,10 @@ pub(crate) struct PoolState {
 /// deadline the zone table bounds from below. A multiple of this count is
 /// the restore lanes' alignment, so a lane owns the entries of its zones.
 pub(crate) const DEADLINE_ZONE: usize = 64;
+
+/// Slots of one deadline region: 64 zones, whose residents' least deadline
+/// the region table bounds from below as the zone table does a zone's.
+pub(crate) const DEADLINE_REGION: usize = 64 * DEADLINE_ZONE;
 
 impl PoolState {
     /// Folds a deadline, in whole seconds, that `bind` or a restored install
@@ -364,6 +381,9 @@ pub(crate) struct TableImage {
     /// One least-deadline bound per zone of [`DEADLINE_ZONE`] slots, in whole seconds, gate-held: no resident of the
     /// zone has a deadline below its entry, and a zone that never held a resident holds `u32::MAX`.
     deadline_zones: Field<u32>,
+    /// One least-deadline bound per region of [`DEADLINE_REGION`] slots, in whole seconds, gate-held: no resident of
+    /// the region has a deadline below its entry.
+    deadline_regions: Field<u32>,
     /// One record generation per slot: the session `g·2^32 + a` that wrote the slot's record. Reads load it without the gate.
     generations: Field<AtomicU64>,
     /// One cache version per slot: the version the slot's record header carries, written beside the record generation and cleared with it, and loaded without the gate by reads.
@@ -433,6 +453,9 @@ pub struct TableInventory {
     /// Offset and count of the 4-byte deadline bounds, one per zone of 64
     /// slots.
     pub deadline_zones: (usize, usize),
+    /// Offset and count of the 4-byte deadline bounds, one per region of
+    /// 4,096 slots.
+    pub deadline_regions: (usize, usize),
     /// Offset and count of the `O` 8-byte record generations.
     pub generations: (usize, usize),
     /// Offset and count of the `O` 8-byte cache versions.
@@ -489,6 +512,10 @@ pub(crate) struct Tables<'a> {
     /// Every zone's least-deadline bound, in whole seconds: at or below the
     /// deadline of every resident among the zone's [`DEADLINE_ZONE`] slots.
     pub deadline_zones: &'a mut [u32],
+    /// Every region's least-deadline bound, in whole seconds: at or below
+    /// the deadline of every resident among the region's
+    /// [`DEADLINE_REGION`] slots.
+    pub deadline_regions: &'a mut [u32],
     /// Every slot's record generation, shared: reads load it without the gate.
     generations: &'a [AtomicU64],
     /// Every slot's cache version, shared as the generations are.
@@ -529,11 +556,12 @@ impl Tables<'_> {
         self.lifetimes[slot] = expiry.lifetime_ms;
     }
 
-    /// Folds the deadline, in whole seconds, that `bind` is making resident in `slot` into the slot's zone and into the
-    /// volume's two bounds; `true` when it lowered the published bound, which the caller then publishes. A bind in the
-    /// zone the expiry sweep tracks also folds into the least the sweep keeps for that zone, since the sweep may have
-    /// passed the slot; `zone_resume` names no zone while the sweep tracks none. A restore lane folds its zones itself
-    /// and the fold of the lanes takes the volume's bounds.
+    /// Folds the deadline, in whole seconds, that `bind` is making resident in `slot` into the slot's zone and region
+    /// and into the volume's two bounds; `true` when it lowered the published bound, which the caller then publishes.
+    /// A bind in the zone or the region the expiry sweep tracks also folds into the least the sweep keeps for it,
+    /// since the sweep may have passed the slot; `zone_resume` and `region_resume` name no zone and no region while
+    /// the sweep tracks none. A restore lane folds its zones itself and the fold of the lanes takes the regions' and
+    /// the volume's bounds.
     #[inline(always)]
     pub(crate) fn note_deadline(&mut self, slot: usize, deadline: u32) -> bool {
         let zone = slot / DEADLINE_ZONE;
@@ -541,6 +569,12 @@ impl Tables<'_> {
         *bound = (*bound).min(deadline);
         if zone == self.state.zone_resume / DEADLINE_ZONE {
             self.state.zone_earliest = self.state.zone_earliest.min(deadline);
+        }
+        let region = slot / DEADLINE_REGION;
+        let bound = &mut self.deadline_regions[region];
+        *bound = (*bound).min(deadline);
+        if region == self.state.region_resume / DEADLINE_REGION {
+            self.state.region_earliest = self.state.region_earliest.min(deadline);
         }
         self.state.note_deadline(deadline)
     }
@@ -924,6 +958,7 @@ impl TableImage {
         let deadlines = layout.field::<u64>(slot_count)?;
         let lifetimes = layout.field::<u32>(slot_count)?;
         let deadline_zones = layout.field::<u32>(slot_count.div_ceil(DEADLINE_ZONE))?;
+        let deadline_regions = layout.field::<u32>(slot_count.div_ceil(DEADLINE_REGION))?;
         let generations = layout.field::<AtomicU64>(slot_count)?;
         let versions = layout.field::<AtomicU64>(slot_count)?;
         let steps = layout.field::<AtomicU64>(slot_count)?;
@@ -959,6 +994,7 @@ impl TableImage {
             deadlines,
             lifetimes,
             deadline_zones,
+            deadline_regions,
             generations,
             versions,
             steps,
@@ -1003,6 +1039,7 @@ impl TableImage {
             deadlines: entry(self.deadlines),
             lifetimes: entry(self.lifetimes),
             deadline_zones: entry(self.deadline_zones),
+            deadline_regions: entry(self.deadline_regions),
             generations: entry(self.generations),
             versions: entry(self.versions),
             steps: entry(self.steps),
@@ -1044,6 +1081,8 @@ impl TableImage {
                 pass_earliest: u32::MAX,
                 zone_earliest: u32::MAX,
                 zone_resume: usize::MAX,
+                region_earliest: u32::MAX,
+                region_resume: usize::MAX,
                 waiting: 0,
                 waiting_under: 0,
             });
@@ -1103,6 +1142,7 @@ impl TableImage {
             self.deadlines.init(control, |_| 0);
             self.lifetimes.init(control, |_| 0);
             self.deadline_zones.init(control, |_| u32::MAX);
+            self.deadline_regions.init(control, |_| u32::MAX);
             self.generations.init(control, |_| AtomicU64::new(0));
             self.versions.init(control, |_| AtomicU64::new(0));
             self.steps.init(control, |_| AtomicU64::new(0));
@@ -1452,6 +1492,7 @@ impl PoolAccess<'_> {
                 deadlines: &mut *image.deadlines.slice_ptr(control).as_ptr(),
                 lifetimes: &mut *image.lifetimes.slice_ptr(control).as_ptr(),
                 deadline_zones: &mut *image.deadline_zones.slice_ptr(control).as_ptr(),
+                deadline_regions: &mut *image.deadline_regions.slice_ptr(control).as_ptr(),
                 generations: image.generations.as_slice(control),
                 versions: image.versions.as_slice(control),
                 steps: image.steps.as_slice(control),

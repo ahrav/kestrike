@@ -4,6 +4,8 @@
 //! bind behind the cursor of that zone enters the bound the sweep stores,
 //! and under generated histories every bound stays at or below its
 //! residents' deadlines while a funded loop removes every expired resident.
+//! The same cases stand for the regions of 64 zones, on a table of two
+//! regions and a short one.
 
 use std::sync::atomic::Ordering;
 
@@ -14,7 +16,7 @@ use super::expire_tests::{SECOND, earliest_deadline, expire, publish, removed, r
 use super::lookup_tests::{key, lookup};
 use super::owner::Storage;
 use super::publish_tests::RETRIES;
-use super::tables::{DEADLINE_ZONE, SlotState};
+use super::tables::{DEADLINE_REGION, DEADLINE_ZONE, SlotState};
 use super::test_platform::TestPlatform;
 use super::word;
 
@@ -50,16 +52,29 @@ fn residents(storage: &Storage<TestPlatform>) -> Vec<(usize, u32)> {
         .collect()
 }
 
-/// The zone invariant: the bound of a resident's zone and the volume's
-/// bound lie at or below the resident's deadline.
+/// The bound of every region, in region order.
+fn region_bounds(storage: &Storage<TestPlatform>) -> Vec<u32> {
+    let live = storage.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    access.tables().deadline_regions.to_vec()
+}
+
+/// The bound invariant: the bounds of a resident's zone and region and the
+/// volume's bound lie at or below the resident's deadline.
 fn assert_bounds_hold(storage: &Storage<TestPlatform>, at: &str) {
     let bounds = zone_bounds(storage);
+    let regions = region_bounds(storage);
     let volume = earliest_deadline(storage);
     for (slot, deadline) in residents(storage) {
         let zone = bounds[slot / DEADLINE_ZONE];
         assert!(
             zone <= deadline,
             "{at}: slot {slot} has deadline {deadline} under a zone bound of {zone}"
+        );
+        let region = regions[slot / DEADLINE_REGION];
+        assert!(
+            region <= deadline,
+            "{at}: slot {slot} has deadline {deadline} under a region bound of {region}"
         );
         assert!(
             volume <= deadline,
@@ -437,4 +452,293 @@ fn generated_histories_keep_the_bounds_below_their_residents_and_a_funded_loop_r
         );
         drain(&storage);
     }
+}
+
+/// Two whole regions and a short one of a zone and six slots.
+const WIDE: usize = 2 * DEADLINE_REGION + DEADLINE_ZONE + 6;
+
+/// Binds an object of a key made from `n` with a deadline of `deadline`
+/// seconds and returns its slot.
+fn bind(storage: &Storage<TestPlatform>, n: u32, deadline: u64) -> usize {
+    let mut key = [0x5A; 32];
+    key[..4].copy_from_slice(&n.to_le_bytes());
+    super::lookup_tests::publish(storage, key, deadline * SECOND, &[7; 20]).slot_index()
+}
+
+/// A table of [`WIDE`] slots whose first `residents` slots hold late
+/// residents, but for an early one at `early`.
+fn wide(residents: usize, early: Option<usize>) -> Storage<TestPlatform> {
+    let storage = roomy(WIDE);
+    for n in 0..residents {
+        let deadline = if Some(n) == early { 10 } else { LATE };
+        assert_eq!(bind(&storage, n as u32, deadline), n);
+    }
+    storage
+}
+
+/// The one expired resident of a full table of three regions is removed for
+/// one visit for the region before its own, one for each zone of its region
+/// before its own and one for each slot of its zone up to it. The two
+/// passes after the removal pass the other regions on their bounds and end
+/// with every bound raised, so the sweep rests.
+#[test]
+fn a_region_bounded_above_the_sample_costs_one_visit() {
+    let at = DEADLINE_REGION + 3 * DEADLINE_ZONE + 5;
+    let storage = wide(WIDE, Some(at));
+    assert_eq!(region_bounds(&storage), [LATE as u32, 10, LATE as u32]);
+    ticks(&storage, &[Some(50)]);
+    let report = expire(&storage);
+    assert_eq!(removed(&report), Some(at));
+    assert_eq!(
+        report.visited,
+        1 + 3 + 6,
+        "a region, three zones, six slots"
+    );
+    // The rest of the zone and of the region's zones, the short region and
+    // the first on their bounds, and the removed slot's region again up to
+    // the slot: three zones and six slots.
+    let again = (DEADLINE_ZONE - 6) + (64 - 4) + 1 + 1 + 3 + 6;
+    let report = expire(&storage);
+    assert_eq!((removed(&report), report.visited), (None, again));
+    assert_eq!(region_bounds(&storage)[1], 10, "the removed deadline");
+    let report = expire(&storage);
+    assert_eq!((removed(&report), report.visited), (None, again));
+    assert_eq!(region_bounds(&storage), [LATE as u32; 3]);
+    assert_eq!(earliest_deadline(&storage), LATE as u32);
+    assert_eq!(expire(&storage).visited, 0, "the sweep rests");
+    assert_bounds_hold(&storage, "at rest");
+    drain(&storage);
+}
+
+/// A bind with the volume's earliest deadline in a region the sweep would
+/// pass on its bound lowers that bound, so a sample at the deadline finds
+/// the resident for one visit per earlier region and one per slot of its
+/// zone up to it. With `omit` the region's bound goes back to its value
+/// before the bind, and the sweep passes the region.
+fn bind_in_a_passed_region(omit: bool) {
+    const CALLS: usize = 4;
+    let residents = 2 * DEADLINE_REGION + 10;
+    let storage = wide(residents, None);
+    let before = region_bounds(&storage);
+    assert_eq!(before, [LATE as u32; 3]);
+    let slot = bind(&storage, residents as u32, 20);
+    assert_eq!(slot, residents, "the bind lands in the third region");
+    assert_eq!(region_bounds(&storage)[2], 20);
+    if omit {
+        let live = storage.live_pool().unwrap();
+        let mut access = live.lock().unwrap();
+        access.tables().deadline_regions[2] = before[2];
+    }
+    ticks(&storage, &[Some(20)]);
+    for call in 1..=CALLS {
+        let report = expire(&storage);
+        if removed(&report) == Some(slot) {
+            assert_eq!(report.visited, 2 + slot % DEADLINE_ZONE + 1);
+            drain(&storage);
+            return;
+        }
+        assert_eq!(removed(&report), None, "call {call}: {report:?}");
+    }
+    panic!("the resident bound in a passed region was not the candidate within {CALLS} calls");
+}
+
+#[test]
+fn a_bind_lowers_its_region_s_bound_and_the_sweep_finds_it() {
+    bind_in_a_passed_region(false);
+}
+
+#[test]
+#[should_panic(expected = "was not the candidate within 4 calls")]
+fn negative_control_an_omitted_region_minimum_keeps_the_bind_in_a_passed_region() {
+    bind_in_a_passed_region(true);
+}
+
+/// A run that enters a region behind its first slot leaves the region's
+/// bound as it is when it passes the region's last slot, since it passed
+/// only part of the region. The second region's first slot holds the one
+/// early resident, the cursor is placed at the region's second zone, and a
+/// call funded for exactly the region's other 63 zones passes each on its
+/// bound. The region's bound stays at the early deadline, so the next call,
+/// which passes the other regions on their bounds, enters the region and
+/// removes the early resident.
+#[test]
+fn a_run_that_enters_a_region_behind_its_first_slot_keeps_the_region_s_bound() {
+    let at = DEADLINE_REGION;
+    let storage = wide(WIDE, Some(at));
+    ticks(&storage, &[Some(50)]);
+    {
+        let live = storage.live_pool().unwrap();
+        let mut access = live.lock().unwrap();
+        access.tables().state.cursor_expiry = at + DEADLINE_ZONE;
+    }
+    let report = expire_funded(&storage, 63);
+    assert_eq!(
+        (removed(&report), report.visited, cursor(&storage)),
+        (None, 63, 2 * DEADLINE_REGION),
+        "the run ends at the region's last slot"
+    );
+    assert_eq!(region_bounds(&storage)[1], 10, "the bound the bind left");
+    assert_bounds_hold(&storage, "after the partial region");
+    let report = expire(&storage);
+    assert_eq!(removed(&report), Some(at));
+    assert_eq!(report.visited, 2 + 1, "two regions and one slot");
+    drain(&storage);
+}
+
+/// A region the sweep passes over many calls, forty visits a call, takes
+/// the deadline of a resident bound behind the cursor meanwhile. The second
+/// region's one early resident, in its first zone, is removed, and the pass
+/// after it examines that zone again and stores its bound; once the cursor
+/// is two zones into the region, a bind with deadline 60 lands in the freed
+/// slot, behind the cursor, below every bound the sweep passed in the
+/// region. The call that passes the region's last slot stores 60, and a
+/// sample of 60 finds the resident. With `omit` the least the sweep keeps
+/// for the region goes back to its value before the bind: the region's
+/// bound becomes 100, the sweep passes the region whole, and the wrap
+/// after it publishes 100.
+fn bind_behind_the_cursor_of_a_tracked_region(omit: bool) {
+    const CALLS: usize = 4;
+    let at = DEADLINE_REGION + 5;
+    let storage = wide(WIDE, Some(at));
+    ticks(&storage, &[Some(50)]);
+    assert_eq!(removed(&expire_funded(&storage, 40)), Some(at));
+    let mut wrapped = false;
+    let inside = DEADLINE_REGION + 2 * DEADLINE_ZONE..2 * DEADLINE_REGION;
+    let behind = (0..400).any(|_| {
+        wrapped |= expire_funded(&storage, 40).wrapped;
+        wrapped && inside.contains(&cursor(&storage))
+    });
+    assert!(behind, "the next pass is two zones into the region");
+    drain(&storage);
+    let least = {
+        let live = storage.live_pool().unwrap();
+        let mut access = live.lock().unwrap();
+        let tables = access.tables();
+        assert_eq!(
+            tables.state.region_resume, tables.state.cursor_expiry,
+            "the sweep tracks the region"
+        );
+        tables.state.region_earliest
+    };
+    assert_eq!(least, LATE as u32, "the bounds the sweep passed");
+    assert_eq!(
+        bind(&storage, WIDE as u32, 60),
+        at,
+        "the bind takes the freed slot"
+    );
+    if omit {
+        let live = storage.live_pool().unwrap();
+        let mut access = live.lock().unwrap();
+        access.tables().state.region_earliest = least;
+    }
+    // One visit for each zone left of the region, each passed on its bound:
+    // the call ends at the region's last slot, where the bound is stored.
+    let rest = 2 * DEADLINE_REGION - cursor(&storage);
+    assert!(
+        rest.is_multiple_of(DEADLINE_ZONE),
+        "the cursor rests at a zone"
+    );
+    expire_funded(&storage, rest / DEADLINE_ZONE);
+    assert_eq!(cursor(&storage), 2 * DEADLINE_REGION, "the region's end");
+    if !omit {
+        assert_eq!(region_bounds(&storage)[1], 60, "the stored bound");
+        assert_bounds_hold(&storage, "after the region's last slot");
+    }
+    ticks(&storage, &[Some(60)]);
+    for call in 1..=CALLS {
+        let report = expire(&storage);
+        if removed(&report) == Some(at) {
+            drain(&storage);
+            return;
+        }
+        assert_eq!(removed(&report), None, "call {call}: {report:?}");
+    }
+    panic!("the resident bound behind the cursor was not the candidate within {CALLS} calls");
+}
+
+#[test]
+fn a_bind_behind_the_cursor_enters_the_bound_its_tracked_region_takes() {
+    bind_behind_the_cursor_of_a_tracked_region(false);
+}
+
+#[test]
+#[should_panic(expected = "was not the candidate within 4 calls")]
+fn negative_control_an_omitted_region_least_raises_the_bound_above_a_bind_behind_the_cursor() {
+    bind_behind_the_cursor_of_a_tracked_region(true);
+}
+
+/// Generated histories on a full table of three regions, most deadlines
+/// hours ahead and one in 64 within a minute: binds into freed slots, clock
+/// steps, evictions, slot service and expiry steps funded for one to 300
+/// visits. Every sixteenth step each zone's bound, each region's and the
+/// volume's lie at or below the deadlines of their residents; some run
+/// passes a region on its bound; and at the end a funded loop that runs
+/// until the sweep rests leaves no resident whose deadline the sample has
+/// reached.
+#[test]
+fn generated_histories_over_regions_keep_the_bounds_below_their_residents() {
+    let mut passed_regions = 0usize;
+    for seed in 1..=8u64 {
+        let storage = roomy(WIDE);
+        let mut draws = Draws(seed);
+        let (mut now, mut keys) = (10u64, 0u32);
+        ticks(&storage, &[Some(now)]);
+        let mut fill = |draws: &mut Draws, now: u64| {
+            let horizon = if draws.below(64) == 0 { 60 } else { 20_000 };
+            bind(&storage, keys, now + 1 + draws.below(horizon));
+            keys += 1;
+        };
+        for _ in 0..WIDE {
+            fill(&mut draws, now);
+        }
+        for step in 0..3000 {
+            match draws.below(8) {
+                0..=2 => {
+                    for _ in 0..free_slots(&storage).min(4) {
+                        fill(&mut draws, now);
+                    }
+                }
+                3 => {
+                    now += draws.below(3);
+                    ticks(&storage, &[Some(now)]);
+                }
+                4 => {
+                    storage.evict_step(&mut generous(), |_, _| true).unwrap();
+                }
+                5 => drain(&storage),
+                _ => {
+                    let before = cursor(&storage);
+                    let report = expire_funded(&storage, 1 + draws.below(300) as usize);
+                    let moved = (cursor(&storage) + WIDE - before) % WIDE;
+                    // Zones alone pass at most a zone's slots a visit.
+                    passed_regions += usize::from(moved > report.visited * DEADLINE_ZONE);
+                }
+            }
+            if step % 16 == 0 {
+                assert_bounds_hold(&storage, &format!("seed {seed} step {step}"));
+            }
+        }
+        now += 5;
+        ticks(&storage, &[Some(now)]);
+        let mut calls = 0;
+        loop {
+            let report = storage.expire_step(&mut WorkBudget::new(1 << 20)).unwrap();
+            if report.visited == 0 && report.commit.is_none() {
+                break;
+            }
+            calls += 1;
+            if calls % 64 == 0 {
+                drain(&storage);
+            }
+            assert!(calls < 4 * WIDE, "seed {seed}: the sweep does not rest");
+        }
+        assert_bounds_hold(&storage, &format!("seed {seed} at rest"));
+        let late: Vec<(usize, u32)> = residents(&storage)
+            .into_iter()
+            .filter(|&(_, deadline)| u64::from(deadline) <= now)
+            .collect();
+        assert_eq!(late, [], "seed {seed}: residents the funded loop left");
+        drain(&storage);
+    }
+    assert!(passed_regions > 0, "no run passed a region on its bound");
 }
