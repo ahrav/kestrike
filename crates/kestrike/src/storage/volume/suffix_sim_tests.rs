@@ -4353,6 +4353,158 @@ fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_its_read_with_no
     }
 }
 
+/// A store step over a storage or a log of another pair returns a malformed held read as it returns any other read:
+/// the step tests the pair ahead of the fit of its read. The set of each arm holds the arm's read, whose checkpoint
+/// names a slot at the layout's slot count or a unit count outside 1 to the slot's width, or whose own last suffix
+/// ends one block past its start plus the delta region. Premise: the store holds each such record, and no path of
+/// the program writes one. Over a storage attached under another pair, or over a log opened under another, the step
+/// returns that read with no signal and no store request, and the log's inheritance flag, its charge, its capacity
+/// and its recorded suffix read as they did ahead of the step. Under the set's own pair the same step refuses the
+/// same read `Manifest`, so each arm's read is one the step refuses where the pair holds.
+#[test]
+fn a_store_step_over_a_storage_or_a_log_of_another_pair_returns_a_malformed_held_read_with_no_signal()
+ {
+    use super::super::super::checkpoint::WriteRefused;
+    use super::super::super::device::BlockWrite;
+    use super::super::super::store::Key;
+    let session = predecessor_session().get();
+    let other = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let mine = Suffix {
+        session,
+        start: 4,
+        certified: 4,
+        end: 9,
+    };
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: 6,
+        margin: 21,
+    };
+    let entries = layout().entries as usize;
+    let region = crate::failover::records::delta_blocks(&layout());
+    let (tenure, later) = ((shard(), session), (shard(), session + 2));
+    let pairs = [
+        (tenure, (other, session)),
+        ((other, session), tenure),
+        (tenure, later),
+        (later, tenure),
+        (tenure, tenure),
+    ];
+    let (slots, width) = (layout().slots, layout().slot_units);
+    let at_the_slot_count = NamedCheckpoint {
+        slot: slots,
+        ..named()
+    };
+    let of_no_unit = NamedCheckpoint {
+        units: 0,
+        ..named()
+    };
+    let past_the_width = NamedCheckpoint {
+        units: width + 1,
+        ..named()
+    };
+    let a_block_over = Suffix {
+        end: mine.start + region + 1,
+        ..mine
+    };
+    // The checkpoint and the own suffix the stored record names.
+    let malformed = [
+        ("a slot at the layout's slot count", at_the_slot_count, mine),
+        ("a unit count of 0", of_no_unit, mine),
+        ("a unit count past the slot's width", past_the_width, mine),
+        (
+            "an own suffix that ends a block past the delta region",
+            named(),
+            a_block_over,
+        ),
+    ];
+    for ((attached, logged), (kind, checkpoint, suffix)) in pairs
+        .into_iter()
+        .flat_map(|pair| malformed.map(|read| (pair, read)))
+    {
+        let arm = format!("the storage of {attached:?}, the log of {logged:?}, a read of {kind}");
+        let (storage, records) = open_below_the_cut(
+            BlockWrite::Atomic,
+            mine,
+            (attached, logged),
+            (checkpoint, None),
+        );
+        storage.with_suffix(|log| log.omits(1)).unwrap();
+        let key = Key::Shard(shard());
+        let mut host = client(&records);
+        let read = host.read::<ShardRecord>(key).unwrap();
+        // The store's successor rule admits a longer end of the tenure's own suffix.
+        let read = match suffix == mine {
+            true => read,
+            false => {
+                let longer = ShardRecord {
+                    ancestry: Ancestry::new(&[suffix]).unwrap(),
+                    ..*read.value()
+                };
+                (host.replace(&read, longer))
+                    .expect("premise: the store takes a longer end of the tenure's own suffix")
+            }
+        };
+        assert_eq!(
+            (read.value().checkpoint, read.value().ancestry.as_slice()),
+            (Some(checkpoint), &[suffix][..]),
+            "{arm}: premise: the store holds the arm's record"
+        );
+        let own = Own::of(read.value());
+        let mut possible = PossiblyNamed::new(tenure, layout(), Some(named()));
+        // The log's inheritance flag, whether it charges an omitted unit, its capacity and its recorded suffix.
+        let state = || {
+            storage
+                .with_suffix(|log| {
+                    (
+                        log.past_entry_cap(0, entries + 1),
+                        log.past_unit_capacity(|| 0, 0),
+                        log.capacity(),
+                        log.recorded(),
+                    )
+                })
+                .unwrap()
+        };
+        let requests = || records.0.borrow().requests(&key);
+        let (before, sent) = (state(), requests());
+        let recorded = Suffix {
+            session: logged.1,
+            ..mine
+        };
+        assert_eq!(
+            before,
+            (true, true, region, recorded),
+            "{arm}: premise: the log reads inherited, charges one omitted unit and holds the capacity of floor 0"
+        );
+        let (stepped, due) = suffix_step(
+            &mut host,
+            &mut possible,
+            (read.clone(), own),
+            &storage,
+            bounds,
+        );
+        if (attached, logged) == (tenure, tenure) {
+            assert_eq!(
+                (stepped.err(), due, state(), requests() - sent),
+                (Some(WriteRefused::Manifest), None, before, 0),
+                "{arm}: premise: under the set's own pair the step refuses the read as a bad manifest"
+            );
+            continue;
+        }
+        let stepped = stepped.unwrap_or_else(|refused| panic!("{arm}: {refused:?}"));
+        assert_eq!(
+            (stepped.version(), *stepped.value()),
+            (read.version(), *read.value()),
+            "{arm}: the step returns its read"
+        );
+        assert_eq!(
+            (due, requests() - sent, state()),
+            (None, 0, before),
+            "{arm}: no signal and no store request, and the log stays"
+        );
+    }
+}
+
 /// A store step returns the units its tenure's warm load omitted to zero only over a held read that names a
 /// checkpoint and suffixes of the tenure alone, under a set whose starting slot left it (REFUSE-BEFORE-ACK of
 /// `storage::recovery::suffix`). The log of each arm is open under the set's tenure and charges one omitted unit,
