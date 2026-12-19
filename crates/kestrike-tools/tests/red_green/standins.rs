@@ -45,14 +45,36 @@ const RECORDER_ROLE: &str = "red_green::standins::recorder";
 /// The redirections with which a stand-in's `sh` text hands its standard output and error to its role
 /// as descriptors 3 and 4, while libtest's own lines go to `/dev/null`.
 const HANDED: &str = "3>&1 4>&2 1>/dev/null 2>/dev/null";
+/// The byte a stand-in's `sh` text puts ahead of each word it hands to its role, which takes it off.
+/// libtest reads each word behind `--` as the name of a case to run as well, and no case's name, a
+/// Rust path, starts with this byte: a marked word selects no case.
+const MARK: char = '=';
+/// The exit status of a stand-in that refuses its words.
+const REFUSED_WORDS: i32 = 124;
+
+/// `plain_words` is shell text that ends its shell with [`REFUSED_WORDS`] and a line on standard error
+/// where one of the shell's words holds a byte outside printable ASCII. libtest ends a start that
+/// holds a word outside UTF-8 with exit 101 and no line, and each such word holds such a byte.
+fn plain_words() -> String {
+    format!(
+        "(LC_ALL=C; for word do case \"$word\" in (*[!\\ -~]*) exit 1 ;; esac; done) || \
+         {{ echo 'a stand-in takes words of printable ASCII alone' >&2; exit {REFUSED_WORDS}; }}\n"
+    )
+}
 
 /// `role_text` is the POSIX `sh` text of a stand-in: it takes its token in `starts`, which `variable`
-/// names to the role, and starts this test executable in `role` with the stand-in's arguments behind
-/// `--` and its streams handed over as [`HANDED`] states.
-fn role_text(role: &str, variable: &str, starts: &Path) -> String {
+/// names to the role, and starts this test executable in `role` with the stand-in's words behind `--`
+/// and its streams handed over as [`HANDED`] states. `words` is shell text that runs ahead of the
+/// token, on the stand-in's words.
+///
+/// The words behind `--` reach libtest ahead of the role, and libtest holds them to two limits: each
+/// is UTF-8, and each names a further case to run. [`marked_words`] is the `words` that keeps both
+/// from a role: it refuses a word outside printable ASCII and marks each word. With no `words`, the
+/// stand-in's caller hands over no word outside UTF-8 and none that is the name of a case.
+fn role_text(role: &str, variable: &str, starts: &Path, words: &str) -> String {
     let exe = std::env::current_exe().expect("the test executable is known");
     format!(
-        "#!/bin/sh\n{variable}={}\nexport {variable}\n{}exec {} --exact {role} \
+        "#!/bin/sh\n{variable}={}\nexport {variable}\n{words}{}exec {} --exact {role} \
          --test-threads 1 -- \"$@\" {HANDED}\n",
         shell_word(starts),
         shell_token(variable),
@@ -60,30 +82,41 @@ fn role_text(role: &str, variable: &str, starts: &Path) -> String {
     )
 }
 
+/// `marked_words` is shell text that refuses the shell's words as [`plain_words`] does and then puts
+/// [`MARK`] ahead of each, which [`begun`] takes off.
+fn marked_words() -> String {
+    format!(
+        "{}for word do set -- \"$@\" \"{MARK}$word\"; shift; done\n",
+        plain_words()
+    )
+}
+
 /// `lay` writes a leg's two programs into `state`: `kestrike`, the test executable, which starts the
 /// role [`test_executable`], and `cargo`, which starts the role [`cargo`]. Each takes its token in
-/// `starts`.
+/// `starts` and hands its words over as [`marked_words`] leaves them.
 pub fn lay(state: &Path, starts: &Path) {
     for (name, role) in [("kestrike", EXECUTABLE_ROLE), ("cargo", CARGO_ROLE)] {
-        executable(&state.join(name), &role_text(role, STANDIN_STARTS, starts));
+        let text = role_text(role, STANDIN_STARTS, starts, &marked_words());
+        executable(&state.join(name), &text);
     }
 }
 
 /// The shell words that start this test executable, the shell's `$0`, in the role [`recorder`] for the
-/// leg `$1`, with the shell's streams handed over as [`HANDED`] states.
+/// leg `$1`, which they mark with [`MARK`], with the shell's streams handed over as [`HANDED`] states.
 fn recorder_start() -> String {
-    format!("\"$0\" --exact {RECORDER_ROLE} --test-threads 1 -- \"$1\" {HANDED}")
+    format!("\"$0\" --exact {RECORDER_ROLE} --test-threads 1 -- \"{MARK}$1\" {HANDED}")
 }
 
 /// `recorder_child` is shell text for a shell whose `$0` is this test executable and whose environment
 /// names the directory of the starts in [`STANDIN_STARTS`]. The shell writes its own id there as the
 /// token of one start, which no later redirection replaces while it stands, and starts the recorder
 /// for the leg `$1` as its child, for which it does not wait. It exits 125 where the variable names no
-/// absolute path, as the text of [`shell_token`] does.
+/// absolute path, as the text of [`shell_token`] does, and refuses its words as [`plain_words`] does.
 pub fn recorder_child() -> String {
     format!(
-        "case \"${STANDIN_STARTS}\" in /*) (set -C; printf %s \"$$\" > \"${STANDIN_STARTS}/{TOKEN}\") \
-         || exit 125 ;; *) exit 125 ;; esac; {} &",
+        "{}case \"${STANDIN_STARTS}\" in /*) (set -C; printf %s \"$$\" > \
+         \"${STANDIN_STARTS}/{TOKEN}\") || exit 125 ;; *) exit 125 ;; esac; {} &",
+        plain_words(),
         recorder_start()
     )
 }
@@ -91,11 +124,17 @@ pub fn recorder_child() -> String {
 /// `recorder_exec` is shell text for such a shell, which takes the token of its own id and becomes
 /// the recorder for the leg `$1`.
 pub fn recorder_exec() -> String {
-    format!("{}exec {}", shell_token(STANDIN_STARTS), recorder_start())
+    format!(
+        "{}{}exec {}",
+        plain_words(),
+        shell_token(STANDIN_STARTS),
+        recorder_start()
+    )
 }
 
 /// `begun` is the start of a role behind its token: the fixture's state directory and the stand-in's
-/// words. It reads the state first, so a claimed start with no environment of a fixture ends as a
+/// words, each without the [`MARK`] its `sh` text put ahead of it; a word with no mark is the role's
+/// failure. It reads the state first, so a claimed start with no environment of a fixture ends as a
 /// failure of libtest's own, with exit 101 and nothing on the caller's streams. It then puts the
 /// caller's standard error and standard output, which the stand-in's `sh` text handed over as
 /// descriptors 4 and 3, back on descriptors 2 and 1. From the standard error on, a panic prints its
@@ -117,6 +156,10 @@ fn begun() -> (PathBuf, Vec<String>) {
     let words = std::env::args()
         .skip_while(|arg| arg != "--")
         .skip(1)
+        .map(|word| match word.strip_prefix(MARK) {
+            Some(word) => word.to_owned(),
+            None => panic!("the word {word:?} lacks the mark of a stand-in's word"),
+        })
         .collect();
     (state, words)
 }
@@ -608,7 +651,7 @@ fn guarded(case: &str) {
 fn direct(
     fx: &Fixture,
     program: &str,
-    words: &[&str],
+    words: &[impl AsRef<OsStr>],
     input: Stdio,
 ) -> (Option<i32>, String, String) {
     let ran = Command::new(fx.state.join(program))
@@ -695,6 +738,49 @@ fn a_build_whose_standard_input_cannot_be_read_fails() {
     assert!(fx.builds().is_empty(), "{shown}");
 }
 
+/// A word that is the name of a case of this executable reaches its stand-in as a word and starts no
+/// case: here the test executable's stand-in runs the attempt of a test named as the `cargo` role is.
+/// libtest takes each word behind `--` for a case to run as well, so the word as it stands would start
+/// that role first, which would claim the stand-in's token and act in its place.
+#[test]
+fn a_word_that_names_a_case_reaches_its_stand_in_as_a_word() {
+    let fx = Fixture::new();
+    fx.plan(r#"{"repo": {"attempt": "pass"}}"#);
+    let (code, stdout, stderr) = direct(&fx, "kestrike", &["--exact", CARGO_ROLE], Stdio::null());
+    let shown = format!("exit {code:?}\n{stdout}{stderr}");
+    assert_eq!(code, Some(0), "{shown}");
+    assert_eq!(
+        stdout,
+        format!("running 1 test\ntest {CARGO_ROLE} ... ok\n\n{PASSED}\n"),
+        "{shown}"
+    );
+    assert_eq!(stderr, "", "{shown}");
+}
+
+/// A stand-in refuses a word that holds a byte outside printable ASCII, with a line of its own on
+/// standard error and [`REFUSED_WORDS`], ahead of its token: the directory of starts stays empty. A
+/// word outside UTF-8 is such a word; handed on, it would end the start inside libtest with exit 101
+/// and no line on either stream.
+#[test]
+fn a_stand_in_refuses_a_word_outside_printable_ascii() {
+    let fx = Fixture::new();
+    for word in [&b"a\xffb"[..], "caf\u{e9}".as_bytes(), b"a\tb"] {
+        for program in ["kestrike", "cargo"] {
+            let words = [OsStr::new("--exact"), OsStr::from_bytes(word)];
+            let (code, stdout, stderr) = direct(&fx, program, &words, Stdio::null());
+            let shown = format!("{program} {word:?}: exit {code:?}\n{stdout}{stderr}");
+            assert_eq!(code, Some(REFUSED_WORDS), "{shown}");
+            assert_eq!(stdout, "", "{shown}");
+            assert_eq!(
+                stderr, "a stand-in takes words of printable ASCII alone\n",
+                "{shown}"
+            );
+            let starts = fs::read_dir(&fx.starts).expect("the starts list");
+            assert_eq!(starts.count(), 0, "{shown}");
+        }
+    }
+}
+
 /// The snapshot holds each file below the tree by its path and as text, `\r\n` and `\r` read as `\n`.
 /// It holds no file named `.git`, enters no link to a directory, and takes nothing from a directory it
 /// cannot list; a user who can list every directory, as root can, lists that one too.
@@ -740,7 +826,7 @@ pub fn stub_runner(path: &Path, starts: &Path) {
     if !starts.exists() {
         fs::create_dir(starts).expect("the stub's starts directory is made");
     }
-    executable(path, &role_text(STUB_ROLE, STUB_STARTS, starts));
+    executable(path, &role_text(STUB_ROLE, STUB_STARTS, starts, ""));
 }
 
 /// In the leg's `stub` mode `stop`, from `plan.json`, the stub prints a traceback line and exits 1
