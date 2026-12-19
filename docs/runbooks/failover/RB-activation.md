@@ -45,8 +45,9 @@ store records, their watermark and its local records and seeds nothing. `reset` 
 cycle alone: a restart and a takeover run no `reset`. It neither wipes nor reads the volume, and the store's
 sessions start again behind it. The wipe of a volume ahead of a lab cycle is its operator's precondition, and
 no code checks it: the refusal of a bootstrap over roots that hold a session at or above the store's next one
-compares one open's session with the roots' and is no wipe interlock, since the sessions that start again
-pass the roots' in time and a volume that was not wiped then opens. A build made with the lab cfg stands
+compares one open's session with the roots' and is no wipe interlock: the sessions start again behind a
+`reset` and rise with each run, so they can come to pass the roots' of a volume that was not wiped, which
+then passes this refusal; runs alone pass no roots of a higher generation than the new store's. A build made with the lab cfg stands
 outside this procedure under three conditions, which no code enforces. A setter of the cfg built it: on this
 tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter
 when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of
@@ -66,7 +67,7 @@ it and reads the mode back, so a file it publishes reads 0600 whatever the proce
 default access rules took from the mode at the file's creation; where the mode cannot be set or does not
 read back, it publishes nothing. That rename replaces no entry: where a file took the name between `init`'s look and the
 publication, `init` ends with status 1, says that a file took the name during the run and is kept, leaves it
-byte for byte as it stood and leaves no staging file, and writes nothing behind it. It refuses a configuration whose own path or whose `keys` line names, in the owner's
+byte for byte as it stood, unlinks its own staging file where the staging name still links it, and writes nothing behind it. It refuses a configuration whose own path or whose `keys` line names, in the owner's
 state directory, a name the owner uses there (the lock's file, the host key, the assignment, the authority
 record, the mappings, the store directory or a retained record; of the other names in that directory, one
 of plain ASCII with no period or space at its end is admitted, and another spelling is refused, since a

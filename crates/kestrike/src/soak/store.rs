@@ -20,8 +20,9 @@
 //! every record and the watermark, so the next run is a first run and the sessions start again. It leaves the
 //! volume's bytes as they are and reads none of them: the wipe of the volume ahead of a cycle is its
 //! operator's, and no code checks it. The `StaleSession` refusal compares one open's session with the roots'
-//! and is no check of a wipe: the sessions that start again behind a reset pass the roots' in time, and a
-//! volume that was not wiped then opens.
+//! and is no check of a wipe: the sessions start again behind a reset and rise with each run, so they can
+//! come to pass the roots' of a volume that was not wiped, which then passes that refusal; runs alone pass
+//! no roots of a higher generation than the new store's.
 //!
 //! HELD-DIRECTORY: [`store_dir`] opens the store directory once, checks the opened directory and returns it as a
 //! [`HeldDir`]. The store client and its watermark log name every record, staging file and the watermark through
@@ -982,7 +983,7 @@ fn local_record(name: &std::ffi::OsStr) -> bool {
 /// of each entry of `names`, in their order. Where the shard record's name resolves, the entry it resolves to
 /// goes last and the entry the watermark's name resolves to goes first: a shard record with no watermark is
 /// a lost log, which the client refuses to open over whatever the watermark held, so that last entry guards
-/// every cut ahead of it. Where the shard record's name links nothing and the watermark's resolves, the
+/// every cut behind the watermark's removal and ahead of its own. Where the shard record's name links nothing and the watermark's resolves, the
 /// watermark's entry goes last. A watermark that holds the shard's mark is one the next open refuses, as
 /// it did before the reset, and so is one that does not load; either stands until the reset's end. One that
 /// loads and holds no mark keeps no refusal of its own: the next open takes such a store for a first run,
@@ -1143,8 +1144,11 @@ fn unguarded(
 /// that were retained for the record ([`local_record`]), each with its sync; a sync of the store directory
 /// and the removal of its last entry; and a sync of the store directory at the reset's end, whatever this
 /// run removed, so a reset over an empty store directory reaches the sync an earlier one stopped ahead of.
-/// Where the store's shard record stands it is that last entry, and a reset that stopped ahead of it leaves
-/// a store the next open refuses, until a reset completes. Where no shard record stands the last entry is
+/// Where the store's shard record stands it is that last entry and the watermark is the first to go: a
+/// reset that stopped behind its first removal and ahead of its last leaves a shard record with no
+/// watermark, which the next open refuses as a lost log, until a reset completes. A reset that stopped at
+/// its first removal removed nothing, and the next open takes the store as it took it before the reset.
+/// Where no shard record stands the last entry is
 /// the watermark, which keeps the refusals of the next open that rest on its own file: one that holds the
 /// shard's mark, and one that does not load, are refused by the next open as they were before the reset,
 /// behind every cut. One that loads and holds no mark, or a store with no watermark, keeps no refusal of

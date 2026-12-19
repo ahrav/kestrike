@@ -2476,9 +2476,11 @@ fn a_reset_leaves_a_name_with_a_byte_outside_ascii_in_its_staged_spelling_standi
     remove(&state);
 }
 
-/// Over a store whose shard record stands, a reset leaves that record as the guard of every cut: the
+/// Over a store whose shard record stands, a reset leaves that record as the guard of every cut behind its
+/// first removal: the
 /// watermark goes first and the shard record last, behind the local records, of which the authority record
-/// goes ahead of what was retained for it. Where no shard record stands, the watermark goes last, which the
+/// goes ahead of what was retained for it. A reset stopped at its first removal removed nothing, and the
+/// open takes the store as it took it before. Where no shard record stands, the watermark goes last, which the
 /// order's rows hold and no cut on disk: such a store guards a cut only where its watermark holds the
 /// shard's mark. The order
 /// tells a record by what its exact name resolves to, so each row gives the place of the listed entry that
@@ -2490,7 +2492,7 @@ fn a_reset_leaves_a_name_with_a_byte_outside_ascii_in_its_staged_spelling_standi
 /// that fails at the authority record or at a retained refusal leaves the shard record standing; each error
 /// names the entry it stopped at, and a further reset completes it, behind which the next run is a first run.
 #[test]
-fn a_reset_cut_at_any_removal_over_a_shard_record_leaves_a_store_the_open_refuses_until_it_completes()
+fn a_reset_cut_behind_its_first_removal_over_a_shard_record_leaves_a_store_the_open_refuses_until_it_completes()
  {
     let listed = [
         "page-1-0",
@@ -2541,6 +2543,24 @@ fn a_reset_cut_at_any_removal_over_a_shard_record_leaves_a_store_the_open_refuse
     }
     let (pass, fail) = (Scripted::Pass, Scripted::Errno(libc::EIO));
     let unlink = RecordStep::Unlink;
+    // A reset stopped at its first removal, the watermark's, removed nothing, and the open takes the store
+    // as it took it before the reset.
+    let (cut, _) = scripted_run(&[(unlink, fail)], |_| {}, || emptied(&mut lock, &[]));
+    let cut = cut.unwrap_err();
+    assert!(
+        cut.contains("the entry \"watermark\" is not removed"),
+        "{cut}"
+    );
+    assert_eq!(
+        names(&store),
+        ["page-1-0", "shard-1", "watermark"],
+        "nothing is removed"
+    );
+    let taken = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    assert!(
+        taken.is_ok(),
+        "the open takes the store a reset left at its first removal: {taken:?}"
+    );
     // Each row: the removals that pass ahead of the one that fails, the entry the error names, and what
     // stands behind the cut in the store directory and of the local records.
     type Row<'r> = (usize, &'r str, &'r [&'r str], &'r [&'r str]);

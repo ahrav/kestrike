@@ -25,7 +25,9 @@ use super::record_step::{RecordStep, step};
 
 /// The cause a create-only record write ([`Mappings::create_bytes`], [`Mappings::create_bytes_in`]) carries
 /// where its publication found the record's name taken. The entry under the name stands as it stood, of
-/// whatever kind it is, and the write unlinked its own staging file. The error's kind is `AlreadyExists`,
+/// whatever kind it is. The write unlinks its own staging file where a look finds the staging name still
+/// linking that file; a look or an unlink that fails leaves the staging file, and the refusal is `Taken`
+/// all the same. The error's kind is `AlreadyExists`,
 /// which the exclusive creation of a staging file returns as well, so a caller tells this refusal by the
 /// payload and not by the kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,10 +64,11 @@ impl Mappings {
     /// The errors of [`write_kept`](Self::write_kept), and ahead of the rename those of the staging file's
     /// change of mode ([`closed`]), with no rename made. Where the record's name links an entry at the
     /// publication, a file, a link or a directory, whether it stood before the call or took the name during
-    /// it, the write refuses with an error that carries [`Taken`]: that entry stands as it stood and the
-    /// staging file is unlinked. Where the directory's file system refuses the rename's flag (`EINVAL` on one
+    /// it, the write refuses with an error that carries [`Taken`]: that entry stands as it stood, and the
+    /// staging file is unlinked where the staging name still links it, by the shared body's cleanup, which
+    /// leaves it where its look or its unlink fails. Where the directory's file system refuses the rename's flag (`EINVAL` on one
     /// without `RENAME_NOREPLACE`), the write ends with that error, the name linking nothing and the staging
-    /// file unlinked.
+    /// file unlinked by the same cleanup.
     pub(crate) fn create_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;

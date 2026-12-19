@@ -96,9 +96,10 @@
 //! directory and no drop-in of one, no Cargo configuration below the directories named, and nothing outside
 //! the tree, where a host's configuration or a build's environment can set the cfg; the rule holds none of
 //! those setters. The lane script
-//! sets the cfg in the flags of its lab step's two commands: the rule holds the script to one occurrence of
-//! the name, in the assignment of those flags, and a
-//! case of the tools crate holds the step's text, in which the two commands alone take the flags.
+//! sets the cfg in the flags of its lab step's three commands, the owner binary's lint, the owner binary's
+//! tests and the kernel crate's documentation cases of the lab items: the rule holds the script to one
+//! occurrence of the name, in the assignment of those flags, and a
+//! case of the tools crate holds the step's text, in which the three commands alone take the flags.
 //!
 //! The rule judges names in source text. A construction is a subject's name, or `Self` inside an `impl` of it,
 //! directly followed by `(` or `{`, outside an item header and a return type; a pattern of the same shape counts

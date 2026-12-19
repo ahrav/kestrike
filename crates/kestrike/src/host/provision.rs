@@ -55,7 +55,8 @@
 //!   publication holds the rule itself: each file is published by the record writer's create-only form, a
 //!   rename that leaves a standing entry, so a name that an entry took between the look and the publication,
 //!   under the lock or outside it, ends the provision there (`Taken`): that entry stands byte for byte as it
-//!   stood, no staging file is left, nothing is written behind it, and the provision neither loads that
+//!   stood, the write unlinks its own staging file where the staging name still links it, nothing is written
+//!   behind it, and the provision neither loads that
 //!   entry nor goes on with it. On a file system that refuses that rename the write ends with the rename's
 //!   error and no replacing rename follows. It
 //!   creates no directory. The lock it writes under is the lock of the state directory whose places were
@@ -517,7 +518,8 @@ enum Unprovisioned {
     /// The signer refused the assignment's fields.
     Assignment(AssignmentError),
     /// ONLY-WHEN-ABSENT: an entry took this file's name between the look that found it absent and the
-    /// publication. The entry stands as it stood, the write's staging file is unlinked, and nothing is
+    /// publication. The entry stands as it stood, the write unlinked its staging file where the staging name
+    /// still linked it, and nothing is
     /// written behind it.
     Taken(File),
     /// WHAT-STANDS: the write failed and the file's name links nothing.
