@@ -33,7 +33,7 @@ fn the_shard_deadline_outlasts_each_declared_case() {
         )
         .unwrap();
     let cases = crate::quint_check::DISPATCH.cases(&source).unwrap();
-    assert_eq!(cases.len(), 2721);
+    assert_eq!(cases.len(), 2723);
     for case in &cases {
         let fields = case.fields();
         let limit = deadline(fields.deadline.as_ref(), CASE_SECONDS).unwrap();
@@ -52,6 +52,7 @@ struct Ran {
     scratch: Scratch,
     ended: Result<Bounded, String>,
     took: Duration,
+    behind: Option<Duration>,
 }
 
 fn ran(
@@ -64,6 +65,7 @@ fn ran(
     let log = File::create(scratch.0.join("quint.log")).unwrap();
     let argv = ["/bin/sh", "-c", script].map(OsString::from);
     let environ: Environ = std::env::vars_os().collect();
+    let handed = Cell::new(None);
     let at = Instant::now();
     let ended = bounded(interrupt, limits.0, limits.1, || {
         let child = test_run::start_with_files(
@@ -76,14 +78,31 @@ fn ran(
         .unwrap()
         .unwrap();
         started(&child, &scratch.0);
+        handed.set(Some(Instant::now()));
         Ok(child)
     })
     .map_err(|error| error.to_string());
+    let end = Instant::now();
+    let behind = handed.get().map(|handed| end - handed);
     Ran {
         scratch,
         ended,
-        took: at.elapsed(),
+        took: end - at,
+        behind,
     }
+}
+
+fn ran_behind_ids(script: &str, limits: (Duration, Duration), count: usize) -> Ran {
+    let written = Cell::new(None);
+    let run = ran(script, limits, &Interrupt::new(), &mut |_, directory| {
+        written.set(Some(lines_within(&directory.join("pids"), count, LONG)));
+    });
+    let written = written.take();
+    assert!(
+        matches!(written, Some(Ok(true))),
+        "the script writes its {count} IDs: {written:?}"
+    );
+    run
 }
 
 impl Ran {
@@ -92,41 +111,138 @@ impl Ran {
     }
 
     fn pids(&self) -> Vec<u32> {
-        self.read("pids")
-            .lines()
-            .map(|line| line.parse().unwrap())
-            .collect()
+        let record = crate::process_support::marker(&self.scratch.0.join("pids")).unwrap();
+        let record = String::from_utf8(record).unwrap();
+        record.lines().map(|line| line.parse().unwrap()).collect()
+    }
+}
+
+fn sampled(limit: Instant, pause: Duration, probe: impl FnMut() -> bool) -> bool {
+    sampled_on(Instant::now, limit, pause, probe)
+}
+
+/// `sampled_on` reads `now` ahead of each call of `probe`: the sample that begins at or behind
+/// `limit` is the poll's last.
+fn sampled_on(
+    now: impl Fn() -> Instant,
+    limit: Instant,
+    pause: Duration,
+    mut probe: impl FnMut() -> bool,
+) -> bool {
+    loop {
+        let last = now() >= limit;
+        if probe() {
+            return true;
+        }
+        if last {
+            return false;
+        }
+        thread::sleep(pause);
     }
 }
 
 fn gone(pid: u32) -> bool {
+    let ended = || match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Err(_) => true,
+        Ok(stat) => stat
+            .rsplit_once(") ")
+            .is_some_and(|(_, rest)| rest.starts_with('Z')),
+    };
     let limit = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < limit {
-        match fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Err(_) => return true,
-            Ok(stat)
-                if stat
-                    .rsplit_once(") ")
-                    .is_some_and(|(_, rest)| rest.starts_with('Z')) =>
-            {
-                return true;
-            }
-            Ok(_) => thread::sleep(Duration::from_millis(20)),
+    sampled(limit, Duration::from_millis(20), ended)
+}
+
+fn complete(path: &Path) -> io::Result<usize> {
+    match crate::process_support::marker(path) {
+        Ok(record) if record.ends_with(b"\n") => {
+            Ok(record.split(|&byte| byte == b'\n').count() - 1)
         }
+        Ok(_) => Ok(0),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(error),
     }
-    false
+}
+
+fn lines_within(path: &Path, count: usize, limit: Duration) -> io::Result<bool> {
+    let mut refused = None;
+    let written = sampled(
+        Instant::now() + limit,
+        Duration::from_millis(5),
+        || match complete(path) {
+            Ok(lines) => lines >= count,
+            Err(error) => {
+                refused = Some(error);
+                true
+            }
+        },
+    );
+    refused.map_or(Ok(written), Err)
 }
 
 fn lines(path: &Path, count: usize) -> bool {
-    let limit = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < limit {
-        let read = fs::read_to_string(path).unwrap_or_default();
-        if read.ends_with('\n') && read.lines().count() >= count {
-            return true;
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    false
+    lines_within(path, count, Duration::from_secs(10)).unwrap()
+}
+
+#[test]
+fn a_poll_takes_one_sample_at_or_behind_its_limit() {
+    let calls = Cell::new(0_u32);
+    let probe = |found: bool, at: u32| {
+        let sampled = calls.replace(calls.get() + 1);
+        assert_eq!(sampled, at, "a poll behind its limit samples once");
+        found
+    };
+    let passed = Instant::now();
+    assert!(!sampled(passed, Duration::ZERO, || probe(false, 0)));
+    assert!(sampled(passed, Duration::ZERO, || probe(true, 1)));
+    assert!(!sampled(passed, LONG, || probe(false, 2)));
+    assert!(sampled(passed, LONG, || probe(true, 3)));
+    assert_eq!(calls.get(), 4, "each poll sampled once behind its limit");
+    let took = passed.elapsed();
+    assert!(took < LONG, "a poll behind its limit pauses: {took:?}");
+    let limit = passed + SHORT;
+    let (clock, taken) = (Cell::new(passed), Cell::new(0_u32));
+    let spanning = || {
+        let sampled = taken.replace(taken.get() + 1);
+        assert!(sampled < 2, "a poll samples once at or behind its limit");
+        clock.set(limit);
+        false
+    };
+    assert!(!sampled_on(|| clock.get(), limit, Duration::ZERO, spanning));
+    assert_eq!(
+        taken.get(),
+        2,
+        "a probe that begins ahead of the limit and returns at it is followed by one sample"
+    );
+}
+
+#[test]
+fn a_record_that_is_no_regular_file_is_refused_with_no_wait_for_a_writer() {
+    use rustix::fs::{CWD, FileType, Mode, mknodat};
+
+    use crate::gameday::test_support::within_deadline;
+
+    let scratch = Scratch::new("quint-run-record");
+    let (pipe, link) = (scratch.0.join("pipe"), scratch.0.join("link"));
+    mknodat(CWD, &pipe, FileType::Fifo, Mode::from_raw_mode(0o600), 0).unwrap();
+    fs::write(scratch.0.join("kept"), b"1\n").unwrap();
+    std::os::unix::fs::symlink("kept", &link).unwrap();
+    let refused = within_deadline("the read of a named pipe with no writer", move || {
+        [pipe, link].map(|path| {
+            let read = lines_within(&path, 1, Duration::ZERO);
+            read.map_err(|error| {
+                (
+                    error.kind() == io::ErrorKind::InvalidData,
+                    error.raw_os_error(),
+                )
+            })
+        })
+    });
+    assert_eq!(
+        refused,
+        [Err((true, None)), Err((false, Some(libc::ELOOP)))]
+    );
+    assert_eq!(complete(&scratch.0.join("kept")).ok(), Some(1));
+    assert_eq!(complete(&scratch.0.join("absent")).ok(), Some(0));
 }
 
 fn gone_now(pid: u32) -> bool {
@@ -207,14 +323,13 @@ fn the_case_stop_bounds_the_reap_after_sigkill() {
 
 #[test]
 fn the_deadline_stops_the_leader_and_its_child() {
-    let run = ran(
-        &leader_of("sleep 60"),
-        (SHORT, SHORT),
-        &Interrupt::new(),
-        &mut |_, _| (),
-    );
+    let run = ran_behind_ids(&leader_of("sleep 600"), (SHORT, SHORT), 2);
     assert_eq!(run.ended, Ok(Bounded::Deadline));
-    assert!(run.took < SHORT * 10);
+    let behind = run.behind.expect("the start hook returned");
+    assert!(
+        behind < LONG,
+        "the run returned {behind:?} behind the leader's IDs"
+    );
     let pids = run.pids();
     assert_eq!(pids.len(), 2);
     assert!(pids.into_iter().all(gone));
@@ -307,27 +422,21 @@ fn a_zero_deadline_wins_over_a_leader_already_exited_at_the_first_poll() {
 
 #[test]
 fn the_deadline_kills_a_descendant_that_ignores_sigterm() {
-    let child = "sh -c 'trap \"\" TERM; sleep 60'";
-    let run = ran(
-        &leader_of(child),
-        (SHORT, LONG),
-        &Interrupt::new(),
-        &mut |_, _| (),
-    );
+    let child = "sh -c 'trap \"\" TERM; echo $$ >> pids; sleep 600'";
+    let run = ran_behind_ids(&leader_of(child), (SHORT, LONG), 3);
     assert_eq!(run.ended, Ok(Bounded::Deadline));
-    assert!(run.took < LONG, "the grace ends at the leader's exit");
+    let behind = run.behind.expect("the start hook returned");
+    assert!(behind < LONG, "the grace ends at the leader's exit");
     assert!(run.pids().into_iter().all(gone));
 }
 
 #[test]
 fn the_deadline_kills_a_leader_that_ignores_sigterm_behind_the_grace() {
-    let script = format!("trap '' TERM; {}", leader_of("sleep 60"));
-    let run = ran(&script, (SHORT, SHORT), &Interrupt::new(), &mut |_, _| ());
+    let script = format!("trap '' TERM; {}", leader_of("sleep 600"));
+    let run = ran_behind_ids(&script, (SHORT, SHORT), 2);
     assert_eq!(run.ended, Ok(Bounded::Deadline));
-    assert!(
-        run.took >= SHORT * 2,
-        "the deadline and the grace both pass"
-    );
+    let behind = run.behind.expect("the start hook returned");
+    assert!(behind >= SHORT * 2, "the deadline and the grace both pass");
     assert!(run.pids().into_iter().all(gone));
 }
 
@@ -352,10 +461,17 @@ fn a_signal_recorded_before_the_call_starts_no_child() {
 fn a_signal_recorded_during_the_start_stops_the_group_of_a_leader_that_exits_at_once() {
     let interrupt = Interrupt::new();
     let script = "sleep 60 & echo $! > pids; exit 0";
+    let written = Cell::new(None);
     let run = ran(script, (LONG, SHORT), &interrupt, &mut |_, directory| {
-        assert!(lines(&directory.join("pids"), 1));
+        let limit = Duration::from_secs(10);
+        written.set(Some(lines_within(&directory.join("pids"), 1, limit)));
         interrupt.record(libc::SIGINT);
     });
+    let written = written.take();
+    assert!(
+        matches!(written, Some(Ok(true))),
+        "the leader writes its child's ID: {written:?}"
+    );
     assert_eq!(run.ended, Ok(Bounded::Stopped(libc::SIGINT)));
     assert!(run.pids().into_iter().all(gone));
 }

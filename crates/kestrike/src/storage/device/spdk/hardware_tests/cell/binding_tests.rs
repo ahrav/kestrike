@@ -5,16 +5,17 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
 use super::binding::{
-    BOOT, Binder, Check, HANDING, Handing, Host, INSTANCE, Manifest, OwnerLock, Record, RecordStep,
-    Recorded, Restoring, SCRIPT, Scripted, admitted_volume, attached, boot_id, controller_of,
-    eio_on, handoff_cleared_with, handoff_opened, held, mappings_path, moved, output_quiet,
-    private_to, requests_a_volume_alone, reusable, spawn_quiet, without_eni,
+    BOOT, Binder, Check, HANDING, Handing, Host, INSTANCE, Kernel, Manifest, OwnerLock, Record,
+    RecordStep, Recorded, Restoring, SCRIPT, Scripted, Started, SysfsKernel, admitted_volume,
+    attached, boot_id, controller_of, eio_on, handoff_cleared_with, handoff_opened, held,
+    mappings_path, moved, output_quiet, private_to, requests_a_volume_alone, reusable, spawn_quiet,
+    without_eni,
 };
-use super::device_tests::Opens;
 use super::inputs::Inputs;
+use super::inputs_tests::fifo;
 use super::measure::{
-    Device, Left, SHIPPED_INSTALL_RUN, Standing, approved, as_admitted, bind, device as probed,
-    finished, handed_back, held_to, release, returned,
+    Device, Left, ReadDeadline, SHIPPED_INSTALL_RUN, Standing, approved, as_admitted, bind,
+    device as probed, finished, handed_back, held_to, release, returned,
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::measure_tests::{clock, inputs, provenance};
@@ -443,7 +444,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ["STORE_DIR", "SoakFailure"].map(str::to_owned).into();
     assert!(named.is_subset(&held), "{named:?}");
     let expected: std::collections::BTreeMap<String, usize> = [
-        ("binding_tests.rs".to_owned(), 1),
+        ("binding_tests.rs".to_owned(), 2),
         ("owner_tests/reach.rs".to_owned(), 1),
         ("sim.rs".to_owned(), 1),
     ]
@@ -514,6 +515,60 @@ fn the_crate_s_seccomp_module_is_named_in_the_binding_file_alone() {
         .filter(|(path, text)| path != "binding.rs" && names(text));
     let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
     assert_eq!(naming, Vec::<&str>::new());
+}
+
+/// The start commit's crate holds no `ServingAuthority` method that carries a layout and no settled try of the capture mutex under the head's name, and its own try returns the guard alone where the head's returns the guard with the poisoned flag. A file of the executor that names one of the three outside the binding file stops the start form's build, so each stands in one form of the binding file and every other file calls `cold_authority` and `membership`.
+#[test]
+fn the_layout_carrier_and_the_capture_mutex_s_try_are_named_in_the_binding_file_alone() {
+    let carrier = concat!("laid", "_out");
+    let tries = [
+        concat!("capture_membership", "_guard"),
+        concat!("capture_membership", "_lock"),
+    ];
+    let names = |text: &str| text.contains(carrier) || tries.iter().any(|name| text.contains(name));
+    for sample in [
+        format!("let volume = cold(rig, storage, authority.{carrier}(layout))?;"),
+        format!("let capture = storage.pool().{}().ok()?;", tries[0]),
+        format!("let (capture, poisoned) = pool.{}()?;", tries[1]),
+    ] {
+        assert!(names(&sample), "{sample}");
+    }
+    for sample in [
+        "let volume = cold(rig, storage, super::binding::cold_authority(authority, layout))?;",
+        "let capture = super::binding::membership(storage).ok()?;",
+    ] {
+        assert!(!names(sample), "{sample}");
+    }
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in ["ops.rs", "owner.rs", "owner_tests.rs", "binding_tests.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let forms = ["binding.rs", "binding_start.rs"];
+    let naming = tree
+        .iter()
+        .filter(|(path, text)| !forms.contains(&path.as_str()) && names(text));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, Vec::<&str>::new());
+    let (head, start) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
+    for (form, text) in [("binding.rs", head), ("binding_start.rs", start)] {
+        for function in ["fn cold_authority(", "fn membership("] {
+            assert_eq!(text.matches(function).count(), 1, "{form}: {function}");
+        }
+    }
+    let recipe = include_str!("start-commit-recipe.md");
+    for row in ["| `cold_authority` | ", "| `membership` | "] {
+        assert_eq!(recipe.matches(row).count(), 1, "{row}");
+    }
+    if head != start {
+        assert!(head.contains(carrier) && head.contains(tries[0]));
+        assert!(!head.contains(tries[1]));
+        assert!(!start.contains(carrier) && !start.contains(tries[0]));
+        assert!(start.contains(tries[1]));
+    }
 }
 
 #[test]
@@ -595,13 +650,39 @@ fn the_shim_s_log_functions_and_the_environment_s_latch_are_named_in_the_hold_s_
     assert_eq!(flat.matches(rule).count(), 1, "the recipe's rule");
 }
 
-/// Besides `attach`, the binding forms differ in `forward_single_reach!` so both can share the capped driver's `Disk` impl. The head form expands to a single `single_reach` method that delegates to `self.disk.single_reach()`; the start form expands to an empty token stream.
+/// The arm of `forward_single_reach!` in the head form.
+const FORWARD_HEAD: &str = concat!(
+    "    () => {\n",
+    "        fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {\n",
+    "            self.disk.single_reach()\n",
+    "        }\n",
+    "\n",
+    "        fn drained(&self) -> bool {\n",
+    "            self.disk.drained()\n",
+    "        }\n",
+    "\n",
+    "        fn lost(&self) -> bool {\n",
+    "            self.disk.lost()\n",
+    "        }\n",
+    "\n",
+    "        fn loss_word(&self) -> Option<crate::storage::LossWord> {\n",
+    "            self.disk.loss_word()\n",
+    "        }\n",
+    "    };\n",
+);
+
+/// The arm of `forward_single_reach!` in the start form.
+const FORWARD_START: &str = "    () => {};\n";
+
+/// Besides `attach`, the binding forms differ in `forward_single_reach!` so both can share the capped driver's `Disk` impl. The head form expands to four methods, `single_reach`, `drained`, `lost` and `loss_word`, each of which returns the inner driver's answer; the start form expands to an empty token stream.
 #[test]
 fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_form() {
-    let stated = "macro_rules! forward_single_reach {\n    () => {\n        \
-                  fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {\n            \
-                  self.disk.single_reach()\n        }\n    };\n}\npub(crate) use forward_single_reach;\n";
-    let absent = "macro_rules! forward_single_reach {\n    () => {};\n}\npub(crate) use forward_single_reach;\n";
+    let form = |arm: &str| {
+        format!(
+            "macro_rules! forward_single_reach {{\n{arm}}}\npub(crate) use forward_single_reach;\n"
+        )
+    };
+    let (stated, absent) = (form(FORWARD_HEAD), form(FORWARD_START));
     let forward_of = |source: &'static str| {
         let from = source.find("macro_rules! forward_single_reach {").unwrap();
         let end = "pub(crate) use forward_single_reach;\n";
@@ -609,8 +690,8 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
         &source[from..from + to]
     };
     let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
-        true => absent,
-        false => stated,
+        true => &absent,
+        false => &stated,
     };
     assert_eq!(forward_of(include_str!("binding.rs")), expected);
     assert_eq!(forward_of(include_str!("binding_start.rs")), absent);
@@ -628,6 +709,59 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
     assert!(cap.contains("\n    super::binding::forward_single_reach!();\n"));
 }
 
+/// `braced` returns the lines of `source` between its one `open` line and the next line that holds a closing brace alone.
+fn braced<'a>(source: &'a str, open: &str) -> &'a str {
+    assert_eq!(source.matches(open).count(), 1, "{open:?}");
+    let from = source.find(open).unwrap() + open.len();
+    let closing = from - 1 + source[from - 1..].find("\n}\n").unwrap();
+    &source[from..closing.max(from)]
+}
+
+/// `methods` lists the names of the `fn` and `unsafe fn` items that open a line of `block` behind exactly `indent` blanks.
+fn methods(block: &str, indent: usize) -> Vec<&str> {
+    let pad = " ".repeat(indent);
+    let lines = block.lines().filter_map(|line| line.strip_prefix(&pad));
+    let items = lines.map(|item| item.strip_prefix("unsafe ").unwrap_or(item));
+    let named = items.filter_map(|item| item.strip_prefix("fn "));
+    named
+        .filter_map(|rest| rest.split_once('('))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// The capped driver defines each method of the tree's `Disk` trait once: its impl in `cell/cap.rs` names some and expands the tree's arm of `forward_single_reach!` for the others. Most of the trait's methods have a default, so a method that neither names compiles and answers with its default through the capped driver.
+#[test]
+fn the_capped_driver_defines_each_method_of_the_tree_s_disk_trait() {
+    let sample =
+        "    /// `fn noted(`\n    fn plain(&self);\n    unsafe fn raw(\n        fn nested() {}\n";
+    assert_eq!(methods(sample, 4), ["plain", "raw"]);
+    assert_eq!(methods(sample, 8), ["nested"]);
+    assert_eq!(braced("\nopen {\n}\nopen\n", "\nopen {\n"), "");
+    assert_eq!(
+        braced("\nopen {\n    a\n    }\n}\n", "\nopen {\n"),
+        "    a\n    }"
+    );
+    let declared = include_str!("../../../disk.rs");
+    let mut declared = methods(braced(declared, "\npub unsafe trait Disk {\n"), 4);
+    for required in ["geometry", "pick_completions", "quiesce"] {
+        let held = declared.contains(&required);
+        assert!(held, "premise: the trait declares {required}");
+    }
+    let own = "\nunsafe impl<D: Disk> Disk for Capped<D> {\n";
+    let own = braced(include_str!("cap.rs"), own);
+    let expanded = own.matches("\n    super::binding::forward_single_reach!();\n");
+    assert_eq!(expanded.count(), 1, "premise: the impl expands the macro");
+    let arm = "\nmacro_rules! forward_single_reach {\n";
+    let arm = braced(include_str!("binding.rs"), arm);
+    let mut defined = [methods(own, 4), methods(arm, 8)].concat();
+    declared.sort_unstable();
+    defined.sort_unstable();
+    assert_eq!(
+        defined, declared,
+        "the capped driver's methods, then the trait's"
+    );
+}
+
 const ADAPTER: &str = "adapter";
 const ATTACH: &str = "attach";
 const FORWARD: &str = "forward";
@@ -637,6 +771,7 @@ const SOAK: &str = "soak";
 const INSTALL: &str = "install";
 const FIXTURE: &str = "fixture";
 const HELD: &str = "held";
+const TENURE: &str = "tenure";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
 const SOAK_START: &str = concat!(
@@ -762,8 +897,8 @@ const FIXTURE_START: &str = concat!(
     "    }\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`.
-const REPLACEMENTS: [(&str, &str, &str); 53] = [
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach and the settled try of the capture mutex, neither of which the start commit's crate holds under the head's name.
+const REPLACEMENTS: [(&str, &str, &str); 55] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -771,18 +906,22 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
     ),
     (
         ADAPTER,
-        "use super::measure::{Left, MODEL, NODE_POLL, PAIR, Unlocated, marked};\n",
-        "use super::measure::{CONTROLLERS, Left, MODEL_OR_PAIR, NODE_POLL, Unlocated, marked};\n",
+        "use super::measure::{Ahead, Left, MODEL, NO_END, NODE_POLL, PAIR, Unlocated, marked};\n",
+        concat!(
+            "use super::measure::{\n",
+            "    Ahead, CONTROLLERS, Left, MODEL_OR_PAIR, NO_END, NODE_POLL, Unlocated, marked,\n",
+            "};\n",
+        ),
     ),
     (
         ADAPTER,
         concat!(
-            "    self, BindError, BindRequest, Controller, DeviceKind, DeviceRequest, IdentityError, Kernel,\n",
-            "    Mappings, MappingsError, NvmeBinding, Started, SysfsKernel, VfioPosture, WcManifest, serial_of,\n",
+            "    self, BindError, BindRequest, Controller, DeviceKind, DeviceRequest, IdentityError, Mappings,\n",
+            "    MappingsError, NvmeBinding, VfioPosture, WcManifest, serial_of,\n",
         ),
         concat!(
-            "    self, BindError, BindRequest, Controller, IdentityError, Kernel, Mappings, MappingsError,\n",
-            "    NvmeBinding, Started, SysfsKernel, VfioPosture, WcManifest, serial_of,\n",
+            "    self, BindError, BindRequest, Controller, IdentityError, Mappings, MappingsError, NvmeBinding,\n",
+            "    VfioPosture, WcManifest, serial_of,\n",
         ),
     ),
     (ADAPTER, "mod kinds;\n\n", ""),
@@ -898,6 +1037,16 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
         concat!("    let _ = facts;\n", "    Area::new(profile, units)\n"),
     ),
     (
+        TENURE,
+        concat!("    authority.laid", "_out(layout)\n"),
+        concat!("    let _ = layout;\n", "    authority\n"),
+    ),
+    (
+        TENURE,
+        concat!("    storage.pool().capture_membership", "_guard()\n"),
+        concat!("    storage.pool().capture_membership", "_lock()\n"),
+    ),
+    (
         VERDICT,
         concat!(
             "\n",
@@ -988,46 +1137,11 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
     ),
     (
         FORWARD,
-        "/// `Capped` preserves the inner driver's single-reach statement.\n",
+        "/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_single_reach!`.\n",
         "",
     ),
-    (
-        FORWARD,
-        concat!(
-            "    () => {\n",
-            "        fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {\n",
-            "            self.disk.single_reach()\n",
-            "        }\n",
-            "    };\n",
-        ),
-        "    () => {};\n",
-    ),
-    (
-        FORWARD,
-        concat!(
-            "\n",
-            "mod reach_tests {\n",
-            "    use super::super::cap::Capped;\n",
-            "    use crate::storage::volume_fixture::{attached, config_for};\n",
-            "    use crate::storage::{Disk, IO_UNIT, gate_fixture};\n",
-            "\n",
-            "    #[test]\n",
-            "    fn the_capped_driver_returns_the_single_reach_statement_of_the_inner_driver() {\n",
-            "        let (disk, control) = attached(config_for(7));\n",
-            "        let cap = disk.geometry().capacity - IO_UNIT as u64;\n",
-            "        let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();\n",
-            "        assert!(capped.single_reach().is_none());\n",
-            "        control.state_single_reach(\n",
-            "            gate_fixture::own(),\n",
-            "            crate::failover::records::Reach::Instance,\n",
-            "        );\n",
-            "        let reach = capped.single_reach().map(|reach| reach.own());\n",
-            "        assert_eq!(reach, Some(gate_fixture::own()));\n",
-            "    }\n",
-            "}\n",
-        ),
-        "",
-    ),
+    (FORWARD, FORWARD_HEAD, FORWARD_START),
+    (FORWARD, "\nmod forward_tests;\n", ""),
     (
         REFUSAL,
         concat!(
@@ -1062,14 +1176,20 @@ const REPLACEMENTS: [(&str, &str, &str); 53] = [
     ),
     (
         ADAPTER,
-        "/// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.\n",
-        "/// format 3 record that `standing` admits. It returns `Err` for every other record.\n",
+        concat!(
+            "/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state`, and `Err` for a record whose stored boot ID fails `boot_id` or whose stored instance ID fails `instance_id`.\n",
+            "/// It returns `Ok(Some(serial))` for a format 4 record that `standing` admits or a valid format 3 record, and `Err` for every other record.\n",
+        ),
+        concat!(
+            "/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a\n",
+            "/// format 3 record that `standing` admits. It returns `Err` for every other record.\n",
+        ),
     ),
     (
         ADAPTER,
         concat!(
             "\n",
-            "/// `exercised` returns the serial of a format 4 record that `volume_alone` admits under a stored boot ID `boot_id` accepts. A record of kind `ebs` or `hdd` holds the serial of its volume ID. A record of kind `nvme` holds a serial of the form `bind::is_serial` accepts, the one an entry of that kind takes its stated serial in, under any cache name.\n",
+            "/// `exercised` returns `Err` if the stored boot ID fails `boot_id` or the stored instance ID fails `instance_id`. When both IDs pass, `exercised` returns the serial of a format 4 record that `volume_alone` admits. An `ebs` or `hdd` record holds the serial of its volume ID. For any cache name, an `nvme` record holds its stated serial in the form `bind::is_serial` accepts.\n",
             "fn exercised(mappings: &Mappings) -> Result<String, String> {\n",
             "    if !boot_id(&mappings.boot) {\n",
             "        return Err(\"the mappings record: a stored boot ID that is empty or malformed\".to_owned());\n",
@@ -5069,9 +5189,15 @@ fn each_block_counts_the_measure_build_s_codegen_units_and_refuses_ambient_flags
         );
     }
     let limit = concat!(
-        "No run was made with a package from another registry: a row that carries a source in parentheses is ",
-        "refused by that source unless the reviewed set names it, and where Cargo prints no source for a package ",
-        "of another registry, the check reads that package as one of crates.io.",
+        "One run was made with a package from another registry, over a scratch copy of this tree whose ",
+        "`kept-threads` takes `libc` 0.2.191 from a local registry named `local`, a Git index of files that ",
+        "`CARGO_REGISTRIES_LOCAL_INDEX` names and that the copy's `Cargo.lock` records as the source ",
+        "`registry+file://` with the index's path: the `cargo tree` of Cargo 1.99.0 printed that package as ",
+        "``libc v0.2.191 (registry `local`)``, with the registry's name in parentheses, and the check ended with ",
+        "exit 1 and ``depends: Cargo resolves kept-threads with the dependencies: libc v0.2.191 (registry `local`),",
+        "loom v0.7.2``. A row that carries a source in parentheses is refused by that source unless the reviewed ",
+        "set names it; a registry for which Cargo prints no source stands outside the runs made for this text, and ",
+        "the check reads its package as one of crates.io.",
     );
     let recipe = include_str!("start-commit-recipe.md");
     let spaced = recipe.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -9776,24 +9902,20 @@ fn the_cleanup_leaves_an_entry_that_took_the_handoff_s_name_and_empties_the_held
 
 const UNSHARE: [&str; 3] = ["--user", "--map-root-user", "--mount"];
 
-#[test]
-fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write() {
+/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes.
+pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<(), String>) {
     use crate::exact_child::{Outcome, entered, is_child, report};
-    let id = concat!(
-        "storage::device::spdk::hardware_tests::cell::binding_tests::",
-        "a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write",
-    );
     let passed = format!("passed {id}");
     if is_child(id) {
         report(&entered(id));
-        match a_mounted_handoff_is_refused() {
+        match body() {
             Ok(()) => report(&passed),
             Err(premise) => report(&format!("skipped {premise}")),
         }
         return;
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
-    let skipped = |premise: &str| eprintln!("skipped: a handoff on another mount: {premise}");
+    let skipped = |premise: &str| eprintln!("skipped: {what}: {premise}");
     let mut probe = std::process::Command::new("unshare");
     probe.args(UNSHARE).arg("true");
     match output_quiet(&mut probe) {
@@ -9818,6 +9940,16 @@ fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_w
         }
         _ => panic!("{id} in a namespace child: {outcome:?}"),
     }
+}
+
+#[test]
+fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::binding_tests::",
+        "a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write",
+    );
+    let what = "a handoff on another mount";
+    in_namespaces(id, what, a_mounted_handoff_is_refused);
 }
 
 fn a_mounted_handoff_is_refused() -> Result<(), String> {
@@ -11327,40 +11459,43 @@ fn a_release_writes_the_admitted_record_s_saved_override_and_its_guard_passes_no
 }
 
 fn through_a_release_from_vfio(moved: &Bound, last: &str) -> io::Result<()> {
-    let bdf = moved.recorded.bdf();
-    let link = moved.restored.with_file_name("driver");
-    let files = moved.host.sys().join("bus/pci/drivers");
-    let guard = Restoring::of(&moved.host, &moved.recorded, AMPLE);
-    guard.written(&files.join("vfio-pci/unbind"), bdf).unwrap();
-    std::fs::remove_file(&link).unwrap();
-    guard.written(&moved.restored, "nvme").unwrap();
-    guard.written(&files.join("nvme/bind"), bdf).unwrap();
-    symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
+    let guard = bound_by(moved, SysfsKernel, AMPLE);
     assert_eq!(moved.overrides(), overrides("nvme", UNRESTORED));
     guard.written(&moved.restored, last)
 }
 
-fn unbound_by_its_guard<'m>(moved: &'m Bound, left: Left<'m>) -> (Restoring<'m>, PathBuf, PathBuf) {
+fn unbound_by_its_guard<'m, K: Kernel>(
+    moved: &'m Bound,
+    kernel: K,
+    left: Left<'m>,
+) -> (Restoring<'m, K>, PathBuf, PathBuf) {
     let drivers = moved.host.sys().join("bus/pci/drivers");
     let link = moved.restored.with_file_name("driver");
-    let guard = Restoring::of(&moved.host, &moved.recorded, left);
+    let guard = Restoring::through(&moved.host, &moved.recorded, kernel, left);
     let unbind = drivers.join("vfio-pci/unbind");
     guard.written(&unbind, moved.recorded.bdf()).unwrap();
     std::fs::remove_file(&link).unwrap();
     (guard, link, drivers.join("nvme/bind"))
 }
 
+fn bound_by<'m, K: Kernel>(moved: &'m Bound, kernel: K, left: Left<'m>) -> Restoring<'m, K> {
+    let (guard, link, bind) = unbound_by_its_guard(moved, kernel, left);
+    guard.written(&moved.restored, "nvme").unwrap();
+    guard.written(&bind, moved.recorded.bdf()).unwrap();
+    symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
+    guard
+}
+
 /// After its own `vfio-pci` unbind, the guard rejects `pci-stub` and restores by the admitted record only while the `driver` link is absent and its bind is pending. The guard writes the saved override only after the link identifies `nvme`. In the first row the FIFO reader creates the link before it opens `nvme/bind`, so the guard sees `nvme` when its bind write returns.
 #[test]
 fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admitted_record_s_restore()
  {
-    let _quiet = spawn_quiet();
     let unfit = "the override does not fit the driver link of the recorded address";
     let untaken = format!(
         "{unfit}; the kernel driver's bind behind the guard's unbind does not show on the driver link, and the saved override stays unwritten"
     );
     let unshown = format!(
-        "{unfit}; the recorded address does not show the admitted volume inside the 100 ms its caller had left behind the release's own bind: the last read answered no controller of the admitted serial, and the saved override stays unwritten"
+        "{unfit}; the recorded address does not show the admitted volume inside the 100 ms its caller had left behind the release's own bind, in 100 ms of waiting: the last read answered no controller of the admitted serial, and the saved override stays unwritten"
     );
     let refusal = |refused: io::Error| (refused.kind(), refused.to_string());
     let unfit = (io::ErrorKind::InvalidData, unfit.to_owned());
@@ -11371,7 +11506,7 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
 
     let moved = Bound::on("vfio-pci");
     let (record, bdf) = (moved.record(), moved.recorded.bdf());
-    let (guard, link, _) = unbound_by_its_guard(&moved, AMPLE);
+    let (guard, link, _) = unbound_by_its_guard(&moved, SysfsKernel, AMPLE);
     let (refused, taken) = beside_a_kernel_bind(&moved, || {
         guard.written(&moved.restored, "pci-stub").unwrap_err()
     });
@@ -11385,7 +11520,8 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
     let moved = Bound::on("vfio-pci");
     stated(&moved.host, "nvme1", THIRD_SERIAL);
     let (record, bdf) = (moved.record(), moved.recorded.bdf());
-    let (guard, link, _) = unbound_by_its_guard(&moved, BRIEF);
+    let counted = Settled::new(&|_| {}, &UNREAD);
+    let (guard, link, _) = unbound_by_its_guard(&moved, &counted, BRIEF);
     let (refused, taken) = beside_a_kernel_bind(&moved, || {
         guard.written(&moved.restored, "pci-stub").unwrap_err()
     });
@@ -11398,7 +11534,7 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
 
     let moved = Bound::on("vfio-pci");
     let (record, bdf) = (moved.record(), moved.recorded.bdf());
-    let (guard, link, bind) = unbound_by_its_guard(&moved, AMPLE);
+    let (guard, link, bind) = unbound_by_its_guard(&moved, SysfsKernel, AMPLE);
     let refused = guard.written(&moved.restored, "pci-stub").unwrap_err();
     assert_eq!(refusal(refused), (io::ErrorKind::InvalidData, untaken));
     assert_eq!(std::fs::read_to_string(&bind).unwrap(), bdf);
@@ -11407,7 +11543,7 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
     assert!(record.is_some() && moved.record() == record);
 
     let moved = Bound::on("vfio-pci");
-    let (guard, link, bind) = unbound_by_its_guard(&moved, AMPLE);
+    let (guard, link, bind) = unbound_by_its_guard(&moved, SysfsKernel, AMPLE);
     guard.written(&moved.restored, "nvme").unwrap();
     guard.written(&bind, moved.recorded.bdf()).unwrap();
     std::fs::write(&bind, "").unwrap();
@@ -11418,7 +11554,7 @@ fn a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admi
     assert_eq!(moved.overrides(), overrides("nvme", UNRESTORED));
 
     let moved = Bound::on("vfio-pci");
-    let (guard, link, bind) = unbound_by_its_guard(&moved, AMPLE);
+    let (guard, link, bind) = unbound_by_its_guard(&moved, SysfsKernel, AMPLE);
     std::fs::write(&link, "").unwrap();
     let refused = guard.written(&moved.restored, "pci-stub").unwrap_err();
     assert_eq!(refusal(refused), unfit, "a link that cannot be read");
@@ -11449,7 +11585,8 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     through_a_release_from_vfio(&moved, RESTORED).unwrap();
     assert_eq!(moved.overrides(), overrides(RESTORED, UNRESTORED));
 
-    let found = Restoring::of(&bound.host, &bound.recorded, BRIEF);
+    let counted = Settled::new(&|_| {}, &UNREAD);
+    let found = Restoring::through(&bound.host, &bound.recorded, &counted, BRIEF);
     let refused = found.written(&bound.restored, "\n").unwrap_err();
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
     let address = "the write names another address than the record's";
@@ -11477,7 +11614,7 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     assert_eq!(std::fs::read_to_string(&bind).unwrap(), bdf);
     let record = bound.record();
     let unfit = "the override does not fit the driver link of the recorded address";
-    let unshown = "the recorded address does not show the admitted volume inside the 100 ms its caller had left behind the release's own bind: the last read answered no controller of the admitted serial";
+    let unshown = "the recorded address does not show the admitted volume inside the 100 ms its caller had left behind the release's own bind, in 100 ms of waiting: the last read answered no controller of the admitted serial";
     let unwritten = format!("{unfit}; {unshown}, and the saved override stays unwritten");
     for (value, why) in [
         ("nvme", unwritten.as_str()),
@@ -11495,6 +11632,8 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
         );
     }
     assert!(record.is_some() && bound.record() == record);
+    let settles = counted.settles.get();
+    assert_eq!(settles, 2, "the first refusal's two polls fill the 100 ms");
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Link {
@@ -11584,11 +11723,110 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
 }
 
-fn beside_a_kernel_bind<T>(bound: &Bound, act: impl FnOnce() -> T) -> (T, Option<String>) {
+/// `UNREAD` supplies a zero-microsecond read offset for `Settled`.
+static UNREAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct Settled<'s> {
+    opened: std::time::Instant,
+    waited: std::cell::Cell<std::time::Duration>,
+    settles: std::cell::Cell<u32>,
+    readings: std::cell::Cell<u32>,
+    read_us: &'s std::sync::atomic::AtomicU64,
+    settled: &'s dyn Fn(u32),
+}
+
+impl<'s> Settled<'s> {
+    fn new(settled: &'s dyn Fn(u32), read_us: &'s std::sync::atomic::AtomicU64) -> Self {
+        Self {
+            opened: std::time::Instant::now(),
+            waited: std::cell::Cell::new(std::time::Duration::ZERO),
+            settles: std::cell::Cell::new(0),
+            readings: std::cell::Cell::new(0),
+            read_us,
+            settled,
+        }
+    }
+}
+
+impl Kernel for &Settled<'_> {
+    fn write(&self, path: &std::path::Path, value: &str) -> io::Result<()> {
+        SysfsKernel.write(path, value)
+    }
+
+    fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
+        SysfsKernel.start(program, args)
+    }
+
+    fn solicit(&self, netdev: &str, hop: std::net::Ipv4Addr) -> io::Result<()> {
+        SysfsKernel.solicit(netdev, hop)
+    }
+
+    fn settle(&self, interval: std::time::Duration) {
+        self.waited.set(self.waited.get().saturating_add(interval));
+        self.settles.set(self.settles.get().saturating_add(1));
+        (self.settled)(self.settles.get());
+    }
+
+    fn now(&self) -> std::time::Instant {
+        let readings = self.readings.get().saturating_add(1);
+        self.readings.set(readings);
+        assert!(
+            readings <= 1_000,
+            "a wait with no end: {readings} readings of the clock"
+        );
+        let ordering = std::sync::atomic::Ordering::SeqCst;
+        let read = std::time::Duration::from_micros(self.read_us.load(ordering));
+        let since = self.waited.get().saturating_add(read);
+        (self.opened.checked_add(since)).expect("a reading inside the clock's range")
+    }
+
+    fn open_group(&self, path: &std::path::Path) -> io::Result<std::fs::File> {
+        SysfsKernel.open_group(path)
+    }
+
+    fn group_status(&self, group: &std::fs::File) -> io::Result<u32> {
+        SysfsKernel.group_status(group)
+    }
+
+    super::binding::head_form! {
+        fn open_device(&self, node: &std::path::Path, claim: bool) -> io::Result<std::fs::File> {
+            SysfsKernel.open_device(node, claim)
+        }
+
+        fn device_geometry(&self, device: &std::fs::File) -> io::Result<(u32, u64)> {
+            SysfsKernel.device_geometry(device)
+        }
+
+        fn block_size(&self, device: &std::fs::File) -> io::Result<u32> {
+            SysfsKernel.block_size(device)
+        }
+
+        fn set_block_size(&self, device: &std::fs::File, size: u32) -> io::Result<()> {
+            SysfsKernel.set_block_size(device, size)
+        }
+
+        fn sync_device(&self, device: &std::fs::File) -> io::Result<()> {
+            SysfsKernel.sync_device(device)
+        }
+    }
+}
+
+pub(crate) fn beside_a_kernel_bind<T>(
+    bound: &Bound,
+    act: impl FnOnce() -> T,
+) -> (T, Option<String>) {
+    beside_a_kernel_bind_told(bound, None, act)
+}
+
+fn beside_a_kernel_bind_told<T>(
+    bound: &Bound,
+    kept: Option<std::sync::mpsc::Sender<()>>,
+    act: impl FnOnce() -> T,
+) -> (T, Option<String>) {
     use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
+    const CAPTURED: usize = 4096;
     struct Returned<'r>(&'r AtomicBool);
     impl Drop for Returned<'_> {
         fn drop(&mut self) {
@@ -11597,10 +11835,7 @@ fn beside_a_kernel_bind<T>(bound: &Bound, act: impl FnOnce() -> T) -> (T, Option
     }
     let (restored, link) = (&bound.restored, bound.restored.with_file_name("driver"));
     let bind = bound.host.sys().join("bus/pci/drivers/nvme/bind");
-    let name = bind.clone().into_os_string().into_encoded_bytes();
-    let name = std::ffi::CString::new(name).unwrap();
-    // SAFETY: `name` is a NUL-terminated string that outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    fifo(&bind);
     let returned = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let kernel = scope.spawn(|| {
@@ -11611,34 +11846,132 @@ fn beside_a_kernel_bind<T>(bound: &Bound, act: impl FnOnce() -> T) -> (T, Option
             while !named() && !ended() {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            if named() {
-                symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
-            }
-            let mut open = std::fs::OpenOptions::new();
-            let mut fifo = (open.read(true).custom_flags(libc::O_NONBLOCK))
-                .open(&bind)
-                .ok()?;
-            let mut taken = Vec::new();
+            let linked = match named() {
+                true => symlink("../../../../bus/pci/drivers/nvme", &link),
+                false => Ok(()),
+            };
+            let mut fifo = opened_or_ended(&bind);
+            let (mut kept, mut taken, mut failed) = (kept, Vec::new(), None);
+            let mut overflowed = false;
             loop {
                 let last = returned.load(Ordering::SeqCst);
                 let mut chunk = [0u8; 64];
                 match fifo.read(&mut chunk) {
-                    Ok(0) | Err(_) if last => break,
+                    Ok(0) if last => break,
+                    Ok(0) if !taken.is_empty() => {
+                        if let Some(kept) = kept.take() {
+                            kept.send(()).ok();
+                        }
+                    }
+                    Ok(read) if taken.len().saturating_add(read) > CAPTURED => {
+                        overflowed = true;
+                        if last {
+                            break;
+                        }
+                    }
                     Ok(read) => taken.extend_from_slice(&chunk[..read]),
-                    Err(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock && last => break,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                        if last {
+                            break;
+                        }
+                    }
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }
-            String::from_utf8(taken)
-                .ok()
-                .filter(|taken| !taken.is_empty())
+            let unlinked = |error: io::Error| {
+                let kind = error.kind();
+                format!("the driver link to the kernel driver: {kind:?}")
+            };
+            linked.map_err(unlinked)?;
+            if let Some(error) = failed {
+                return Err(format!("the bind file's read: {error}"));
+            }
+            if overflowed {
+                return Err(format!("the bind file took more than {CAPTURED} bytes"));
+            }
+            match String::from_utf8(taken) {
+                Ok(taken) => Ok(Some(taken).filter(|taken| !taken.is_empty())),
+                Err(error) => Err(format!("the bind file's bytes are invalid UTF-8: {error}")),
+            }
         });
         let acted = {
             let _returned = Returned(&returned);
             act()
         };
-        (acted, kernel.join().unwrap())
+        let taken = kernel.join();
+        let taken = taken.unwrap_or_else(|unwound| std::panic::resume_unwind(unwound));
+        (acted, taken.unwrap_or_else(|why| panic!("{why}")))
     })
+}
+
+fn opened_or_ended(bind: &std::path::Path) -> std::fs::File {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+    let began = Instant::now();
+    loop {
+        let mut open = std::fs::OpenOptions::new();
+        match open.read(true).custom_flags(libc::O_NONBLOCK).open(bind) {
+            Ok(fifo) => return fifo,
+            Err(error) if began.elapsed() >= Duration::from_secs(1) => {
+                use std::io::Write;
+                let bind = bind.display();
+                let _ = writeln!(
+                    io::stderr(),
+                    "the reader of {bind} could not open it: {error}"
+                );
+                std::process::abort();
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+fn writer_of(path: &std::path::Path) -> std::fs::File {
+    writer_within(path, std::time::Duration::from_secs(10))
+}
+
+fn writer_within(path: &std::path::Path, bound: std::time::Duration) -> std::fs::File {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::Instant;
+    let began = Instant::now();
+    loop {
+        let mut open = std::fs::OpenOptions::new();
+        match open.write(true).custom_flags(libc::O_NONBLOCK).open(path) {
+            Ok(writer) => {
+                use std::os::unix::fs::FileTypeExt;
+                let kind = writer.metadata().map(|held| held.file_type().is_fifo());
+                assert!(kind.is_ok_and(|fifo| fifo), "{} is no FIFO", path.display());
+                return writer;
+            }
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) && began.elapsed() < bound => {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Err(error) => {
+                use std::io::Write;
+                let path = path.display();
+                let _ = match error.raw_os_error() {
+                    Some(libc::ENXIO) => {
+                        writeln!(io::stderr(), "no reader opened {path} within {bound:?}")
+                    }
+                    _ => writeln!(
+                        io::stderr(),
+                        "the writer of {path} could not open it: {error}"
+                    ),
+                };
+                std::process::abort();
+            }
+        }
+    }
+}
+
+fn replaced(path: &std::path::Path, text: &str) {
+    let staged = path.with_file_name("replaced.staged");
+    super::owner_tests::put(&staged, text.as_bytes()).unwrap();
+    std::fs::rename(&staged, path).unwrap();
 }
 
 #[test]
@@ -11655,17 +11988,20 @@ fn the_bind_file_s_reader_holds_its_descriptor_until_its_act_ends_and_takes_each
 
     let (bound, bind) = unbound();
     let bdf = bound.recorded.bdf();
-    let (second, taken) = beside_a_kernel_bind(&bound, || {
+    let (kept, told) = std::sync::mpsc::channel();
+    let (second, taken) = beside_a_kernel_bind_told(&bound, Some(kept), || {
         std::fs::write(&bound.restored, "nvme").unwrap();
         std::fs::write(&bind, bdf).unwrap();
-        std::thread::sleep(Duration::from_millis(50));
+        let told = told.recv_timeout(Duration::from_secs(10));
+        let told = told.map_err(|error| io::Error::other(format!("the reader's message: {error}")));
         let mut again = std::fs::OpenOptions::new();
-        let again = again.write(true).custom_flags(libc::O_NONBLOCK).open(&bind);
-        again.and_then(|mut file| file.write_all(bdf.as_bytes()))
+        let again =
+            told.and_then(|()| again.write(true).custom_flags(libc::O_NONBLOCK).open(&bind));
+        again.and_then(|mut file| file.write_all(OTHER_BDF.as_bytes()))
     });
-    let row = "a bind write 50 ms behind the first writer's close finds the reader";
+    let row = "a bind write behind the reader's read of the first writer's close finds the reader";
     assert!(second.is_ok(), "{row}: {second:?}");
-    assert_eq!(taken, Some(format!("{bdf}{bdf}")), "{row}");
+    assert_eq!(taken, Some(format!("{bdf}{OTHER_BDF}")), "{row}");
     let shown = std::fs::read_link(bound.restored.with_file_name("driver")).unwrap();
     assert_eq!(shown.file_name(), Some("nvme".as_ref()));
 
@@ -11674,56 +12010,198 @@ fn the_bind_file_s_reader_holds_its_descriptor_until_its_act_ends_and_takes_each
     let ((), taken) = beside_a_kernel_bind(&bound, named);
     assert_eq!(taken, None, "an act that writes no bind");
 
-    let (ended, end) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let (bound, _) = unbound();
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            beside_a_kernel_bind::<()>(&bound, || panic!("the act unwinds"))
+    let failed = |act: &dyn Fn(&Bound, &std::path::Path), row: &str| {
+        let (bound, bind) = unbound();
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            beside_a_kernel_bind(&bound, || act(&bound, &bind))
         }));
-        ended.send(unwound.is_err()).unwrap();
-    });
-    let unwound = end.recv_timeout(Duration::from_secs(30));
+        let failed = failed.expect_err(row);
+        let failed = failed.downcast_ref::<String>().cloned();
+        failed.unwrap_or_else(|| panic!("{row}: the helper's own words"))
+    };
+    let unreadable = failed(
+        &|bound, bind| {
+            std::fs::write(&bound.restored, "nvme").unwrap();
+            std::fs::write(bind, [0xff, 0xfe]).unwrap();
+        },
+        "a bind write of invalid UTF-8",
+    );
+    let words = "the bind file's bytes are invalid UTF-8: ";
+    assert!(unreadable.starts_with(words), "{unreadable}");
+    let overflowed = failed(
+        &|bound, bind| {
+            std::fs::write(&bound.restored, "nvme").unwrap();
+            std::fs::write(bind, [b'0'; 8192]).unwrap();
+        },
+        "a bind write past the capture's bound",
+    );
+    assert_eq!(overflowed, "the bind file took more than 4096 bytes");
+    let unread = failed(
+        &|_, bind| {
+            std::fs::remove_file(bind).unwrap();
+            std::fs::create_dir(bind).unwrap();
+        },
+        "a bind file that the act makes a directory",
+    );
+    let directory = io::Error::from_raw_os_error(libc::EISDIR);
+    assert_eq!(unread, format!("the bind file's read: {directory}"));
+
+    struct Unwound;
+    let ended_within = |linked: bool| {
+        let (began, begin) = std::sync::mpsc::channel();
+        let (ended, end) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let bound = Bound::on("vfio-pci");
+            let bind = bound.host.sys().join("bus/pci/drivers/nvme/bind");
+            if !linked {
+                std::fs::remove_file(bound.restored.with_file_name("driver")).unwrap();
+            }
+            let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                beside_a_kernel_bind(&bound, || {
+                    began.send(()).unwrap();
+                    if !linked {
+                        std::panic::panic_any(Unwound);
+                    }
+                    std::fs::write(&bound.restored, "nvme").unwrap();
+                    std::fs::write(&bind, bound.recorded.bdf()).unwrap();
+                })
+            }));
+            ended.send((bound, unwound.err())).unwrap();
+        });
+        let begun = begin.recv_timeout(Duration::from_secs(30));
+        assert_eq!(begun, Ok(()), "{linked}: the act starts");
+        let (bound, unwound) = (end.recv_timeout(Duration::from_secs(30)))
+            .unwrap_or_else(|_| panic!("{linked}: the helper's call ends within 30 s of its act"));
+        drop(bound);
+        worker.join().unwrap();
+        unwound.unwrap_or_else(|| panic!("{linked}: the helper's call unwinds"))
+    };
+    let unwound = ended_within(false);
+    assert!(
+        unwound.is::<Unwound>(),
+        "the act's own unwind ends the reader"
+    );
+    let refused = ended_within(true);
+    let refused = refused.downcast_ref::<String>().map(String::as_str);
     assert_eq!(
-        unwound,
-        Ok(true),
-        "the reader ends with an act that unwinds"
+        refused,
+        Some("the driver link to the kernel driver: AlreadyExists"),
+        "a driver link left in place fails the helper behind its act"
     );
 }
 
-/// After the guard's own bind, the guard accepts the saved override if the first read or a later read within the wait finds the admitted serial at the recorded address.
+#[test]
+fn a_writer_of_a_path_that_holds_no_fifo_panics_with_the_path() {
+    let scratch = Scratch::new();
+    let regular = scratch.path().join("regular");
+    super::owner_tests::put(&regular, b"").unwrap();
+    let opened = std::panic::catch_unwind(|| writer_of(&regular));
+    let opened = opened.expect_err("a writer of a regular file");
+    let opened = opened.downcast_ref::<String>().map(String::as_str);
+    let words = format!("{} is no FIFO", regular.display());
+    assert_eq!(opened, Some(words.as_str()), "a writer of a regular file");
+}
+
+pub(crate) const UNREAD_WRITER: &str = concat!(
+    "storage::device::spdk::hardware_tests::cell::binding_tests::",
+    "a_writer_of_a_fifo_that_no_reader_opens_ends_its_process_and_leaves_the_fifo",
+);
+
+#[test]
+fn a_writer_of_a_fifo_that_no_reader_opens_ends_its_process_and_leaves_the_fifo() {
+    use std::os::unix::fs::FileTypeExt;
+    use std::os::unix::process::ExitStatusExt;
+    const UNREAD: &str = "KESTRIKE_CELL_CASE_UNREAD_FIFO";
+    if let Some(unread) = std::env::var_os(UNREAD) {
+        super::tools_tests::coreless();
+        writer_within(std::path::Path::new(&unread), std::time::Duration::ZERO);
+        return;
+    }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let unread = scratch.path().join("unread");
+    fifo(&unread);
+    let said = scratch.path().join("stderr");
+    let status = super::commands_tests::child_of(UNREAD_WRITER, |child| {
+        let stream = std::fs::File::create_new(&said).unwrap();
+        child.env(UNREAD, &unread).stderr(stream);
+    });
+    let said = std::fs::read_to_string(&said).unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGABRT), "{status}: {said}");
+    assert!(
+        !status.core_dumped(),
+        "{status}: the child's abort dumped core"
+    );
+    let words = format!("no reader opened {} within 0ns", unread.display());
+    assert!(said.lines().any(|line| line == words), "{said}");
+    let kind = std::fs::symlink_metadata(&unread).unwrap().file_type();
+    assert!(kind.is_fifo(), "the FIFO stands: {kind:?}");
+    let mut left: Vec<_> = std::fs::read_dir(scratch.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["stderr", "unread"], "the writer makes no file");
+}
+
 #[test]
 fn the_release_s_override_behind_its_own_bind_passes_once_the_admitted_serial_shows_at_the_recorded_address()
  {
-    let _quiet = spawn_quiet();
+    use std::time::Duration;
     let moved = Bound::on("vfio-pci");
     through_a_release_from_vfio(&moved, RESTORED).unwrap();
     assert_eq!(moved.overrides(), overrides(RESTORED, UNRESTORED));
 
-    let late = Bound::on("vfio-pci");
-    stated(&late.host, "nvme1", THIRD_SERIAL);
-    let (guard, link, bind) = unbound_by_its_guard(&late, AMPLE);
-    guard.written(&late.restored, "nvme").unwrap();
-    guard.written(&bind, late.recorded.bdf()).unwrap();
-    symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
-    let serial = late.host.sys().join("class/nvme/nvme1/serial");
-    let mut read = Opens::with(&[serial.as_path()], libc::IN_CLOSE_NOWRITE);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let began = std::time::Instant::now();
-            while read.taken() == 0 {
-                let waited = began.elapsed();
-                assert!(
-                    waited < AMPLE.remaining(),
-                    "the guard reads the third serial"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            std::fs::write(&serial, format!("{SERIAL:<20}\n")).unwrap();
-        });
-        guard.written(&late.restored, RESTORED).unwrap();
-    });
-    assert_eq!(late.overrides(), overrides(RESTORED, UNRESTORED));
+    let clock = || Some(1);
+    let parting = ReadDeadline {
+        end: 0,
+        clock: &clock,
+    };
+    let lefts: [(Left<'_>, &str); 3] = [
+        (&|| Duration::ZERO, "no time"),
+        (&|| Duration::MAX, "a time the clock cannot add"),
+        (&parting, "a parting whose end has passed"),
+    ];
+    for (left, row) in lefts {
+        let counted = Settled::new(&|_| {}, &UNREAD);
+        let moved = Bound::on("vfio-pci");
+        let guard = bound_by(&moved, &counted, left);
+        let written = guard.written(&moved.restored, RESTORED);
+        assert!(written.is_ok(), "{row}: {written:?}");
+        assert_eq!(moved.overrides(), overrides(RESTORED, UNRESTORED), "{row}");
+        assert_eq!(counted.settles.get(), 0, "{row}: the first read");
+    }
 
+    for row in ["another namespace number", "no namespace", "a third serial"] {
+        let moved = Bound::on("vfio-pci");
+        let namespace = moved.host.sys().join("class/nvme/nvme1/nvme1n1");
+        let parked = moved.host.sys().join("nvme1n1-parked");
+        match row {
+            "another namespace number" => std::fs::write(namespace.join("nsid"), "2\n").unwrap(),
+            "no namespace" => std::fs::rename(&namespace, &parked).unwrap(),
+            _ => stated(&moved.host, "nvme1", THIRD_SERIAL),
+        }
+        let back = |settle: u32| {
+            let kept = (settle, moved.overrides());
+            let first = "a first read that misses keeps the kernel driver's name";
+            assert_eq!(kept, (1, overrides("nvme", UNRESTORED)), "{row}: {first}");
+            match row {
+                "another namespace number" => {
+                    std::fs::write(namespace.join("nsid"), "1\n").unwrap();
+                }
+                "no namespace" => std::fs::rename(&parked, &namespace).unwrap(),
+                _ => stated(&moved.host, "nvme1", SERIAL),
+            }
+        };
+        let counted = Settled::new(&back, &UNREAD);
+        let guard = bound_by(&moved, &counted, AMPLE);
+        let written = guard.written(&moved.restored, RESTORED);
+        assert!(written.is_ok(), "{row}: {written:?}");
+        assert_eq!(moved.overrides(), overrides(RESTORED, UNRESTORED), "{row}");
+        assert_eq!(counted.settles.get(), 1, "{row}: the second read");
+    }
+
+    let _quiet = spawn_quiet();
     let bound = Bound::on("nvme");
     let binder = bound.binder();
     std::fs::remove_file(bound.restored.with_file_name("driver")).unwrap();
@@ -11743,13 +12221,22 @@ fn a_release_whose_own_bind_is_answered_by_another_volume_refuses_the_saved_over
     stated(&bound.host, "nvme1", THIRD_SERIAL);
     let (binder, record) = (bound.binder(), bound.record());
     std::fs::remove_file(bound.restored.with_file_name("driver")).unwrap();
+    let began = std::time::Instant::now();
     let (refused, taken) = beside_a_kernel_bind(&bound, || {
         let lock = locked(&bound.state);
         super::commands::Owner::release_under(&binder, lock, SERIAL, None, BRIEF)
     });
-    let named = "release: override failed: the recorded address does not show the admitted volume inside the 100 ms its caller had left behind the release's own bind: the last read answered no controller of the admitted serial; device now";
+    let spent = began.elapsed();
+    let named = "release: override failed: the recorded address does not show the admitted volume inside the 100 ms its caller had left behind the release's own bind, in ";
     let refused = refused.unwrap_err();
-    assert!(refused.starts_with(named), "{refused}");
+    let (waited, last) = waited_in(&refused, named);
+    let missed = "the last read answered no controller of the admitted serial; device now";
+    assert!(last.starts_with(missed), "{refused}");
+    assert!(
+        waited >= 100,
+        "the refusal names the 100 ms waited: {refused}"
+    );
+    assert!(spent >= BRIEF.remaining(), "the release ran {spent:?}");
     assert_eq!(taken.as_deref(), Some(bound.recorded.bdf()));
     assert_eq!(bound.overrides(), overrides("nvme", UNRESTORED));
     assert!(record.is_some() && bound.record() == record);
@@ -11757,58 +12244,118 @@ fn a_release_whose_own_bind_is_answered_by_another_volume_refuses_the_saved_over
     drop(locked(&bound.state));
 }
 
+fn waited_in<'r>(refusal: &'r str, head: &str) -> (u128, &'r str) {
+    let rest = (refusal.strip_prefix(head)).unwrap_or_else(|| panic!("{refusal}"));
+    let (ms, rest) = (rest.split_once(" ms of waiting: ")).unwrap_or_else(|| panic!("{refusal}"));
+    (ms.parse().unwrap_or_else(|_| panic!("{refusal}")), rest)
+}
+
+/// After its own bind, the guard retains the `nvme` override if the admitted volume stays unread through the caller's deadline, a retry's confirming read returns at or after the window's end, a read answers for a different PCI address, or the driver link leaves `nvme` during or between reads.
 #[test]
 fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_another_address_and_a_link_off_the_kernel_driver()
  {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
-    fn bound_by<'m>(moved: &'m Bound, left: Left<'m>) -> Restoring<'m> {
-        let (guard, link, bind) = unbound_by_its_guard(moved, left);
-        guard.written(&moved.restored, "nvme").unwrap();
-        guard.written(&bind, moved.recorded.bdf()).unwrap();
-        symlink("../../../../bus/pci/drivers/nvme", &link).unwrap();
-        guard
-    }
-    let refused = |moved: &Bound, guard: &Restoring<'_>, why: &str| {
+    fn refused<K: Kernel>(moved: &Bound, guard: &Restoring<'_, K>) -> String {
         let refused = guard.written(&moved.restored, RESTORED).unwrap_err();
+        let why = refused.to_string();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{why}");
-        assert_eq!(refused.to_string(), why);
         assert_eq!(moved.overrides(), overrides("nvme", UNRESTORED), "{why}");
-    };
-
-    let ended = "the wait's end has passed behind the read that showed the admitted volume";
-    let lefts: [(Left<'static>, &str); 2] = [
-        (&|| Duration::ZERO, "no time"),
-        (&|| Duration::MAX, "a time the clock cannot add"),
-    ];
-    for (left, row) in lefts {
-        let moved = Bound::on("vfio-pci");
-        let guard = bound_by(&moved, left);
-        assert!(moved.host.resolved(SERIAL).is_ok(), "{row}");
-        refused(&moved, &guard, ended);
+        why
     }
+    let unshown = "the recorded address does not show the admitted volume";
+    let within = |ms: u64| {
+        format!(
+            "{unshown} inside the {ms} ms its caller had left behind the release's own bind, in "
+        )
+    };
+    let missed = "the last read answered no controller of the admitted serial";
+
+    let missing: [(Left<'static>, u64, u32); 3] = [
+        (&|| Duration::ZERO, 0, 0),
+        (&|| Duration::MAX, 0, 0),
+        (BRIEF, 100, 2),
+    ];
+    for (left, ms, settles) in missing {
+        let counted = Settled::new(&|_| {}, &UNREAD);
+        let moved = Bound::on("vfio-pci");
+        let guard = bound_by(&moved, &counted, left);
+        stated(&moved.host, "nvme1", THIRD_SERIAL);
+        let why = refused(&moved, &guard);
+        assert_eq!(why, format!("{}{ms} ms of waiting: {missed}", within(ms)));
+        assert_eq!(counted.settles.get(), settles, "{why}");
+    }
+
+    let geometry = "the last read answered another namespace or geometry";
+    for (attribute, other) in [("size", "8\n"), ("queue/logical_block_size", "4096\n")] {
+        let counted = Settled::new(&|_| {}, &UNREAD);
+        let moved = Bound::on("vfio-pci");
+        let guard = bound_by(&moved, &counted, &|| Duration::ZERO);
+        let namespace = moved.host.sys().join("class/nvme/nvme1/nvme1n1");
+        std::fs::write(namespace.join(attribute), other).unwrap();
+        let why = refused(&moved, &guard);
+        assert_eq!(why, format!("{}0 ms of waiting: {geometry}", within(0)));
+        assert_eq!(counted.settles.get(), 0, "{attribute}: {why}");
+    }
+
+    let read_us = AtomicU64::new(0);
+    let moved = Bound::on("vfio-pci");
+    let serial = moved.host.sys().join("class/nvme/nvme1/serial");
+    stated(&moved.host, "nvme1", THIRD_SERIAL);
+    let (planted_fifo, plant) = std::sync::mpsc::channel();
+    let settled = |settle: u32| {
+        if settle == 1 {
+            std::fs::remove_file(&serial).unwrap();
+            fifo(&serial);
+            planted_fifo.send(()).unwrap();
+        }
+    };
+    let counted = Settled::new(&settled, &read_us);
+    let guard = bound_by(&moved, &counted, BRIEF);
+    let (file, spent) = (&serial, &read_us);
+    let why = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let planted = plant.recv_timeout(Duration::from_secs(10));
+            assert_eq!(planted, Ok(()), "a first read that misses");
+            let mut writer = writer_of(file);
+            spent.store(100_000, Ordering::SeqCst);
+            let shown = format!("{SERIAL:<20}\n");
+            replaced(file, &shown);
+            writer.write_all(shown.as_bytes()).unwrap();
+        });
+        refused(&moved, &guard)
+    });
+    let late = "the read that showed the admitted volume returned at or past the window's end";
+    assert_eq!(why, format!("{}150 ms of waiting: {late}", within(100)));
+    assert_eq!(counted.settles.get(), 1, "{why}");
 
     let moved = Bound::on("vfio-pci");
-    let guard = bound_by(&moved, AMPLE);
+    let guard = bound_by(&moved, SysfsKernel, AMPLE);
     stated(&moved.host, "nvme1", THIRD_SERIAL);
     planted(&moved.host, "nvme3", "0000:00:1d.0", SERIAL, EBS);
-    let elsewhere =
-        "the recorded address does not show the admitted volume: the read answered another address";
-    refused(&moved, &guard, elsewhere);
+    let elsewhere = format!("{unshown}: the read answered another address");
+    assert_eq!(refused(&moved, &guard), elsewhere);
 
-    let unshown = "the recorded address does not show the admitted volume inside the 100 ms its caller had left behind the release's own bind: the last read answered";
     let answers = [
         (false, "another namespace or geometry"),
         (true, "Namespaces(0)"),
     ];
     for (removed, answer) in answers {
         let moved = Bound::on("vfio-pci");
-        let guard = bound_by(&moved, BRIEF);
+        let guard = bound_by(&moved, SysfsKernel, BRIEF);
         let namespace = moved.host.sys().join("class/nvme/nvme1/nvme1n1");
         match removed {
             true => std::fs::remove_dir_all(&namespace).unwrap(),
             false => std::fs::write(namespace.join("nsid"), "2\n").unwrap(),
         }
-        refused(&moved, &guard, &format!("{unshown} {answer}"));
+        let began = std::time::Instant::now();
+        let why = refused(&moved, &guard);
+        let spent = began.elapsed();
+        let (waited, last) = waited_in(&why, &within(100));
+        assert_eq!(last, format!("the last read answered {answer}"), "{why}");
+        assert!(waited >= 100, "{why}");
+        assert!(spent >= BRIEF.remaining(), "{why}: {spent:?}");
     }
 
     let unlinked =
@@ -11820,9 +12367,39 @@ fn behind_its_own_bind_the_guard_refuses_the_saved_override_at_a_passed_end_anot
             std::fs::remove_file(&link).unwrap();
             AMPLE.remaining()
         };
-        let guard = bound_by(&moved, &parted);
-        stated(&moved.host, "nvme1", serial);
-        refused(&moved, &guard, unlinked);
+        let shows = |_: u32| stated(&moved.host, "nvme1", serial);
+        let counted = Settled::new(&shows, &UNREAD);
+        let guard = bound_by(&moved, &counted, &parted);
+        stated(&moved.host, "nvme1", THIRD_SERIAL);
+        assert_eq!(refused(&moved, &guard), unlinked, "{serial}");
+        assert_eq!(counted.settles.get(), 1, "{serial}: the second read");
+    }
+
+    for serial in [SERIAL, THIRD_SERIAL] {
+        let counted = Settled::new(&|_| {}, &UNREAD);
+        let moved = Bound::on("vfio-pci");
+        let guard = bound_by(&moved, &counted, AMPLE);
+        let link = moved.restored.with_file_name("driver");
+        let file = moved.host.sys().join("class/nvme/nvme1/serial");
+        std::fs::remove_file(&file).unwrap();
+        fifo(&file);
+        let why = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut writer = writer_of(&file);
+                let unlinked = std::fs::remove_file(&link);
+                let read = format!("{serial:<20}\n");
+                replaced(&file, &read);
+                writer.write_all(read.as_bytes()).unwrap();
+                unlinked.unwrap();
+            });
+            refused(&moved, &guard)
+        });
+        assert_eq!(why, unlinked, "{serial}");
+        assert_eq!(
+            counted.settles.get(),
+            0,
+            "{serial}: the read that lost the link"
+        );
     }
 }
 
