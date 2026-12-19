@@ -382,3 +382,51 @@ fn a_data_unit_damaged_at_rest_costs_its_rows_at_each_load_and_one_that_fails_it
         }
     }
 }
+
+#[test]
+fn a_power_cut_behind_a_lossy_load_leaves_each_second_load_live_on_the_ledgers_bytes() {
+    for seed in SEEDS {
+        let base = roomy(seed);
+        let plan = Plan {
+            mutating_turns: 40,
+            cuts: true,
+            ..LOSSY
+        };
+        let first = lossy(&base, plan, lie(base.slot[1]));
+        let cuts = &first.inc.ran().cuts;
+        assert!(cuts.len() > 40, "seed {seed}: {}", cuts.len());
+        let (mut early, mut behind_a_read) = (0, 0);
+        for (cut, (store, media, held)) in cuts.iter().enumerate() {
+            let mut world = World {
+                volume: (copied_store(store), copied_media(media)),
+                registry: own_holds(),
+                held: held.clone(),
+                choices: Choices::of(79),
+            };
+            let inc = world.incarnate(Identity::owner(), READ, None);
+            let ran = inc.ran();
+            let warm = ran.warm.expect("the load's report").warm;
+            assert_eq!((warm.failed_units, warm.unread_units), (0, 0));
+            assert_eq!(firing(&ran.entries), NONE, "seed {seed} cut {cut}");
+            let served = tally(ran, held, &first.ever);
+            assert_eq!(
+                (&served.wrong, served.odd),
+                (&vec![], 0),
+                "seed {seed} cut {cut}: {:?}",
+                ran.odd
+            );
+            for n in &served.stale {
+                let since = (cuts.iter())
+                    .position(|(_, _, earlier)| earlier.get(n) == held.get(n))
+                    .expect("the cut's own ledger holds the fill");
+                assert!(cut - since <= 1, "seed {seed} cut {cut} object {n}");
+                early += 1;
+            }
+            behind_a_read += (first.gone.iter())
+                .filter(|n| ran.served.get(n) == Some(&None))
+                .filter(|n| ran.payloads.get(n).is_some_and(|reads| !reads.is_empty()))
+                .count();
+        }
+        assert!(early > 0 && behind_a_read > 0, "seed {seed}");
+    }
+}

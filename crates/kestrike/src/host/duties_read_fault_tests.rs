@@ -201,9 +201,6 @@ fn damage(media: &Media, unit: u64, rest: Rest) {
     }
 }
 
-/// The key range is `1..=keys`. A step fills while the ledger holds fewer than `fill_to` objects. When `forget` is
-/// set, opening GET misses remove matching ledger entries. Before the tenure's steps, the owner attempts covered
-/// INVALIDATEs for up to `cover` removed keys in miss order, with a limit of 400 turns total.
 #[derive(Debug, Clone, Copy)]
 struct Plan {
     period_us: u64,
@@ -215,6 +212,7 @@ struct Plan {
     keys: u8,
     fill_to: u8,
     forget: bool,
+    cuts: bool,
     cover: u8,
 }
 
@@ -230,6 +228,7 @@ impl Plan {
             keys: *KEYS.end(),
             fill_to: 0,
             forget: false,
+            cuts: false,
             cover: 0,
         }
     }
@@ -253,6 +252,7 @@ struct Ran {
     refilled: Vec<String>,
     forgotten: Vec<u8>,
     covered: Vec<(u8, String)>,
+    cuts: Vec<(Shared, Media, Held)>,
 }
 
 struct ShortEnd {
@@ -453,6 +453,7 @@ fn live<'w>(
     let missed: RefCell<Vec<u8>> = RefCell::new(Vec::new());
     let (mut forgotten, mut covered) = (None::<Vec<u8>>, Vec::<(u8, String)>::new());
     let mut cover_turns = 0_u64;
+    let (store, mut cuts) = (stage.store.clone(), Vec::new());
     let (mut served, mut odd) = (Served::new(), Vec::new());
     let (mut pending, mut probing): (Asked, Asked) = (None, None);
     let (checks_done, ended) = (Cell::new(false), Cell::new(false));
@@ -526,6 +527,9 @@ fn live<'w>(
             }
         },
         |owner, now| {
+            if plan.cuts && checks_done.get() && !ended.get() {
+                cuts.push((copied_store(&store), copied_media(&media), held.clone()));
+            }
             let exit = duties.turn(owner, now);
             tick_fills(storage, now);
             if let Some(status) = link.status.take() {
@@ -664,6 +668,7 @@ fn live<'w>(
         refilled,
         forgotten: forgotten.unwrap_or_default(),
         covered,
+        cuts,
     }
 }
 
