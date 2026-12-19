@@ -86,8 +86,8 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     then fails, as under a signal that also ends that comparison's Git, it is exit 3 still and\n\
     leaves no receipt. Every run stages files of its own under TMPDIR, or /tmp where it names\n\
     none: a TMPDIR inside the tree, its Git directories or the evidence, or one at or under a\n\
-    directory that another user owns, or that its group or others can write with no sticky bit, is\n\
-    exit 2.\n";
+    directory that a user other than the caller and root owns, or that its group or others can\n\
+    write with no sticky bit, is exit 2.\n";
 
 pub(super) const COMMANDS: [&str; 6] = ["admit", "receipt", "credit", "aggregate", "gate", "row"];
 

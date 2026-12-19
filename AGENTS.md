@@ -173,8 +173,8 @@ block device.
   lane run among them, stages the files of the admission's census under
   `TMPDIR`, or `/tmp` where it names none: a `TMPDIR` inside the tree, its
   Git directories or the evidence, or one at or under a directory that
-  another user owns, or that its group or others can write with no sticky
-  bit, is exit 2. The recipe takes the
+  a user other than the caller and root owns, or that its group or others
+  can write with no sticky bit, is exit 2. The recipe takes the
   lane's pins that are values from the judged commit's workflow, over what
   the caller's environment holds under their names: the toolchains `STABLE`
   and `NIGHTLY`, and `SPDK_VERSION`, `DPDK_VERSION`, `SPDK_COMMIT` and
