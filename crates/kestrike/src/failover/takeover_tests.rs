@@ -199,7 +199,7 @@ pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
         settle: 1,
     };
     steps
-        .mark_deposed(&gate, &witness, &listings, timing)
+        .mark_deposed(&gate, &witness, &[], &listings, timing)
         .unwrap();
 }
 

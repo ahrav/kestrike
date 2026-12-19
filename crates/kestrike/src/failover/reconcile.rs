@@ -648,13 +648,27 @@ fn omits(listing: &[String], instance: Option<InstanceId>) -> bool {
 
 /// What [`Reconciler::mark_deposed`] asks of each of its two listings: every row is a canonical instance ID other
 /// than `deposed`, the instance of the owner's ended entry, that an attach or ended entry of `held` binds
-/// ([`bound`]). The listing then shows `deposed` absent, as [`omits`] reads it, and shows no attachment the
+/// ([`admits`]). The listing then shows `deposed` absent, as [`omits`] reads it, and shows no attachment the
 /// record's events never recorded (ATTACH-OUTSIDE-DESIRED-STATE).
-fn recorded(held: &VolumeRecord, listing: &[String], deposed: InstanceId) -> bool {
-    let admitted = |id: InstanceId| id != deposed && bound(held, id);
+fn recorded(held: &VolumeRecord, peers: &[Peer], listing: &[String], deposed: InstanceId) -> bool {
+    let admitted = |id: InstanceId| id != deposed && admits(held, peers, id);
     listing
         .iter()
         .all(|listed| InstanceId::new(listed).is_some_and(admitted))
+}
+
+/// Whether an attach or ended entry of `held` binds `instance` for the takeover fence's listing rule: by its own
+/// field ([`bound`]), or, for a host whose newest attach, ended or gone entry is an attach or ended entry that
+/// binds none (`VolumeRecord::bound_by_lookup`), by the caller's lookup, as the owner's judges read such an
+/// entry. The lookup binds `instance` to a host when every row of `peers` for that host names it, so a host that
+/// two rows give different instances binds none.
+pub(crate) fn admits(held: &VolumeRecord, peers: &[Peer], instance: InstanceId) -> bool {
+    let looked_up = |host: Host| {
+        let mut rows = peers.iter().filter(|peer| peer.host == host);
+        rows.all(|peer| peer.instance == instance) && held.bound_by_lookup(host)
+    };
+    let mut named = peers.iter().filter(|peer| peer.instance == instance);
+    bound(held, instance) || named.any(|peer| looked_up(peer.host))
 }
 
 /// The longest span from the request of an attachment listing to the volume read of the owner's poll that judges
@@ -1628,17 +1642,21 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// entry writes nothing.
     ///
     /// ATTACH-OUTSIDE-DESIRED-STATE: each of the two listings holds only instances that an attach or ended entry
-    /// of the volume record binds ([`bound`]). A listed instance that no such entry binds is an attachment the
-    /// record's events never recorded, and the listing is the only evidence of it: the step refuses
-    /// [`ReconcileError::Conflict`] and writes no mark while a listing shows one, as the loss flip's fence alarms
-    /// on a listed instance outside its witness's bindings. A gone entry binds no instance for this rule, so the
-    /// mark waits for the detach of an instance that a listing shows again behind its gone entry, and an attach
-    /// or ended entry that binds no instance covers no listed row. A row that [`InstanceId::new`] refuses may
-    /// name any instance and refuses the mark as well.
+    /// of the volume record binds ([`admits`]). An entry binds the instance its own field names. A host whose
+    /// newest attach, ended or gone entry is an attach or ended entry that binds none
+    /// (`VolumeRecord::bound_by_lookup`) binds the instance that `peers`, the caller's instance lookup, names
+    /// for it, as the owner's judges read such an entry; with no row of `peers` for the host, or with rows
+    /// that name different instances, it binds none. A listed instance that no such entry binds is an
+    /// attachment the record's events never recorded, and the listing is the only evidence of it: the step
+    /// refuses [`ReconcileError::Conflict`] and writes no mark while a listing shows one, as the loss flip's
+    /// fence alarms on a listed instance outside its witness's bindings. A gone entry binds no instance for
+    /// this rule, so the mark waits for the detach of an instance that a listing shows again behind its gone
+    /// entry. A row that [`InstanceId::new`] refuses may name any instance and refuses the mark as well.
     pub fn mark_deposed(
         &mut self,
         _gate: &StandbyGate,
         witness: &Deposition,
+        peers: &[Peer],
         listings: &[Listing<'_>],
         timing: Settle,
     ) -> Result<(), ReconcileError> {
@@ -1664,7 +1682,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let [first, second] = listings else {
             return Err(ReconcileError::Conflict);
         };
-        let clean = (listings.iter()).all(|listing| recorded(held, listing.instances, instance));
+        let clean =
+            (listings.iter()).all(|listing| recorded(held, peers, listing.instances, instance));
         if !settled(timing, first.at, second.at) || !clean {
             return Err(ReconcileError::Conflict);
         }

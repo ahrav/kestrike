@@ -176,10 +176,10 @@ fn the_owners_release_step_waits_settling_until_one_settle_time_behind_its_kept_
     fence.cell.clean();
 }
 
-/// ATTACH-OUTSIDE-DESIRED-STATE through the loop: an instance that no entry of the volume record binds is listed
-/// on the active volume behind the owner's detach request. While it is listed the release step writes no mark
-/// and alarms `Fence` from the fence's deadline; the two listings start again once it is gone, and the mark
-/// follows them.
+/// ATTACH-OUTSIDE-DESIRED-STATE through the loop: an instance that no entry of the volume record binds, and that
+/// the directory gives no host, is listed on the active volume behind the owner's detach request. While it is
+/// listed the release step writes no mark and alarms `Foreign`, as the loss flip's fence does; the two listings
+/// start again once it is gone, and the mark follows them.
 #[test]
 fn a_listed_instance_that_no_entry_binds_holds_the_owners_mark_back() {
     let mut fence = Fence::until(|cell, owner| detach_calls(cell, owner) > 0);
@@ -192,7 +192,7 @@ fn a_listed_instance_that_no_entry_binds_holds_the_owners_mark_back() {
             !fence.marked(),
             "a mark under a listing that shows an instance no entry binds"
         );
-        alarmed = fence.release(&outcomes) == Some(Verdict::Alarm(Reason::Fence));
+        alarmed = fence.release(&outcomes) == Some(Verdict::Alarm(Reason::Foreign));
         if alarmed {
             break;
         }

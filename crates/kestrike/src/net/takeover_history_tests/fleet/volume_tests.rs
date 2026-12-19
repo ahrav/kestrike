@@ -1527,6 +1527,7 @@ fn a_served_shard_carries_only_volume_impaired_and_a_later_hold_leaves_a_volume_
     let ended = |impaired: &[u32], held: &[u32]| oracles::EndFaults {
         impaired: impaired.iter().copied().collect(),
         held: held.iter().copied().collect(),
+        plane_down: BTreeSet::new(),
     };
     let standing = ended(&[1], &[1]);
     type Span = (u32, u64, Option<u64>);
