@@ -2833,3 +2833,62 @@ fn a_refused_run_of_two_sets_saves_its_refusal_on_each_and_refuses_each_set_s_la
     );
     held_matches_census(&volume, "the refused later segments");
 }
+
+/// `join_at` judges the write room ahead of the buffer's span. At zero room a segment that needs a new run is refused `TableFull` in a buffer shorter than its span, and the same offer is refused `SpanTooLong` once the runs' terminals return the room.
+#[test]
+fn a_buffer_shorter_than_its_span_is_refused_table_full_at_zero_room_and_span_too_long_with_room() {
+    let storage = storage_changed(4, |volume| volume.write_join = JOIN).expect("valid");
+    let arena = arena_with(4, 16);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let room = volume.write_room() as usize;
+    let mut units = vec![2; room];
+    units.push(3);
+    let sets = adjacent(&storage, &mut volume, &units);
+    for (index, (_, set)) in sets.iter().enumerate().take(room) {
+        assert_eq!(last_unit(&mut volume, &arena, *set, index, 1), Ok(()));
+    }
+    assert_eq!(volume.write_room(), 0, "premise: no write room");
+    let (reservation, set) = (&sets[room].0, sets[room].1);
+    let refusal = short_buffer_offer(&mut volume, &arena, set);
+    assert!(
+        matches!(refusal, Refusal::TableFull { .. }),
+        "at zero room: {refusal:?}"
+    );
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    super::super::volume_fixture::settle(&mut volume, &control);
+    assert!(
+        volume.write_room() > 0 && volume.open_runs.is_empty(),
+        "premise: the terminals returned the room"
+    );
+    assert_eq!(
+        short_buffer_offer(&mut volume, &arena, set),
+        Refusal::SpanTooLong,
+        "with room"
+    );
+    let progress = volume.write_progress(set).expect("live");
+    assert_eq!(
+        (progress.outstanding_commands, progress.submitted_units),
+        (0, 0)
+    );
+    assert_eq!(slot_refs(&storage, reservation), 0, "no right installed");
+    held_matches_census(&volume, "the refusals");
+}
+
+/// Offers the last two units of `set`'s three-unit extent in the arena's one-unit maintenance buffer and returns the refusal, with the buffer back in its pool. The segment starts one unit past the extent's start, so it is adjacent to no run of an earlier extent.
+fn short_buffer_offer<'a>(
+    volume: &mut TestVolume<'_, 'a>,
+    arena: &'a crate::storage::BufferArena<TestPlatform>,
+    set: WriteSet,
+) -> Refusal {
+    let small = arena.acquire(PoolKind::Maintenance).expect("a free buffer");
+    assert!(
+        small.capacity() < 2 * IO_UNIT,
+        "premise: a one-unit buffer under a two-unit segment"
+    );
+    let (back, refusal) = volume
+        .write_at(set, small, 1)
+        .expect_err("the short buffer is refused");
+    assert_eq!(back.kind(), PoolKind::Maintenance, "the buffer comes back");
+    refusal
+}

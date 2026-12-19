@@ -5323,6 +5323,7 @@
             "storage::volume::write_guard_tests::an_unarmed_thread_records_nothing",
             "storage::volume::write_guard_tests::idle_slots_count_nothing_whatever_their_locator",
             "storage::volume::write_guard_tests::own_free_and_sequence_slots_raise_nothing",
+            "storage::volume::write_join_tests::a_buffer_shorter_than_its_span_is_refused_table_full_at_zero_room_and_span_too_long_with_room",
             "storage::volume::write_join_tests::a_buffer_too_short_for_the_run_opens_its_own_run_and_a_refused_buffer_comes_back_unchanged",
             "storage::volume::write_join_tests::a_device_held_buffer_at_zero_room_is_refused_table_full_ahead_of_the_hold_assertion",
             "storage::volume::write_join_tests::a_device_held_buffer_of_the_volume_s_own_arena_meets_the_hold_assertion",
