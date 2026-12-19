@@ -117,7 +117,9 @@
 //!   nothing. No receipt is sent a second time. A lost receipt is covered by the exchange's next one. Where
 //!   none follows and the run stands at its window, the exchange ends as a row `lost` [`LOST_US`] behind its
 //!   send, by the pinger's loss scan, and its slot's next request replaces the held run; until one arrives
-//!   the run keeps its place in the responder's sending order. A responder's
+//!   the run keeps its place in the responder's sending order. A DATA datagram lost on the way is counted by
+//!   no receipt and sent no second time, so its run's window stands one narrower for each, and a run that
+//!   lost [`WINDOW`] of them stands at its window like one whose receipt was lost. A responder's
 //!   turn still makes one send: it
 //!   passes over a held run at its window, which keeps its place, and keeps the order of the other runs. A
 //!   request of the open part and every datagram of a fill are not held: the open part times one request and
