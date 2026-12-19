@@ -318,13 +318,30 @@ type Behind = (
 /// The answer of [`behind_an_open`] for a watermark it did not damage.
 const UNDAMAGED: &str = "the watermark is not damaged behind this second open";
 
+/// The answer of [`behind_an_open`] for a listing it did not make: the store's name no longer holds the
+/// directory the steps began with.
+const REPLACED: ErrorKind = ErrorKind::NotADirectory;
+
+/// The device and inode of the directory `store` names, with no link followed at its last component, or
+/// `None` where the name holds no directory, a link to one among them. A name that resolves through a link
+/// above it gives the device and inode of the directory it then reaches.
+fn held_dir(store: &Path) -> Option<(u64, u64)> {
+    let entry = std::fs::symlink_metadata(store).ok()?;
+    entry.is_dir().then(|| (entry.dev(), entry.ino()))
+}
+
 /// The steps of the lab client's case behind an open of the store, with `open` as a further open of it. They
 /// run only where `admitted` holds, which the case sets where its row expects an admission, its open
 /// returned a client and the store is a directory: beside any other open nothing is read, opened or
-/// written, and the answer is `None`. Each read of the watermark by its name stands behind a look, taken
+/// written, and the answer is `None`. The steps take the store's identity where they begin
+/// ([`held_dir`]) and ask ahead of each step they make by a name, the listing, each read, the look and the
+/// write, whether the store's name still holds that directory: behind a further open that left a link or
+/// another directory there, or at a name above it, the listing answers [`REPLACED`] and nothing is read or
+/// written. Each read of the watermark by its name stands behind a look, taken
 /// anew, that finds the fixture's own file there ([`read_own`]), and the write that damages it behind such a
 /// look ([`own_file`]) and behind a second open that returned a client: an open that left another entry
-/// there is not read or truncated through. [`fixture_rules`] holds each of the three gates.
+/// there is not read or truncated through. No case of this file has a party that replaces the store between
+/// such a question and its step. [`fixture_rules`] holds each of the four gates.
 fn behind_an_open(
     admitted: bool,
     store: &Path,
@@ -332,16 +349,21 @@ fn behind_an_open(
     mut open: impl FnMut() -> Result<(), String>,
 ) -> Option<Behind> {
     admitted.then(|| {
-        let seeded = (stored(store), read_own(watermark));
+        let began = held_dir(store);
+        let home = || began.is_some() && held_dir(store) == began;
+        let listed = || if home() { stored(store) } else { Err(REPLACED) };
+        let read = || home().then(|| read_own(watermark)).flatten();
+        let seeded = (listed(), read());
         let second = open();
-        let kept = (stored(store), read_own(watermark));
-        let damaged = match (&second, own_file(watermark)) {
-            (Ok(()), true) => std::fs::write(watermark, DAMAGED)
+        let kept = (listed(), read());
+        let own = home() && own_file(watermark);
+        let damaged = match &second {
+            Ok(()) if own && home() => std::fs::write(watermark, DAMAGED)
                 .map_err(|error| error.to_string())
                 .and_then(|()| open()),
             _ => Err(UNDAMAGED.to_owned()),
         };
-        (seeded, second, kept, damaged, read_own(watermark))
+        (seeded, second, kept, damaged, read())
     })
 }
 
@@ -352,7 +374,9 @@ fn behind_an_open(
 /// absent name, and [`read_own`] reads the file's bytes and opens neither a link to it nor the file once it
 /// has a second name, nor a FIFO, which an open would wait on, and reads no file past its bound. The steps
 /// behind an open ([`behind_an_open`]) run nothing beside an open that is not the admitted one, and write
-/// nothing behind a refused second open or over a link or a FIFO in the watermark's place.
+/// nothing behind a refused second open or over a link or a FIFO in the watermark's place; and behind a
+/// further open that left a link to a sentinel directory at the store's name, or at the name of the directory
+/// above it, they list, read and write nothing, and the sentinel directory's files stand as they stood.
 fn fixture_rules() {
     let package = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     for home in [None, Some(""), Some("relative/home")] {
@@ -430,6 +454,49 @@ fn fixture_rules() {
         Some((undamaged(), None)),
         "over a FIFO in the watermark's place"
     );
+    // A further open that leaves a link to a sentinel directory at the store's name, with either answer, or
+    // at the name of the directory above the store: the steps ahead of it read the store, and the steps
+    // behind it list, read and write nothing, so the sentinel directory's files stand as they stood.
+    let swaps = [
+        (Ok(()), "above/held", "aside/held"),
+        (Err("refused".to_owned()), "above/held", "aside/held"),
+        (Ok(()), "above", "aside"),
+    ];
+    for (round, (answer, name, target)) in swaps.into_iter().enumerate() {
+        let root = first.join(format!("round-{round}"));
+        let (store, aside) = (root.join("above/held"), root.join("aside/held"));
+        for (dir, bytes) in [(&store, &b"own"[..]), (&aside, &b"kept"[..])] {
+            std::fs::create_dir_all(dir).expect("a directory of the fixture's own");
+            std::fs::write(dir.join("watermark"), bytes).expect("its watermark");
+        }
+        std::fs::write(aside.join("sentinel"), b"kept").expect("the sentinel");
+        let (name, target) = (root.join(name), root.join(target));
+        let swap = || {
+            if !std::fs::symlink_metadata(&name).is_ok_and(|entry| entry.is_symlink()) {
+                std::fs::rename(&name, root.join("moved")).expect("the directory moves aside");
+                std::os::unix::fs::symlink(&target, &name).expect("a link at its name");
+            }
+            answer.clone()
+        };
+        let steps = behind_an_open(true, &store, &store.join("watermark"), swap);
+        let stands = ["watermark", "sentinel"].map(|file| std::fs::read(aside.join(file)).ok());
+        assert_eq!(
+            (
+                steps.map(|steps| (steps.0.1, steps.2, steps.3, steps.4)),
+                stands
+            ),
+            (
+                Some((
+                    Some(b"own".to_vec()),
+                    (Err(REPLACED), None),
+                    undamaged(),
+                    None
+                )),
+                [kept.clone(), kept.clone()]
+            ),
+            "behind an open that left a link to a sentinel directory, round {round}"
+        );
+    }
     std::fs::hard_link(&sentinel, &twin).expect("a second name");
     let shared = [&sentinel, &twin].map(|path| own_file(path));
     let unread = [&sentinel, &twin].map(|path| read_own(path));
@@ -495,8 +562,9 @@ const DAMAGED: &[u8] = b"damaged";
 /// the watermark and no record; a second open leaves the store's names and the watermark's bytes as they
 /// stood; and an open over a damaged watermark is refused and leaves its bytes. The case reads and damages
 /// the watermark by its name only where the open ahead of each step returned a client, the store is a
-/// directory and a look taken anew at each step finds the fixture's own regular file with one link there
-/// ([`own_file`], [`read_own`]); [`fixture_rules`] holds the
+/// directory, the store's name still holds that directory ahead of each step, by its device and inode, and a
+/// look taken anew at each step finds the fixture's own regular file with one link there
+/// ([`behind_an_open`], [`own_file`], [`read_own`]); [`fixture_rules`] holds the
 /// fixture's helpers to their own rules first.
 #[test]
 fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_store_directory() {
@@ -596,7 +664,8 @@ fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_s
             .map(|entry| entry.is_dir())
             .map_err(|error| error.kind());
         // Behind an admitted open: what it left, a second open, and an open over a damaged watermark. The
-        // steps run only where the open the row expects is the open it got. Each read of the watermark by
+        // steps run only where the open the row expects is the open it got, and each step by a name only
+        // while the store's name holds the directory the steps began with. Each read of the watermark by
         // its name stands behind a look, taken anew, that finds the fixture's own file there ([`read_own`]),
         // and the write that damages it behind such a look and behind a second open that returned a client:
         // an open that left another entry there is not read or truncated through, and the row fails below.
