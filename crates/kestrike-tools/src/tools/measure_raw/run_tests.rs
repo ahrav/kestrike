@@ -3,6 +3,7 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use super::super::children::tests::{HANG, released};
 use super::super::inputs::tests::{complete, read as environment};
 use super::*;
 use crate::paths::tests::Scratch;
@@ -281,17 +282,25 @@ fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() 
         HEARD.get_or_init(Diagnostics::open).writer.try_clone()
     }
     let scratch = Scratch::new("measure-raw-run-reads");
-    let (reads, last) = (Duration::from_millis(200), Duration::from_secs(5));
+    let (reads, last) = (Duration::from_millis(200), Duration::from_secs(600));
     let mut run = admitted_in(&scratch, reads, last);
     run.err = heard;
-    let held = |_: &Admitted, _: &Inputs, _: &Watch| {
-        std::thread::sleep(Duration::from_secs(60));
+    let cutoff = run.admitted.bounds.reads;
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let (leaves, left) = std::sync::mpsc::channel();
+    let held = move |_: &Admitted, _: &Inputs, watch: &Watch| {
+        let opened = released(&gate).map_err(|error| error.kind());
+        let _ = leaves.send((watch.cutoff(), watch.open().is_err(), opened));
         Collected::default()
     };
-    let begun = Instant::now();
-    assert_eq!(run.refused_by(Left::Unread, held), 1);
-    let took = begun.elapsed();
-    assert!(took < last, "the read held the command for {took:?}");
+    let code = run.refused_by(Left::Unread, held);
+    let ahead = cutoff.saturating_duration_since(Instant::now());
+    assert!(
+        ahead.is_zero(),
+        "the command leaves a read held at its gate at the bound of the reads: it returned \
+         {ahead:?} ahead of that bound"
+    );
+    assert_eq!(code, 1);
     assert_eq!(
         HEARD.get_or_init(Diagnostics::open).said(),
         "measure-raw: the read of the refused run's files did not return by the bound the \
@@ -303,6 +312,23 @@ fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() 
         record.contains("\"samples_sha256\": null, ") && record.ends_with("\"exit\": 1}\n"),
         "{record}"
     );
+    assert_eq!(
+        left.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty),
+        "the read stays at its gate while the published record is read"
+    );
+    release.send(()).expect("the read holds its gate");
+    let (seen, shut, opened) = left.recv_timeout(HANG).expect("the read leaves its gate");
+    assert_eq!(
+        opened,
+        Ok(()),
+        "the read leaves its gate at the case's message"
+    );
+    assert_eq!(
+        seen, cutoff,
+        "the read's watch holds the bound of the reads"
+    );
+    assert!(shut, "the watch of a read the command left is shut");
 }
 
 #[test]
