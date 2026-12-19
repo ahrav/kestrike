@@ -69,11 +69,13 @@ impl ClockScript {
     }
 
     /// Records `observer`'s value at every later read.
+    #[cfg(test)]
     pub(crate) fn observe(&self, observer: impl Fn() -> usize + Send + 'static) {
         self.0.lock().unwrap().observer = Some(Box::new(observer));
     }
 
     /// The observer's value at each read since [`observe`](Self::observe), in read order.
+    #[cfg(test)]
     pub(crate) fn observed(&self) -> Vec<usize> {
         self.0.lock().unwrap().observed.clone()
     }
@@ -97,6 +99,7 @@ impl ScriptedClock {
     }
 
     /// A boxed provider whose script stays empty, so every reading is untrusted.
+    #[cfg(test)]
     pub(crate) fn untrusted() -> Box<dyn PhysicalClock> {
         Self::with_script().0
     }
