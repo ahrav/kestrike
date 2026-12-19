@@ -75,11 +75,11 @@ The run judges the head commit, in this order:
    `net_unit`, `failover_unit`, `storage_unit`, `cell_unit` and `sim_worker`
    side by side wherever Cargo has the jobs, and each of the six compilers
    holds the
-   crate's whole module tree: built one at a time on two jobs, the library's
-   peaked at 9.2 GiB, `net_unit`'s at 8.8 GiB and `failover_unit`'s at
-   5.9 GiB; in a four-CPU cgroup of 12 GiB on two jobs the library's peaked
-   at 11.7 GiB with the unit tests of `storage` and at 9.4 GiB without them,
-   and `storage_unit`'s at 7.5 GiB; a compiler peaks higher on more jobs,
+   crate's whole module tree: built one at a time on two jobs in a four-CPU
+   cgroup of 12 GiB on 2026-12-19, the library's peaked at 10.0 GiB,
+   `net_unit`'s at 10.4 GiB, `failover_unit`'s at 9.6 GiB, `storage_unit`'s
+   at 9.1 GiB, `cell_unit`'s at 9.5 GiB and `sim_worker`'s at 6.9 GiB, 55.4
+   GiB together; a compiler peaks higher on more jobs,
    so the host needs room for the six side by side. `CARGO_BUILD_JOBS` passes through and does
    not bound the compilers: the tool gives Cargo a jobserver with one slot
    for each CPU, and Cargo takes its slots from that jobserver whatever the

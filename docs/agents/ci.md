@@ -170,7 +170,10 @@ Pull requests and pushes to `main` run, in dependency order:
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
    of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of
    tests that no root, or more than one, keeps, but for the group of
-   `command_unit_test!`, which the library's root and `cell_unit`'s keep. A test keeps its name in
+   `command_unit_test!`, which the library's root and `cell_unit`'s keep.
+   The same case holds the roots that keep a group under `cfg(clippy)` to
+   the roots that keep it in the compiler's build, so the step `clippy`
+   lints each unit test in the target that runs it. A test keeps its name in
    the listings, the inventory and the
    catalog. Its frames do not: in a backtrace a test of `net_unit`, and the
    crate's own code below it, reads `net_unit::net::` where it read
@@ -348,23 +351,27 @@ Pull requests and pushes to `main` run, in dependency order:
    supervisor library's test compiler, together read 5,304 MiB. That
    run started each step's Cargo with `--timings` and ran outside the
    lane, with no lint ahead of the steps.
-   In a run of the eight build steps on 2026-12-19, on such a host and in
-   such a cgroup, from an empty target directory, with the cases of `host`
-   in `failover_unit` and the three trees of `cell_unit` out of the
-   library's target,
-   `build-failover`, `build-cell` and `build-library` took 383, 349 and 421 seconds,
-   and the largest process of each read 9,786, 9,717 and 10,049 MiB. The
-   five other steps took 268, 414, 316, 572 and 570 seconds in that run,
-   and their largest processes read 7,013, 10,607, 9,317, 10,463 and
-   4,595 MiB; their deadlines stay those of their records of 2026-12-11,
-   which hold twice that run's builds of `build-net` and `build-storage`
-   and 1.79, 1.89 and 1.89 times those of `build-worker`,
-   `build-tools-library` and `build`. That run started its
-   steps outside the lane, by the lane's commands, while other builds
-   used the host's other processors.
-   Each build step's deadline holds
-   twice its recorded build and at most three times it, and the deadlines of check
-   and clippy hold above four times theirs. Each of the six listings
+   In a run of the lane's lints and build steps on 2026-12-19, on such a
+   host and in such a cgroup, with the cases of `host` in `failover_unit`,
+   the trees `batch`, `cell` and `gated` in `cell_unit` and each root's own
+   tests under Clippy, `check` took 56 s, `clippy` on its one job 882 s and
+   the eight build steps 258 s, 438 s, 389 s, 340 s, 353 s, 469 s, 585 s
+   and 580 s, and the largest process of clippy read 7,278 MiB and those of
+   the build steps 7,021, 10,629, 9,805, 9,310, 9,684, 10,281, 10,656 and
+   4,629 MiB. That run started its steps outside the lane, by the lane's
+   commands, each through the peak runner but `check`; `check` and
+   `clippy` each started from an empty target directory, and the build
+   steps ran in the lane's order behind `clippy`. Other builds and test
+   runs used the host's other processors, so the seconds are upper
+   readings, and a first start of `build-tools-library` ended on a full
+   disk and was started again. Each build step's deadline holds from 1.85
+   to 2.05 times that run's build of the step and at most three times it:
+   `build-worker` 1.86, `build-net` 2.05, `build-failover` 2.01,
+   `build-storage` 1.94, `build-cell` 2.04, `build-library` 1.92,
+   `build-tools-library` 1.85 and `build` 1.86. The workflow's step of 303
+   minutes leaves the lane's deadlines no minute to give each step twice
+   its build. The deadline of check holds three times its run and that of
+   clippy twice. Each of the six listings
    of `same_features` has 5 seconds: in the lane's frame the three over
    every edge took at most one second each, and on an aarch64 host of 32
    CPUs outside that frame each of the six took under 0.1 second in three
@@ -5691,22 +5698,36 @@ target in `build-tools-library` and the selections held alike by
 tools library's and 4,064 MiB for `build`, with no kill, and `build` found
 both library test targets built.
 On 2026-12-19, on an aarch64 host of 32 CPUs in such a cgroup, on two
-Cargo jobs from an empty target directory, the kernel killed the library's
-test compiler 3 minutes into `build-library`, and with no memory maximum it
-read 14,052 MiB; the six other steps read 7,011 MiB for the worker's
-target, 10,608 MiB for `net_unit`, 8,541 MiB for `failover_unit`, 9,318 MiB
-for `storage_unit`, 10,609 MiB for the tools library's and 4,585 MiB for
+Cargo jobs from an empty target directory, with every unit test of the SPDK
+hardware tests and of `host` in the library's target, the kernel killed the library's
+test compiler 3 minutes into `build-library`. The four steps ahead of it
+had read 7,011 MiB for the worker's
+target, 10,608 MiB for `net_unit`, 8,541 MiB for `failover_unit` and 9,318 MiB
+for `storage_unit`. A second start of `build-library` over that target
+directory, under the same CPU quota and no memory maximum, read 14,052
+MiB, and a third run, in the cgroup again over the directory the second
+left, read 10,609 MiB for the tools library's and 4,585 MiB for
 `build`. The unit tests of the trees `batch`, `cell` and `gated`
 below the SPDK hardware tests then moved to `cell_unit`, with
 their commands built in both executables, and those of `host` to
-`failover_unit`. Behind the move the eight steps read 7,013 MiB for the
-worker's target, 10,607 MiB for `net_unit`, 9,786 MiB for `failover_unit`,
-9,317 MiB for `storage_unit`, 9,717 MiB for `cell_unit`, 10,049 MiB for the
-library's test target, 10,463 MiB for the tools library's and 4,595 MiB
-for `build`, with no kill. `net_unit` and the tools library's test target
-then stand 657 and 801 MiB under the bound, and the worker's target, which
-holds the module tree and no unit test, read 1,074 MiB more than on
-2026-12-11, a growth every whole-tree target carries.
+`failover_unit`. Behind the move, at a later tree, the eight steps read
+7,021 MiB for the
+worker's target, 10,629 MiB for `net_unit`, 9,805 MiB for `failover_unit`,
+9,310 MiB for `storage_unit`, 9,684 MiB for `cell_unit`, 10,281 MiB for the
+library's test target, 10,656 MiB for the tools library's and 4,629 MiB
+for `build`, and the one-job Clippy step read 7,278 MiB, each with no
+kill. The two runs are of two trees, so a step's difference between them
+is the tree's as well as the run's. `net_unit` and the tools library's test target
+then stand 635 and 608 MiB under the bound, and the worker's target, which
+holds the module tree and no unit test, read 1,082 MiB more than on
+2026-12-11, a growth every whole-tree target carries. The bound reads one
+process. A step's processes together are held by the cgroup's maximum
+itself: each of these runs read the cgroup's count of kills behind every
+step, 0 behind each step that passed, and none recorded the combined
+charge under the maximum, which the page cache fills. The frame sets no
+memory-high threshold: a runner whose service sets one at 11 GiB
+throttles a step whose processes and cache together pass it, and these
+runs show nothing of that state.
 With
 every unit test in the library's target no profile
 setting for debug info, codegen units, incremental state or LTO took off
