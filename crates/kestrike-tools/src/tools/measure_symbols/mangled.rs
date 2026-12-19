@@ -11,14 +11,16 @@ pub(super) struct Path {
 
 const NESTING: usize = 500;
 const STEPS: usize = 1 << 16;
-const COPIED: usize = 1 << 20;
+/// Each name walk may read up to `READ` bytes of identifier text and constant digits. Repeated reads
+/// through backrefs count again.
+const READ: usize = 1 << 20;
 
 struct Walk<'s> {
     text: &'s [u8],
     at: usize,
     depth: usize,
     steps: usize,
-    copied: usize,
+    read: usize,
     paths: Vec<Path>,
 }
 
@@ -29,7 +31,7 @@ pub(super) fn paths(symbol: &str) -> Option<Vec<Path>> {
             at: 0,
             depth: 0,
             steps: 0,
-            copied: 0,
+            read: 0,
             paths: Vec::new(),
         };
         while walk.peek()?.is_ascii_digit() {
@@ -115,6 +117,11 @@ impl Walk<'_> {
         }
         Some(())
     }
+
+    fn charge(&mut self, bytes: usize) -> Option<()> {
+        self.read = self.read.checked_add(bytes)?;
+        (self.read <= READ).then_some(())
+    }
 }
 
 impl Walk<'_> {
@@ -140,10 +147,7 @@ impl Walk<'_> {
         let end = self.at.checked_add(length)?;
         let bytes = self.text.get(self.at..end)?;
         self.at = end;
-        self.copied = self.copied.checked_add(length)?;
-        if self.copied > COPIED {
-            return None;
-        }
+        self.charge(length)?;
         let name = String::from_utf8_lossy(bytes).into_owned();
         Some(name)
     }
@@ -335,9 +339,11 @@ impl Walk<'_> {
             _ => {
                 self.ty()?;
                 self.eat(b'n');
+                let digits = self.at;
                 while self.peek()?.is_ascii_hexdigit() {
                     self.at += 1;
                 }
+                self.charge(self.at - digits)?;
                 self.eat(b'_').then_some(())
             }
         }

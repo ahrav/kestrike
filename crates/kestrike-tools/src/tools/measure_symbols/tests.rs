@@ -660,3 +660,24 @@ fn a_name_whose_backrefs_copy_a_long_identifier_past_the_byte_budget_reads_as_no
         "twenty-one copies of 70,000 bytes pass the budget of copied bytes"
     );
 }
+
+/// The `usize` constant opens at byte 9 of the text behind `_R`, and each `KB8_` reads its digits again.
+#[test]
+fn a_name_whose_backrefs_read_a_long_constant_past_the_byte_budget_reads_as_none() {
+    let reread = |reads: usize| {
+        format!(
+            "_RINvC1a1fKj{}_{}E",
+            "0".repeat(70_000),
+            format!("KB{}", base62(9)).repeat(reads)
+        )
+    };
+    assert!(
+        paths(&reread(10)).is_some(),
+        "eleven reads of a long constant"
+    );
+    assert_eq!(
+        paths(&reread(20)),
+        None,
+        "twenty-one reads of 70,000 digits pass the budget of read bytes"
+    );
+}
