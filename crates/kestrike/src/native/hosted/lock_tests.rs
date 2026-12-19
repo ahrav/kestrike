@@ -231,6 +231,49 @@ fn a_wait_returns_expired_at_its_deadline_while_the_polling_side_is_stalled() {
     assert_eq!(lock.counters().late_results, 1);
 }
 
+/// THE DEADLINE IS THE CALLER'S, on a clock far from zero. The production clock counts microseconds, and a wait under it returns at its request's deadline: on a clock that has run a minute, a wait on a get due 20 milliseconds on returns its expiry inside the bound a timed wait is given. A timer that slept for the deadline's own value, in place of the time left to it, would sleep a minute more.
+#[test]
+fn a_wait_under_the_production_timer_far_from_zero_returns_at_its_deadline() {
+    const AGE: Duration = Duration::from_secs(60);
+    let began = Instant::now();
+    let clock = Monotonic::started(AGE).expect("the host's clock has run a minute");
+    let lock = Arc::new(Shared::new(Table::new(1, LIMITS), clock));
+    let (read_us, elapsed) = (lock.now_us(), began.elapsed());
+    let micros = |time: Duration| u64::try_from(time.as_micros()).expect("a count of microseconds");
+    assert!(
+        micros(AGE) <= read_us && read_us <= micros(AGE) + micros(elapsed),
+        "the clock reads {read_us} microseconds a minute and at most {elapsed:?} behind its zero"
+    );
+    let (ticket, deadline_us) = get_due(&lock, 1, 20_000);
+    let (returned, returns) = mpsc::channel();
+    let waiter = {
+        let lock = Arc::clone(&lock);
+        thread::spawn(move || {
+            let expired = lock.wait(ticket);
+            let returned_us = lock.now_us();
+            returned.send(()).expect("the case counts the return");
+            (done(expired), returned_us)
+        })
+    };
+    // A wait that its deadline does not bring back fails the case's time bound: a stop then wakes it, so that its thread ends.
+    if returns.recv_timeout(PROMPT).is_err() {
+        lock.stop();
+        panic!("a wait returned by its request's deadline on a clock far from zero");
+    }
+    let (expired, returned_us) = waiter.join().unwrap();
+    assert_eq!(expired.terminal().outcome, Outcome::Expired);
+    assert!(
+        deadline_us <= expired.terminal().decided_us && expired.end_us() <= returned_us,
+        "the stamp is the wait's own clock read at or after the deadline"
+    );
+    assert!(
+        returned_us - deadline_us < OVERDUE_US,
+        "the timed wait returned {} microseconds past its deadline",
+        returned_us - deadline_us
+    );
+    lock.release(expired);
+}
+
 /// A start the polling thread hands back waits in its entry again: the polling thread's sleep returns at once, and the next drain gives the request out under the same key with its own buffer. A start whose admission was reported is the driver's: the lock hands its submit back whole, and the request ends with the terminal the polling thread then publishes.
 #[test]
 fn a_start_handed_back_is_given_out_again_and_an_admitted_one_is_refused() {
