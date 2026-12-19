@@ -215,9 +215,9 @@ impl Host {
     /// more than the names, as [`Scan`] states. The pass reads
     /// the kernel release from `sys/kernel/osrelease` once, for
     /// [`Scan`]; an unreadable or unparsable release, and a release of
-    /// Linux 6.15 that shows no patch level above 0 or that names a release
-    /// candidate, reads as one that prints the `UserFiles` count outside
-    /// the ring's lock, as [`counts_under_lock`] states.
+    /// Linux 6.15 whose patch level does not read as above 0 or that names
+    /// a release candidate, reads as one that prints the `UserFiles` count
+    /// outside the ring's lock, as [`counts_under_lock`] states.
     ///
     /// The readers call `matches` concurrently, for each slot whose name
     /// they have not kept, and copy a name only when `matches` accepts it.
@@ -1107,13 +1107,15 @@ pub(super) fn registered_files(info: &str, counted_under_lock: bool) -> Files {
 /// a release of 6.15 whose patch level is above 0 and whose text names no
 /// release candidate. The patch level of a release of 6.15 is the number
 /// directly behind the `6.15.` its text starts with, which the kernel
-/// calls the sublevel and prints with no leading zero: it is above 0
-/// where a digit from 1 to 9 stands there, whatever follows that digit.
-/// Every other release answers `false`: one before 6.15, one whose first
-/// or second number does not parse, and a release of 6.15 whose text does
-/// not start with `6.15.` and a digit from 1 to 9, or that names a release
-/// candidate. On `false` a `UserFiles` count above zero with no slot line
-/// behind it reads as a table listed short.
+/// calls the sublevel and prints with no leading zero: it reads as above
+/// 0 where a digit from 1 to 9 starts it and the run of digits there
+/// parses, as the first and second number do, to a number of at most
+/// `u32::MAX`, 4294967295. Every other release answers `false`: one
+/// before 6.15, one whose first or second number does not parse, and a
+/// release of 6.15 whose text does not start with `6.15.` and a digit
+/// from 1 to 9, whose run of digits there does not parse, or that names
+/// a release candidate. On `false` a `UserFiles` count above zero with
+/// no slot line behind it reads as a table listed short.
 ///
 /// A release candidate of a version can precede a change that the version
 /// holds, and the reading holds no list of the candidates of 6.15 that
@@ -1157,8 +1159,10 @@ fn counts_under_lock(release: &str) -> bool {
         .any(|text| text.starts_with(b"rc") && text[2].is_ascii_digit());
     match major.zip(minor) {
         Some((6, 15)) => {
-            let patched = (release.strip_prefix("6.15."))
-                .is_some_and(|level| matches!(level.as_bytes().first(), Some(b'1'..=b'9')));
+            let patched = (release.strip_prefix("6.15.")).is_some_and(|level| {
+                matches!(level.as_bytes().first(), Some(b'1'..=b'9'))
+                    && number(Some(level)).is_some()
+            });
             !candidate && patched
         }
         Some(version) => version > (6, 15),

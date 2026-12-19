@@ -474,11 +474,11 @@ What the read does not see:
   at every read. The tool takes that record for a listing that may be short, and refuses each run under the
   reads label while the ring stands, on a host whose release (`/proc/sys/kernel/osrelease`, which the tool
   reads) is Linux 6.14, is Linux 6.15 with `6.15.0` at its start, as `6.15.0-rc4`, `6.15.0` and
-  `6.15.0-1-generic`, or with no digit directly behind a `6.15.` at its start, or is Linux 6.15 and holds
-  `rc` directly ahead of a digit, as `6.15.3-rc1`: escalate to `{escalation_owner}` with the output and the
-  release. A released build of 6.15 that keeps patch level 0, the `0` behind `6.15.`, a distribution's among
-  them, takes that route as a release candidate does, since the release does not tell it from a build of a
-  candidate's sources.
+  `6.15.0-1-generic`, or with no digit directly behind a `6.15.` at its start, or with a number there above
+  4294967295, or is Linux 6.15 and holds `rc` directly ahead of a digit, as `6.15.3-rc1`: escalate to
+  `{escalation_owner}` with the output and the release. A released build of 6.15 that keeps patch level 0,
+  the `0` behind `6.15.`, a distribution's among them, takes that route as a release candidate does, since
+  the release does not tell it from a build of a candidate's sources.
   `kestrike-bind: identity: unverifiable what=processes-capability`: the tool lacks `CAP_SYS_PTRACE` or runs
   outside the host's user namespace, or `/proc` does not show which; take the required access and run step 2
   and this step again.
