@@ -1006,6 +1006,49 @@ fn a_retired_host_is_outside_the_silent_gauge() {
     assert_eq!(part.hosts.verdicts, [1, 1, 0, 1]);
 }
 
+/// A retired host with `HostEvidence::Lost` reports a fresh serving entry that matches the shard record's tenure.
+/// The shard retains `Class::Fresh` and one exception row beyond the fresh window, and `stale_serving` stays zero.
+/// The same entry from an active owner that reads live gives `Class::Served` with an empty row list. The retired
+/// host's entry one attempt below the record's tenure raises `stale_serving` to one beyond the fresh window.
+#[test]
+fn a_retired_owner_serving_at_the_record_s_tenure_reads_fresh_with_a_stale_count_of_zero() {
+    let ticks = [1_000, 1_000 + FRESH_US, 4_000];
+    let read = |verdict: HostEvidence, retired: bool, attempts: u32| {
+        let (host, serving) = owner_entry(1, |_| {});
+        let mut owner = host_view(11, verdict, Some(reported(11, vec![serving])));
+        if retired {
+            owner.entry.state = crate::failover::zone_loop::directory::DirectoryState::Retired;
+        }
+        let mut records = records(1, v3(), vec![(host, serving)]);
+        records.record.attempts = attempts;
+        let shards = [(row(1, ShardState::Protected, None), Some(records))];
+        let mut memory = Memory::default();
+        ticks.map(|now_us| {
+            let part = build_fed(&[(&owner, false)], &shards, &mut memory, &wide(), now_us);
+            let at = part.classes.iter().position(|&n| n == 1).unwrap();
+            let rows: Vec<Class> = part.rows.iter().map(|row| row.class).collect();
+            (CLASSES[at], rows, part.stale_serving)
+        })
+    };
+    let fresh = (Class::Fresh, vec![Class::Fresh], 0);
+    assert_eq!(
+        read(HostEvidence::Lost, true, 1),
+        [fresh.clone(), fresh.clone(), fresh.clone()]
+    );
+    let served = (Class::Served, vec![], 0);
+    assert_eq!(
+        read(HostEvidence::Live, false, 1),
+        [served.clone(), served.clone(), served],
+        "an active owner"
+    );
+    let below = (Class::Fresh, vec![Class::Fresh], 1);
+    assert_eq!(
+        read(HostEvidence::Lost, true, 2),
+        [fresh.clone(), fresh, below],
+        "the retired host's entry below the record's tenure"
+    );
+}
+
 /// Each standby state counts under its name: a live named standby, an enrollment, an exposure within and past the
 /// target, and an unknown standby; a shard that needs none counts in no standby slot and its row reads `unneeded`.
 #[test]
