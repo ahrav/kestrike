@@ -2034,9 +2034,14 @@ fn a_warm_load_that_completes_on_the_wait_s_last_poll_is_replayed() {
     let short = Scratch::new();
     let mut rig = Tight::<{ WARM_STEPS - 1 }>::over(stopped_clean(&arena, short.path()));
     let storages = Storages::default();
-    let (record, _tenure) = open(&mut rig, short.path(), &shape(), &storages, &mut || Ok(()));
-    assert!(record.open != Opened::Warm && record.fallback, "{record:?}");
-    assert_eq!(record.reason_code, "Bootstrapping");
+    let (record, tenure) = open(&mut rig, short.path(), &shape(), &storages, &mut || Ok(()));
+    assert_eq!(
+        (record.open, record.reason_code.as_str(), record.fallback),
+        (Opened::Cold, "Bootstrapping", true),
+        "{record:?}"
+    );
+    let tenure = tenure.unwrap_or_else(|| panic!("the fallback's tenure: {record:?}"));
+    assert_eq!(record.session, Some(tenure.volume().session()));
 }
 
 struct Turns {
@@ -2268,9 +2273,14 @@ super::binding::head_form! {
         let sim = filled_and_stopped(&deep, short.path(), &shape);
         let mut rig = Tight::<{ DEEP_STEPS - 1 }>::over(sim);
         let storages = Storages::default();
-        let (record, _tenure) = open(&mut rig, short.path(), &shape, &storages, &mut || Ok(()));
-        assert!(record.open != Opened::Warm && record.fallback, "{record:?}");
-        assert_eq!(record.reason_code, "Bootstrapping");
+        let (record, tenure) = open(&mut rig, short.path(), &shape, &storages, &mut || Ok(()));
+        assert_eq!(
+            (record.open, record.reason_code.as_str(), record.fallback),
+            (Opened::Cold, "Bootstrapping", true),
+            "{record:?}"
+        );
+        let tenure = tenure.unwrap_or_else(|| panic!("the fallback's tenure: {record:?}"));
+        assert_eq!(record.session, Some(tenure.volume().session()));
         assert_eq!(record.warm_reads_peak, None);
         assert_eq!(record.json()["warm_reads_peak"], serde_json::Value::Null);
     }
