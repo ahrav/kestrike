@@ -919,61 +919,65 @@ fn cold(base: &Base) -> Tally {
 
 const NONE: [(&str, usize); 0] = [];
 
+const SEEDS: [u64; 3] = [1, 2, 3];
+
 #[test]
 fn a_read_that_fails_once_in_a_warm_load_holds_the_incarnation_and_the_next_one_serves_the_ledger()
 {
-    let base = base(1);
-    let loaded: Vec<u64> = (base.slot.iter().copied())
-        .chain(base.certified.iter().copied())
-        .chain(base.later.iter().copied())
-        .chain([base.last, base.unwritten])
-        .collect();
-    assert!(
-        loaded.iter().all(|unit| base.reads.contains(unit)),
-        "{loaded:?}"
-    );
-    for (unit, starts) in (loaded.iter().map(|unit| (*unit, [2, 0])))
-        .chain([(base.slot[1], [0, 2]), (base.certified[0], [0, 2])])
-    {
-        let mut world = base.world.fork();
-        let incs = recover(&mut world, (unit, Form::Once(Bad::Failed)), starts);
-        assert_eq!(incs.len(), 2, "unit {unit}");
-        assert_eq!(incs[0].applied, 1, "unit {unit}");
+    for seed in SEEDS {
+        let base = base(seed);
+        let loaded: Vec<u64> = (base.slot.iter().copied())
+            .chain(base.certified.iter().copied())
+            .chain(base.later.iter().copied())
+            .chain([base.last, base.unwritten])
+            .collect();
         assert!(
-            incs[0].held_on("Unloadable(Unreadable)", ("Hold(Cause)", "Held(Cause)")),
-            "unit {unit}: {:?} {}",
-            incs[0].end().outcome,
-            incs[0].end().fell
+            loaded.iter().all(|unit| base.reads.contains(unit)),
+            "{loaded:?}"
         );
-        assert_eq!(
-            incs[0].after.checkpoint, incs[0].before.checkpoint,
-            "unit {unit}"
-        );
-        let load = incs[0]
-            .end()
-            .warm
-            .as_ref()
-            .expect("the held owner's report")
-            .warm;
-        let unread = (u64::from(load.unread_units), load.suffix_unread);
-        let wanted = match class_of(unit) {
-            Class::Unit => (1, 0),
-            _ => (0, 1),
-        };
-        assert_eq!(unread, wanted, "unit {unit}");
-        let fired = firing(&incs[0].end().entries);
-        assert!(
-            fired.contains(&("load-refused", 1)),
-            "unit {unit}: {fired:?}"
-        );
-        let served = tally(incs[1].ran(), &base.world.held, &base.ever);
-        assert_eq!(served, whole(&base), "unit {unit}");
-    }
-    for unit in [0, 1] {
-        let mut world = base.world.fork();
-        let incs = recover(&mut world, (unit, Form::Always(Bad::Failed)), [1, 0]);
-        let served = tally(incs[0].ran(), &base.world.held, &base.ever);
-        assert_eq!(served, whole(&base), "root slot {unit}");
+        for (unit, starts) in (loaded.iter().map(|unit| (*unit, [2, 0])))
+            .chain([(base.slot[1], [0, 2]), (base.certified[0], [0, 2])])
+        {
+            let mut world = base.world.fork();
+            let incs = recover(&mut world, (unit, Form::Once(Bad::Failed)), starts);
+            assert_eq!(incs.len(), 2, "unit {unit}");
+            assert_eq!(incs[0].applied, 1, "unit {unit}");
+            assert!(
+                incs[0].held_on("Unloadable(Unreadable)", ("Hold(Cause)", "Held(Cause)")),
+                "unit {unit}: {:?} {}",
+                incs[0].end().outcome,
+                incs[0].end().fell
+            );
+            assert_eq!(
+                incs[0].after.checkpoint, incs[0].before.checkpoint,
+                "unit {unit}"
+            );
+            let load = incs[0]
+                .end()
+                .warm
+                .as_ref()
+                .expect("the held owner's report")
+                .warm;
+            let unread = (u64::from(load.unread_units), load.suffix_unread);
+            let wanted = match class_of(unit) {
+                Class::Unit => (1, 0),
+                _ => (0, 1),
+            };
+            assert_eq!(unread, wanted, "unit {unit}");
+            let fired = firing(&incs[0].end().entries);
+            assert!(
+                fired.contains(&("load-refused", 1)),
+                "unit {unit}: {fired:?}"
+            );
+            let served = tally(incs[1].ran(), &base.world.held, &base.ever);
+            assert_eq!(served, whole(&base), "unit {unit}");
+        }
+        for unit in [0, 1] {
+            let mut world = base.world.fork();
+            let incs = recover(&mut world, (unit, Form::Always(Bad::Failed)), [1, 0]);
+            let served = tally(incs[0].ran(), &base.world.held, &base.ever);
+            assert_eq!(served, whole(&base), "root slot {unit}");
+        }
     }
 }
 
@@ -1019,36 +1023,38 @@ fn a_block_that_stays_unreadable_holds_each_incarnation_of_the_owner_and_of_the_
 
 #[test]
 fn one_lying_read_of_a_block_or_of_a_data_unit_drops_the_checkpoint_of_an_intact_medium() {
-    let base = base(1);
-    let units: Vec<u64> = (base.certified.iter().copied())
-        .chain(base.later.iter().copied())
-        .chain([base.slot[1]])
-        .collect();
-    for (unit, bad) in
-        (units.iter()).flat_map(|unit| [(*unit, Bad::Lying), (*unit, Bad::Other(other(*unit)))])
-    {
-        let mut world = base.world.fork();
-        let incs = recover(&mut world, (unit, Form::Once(bad)), [2, 0]);
-        assert_eq!(incs.len(), 2, "unit {unit} {bad:?}");
-        assert_eq!(incs[0].applied, 1, "unit {unit} {bad:?}");
-        assert!(
-            incs[0].held_on("Unloadable(StaleWrite)", ("Drop", "Dropped")),
-            "unit {unit} {bad:?}: {:?} {}",
-            incs[0].end().outcome,
-            incs[0].end().fell
-        );
-        assert!(incs[0].before.checkpoint.is_some(), "unit {unit} {bad:?}");
-        assert_eq!(incs[0].after.checkpoint, None, "unit {unit} {bad:?}");
-        assert_eq!(firing(&incs[0].end().entries), NONE, "unit {unit} {bad:?}");
-        let (left, now) = (base.world.volume.1.borrow(), world.volume.1.borrow());
-        let saved = usize::try_from(FIRST_SLOT_UNIT * UNIT).unwrap()
-            ..usize::try_from(layout().units * UNIT).unwrap();
-        assert!(
-            left[saved.clone()] == now[saved],
-            "unit {unit} {bad:?}: the saved state stands"
-        );
-        let served = tally(incs[1].ran(), &base.world.held, &base.ever);
-        assert_eq!(served, cold(&base), "unit {unit} {bad:?}");
+    for seed in SEEDS {
+        let base = base(seed);
+        let units: Vec<u64> = (base.certified.iter().copied())
+            .chain(base.later.iter().copied())
+            .chain([base.slot[1]])
+            .collect();
+        for (unit, bad) in
+            (units.iter()).flat_map(|unit| [(*unit, Bad::Lying), (*unit, Bad::Other(other(*unit)))])
+        {
+            let mut world = base.world.fork();
+            let incs = recover(&mut world, (unit, Form::Once(bad)), [2, 0]);
+            assert_eq!(incs.len(), 2, "unit {unit} {bad:?}");
+            assert_eq!(incs[0].applied, 1, "unit {unit} {bad:?}");
+            assert!(
+                incs[0].held_on("Unloadable(StaleWrite)", ("Drop", "Dropped")),
+                "unit {unit} {bad:?}: {:?} {}",
+                incs[0].end().outcome,
+                incs[0].end().fell
+            );
+            assert!(incs[0].before.checkpoint.is_some(), "unit {unit} {bad:?}");
+            assert_eq!(incs[0].after.checkpoint, None, "unit {unit} {bad:?}");
+            assert_eq!(firing(&incs[0].end().entries), NONE, "unit {unit} {bad:?}");
+            let (left, now) = (base.world.volume.1.borrow(), world.volume.1.borrow());
+            let saved = usize::try_from(FIRST_SLOT_UNIT * UNIT).unwrap()
+                ..usize::try_from(layout().units * UNIT).unwrap();
+            assert!(
+                left[saved.clone()] == now[saved],
+                "unit {unit} {bad:?}: the saved state stands"
+            );
+            let served = tally(incs[1].ran(), &base.world.held, &base.ever);
+            assert_eq!(served, cold(&base), "unit {unit} {bad:?}");
+        }
     }
 }
 
@@ -1086,44 +1092,46 @@ fn a_damaged_last_block_reads_as_the_tail_and_no_reader_is_told() {
 
 #[test]
 fn damage_at_rest_serves_no_byte_off_the_ledger_and_one_block_costs_the_whole_set() {
-    let base = base(1);
-    let rests = |unit: u64| {
-        [
-            Rest::Bit(20),
-            Rest::Bit(2_000),
-            Rest::Xor,
-            Rest::Zero,
-            Rest::Swap(other(unit)),
-        ]
-    };
-    let mut loads = [0_u64; 3];
-    let kept: Vec<u64> = vec![0, 1, base.slot[0], base.unwritten];
-    let dropped: Vec<u64> = (base.certified.iter().copied())
-        .chain(base.later.iter().copied())
-        .chain([base.slot[1]])
-        .collect();
-    for (unit, rest) in
-        (kept.iter().chain(&dropped)).flat_map(|unit| rests(*unit).map(|rest| (*unit, rest)))
-    {
-        let mut world = base.world.fork();
-        let incs = recover(&mut world, (unit, Form::Rest(rest)), [2, 0]);
-        let served = tally(incs.last().unwrap().ran(), &base.world.held, &base.ever);
-        if kept.contains(&unit) {
-            assert_eq!(incs.len(), 1, "unit {unit} {rest:?}");
-            assert_eq!(served, whole(&base), "unit {unit} {rest:?}");
-            loads[0] += 1;
-        } else {
-            assert_eq!(incs.len(), 2, "unit {unit} {rest:?}");
-            assert!(
-                incs[0].held_on("Unloadable(StaleWrite)", ("Drop", "Dropped")),
-                "unit {unit} {rest:?}"
-            );
-            assert_eq!(served, cold(&base), "unit {unit} {rest:?}");
-            loads[1] += 1;
+    for seed in SEEDS {
+        let base = base(seed);
+        let rests = |unit: u64| {
+            [
+                Rest::Bit(20),
+                Rest::Bit(2_000),
+                Rest::Xor,
+                Rest::Zero,
+                Rest::Swap(other(unit)),
+            ]
+        };
+        let mut loads = [0_u64; 3];
+        let kept: Vec<u64> = vec![0, 1, base.slot[0], base.unwritten];
+        let dropped: Vec<u64> = (base.certified.iter().copied())
+            .chain(base.later.iter().copied())
+            .chain([base.slot[1]])
+            .collect();
+        for (unit, rest) in
+            (kept.iter().chain(&dropped)).flat_map(|unit| rests(*unit).map(|rest| (*unit, rest)))
+        {
+            let mut world = base.world.fork();
+            let incs = recover(&mut world, (unit, Form::Rest(rest)), [2, 0]);
+            let served = tally(incs.last().unwrap().ran(), &base.world.held, &base.ever);
+            if kept.contains(&unit) {
+                assert_eq!(incs.len(), 1, "unit {unit} {rest:?}");
+                assert_eq!(served, whole(&base), "unit {unit} {rest:?}");
+                loads[0] += 1;
+            } else {
+                assert_eq!(incs.len(), 2, "unit {unit} {rest:?}");
+                assert!(
+                    incs[0].held_on("Unloadable(StaleWrite)", ("Drop", "Dropped")),
+                    "unit {unit} {rest:?}"
+                );
+                assert_eq!(served, cold(&base), "unit {unit} {rest:?}");
+                loads[1] += 1;
+            }
+            loads[2] += served.wrong.len() as u64 + served.stale.len() as u64;
         }
-        loads[2] += served.wrong.len() as u64 + served.stale.len() as u64;
+        assert_eq!(loads, [20, 5 * dropped.len() as u64, 0]);
     }
-    assert_eq!(loads, [20, 5 * dropped.len() as u64, 0]);
 }
 
 #[test]
