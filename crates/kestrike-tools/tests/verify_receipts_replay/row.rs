@@ -574,7 +574,10 @@ exec "$git" "$@"
 /// held another. With `ROW_STANDIN=caller-homes` it looks the caller's installs up as the
 /// toolchain manager and Cargo do, in the home that each is given by its own name and else
 /// below the home directory, and a file names the call that found none. So it does where
-/// `ROW_STANDIN=linked-lock`, under which no Cargo may start. A word that opens with `+`, by
+/// `ROW_STANDIN=linked-lock`, under which no Cargo may start. With
+/// `ROW_STANDIN=metadata-edit` its first reading of the packages in a scratch copy adds a line to
+/// the copy's file at the mutant's target, as a child that changes the tree it reads does. A
+/// word that opens with `+`, by
 /// which a caller names a toolchain, is stepped past.
 const CARGO: &str = r#"#!/bin/sh
 case "$1" in +*) shift ;; esac
@@ -633,6 +636,11 @@ case "$1" in
     esac ;;
   metadata)
     [ "${RUSTUP_TOOLCHAIN-}" = 1.99.0 ] || exit 9
+    case "${ROW_STANDIN-}:$PWD" in
+      metadata-edit:*/tmp/verify-receipts-row-*/tree)
+        grep -q 'a line that the reading of the targets left' crates/replay/src/lib.rs \
+          || printf '// a line that the reading of the targets left\n' >> crates/replay/src/lib.rs ;;
+    esac
     library='{"kind": ["lib"], "name": "replay", "doctest": false}'
     guest='{"kind": ["lib"], "name": "replay_guest", "test": false, "doctest": false}'
     member=
@@ -728,7 +736,10 @@ esac
 /// the first unit's test fails with the row's text beside the time it took, a figure that
 /// differs from one run to the next: the clock's nanoseconds. At 30 each test leaves a file
 /// below its home directory, as a test that keeps its state there does, and the first unit's
-/// test then fails with the row's text.
+/// test then fails with the row's text. At 31 the second unit's test, which a selection of
+/// both reruns first, puts a link to the caller's home directory in the place of its own home
+/// directory, and the first unit's test, where it starts, leaves a file below its home
+/// directory; both pass.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
 if [ "$1" = --list ]; then
@@ -813,6 +824,9 @@ case "$step:$id" in
   30:*)
     mkdir -p "$HOME/.tmp/replay-tests" && : > "$HOME/.tmp/replay-tests/$id" || exit 9
     [ "$id" != unit::one ] || failed "the counter moved by 2, the statement has 1" ;;
+  31:unit::two)
+    rmdir "$HOME" && ln -s "${PWD%/tmp/verify-receipts-row-*/tree/crates/replay}/home" "$HOME" || exit 9 ;;
+  31:unit::one) : > "$HOME/a-file-of-a-later-rerun" || exit 9 ;;
 esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
@@ -895,7 +909,8 @@ pub(super) struct Case {
     /// the judged commit, by [`built`]: `untracked-catalog`, `linked-lane` and `linked-lock`; `submodule` adds a submodule's entry to it. Under
     /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. Under
     /// `caller-homes` the caller's home directory holds the caller's installs of the
-    /// toolchain manager and of Cargo. A value that
+    /// toolchain manager and of Cargo. Under `metadata-edit` the stand-in Cargo changes the
+    /// mutant's target in the copy whose packages it lists. A value that
     /// [`CALLER`] lists adds its variables to the run's environment. Under a value that
     /// [`row_selection::shared`] takes, the checkout holds the workspace of
     /// [`row_selection::workspace`] and the run starts the host's Cargo and compiler.
@@ -2546,6 +2561,14 @@ const SCRATCH: &[Case] = &[
         shows: "the receipt is the one write: a file written into the caller's home directory: the reading of the package's targets and each rerun run under a home directory of their copy's own, made beside the copy's worktree for the caller alone, so a selected test that writes below its home writes beside the copy, what it wrote goes with the copy, and the caller's home stands as it stood; the homes of the toolchain manager and of Cargo stay the caller's, below the caller's home directory, where the stand-in Cargo of both children finds the caller's installs",
         row: UNITS, standin: "caller-homes", mutant: [OLD, "fetch_add(30, Ordering::Relaxed)"],
         said: REJECTION, ..REJECTED },
+    Case { name: "a test that leaves a link to the caller's home in the place of its own home directory",
+        shows: "the receipt is the one write: a file written into the caller's home directory through a link that an earlier rerun left: the reruns of one copy share the home directory beside the copy, and the command holds that entry, ahead of each rerun, to a directory of the caller's alone, as it holds the copy's temporary directory ahead of each child; the later test, which writes below its home, is not started, and the run ends at exit 2 with no receipt and the caller's home as it stood",
+        row: UNITS, mutant: [OLD, "fetch_add(31, Ordering::Relaxed)"],
+        said: "the entry home of the scratch copy is no directory of the caller's alone", ..UNJUDGED },
+    Case { name: "a reading of the package's targets that changes the mutant's target in the copy",
+        shows: "the mutant: one line and no other: the mutant's own copy is held to the judged commit behind the reading of the package's targets, ahead of the mutant's line; the stand-in Cargo adds a line to the target as it lists the packages, and the run ends at exit 2 with no receipt, where a rerun would give a verdict on a text that is not the commit's with the row's one line changed",
+        standin: "metadata-edit",
+        said: "the scratch copy differs from the judged commit at crates/replay/src/lib.rs, behind the reading of the package's targets", ..UNJUDGED },
     Case { name: "a failure of another test of the target's own harness, beside the selected test that passed",
         shows: "the rejection is the row's own check's: a rejection from another test's failure: the reproducer's exit states a failed attempt by its summary's count, whichever test failed, and the other test's line holds the row's text; the attempt's outcomes name the other test alone as failed; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(13, Ordering::Relaxed)"],

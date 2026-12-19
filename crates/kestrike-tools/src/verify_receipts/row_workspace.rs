@@ -1204,13 +1204,18 @@ fn step(
 /// reproducer's watchdog. The copy is held to the judged commit, but for the mutant's one
 /// line, ahead of the first rerun and behind each rerun, ahead of every use of what that
 /// rerun said. A rerun's child that changes tracked bytes or `HEAD` and restores them inside
-/// its own run is not detected.
+/// its own run is not detected. The reruns of one copy share the home directory that
+/// [`children`] made, and that entry is held ahead of each rerun to a directory of the
+/// caller's alone, by [`Scratch::made`], as [`child`] holds the copy's temporary directory: a
+/// test of an earlier rerun can leave a link or another entry at the name, below which a
+/// later test would write outside the copy.
 ///
 /// # Errors
 ///
 /// The mutant's old text does not stand exactly once in its target; the copy differs from the
 /// judged commit in another file than the target, or its `HEAD` names another commit, ahead
-/// of the first rerun or behind one; the children's environment is refused, by [`children`]; the reproducer
+/// of the first rerun or behind one; the children's environment is refused, by [`children`]; the
+/// entry at the home's name is no directory of the caller's alone ahead of a rerun; the reproducer
 /// gives no verdict on a test; a failed attempt is not the selected test's own failure; or a test fails without the row's expected text and none fails
 /// with it. Each leaves no receipt.
 fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdict, Fault> {
@@ -1233,6 +1238,7 @@ fn rerun(run: &Run<'_>, copy: &Scratch<'_>, tests: &[Rerun<'_>]) -> Result<Verdi
     let environ = children(run.environ, &workflow(run)?, copy)?;
     let (mut ended, mut unrelated) = (None, None);
     for (at, selected) in tests.iter().enumerate() {
+        copy.made("home")?;
         // The copy is held to the judged commit and the mutant's one line behind each rerun
         // that returned, ahead of any use of what the rerun said: a child that changed the
         // copy for one test, where a later one puts it back, leaves no verdict.
@@ -1531,8 +1537,16 @@ impl Arm for Workspace {
     /// during that reading ends the run as incomplete. The reading and the reruns are two
     /// children of one copy, and [`children`] makes the home directory of each anew and takes
     /// no entry that stands at its name: the reading's home is removed here behind the
-    /// reading, with what the reading left there, so the reruns start under a home that holds
-    /// nothing.
+    /// reading, with what the reading left there, so the first rerun starts under a home that
+    /// holds nothing. The copy is held to the judged commit behind the reading, ahead of the
+    /// mutant's line: [`rerun`] takes the target as the copy holds it, so a line that the
+    /// reading's child changed there would stand in the text that the mutant is applied to.
+    ///
+    /// # Errors
+    ///
+    /// The refusals of the reading, of [`worded`] and of [`rerun`]; the reading's home cannot
+    /// be removed; and the copy's `HEAD` or a file of it differs from the judged commit behind
+    /// the reading.
     fn mutant(&self, run: &Run<'_>) -> Result<Verdict, Fault> {
         let tests = selected(run)?;
         Scratch::within(run.top, run.environ, run.commit, |copy| {
@@ -1548,6 +1562,12 @@ impl Arm for Workspace {
             };
             let home = copy.beside("home");
             fs::remove_dir_all(&home).map_err(|error| Fault::system(&home, &error))?;
+            copy.held()?;
+            if let Some(other) = copy.differs(None)? {
+                return Err(refusal(format!(
+                    "the scratch copy differs from the judged commit at {other}, behind the reading of the package's targets"
+                )));
+            }
             let tests = tests.iter().zip(&words);
             let tests = tests.map(|(rerun, target)| Rerun { target, ..*rerun });
             rerun(run, copy, &tests.collect::<Vec<_>>())
