@@ -21,7 +21,7 @@ use super::shape::{
 use super::sim::Sim;
 use super::tape::Tape;
 use super::tools::sha256_of;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::{Disk, IO_UNIT, MAX_READ_AHEAD, PoolKind, QuiesceStatus};
 
 const DEFAULT: &str = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
