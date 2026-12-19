@@ -394,7 +394,7 @@ Pull requests and pushes to `main` run, in dependency order:
    to judge that deadline by. The census tool's check ahead of `clippy`
    has 3 minutes for the same check and the start of
    `classify-atomics --help`.
-   The suite runs under a watchdog of 126 minutes. In a run on
+   The suite runs under a watchdog of 120 minutes. In a run on
    2026-12-11 on an aarch64 host of 32 CPUs, in a cgroup with a runner
    service's four-CPU quota and 12 GiB memory maximum and no swap, on
    four test threads and from built test binaries, the suite took
@@ -403,9 +403,10 @@ Pull requests and pushes to `main` run, in dependency order:
    the supervisor library's 376, `net_unit` 339, the simulation worker
    197 and the simulation host's `host` executable 189. The `tools`
    executable alone took 1,595, 1,607 and 1,633 seconds in three runs
-   there. The watchdog holds 1.89 times the suite's 3,990 seconds, where
+   there. The watchdog holds 1.80 times the suite's 3,990 seconds, where
    it held 140 minutes and twice them: the workflow's step holds 303
-   minutes, its file changes by the chaos contract's route alone, and the
+   minutes, its file changes by the chaos contract's route alone, the
+   lab steps behind `lab-test` take 6 of those minutes, and the
    deadlines of `build-failover`, `build-cell` and `build-library` take 14
    minutes above the 26 that `build-failover` and `build-library` had. In
    that frame a profile of the `tools` executable read 0.13 percent of
@@ -467,8 +468,8 @@ Pull requests and pushes to `main` run, in dependency order:
    a job's log holds of a step's time on the runner that ran it. In
    this lane `step` writes the line, and the build of the census tool
    ahead of `clippy` writes its own. The suite runs from `judge`
-   under its 126-minute watchdog, and `judge` writes the suite's line
-   behind it, as `suite took 3990 s of its 126m watchdog`, in this lane
+   under its 120-minute watchdog, and `judge` writes the suite's line
+   behind it, as `suite took 3990 s of its 120m watchdog`, in this lane
    and in each other lane whose suite it runs. The probe of the suite's
    hold runs in `suite_hold` under its 30 seconds and through no
    `step`, so a job's log holds no line for that half minute of the
