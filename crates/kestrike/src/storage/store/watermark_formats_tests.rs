@@ -406,12 +406,13 @@ fn an_observed_presence_at_generation_zero_is_refused_with_field() {
     }
 }
 
-/// A format 3 slot's digest holds its index and all 116 bytes ahead of it: each byte changed with the digest left
-/// as it was, and a slot's bytes at another index, are refused with `Checksum`.
+/// A format 3 slot's digest holds its index and all 116 bytes ahead of it, and the slot is held by all 12 bytes of
+/// that digest: each byte of the slot changed with the others left as they were, a byte of the digest among them,
+/// and a slot's bytes at another index, are refused with `Checksum`.
 #[test]
 fn a_format_3_slot_is_held_whole_by_its_digest() {
     for index in 0..5 {
-        for at in 0..BODY {
+        for at in 0..WIDE {
             let mut file = V3.to_vec();
             file[WIDE * (1 + index) + at] ^= 1;
             let refused = Watermark::decode(&file);
@@ -610,9 +611,16 @@ fn the_reload_of_a_format_3_file_leaves_a_whole_format_2_file_of_the_source_s_sl
 
 /// The file a reload records over a format 3 file reads mode 0600 under a umask that takes the owner's write bit
 /// from the mode a create asks for, so the next load and reload admit it, and so does the file of a whole record.
+/// Each record's staging file reads that mode where the record's rename finds it, so a stop behind the rename
+/// leaves a file at the path that the next load admits.
 /// The case runs in a child of its own, since a umask is the whole process's.
 #[test]
 fn the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrows_a_create() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+
     crate::exact_child::run(
         "storage::store::watermark::formats_tests::\
          the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrows_a_create",
@@ -620,12 +628,25 @@ fn the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrow
         || {
             let directory =
                 crate::scratch::own_dir(&std::env::temp_dir(), "watermark-umask", 0o700);
-            let path = directory.join("mark");
+            let (path, staged) = (directory.join("mark"), directory.join("mark.tmp"));
             put(&path, V3);
             let source = std::fs::metadata(&path).unwrap().mode() & 0o7777;
             assert_eq!(source, 0o600, "the format 3 file's mode");
             // SAFETY: `umask` reads no memory, and the child runs this one test, so no other sees the changed mask.
             unsafe { libc::umask(0o200) };
+            // The staging file's mode as each rename of a record finds it.
+            let renamed = Rc::new(RefCell::new(Vec::new()));
+            let seen = Rc::clone(&renamed);
+            SCRIPT.set(Some(Script {
+                outcomes: Vec::new(),
+                reached: Vec::new(),
+                observe: Box::new(move |step| {
+                    if step == RecordStep::Rename {
+                        let mode = std::fs::metadata(&staged).map(|meta| meta.mode() & 0o7777);
+                        seen.borrow_mut().push(mode.ok());
+                    }
+                }),
+            }));
             let expected = watermark(&committed());
             let kind = |error: std::io::Error| error.kind();
             let mode = || std::fs::metadata(&path).unwrap().mode() & 0o7777;
@@ -643,6 +664,13 @@ fn the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrow
             assert_eq!(next.record(&expected).map_err(kind), Ok(()), "a record");
             assert_eq!(mode(), 0o600, "the recorded file's mode");
             assert_eq!(next.load().map_err(kind).as_ref(), Ok(&expected));
+            SCRIPT.set(None);
+            // The reload of the format 2 file writes in place and renames nothing.
+            assert_eq!(
+                *renamed.borrow(),
+                [Some(0o600), Some(0o600)],
+                "the staged file's mode at the conversion's rename and at the whole record's"
+            );
             std::fs::remove_dir_all(&directory).unwrap();
         },
     );
@@ -855,7 +883,7 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
         reached: Vec::new(),
         observe: Box::new(move |step| {
             if matches!(step, RecordStep::Rename | RecordStep::DirectoryOpen) {
-                let image = (std::fs::read(&named).unwrap(), std::fs::read(&sibling).ok());
+                let image = (std::fs::read(&named).ok(), std::fs::read(&sibling).ok());
                 seen.borrow_mut().push((step, image));
             }
         }),
@@ -863,8 +891,8 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
     let reloaded = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
     SCRIPT.set(None);
     assert_eq!(reloaded.as_ref(), Ok(&expected), "the reload");
-    let before = (RecordStep::Rename, (V3.to_vec(), Some(V2.to_vec())));
-    let behind = (RecordStep::DirectoryOpen, (V2.to_vec(), None));
+    let before = (RecordStep::Rename, (Some(V3.to_vec()), Some(V2.to_vec())));
+    let behind = (RecordStep::DirectoryOpen, (Some(V2.to_vec()), None));
     assert_eq!(
         *images.borrow(),
         [before, behind],
@@ -1156,9 +1184,11 @@ fn a_converting_reload_s_record_is_refused_in_a_directory_whose_entry_is_not_the
 /// longer behind the read. Each leaves the file's bytes under the name that holds them and stages nothing. A path
 /// that stops naming the file the reload read while the record stages its file refuses the reload `NotFound`
 /// ahead of the record's rename: a file renamed aside stays under its new name with nothing put at the path, and
-/// a file another writer renamed over the path stays in place. A file renamed over the path behind the writer's
-/// look at the name it renamed onto refuses the reload `NotFound` as well, since a later load of the path reads
-/// that file. The control reloads and leaves the format 2 file.
+/// a file another writer renamed over the path stays in place. That holds where the path changes ahead of the
+/// staged file's create and where it changes behind the staged file's write, at its sync: the writer looks at
+/// the name behind that sync. A file renamed over the path behind the writer's look at the name it renamed onto
+/// refuses the reload `NotFound` as well, since a later load of the path reads that file. The control reloads
+/// and leaves the format 2 file.
 ///
 /// One row holds the conversion's stated limit. The writer's look at the record's name and its rename are two
 /// calls: another log's file renamed over the path between them is replaced by the rename, the reload returns
@@ -1197,6 +1227,8 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
         ("renamed aside", V3),
         ("aside ahead", V3),
         ("replaced ahead", V3),
+        ("aside at the sync", V3),
+        ("replaced at the sync", V3),
         ("replaced at the rename", V3),
         ("renamed over", V3),
         ("control", V3),
@@ -1225,13 +1257,21 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
                 let (from, to) = (path.clone(), aside.clone());
                 DECODED.set(Some(Box::new(move || std::fs::rename(&from, &to).unwrap())));
             }
-            "aside ahead" | "replaced ahead" | "replaced at the rename" | "renamed over" => {
+            "aside ahead"
+            | "replaced ahead"
+            | "aside at the sync"
+            | "replaced at the sync"
+            | "replaced at the rename"
+            | "renamed over" => {
                 // The rename each case makes and the record's step it makes it at. The record's create stands
-                // ahead of its look at the name it renames onto, its rename step between that look and the
-                // rename itself, and its directory open behind its look at the name it renamed onto.
+                // ahead of its look at the name it renames onto, and so does its file sync, behind the staged
+                // file's write; its rename step stands between that look and the rename itself, and its
+                // directory open behind its look at the name it renamed onto.
                 let (from, to, at) = match case {
                     "aside ahead" => (&path, &aside, RecordStep::Create),
                     "replaced ahead" => (&other, &path, RecordStep::Create),
+                    "aside at the sync" => (&path, &aside, RecordStep::FileSync),
+                    "replaced at the sync" => (&other, &path, RecordStep::FileSync),
                     "replaced at the rename" => (&other, &path, RecordStep::Rename),
                     _ => (&other, &path, RecordStep::DirectoryOpen),
                 };
@@ -1318,6 +1358,20 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
             ("renamed aside", refused(NotFound), true, false, "nothing"),
             ("aside ahead", refused(NotFound), true, false, "nothing"),
             ("replaced ahead", refused(NotFound), false, false, "theirs"),
+            (
+                "aside at the sync",
+                refused(NotFound),
+                true,
+                false,
+                "nothing"
+            ),
+            (
+                "replaced at the sync",
+                refused(NotFound),
+                false,
+                false,
+                "theirs"
+            ),
             ("replaced at the rename", Ok(true), false, false, "format 2"),
             ("renamed over", refused(NotFound), false, false, "theirs"),
             ("control", Ok(true), false, false, "format 2"),
