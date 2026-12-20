@@ -1863,12 +1863,12 @@ fn a_top_level_line_that_is_no_plain_key_is_refused_by_a_sentence_of_its_own() {
 /// job's judge whose module is another than its record's own or whose record states none: a
 /// `scheduled` profile over a `pr` record is another module, though a run of it would credit
 /// the record. Each is a link that does not resolve and names the module, a record's own
-/// quoted, so that a module of two lines in the catalog is one line of the refusal. A row of a keyed
-/// job whose module is its record's own meets the standing refusal of a link the rule does
-/// not read, as its selection of exact tests meets the standing one of the lane they are
-/// read for: the rule admits no row of a keyed job. Ahead of them all stands the refusal of
-/// a judge that holds an absolute path, which reads the judge's words and so the module's:
-/// a module that opens with `/` is no link, whatever its job and its record.
+/// quoted, so that a module of two lines in the catalog is one line of the refusal. A row of
+/// a keyed job whose module is its record's own meets the standing refusal of a link the
+/// rule does not read, as its selection of exact tests meets the standing one of the lane
+/// they are read for: the rule admits no row of a keyed job. Ahead of them all stands the
+/// refusal of a judge that holds an absolute path, which reads the judge's words and so the
+/// module's: a module that opens with `/` is no link, whatever its job and its record.
 #[test]
 fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s_job() {
     const CATALOG: &str = r#"{"records": [

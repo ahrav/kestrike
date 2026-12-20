@@ -708,7 +708,8 @@ pub(super) fn verdict(
 /// `stored` names, where the arm binds it to a commit by [`Arm::bound`], or a run of the lane's
 /// own recipe in a clean scratch copy of the judged
 /// commit, which is removed behind the judgment. It hands `credit` the judge's module, so
-/// that `credit` holds the run's receipt to the module the row names. A recipe that a signal interrupted is an
+/// that `credit` holds the run's receipt to the module the row names. A recipe that a signal
+/// interrupted is an
 /// incomplete run. `mutated` says that the run is one under `--mutant`, as [`verdict`] reads
 /// it.
 fn live(

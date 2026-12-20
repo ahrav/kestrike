@@ -193,7 +193,7 @@ block device.
   `credit`; `admit` refuses a row whose judge's module misfits its job or
   is not its record's own. No arm of `row` serves a keyed job, so `row`
   ends on a row of one at exit 2, and `admit` reads no link of a row to a
-  record of one. It reads the lane run whose evidence
+  record of one. `row` reads the lane run whose evidence
   directory `EVIDENCE` names, with the receipt the lane's receipt step saved
   there, through the read-only path of `credit`; with no `EVIDENCE` it runs
   the lane's own recipe in a clean scratch copy of `HEAD`, which takes the

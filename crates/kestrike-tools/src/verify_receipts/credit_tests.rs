@@ -8,9 +8,9 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use super::arguments::KEYED;
-use super::checker::PROFILED;
 use super::credit::{CheckerAnswers, Lane, Workspace, blocked_lines, credit, credited_modules};
 use super::fault::Fault;
+use super::policy::selected_jobs;
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
@@ -848,14 +848,12 @@ fn a_receipt_member_of_another_kind_is_a_fault() {
 /// one, the list of the options' check: a receipt of a module that is judged as a lane of no
 /// module is refused for its module where the job is one of that list, and for no other
 /// job. `credit` spells its jobs by its own rule, the Loom job and each profiled checker's,
-/// and this case holds the two equal: it asks `credit` of each job of that spelling and of
-/// four jobs outside it.
+/// and this case holds the two equal: it asks `credit` of each job the gate selects, fast
+/// and heavy.
 #[test]
 fn credit_keys_by_a_module_the_jobs_whose_judge_names_one() {
     let world = World::new("credit-keyed");
-    let others = ["workspace", "quint", "miri", "campaigns"];
-    let jobs = ["loom"].into_iter().chain(PROFILED).chain(others);
-    let held: Vec<&str> = jobs
+    let held: Vec<&str> = selected_jobs(true)
         .filter(|job| {
             let receipt = honest(job, r#""a_model""#, "null");
             let lane = judge(&world, (job, None), &receipt, None, &Cell::new(0));

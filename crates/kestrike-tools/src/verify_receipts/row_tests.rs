@@ -383,10 +383,10 @@ fn values(words: &[&str]) -> Values {
 /// the judge, the module behind the job in the judge's one order, for a record and for exact
 /// tests; a module that is an absolute path is refused as each word of the judge that is
 /// one; and a row whose judge names another module is refused by the standing line on a
-/// judge that differs from the command's words, where the row's own module is the row's
-/// judge. For a job that no module keys, a record's judge and one of exact tests of a lane
-/// an arm serves and a record's of a lane none serves, a module is refused by a line that
-/// names `--module` and the job, an empty one among them.
+/// judge that differs from the command's words, where the words with the row's own module
+/// are the row's judge. For a job that no module keys, a record's judge and one of exact
+/// tests of a lane an arm serves and a record's of a lane none serves, a module is refused
+/// by a line that names `--module` and the job, an empty one among them.
 #[test]
 fn the_command_takes_one_module_for_a_keyed_job_and_none_for_another() {
     const OPENING: [&str; 5] = ["row", "--ledger", "l.json", "--row", "r"];
@@ -478,15 +478,8 @@ fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
         fs::write(evidence.join(name), text).expect("the run's file is written");
     }
     let environ = Environ::new();
-    let (job, revision) = (Text::from("loom"), Text::from(JUDGED));
-    let step = (
-        "receipt",
-        &job,
-        Some(&Text::from(MODEL)),
-        evidence,
-        None,
-        false,
-    );
+    let (job, module, revision) = (Text::from("loom"), Text::from(MODEL), Text::from(JUDGED));
+    let step = ("receipt", &job, Some(&module), evidence, None, false);
     let saved = judged(&checkout, step, Vec::new(), &revision, &environ);
     saved.expect("the lane's receipt step saves the run's receipt");
     let judge = |module| Judge {
