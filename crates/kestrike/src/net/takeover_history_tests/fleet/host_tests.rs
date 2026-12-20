@@ -9145,6 +9145,72 @@ fn a_health_rule_that_reads_any_hold_unhealthy_moves_shards_whose_volumes_are_he
     assert_eq!(hosts::expected(&quorumless).rule(), Some(rule));
 }
 
+/// A volume lost alone while its named standby's host runs, under the loss flip's fence and the takeover fence
+/// together. The `Replace` step detaches H3, the owner, and H0, the standby, from s3's volume and waits for two
+/// listings a settle time apart. The loop also fences H3 for H0's takeover of the same volume: it ends H3's attach
+/// one tick behind those detaches, and its release of that entry commits in the tick in which the second listing
+/// falls due, where the `Replace` step of that tick waits. H0's takeover commits one round behind the release, on
+/// the volume the loss fence detached H0 from, and holds at its first Report. The `Replace` step returns
+/// `Alarm(Fence)` on each tick from the third settle time behind its detaches until it flips, four settle times
+/// behind them. The record's owners read H3, H0 and H1, and the run earns its credit.
+#[test]
+fn a_lone_loss_with_its_standby_s_host_up_flips_four_settle_times_behind_the_loss_fence_s_detaches()
+{
+    use crate::failover::zone_loop::actuate::{Reason, Verdict as StepVerdict};
+    use crate::failover::zone_loop::plan::Step;
+    const S3: u32 = hosts::FAULTED as u32 + 1;
+    let settle = super::reconcile::SETTLE_FLOOR_US / ROUND_US + 1;
+    let tick = super::reconcile::TICK_ROUNDS;
+    let report = scripted(&Config::lost_alone(1), Scenario::LostAlone.episodes(false));
+    assert_eq!(report.volumes.lost, [S3]);
+    assert_eq!(report.volumes.flipped, 1);
+    let rows = |of: fn(&Step) -> bool| -> Vec<(u64, StepVerdict)> {
+        let stepped = report.recon.outcomes.iter();
+        let stepped = stepped.filter(|stepped| of(&stepped.step));
+        stepped
+            .map(|stepped| (stepped.round, stepped.verdict))
+            .collect()
+    };
+    let replace = rows(|step| matches!(step, Step::Replace { .. }));
+    let waits = StepVerdict::Wait(Reason::Settling);
+    let alarms = StepVerdict::Alarm(Reason::Fence);
+    let first = |verdict: StepVerdict| replace.iter().find(|row| row.1 == verdict);
+    let detached = first(waits).expect("the tick of the fence's detaches").0;
+    let ends = rows(|step| matches!(step, Step::End { host, .. } if host.get() == H3));
+    assert_eq!(ends, [(detached + tick, StepVerdict::Advance)]);
+    let releases =
+        rows(|step| matches!(step, Step::ReleaseAttach { host, .. } if host.get() == H3));
+    let released = detached + 2 * settle + 2 * tick;
+    assert_eq!(releases.last(), Some(&(released, StepVerdict::Advance)));
+    assert!(
+        replace.contains(&(released, waits)),
+        "the `Replace` step of the release's tick: {replace:?}"
+    );
+    let held: Vec<(u64, u64)> = (report.hosts.takeovers.iter())
+        .filter(|attempt| attempt.shard == S3 && attempt.refused.as_deref() == Some("FirstReport"))
+        .map(|attempt| (attempt.host, attempt.round))
+        .collect();
+    assert_eq!(held, [(H0, released + 1)]);
+    let mut owners: Vec<u64> = (report.evidence.histories[hosts::FAULTED].1.iter())
+        .map(|record| record.owner.get())
+        .collect();
+    owners.dedup();
+    assert_eq!(owners, [H3, H0, H1]);
+    let alarmed: Vec<u64> = (replace.iter())
+        .filter(|row| row.1 == alarms)
+        .map(|row| row.0)
+        .collect();
+    let overdue = first(alarms)
+        .expect("the first tick past the fence's bound")
+        .0;
+    assert_eq!((overdue - detached) / settle, 3);
+    assert_eq!(alarmed.len(), 14, "{alarmed:?}");
+    let flipped = replace.last().expect("the flip's tick");
+    assert_eq!(*flipped, (overdue + 14 * tick, StepVerdict::Advance));
+    assert_eq!(flipped.0 - detached, 4 * settle + 5 * tick);
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+}
+
 /// NoEpochReuse at the driver: a restart activates its session only from its own acknowledged bump.
 /// Under plant `RoleReadActivation` (code 59) a restart of s3 on H3 whose role read returned logs an activation at
 /// the tenure that read named, the one the record held ahead of the restart's bump and the boot activated, and the
