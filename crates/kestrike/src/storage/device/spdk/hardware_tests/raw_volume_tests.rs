@@ -7,9 +7,10 @@ use std::cell::{Cell, RefCell};
 use super::super::super::disk_tests::{SCRIPT, Scripted, facts};
 use super::super::super::limits::NamespaceFacts;
 use super::{
-    CLASSES, PART_ROWS_MAX, PLAN, Plan, Request, Rig, Settled, Shape, Stamp, Tape, admitted, arena,
-    concluded, created, durable, hexadecimal, identity, length, loaded, named, part, part_rows,
-    placed, placed_below, queue, read_start, reserved, run, timed, vacant, write_start,
+    Arm, CLASSES, Held, PART_ROWS_MAX, PLAN, Plan, Request, Rig, Settled, Shape, Stamp, Tape,
+    admitted, arena, concluded, created, durable, hexadecimal, identity, length, loaded, named,
+    part, part_rows, placed, placed_below, queue, read_start, reserved, run, sha256, timed, vacant,
+    write_start,
 };
 use crate::storage::device::loss_pairing::unlatched;
 use crate::storage::owner_fixture::TestPlatform;
@@ -1203,10 +1204,21 @@ fn ran(
     ran_tape(scripted, (plan, &tape), rows, clock, out)
 }
 
-/// Runs `tape` by `plan` over the scripted driver, with a storage of `rows` rows.
+/// Runs `tape` by `plan` over the scripted driver, with a storage of `rows` rows: the default run.
 fn ran_tape(
-    (disk, arena): (&mut ScriptedDisk, &BufferArena<TestPlatform>),
+    scripted: (&mut ScriptedDisk, &BufferArena<TestPlatform>),
     (plan, tape): (&Plan, &Tape),
+    rows: usize,
+    clock: &impl Fn() -> u64,
+    out: &mut impl std::io::Write,
+) -> Result<(), String> {
+    ran_arm(scripted, (plan, tape, Arm::default()), rows, clock, out)
+}
+
+/// Runs `tape` by `plan` in the run's `arm` over the scripted driver, with a storage of `rows` rows.
+fn ran_arm(
+    (disk, arena): (&mut ScriptedDisk, &BufferArena<TestPlatform>),
+    (plan, tape, arm): (&Plan, &Tape, Arm),
     rows: usize,
     clock: &impl Fn() -> u64,
     out: &mut impl std::io::Write,
@@ -1217,21 +1229,35 @@ fn ran_tape(
         "a run starts on a driver with no command outstanding"
     );
     let rows = reserved(rows).unwrap();
+    let inputs = (plan, tape, COMMIT, arm);
     // SAFETY: as for the rig of `rigged`, which lives inside the call.
-    unsafe { run(disk, arena, shape, (plan, tape, COMMIT), rows, clock, out) }
+    unsafe { run(disk, arena, shape, inputs, rows, clock, out) }
 }
 
-/// Runs the case over the [`scripted`] volume and returns the samples text with each submit.
+/// Runs the case over the [`scripted`] volume and returns the samples text with each submit: the default run.
 fn scripted_run(max_transfer: u32) -> (String, Vec<(bool, u64, u32)>) {
-    let (arena, mut disk) = scripted("parts", max_transfer);
+    arm_run("parts", max_transfer, Arm::default())
+}
+
+/// Runs the case in `arm` over the [`scripted`] volume named for `case` and returns the samples text with each
+/// submit. A run that writes nothing takes the tape as the case cuts it for that arm ahead of its attach.
+fn arm_run(case: &str, max_transfer: u32, arm: Arm) -> (String, Vec<(bool, u64, u32)>) {
+    let (arena, mut disk) = scripted(case, max_transfer);
     let mut out = Vec::new();
     // A plan of three steady seconds beside its one second of each rate part, read from its own text: the tape
     // holds one second of open rows, all inside the plan's three, and a rate part lasts `saturation_s`, not
     // `steady_s`.
     let longer = Plan::read(&PLAN_TEXT.replace("steady_s 1", "steady_s 3")).unwrap();
     assert_eq!((longer.steady_s, longer.saturation_s), (3, 1));
-    let rows = part_rows(tape().open.len(), longer.saturation_s, 8);
-    ran((&mut disk, &arena), &longer, rows, &stepped(), &mut out).unwrap();
+    let tape = Tape::of(TAPE_TEXT, &longer).unwrap();
+    let tape = match arm.reads_only {
+        true => tape.without_writes(longer.population_objects),
+        false => tape,
+    };
+    let rows = part_rows(tape.open.len(), longer.saturation_s, 8);
+    let scripted = (&mut disk, &arena);
+    ran_arm(scripted, (&longer, &tape, arm), rows, &stepped(), &mut out).unwrap();
+    assert!(idle(), "the run returns with no command outstanding");
     (String::from_utf8(out).unwrap(), submitted())
 }
 
@@ -2150,7 +2176,7 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
             timed(
                 disk,
                 &arena,
-                (plan, &tape(), COMMIT),
+                (plan, &tape(), COMMIT, Arm::default()),
                 rows,
                 &samples,
                 &stepped(),
@@ -2251,7 +2277,7 @@ fn a_samples_file_takes_its_final_name_only_behind_a_verdict_that_passed() {
     let ran = |disk: &mut ScriptedDisk| {
         let rows = reserved(part_rows(8, 1, 8)).unwrap();
         assert!(idle());
-        let inputs = (&plan(), &tape(), COMMIT);
+        let inputs = (&plan(), &tape(), COMMIT, Arm::default());
         // SAFETY: the scripted driver holds no command, as asserted, and reaches no command's memory behind its
         // submit call, so the call needs no abort on an unwind.
         let ended = unsafe { timed(disk, &arena, inputs, rows, &second, &stepped()) };
@@ -2629,13 +2655,14 @@ fn an_open_row_s_offset_is_its_place_over_the_rate_cut_once() {
     );
 }
 
-/// [`admitted`] for texts a case holds: each loader hands over a copy of its text.
+/// [`admitted`] for texts a case holds, in the default run: each loader hands over a copy of its text.
 fn admitted_of(
     plan: &str,
     tape: &str,
     commit: &str,
 ) -> Result<(Plan, Tape, u32, Vec<Stamp>), String> {
-    admitted(|| Ok(plan.to_owned()), || Ok(tape.to_owned()), commit)
+    let arm = Arm::default();
+    admitted(|| Ok(plan.to_owned()), || Ok(tape.to_owned()), commit, arm)
 }
 
 /// What the case fixes ahead of the attach, beside the samples path: it reads the plan and the tape the plan
@@ -2696,21 +2723,21 @@ fn a_plan_out_of_form_is_refused_ahead_of_the_tape_s_load() {
         called.set(called.get() + 1);
         loaded("KESTRIKE_RAW_TAPE", &absent, true)
     };
-    let refused = admitted(|| Ok(unbounded), tape, COMMIT).map(drop);
+    let refused = admitted(|| Ok(unbounded), tape, COMMIT, Arm::default()).map(drop);
     assert_eq!(
         refused.unwrap_err(),
         "the plan's concurrency is outside 1 to 1024"
     );
     assert_eq!(called.get(), 0, "the tape's path is not opened");
     let unloaded = "No such file or directory (os error 2)";
-    let refused = admitted(|| Ok(PLAN_TEXT.to_owned()), tape, COMMIT).map(drop);
+    let refused = admitted(|| Ok(PLAN_TEXT.to_owned()), tape, COMMIT, Arm::default()).map(drop);
     assert_eq!(
         refused.unwrap_err(),
         format!("KESTRIKE_RAW_TAPE: {unloaded}")
     );
     assert_eq!(called.get(), 1);
     let plan = || loaded("KESTRIKE_RAW_PLAN", &dir.join("absent.plan"), false);
-    let refused = admitted(plan, tape, COMMIT).map(drop);
+    let refused = admitted(plan, tape, COMMIT, Arm::default()).map(drop);
     assert_eq!(
         refused.unwrap_err(),
         format!("KESTRIKE_RAW_PLAN: {unloaded}")
@@ -2745,7 +2772,7 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     let load = || loaded("KESTRIKE_RAW_PLAN", &plan, false);
     std::fs::write(&plan, padded(16_384)).unwrap();
     assert_eq!(load().map(|text| text.len()), Ok(16_384));
-    let refused = admitted(load, uncalled, COMMIT).map(drop);
+    let refused = admitted(load, uncalled, COMMIT, Arm::default()).map(drop);
     assert_eq!(
         refused.unwrap_err(),
         "the plan's lines or classes are outside its form"
@@ -2753,7 +2780,7 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     std::fs::write(&plan, padded(16_385)).unwrap();
     let past =
         "KESTRIKE_RAW_PLAN: the file holds more than the 16384 bytes a plan's text is read to";
-    let refused = admitted(load, uncalled, COMMIT).map(drop);
+    let refused = admitted(load, uncalled, COMMIT, Arm::default()).map(drop);
     assert_eq!(refused.unwrap_err(), past);
     assert_eq!(called.get(), 0, "no tape behind a plan that is not loaded");
     let numbers = vec![u64::MAX.to_string(); CLASSES].join(" ");
@@ -3213,4 +3240,642 @@ use crate::storage::{Buffer, BufferArena, BufferConfig, Classification, CommandT
         assert!(!text.contains(word), "raw_volume.rs names {word}");
     }
     assert!(text.contains("submit_read") && text.contains("submit_write"));
+}
+
+/// The first block above the fixture's span of 1 GiB, in the scripted volume's blocks of 512 bytes: the block
+/// the held read reads, one block long.
+const HELD: (bool, u64, u32) = (false, GIB / 512, 1);
+/// The arm that holds a read and writes as the default run does.
+const HOLDS: Arm = Arm {
+    held_read: true,
+    reads_only: false,
+};
+/// The arm that writes nothing and holds no read.
+const READS: Arm = Arm {
+    held_read: false,
+    reads_only: true,
+};
+
+/// The driver's submits as lines of `write lba count`, the text a digest of a run's commands is taken of.
+fn commands(submits: &[(bool, u64, u32)]) -> String {
+    let line = |(write, lba, count): &(bool, u64, u32)| format!("{write} {lba} {count}\n");
+    submits.iter().map(line).collect()
+}
+
+/// The default run, which sets neither value of an arm, over the scripted volume on the stepped clock, at a
+/// transfer that takes the large object whole and at half of it. Its samples text is pinned whole, the header
+/// and every line of the five parts, and so is every command the driver took, in order, each by its SHA-256
+/// beside its count of lines. A change that moves one stamp of a row, one member of the header or one command
+/// of the default run fails here.
+#[test]
+fn the_default_run_s_samples_text_and_commands_are_pinned_whole() {
+    for (transfer, counts, text_sha256, commands_sha256) in [
+        (
+            256u32 << 10,
+            (1685, 5770),
+            "2154da87374f85a43847ab58a663ac2db292cc5f995724a96fe0097bebcd7a84",
+            "4757f5cdb01635468cac509b579c92bdc248310deabbc8ee01227a0f1b939c80",
+        ),
+        (
+            128 << 10,
+            (1685, 10_493),
+            "8008508974067fef9ca73cd46a664faa478cefd54e9d81501c147c676004098a",
+            "5ec3af1e0e752038329267b7e825affe28ffc554b71bd479ae103c993df78cd5",
+        ),
+    ] {
+        let (text, submits) = arm_run("pinned", transfer, Arm::default());
+        assert_eq!(
+            (text.lines().count(), submits.len()),
+            counts,
+            "transfer {transfer}"
+        );
+        assert_eq!(sha256(&text), text_sha256, "the text at {transfer}");
+        assert_eq!(
+            sha256(&commands(&submits)),
+            commands_sha256,
+            "the commands at {transfer}"
+        );
+    }
+}
+
+/// The arm is read from the two values a run may set, each asked by its own name and no other name asked:
+/// neither set is the default run, `1` sets a member, and any other spelling of either value is refused by the
+/// value's name, the held read's first, so no run takes an arm by a value its caller wrote otherwise. The
+/// default run adds no byte to the header's `facts`; a held read adds the byte its block starts at, the span's
+/// end, and a run that writes nothing `reads_only`, in that order.
+#[test]
+fn the_arm_is_read_from_values_that_are_unset_or_one_and_adds_its_facts() {
+    use std::ffi::OsString;
+    let read = |held: Option<&str>, reads: Option<&str>| {
+        Arm::read(|name| match name {
+            "KESTRIKE_RAW_HELD_READ" => held.map(OsString::from),
+            "KESTRIKE_RAW_READS_ONLY" => reads.map(OsString::from),
+            other => panic!("the arm asks for {other}"),
+        })
+    };
+    let one = Some("1");
+    assert_eq!(read(None, None), Ok(Arm::default()));
+    assert!(!Arm::default().held_read && !Arm::default().reads_only);
+    assert_eq!(read(one, None), Ok(HOLDS));
+    assert_eq!(read(None, one), Ok(READS));
+    let both = Arm {
+        held_read: true,
+        reads_only: true,
+    };
+    assert_eq!(read(one, one), Ok(both));
+    let held = "KESTRIKE_RAW_HELD_READ is set to another value than 1";
+    let reads = "KESTRIKE_RAW_READS_ONLY is set to another value than 1";
+    for other in ["", "0", "01", "1 ", " 1", "11", "true", "yes"] {
+        let other = Some(other);
+        assert_eq!(read(other, None).unwrap_err(), held, "{other:?}");
+        assert_eq!(read(other, one).unwrap_err(), held, "{other:?}");
+        assert_eq!(read(None, other).unwrap_err(), reads, "{other:?}");
+        assert_eq!(read(one, other).unwrap_err(), reads, "{other:?}");
+        assert_eq!(read(other, other).unwrap_err(), held, "{other:?}");
+    }
+    assert_eq!(Arm::default().facts(GIB), "");
+    assert_eq!(HOLDS.facts(GIB), r#","held_read_offset_bytes":1073741824"#);
+    assert_eq!(READS.facts(GIB), r#","reads_only":true"#);
+    assert_eq!(
+        both.facts(2 * GIB),
+        r#","held_read_offset_bytes":2147483648,"reads_only":true"#
+    );
+}
+
+/// HELD, turn by turn. The held read is one read of one block at the span's end, submitted ahead of the clock's
+/// read for the part's begin. The first turn's pick returns nothing; the second returns the read, which is
+/// submitted again on that turn, ahead of the next turn's first clock read; the third turn starts the part's
+/// one row and its pick returns nothing; the fourth pick returns the read and the row together, and the read
+/// is submitted once more. The part's end is read with the read outstanding, and the call returns behind the
+/// pick of its last completion. The read opens no row: the storage holds the tape's one row, and the three
+/// held reads are counted apart.
+#[test]
+fn a_held_read_is_submitted_ahead_of_the_part_and_again_on_the_turn_that_picked_it() {
+    let (arena, mut disk) = scripted("held-turns", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    rig.held = Some(Held::default());
+    SCRIPT.with_borrow_mut(|script| script.finished.extend([0, 1, 0]));
+    let base = SCRIPT.with_borrow(|script| (script.submits.len(), script.origins.len()));
+    let seen = RefCell::new(Vec::new());
+    let span = rig.open(4, &[row(3000, 3, 0)], &witnessed(&seen));
+    assert_eq!(span, (1000, 9000));
+    // What stood at each read of the clock: the commands submitted and the completions run since the part's
+    // first read.
+    let stood: Vec<_> = seen
+        .borrow()
+        .iter()
+        .map(|(submits, callbacks)| (submits - base.0, callbacks - base.1))
+        .collect();
+    let expected = [
+        (0, 0), // the read's submit, from which the minute of patience runs
+        (1, 0), // the part's begin, with the read outstanding
+        (1, 0), // the first turn, whose pick returns nothing
+        (1, 0), // the second turn
+        (1, 1), // behind its pick, which returned the read
+        (2, 1), // the third turn: the read was submitted again on the second
+        (2, 1), // the row's start, ahead of its command
+        (3, 1), // the fourth turn
+        (3, 3), // behind its pick, which returned the read and the row
+        (4, 3), // the part's end, with the read outstanding again
+        (4, 3), // the turn behind the part's end
+        (4, 4), // behind the pick of the read's last completion
+    ];
+    assert_eq!(stood, expected);
+    let row = (false, 1_454_648, 17);
+    assert_eq!(submitted()[base.0..], [HELD, HELD, row, HELD]);
+    assert_eq!(rig.rows[..], [stamp(6000, 2000, 0, false, false)]);
+    let counted = Held {
+        flying: false,
+        heard_us: 11_000,
+        ok: 3,
+        failed: 0,
+    };
+    assert_eq!(rig.held, Some(counted));
+    assert!(idle() && rig.live == 0 && rig.free.len() == 8);
+}
+
+/// HELD: a held read that completes with another status than success is counted apart as failed and is
+/// submitted again, and the row beside it stays `ok`. The first completion the driver delivers is the first
+/// held read's, with an internal error; the three held reads behind it and the row complete with success, so
+/// the counts tell the failed read from the others.
+#[test]
+fn a_held_read_that_fails_is_counted_apart_and_fails_no_row() {
+    let (arena, mut disk) = scripted("held-failed", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    rig.held = Some(Held::default());
+    SCRIPT.with_borrow_mut(|script| script.status.push_back(0x0006u16 << 1));
+    let base = submitted().len();
+    rig.open(4, &[row(5000, 3, 0)], &stepped());
+    let row = (false, 1_454_648, 17);
+    assert_eq!(submitted()[base..], [HELD, HELD, HELD, row, HELD]);
+    assert_eq!(rig.rows[..], [stamp(7000, 1000, 0, false, false)]);
+    let counted = Held {
+        flying: false,
+        heard_us: 11_000,
+        ok: 3,
+        failed: 1,
+    };
+    assert_eq!(rig.held, Some(counted));
+    assert!(idle() && SCRIPT.with_borrow(|script| script.status.is_empty()));
+}
+
+/// HELD and SPAN: the minute of the held read's patience runs from the read's own submit. The clock reads above
+/// a minute at that submit, and the part holds no row. The first pick returns nothing and ends no case, three
+/// milliseconds behind the submit, and the next returns the read.
+#[test]
+fn the_minute_of_a_held_read_runs_from_its_submit() {
+    let (arena, mut disk) = scripted("held-late", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    rig.held = Some(Held::default());
+    SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
+    let late = stepped();
+    let span = rig.open(4, &[], &|| 61_000_000 + late());
+    assert_eq!(span, (61_001_000, 61_002_000));
+    let counted = Held {
+        flying: false,
+        heard_us: 61_005_000,
+        ok: 1,
+        failed: 0,
+    };
+    assert_eq!(rig.held, Some(counted));
+}
+
+/// HELD and SPAN: the minute of patience holds for the held read as for a row's command. The part holds no
+/// row, so the read alone is outstanding, and no pick of 61,000 turns returns its completion.
+#[test]
+#[should_panic(expected = "a minute passed with a command outstanding and no completion")]
+fn a_held_read_that_does_not_complete_ends_the_case_behind_a_minute() {
+    let (arena, mut disk) = scripted("held-patience", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    rig.held = Some(Held::default());
+    SCRIPT.with_borrow_mut(|script| script.finished.extend(std::iter::repeat_n(0, 61_000)));
+    rig.open(4, &[], &stepped());
+}
+
+/// HELD and SPAN: a held read that completes turn after turn does not cover a row's command that does not.
+/// The clock reads a second further at each read. The first pick returns the held read alone, and behind it
+/// the row's command leaves the scripted queue for good; every later pick returns the held read, which is
+/// submitted again, and the case ends a minute behind the row's start.
+#[test]
+#[should_panic(expected = "a minute passed with a command outstanding and no completion")]
+fn a_row_that_does_not_complete_ends_the_case_while_the_held_read_completes() {
+    let (arena, mut disk) = scripted("held-stuck-row", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    rig.held = Some(Held::default());
+    SCRIPT.with_borrow_mut(|script| script.finished.push_back(1));
+    let reads = Cell::new(0u64);
+    // Read 0 is the held read's submit, 1 the part's begin, 2 the first turn and 3 the row's start. Read 4
+    // stands behind the first pick, with the row's command the one command the scripted queue holds.
+    let clock = || {
+        let read = reads.replace(reads.get() + 1);
+        if read == 4 {
+            let row = SCRIPT.with_borrow_mut(|script| script.queued.pop_front());
+            assert!(
+                row.is_some() && idle(),
+                "the row's command alone was queued"
+            );
+        }
+        assert!(
+            read < 100,
+            "the case goes on a minute and a half behind the row's start"
+        );
+        read * 1_000_000
+    };
+    rig.open(4, &[row(0, 3, 0)], &clock);
+}
+
+/// `text` without its line `at`, counted from 0, and that line.
+fn without_line(text: &str, at: usize) -> (String, &str) {
+    let kept = text.lines().enumerate().filter(|(index, _)| *index != at);
+    let kept: String = kept.map(|(_, line)| format!("{line}\n")).collect();
+    (kept, text.lines().nth(at).unwrap())
+}
+
+/// HELD over a whole run. The header's `facts` name the held read by the byte its block starts at, the span's
+/// end, between the commands of the longest object and the plan's digest, and are the default run's beside
+/// that. The line of the held read's counts stands behind the open part's closing line and counts every held
+/// read the driver took. The five parts stand as in the default run, and the open part's rows carry the
+/// default run's operations and classes. With the held reads taken out, the commands of the run are the
+/// default run's, command for command, and every held read lies between the prefill and the first rate part.
+#[test]
+fn a_run_that_holds_a_read_names_it_in_the_facts_and_counts_it_behind_the_open_part() {
+    let (text, submits) = arm_run("held-run", 256 << 10, HOLDS);
+    let default = header(256 << 10, 1, LONGER_PLAN_SHA256, TAPE_SHA256);
+    let large = r#""large_commands":1,"#;
+    let named = format!("{large}\"held_read_offset_bytes\":{GIB},");
+    assert_eq!(
+        text.lines().next(),
+        Some(default.replace(large, &named).as_str())
+    );
+    // The header, the open part's opening line, its eight rows and its closing line stand ahead of the line.
+    let (text, counted) = without_line(&text, 11);
+    let held = submits.iter().filter(|submit| **submit == HELD).count();
+    assert!(
+        held > 400,
+        "a held read for each turn of the open part: {held}"
+    );
+    assert_eq!(
+        counted,
+        format!("{{\"held_read\":{{\"ok\":{held},\"error\":0}}}}")
+    );
+    let read = parts(&text);
+    let named: Vec<_> = read
+        .iter()
+        .map(|part| (part.name.as_str(), part.depth))
+        .collect();
+    let order = [
+        ("open", 0),
+        ("read-1", 1),
+        ("read", 2),
+        ("write-1", 1),
+        ("write", 2),
+    ];
+    assert_eq!(named, order);
+    let open: Vec<_> = read[0]
+        .rows
+        .iter()
+        .map(|row| (row.3.as_str(), row.4))
+        .collect();
+    let taped = [
+        "read", "write", "read", "write", "read", "read", "read", "read",
+    ];
+    assert_eq!(
+        open,
+        taped
+            .into_iter()
+            .zip([1, 3, 1, 0, 0, 0, 2, 1])
+            .collect::<Vec<_>>()
+    );
+    let stream: Vec<_> = submits
+        .iter()
+        .copied()
+        .filter(|submit| *submit != HELD)
+        .collect();
+    assert_eq!(
+        sha256(&commands(&stream)),
+        "4757f5cdb01635468cac509b579c92bdc248310deabbc8ee01227a0f1b939c80",
+        "beside the held reads the run submits the default run's commands"
+    );
+    // The prefill is 4,096 writes of 256 KiB, and the open part eight commands.
+    let (first, last) = (
+        submits.iter().position(|submit| *submit == HELD).unwrap(),
+        submits.iter().rposition(|submit| *submit == HELD).unwrap(),
+    );
+    assert_eq!(
+        (first, last + 1),
+        (4096, 4096 + 8 + held),
+        "no rate part holds the read"
+    );
+}
+
+/// READS-ONLY over a whole run, alone and beside a held read. The run submits no write: no prefill, no write
+/// of the open part and no write part. Its commands are the default run's reads, command for command, with
+/// the held reads between them in the arm that holds one. The header's `facts` state `reads_only` ahead of the
+/// plan's digest, behind the held read's byte where the run holds one. The file holds the parts `open`,
+/// `read-1` and `read` alone, and its open part the tape's six rows of a key of the population, each intended
+/// at its tape row's offset.
+#[test]
+fn a_run_that_writes_nothing_submits_the_default_run_s_reads_alone() {
+    let (_, default) = arm_run("default-reads", 256 << 10, Arm::default());
+    let reads: Vec<_> = default.into_iter().filter(|submit| !submit.0).collect();
+    let both = Arm {
+        held_read: true,
+        reads_only: true,
+    };
+    for (case, arm, facts) in [
+        ("reads-only", READS, r#""reads_only":true,"#.to_owned()),
+        (
+            "reads-only-held",
+            both,
+            format!("\"held_read_offset_bytes\":{GIB},\"reads_only\":true,"),
+        ),
+    ] {
+        let (text, submits) = arm_run(case, 256 << 10, arm);
+        assert!(submits.iter().all(|submit| !submit.0), "{arm:?} writes");
+        let stream: Vec<_> = submits
+            .iter()
+            .copied()
+            .filter(|submit| *submit != HELD)
+            .collect();
+        assert_eq!(stream, reads, "{arm:?}");
+        assert_eq!(submits.len() > stream.len(), arm.held_read, "{arm:?}");
+        let default = header(256 << 10, 1, LONGER_PLAN_SHA256, TAPE_SHA256);
+        let large = r#""large_commands":1,"#;
+        let stated = default.replace(large, &format!("{large}{facts}"));
+        assert_eq!(text.lines().next(), Some(stated.as_str()), "{arm:?}");
+        // The header, the open part's opening line, its six rows and its closing line stand ahead of the
+        // line of a held read's counts.
+        let text = match arm.held_read {
+            true => {
+                let (text, counted) = without_line(&text, 9);
+                let held = submits.len() - stream.len();
+                assert_eq!(
+                    counted,
+                    format!("{{\"held_read\":{{\"ok\":{held},\"error\":0}}}}")
+                );
+                text
+            }
+            false => text,
+        };
+        let read = parts(&text);
+        let named: Vec<_> = read
+            .iter()
+            .map(|part| (part.name.as_str(), part.depth))
+            .collect();
+        assert_eq!(named, [("open", 0), ("read-1", 1), ("read", 2)], "{arm:?}");
+        let open = &read[0];
+        let rows: Vec<_> = open
+            .rows
+            .iter()
+            .map(|row| (row.0 - open.begin_us, row.3.as_str(), row.4, row.5.as_str()))
+            .collect();
+        let taped = [
+            (0, "read", 1, "ok"),
+            (250_000, "read", 1, "ok"),
+            (500_000, "read", 0, "ok"),
+            (625_000, "read", 0, "ok"),
+            (750_000, "read", 2, "ok"),
+            (875_000, "read", 1, "ok"),
+        ];
+        assert_eq!(rows, taped, "{arm:?}");
+        assert!(
+            read[1..].iter().all(|part| part.rows.len() > 100),
+            "{arm:?}"
+        );
+        let closed = format!("{{\"part\":\"read\",\"end_us\":{}}}\n", read[2].end_us);
+        assert!(text.ends_with(&closed), "{arm:?}");
+    }
+}
+
+/// The refusals of an arm stand ahead of the run's first command and of the header. READS-ONLY: a tape whose
+/// open section still holds a row of a key at or above the population, a write, is refused, so the run writes
+/// nothing whatever tape it is handed: the fixture's tape, and one whose one open row holds the key that
+/// equals the population. HELD: at a transfer of 32 KiB the large object takes eight commands, the whole queue
+/// of eight, which the default run of a plan of concurrency 1 takes; beside the held read that object would
+/// find no room, and the run is refused. Behind the attach the same plan is refused ahead of the samples
+/// file's creation, with no entry made at its path.
+#[test]
+fn an_arm_s_refusals_stand_ahead_of_the_first_command() {
+    let (arena, mut disk) = scripted("arm-refused", 32 << 10);
+    let single = Plan {
+        concurrency: 1,
+        ..plan()
+    };
+    let shape = Shape::of(&single, &tape(), disk.geometry()).unwrap();
+    assert_eq!((shape.large_commands, disk.geometry().queue_depth), (8, 8));
+    let base = submitted().len();
+    let mut refused = |tape: &Tape, arm: Arm| {
+        let mut out = Vec::new();
+        let scripted = (&mut disk, &arena);
+        let ended = ran_arm(
+            scripted,
+            (&single, tape, arm),
+            300_000,
+            &stepped(),
+            &mut out,
+        );
+        assert!(
+            out.is_empty() && submitted().len() == base && idle(),
+            "{arm:?}"
+        );
+        ended.unwrap_err()
+    };
+    let written = "the tape's open section holds a row of a key at or above the population, a write, and the run writes nothing";
+    assert_eq!(refused(&tape(), READS), written);
+    let edge = Tape {
+        open: vec![row(0, single.population_objects, 3)],
+        ..tape()
+    };
+    assert_eq!(refused(&edge, READS), written);
+    let unheld =
+        "the driver holds 8 commands, and the longest object's 8 leave none for the held read";
+    assert_eq!(refused(&tape(), HOLDS), unheld);
+    let reads = tape().without_writes(single.population_objects);
+    let both = Arm {
+        held_read: true,
+        reads_only: true,
+    };
+    assert_eq!(refused(&reads, both), unheld);
+    let durable_facts = identified(&disk, false);
+    disk.set_facts(durable_facts);
+    let dir = scratch("raw-volume-arm-refused");
+    let samples = dir.join("volume.samples");
+    let rows = reserved(8).unwrap();
+    let inputs = (&single, &reads, COMMIT, both);
+    // SAFETY: the scripted driver holds no command, as the refusals above asserted, and reaches no command's
+    // memory behind its submit call, so the call needs no abort on an unwind.
+    let ended = unsafe { timed(&mut disk, &arena, inputs, rows, &samples, &stepped()) };
+    assert_eq!(ended.unwrap_err(), unheld);
+    let absent = samples.symlink_metadata().map_err(|error| error.kind());
+    assert_eq!(absent.err(), Some(std::io::ErrorKind::NotFound));
+    assert!(submitted().len() == base && idle());
+    cleared(&[], &[&dir]).unwrap();
+}
+
+/// What the case does behind its attach, in a run of both arms on a queue of two commands: the held read
+/// takes one entry and each row, of one command, the other, so an object that leaves the read one entry is
+/// taken. The run submits the held read and no write, and its file holds the arm's `facts`, the line of the
+/// held reads behind the open part, and the parts `open`, `read-1` and `read`.
+#[test]
+fn a_run_of_both_arms_behind_the_attach_holds_the_read_and_writes_nothing() {
+    let (arena, mut disk) = scripted_queued("arm-timed", 256 << 10, VOLUME / 512, 2);
+    let durable_facts = identified(&disk, false);
+    disk.set_facts(durable_facts);
+    let single = Plan {
+        concurrency: 1,
+        ..plan()
+    };
+    let reads = tape().without_writes(single.population_objects);
+    let both = Arm {
+        held_read: true,
+        reads_only: true,
+    };
+    let dir = scratch("raw-volume-arm-timed");
+    let samples = dir.join("volume.samples");
+    let rows = reserved(part_rows(reads.open.len(), single.saturation_s, 2)).unwrap();
+    let (base, inputs) = (submitted().len(), (&single, &reads, COMMIT, both));
+    // SAFETY: the scripted driver holds no command at the call and reaches no command's memory behind its
+    // submit call, so the call needs no abort on an unwind.
+    let ended = unsafe { timed(&mut disk, &arena, inputs, rows, &samples, &stepped()) };
+    assert_eq!(ended, Ok(()));
+    let submits = &submitted()[base..];
+    assert!(submits.iter().all(|submit| !submit.0) && submits.contains(&HELD) && idle());
+    let text = std::fs::read_to_string(&samples).unwrap();
+    let facts =
+        format!("\"large_commands\":1,\"held_read_offset_bytes\":{GIB},\"reads_only\":true,");
+    assert!(text.lines().next().unwrap().contains(&facts), "{text}");
+    let (text, counted) = without_line(&text, 9);
+    let held = submits.iter().filter(|submit| **submit == HELD).count();
+    assert_eq!(
+        counted,
+        format!("{{\"held_read\":{{\"ok\":{held},\"error\":0}}}}")
+    );
+    let named: Vec<_> = parts(&text)
+        .iter()
+        .map(|part| (part.name.clone(), part.rows.len() > 6))
+        .collect();
+    let named: Vec<_> = named
+        .iter()
+        .map(|(name, rows)| (name.as_str(), *rows))
+        .collect();
+    assert_eq!(named, [("open", false), ("read-1", true), ("read", true)]);
+    cleared(&[&samples], &[&dir]).unwrap();
+}
+
+/// READS-ONLY ahead of the attach: for the arm that writes nothing the case cuts the tape to the open
+/// section's reads, the six rows of a key below the population of four, in the tape's order and with their
+/// offsets, and leaves the two other sections and the digest of the whole tape as they were read. The arm that
+/// holds a read takes the tape whole, as the default run does.
+#[test]
+fn a_run_that_writes_nothing_takes_the_open_section_s_reads_alone() {
+    let texts = (|| Ok(PLAN_TEXT.to_owned()), || Ok(TAPE_TEXT.to_owned()));
+    let (read, cut, depth, storage) = admitted(texts.0, texts.1, COMMIT, READS).unwrap();
+    assert_eq!((read, depth, storage.capacity()), (plan(), 64, 300_000));
+    let kept = [
+        row(0, 2, 1),
+        row(250_000, 2, 1),
+        row(500_000, 3, 0),
+        row(625_000, 3, 0),
+        row(750_000, 0, 2),
+        row(875_000, 1, 1),
+    ];
+    assert_eq!(cut.open, kept);
+    let whole = tape();
+    assert_eq!(whole.open.len(), 8);
+    assert_eq!(
+        (&cut.load, &cut.saturation, &cut.members, &cut.sha256),
+        (
+            &whole.load,
+            &whole.saturation,
+            &whole.members,
+            &whole.sha256
+        )
+    );
+    assert_eq!(cut, whole.without_writes(4));
+    let (_, held, ..) = admitted(texts.0, texts.1, COMMIT, HOLDS).unwrap();
+    assert_eq!(held, tape());
+}
+
+/// The sentence by which [`Rig::command`] refuses the command of one block at `at` under the row `row`, with no
+/// submit recorded and no queue entry taken.
+fn refused_command(rig: &mut Rig<'_, '_, ScriptedDisk>, row: u64, write: bool, at: u64) -> String {
+    let (base, free) = (submitted().len(), rig.free.len());
+    // SAFETY: the method refuses the command ahead of its entry's take and of the driver, as its `# Panics`
+    // section states, so nothing is submitted and nothing rests on the command's row or range.
+    let command = std::panic::AssertUnwindSafe(|| unsafe { rig.command(row, write, at, 512) });
+    let ended = std::panic::catch_unwind(command).unwrap_err();
+    assert_eq!((submitted().len(), rig.free.len()), (base, free));
+    *ended.downcast::<String>().unwrap()
+}
+
+/// EXTENT at the command: the rig holds each write to the shape's span once more where the command takes its
+/// queue entry, whatever its caller checked of the range. The scripted volume holds eight blocks above the
+/// plan's span, so the device itself would take a write of the held read's block. A write of that block and a
+/// write whose end passes the last byte a start counts each end the case with no command submitted.
+#[test]
+fn a_write_command_that_ends_behind_the_span_is_refused_ahead_of_the_driver() {
+    let (arena, mut disk) = scripted("command-extent", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    for at in [GIB, u64::MAX - 511] {
+        let behind = format!("a write at {at} ends behind the span of {GIB} bytes");
+        assert_eq!(refused_command(&mut rig, 0, true, at), behind);
+    }
+}
+
+/// The token at the command: a command's row is a row of the storage or the storage's bound, which a
+/// completion's token reads back as the held read's. A command of a row above that bound ends the case with no
+/// command submitted: its token would read back as no row of the rig, or wrap.
+#[test]
+fn a_command_of_a_row_above_the_storage_s_bound_is_refused_ahead_of_the_driver() {
+    let (arena, mut disk) = scripted("command-row", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    for row in [9, u64::MAX] {
+        let above = format!("a command's row {row} lies above the storage's 8");
+        assert_eq!(refused_command(&mut rig, row, false, 0), above);
+    }
+}
+
+/// HELD: the held read counts for no row, so a part's begin asks every queue entry free beside the rows' count.
+/// The held read is submitted and a rate part is entered with the read outstanding.
+#[test]
+#[should_panic(expected = "a part begins while the held read is outstanding")]
+fn a_part_that_begins_with_the_held_read_outstanding_ends_the_case() {
+    let (arena, mut disk) = scripted("held-begun", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    rig.held = Some(Held::default());
+    rig.hold();
+    rig.closed(&tape().saturation, false, 1, 1_000_000, &stepped());
+}
+
+/// HELD: the rig holds one read at a time. A second submit beside the first, which no pick returned, ends the
+/// case.
+#[test]
+#[should_panic(expected = "a held read is submitted beside another")]
+fn a_held_read_submitted_beside_one_outstanding_ends_the_case() {
+    let (arena, mut disk) = scripted("held-twice", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    rig.held = Some(Held::default());
+    rig.hold();
+    rig.hold();
+}
+
+/// READS-ONLY ahead of the attach: the cut drops no row the shape would refuse the tape for. The fixture's one
+/// open row of class 3 is the write of key 4, which the cut drops, so under a plan of three classes the shape
+/// would see no row of that class. The arm that writes nothing is refused ahead of the cut, in the shape's
+/// sentence; the default run admits the same texts whole and is refused by the shape.
+#[test]
+fn a_run_that_writes_nothing_is_refused_a_tape_row_of_no_class_of_the_plan() {
+    let three = PLAN_TEXT
+        .replace(" 8076\n", "\n")
+        .replace(" 48 0\n", " 48\n");
+    let texts = (|| Ok(three.clone()), || Ok(TAPE_TEXT.to_owned()));
+    let unclassed = "the tape holds an empty section or a row of no class of the plan";
+    let refused = admitted(texts.0, texts.1, COMMIT, READS).map(drop);
+    assert_eq!(refused.unwrap_err(), unclassed);
+    let (plan, whole, ..) = admitted(texts.0, texts.1, COMMIT, Arm::default()).unwrap();
+    assert_eq!((plan.object_bytes.len(), whole.open.len()), (3, 8));
+    let shape = Shape::of(&plan, &whole, geometry(256 << 10, 8));
+    assert_eq!(shape.unwrap_err(), unclassed);
+    let cut = whole.without_writes(plan.population_objects);
+    assert!(Shape::of(&plan, &cut, geometry(256 << 10, 8)).is_ok());
 }
