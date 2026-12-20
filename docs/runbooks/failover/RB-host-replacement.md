@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -448,13 +448,18 @@ For the shard of each role, the named host:
    clock that was set back: the later of two runs can then read the earlier run's difference, or a lower one. The
    check shows the run that published both documents and nothing later, so the read of the list right before
    the edit repeats it. The check also asks that the run that published the two documents still runs. Ahead of
-   the first document's read record the unit's `InvocationID`
-   (`systemctl show -p InvocationID kestrike-reconciler` on `{reconciler_host}`), as this item's hold records
-   it at its first document. Behind the later document read the `InvocationID` again with the unit's state
-   (`systemctl is-active kestrike-reconciler` on `{reconciler_host}`). The two documents count only while the
-   unit reads `active` and its `InvocationID` equals the one recorded at the first document: one invocation of
+   the first document's read, and again behind the later document's, take the unit's state, its invocation and
+   the start of its process together, in one reply
+   (`systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp kestrike-reconciler` on
+   `{reconciler_host}`), as this item's hold takes it at its first document: a call for the `InvocationID` and
+   a second call for the state would pass a restart that falls between the two. A reply that lacks one of the
+   three values, or gives one of them empty, is an incomplete reading: no document counts on it, and the check
+   is taken again. The two documents count only while both replies read `active` under one `InvocationID`: one
+   invocation of
    the unit then ran from ahead of the first document's read to behind the later one's, so it published the
-   later document and it runs at the second read. An `InvocationID` that differs reads as a restart: the
+   later document and it runs at the second read. What this item reads from the documents' own times, the
+   difference that tells a run and a run's start and age, counts only for such an invocation, the same one and
+   active in both replies. An `InvocationID` that differs reads as a restart: the
    documents can be the earlier run's, and the new run owes its restart read, so take the check again on two
    documents of the new run. A unit in any other state than `active` is stopping, stopped or waiting for its
    restart, and a stopped unit keeps the `InvocationID` of its last run: the documents count for nothing, and
@@ -481,16 +486,18 @@ For the shard of each role, the named host:
    count again: the new loop's restart read dates each debt it starts to the loop's first survey
    (`ZoneLoop::recall` in `failover/zone_loop/plan.rs`), the `started_us` of its documents, so such a debt can
    charge its host until `debt_max_us` behind that time, past the end of a hold counted from its beginning
-   alone. At the hold's first document record the unit's `InvocationID`
-   (`systemctl show -p InvocationID kestrike-reconciler` on `{reconciler_host}`). The hold's deadline is
+   alone. At the hold's first document take the unit's reply, the one call of this item's check that the run
+   still runs, and record its `InvocationID`. The hold's deadline is
    `debt_max_us` above that document's `observed_us`, and it stands unless a restart behind the hold's beginning
    is shown. Two things show a restart: the unit's `InvocationID` reads another value than the recorded one, or
    the run age `observed_us - started_us` at the closing documents is shorter than the time since the hold began
-   on the operator's own clock. An `InvocationID` that reads as recorded shows one run from the first document
+   on the operator's own clock. An `InvocationID` that reads as recorded, in a whole reply that reads `active`,
+   shows one run from the first document
    on, whatever a clock reads, and a changed difference `observed_at_us - observed_us` alone shows no restart.
    The hold has run once two documents of one run, told as this item states, each read a run age of at least
-   `debt_max_us` and, unless a restart is shown, an `observed_us` at or above the deadline while the
-   `InvocationID` reads as recorded. Where neither one run nor a restart is shown, begin the hold again at a
+   `debt_max_us` and, unless a restart is shown, an `observed_us` at or above the deadline while a reply taken
+   behind them reads `active` under the `InvocationID` recorded. Where neither one run nor a restart is shown,
+   as on an incomplete reply or a unit that does not read `active`, begin the hold again at a
    fresh document that omits the shard. Read the hold's end from these tick times and not from the
    time of the read: a document read behind the deadline can be of a tick that began ahead of it, and that tick
    shows nothing of the hold's end. A host with room for one
