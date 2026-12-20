@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 43 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -55,7 +55,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   report. That entry raises the blocker only where it is a device hold (`device_hold`): it reads `entries.phase` held
   and is not a recorded holder's entry, which raises `RecordedHolderHold` in its place, not one of an `unheld` or
   `unverified` withdrawal or of a recovery check `unheld`, which raises none, and not the diagnostic entry of an
-  unknown bump, which reads `RestartHeld` while its host reads live. For every other host the planner reads any entry
+  unknown bump, which reads `RestartHeld` while its host reads live, nor an entry that reads `entries.metadata`
+  `collided` or `metadata-failed` with no `entries.load_refusal`, the final entry of a bring-up held on such a load,
+  which raises none. For every other host the planner reads any entry
   of the host's last accepted report for the shard and active volume that is a device hold, at whatever tenure: the
   `host` of a row in state `Enrolling` (`enroll`), and on a row in state `NoCandidate` a host with a live attach in
   the active volume's record (DEVICE-HOLD-GUARD) or every candidate left to the shard (`choose`). Another host's hold
@@ -224,7 +226,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   below. Any other check outside the
   nine above, such as `bump` with a store label or `coverage`, names no device step: the planner prints this blocker
   for every held entry but a recorded holder's, one of an `unheld` or `unverified` withdrawal, one whose recovery
-  check reads `unheld` and the diagnostic entry of an unknown bump (`device_hold` in `failover/zone_loop/plan.rs`).
+  check reads `unheld` and the diagnostic entry of an unknown bump, and one that reads `entries.metadata` `collided`
+  or `metadata-failed` with no `entries.load_refusal`, the final entry of a bring-up held on such a load
+  (`device_hold` in `failover/zone_loop/plan.rs`).
   Route it by [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check) and leave this section. An entry
   that reads `entries.phase` held with no `entries.recovery.check` held after the restart's or the acquisition's
   checks passed, when the bring-up ended short of `Live` (`short_of_live` in `host/serve.rs`), so no device step is
@@ -242,7 +246,9 @@ the device acceptance record, so no hold stands on that record's refusal.
 - **Deviation:** the blocker's hold is on a host other than the owner. The owner's entry can raise a device hold
   only in phase held; whether it reads held, withdrawn or parked, follow the Action's route for that phase.
   The blocker stops the shard's standby enrollment
-  while another attached host holds and the owner's entry is absent, is a device hold itself, or does not serve with
+  while another attached host holds and the owner's entry is absent, is a device hold itself, reads `entries.phase`
+  held with `entries.metadata` `collided` or `metadata-failed` and no `entries.load_refusal`, the final entry of a
+  bring-up held on such a load, or does not serve with
   `entries.phase` null, starting or recovering (DEVICE-HOLD-GUARD), withholds the steps of a slot host that holds
   (DEVICE-HOLD), or reads that every remaining candidate holds (`choose`), each in `failover/zone_loop/plan.rs`.
   The Action's routes, the Expected invariant and step D2 describe a held owner and do not apply to that host.
