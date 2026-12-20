@@ -2501,10 +2501,12 @@ fn an_unreadable_identifier_between_the_two_clean_listings_restarts_the_release_
             .listings
             .insert(volume(1), scripted);
     };
-    let cases: [(&str, &dyn Fn(&mut Cell)); 3] =
-        [("malformed", &malformed), ("empty", &empty), ("own", &own)];
-    for (name, unread) in cases {
-        let (cell, answered, released) = released_behind(unread);
+    let runs = [
+        ("malformed", released_behind(malformed)),
+        ("empty", released_behind(empty)),
+        ("own", released_behind(own)),
+    ];
+    for (name, (cell, answered, released)) in runs {
         assert!(
             released >= answered + 10 * S + settle,
             "{name}: released {released}, the unread answer at {answered}"
@@ -2591,9 +2593,11 @@ fn an_unlisted_answer_between_the_two_clean_listings_restarts_the_release_pair()
     let own = |cell: &mut Cell| {
         cell.fixture.world.faults.unlisted.insert(volume(1));
     };
-    let cases: [(&str, &dyn Fn(&mut Cell)); 2] = [("survey", &survey), ("own", &own)];
-    for (name, unread) in cases {
-        let (cell, answered, released) = released_behind(unread);
+    let runs = [
+        ("survey", released_behind(survey)),
+        ("own", released_behind(own)),
+    ];
+    for (name, (cell, answered, released)) in runs {
         assert!(
             released >= answered + 10 * S + settle,
             "{name}: released {released}, the unread answer at {answered}"
