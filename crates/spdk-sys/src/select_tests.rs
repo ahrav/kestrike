@@ -220,12 +220,17 @@ fn bindings_only_lines(script: &Path, record: &str) -> Vec<String> {
 /// A bindings-only build of an ASan record hands cargo the sanitizer's cfg
 /// and probe flag, as that record's own build does, and a build of a record
 /// with no sanitizer hands it neither. Each links the one library that does
-/// not exist and searches no install.
+/// not exist and searches no install, so it hands the library the commit's
+/// patch set and no install's.
 #[test]
 fn a_bindings_only_build_emits_the_sanitizer_cfg_of_an_asan_record_alone() {
     const CFG: &str = "cargo::rustc-cfg=spdk_sys_asan";
     const PROBE: &str = "cargo::rustc-env=SPDK_SYS_PROBE_FLAGS=--target=x86_64-unknown-linux-gnu";
     const LIBRARY: &str = "cargo::rustc-link-lib=static=spdk_sys_bindings_only";
+    let committed = std::format!(
+        "cargo::rustc-env=SPDK_SYS_COMMIT_PATCHES={}",
+        crate::COMMIT_PATCHES
+    );
     let script = build_script();
     let holds = |lines: &[String], line: &str| lines.iter().any(|held| held == line);
     for (record, sanitizer) in [
@@ -246,6 +251,11 @@ fn a_bindings_only_build_emits_the_sanitizer_cfg_of_an_asan_record_alone() {
             .filter(|line| line.starts_with("cargo::rustc-link-"))
             .collect();
         assert_eq!(linked, [LIBRARY], "{record}");
+        let patches = "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=";
+        assert!(
+            holds(&lines, patches) && holds(&lines, &committed),
+            "{lines:?}"
+        );
     }
 }
 
@@ -690,24 +700,24 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
     }
 }
 
-/// The library's `INSTALL_PATCHES` is the digest the linked install gives: what
-/// [`install_patches`] reads under the prefix that the install's libdpdk metadata prints, asked
-/// as the build script asks it, a digest or none. A build script that read the record under the
-/// install's library directory or its include root, or kept no digest, fails here on an install
-/// that holds a build record.
+/// The library's `INSTALL_PATCHES` is the digest of the build record of the install the build
+/// links, and no other digest. Over a copy of the host's install whose record states a digest
+/// that is no patch set of this tree, the build script's lines, as Cargo keeps them beside its
+/// output directory, hold that digest under `SPDK_SYS_INSTALL_PATCHES`. A build script that
+/// handed the commit's digest there, read the record under the install's library directory or
+/// its include root, or kept no digest, fails here on every install.
+#[cfg(not(spdk_sys_asan))]
 #[test]
-fn the_library_holds_the_patch_set_the_linked_install_gives() {
-    let modules = std::env::var_os("SPDK_PKG_CONFIG_PATH")
-        .unwrap_or_else(|| OsString::from("/usr/local/lib/pkgconfig"));
-    let printed = Command::new("pkg-config")
-        .args(["--variable=prefix", "libdpdk"])
-        .env("PKG_CONFIG_PATH", &modules)
-        .env("PKG_CONFIG_LIBDIR", &modules)
-        .output()
-        .unwrap();
-    assert!(printed.status.success(), "pkg-config names the prefix");
-    let given = install_patches(&printed.stdout);
-    assert_eq!(crate::INSTALL_PATCHES, given.as_deref());
+fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_record() {
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let warm = Warm::new("install-patches-built");
+    let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    let stated = std::format!("Source: SPDK a DPDK b\nPatches: {APPLIED}\n");
+    std::fs::write(&record, stated).unwrap();
+    let handed = std::fs::read_to_string(warm.built().out.with_file_name("output")).unwrap();
+    let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={APPLIED}");
+    assert!(handed.lines().any(|held| held == line), "{handed}");
 }
 
 /// The digest of the commit's patch set has two holders: the build script, which takes it of

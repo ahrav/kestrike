@@ -68,8 +68,9 @@ use std::process::{Child, Command, Stdio};
 mod metadata;
 #[path = "native/select.rs"]
 mod select;
-// `hex` takes the digests of the commit's patch set. The build reads no digest's form, so
-// `is_hex` is dead code here.
+// `hex` takes the digests of the commit's patch set. `is_hex` is dead code here: `native/select.rs`
+// holds the form of an install's digest by a rule of its own, since the library's cases compile
+// that file with no `sha256` module beside it.
 #[expect(dead_code)]
 #[path = "../kestrike-tools/src/measure/sha256.rs"]
 mod sha256;
@@ -256,14 +257,10 @@ fn commit_patches() -> String {
         fail(&format!("reading {}: {error}", path.display()))
     };
     let directory = Path::new(PATCHES);
-    let listed = fs::read_dir(directory).and_then(|entries| {
-        let names = entries.map(|entry| entry.map(|entry| entry.file_name()));
-        names.collect::<io::Result<Vec<_>>>()
-    });
-    let mut names: Vec<String> = listed
+    let mut names: Vec<String> = fs::read_dir(directory)
         .unwrap_or_else(|error| unread(directory, error))
-        .into_iter()
-        .filter_map(|name| name.into_string().ok())
+        .map(|entry| entry.unwrap_or_else(|error| unread(directory, error)))
+        .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| !name.starts_with('.') && name.ends_with(".patch"))
         .collect();
     names.sort_unstable();
