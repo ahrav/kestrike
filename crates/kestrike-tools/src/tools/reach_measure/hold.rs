@@ -5,7 +5,8 @@
 //! After the grant, closing the script's end of `STOP`, writing a further byte to that end, or
 //! sending SIGHUP, SIGINT or SIGTERM to the tool requests a stop. The tool blocks the three
 //! signals outside its waits. A signal that arrives between waits remains pending until `ppoll`
-//! unblocks it. A separate thread launches the command, and the tool watches `STOP` during the
+//! unblocks it, and ahead of its first status the tool takes one pending signal of the three
+//! without waiting and reads it as a stop request. A separate thread launches the command, and the tool watches `STOP` during the
 //! launch. A stop request that the tool reads before launch prevents the tool from starting the
 //! command. If the tool reads a stop request during launch handoff, it sends SIGKILL to the child
 //! in both direct and group modes, and it reaps the child if the launch returns within [`REAP`].
@@ -18,17 +19,23 @@
 //! for [`ESCALATE`] after them. With `--group`, the tool sends the stop signal and SIGCONT to the
 //! group again when the leader ends.
 //!
-//! The tool writes the status and a line feed to `STATUS` in one nonblocking write and closes
-//! `STATUS`. It then waits for the close of `STOP` and exits with the status, or with 125 if the
-//! write failed. A thread writes each diagnostic line, and the tool waits up to one second for the
-//! thread to finish.
+//! The tool writes each status and a line feed to `STATUS` in one nonblocking write. It closes
+//! `STATUS` behind the status of a stop request and behind a write that failed. Behind the status
+//! of a command that ended with no stop request it keeps `STATUS` open, and the first byte `H`,
+//! `I` or `T` on `STOP` gets a second status, 125 or 128 plus that signal's number, and then the
+//! close of `STATUS`. The tool then waits on `STOP` and exits when a read finds its end or a call
+//! of that wait fails, with the last status it wrote, or with 125 if the last write failed. A
+//! thread writes each diagnostic line with SIGXFSZ blocked, and the tool waits up to one second
+//! for the thread to finish.
 
-use std::ffi::OsString;
-use std::fs::File;
+use std::ffi::{CStr, OsStr, OsString};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -40,8 +47,9 @@ use std::time::{Duration, Instant};
 use super::{NAME, USAGE};
 use crate::process::{self, Environment, Held, INTERRUPT};
 use crate::tools::lane_supervise::{
-    READS, UNREAD, by_signal, code, live, pinned, read as state, reporting,
+    READS, UNREAD, by_signal, code, live, pinned, read as state, reporting, said,
 };
+use crate::tools::pre_push_checks::statx;
 
 /// The tool sends the child the first signal of `STOPS` that it did not inherit as ignored.
 const STOPS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGHUP, libc::SIGINT];
@@ -394,12 +402,17 @@ fn launched(
 /// reads as running here gets `UNREAD` when the SIGKILL that `settled` sends ends it.
 /// With `group == false`, `settled` also returns `UNREAD` when a SIGKILL the tool sent before
 /// `settled` began ends the child, because processes the child started may still run.
+/// With `group == true`, `settled` sends SIGKILL to the group and scans it only if the send
+/// succeeds, since a scan can miss a process that a member starts after the scan lists `/proc`.
+/// If the send fails, `settled` waits for the child's reap or the deadline, whichever comes
+/// first, and returns `UNREAD`.
 fn settled(mut child: Child, group: bool, killed: Option<Instant>, cut: u8, name: &str) -> u8 {
     let pid = child.id();
     let read = killed.is_none().then(|| state(pid));
     let early = matches!(read, Some(Ok(Held::Ended(_))));
     let mut first = killed;
-    if group && by_id(pid, true, libc::SIGKILL).is_ok() {
+    let sent = group.then(|| by_id(pid, true, libc::SIGKILL));
+    if matches!(sent, Some(Ok(()))) {
         first = first.or_else(|| Some(Instant::now()));
     }
     let forced = read.is_some() && !early && child.kill().is_ok();
@@ -414,6 +427,16 @@ fn settled(mut child: Child, group: bool, killed: Option<Instant>, cut: u8, name
         ));
         UNREAD
     };
+    if let Some(Err(error)) = sent {
+        say(&format!(
+            "reach-measure: the SIGKILL of the group of {name} ({pid}) failed: {error}; its members are unknown"
+        ));
+        let _ = reaped_within(
+            &mut child,
+            deadline.saturating_duration_since(Instant::now()),
+        );
+        return UNREAD;
+    }
     if group {
         if ended_by(pid, deadline) != Some(true) {
             return unreaped();
@@ -659,7 +682,8 @@ fn swept(pid: u32, name: &str, deadline: Instant) -> bool {
 fn emptied(pid: u32, deadline: Instant) -> Result<(), Option<io::Error>> {
     let own = std::process::id();
     loop {
-        let read = whole(Path::new(MOUNTS)).and_then(|()| live(Path::new("/proc"), own, pid));
+        let procfs = i128::from(libc::PROC_SUPER_MAGIC);
+        let read = scanned(Path::new("/proc"), procfs, own, pid);
         if matches!(read, Ok(false)) {
             return Ok(());
         }
@@ -671,66 +695,277 @@ fn emptied(pid: u32, deadline: Instant) -> Result<(), Option<io::Error>> {
     }
 }
 
-const MOUNTS: &str = "/proc/self/mountinfo";
+/// `MOUNTS` names the mount table below the root of a procfs.
+const MOUNTS: &CStr = c"self/mountinfo";
 
-/// `TABLE` bounds the bytes of the mount table that [`whole`] reads.
+/// `TABLE` is the most bytes of a mount table that [`whole`] accepts, 1 MiB.
+/// `whole` uses the extra byte to distinguish a table of exactly `TABLE` bytes from a longer one.
 const TABLE: u64 = 1 << 20;
 
-/// `whole` accepts the mount table `table` where its last entry at `/proc` is of type `proc` and
-/// every `hidepid` option of that entry is either `hidepid=0` or `hidepid=off`.
-fn whole(table: &Path) -> io::Result<()> {
-    let refused = |text: String| io::Error::new(io::ErrorKind::InvalidData, text);
-    let mut text = String::new();
-    File::open(table)?
-        .take(TABLE + 1)
-        .read_to_string(&mut text)?;
-    if text.len() > usize::try_from(TABLE).unwrap_or(usize::MAX) {
-        return Err(refused(format!(
-            "{} holds more than {TABLE} bytes",
-            table.display()
-        )));
+/// `scanned` returns [`live`]'s result for `root`. The mount ID and the mount table that
+/// [`whole`] judges come through one descriptor of `root`, so both describe the directory that
+/// the one open reached. `kind` is the filesystem type that the table must stand on.
+///
+/// # Errors
+///
+/// `scanned` propagates the errors of [`Proc::opened`], [`whole`] and `live`.
+fn scanned(root: &Path, kind: i128, own: u32, leader: u32) -> io::Result<bool> {
+    let proc = Proc::opened(root, kind)?;
+    whole(&proc, proc.mount)?;
+    live(root, own, leader)
+}
+
+/// `at` names `path` in `error` and keeps the error's kind.
+fn at(path: &Path, error: &io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+/// `filesystem` returns the type that `fstatfs` reports for the filesystem of `file`.
+fn filesystem(file: &File) -> io::Result<i128> {
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `found` is writable for one `statfs`, and the descriptor is open for the borrow
+    // of `file`.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
     }
-    let mut last = None;
-    for line in text.lines() {
-        let fields: Vec<&str> = line.split(' ').collect();
-        let at = fields.iter().skip(6).position(|field| *field == "-");
-        let entry = at.and_then(|at| {
-            Some((
-                *fields.get(4)?,
-                *fields.get(6 + at + 1)?,
-                *fields.get(6 + at + 3)?,
-            ))
-        });
-        let Some((point, kind, options)) = entry else {
-            return Err(refused(format!(
-                "{} holds a malformed entry: {line}",
-                table.display()
-            )));
+    // SAFETY: the zeroed bytes are a valid `statfs`, which a `fstatfs` that returned 0 has
+    // filled.
+    Ok(i128::from(unsafe { found.assume_init() }.f_type))
+}
+
+/// `Proc` holds one descriptor of the directory `root`, the root of a procfs. `root` names that
+/// directory in each error. `mount` is the mount ID that `statx` reports for the descriptor, and
+/// `kind` is the filesystem type that the mount table must stand on.
+struct Proc<'a> {
+    root: &'a Path,
+    directory: File,
+    mount: u64,
+    kind: i128,
+}
+
+impl<'a> Proc<'a> {
+    /// `O_NOFOLLOW` refuses a symbolic link at `root`, and `O_DIRECTORY` refuses each entry there
+    /// that is no directory.
+    ///
+    /// # Errors
+    ///
+    /// `opened` returns the error of the open with `root` named, and the errors of
+    /// [`identified`] for the answer of `statx` on the opened directory.
+    fn opened(root: &'a Path, kind: i128) -> io::Result<Self> {
+        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let opened = OpenOptions::new().read(true).custom_flags(flags).open(root);
+        let directory = opened.map_err(|error| at(root, &error))?;
+        let held = directory.as_raw_fd();
+        let found = statx(held, Some(c""), libc::AT_EMPTY_PATH, libc::STATX_MNT_ID);
+        let mount = identified(root, found)?;
+        Ok(Self {
+            root,
+            directory,
+            mount,
+            kind,
+        })
+    }
+
+    /// `named` returns the path of the mount table below `root`.
+    fn named(&self) -> PathBuf {
+        self.root.join(OsStr::from_bytes(MOUNTS.to_bytes()))
+    }
+
+    /// `table` opens [`MOUNTS`] below the held directory. With `O_NONBLOCK`, the open of a FIFO
+    /// returns while the FIFO has no writer. With `O_NOCTTY`, opening a terminal preserves the
+    /// process's controlling terminal. A file that a mount puts over the table's name stands on
+    /// another mount than the held directory, so `table` compares the two mount IDs.
+    ///
+    /// # Errors
+    ///
+    /// `table` propagates open, metadata, `statx` and `fstatfs` errors. It returns `InvalidData`
+    /// when the descriptor refers to a nonregular file, to a file on another mount than `mount`
+    /// or to a file on a filesystem of another type than `kind`. Each error names the table.
+    fn table(&self) -> io::Result<File> {
+        let name = self.named();
+        let refused = |reason: String| {
+            let text = format!("{}: {reason}", name.display());
+            io::Error::new(io::ErrorKind::InvalidData, text)
         };
-        if point == "/proc" {
-            last = Some((kind, options));
+        let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
+        // SAFETY: `openat` reads the NUL-terminated `MOUNTS` and takes the flags and the
+        // descriptor of the held directory by value. `self` keeps that descriptor open across
+        // the call.
+        let opened = unsafe { libc::openat(self.directory.as_raw_fd(), MOUNTS.as_ptr(), flags) };
+        if opened < 0 {
+            return Err(at(&name, &io::Error::last_os_error()));
+        }
+        // SAFETY: `opened` is the descriptor that `openat` just returned, and the file alone
+        // owns it.
+        let table = File::from(unsafe { OwnedFd::from_raw_fd(opened) });
+        let read = table.metadata().map_err(|error| at(&name, &error))?;
+        if !read.is_file() {
+            return Err(refused("the table is no regular file".to_owned()));
+        }
+        let held = table.as_raw_fd();
+        let found = statx(held, Some(c""), libc::AT_EMPTY_PATH, libc::STATX_MNT_ID);
+        let on = identified(&name, found)?;
+        if on != self.mount {
+            let (root, mount) = (self.root.display(), self.mount);
+            return Err(refused(format!(
+                "the table stands on the mount {on}, and {root} on the mount {mount}"
+            )));
+        }
+        let kind = filesystem(&table).map_err(|error| at(&name, &error))?;
+        if kind != self.kind {
+            let needed = self.kind;
+            return Err(refused(format!(
+                "the table stands on a filesystem of type {kind:#x}, and a scan takes one of type {needed:#x}"
+            )));
+        }
+        Ok(table)
+    }
+}
+
+/// `identified` returns the mount ID in `found`, the answer of `statx` for `root`. Kernels
+/// before Linux 5.8 answer with no mount ID, and a read of their mount table can omit the row
+/// behind a mount removed during the read. [`visible`] needs every row, so each scan on such a
+/// kernel fails here.
+///
+/// # Errors
+///
+/// `identified` returns the error in `found` with `root` named, and an `Unsupported` error for
+/// an answer whose mask holds no `STATX_MNT_ID`.
+fn identified(root: &Path, found: io::Result<libc::statx>) -> io::Result<u64> {
+    let named = |kind: io::ErrorKind, reason: &dyn std::fmt::Display| {
+        io::Error::new(kind, format!("the mount of {}: {reason}", root.display()))
+    };
+    let found = found.map_err(|error| named(error.kind(), &error))?;
+    if found.stx_mask & libc::STATX_MNT_ID == 0 {
+        let reason = "statx reports no mount ID";
+        return Err(named(io::ErrorKind::Unsupported, &reason));
+    }
+    Ok(found.stx_mnt_id)
+}
+
+/// `flags` holds per-mount options; `options` holds superblock options.
+struct Entry<'a> {
+    id: u64,
+    point: &'a [u8],
+    flags: &'a [u8],
+    kind: &'a [u8],
+    source: &'a [u8],
+    options: &'a [u8],
+}
+
+impl<'a> Entry<'a> {
+    /// `read` returns `None` unless exactly three fields stand behind the `-` field of `line`,
+    /// the type, the source and the superblock options.
+    fn read(line: &'a [u8]) -> Option<Self> {
+        let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
+        let id = |at: usize| {
+            let field = std::str::from_utf8(fields.get(at)?).ok()?;
+            let digits = field.bytes().all(|byte| byte.is_ascii_digit());
+            field.parse::<u64>().ok().filter(|_| digits)
+        };
+        let behind = 6 + fields.iter().skip(6).position(|field| *field == b"-")?;
+        let (id, _parent) = (id(0)?, id(1)?);
+        let &[kind, source, options] = fields.get(behind + 1..)? else {
+            return None;
+        };
+        if kind.is_empty() || options.is_empty() {
+            return None;
+        }
+        Some(Self {
+            id,
+            point: fields.get(4)?,
+            flags: fields.get(5)?,
+            kind,
+            source,
+            options,
+        })
+    }
+}
+
+/// `whole` validates the mount visibility of `proc` before [`scanned`] calls [`live`]. Each
+/// error names the mount table.
+fn whole(proc: &Proc<'_>, mount: u64) -> io::Result<()> {
+    let table = proc.named();
+    let refused = |reason: String| {
+        let text = format!("{}: {reason}", table.display());
+        io::Error::new(io::ErrorKind::InvalidData, text)
+    };
+    let mut bytes = Vec::new();
+    let read = proc.table()?.take(TABLE + 1).read_to_end(&mut bytes);
+    read.map_err(|error| at(&table, &error))?;
+    if bytes.len() > usize::try_from(TABLE).unwrap_or(usize::MAX) {
+        return Err(refused(format!("the table holds more than {TABLE} bytes")));
+    }
+    let entry = visible(&bytes, mount).map_err(refused)?;
+    unhidden(&entry).map_err(refused)
+}
+
+/// `visible` selects the unique `/proc` entry with mount ID `mount`.
+fn visible(bytes: &[u8], mount: u64) -> Result<Entry<'_>, String> {
+    let mut lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
+    if lines.pop().is_some_and(|rest| !rest.is_empty()) {
+        return Err("the table ends inside an entry".to_owned());
+    }
+    let mut judged = Vec::new();
+    for line in lines {
+        let shown = String::from_utf8_lossy(line);
+        let Some(entry) = Entry::read(line) else {
+            return Err(format!("a malformed entry: {shown}"));
+        };
+        if entry.point != b"/proc" && !entry.point.starts_with(b"/proc/") {
+            continue;
+        }
+        let texts = [entry.point, entry.flags, entry.source, entry.options];
+        if texts.iter().any(|text| std::str::from_utf8(text).is_err()) {
+            return Err(format!(
+                "an entry at or under /proc that is no UTF-8 in its mount point, its source or its options: {shown}"
+            ));
+        }
+        let process = entry.point.strip_prefix(b"/proc/").is_some_and(|below| {
+            let name = below.split(|byte| *byte == b'/').next().unwrap_or_default();
+            !name.is_empty() && name.iter().all(u8::is_ascii_digit)
+        });
+        if process {
+            return Err(format!(
+                "a mount at or below the directory of a process, which can hide its record: {shown}"
+            ));
+        }
+        if entry.point == b"/proc" && entry.id == mount {
+            judged.push(entry);
         }
     }
-    let Some((kind, options)) = last else {
-        return Err(refused(format!(
-            "{} names no mount at /proc",
-            table.display()
-        )));
-    };
-    if kind != "proc" {
-        return Err(refused(format!("the mount at /proc is of type {kind}")));
+    let mut judged = judged.into_iter();
+    match (judged.next(), judged.next()) {
+        (Some(entry), None) => Ok(entry),
+        (first, _) => {
+            let count = first.map_or("no entry", |_| "more than one entry");
+            Err(format!("{count} at /proc with the mount ID {mount}"))
+        }
     }
-    let hiding = options.split(',').find(|option| {
+}
+
+/// Under each of the four accepted `hidepid` values the listing of `/proc` names every process
+/// of the PID namespace. With `hidepid=1` or `hidepid=noaccess`, `/proc` can list a PID even
+/// when the reader lacks permission to read `/proc/<pid>/stat`.
+fn unhidden(entry: &Entry<'_>) -> Result<(), String> {
+    if entry.kind != b"proc" {
+        let kind = String::from_utf8_lossy(entry.kind);
+        return Err(format!("the mount at /proc is of type {kind}"));
+    }
+    let hiding = entry.options.split(|byte| *byte == b',').find(|option| {
         option
-            .strip_prefix("hidepid=")
-            .is_some_and(|value| !matches!(value, "0" | "off"))
+            .strip_prefix(b"hidepid=")
+            .is_some_and(|value| !matches!(value, b"0" | b"off" | b"1" | b"noaccess"))
     });
-    if let Some(option) = hiding {
-        return Err(refused(format!(
-            "the procfs at /proc is mounted with {option}, so its listing can omit a member"
-        )));
+    match hiding {
+        Some(option) => {
+            let option = String::from_utf8_lossy(option);
+            Err(format!(
+                "the procfs at /proc is mounted with {option}, so its listing can omit a member"
+            ))
+        }
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// `ended` waits until `descriptor` reports the child's end, and watches `stop` until `stop`
@@ -845,18 +1080,22 @@ fn escalated(
     ended_by(pid, killed + REAP)
 }
 
+fn ignored(signal: libc::c_int) -> io::Result<bool> {
+    let mut current = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: With a null new action, `sigaction` writes the current disposition into
+    // `current`, storage for one `sigaction` that outlives the call.
+    if unsafe { libc::sigaction(signal, std::ptr::null(), current.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let read = current.as_ptr();
+    // SAFETY: `sigaction` returned 0 and wrote the handler, an integer, into `current`.
+    let handler = unsafe { (&raw const (*read).sa_sigaction).read() };
+    Ok(handler == libc::SIG_IGN)
+}
+
 fn chosen() -> io::Result<libc::c_int> {
     for signal in STOPS {
-        let mut current = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
-        // SAFETY: With a null new action, `sigaction` writes the current disposition into
-        // `current`, storage for one `sigaction` that outlives the call.
-        if unsafe { libc::sigaction(signal, std::ptr::null(), current.as_mut_ptr()) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let read = current.as_ptr();
-        // SAFETY: `sigaction` returned 0 and wrote the handler, an integer, into `current`.
-        let handler = unsafe { (&raw const (*read).sa_sigaction).read() };
-        if handler != libc::SIG_IGN {
+        if !ignored(signal)? {
             return Ok(signal);
         }
     }
@@ -1107,6 +1346,11 @@ fn answered(stop: RawFd, status: Arc<File>, code: u8, signal: libc::c_int) -> u8
         heard(stop, &mut asked)?;
         Ok(open)
     });
+    // A group's drain takes no `ppoll`, so a stop signal that reached the tool there is still
+    // pending, and the handler has recorded none.
+    if let Some(signal) = pending() {
+        INTERRUPT.record(signal);
+    }
     let requested = asked.byte || asked.closed || INTERRUPT.recorded().is_some();
     let mut last = if requested {
         stopped(asked.named)
@@ -1132,6 +1376,25 @@ fn answered(stop: RawFd, status: Arc<File>, code: u8, signal: libc::c_int) -> u8
         }
     }
     if delivered { last } else { UNREAD }
+}
+
+/// `pending` takes one pending signal of `process::SIGNALS` off the calling thread's queue and
+/// the process's, without waiting, and returns its number. It returns `None` where none is
+/// pending and where the call fails.
+fn pending() -> Option<libc::c_int> {
+    let mut handled = process::handled_set();
+    for signal in process::SIGNALS {
+        if !matches!(ignored(signal), Ok(false)) {
+            // SAFETY: `handled` is an initialized set and `signal` a valid signal number.
+            unsafe { libc::sigdelset(&mut handled, signal) };
+        }
+    }
+    let now = timespec(Duration::ZERO);
+    // SAFETY: `sigtimedwait` reads the initialized set `handled` and the timeout `now`, which
+    // both outlive the call, and the null pointer asks for no `siginfo_t`.
+    let signal =
+        unsafe { libc::sigtimedwait(&raw const handled, std::ptr::null_mut(), &raw const now) };
+    (signal > 0).then_some(signal)
 }
 
 /// `by_id` signals the child `pid`, or with `group` the process group that `pid` leads. The caller
@@ -1195,8 +1458,19 @@ fn refused(name: &str, reason: &str) -> u8 {
     UNREAD
 }
 
+/// `say` writes `line` to standard error from a worker thread and waits for that write as
+/// [`said`] bounds it. The worker blocks SIGXFSZ ahead of the write. For a write past the soft
+/// file size limit the kernel sends that signal to the writing thread, where it stays pending,
+/// and the write fails with `EFBIG`. The signal's disposition and its place in the mask of
+/// every other thread stay as the tool inherited them, and the command starts with both. The
+/// worker writes nothing where the block fails.
 fn say(line: &str) {
-    crate::tools::lane_supervise::say(line.to_owned());
+    let line = format!("{line}\n");
+    said(move || {
+        if crate::stream::block_file_size_signal().is_ok() {
+            let _ = io::stderr().write_all(line.as_bytes());
+        }
+    });
 }
 
 #[cfg(test)]

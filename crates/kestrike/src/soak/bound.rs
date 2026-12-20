@@ -387,6 +387,7 @@ pub(super) fn storage_config(
         read_commands: SHAPE.read_commands,
         read_ahead: SHAPE.read_ahead,
         metadata_commands: SHAPE.metadata_commands,
+        write_join: SHAPE.write_join,
         metadata_retries: 4,
         clock: CLOCK,
         feed: FEED,
@@ -739,8 +740,12 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
         }
     })?;
     authority_directory(&state).map_err(|error| refused(&error))?;
-    let lock = OwnerLock::acquire(&state)
-        .and_then(|lock| lock.reached_by(named))
+    let mut lock = OwnerLock::acquire(&state).map_err(|error| format!("owner lock: {error}"))?;
+    for kept in lock.take_kept() {
+        complain(format_args!("kestrike-soak: owner lock: {kept}"));
+    }
+    let lock = lock
+        .reached_by(named)
         .map_err(|error| format!("owner lock: {error}"))?;
     lock.check_authority_directory()
         .map_err(|error| refused(&error))?;

@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - ONE-WRITER: the owner thread submits every metadata command in the tick's metadata step, once the tick applied every terminal it took; applying a terminal records its outcome and submits nothing.
-//! - The owner holds the root cell, the journal cell and the read cells starting at [`READS`], counted by [`cells`]. Each cell holds at most one staged or outstanding command, so each block has at most one outstanding command. Attach reserves table slots for up to `metadata_commands` outstanding metadata commands alongside reads and fills; a fill write holds a reserved slot only while no cell claims it, and a staged command waits for such writes to end (WRITE-ROOM, the `write` module). Each metadata step submits at most the tick's `submit_burst` commands, root and journal cells first. The bootstrap probes and RESETs through the root cell; a warm bootstrap probes through the root cell and then reads through every free cell, at most `metadata_commands` outstanding.
+//! - The owner holds the root cell, the journal cell and the read cells starting at [`READS`], counted by [`cells`]. Each cell holds at most one staged or outstanding command, so each block has at most one outstanding command. Attach reserves table slots for up to `metadata_commands` outstanding metadata commands alongside reads and fills; a fill write submits into a reserved slot only while no cell claims it, and a staged command can submit only while the writes and the outstanding metadata commands together hold fewer slots than the write and metadata shares, so writes already in claimed slots and, on the `ebs` kind (`ReadShare::Lent`), in lent read slots keep it staged until enough of them reach their terminals, and the step's submit quota, authority, outstanding-command limit, recovery I/O share, table and device queue still apply (WRITE-ROOM, the `write` module). Each metadata step submits at most the tick's `submit_burst` commands, root and journal cells first. The bootstrap probes and RESETs through the root cell; a warm bootstrap probes through the root cell and then reads through every free cell, at most `metadata_commands` outstanding.
 //! - EVIDENCE-ORDER: a RESET's second write is staged only after the first write's [`Persisted`], and the outcome becomes `Open` only after the second's.
 //! - A `Failed` write terminal stages the same buffer, with its bytes unchanged, for the next metadata step, at most `metadata_retries` times; a table or device queue refusing the submit as full leaves the command staged and spends no retry. A write whose `Failed` terminals exceed `metadata_retries`, for every `metadata_retries` up to `u32::MAX`, or that the table refuses for good while the device stays live, records `MetadataFailed`. A checkpoint-unit command runs once: its failed terminal, a refusal for good, or the volume's end, stop, close, loss or withdrawal yields `UnitDone::Failed`; a failed terminal and a refusal for good leave the metadata open, and the capture retires its checkpoint. A suffix block write's refusal for good or any terminal other than `Written` parks a failed result and leaves the metadata open: the log keeps the block's bytes, the next delta stage stages them again in a new buffer, and more than `metadata_retries` failures of one block record `MetadataFailed`.
 //!   `stage_delta` restages the bytes when the log's `tenure()` is `Some(self.tenure_pair())`, or `None` with no record held, and its `layout()` is `None` or a layout `Volume::admits_layout` admits.
@@ -219,7 +219,7 @@ pub(super) struct Command<'a> {
 }
 
 impl<'a> Command<'a> {
-    fn outstanding(&self) -> bool {
+    pub(super) fn outstanding(&self) -> bool {
         self.buffer.is_none()
     }
 
@@ -276,8 +276,8 @@ pub(super) enum Target {
     Slot,
     /// The write of the tenure's suffix block of LSN `lsn`.
     Delta(u64),
-    /// The write of unit `unit` of checkpoint slot `slot`.
-    UnitWrite { slot: u32, unit: u32 },
+    /// The write covers units `unit..unit + count` in checkpoint slot `slot`.
+    UnitWrite { slot: u32, unit: u32, count: u32 },
     /// The read-back of unit `unit` of checkpoint slot `slot`.
     UnitRead { slot: u32, unit: u32 },
 }
@@ -309,9 +309,14 @@ pub(super) fn scan_step(
 /// The result a checkpoint-unit command of `target` ends with when it leaves its cell without a device terminal.
 pub(super) fn unit_failed(target: Target) -> Option<super::checkpoint::UnitDone> {
     match target {
-        Target::UnitWrite { slot, unit } | Target::UnitRead { slot, unit } => {
-            Some(super::checkpoint::UnitDone::Failed { slot, unit })
+        Target::UnitWrite { slot, unit, count } => {
+            Some(super::checkpoint::UnitDone::Failed { slot, unit, count })
         }
+        Target::UnitRead { slot, unit } => Some(super::checkpoint::UnitDone::Failed {
+            slot,
+            unit,
+            count: 1,
+        }),
         _ => None,
     }
 }
@@ -670,7 +675,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// Submits `cell`'s staged command once the gate passed, while fewer than `metadata_commands` are outstanding and the fill writes hold no slot it needs. A fill write holding its slot, a full table or a full device queue keeps it staged; any other refusal of a checkpoint-unit command yields `UnitDone::Failed`, of a suffix block write parks its failed result for the next delta stage, and of any other command ends the metadata, a probe as `unprobed` ends it and a write as `MetadataFailed`.
+    /// Submits `cell`'s staged command once the gate passed, while fewer than `metadata_commands` are outstanding and the fill writes and the outstanding metadata commands together hold fewer slots than the write and metadata shares. Writes that hold those slots, a full table or a full device queue keep it staged; any other refusal of a checkpoint-unit command yields `UnitDone::Failed`, of a suffix block write parks its failed result for the next delta stage, and of any other command ends the metadata, a probe as `unprobed` ends it and a write as `MetadataFailed`.
     fn submit(&mut self, cell: usize) -> u32 {
         use crate::failover::serving::MetadataKind;
         let Some(target) = self.metadata.commands[cell].as_ref().map(|c| c.target) else {
@@ -700,6 +705,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return 0;
         }
         // WRITE-ROOM: a write that took this command's slot while no cell claimed it holds the slot until its terminal.
+        // On the `ebs` kind (`ReadShare::Lent`), writes above `write_commands + metadata_commands` hold lent read slots, and this command waits for those writes' terminals too.
         if self.write_held + outstanding as u32
             >= self.write_commands + self.storage.metadata_commands
         {
@@ -857,7 +863,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         metadata.stage(ROOT, command);
     }
 
-    /// Applies the terminal of `cell`'s command: a read's bytes become its slot's probe, a persisted root write advances the RESET, a failed root write is staged again within its retries, a checkpoint-unit command ends once as `Written`, `Read` or `Failed`, a suffix block write parks whether its terminal was `Written` for the next delta stage, a failed or stopped read ends as unreadable, a stopped write during the bootstrap ends it with no evidence, a stopped write once open clears its cell, and a terminal that arrives after its command was dropped only counts.
+    /// Applies the terminal of `cell`'s command: a read's bytes become its slot's probe, a persisted root write advances the RESET, a failed root write is staged again within its retries, a checkpoint-unit command ends once, as `Written` or `Read` for a device success while the volume still admits checkpoint-unit commands and as `Failed` for every other terminal, a suffix block write parks whether its terminal was `Written` for the next delta stage, a failed or stopped read ends as unreadable, a stopped write during the bootstrap ends it with no evidence, a stopped write once open clears its cell, and a terminal that arrives after its command was dropped only counts.
     pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>) {
         if matches!(terminal, Terminal::Read { .. } | Terminal::Written { .. }) {
             self.report.metadata_done += 1;
@@ -867,6 +873,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let warm = self.warm_rooting();
         let cold = !warm || self.metadata.cold_reads;
         let held = warm && self.authority.label != Labeled::Shared;
+        if let Some(command) = (self.metadata.commands.get_mut(cell as usize))
+            .and_then(|cell| cell.take_if(|command| unit_failed(command.target).is_some()))
+        {
+            self.apply_unit(command.target, terminal);
+            return;
+        }
         let metadata = &mut self.metadata;
         let cell = cell as usize;
         let Some(command) = metadata.commands[cell].as_mut() else {
@@ -874,18 +886,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let (target, recorded) = (command.target, command.recorded);
         match (terminal, target) {
-            (Terminal::Written { .. }, Target::UnitWrite { slot, unit }) => {
-                metadata.commands[cell] = None;
-                metadata.unit = Some(super::checkpoint::UnitDone::Written { slot, unit });
-            }
-            (Terminal::Read { done, .. }, Target::UnitRead { slot, unit }) => {
-                metadata
-                    .copies
-                    .unit_bytes
-                    .copy_from_slice(&done.bytes()[..super::super::recovery::checkpoint::UNIT_LEN]);
-                metadata.commands[cell] = None;
-                metadata.unit = Some(super::checkpoint::UnitDone::Read { slot, unit });
-            }
             (ended, Target::Delta(lsn)) => {
                 // Under the persistence profile a `Written` terminal of the qualified range is the block's
                 // persistence; every other ending leaves the block queued for another attempt.
@@ -893,11 +893,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 metadata.commands[cell] = None;
                 drop(ended);
                 metadata.delta = Some((lsn, written));
-            }
-            (ended, Target::UnitWrite { slot, unit } | Target::UnitRead { slot, unit }) => {
-                metadata.commands[cell] = None;
-                drop(ended);
-                metadata.unit = Some(super::checkpoint::UnitDone::Failed { slot, unit });
             }
             (Terminal::Read { done, .. }, Target::Probe { .. }) if metadata.confirming => {
                 metadata.commands[cell] = None;
@@ -987,6 +982,35 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     self.stop();
                 }
             }
+        }
+    }
+
+    /// `apply_metadata` removes the checkpoint-unit command from its cell before calling `apply_unit`.
+    /// `apply_unit` records `Failed` before calling `observe_driver_loss`, so the result remains `Failed` if the call unwinds.
+    fn apply_unit(&mut self, target: Target, terminal: Terminal<'a>) {
+        use super::checkpoint::UnitDone;
+        self.metadata.unit = unit_failed(target);
+        let admits = matches!(terminal, Terminal::Read { .. } | Terminal::Written { .. })
+            && !self.observe_driver_loss()
+            && !self.closed
+            && !self.readiness().stops_metadata()
+            && self.metadata.is_open()
+            && self.metadata_admitted(
+                crate::failover::serving::MetadataKind::CheckpointUnit,
+                self.authority.now,
+            );
+        match (terminal, target) {
+            (Terminal::Written { .. }, Target::UnitWrite { slot, unit, count }) if admits => {
+                self.metadata.unit = Some(UnitDone::Written { slot, unit, count });
+            }
+            (Terminal::Read { done, .. }, Target::UnitRead { slot, unit }) if admits => {
+                self.metadata
+                    .copies
+                    .unit_bytes
+                    .copy_from_slice(&done.bytes()[..super::super::recovery::checkpoint::UNIT_LEN]);
+                self.metadata.unit = Some(UnitDone::Read { slot, unit });
+            }
+            (ended, _) => drop(ended),
         }
     }
 
