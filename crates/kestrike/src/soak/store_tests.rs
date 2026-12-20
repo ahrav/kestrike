@@ -4104,6 +4104,45 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_first
     );
 }
 
+/// A second store value stands over the store directory, as the client of another start of the owner holds
+/// one, over a store with its shard record beside a local record. The reset asks the store directory's lock
+/// ahead of its listing: it refuses with a line that names the lock, reaches no removal and leaves every
+/// entry of both directories. A reset that asked the lock for its look over a store with no shard record
+/// alone would remove this store's records under the store value that stands over them. With that store
+/// value dropped the reset completes.
+#[test]
+fn a_reset_under_a_second_store_value_over_the_store_directory_refuses_with_nothing_removed() {
+    let state = state("reset-locked");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let store = state.join(STORE_DIR);
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    let stood = [names(&store), names(&state)];
+    assert!(stood[0].contains(&"shard-1".to_owned()), "{stood:?}");
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let second = LocalStore::over(dir, owner).unwrap();
+    let (refused, reached) = scripted_run(&[], |_| {}, || emptied(&mut lock, &[]));
+    assert_eq!(
+        [names(&store), names(&state)],
+        stood,
+        "every entry stands; the reset ended: {refused:?}"
+    );
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.starts_with("soak store: the store directory's lock is not free for a reset")
+            && refused.contains("nothing is removed"),
+        "{refused}"
+    );
+    let removals = (reached.iter()).filter(|(step, _)| *step == RecordStep::Unlink);
+    assert_eq!(removals.count(), 0, "the reset reached no removal");
+    drop(second);
+    let left = stood[0].len() + stood[1].len() - ["bind.lock", STORE_DIR].len();
+    assert_eq!(emptied(&mut lock, &[]), Ok(left), "the reset completes");
+    assert_eq!(names(&store), [""; 0]);
+    drop(lock);
+    remove(&state);
+}
+
 /// The control: a complete empty first page of the owner's mode 0600 beside an unmarked watermark and no
 /// shard record, the store a first run leaves when it stops between its first page and its shard record. The
 /// next open takes that store, so no refusal rests on the page: a reset over it is no refused plan, a reset

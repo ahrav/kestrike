@@ -1599,7 +1599,10 @@ fn unguarded(
     ))
 }
 
-/// Empties the volume's records under the locked state directory, for the start of a lab cycle. In order,
+/// Empties the volume's records under the locked state directory, for the start of a lab cycle. The reset
+/// holds the store directory's lock (DIRECTORY-LOCK) from ahead of its listing to its last sync, as a store
+/// value holds it: over a directory that a store value stands over, in this process or in another, it
+/// refuses with nothing removed. In order,
 /// behind the sync of the state directory that [`store_dir`] makes: a look at each of the two names the next
 /// open reads, the shard record's and the watermark's, in the store directory, by which [`reset_order`]
 /// tells the entry that stands last; the records of the store directory but
@@ -1657,7 +1660,7 @@ fn unguarded(
 /// # Errors
 ///
 /// As text for the caller's operator, each with what stands behind it: the failures of [`store_dir`]; with
-/// nothing removed, the listing's error and an entry of the store directory that cannot be read, is no
+/// nothing removed, a store directory's lock that is not free, the listing's error and an entry of the store directory that cannot be read, is no
 /// regular file or is a file of `kept`, and then the same of the state directory's listing and of its local records; then,
 /// still with nothing removed, a look at the shard record's name or at the watermark's that fails otherwise
 /// than by finding nothing, over a store with no shard record the refusal of a plan that would remove the
@@ -1678,6 +1681,10 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
         (kept.iter()).find_map(|(file, what)| (*file == entry).then_some(*what))
     };
     let (dir, owner) = store_dir(lock)?;
+    // DIRECTORY-LOCK: the reset is the directory's one store value from here to its last sync.
+    let store = LocalStore::over(dir.clone(), owner).map_err(|error| {
+        format!("soak store: the store directory's lock is not free for a reset, and nothing is removed: {error}")
+    })?;
     let mut names = dir.names().map_err(|error| {
         format!("soak store: the store directory cannot be listed, and nothing is removed: {error}")
     })?;
@@ -1748,9 +1755,6 @@ pub(crate) fn emptied(lock: &mut OwnerLock, kept: &[((u64, u64), &str)]) -> Resu
     let shard = resolved(&format!("shard-{SHARD}"))?;
     let watermark = resolved("watermark")?;
     if shard.is_none() {
-        let store = LocalStore::over(dir.clone(), owner).map_err(|error| {
-            format!("soak store: the store directory's lock is not free for a reset's read of it, and nothing is removed: {error}")
-        })?;
         unguarded(&store, watermark, (&names[..], &listed[..]), &recorded)?;
     }
     reset_order(&mut names, &listed, shard, watermark)?;
