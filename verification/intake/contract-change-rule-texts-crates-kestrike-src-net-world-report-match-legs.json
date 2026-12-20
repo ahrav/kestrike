@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-rule-texts-crates-kestrike-src-net-world-report-match-legs",
+  "kind": "contract-change",
+  "changed": "The rule texts of crates/kestrike/src/net/world_tests/narrate/rules.rs: array ORACLE gains two texts, \"a load's failed units differ from the damaged units of its slot\" and \"a load's installed count differs from the restores of its tenure\", the rules of the two legs by which the takeover history harness holds each load's report to its rows (net/takeover_history_tests/report_match.rs). No other text, no invariant of verification/obligations.json, no model and no item a row of verification/models/links.json cites changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "takeover-history-holds-each-loads-report-to-its-rows",
+    "reason": "The new obligation record states the property of both texts, cites the case that fails by each and states what the legs reach. The texts stand in ORACLE, which the catalog lists under the scope oracle, beside the ownership monitor's rules: World::judged of the takeover harness raises the monitor's rules and the legs' rules as Restart violations behind the oracle's verdict. The oracle module raises neither text: the legs judge the harness's rows against the load's own report. No profile of a sweep raises a leg's text, and the scope oracle is the one whose texts a sweep may leave uncaught, so both stand under it. The rule catalog form the worker prints gains two lines under that scope and keeps version 1. The cache's behavior is as it was: the change adds a check that the takeover harness runs."
+  }
+}

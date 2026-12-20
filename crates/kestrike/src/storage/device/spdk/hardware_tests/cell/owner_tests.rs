@@ -20,6 +20,10 @@ use crate::storage::{
     ServingAuthority, Storage,
 };
 
+/// A cell case's build directory. `new` makes it under the temporary directory by its absolute path, and
+/// `under` makes it under the root its caller names. This `Scratch` stays apart from the tools crate's
+/// checked helper: that helper is test-build code of the tools crate, and this crate has no dependency
+/// edge to it.
 pub(crate) struct Scratch(super::device_tests::BuildScratch);
 
 impl Scratch {

@@ -14,6 +14,28 @@ use super::support_tests::{
 use super::{Decision, Stop, TURN_US};
 use crate::measure::sha256;
 
+/// The header's last member is its caller's word on its build, as `drive` is given it: the run
+/// stated as built with debug assertions writes `true`, the other `false`, and the two files
+/// differ in that member alone, so the member moves no row.
+#[test]
+fn the_header_states_the_build_the_caller_of_the_driver_states_and_no_other_byte_moves_with_it() {
+    let case = Case::new();
+    let run = |debug_assertions: bool| {
+        let (mut rig, mut out) = (Rig::default(), Vec::new());
+        let ended = super::drive(&mut rig, &case.tape, debug_assertions, &mut out);
+        assert!(ended.is_ok(), "{ended:?}");
+        String::from_utf8(out).expect("the samples file is UTF-8")
+    };
+    let (stated, other) = (run(true), run(false));
+    let header = stated.lines().next().expect("a header");
+    assert!(header.ends_with(",\"debug_assertions\":true}"), "{header}");
+    let member = (
+        "\"debug_assertions\":true}\n",
+        "\"debug_assertions\":false}\n",
+    );
+    assert_eq!(stated.replacen(member.0, member.1, 1), other);
+}
+
 /// A row of a closed loop: its intended time and its first attempt are its start.
 fn closed_loop(row: &Sample) -> bool {
     row.intended_us == row.start_us && row.attempted_us == row.start_us
@@ -46,7 +68,7 @@ fn the_file_of_a_run_holds_the_three_phases_one_row_for_each_request_and_fill_an
     let digest = sha256::hex(WORKLOAD.as_bytes());
     let (member, number) = MEMBER;
     let header = format!(
-        "{{\"form\":2,\"kind\":\"io2\",\"seed\":1,\"workload_sha256\":\"{digest}\",\"run\":\"case\",\"members\":{{\"{member}\":{number}}},\"zero_unix_us\":{UNIX_US}}}"
+        "{{\"form\":2,\"kind\":\"io2\",\"seed\":1,\"workload_sha256\":\"{digest}\",\"run\":\"case\",\"members\":{{\"{member}\":{number}}},\"zero_unix_us\":{UNIX_US},\"debug_assertions\":false}}"
     );
     assert_eq!(file.lines[0], header);
     let names: Vec<&str> = file.spans.iter().map(|span| span.name.as_str()).collect();
@@ -323,7 +345,7 @@ fn a_phase_ends_at_the_end_of_its_last_turn_whatever_time_the_writer_takes() {
     // The writer moves the client's clock at each write, so the clock reads later behind a
     // phase's rows than at the end of the phase's last turn.
     let mut slow = rig.slow_writer();
-    let ended = super::drive(&mut rig, &case.tape, &mut slow);
+    let ended = super::drive(&mut rig, &case.tape, false, &mut slow);
     assert!(ended.is_ok(), "{ended:?}");
     let file = File::read(&String::from_utf8(slow.out).expect("the samples file is UTF-8"));
     assert_eq!(file.spans.len(), 3);
@@ -421,7 +443,7 @@ fn a_row_the_writer_refuses_stops_the_run_with_the_lines_ahead_of_it_and_no_end_
         lines: 0,
         refuses: Some(refused),
     };
-    let ended = super::drive(&mut rig, &case.tape, &mut out);
+    let ended = super::drive(&mut rig, &case.tape, false, &mut out);
     assert!(matches!(ended, Err(Stop::Write(_))), "{ended:?}");
     assert_eq!(out.refuses, None, "the writer refused the row");
     let text = String::from_utf8(out.out).expect("the samples file is UTF-8");

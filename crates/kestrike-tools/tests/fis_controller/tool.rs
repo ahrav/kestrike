@@ -389,7 +389,7 @@ fn a_file_placed_at_a_standard_descriptor_is_put_back_when_the_case_unwinds() {
         );
         return;
     }
-    let scratch = crate::fis_support::Scratch::new("tool-placed");
+    let scratch = crate::fis_support::Folder::new("tool-placed");
     let sink = scratch.file("sink", b"");
     for (arm, both) in [("one", false), ("two", true)] {
         let file = std::fs::OpenOptions::new()
@@ -1202,7 +1202,7 @@ fn the_tool_s_root_exits_120_where_descriptor_1_takes_no_write() {
     use std::ffi::OsStr;
     let name = "fis_controller::tool::the_tool_s_root_exits_120_where_descriptor_1_takes_no_write";
     if role().is_none() {
-        let lent = crate::fis_support::Scratch::new("tool-out-lent");
+        let lent = crate::fis_support::Folder::new("tool-out-lent");
         let mappings = crate::fis_support::process::mappings_text();
         let mappings = lent.file("mappings", mappings.as_bytes());
         let env = [
