@@ -3013,7 +3013,9 @@ fn a_served_start_sends_and_receives_nothing_from_ready_to_its_end_record() {
 
 /// A start runs the hosted configuration's checks ahead of every stage, so
 /// words those checks refuse end the start with its first and third count
-/// alone and an end record that reads no stage: more than one peer, no
+/// alone and an end record that reads no stage: more than one peer, a base
+/// port whose source ports pass the port numbers, a relative hugepage
+/// directory, a budget of one byte, which the one entry's debit passes, no
 /// `read-response` pool, a recovery or a teardown deadline of zero, and a
 /// reserve at the receive pool's count, which
 /// the bring-up's own view stage refused behind the first stages. Words
@@ -3034,8 +3036,33 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         }
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
-    let rows: [(&str, Words, &str, &str); 8] = [
+    let rows: [(&str, Words, &str, &str); 11] = [
         ("two peers", Box::new(peers), "unstarted", "Config(Peers)"),
+        (
+            "a base port whose last source port is past the port numbers",
+            Box::new(|state| start_with("serve", state, ROUTED, &[("--port", "65529")])),
+            "unstarted",
+            "Config(Port)",
+        ),
+        (
+            "a relative hugepage directory",
+            Box::new(|state| {
+                start_with(
+                    "serve",
+                    state,
+                    ROUTED,
+                    &[("--hugepage-dir", "dev/hugepages")],
+                )
+            }),
+            "unstarted",
+            "Config(HugepageDir)",
+        ),
+        (
+            "a budget of one byte, which the one entry's debit passes",
+            Box::new(|state| start_with("serve", state, ROUTED, &[("--engine-bytes", "1")])),
+            "unstarted",
+            "Config(EngineBytes { exceeded: EngineBudgetExceeded { limit: 1, used: 0,",
+        ),
         (
             "no read-response pool",
             Box::new(|state| start_over("serve", state, ROUTED, &POOLS[1..], &[])),
