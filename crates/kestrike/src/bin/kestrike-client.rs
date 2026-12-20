@@ -44,7 +44,8 @@
 //! mappings file that another user owns or can write. Each of those
 //! directories stands on a local file system type, the rule `kestrike-bind`
 //! holds its own directory to, and the refusal of a directory names the
-//! entry that fails with the owner and the mode it reads. An owner that reads
+//! entry that fails with the owner and the mode it reads, or with the
+//! error of reading it. An owner that reads
 //! as the kernel's overflow user ID (`/proc/sys/kernel/overflowuid`), the
 //! ID every user unmapped in the process's user namespace shows, counts as
 //! another user for a directory, a record and the mappings file alike,
