@@ -31,6 +31,10 @@ pub(crate) const NAMESPACE: Namespace =
     Namespace::new(*b"simulated-store1").expect("nonzero namespace");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the measure build arms no fault")
+)]
 pub(crate) enum Arm {
     Pass,
     /// The write is held, its reply is unknown, and it applies at the next request that holds nothing.
@@ -117,34 +121,41 @@ impl SimStore {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn requests(&self, key: &Key) -> u64 {
         self.requests.get(key).copied().unwrap_or(0)
     }
 
     /// Every key that holds a committed version.
+    #[cfg(test)]
     pub(crate) fn keys(&self) -> impl Iterator<Item = &Key> {
         self.history.keys()
     }
 
     /// Every committed version of `key`, oldest first.
+    #[cfg(test)]
     pub(crate) fn versions(&self, key: &Key) -> &[Item] {
         self.history.get(key).map_or(&[], Vec::as_slice)
     }
 
+    #[cfg(test)]
     pub(crate) fn schedule(&mut self, arm: Arm) {
         self.arms.push_back(arm);
     }
 
     /// Schedules `arm` ahead of every scheduled arm, so the next request takes it.
+    #[cfg(test)]
     fn schedule_next(&mut self, arm: Arm) {
         self.arms.push_front(arm);
     }
 
+    #[cfg(test)]
     pub(crate) fn unschedule(&mut self) {
         self.arms.clear();
     }
 
     /// Applies every parked write in its order and returns each outcome.
+    #[cfg(test)]
     pub(crate) fn release(&mut self) -> Vec<Outcome> {
         let parked: Vec<_> = self.parked.drain(..).collect();
         let serials: Vec<_> = self.parked_serials.drain(..).collect();
@@ -154,27 +165,32 @@ impl SimStore {
     }
 
     /// `delay_parked` appends parked writes to `held` in queue order.
+    #[cfg(test)]
     pub(crate) fn delay_parked(&mut self) {
         self.held.extend(self.parked.drain(..));
         self.held_serials.extend(self.parked_serials.drain(..));
     }
 
+    #[cfg(test)]
     pub(crate) fn received(&self) -> u64 {
         self.received
     }
 
     /// `writer` returns the serial of the write that committed `key`'s version at commit position `at`, from zero.
+    #[cfg(test)]
     pub(crate) fn writer(&self, key: &Key, at: usize) -> Option<u64> {
         self.writers.get(key)?.get(at).copied()
     }
 
     /// The parked writes, in the order [`SimStore::release`] applies them.
+    #[cfg(test)]
     pub(crate) fn parked(&self) -> &VecDeque<(Key, Write)> {
         &self.parked
     }
 
     /// The writes of `key` the store has yet to apply: the held ones, which the next request that holds nothing
     /// applies, and then the parked ones.
+    #[cfg(test)]
     pub(crate) fn deferred(&self, key: &Key) -> impl Iterator<Item = &Write> {
         let waiting = self.held.iter().chain(&self.parked);
         waiting
@@ -183,6 +199,7 @@ impl SimStore {
     }
 
     /// The commit positions of `key`, counted from one, whose write returned an acknowledged commit to its caller.
+    #[cfg(test)]
     pub(crate) fn acknowledged(&self, key: &Key) -> &[usize] {
         self.acknowledged.get(key).map_or(&[], Vec::as_slice)
     }
@@ -373,10 +390,12 @@ impl Shared {
         Self(Rc::new(RefCell::new(SimStore::new())))
     }
 
+    #[cfg(test)]
     pub(crate) fn schedule(&self, arm: Arm) {
         self.0.borrow_mut().schedule(arm);
     }
 
+    #[cfg(test)]
     pub(crate) fn release(&self) -> Vec<Outcome> {
         self.0.borrow_mut().release()
     }
@@ -397,6 +416,7 @@ impl Store for Shared {
 }
 
 /// A store whose requests can take an arm scheduled for the next request alone.
+#[cfg(test)]
 pub(crate) trait Armed: Store {
     /// Schedules `arm` for the next request and returns the arms scheduled before it.
     fn arm_next(&mut self, arm: Arm) -> usize;
@@ -405,6 +425,7 @@ pub(crate) trait Armed: Store {
     fn disarm(&mut self, before: usize);
 }
 
+#[cfg(test)]
 impl Armed for Shared {
     fn arm_next(&mut self, arm: Arm) -> usize {
         let mut store = self.0.borrow_mut();
@@ -421,6 +442,7 @@ impl Armed for Shared {
     }
 }
 
+#[cfg(test)]
 impl<S: Armed> Armed for AsReconciler<S> {
     fn arm_next(&mut self, arm: Arm) -> usize {
         self.0.arm_next(arm)
@@ -434,6 +456,7 @@ impl<S: Armed> Armed for AsReconciler<S> {
 /// A [`Faulted`] store passes an arm to its inner store, so two actors' reaches stack. An outage of the outer actor
 /// stops a request before the inner reach sees it, and the inner reach then sees each request the outer one passed.
 /// When both reaches arm one request, the inner reach's arm applies and the outer arm is withdrawn untaken.
+#[cfg(test)]
 impl<S: Armed> Armed for Faulted<S> {
     fn arm_next(&mut self, arm: Arm) -> usize {
         self.inner.arm_next(arm)
@@ -447,6 +470,7 @@ impl<S: Armed> Armed for Faulted<S> {
 /// Actors sharing a store through [`Faulted`] have separate arm queues and per-key counts. Outage, latency and
 /// unknown-reply windows use the time set by [`ActorFaults::set_now`].
 #[derive(Debug, Default)]
+#[cfg(test)]
 pub(crate) struct ActorFaults {
     /// Each actor's queued arms, each with the ticket [`ActorFaults::arm`] returned for it.
     arms: BTreeMap<u32, VecDeque<(u64, Arm)>>,
@@ -468,20 +492,24 @@ pub(crate) struct ActorFaults {
 
 /// One actor's requests on one key: the reads and writes it sent, and how many of them an outage window stopped.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) struct Sent {
     pub(crate) reads: u64,
     pub(crate) writes: u64,
     pub(crate) stopped: u64,
 }
 
+#[cfg(test)]
 impl Sent {
     /// The requests no outage window stopped, which the [`Faulted`] reach handed to its inner store. A store wrapper
     /// below the reach may still refuse one of them before the shared store.
+    #[cfg(test)]
     pub(crate) fn passed(self) -> u64 {
         (self.reads + self.writes).saturating_sub(self.stopped)
     }
 
     /// The requests sent after `earlier`, a count of the same actor and key.
+    #[cfg(test)]
     pub(crate) fn since(self, earlier: Self) -> Self {
         Self {
             reads: self.reads.saturating_sub(earlier.reads),
@@ -492,10 +520,13 @@ impl Sent {
 }
 
 /// Request counts by actor and key.
+#[cfg(test)]
 pub(crate) type Counts = BTreeMap<(u32, Key), Sent>;
 
+#[cfg(test)]
 impl ActorFaults {
     /// Queues `arm` for `actor`'s next request that finds no earlier arm of its own, and returns the arm's ticket.
+    #[cfg(test)]
     pub(crate) fn arm(&mut self, actor: u32, arm: Arm) -> u64 {
         self.tickets += 1;
         let queue = self.arms.entry(actor).or_default();
@@ -505,6 +536,7 @@ impl ActorFaults {
 
     /// Queues `arm` for `actor`'s next write that finds no earlier arm of its own, and returns the arm's ticket;
     /// reads pass the arm by.
+    #[cfg(test)]
     pub(crate) fn arm_write(&mut self, actor: u32, arm: Arm) -> u64 {
         self.tickets += 1;
         let queue = self.writes.entry(actor).or_default();
@@ -515,6 +547,7 @@ impl ActorFaults {
     /// Takes the arm of `ticket` off `actor`'s queue, or off its write arms, when no request took it, and returns
     /// whether it was still queued. A ticket names one arm of one queue, so an equal arm under another ticket stays
     /// queued.
+    #[cfg(test)]
     pub(crate) fn withdraw(&mut self, actor: u32, ticket: u64) -> bool {
         let mut queued = false;
         for queues in [&mut self.arms, &mut self.writes] {
@@ -528,32 +561,38 @@ impl ActorFaults {
     }
 
     /// Stops `actor`'s requests, every actor's for `None`, from `from` until `until`.
+    #[cfg(test)]
     pub(crate) fn outage(&mut self, actor: Option<u32>, from: u64, until: u64) {
         self.outages.push((actor, from, until));
     }
 
     /// Each request of `actor` in `[from, until)` incurs `charge` units of virtual time. `None` matches every actor.
+    #[cfg(test)]
     pub(crate) fn latency(&mut self, actor: Option<u32>, from: u64, until: u64, charge: u64) {
         self.latencies.push((actor, from, until, charge));
     }
 
     /// Each write of `actor` in `[from, until)` that finds no queued arm of its own takes `arm`; reads pass. `None`
     /// matches every actor.
+    #[cfg(test)]
     pub(crate) fn unknown(&mut self, actor: Option<u32>, from: u64, until: u64, arm: Arm) {
         self.unknowns.push((actor, from, until, arm));
     }
 
     /// Returns and clears `actor`'s accumulated latency.
+    #[cfg(test)]
     pub(crate) fn charge(&mut self, actor: u32) -> u64 {
         self.charged.remove(&actor).unwrap_or(0)
     }
 
+    #[cfg(test)]
     pub(crate) fn sent(&self, actor: u32, key: &Key) -> Sent {
         self.counts.get(&(actor, *key)).copied().unwrap_or_default()
     }
 
     /// The requests on `key` that every actor's reach handed to its inner store. Stacked reaches count a request once
     /// a layer: an outer reach's count holds the requests it handed to the inner reach.
+    #[cfg(test)]
     pub(crate) fn passed(&self, key: &Key) -> u64 {
         let counts = self.counts.iter();
         let of_key = counts.filter(|((_, of), _)| of == key);
@@ -561,26 +600,31 @@ impl ActorFaults {
     }
 
     /// `actor`'s counts by key.
+    #[cfg(test)]
     pub(crate) fn sent_by(&self, actor: u32) -> Vec<(Key, Sent)> {
         let counts = self.counts.iter();
         let of_actor = counts.filter(|((of, _), _)| *of == actor);
         of_actor.map(|((_, key), sent)| (*key, *sent)).collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn counts(&self) -> &Counts {
         &self.counts
     }
 
+    #[cfg(test)]
     pub(crate) fn set_now(&mut self, now: u64) {
         self.now = now;
     }
 
     /// The arms `actor` has yet to take, write arms included.
+    #[cfg(test)]
     pub(crate) fn queued(&self, actor: u32) -> usize {
         let arms = self.arms.get(&actor).map_or(0, VecDeque::len);
         arms + self.writes.get(&actor).map_or(0, VecDeque::len)
     }
 
+    #[cfg(test)]
     pub(crate) fn out(&self, actor: u32) -> bool {
         let now = self.now;
         (self.outages.iter()).any(|&(of, from, until)| {
@@ -590,6 +634,7 @@ impl ActorFaults {
 
     /// Counts one request of `actor` on `key`, charges it the latency of every window in force, and returns whether
     /// an outage window stops it.
+    #[cfg(test)]
     fn send(&mut self, actor: u32, key: &Key, write: bool) -> bool {
         let now = self.now;
         let charge: u64 = (self.latencies.iter())
@@ -613,6 +658,7 @@ impl ActorFaults {
 
     /// `actor`'s next queued arm, a write's next write arm when none is queued, and then the arm of the first
     /// unknown-reply window in force for a write.
+    #[cfg(test)]
     fn take(&mut self, actor: u32, write: bool) -> Option<Arm> {
         let taken = self.arms.get_mut(&actor).and_then(VecDeque::pop_front);
         let queued = match (taken, write) {
@@ -632,15 +678,18 @@ impl ActorFaults {
 /// unknown, and neither reaches the store, so the store counts neither. Otherwise the request takes the actor's next
 /// queued arm, a write then its next write arm and then the arm of an unknown-reply window in force, [`Arm::Pass`]
 /// when none applies, and a request of another actor never takes it.
+#[cfg(test)]
 pub(crate) struct Faulted<S> {
     pub(crate) inner: S,
     pub(crate) actor: u32,
     pub(crate) faults: Rc<RefCell<ActorFaults>>,
 }
 
+#[cfg(test)]
 impl<S: Armed> Faulted<S> {
     /// Records the request on `key` under the actor, then runs `request` on the inner store under the actor's next
     /// arm, or returns `outage` inside an outage window.
+    #[cfg(test)]
     fn reach<T>(
         &mut self,
         (key, write): (&Key, bool),
@@ -664,6 +713,7 @@ impl<S: Armed> Faulted<S> {
     }
 }
 
+#[cfg(test)]
 impl<S: Armed> Store for Faulted<S> {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.reach((key, false), Err(Unavailable), |inner| inner.read(key))
@@ -682,6 +732,7 @@ impl<S: Armed> Store for Faulted<S> {
 
 /// One request a [`Recorder`] passed to its store, or a device command a test's device double traced beside them.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) enum Request {
     Read(Key),
     Write(Key, Write),
@@ -690,12 +741,15 @@ pub(crate) enum Request {
 
 /// A store over [`Shared`] that records every request it passes on, in order, with each write's whole value.
 #[derive(Clone)]
+#[cfg(test)]
 pub(crate) struct Recorder {
     inner: Shared,
     requests: Rc<RefCell<Vec<Request>>>,
 }
 
+#[cfg(test)]
 impl Recorder {
+    #[cfg(test)]
     pub(crate) fn new(inner: &Shared) -> Self {
         Self {
             inner: inner.clone(),
@@ -704,22 +758,27 @@ impl Recorder {
     }
 
     /// The requests recorded so far, which leaves the record empty.
+    #[cfg(test)]
     pub(crate) fn take(&self) -> Vec<Request> {
         self.requests.take()
     }
 
     /// Traces the device command `name` in order with the store requests.
+    #[cfg(test)]
     pub(crate) fn device(&self, name: &'static str) {
         self.requests.borrow_mut().push(Request::Device(name));
     }
 }
 
+#[cfg(test)]
 impl Store for Recorder {
+    #[cfg(test)]
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.requests.borrow_mut().push(Request::Read(*key));
         self.inner.read(key)
     }
 
+    #[cfg(test)]
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         self.requests
             .borrow_mut()
@@ -734,6 +793,7 @@ impl Store for Recorder {
 
 /// Where a [`Hook`] runs its step inside a request on its key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) enum Point {
     /// After the inner read returned, before the caller sees it.
     AfterRead,
@@ -745,6 +805,7 @@ pub(crate) enum Point {
 
 /// A store over [`Shared`] that runs its step once, at the first request of its point's kind on its key, so
 /// another actor's step runs inside one actor's request sequence. Requests on other keys pass through.
+#[cfg(test)]
 pub(crate) struct Hook {
     inner: Shared,
     key: Key,
@@ -755,7 +816,9 @@ pub(crate) struct Hook {
     armed: Option<Arm>,
 }
 
+#[cfg(test)]
 impl Hook {
+    #[cfg(test)]
     fn run(&mut self, key: &Key, at: Point) {
         if self.point == at
             && *key == self.key
@@ -766,11 +829,13 @@ impl Hook {
     }
 }
 
+#[cfg(test)]
 impl Store for Hook {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
 
+    #[cfg(test)]
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.forward_arm();
         let read = self.inner.read(key);
@@ -778,6 +843,7 @@ impl Store for Hook {
         read
     }
 
+    #[cfg(test)]
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         self.run(key, Point::BeforeWrite);
         self.forward_arm();
@@ -787,7 +853,9 @@ impl Store for Hook {
     }
 }
 
+#[cfg(test)]
 impl Hook {
+    #[cfg(test)]
     fn forward_arm(&mut self) {
         if let Some(arm) = self.armed.take() {
             self.inner.0.borrow_mut().schedule_next(arm);
@@ -798,6 +866,7 @@ impl Hook {
 /// The hook holds the arm it was given until the request it is for forwards it, and that request's inner store takes
 /// it at once, so a withdrawal drops only the arm the hook still holds and leaves every arm on the inner store,
 /// among them those its step scheduled, to the requests after it.
+#[cfg(test)]
 impl Armed for Hook {
     fn arm_next(&mut self, arm: Arm) -> usize {
         self.armed = Some(arm);
@@ -810,6 +879,7 @@ impl Armed for Hook {
 }
 
 /// A [`Hook`] over `store` that runs `then` at `point` of the first such request on `key`.
+#[cfg(test)]
 pub(crate) fn hooked(
     store: &Shared,
     key: Key,
@@ -827,23 +897,28 @@ pub(crate) fn hooked(
 
 /// The requests a store received: reads, then writes.
 #[derive(Clone, Default)]
+#[cfg(test)]
 pub(crate) struct Requests {
     reads: Rc<Cell<usize>>,
     writes: Rc<Cell<usize>>,
 }
 
+#[cfg(test)]
 impl Requests {
+    #[cfg(test)]
     pub(crate) fn seen(&self) -> (usize, usize) {
         (self.reads.get(), self.writes.get())
     }
 }
 
 /// A store that counts every read and write before handing it on, failed requests included.
+#[cfg(test)]
 pub(crate) struct Counting<S> {
     pub(crate) store: S,
     pub(crate) requests: Requests,
 }
 
+#[cfg(test)]
 impl<S: Store> Store for Counting<S> {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.requests.reads.set(self.requests.reads.get() + 1);
@@ -892,22 +967,27 @@ impl WatermarkLog for MemLog {
 
 /// One log write a [`Journal`] passed to its [`MemLog`]: the keys of a raise, or `None` for a whole record, and
 /// the watermark it wrote.
+#[cfg(test)]
 pub(crate) type Entry = (Option<Vec<Key>>, Watermark);
 
 /// A [`MemLog`] that keeps every log write it passes on, in order.
 #[derive(Clone, Default)]
+#[cfg(test)]
 pub(crate) struct Journal {
     pub(crate) log: MemLog,
     writes: Rc<RefCell<Vec<Entry>>>,
 }
 
+#[cfg(test)]
 impl Journal {
     /// The writes kept so far, which leaves the journal empty.
+    #[cfg(test)]
     pub(crate) fn take(&self) -> Vec<Entry> {
         self.writes.take()
     }
 }
 
+#[cfg(test)]
 impl WatermarkLog for Journal {
     fn load(&self) -> io::Result<Watermark> {
         self.log.load()
@@ -929,8 +1009,10 @@ impl WatermarkLog for Journal {
 /// A store as the long-running reconciler's principal reaches it under the deployed table policy: it writes shard and
 /// volume records, standby censuses and replacement receipts and no coverage page, neither a create nor a replacement,
 /// so it can write neither page entries nor fences nor a page's version.
+#[cfg(test)]
 pub(crate) struct AsReconciler<S>(pub(crate) S);
 
+#[cfg(test)]
 impl<S: Store> Store for AsReconciler<S> {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.0.read(key)
@@ -953,8 +1035,10 @@ impl<S: Store> Store for AsReconciler<S> {
 /// A store as the shard-provisioning principal reaches it under the deployed table policy, which grants it shard
 /// records and coverage pages. A write of a volume record, a standby census or a replacement receipt is denied, and a
 /// read of one returns no value, since [`Store::read`] reports a refusal as unavailability.
+#[cfg(test)]
 pub(crate) struct AsProvisioner<S>(pub(crate) S);
 
+#[cfg(test)]
 impl<S: Store> Store for AsProvisioner<S> {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         match key {

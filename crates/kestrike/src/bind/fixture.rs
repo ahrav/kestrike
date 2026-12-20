@@ -1,58 +1,102 @@
 //! A scratch host tree shaped like the kernel's sysfs, procfs and device
 //! directories, and a [`Kernel`] that acts on it as the PCI core would.
 
-use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+#[cfg(test)]
+use std::cell::Cell;
+#[cfg(test)]
+use std::cell::RefCell;
+#[cfg(test)]
+use std::collections::HashMap;
+#[cfg(test)]
+use std::collections::VecDeque;
+#[cfg(test)]
 use std::ffi::CString;
+#[cfg(test)]
 use std::fs::{self, File};
+#[cfg(test)]
 use std::io;
+#[cfg(test)]
 use std::net::Ipv4Addr;
+#[cfg(test)]
 use std::os::fd::{AsRawFd, RawFd};
+#[cfg(test)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(test)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
+#[cfg(test)]
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::process::{Command, ExitStatus, Output, Stdio};
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
 use super::fake_disk::Disks;
+#[cfg(test)]
 use super::group::VIABLE;
-use super::host::{Fed, Host, Kernel, Started};
+#[cfg(test)]
+use super::host::{Fed, Host};
+#[cfg(test)]
+use super::host::{Kernel, Started};
+#[cfg(test)]
 use super::lock::{DEVICE_LOCKS, DeviceLock};
+#[cfg(test)]
 use super::metadata::Metadata;
+#[cfg(test)]
 use super::replay_control;
-use super::wc::{WcManifest, WcModule, sha256};
+#[cfg(test)]
+use super::wc::sha256;
+#[cfg(test)]
+use super::wc::{WcManifest, WcModule};
+#[cfg(test)]
 use crate::exact_child::{self, ExactChild, Outcome};
 
+#[cfg(test)]
 pub(super) const VOLUME: &str = "vol-0123456789abcdef0";
+#[cfg(test)]
 pub(super) const BDF: &str = "0000:00:1f.0";
+#[cfg(test)]
 pub(super) const INSTANCE: &str = "i-0123456789abcdef0";
+#[cfg(test)]
 pub(super) const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000001";
 /// The `status` line of a process that holds every capability of Linux
 /// 6.12, `CAP_SYS_PTRACE` among them, in its effective set.
+#[cfg(test)]
 pub(super) const TRACER: &str = "CapEff:\t000001ffffffffff\n";
 /// The `ns/user` link of a process in the initial user namespace, where the
 /// tests run: the running process's own.
+#[cfg(test)]
 pub(super) const INITIAL_USERNS: &str = "/proc/self/ns/user";
+#[cfg(test)]
 pub(super) const ENI: &str = "eni-0123456789abcdef0";
+#[cfg(test)]
 pub(super) const ENI_BDF: &str = "0000:00:06.0";
+#[cfg(test)]
 pub(super) const ENI_MAC: &str = "0a:11:22:33:44:55";
+#[cfg(test)]
 pub(super) const ENI_NETDEV: &str = "ens6";
 /// The word a restoring command names the fixture ENI by: `if` and the
 /// interface index [`Fixture::netdev`] gives [`ENI_BDF`].
+#[cfg(test)]
 const ENI_IF: &str = "if6";
 /// A `proc/net/rt6_stats` the fixture's tables hold still under, in the kernel's format.
+#[cfg(test)]
 pub(super) const RT6_STATS: &str = "0001 0001 0000 0001 0000 0000 0000\n";
 /// The two header lines of `proc/net/dev`, in the kernel's format.
+#[cfg(test)]
 pub(super) const NET_DEV_HEADER: &str = "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n";
 
 /// The `proc/net/dev` line of device `name` with every counter zero, in the kernel's format.
+#[cfg(test)]
 pub(super) fn net_dev_line(name: &str) -> String {
     format!("{name:>6}:{}\n", "       0".repeat(16))
 }
 
 /// Renames device `from` to `to` in the `proc/net/dev` listing at `listing`, as a rename does in the kernel.
+#[cfg(test)]
 pub(super) fn rename_listed(listing: &Path, from: &str, to: &str) {
     let text = fs::read_to_string(listing).unwrap();
     let renamed = text.replace(&net_dev_line(from), &net_dev_line(to));
@@ -66,10 +110,12 @@ pub(super) fn rename_listed(listing: &Path, from: &str, to: &str) {
 /// ID 20 plus the zero-based line index. The record uses `options` on both
 /// sides of `-`, defaulting to `rw` when the options field is empty or
 /// missing.
+#[cfg(test)]
 pub(crate) fn mountinfo(table: &str, root: &str) -> String {
     numbered(table, root, 20)
 }
 
+#[cfg(test)]
 fn numbered(table: &str, root: &str, first: usize) -> String {
     let record = |(number, line): (usize, &str)| {
         let mut fields = line.split(' ');
@@ -82,18 +128,25 @@ fn numbered(table: &str, root: &str, first: usize) -> String {
     table.lines().enumerate().map(record).collect()
 }
 
+#[cfg(test)]
 pub(super) const RELEASE: &str = "6.1.0-wc";
+#[cfg(test)]
 pub(super) const SRCVERSION: &str = "4C1D2E3F4A5B6C7D8E9F0A1";
+#[cfg(test)]
 const MODULE: &str = "/lib/modules/6.1.0-wc/extra/vfio-pci.ko";
 /// The approved kernel configuration's VFIO lines: the classic group and
 /// container interface and both backends, with iommufd and the device cdev
 /// unset.
+#[cfg(test)]
 pub(super) const CONFIG: &str = "CONFIG_VFIO=y\nCONFIG_VFIO_GROUP=y\nCONFIG_VFIO_CONTAINER=y\nCONFIG_VFIO_IOMMU_TYPE1=m\nCONFIG_VFIO_NOIOMMU=y\n# CONFIG_IOMMUFD is not set\nCONFIG_VFIO_PCI=m\n";
 /// The character device every fixture VFIO group node links to, and the
 /// device number sysfs reports for it.
+#[cfg(test)]
 const GROUP_NODE: &str = "/dev/null";
+#[cfg(test)]
 const GROUP_DEV: &str = "1:3";
 
+#[cfg(test)]
 pub(super) struct Fixture {
     pub(super) root: PathBuf,
     pub(super) host: Host,
@@ -118,6 +171,7 @@ pub(super) static LIVE: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
 /// # Panics
 ///
 /// The function panics before running `body` if `unshare(CLONE_FS)` fails.
+#[cfg(test)]
 pub(crate) fn in_own_working_directory(body: impl FnOnce() + Send) {
     let shared = || std::env::current_dir().ok();
     let before = shared();
@@ -146,9 +200,12 @@ pub(crate) fn in_own_working_directory(body: impl FnOnce() + Send) {
 /// A fixture's or a lock-holding test's membership in [`LIVE`]. [`Live::enter`] is its one constructor, so each
 /// value's drop ends a membership that `enter` began.
 #[must_use = "the membership ends when the value drops"]
+#[cfg(test)]
 pub(crate) struct Live(());
 
+#[cfg(test)]
 impl Live {
+    #[cfg(test)]
     pub(crate) fn enter() -> Self {
         observed(Edge::Start);
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
@@ -156,7 +213,9 @@ impl Live {
     }
 }
 
+#[cfg(test)]
 impl Drop for Live {
+    #[cfg(test)]
     fn drop(&mut self) {
         observed(Edge::End);
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
@@ -166,18 +225,22 @@ impl Drop for Live {
 
 /// The calling thread's [`EDGES`] observer receives an `Edge` before the [`LIVE`] count changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) enum Edge {
     Start,
     End,
 }
 
+#[cfg(test)]
 type Observer = Box<dyn FnMut(Edge)>;
 
+#[cfg(test)]
 thread_local! {
     /// Taking the observer from `EDGES` prevents nested membership transitions from reentering that observer.
     pub(crate) static EDGES: Cell<Option<Observer>> = const { Cell::new(None) };
 }
 
+#[cfg(test)]
 fn observed(edge: Edge) {
     let Ok(Some(mut observer)) = EDGES.try_with(Cell::take) else {
         return;
@@ -188,6 +251,7 @@ fn observed(edge: Edge) {
 
 /// `memberships` returns the count of memberships in [`LIVE`] at the call. When a case holds every membership in
 /// [`LIVE`], as in a one-case child, the count is that case's own.
+#[cfg(test)]
 pub(crate) fn memberships() -> u32 {
     *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -274,6 +338,7 @@ pub(crate) fn quiet_noting(
 /// output. The child starts through [`spawn_quiet`]: until it executes it
 /// shares this process's open files, and a lock file another test holds
 /// would stay locked by it.
+#[cfg(test)]
 pub(crate) fn output_quiet(command: &mut Command) -> io::Result<Output> {
     let quiet = spawn_quiet();
     let child = command
@@ -289,6 +354,7 @@ pub(crate) fn output_quiet(command: &mut Command) -> io::Result<Output> {
 /// process's own where it names none, and returns its exit status. The child
 /// starts through [`spawn_quiet`], as [`output_quiet`]'s does. The guard
 /// ends once the child has executed, so a long run holds off no fixture.
+#[cfg(test)]
 pub(crate) fn status_quiet(command: &mut Command) -> io::Result<ExitStatus> {
     let quiet = spawn_quiet();
     let child = command.spawn();
@@ -298,12 +364,14 @@ pub(crate) fn status_quiet(command: &mut Command) -> io::Result<ExitStatus> {
 
 /// `KESTRIKE_REPLAY_TOOLS` selects the tools binary for replay. When unset, the command uses
 /// `scripts/tool.sh`.
+#[cfg(test)]
 pub(crate) fn tools(tool: &str) -> Command {
     tools_from(std::env::var_os("KESTRIKE_REPLAY_TOOLS"), tool)
 }
 
 /// An override binary must accept the canonical checkout root as its first argument and the tool
 /// name as its second.
+#[cfg(test)]
 pub(super) fn tools_from(binary: Option<std::ffi::OsString>, tool: &str) -> Command {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut command = match binary {
@@ -327,6 +395,7 @@ pub(super) fn tools_from(binary: Option<std::ffi::OsString>, tool: &str) -> Comm
 }
 
 /// Resolves `output` against the caller's working directory before the writer changes directory.
+#[cfg(test)]
 pub(crate) fn replay_tool(tool: &str, args: &[&str], output: &Path) -> Command {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut command = tools(tool);
@@ -340,9 +409,12 @@ pub(crate) fn replay_tool(tool: &str, args: &[&str], output: &Path) -> Command {
 }
 
 /// Owns the private trace directory from creation through the replay.
+#[cfg(test)]
 pub(crate) struct ReplayScratch(PathBuf);
 
+#[cfg(test)]
 impl ReplayScratch {
+    #[cfg(test)]
     pub(crate) fn create(base: &Path, name: &str) -> Self {
         Self(crate::scratch::own_dir(
             base,
@@ -351,10 +423,12 @@ impl ReplayScratch {
         ))
     }
 
+    #[cfg(test)]
     pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 
+    #[cfg(test)]
     pub(crate) fn tool(name: &str, tool: &str, args: &[&str]) -> Self {
         let scratch = Self::create(&temp_base(), name);
         let status = status_quiet(&mut replay_tool(tool, args, scratch.path())).unwrap();
@@ -362,11 +436,13 @@ impl ReplayScratch {
         scratch
     }
 
+    #[cfg(test)]
     pub(crate) fn trace(&self, name: &str) -> String {
         fs::read_to_string(self.path().join(format!("{name}.itf.json"))).unwrap()
     }
 }
 
+#[cfg(test)]
 impl Drop for ReplayScratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(self.path());
@@ -374,22 +450,26 @@ impl Drop for ReplayScratch {
 }
 
 /// `temp_base` supplies the root for test scratch trees.
+#[cfg(test)]
 pub(crate) fn temp_base() -> PathBuf {
     crate::scratch::temp_base(euid())
 }
 
+#[cfg(test)]
 pub(crate) fn euid() -> u32 {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     unsafe { libc::geteuid() }
 }
 
 /// The first call selects the fixture root; later calls reuse that path.
+#[cfg(test)]
 pub(super) fn tmpfs_or_temp_dir() -> PathBuf {
     static BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     BASE.get_or_init(|| tmpfs_or(Path::new("/dev/shm"), temp_base))
         .clone()
 }
 
+#[cfg(test)]
 pub(super) fn tmpfs_or(shm: &Path, fallback: fn() -> PathBuf) -> PathBuf {
     match crate::scratch::checked(shm, euid()) {
         Ok(base) if on_writable_tmpfs(&base) => base,
@@ -397,12 +477,15 @@ pub(super) fn tmpfs_or(shm: &Path, fallback: fn() -> PathBuf) -> PathBuf {
     }
 }
 
+#[cfg(test)]
 pub(super) fn on_writable_tmpfs(dir: &Path) -> bool {
     tmpfs_probe(dir, system_statfs, effective_access)
 }
 
+#[cfg(test)]
 type Statfs = fn(&std::ffi::CStr, &mut libc::statfs) -> libc::c_int;
 
+#[cfg(test)]
 fn system_statfs(path: &std::ffi::CStr, found: &mut libc::statfs) -> libc::c_int {
     // SAFETY: `path` is NUL-terminated and `found` is writable for one `statfs` record.
     unsafe { libc::statfs(path.as_ptr(), found) }
@@ -412,6 +495,7 @@ fn system_statfs(path: &std::ffi::CStr, found: &mut libc::statfs) -> libc::c_int
 /// effective user and groups, which `mkdir` uses, may write and search the
 /// directory at `path`. A kernel or sandbox that blocks or lacks the syscall
 /// answers `ENOSYS` or `EPERM`, and `effective_access` returns `false`.
+#[cfg(test)]
 fn effective_access(path: &std::ffi::CStr) -> bool {
     use super::tool::{Word, raw};
     // SAFETY: the number selects `faccessat2(dirfd, pathname, mode, flags)`, which reads the
@@ -436,6 +520,7 @@ fn effective_access(path: &std::ffi::CStr) -> bool {
 
 /// A `statfs` that returns `0` and writes nothing leaves the zeroed record's
 /// type at `0`, which differs from `TMPFS_MAGIC`.
+#[cfg(test)]
 fn tmpfs_probe(dir: &Path, statfs: Statfs, access: fn(&std::ffi::CStr) -> bool) -> bool {
     let Ok(path) = CString::new(dir.as_os_str().as_bytes()) else {
         return false;
@@ -451,16 +536,19 @@ fn tmpfs_probe(dir: &Path, statfs: Statfs, access: fn(&std::ffi::CStr) -> bool) 
     access(&path)
 }
 
+#[cfg(test)]
 impl Fixture {
     /// An instance with the volume's controller `nvme1` at [`BDF`] on `nvme`,
     /// one namespace of `sector`-byte sectors, beside the boot volume `nvme0`,
     /// `vfio-pci` loaded and VFIO in no-IOMMU mode.
+    #[cfg(test)]
     pub(super) fn new(sector: u32) -> Self {
         Self::under(&temp_base(), sector)
     }
 
     /// [`new`](Self::new) with the fixture's tree under `base`, for a test
     /// whose premise depends on the filesystem that holds the tree.
+    #[cfg(test)]
     pub(super) fn under(base: &Path, sector: u32) -> Self {
         let root = crate::scratch::own_dir(base, "bind-fixture", 0o700);
         let host = host_at(&root);
@@ -540,6 +628,7 @@ impl Fixture {
     }
 
     /// Adds `line` to the neighbor entries of `netdev`, as `ip neigh` prints them.
+    #[cfg(test)]
     pub(super) fn neighbor(&self, netdev: &str, line: &str) {
         let path = self.root.join("neigh").join(netdev);
         let table = fs::read_to_string(&path).unwrap_or_default();
@@ -550,6 +639,7 @@ impl Fixture {
     /// A network device `name` of function `bdf` on `ena` with an ENA PCI
     /// ID, MAC `mac` and interface flags `flags`. Its interface index is the
     /// function's PCI device number, so `0000:00:06.0` is `if6`.
+    #[cfg(test)]
     pub(super) fn netdev(&self, name: &str, bdf: &str, mac: &str, flags: u32) {
         let slot = bdf
             .rsplit(':')
@@ -583,6 +673,7 @@ impl Fixture {
     }
 
     /// Adds `name` to `proc/net/dev`, the kernel's listing of devices by their current names.
+    #[cfg(test)]
     pub(super) fn live_netdev(&self, name: &str) {
         let path = self.host.proc.join("thread-self/net/dev");
         let listing = fs::read_to_string(&path).unwrap_or_else(|_| NET_DEV_HEADER.to_owned());
@@ -590,6 +681,7 @@ impl Fixture {
     }
 
     /// The manifest approving the kernel and module of the fixture host `host`.
+    #[cfg(test)]
     pub(super) fn manifest_of(host: &Host) -> WcManifest {
         let digest = |relative: &str| sha256(&fs::read(host.root.join(relative)).unwrap());
         WcManifest {
@@ -606,6 +698,7 @@ impl Fixture {
     }
 
     /// Places `bdf` alone in IOMMU group [`group_of`]`(bdf)`, linked as sysfs links it.
+    #[cfg(test)]
     pub(super) fn group(&self, bdf: &str) {
         let group = self
             .host
@@ -616,6 +709,7 @@ impl Fixture {
         symlink(&group, self.host.pci(bdf).join("iommu_group")).unwrap();
     }
 
+    #[cfg(test)]
     pub(super) fn file(&self, relative: &str, text: &str) {
         let path = self.root.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -625,6 +719,7 @@ impl Fixture {
     /// `mounts` accepts the same table format as [`mountinfo`] and writes
     /// the records to the fixture's `proc/thread-self/mountinfo` with `/` as each
     /// mount root.
+    #[cfg(test)]
     pub(super) fn mounts(&self, table: &str) {
         self.rooted_mounts(&[(table, "/")]);
     }
@@ -632,6 +727,7 @@ impl Fixture {
     /// `rooted_mounts` writes the fixture's `proc/thread-self/mountinfo` from
     /// `parts` in their order, each table's lines as records whose root is
     /// the part's root.
+    #[cfg(test)]
     pub(super) fn rooted_mounts(&self, parts: &[(&str, &str)]) {
         let mut records = String::new();
         for &(table, root) in parts {
@@ -640,6 +736,7 @@ impl Fixture {
         self.table(&records);
     }
 
+    #[cfg(test)]
     pub(super) fn root_mount(&self, id: Option<u64>) {
         let path = self.host.proc.join(super::identity::PLANTED_ROOT);
         match id {
@@ -652,6 +749,7 @@ impl Fixture {
     /// Each `.mount-id` models the configfs mount visible to path lookup: a
     /// configfs record shadows its configfs ancestors at the same mount
     /// point; among the rest, the last record is the visible one.
+    #[cfg(test)]
     pub(super) fn table(&self, records: &str) {
         use super::identity::{beneath_root, unescaped};
         self.file("proc/thread-self/mountinfo", records);
@@ -692,6 +790,7 @@ impl Fixture {
     /// `backing`: its `backing_file` names `backing`, and its node is a hard
     /// link of that file, which stands in for the kernel's record of the
     /// backing file.
+    #[cfg(test)]
     pub(super) fn loop_device(&self, name: &str, backing: &str) {
         self.file(
             &format!("sys/block/{name}/loop/backing_file"),
@@ -705,6 +804,7 @@ impl Fixture {
     }
 
     /// An NVMe controller with its node, one namespace `<name>n1` and its PCI device on `nvme`.
+    #[cfg(test)]
     pub(super) fn controller(&self, name: &str, bdf: &str, serial: &str, sector: u32) {
         let pci = self.host.pci(bdf);
         self.file(&format!("sys/bus/pci/devices/{bdf}/vendor"), "0x1d0f\n");
@@ -754,6 +854,7 @@ impl Fixture {
     /// Plants the filesystem device of regular file `node` as the sysfs
     /// device number of block device `name`, the identity the fixture host's
     /// claim compares a regular-file node against.
+    #[cfg(test)]
     fn number(&self, name: &str, node: &Path) {
         let device = fs::metadata(node).unwrap().dev();
         self.file(
@@ -762,6 +863,7 @@ impl Fixture {
         );
     }
 
+    #[cfg(test)]
     pub(super) fn partition(&self, namespace: &str, partition: &str) {
         fs::create_dir_all(
             self.host
@@ -778,12 +880,14 @@ impl Fixture {
     /// A VFIO group file the kernel refuses to open, as it does while a
     /// process holds the group or one of its devices; a directory stands in,
     /// which [`FakeKernel::open_group`] refuses with `EBUSY`.
+    #[cfg(test)]
     pub(super) fn hold(&self, group_file: &Path) {
         let _ = fs::remove_file(group_file);
         fs::create_dir_all(group_file).unwrap();
     }
 
     /// Ends [`hold`](Self::hold): the group file is the group's character device again.
+    #[cfg(test)]
     pub(super) fn unhold(&self, group_file: &Path) {
         fs::remove_dir(group_file).unwrap();
         symlink(GROUP_NODE, group_file).unwrap();
@@ -792,6 +896,7 @@ impl Fixture {
     /// A process `pid` whose leader shows a start tick, so a listing of the
     /// process table can tell it from another process under its ID. A
     /// leader with no start recorded yet gets start tick 0.
+    #[cfg(test)]
     pub(super) fn process(&self, pid: u32) {
         if fs::symlink_metadata(self.root.join(format!("proc/{pid}/task/{pid}/stat"))).is_err() {
             self.thread_started(pid, pid, 0);
@@ -799,6 +904,7 @@ impl Fixture {
     }
 
     /// A process `pid` holding a descriptor open on `target`.
+    #[cfg(test)]
     pub(super) fn open(&self, pid: u32, target: &Path) {
         self.process(pid);
         Self::hold_in(&self.root.join(format!("proc/{pid}/fd")), target);
@@ -808,6 +914,7 @@ impl Fixture {
     /// its own table, as after `unshare(CLONE_FILES)`. The process's `task`
     /// directory lists its leader too, as procfs does. A thread with no start
     /// recorded yet gets start tick 0.
+    #[cfg(test)]
     pub(super) fn open_on_thread(&self, pid: u32, tid: u32, target: &Path) {
         self.process(pid);
         fs::create_dir_all(self.root.join(format!("proc/{pid}/task/{pid}/fd"))).unwrap();
@@ -819,6 +926,7 @@ impl Fixture {
 
     /// Records that thread `tid` of process `pid` started `ticks` clock ticks
     /// after boot, in the thread's procfs `stat` entry.
+    #[cfg(test)]
     pub(super) fn thread_started(&self, pid: u32, tid: u32, ticks: u64) {
         let fields = " 0".repeat(18);
         self.file(
@@ -828,6 +936,7 @@ impl Fixture {
     }
 
     /// Adds a descriptor open on `target`, created empty when absent, to the table at `fd`.
+    #[cfg(test)]
     fn hold_in(fd: &Path, target: &Path) {
         if fs::symlink_metadata(target).is_err() {
             fs::create_dir_all(target.parent().unwrap()).unwrap();
@@ -841,19 +950,23 @@ impl Fixture {
     /// Leaves [`LIVE`], so a test that holds this fixture can spawn a child
     /// process: the fixture holds files alone, and the test opens no lock
     /// while it spawns.
+    #[cfg(test)]
     pub(super) fn unlisted(mut self) -> Self {
         self.live = None;
         self
     }
 
+    #[cfg(test)]
     pub(super) fn state_dir(&self) -> PathBuf {
         self.root.join("run")
     }
 
+    #[cfg(test)]
     pub(super) fn device_locks(&self) -> PathBuf {
         self.host.under_root(Path::new(DEVICE_LOCKS))
     }
 
+    #[cfg(test)]
     pub(super) fn lock_device(&self, bdf: &str) -> DeviceLock {
         DeviceLock::acquire(&self.device_locks(), bdf).unwrap()
     }
@@ -861,6 +974,7 @@ impl Fixture {
 
 /// The fixture host whose tree lies under `root`, as [`Fixture::new`] lays
 /// it out.
+#[cfg(test)]
 pub(super) fn host_at(root: &Path) -> Host {
     Host {
         root: root.to_owned(),
@@ -876,11 +990,13 @@ pub(super) fn host_at(root: &Path) -> Host {
 /// guard clears the selection and removes a file that [`holding`](Self::holding) made. The guard stays on the thread
 /// that made it.
 #[must_use]
+#[cfg(test)]
 pub(crate) struct StandInOverflow {
     made: Option<PathBuf>,
     _one_thread: std::marker::PhantomData<*const ()>,
 }
 
+#[cfg(test)]
 impl StandInOverflow {
     /// `reading` selects `path` as the calling thread's overflow user ID file. The guard leaves the file as it finds
     /// it.
@@ -888,6 +1004,7 @@ impl StandInOverflow {
     /// # Panics
     ///
     /// When another guard of the calling thread lives.
+    #[cfg(test)]
     pub(crate) fn reading(path: &Path) -> Self {
         super::lock::STAND_IN_OVERFLOW.with_borrow_mut(|standing| {
             assert!(
@@ -908,6 +1025,7 @@ impl StandInOverflow {
     /// # Panics
     ///
     /// When another guard of the calling thread lives, or when the file's creation or write fails.
+    #[cfg(test)]
     pub(crate) fn holding(dir: &Path, text: &str) -> Self {
         use std::io::Write;
         let path = dir.join("overflowuid");
@@ -924,7 +1042,9 @@ impl StandInOverflow {
     }
 }
 
+#[cfg(test)]
 impl Drop for StandInOverflow {
+    #[cfg(test)]
     fn drop(&mut self) {
         drop(super::lock::STAND_IN_OVERFLOW.try_with(|standing| standing.replace(None)));
         if let Some(made) = &self.made {
@@ -936,7 +1056,9 @@ impl Drop for StandInOverflow {
     }
 }
 
+#[cfg(test)]
 impl Drop for Fixture {
+    #[cfg(test)]
     fn drop(&mut self) {
         use std::io::Write;
         if std::thread::panicking()
@@ -954,6 +1076,7 @@ impl Drop for Fixture {
 /// the limit read fails, `inotify_premise` reports `unreadable` with the
 /// read error; a process at its descriptor limit fails that read with
 /// `EMFILE`.
+#[cfg(test)]
 pub(crate) fn inotify_premise(error: io::Error) -> String {
     let limit = match fs::read_to_string("/proc/sys/fs/inotify/max_user_instances") {
         Ok(limit) => limit.trim().to_owned(),
@@ -966,6 +1089,7 @@ pub(crate) fn inotify_premise(error: io::Error) -> String {
 }
 
 #[derive(Clone, Copy)]
+#[cfg(test)]
 pub(super) enum Slots {
     Every,
     Filled,
@@ -974,12 +1098,14 @@ pub(super) enum Slots {
 /// The `fdinfo` text Linux 6.12 prints for a ring whose registered-file
 /// table holds `files`, one slot each, between the fields that precede and
 /// follow the table.
+#[cfg(test)]
 pub(super) fn ring_info(files: &[&str]) -> String {
     ring_info_listing(Slots::Every, files)
 }
 
 /// The `fdinfo` text of a ring whose registered-file table holds `files`,
 /// one slot each, where `<none>` is an empty slot.
+#[cfg(test)]
 pub(super) fn ring_info_listing(slots: Slots, files: &[&str]) -> String {
     let lines: String = files
         .iter()
@@ -999,6 +1125,7 @@ pub(super) fn ring_info_listing(slots: Slots, files: &[&str]) -> String {
 /// it, so the descriptor answers `statx` as a ring's does on procfs. The
 /// task's process is one [`Fixture::process`] makes, and the task, when it
 /// is a thread with no start recorded yet, gets start tick 0.
+#[cfg(test)]
 pub(super) fn hold_ring(fixture: &Fixture, task: &str, fd: u32, info: &str) {
     let mut ids = task.split('/').filter_map(|id| id.parse().ok());
     let pid = ids
@@ -1025,6 +1152,7 @@ pub(super) fn hold_ring(fixture: &Fixture, task: &str, fd: u32, info: &str) {
 ///
 /// `data_opened` panics if `path` contains a NUL byte, inotify initialization or watch registration fails, or a
 /// read returns an error other than `WouldBlock`.
+#[cfg(test)]
 pub(crate) fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
     use std::os::fd::{FromRawFd, OwnedFd};
     // SAFETY: `inotify_init1` takes flags alone.
@@ -1047,7 +1175,10 @@ pub(crate) fn data_opened(path: &Path, act: impl FnOnce()) -> bool {
 
 /// Replaces the file at `path` with a FIFO. A read of the path then waits
 /// until a test's writer opens the FIFO, so the writer changes the fixture
-/// at that read.
+/// at that read. A ring reading opens no FIFO as a record, so where the
+/// path is a ring's `fdinfo` the reading takes what the writer wrote
+/// through [`piped_record`].
+#[cfg(test)]
 pub(crate) fn make_fifo(path: &Path) {
     let _ = fs::remove_file(path);
     let name = CString::new(path.as_os_str().as_bytes()).unwrap();
@@ -1060,6 +1191,7 @@ pub(crate) fn make_fifo(path: &Path) {
 /// a writer's open of the FIFO succeeds whenever it starts: one still
 /// waiting for a read after the check has ended is released, and one that
 /// reaches its open later does not wait.
+#[cfg(test)]
 pub(super) fn release(fifo: &Path) -> Option<File> {
     fs::OpenOptions::new()
         .read(true)
@@ -1068,10 +1200,34 @@ pub(super) fn release(fifo: &Path) -> Option<File> {
         .ok()
 }
 
+/// What a ring reading opens for the record at `record` where a FIFO stands
+/// at that path itself, and `None` elsewhere. The call waits for the FIFO's
+/// writer as a read that waits does, so a test's writer changes the fixture
+/// at that read, and it returns what the writer wrote as a regular file
+/// beside the FIFO, opened as the reading opens a record and with no name
+/// left. A FIFO behind a link at the path is left to the reading, which
+/// opens it without waiting.
+#[cfg(test)]
+pub(super) fn piped_record(record: &Path) -> Option<io::Result<File>> {
+    use std::os::unix::fs::FileTypeExt;
+    static COPIES: AtomicU64 = AtomicU64::new(0);
+    let piped = fs::symlink_metadata(record).is_ok_and(|found| found.file_type().is_fifo());
+    piped.then(|| {
+        let written = fs::read(record)?;
+        let copy = COPIES.fetch_add(1, Ordering::Relaxed);
+        let copy = record.with_extension(format!("piped{copy}"));
+        fs::write(&copy, written)?;
+        let opened = Host::regular(&copy);
+        fs::remove_file(&copy)?;
+        opened
+    })
+}
+
 /// Holds one read end of each FIFO that appears at `fifos` until
 /// `finished` answers true, so a writer that opens one of them after the
 /// check has ended, or makes it again, still opens. A path that names no
 /// FIFO is left alone, and a FIFO already held is not opened again.
+#[cfg(test)]
 pub(super) fn hold_readers(fifos: &[&Path], finished: impl Fn() -> bool) {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let mut held: Vec<((u64, u64), File)> = Vec::new();
@@ -1093,6 +1249,7 @@ pub(super) fn hold_readers(fifos: &[&Path], finished: impl Fn() -> bool) {
 
 /// One neighbor entry as `ip -4 neigh show dev <netdev>` prints it; `ip`
 /// prints kernel state zero, `NONE`, as an empty state list.
+#[cfg(test)]
 pub(super) fn neighbor_entry(address: &str, mac: Option<&str>, state: &str) -> String {
     let mut entry = address.to_owned();
     if let Some(mac) = mac {
@@ -1105,15 +1262,18 @@ pub(super) fn neighbor_entry(address: &str, mac: Option<&str>, state: &str) -> S
 }
 
 /// The fixture ENI's address line as `ip -4 -o addr show dev ens6` prints it.
+#[cfg(test)]
 pub(super) const ENS6_ADDRESS: &str = "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global dynamic ens6\\       valid_lft 3000sec preferred_lft 3000sec\n";
 
 /// The fixture ENI's link line as `ip -o link show dev ens6` prints it.
+#[cfg(test)]
 pub(super) const ENS6_LINK: &str = "3: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n";
 
 /// The command lines of the route read a restore of the fixture's ENI runs
 /// between its addresses and its routes, in the order it runs them: the
 /// ENI's routes by its interface index, every IPv4 route of the host and
 /// the host's links. The last two name no device.
+#[cfg(test)]
 pub(super) const ROUTE_READ: [&str; 3] = [
     "ip -4 -o route show table all dev if6",
     "ip -4 -o route show table all",
@@ -1123,6 +1283,7 @@ pub(super) const ROUTE_READ: [&str; 3] = [
 /// The local-table entry the kernel derives from the ENI's address, as the
 /// complete listing of the host's IPv4 routes prints it. The fake kernel
 /// prints it for that listing until a case scripts the listing.
+#[cfg(test)]
 pub(super) const ENS6_LOCAL: &str =
     "local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5 \n";
 
@@ -1130,10 +1291,12 @@ pub(super) const ENS6_LOCAL: &str =
 /// address, as the complete listing of the host's IPv6 routes prints it.
 /// The fake kernel prints it for that listing until a case scripts the
 /// listing.
+#[cfg(test)]
 pub(super) const LOOPBACK6_LOCAL: &str =
     "local ::1 dev lo table local proto kernel metric 0 pref medium \n";
 
 /// A change another actor makes to the fixture host.
+#[cfg(test)]
 pub(super) type Action = Box<dyn FnOnce()>;
 
 /// The PCI core over a fixture: override writes set the attribute, unbind
@@ -1148,6 +1311,7 @@ pub(super) type Action = Box<dyn FnOnce()>;
 /// entry in `neigh/<netdev>`: a hop in `answers` gets a `REACHABLE` entry
 /// with its MAC and any other hop an `INCOMPLETE` one, and with
 /// `solicit_fails` set the send then reports failure.
+#[cfg(test)]
 pub(super) struct FakeKernel {
     pub(super) host: Host,
     /// Standard output by command line; a command without an entry prints nothing, and one mapped to `None` fails.
@@ -1209,18 +1373,22 @@ pub(super) struct FakeKernel {
 
 /// Where a [`FakeKernel`] appends its log, and the record file each write
 /// entry captures.
+#[cfg(test)]
 pub(super) struct Journal {
     pub(super) log: File,
     pub(super) record: PathBuf,
 }
 
+#[cfg(test)]
 impl Journal {
+    #[cfg(test)]
     fn append(&mut self, entry: &str) {
         use std::io::Write;
         self.log.write_all(format!("{entry}\n").as_bytes()).unwrap();
     }
 }
 
+#[cfg(test)]
 impl FakeKernel {
     /// What `ip -o link show` prints for the devices under `sys/class/net`,
     /// in index order, as iproute2 6.10 prints a device with no altname. A
@@ -1254,6 +1422,7 @@ impl FakeKernel {
             .collect()
     }
 
+    #[cfg(test)]
     pub(super) fn new(host: &Host) -> Self {
         let outputs = HashMap::from([
             (
@@ -1335,6 +1504,7 @@ impl FakeKernel {
     }
 }
 
+#[cfg(test)]
 impl FakeKernel {
     /// A line in `outputs` or `queued` takes precedence over the fixture's
     /// `neigh/<netdev>` and `proxy/<netdev>` files, so a test can make a
@@ -1440,12 +1610,14 @@ impl FakeKernel {
 
 /// A run `FakeKernel::start` defers to `feed`, so the scripted output and
 /// the recorded run belong to the moment the input arrives.
+#[cfg(test)]
 struct Deferred<'k> {
     kernel: &'k FakeKernel,
     program: String,
     args: Vec<String>,
 }
 
+#[cfg(test)]
 impl Started for Deferred<'_> {
     fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
     where
@@ -1457,14 +1629,17 @@ impl Started for Deferred<'_> {
 }
 
 /// The result of a scripted run, held from its feed to its finish.
+#[cfg(test)]
 struct Ran(io::Result<String>);
 
+#[cfg(test)]
 impl Fed for Ran {
     fn finish(self: Box<Self>) -> io::Result<String> {
         self.0
     }
 }
 
+#[cfg(test)]
 impl Kernel for FakeKernel {
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
         Ok(Box::new(Deferred {
@@ -1567,6 +1742,7 @@ impl Kernel for FakeKernel {
 
     /// `-batch -` runs each input line as its own command line, after the
     /// other options, and stops at the first that fails.
+    #[cfg(test)]
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
         let (options, commands): (&[&str], Vec<&str>) = match args {
             [options @ .., "-batch", "-"] => (options, input.lines().collect()),
@@ -1623,6 +1799,7 @@ impl Kernel for FakeKernel {
         Ok(stdout)
     }
 
+    #[cfg(test)]
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
         let file = path.file_name().unwrap().to_str().unwrap();
         // A `driver_override` path names its device in its parent directory;
@@ -1646,8 +1823,10 @@ impl Kernel for FakeKernel {
     }
 }
 
+#[cfg(test)]
 impl FakeKernel {
     /// The kernel's handling of one driver write.
+    #[cfg(test)]
     fn apply(&self, path: &Path, value: &str) -> io::Result<()> {
         let relative = path
             .strip_prefix(&self.host.sys)
@@ -1794,9 +1973,12 @@ impl FakeKernel {
 }
 
 /// Instance metadata for the fixture: the primary interface and the dataplane ENI in subnet 10.0.1.0/24.
+#[cfg(test)]
 pub(super) struct FakeMetadata(pub(super) Mutex<HashMap<String, String>>);
 
+#[cfg(test)]
 impl FakeMetadata {
+    #[cfg(test)]
     pub(super) fn new() -> Self {
         let base = "network/interfaces/macs/";
         let mut paths =
@@ -1832,6 +2014,7 @@ impl FakeMetadata {
     }
 }
 
+#[cfg(test)]
 impl Metadata for FakeMetadata {
     fn get(&self, path: &str) -> io::Result<String> {
         self.0
@@ -1844,17 +2027,21 @@ impl Metadata for FakeMetadata {
 }
 
 /// The fixture IOMMU group of `bdf`: its device number.
+#[cfg(test)]
 pub(super) fn group_of(bdf: &str) -> u32 {
     let slot = bdf.rsplit(':').next().unwrap().split('.').next().unwrap();
     u32::from_str_radix(slot, 16).unwrap()
 }
 
 /// [`not_run`] panics when the environment contains `KESTRIKE_REQUIRE_BODY` with any value.
+#[cfg(test)]
 pub(super) const REQUIRE_BODY: &str = "KESTRIKE_REQUIRE_BODY";
 
 /// Whether a case of this process called [`not_run`].
+#[cfg(test)]
 static NOT_RUN: AtomicBool = AtomicBool::new(false);
 
+#[cfg(test)]
 pub(crate) fn not_run(reason: &str) {
     NOT_RUN.store(true, Ordering::Relaxed);
     assert!(
@@ -1865,6 +2052,7 @@ pub(crate) fn not_run(reason: &str) {
 }
 
 /// The line [`run_body`] prints for case `id` whose body returned in its child with no call of [`not_run`].
+#[cfg(test)]
 pub(super) fn body_ran(id: &str) -> String {
     format!("body ran {id}")
 }
@@ -1874,6 +2062,7 @@ pub(super) fn body_ran(id: &str) -> String {
 /// fixture and lock-holding membership to end, so the caller holds none. Where the child's body returns with
 /// no call of [`not_run`] in the child's own process, the child reports [`body_ran`] and the caller prints it;
 /// a body that forks passes a copy's skip to [`not_run`] in the child as a code.
+#[cfg(test)]
 pub(crate) fn run_body(id: &str, deadline: Duration, body: impl FnOnce()) {
     let caller = std::thread::current();
     assert_eq!(
@@ -1903,6 +2092,73 @@ pub(crate) fn run_body(id: &str, deadline: Duration, body: impl FnOnce()) {
     }
 }
 
+/// Runs `body` on a thread of its own under `filter`, a seccomp filter that
+/// reports calls to a listener, and hands each reported call to `judge` in
+/// the kernel's place, as a host's system call policy can stand there.
+/// Where `judge` returns an error number, the call fails with it and does
+/// not run, and with 0 it returns 0 and does not run; where `judge` returns
+/// `None`, the call runs as the kernel runs it. `judge` runs on the calling
+/// thread while the reported call waits, so it can read and write what the
+/// call's arguments name in this process. Returns `body`'s value.
+///
+/// A listener's install ends the process where it fails, as
+/// `seccomp::install` states, so a case calls this in a child of its own.
+#[cfg(test)]
+pub(super) fn listened<T: Send>(
+    filter: &[libc::sock_filter],
+    body: impl FnOnce() -> T + Send,
+    mut judge: impl FnMut(&libc::seccomp_data) -> Option<libc::c_int>,
+) -> T {
+    std::thread::scope(|scope| {
+        let (watch, watching) = std::sync::mpsc::channel();
+        let run = scope.spawn(move || {
+            let flags = libc::SECCOMP_FILTER_FLAG_NEW_LISTENER;
+            watch.send(crate::seccomp::install(filter, flags)).unwrap();
+            body()
+        });
+        let listener = (watching.recv().ok().flatten())
+            .expect("premise: the filter gave the thread a listener");
+        let listener = listener.as_raw_fd();
+        let proceed = u32::try_from(libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE)
+            .expect("the flag fits the reply's word");
+        loop {
+            let mut ready = libc::pollfd {
+                fd: listener,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: `ready` is one valid `pollfd`.
+            unsafe { libc::poll(&raw mut ready, 1, -1) };
+            // The kernel hangs up once no filtered thread is left.
+            if ready.revents & libc::POLLIN == 0 {
+                break;
+            }
+            // SAFETY: an all-zero report is valid, and the kernel fills it.
+            let mut report: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+            let receive = libc::SECCOMP_IOCTL_NOTIF_RECV;
+            // SAFETY: `report` is writable for one report.
+            if unsafe { libc::ioctl(listener, receive, &raw mut report) } != 0 {
+                continue;
+            }
+            let (error, flags) = match judge(&report.data) {
+                Some(errno) => (-errno, 0),
+                None => (0, proceed),
+            };
+            let reply = libc::seccomp_notif_resp {
+                id: report.id,
+                val: 0,
+                error,
+                flags,
+            };
+            // SAFETY: `reply` is one valid reply.
+            unsafe { libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_SEND, &raw const reply) };
+        }
+        run.join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+#[cfg(test)]
 pub(super) fn watched<T: Send>(body: impl FnOnce() -> T + Send, mut at: impl FnMut(&Path)) -> T {
     use std::os::unix::fs::FileExt;
     let statement = |code: u32, k: u32| libc::sock_filter {
@@ -1984,5 +2240,6 @@ pub(super) fn watched<T: Send>(body: impl FnOnce() -> T + Send, mut at: impl FnM
     })
 }
 
+#[cfg(test)]
 #[path = "fixture_base_tests.rs"]
 mod base_tests;
