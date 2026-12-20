@@ -50,7 +50,7 @@ const PLAIN: &str = "[A-Za-z0-9._-]+";
 /// key lines, each step's first line and key lines, and the entries of each step's `env` and `with`.
 /// The six-space lines outside the frame are the text of the job's condition and the entries of its
 /// `permissions` and `env`, which [`Workflow::condition`] and [`Workflow::job_mapping`] read.
-pub const FRAME: [&str; 54] = [
+pub const FRAME: [&str; 60] = [
     "name: claude-code-review",
     "on:",
     "  pull_request_target:",
@@ -99,6 +99,12 @@ pub const FRAME: [&str; 54] = [
     "          classify_inline_comments: \"false\"",
     "          prompt: |",
     "          claude_args: |",
+    "      - name: Class of a failed model call",
+    "        if: failure() && steps.review.outcome == 'failure'",
+    "        continue-on-error: true",
+    "        env:",
+    "          EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}",
+    "        run: |",
     "      - name: Post review summary",
     "        env:",
     "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",

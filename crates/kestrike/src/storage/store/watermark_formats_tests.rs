@@ -426,9 +426,10 @@ fn a_format_3_slot_is_held_whole_by_its_digest() {
 
 /// The header of a format 3 file is refused with `Flag` for each nonzero byte of its second 64 bytes, which no
 /// digest holds, and with `Length` for a file cut inside the header or a slot or longer than its stated slots:
-/// a header that states no slot decodes to no mark, and cut inside its second half it is refused by that half
-/// alone. A header of another magic is refused with `Magic`, in either format. A header of format 2's bytes with
-/// any version outside 2 and 3 is refused with `Version`, with the slots of either format behind it.
+/// a header that states no slot is refused whole, as one that states fewer slots than the fewest a file holds,
+/// and cut inside its second half as well. A header of another magic is refused with `Magic`, in either format.
+/// A header of format 2's bytes with any version outside 2 and 3 is refused with `Version`, with the slots of
+/// either format behind it.
 #[test]
 fn a_format_3_header_is_refused_for_its_second_half_its_length_and_an_unread_version() {
     for at in SLOT..WIDE {
@@ -439,7 +440,7 @@ fn a_format_3_header_is_refused_for_its_second_half_its_length_and_an_unread_ver
         }
     }
     let empty = header(3, 0);
-    assert_eq!(Watermark::decode(&empty), Ok(Watermark::default()));
+    assert_eq!(Watermark::decode(&empty), Err(CodecError::Length));
     for length in [SLOT, SLOT + 1, WIDE - 1] {
         let cut = Watermark::decode(&empty[..length]);
         assert_eq!(cut, Err(CodecError::Length), "no slot, {length} bytes");
@@ -766,20 +767,21 @@ fn the_reload_of_the_largest_format_3_file_that_loads_keeps_every_mark_in_a_tabl
 }
 
 /// A converted table holds the source's slot count and no more: over a format 3 file filled to its last slot the
-/// reload keeps the four slots, so a raise of a new mark finds no free slot and replaces the file whole.
+/// reload keeps the sixty-four slots, the fewest a file holds, so a raise of a new mark finds no free slot and
+/// replaces the file whole.
 #[test]
 fn a_new_mark_behind_the_reload_of_a_full_format_3_table_replaces_the_file_whole() {
     let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-full", 0o700);
     let path = directory.join("mark");
-    let marks = committed();
-    put(&path, &encoded3(&marks, 4));
+    let marks: Vec<_> = (1..=64).map(numbered).collect();
+    put(&path, &encoded3(&marks, 64));
     let kind = |error: std::io::Error| error.kind();
     let mut log = FileLog::new(path.clone()).unwrap();
     let mut raised = watermark(&marks);
     assert_eq!(log.reload().map_err(kind).as_ref(), Ok(&raised));
     let converted = (inode(&path), std::fs::read(&path).unwrap().len());
-    assert_eq!(converted.1, SLOT * 5, "the source's four slots");
-    let key = Key::Shard(shard(9));
+    assert_eq!(converted.1, SLOT * 65, "the source's sixty-four slots");
+    let key = Key::Shard(shard(65));
     let first = (Version::new(1).unwrap(), (1, 1));
     assert_eq!(raised.observe(key, first), Ok(true));
     assert_eq!(log.raise(&raised, &[key]).map_err(kind), Ok(()));
@@ -787,7 +789,11 @@ fn a_new_mark_behind_the_reload_of_a_full_format_3_table_replaces_the_file_whole
         inode(&path) != converted.0,
         std::fs::read(&path).unwrap().len(),
     );
-    assert_eq!(replaced, (true, SLOT * 65), "a whole record of five marks");
+    assert_eq!(
+        replaced,
+        (true, SLOT * 131),
+        "a whole record of sixty-five marks"
+    );
     assert_eq!(log.load().map_err(kind).as_ref(), Ok(&raised));
     std::fs::remove_dir_all(&directory).unwrap();
 }
@@ -853,11 +859,15 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
 
 /// A crash inside the reload's record leaves one whole file under the path: before the writer's rename the
 /// format 3 file the reload read, with the staged format 2 file beside it, and behind the rename the format 2
-/// file. Each loads the marks, and a reload over each leaves the format 2 file and no staged sibling; so does the
-/// format 3 file beside a staged file that is cut, empty or another log's. A record
-/// that fails at a step ahead of its rename returns that step's error with the format 3 file in place; one whose
-/// directory sync fails behind the rename returns the unconfirmed sync with the format 2 file in place, and the
-/// next reload returns the marks.
+/// file. Each loads the marks, and behind the sweep of an open a reload over each leaves the format 2 file and no
+/// staged sibling. Beside a staged file that is empty or another log's, the sweep of an open takes the staged
+/// file away and the reload then leaves the format 2 file and no staged sibling. Beside a staged file that does
+/// not decode, the sweep keeps it, the reload is refused `AlreadyExists` with both files as they stand, and the
+/// format 3 file still loads the marks. Both openers of a log, the soak store's and the reconciler's state
+/// directory's, sweep ahead of any reload and refuse the open on an entry the sweep keeps, so neither reaches
+/// that refused reload. A record that fails at a step ahead of its rename returns that step's error with the
+/// format 3 file in place; one whose directory sync fails behind the rename returns the unconfirmed sync with
+/// the format 2 file in place, and the next reload returns the marks.
 ///
 /// The images are what a running process reads under the two names at the record's rename and at its directory
 /// open, and each failure is an error given to a step ahead of its call: the case kills no process, cuts no
@@ -867,6 +877,7 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
 #[test]
 fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_loads_the_marks() {
     use std::cell::RefCell;
+    use std::os::fd::AsFd;
     use std::rc::Rc;
 
     use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
@@ -899,16 +910,20 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
         "the path's file and its sibling"
     );
 
-    // The images a stop inside the record leaves under the two names: beside the whole staged file, a staged
-    // file cut inside its first slot or still empty, as a stop inside its write leaves it, and a whole file of
-    // other marks, which no load may take for the log's.
+    // The images a stop inside the record leaves under the two names, and beside the whole staged file three
+    // staged files that no stop of this writer leaves, since it writes and syncs an unnamed file and links its
+    // staging name to it only then: one cut inside its first slot and one still empty, as a stop inside the
+    // write leaves them in a build whose record writer creates its staging file by name, and a whole file of
+    // other marks, which no load may take for the log's. Each with whether the sweep of an open takes the
+    // staged file away: it keeps a file that is not empty and does not decode.
     let foreign = Watermark::default().encode().unwrap();
-    for (what, file, sibling) in [
-        ("before", V3, Some(V2)),
-        ("a cut sibling", V3, Some(&V2[..SLOT + 1])),
-        ("an empty sibling", V3, Some(&V2[..0])),
-        ("another log's sibling", V3, Some(&foreign[..])),
-        ("behind", V2, None),
+    let held = std::fs::File::open(&directory).unwrap();
+    for (what, file, sibling, removed) in [
+        ("before", V3, Some(V2), true),
+        ("a cut sibling", V3, Some(&V2[..SLOT + 1]), false),
+        ("an empty sibling", V3, Some(&V2[..0]), true),
+        ("another log's sibling", V3, Some(&foreign[..]), true),
+        ("behind", V2, None, true),
     ] {
         std::fs::remove_file(&path).unwrap();
         put(&path, file);
@@ -922,14 +937,40 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
             "{what}: a load"
         );
         // A load reads the path's file alone and changes neither file.
-        let stands = (
-            std::fs::read(&path).unwrap() == file,
-            std::fs::read(&staged).ok().as_deref() == sibling,
+        let stands = || {
+            (
+                std::fs::read(&path).unwrap() == file,
+                std::fs::read(&staged).ok().as_deref() == sibling,
+            )
+        };
+        assert_eq!(stands(), (true, true), "{what}: the files behind a load");
+        // The sweep of an open runs ahead of the reload.
+        let kept = log.swept(held.as_fd()).len();
+        if removed {
+            assert_eq!(kept, 0, "{what}: the entries the sweep kept");
+            assert_eq!(log.reload().map_err(kind).as_ref(), Ok(&expected), "{what}");
+            let left = (std::fs::read(&path).unwrap() == V2, staged.exists());
+            assert_eq!(left, (true, false), "{what}: the file behind the reload");
+            continue;
+        }
+        // The sweep keeps the staged file byte for byte, and the reload's record takes away no entry at the
+        // staging name that it did not write: it is refused, both files stand, and the format 3 file still
+        // loads the marks.
+        assert_eq!(kept, 1, "{what}: the entries the sweep kept");
+        assert_eq!(stands(), (true, true), "{what}: the files behind the sweep");
+        let taken = Err(std::io::ErrorKind::AlreadyExists);
+        assert_eq!(log.reload().map_err(kind), taken, "{what}: the reload");
+        assert_eq!(
+            stands(),
+            (true, true),
+            "{what}: the files behind the reload"
         );
-        assert_eq!(stands, (true, true), "{what}: the files behind a load");
-        assert_eq!(log.reload().map_err(kind).as_ref(), Ok(&expected), "{what}");
-        let left = (std::fs::read(&path).unwrap() == V2, staged.exists());
-        assert_eq!(left, (true, false), "{what}: the file behind the reload");
+        assert_eq!(
+            log.load().map_err(kind).as_ref(),
+            Ok(&expected),
+            "{what}: a load behind the refused reload"
+        );
+        std::fs::remove_file(&staged).unwrap();
     }
 
     // Each step with whether the record's rename ran ahead of it.
@@ -937,6 +978,7 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
         (RecordStep::Create, false),
         (RecordStep::Write, false),
         (RecordStep::FileSync, false),
+        (RecordStep::Link, false),
         (RecordStep::Rename, false),
         (RecordStep::DirectoryOpen, true),
         (RecordStep::DirectorySync, true),
@@ -968,18 +1010,20 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
 }
 
 /// A refusal of the reload's record over its own staging entry is told from a refusal of the log. With the
-/// staging entry replaced or removed behind the staging file's write, the record makes no rename: the reload
-/// returns an error of kind `Other` that keeps the writer's cause, or, where the writer attached none, the
-/// operating system's error of the refused call as its cause; the format 3 file stands, and the next reload
-/// returns the marks. A file that takes the staging name between the writer's look at it and the rename is
-/// installed by the rename; the writer's look behind the rename finds it, and the reload returns `NotFound`, as
-/// it does where its own look at the path finds another file.
+/// staging entry replaced or removed behind the writer's link of its file at the staging name, ahead of the
+/// writer's look at that name, the record makes no rename: the reload returns an error of kind `Other` that
+/// keeps the writer's cause, or, where the writer attached none, the operating system's error of the refused
+/// call as its cause; the format 3 file stands, and behind the opener's sweep of the staging name the next
+/// reload returns the marks. A file that takes the staging name between the writer's look at it and the rename
+/// is installed by the rename; the writer's look behind the rename finds it, and the reload returns `NotFound`,
+/// as it does where its own look at the path finds another file.
 #[test]
 fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusal_of_the_log() {
     use std::io::ErrorKind::{NotFound, Other};
+    use std::os::fd::AsFd;
 
-    use crate::bind::Unconfirmed;
     use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+    use crate::bind::{LINKED, Unconfirmed};
 
     let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-staging", 0o700);
     let [path, staged, other] = ["mark", "mark.tmp", "other"].map(|name| directory.join(name));
@@ -991,25 +1035,20 @@ fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusa
         Ok(true)
     );
     let theirs = theirs.encode().unwrap();
-    // Each case: the record's step at which the staging entry changes, the reload's error with the writer's
-    // cause and the errno of an operating system's error that stands as its cause, and the file the path names
-    // behind the reload.
+    // Each case: where the staging entry changes, behind the writer's link of it (`None`) or at a step of the
+    // record; the reload's error with the writer's cause and the errno of an operating system's error that
+    // stands as its cause; and the file the path names behind the reload.
     let cases = [
         (
             "replaced",
-            RecordStep::FileSync,
+            None,
             (Other, Some(Unconfirmed::Staging), None),
             V3,
         ),
-        (
-            "removed",
-            RecordStep::FileSync,
-            (Other, None, Some(libc::ENOENT)),
-            V3,
-        ),
+        ("removed", None, (Other, None, Some(libc::ENOENT)), V3),
         (
             "swapped",
-            RecordStep::Rename,
+            Some(RecordStep::Rename),
             (NotFound, Some(Unconfirmed::Installed), None),
             &theirs[..],
         ),
@@ -1017,22 +1056,34 @@ fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusa
     for (case, at, error, named) in cases {
         put(&path, V3);
         put(&other, &theirs);
-        let (sibling, foreign, mut done) = (staged.clone(), other.clone(), false);
-        SCRIPT.set(Some(Script {
-            outcomes: Vec::new(),
-            reached: Vec::new(),
-            observe: Box::new(move |step| {
-                if step == at && !done {
-                    match case {
-                        "removed" => std::fs::remove_file(&sibling).unwrap(),
-                        _ => std::fs::rename(&foreign, &sibling).unwrap(),
-                    }
-                    done = true;
-                }
-            }),
-        }));
+        let (sibling, foreign) = (staged.clone(), other.clone());
+        let change = move || match case {
+            "removed" => std::fs::remove_file(&sibling).unwrap(),
+            _ => std::fs::rename(&foreign, &sibling).unwrap(),
+        };
+        match at {
+            None => LINKED.set(Some(Box::new(change))),
+            Some(at) => {
+                let mut change = Some(change);
+                SCRIPT.set(Some(Script {
+                    outcomes: Vec::new(),
+                    reached: Vec::new(),
+                    observe: Box::new(move |step| {
+                        if step == at
+                            && let Some(change) = change.take()
+                        {
+                            change();
+                        }
+                    }),
+                }));
+            }
+        }
         let failed = FileLog::new(path.clone()).unwrap().reload();
         SCRIPT.set(None);
+        assert!(
+            LINKED.take().is_none(),
+            "{case}: the record linked its file"
+        );
         let failed = failed.map(|_| ()).map_err(|error| {
             let cause = error.get_ref();
             let system = cause.and_then(|cause| cause.downcast_ref::<std::io::Error>());
@@ -1046,7 +1097,13 @@ fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusa
         let foreign = (case == "replaced").then_some(&theirs);
         assert!(left.as_ref() == foreign, "{case}: the staging name");
         if named == V3 {
-            let next = FileLog::new(path.clone()).unwrap().reload();
+            // The writer leaves an entry at the staging name that is not its file; the opener's sweep takes it
+            // away ahead of the reload, as at each open of the log.
+            let held = std::fs::File::open(&directory).unwrap();
+            let mut next = FileLog::new(path.clone()).unwrap();
+            let kept = next.swept(held.as_fd()).len();
+            assert_eq!(kept, 0, "{case}: the entries the sweep kept");
+            let next = next.reload();
             let next = next.map_err(|error| error.kind());
             assert_eq!(next.as_ref(), Ok(&expected), "{case}: the next reload");
             let converted = (std::fs::read(&path).unwrap() == V2, staged.exists());
@@ -1221,7 +1278,7 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
     let mut theirs = Watermark::default();
     let page = Key::Page(shard(9), 0);
     assert_eq!(
-        theirs.observe(page, (Version::new(5).unwrap(), (7, 7))),
+        theirs.observe(page, (Version::new(5).unwrap(), (7, 0))),
         Ok(true)
     );
     let mut torn = V3.to_vec();
