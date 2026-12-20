@@ -2863,6 +2863,34 @@ fn attach_refusal(setup: &crate::bind::authority_tests::Setup) -> Option<SpdkAtt
 }
 
 #[test]
+fn a_test_s_write_of_its_identify_fixtures_during_a_paused_call_leaves_the_attach_as_an_unpaused_one()
+ {
+    let attach = |bdf: &'static str, paused: Option<super::disk_tests::Paused>| {
+        std::thread::spawn(move || {
+            let setup = recorded_attach(0, Live::Recorded, bdf);
+            if let Some(paused) = paused {
+                Scripted::entering(Call::Pci, paused);
+            }
+            (attach_refusal(&setup), calls())
+        })
+    };
+    let plain = attach("0000:ae:0d.0", None).join().unwrap();
+    let (pause, paused) = super::disk_tests::pause();
+    let attaching = attach("0000:ae:0d.1", Some(paused));
+    pause.entered();
+    SCRIPT.with_borrow_mut(|script| {
+        script.controller = None;
+        script.namespace_data = None;
+    });
+    assert_eq!(calls(), [], "this thread's script logged no call");
+    pause.resume();
+    let (refusal, log) = attaching.join().unwrap();
+    assert_eq!((&refusal, &log), (&plain.0, &plain.1));
+    let at = log.iter().position(|call| *call == Call::Pci).unwrap();
+    assert!(log[at + 1..].contains(&Call::NamespaceData), "{log:?}");
+}
+
+#[test]
 fn spdk_attach_error_mappings() {
     let bdf = "0000:ae:00.0";
     let setup = recorded_attach(0, Live::Recorded, bdf);

@@ -116,7 +116,7 @@ pub use disk::CanaryError;
 pub(super) use disk::DriverWitness;
 pub use disk::{DeviceClaim, HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
-pub(crate) use disk_tests::{Call, Scripted, calls};
+pub(crate) use disk_tests::{Call, Scripted, calls, pause};
 #[cfg(test)]
 pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
 #[cfg(all(feature = "measure", not(test)))]

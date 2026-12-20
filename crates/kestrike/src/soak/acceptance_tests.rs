@@ -24,7 +24,7 @@ use crate::storage::device::connect::{
     HELD, Inspected, TEARDOWN, Within, parking_watchdog, stop, teardown_watchdog,
 };
 use crate::storage::device::{
-    Call, Live, Scripted, calls, isolated, on_detach, recorded_attach, scripted_attached,
+    Call, Live, Scripted, calls, isolated, on_detach, pause, recorded_attach, scripted_attached,
     scripted_connect_host_id, scripted_device_commanded,
 };
 use crate::storage::test_platform::TestPlatform;

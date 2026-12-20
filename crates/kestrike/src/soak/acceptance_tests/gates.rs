@@ -187,13 +187,11 @@ fn a_configuration_call_that_returns_at_the_attach_s_deadline_parks_the_owner_ah
                 .into_iter()
                 .flat_map(|row| LATENESS.map(|lateness| (row, lateness)));
             for (bdf, ((live, inside, why, gated), (how, late))) in bdfs.into_iter().zip(cases) {
-                let step = apart_live(bdf, live, move |hooks| {
-                    let deadlines = hooks.deadlines.clone();
-                    Scripted::entering(
-                        inside,
-                        Box::new(move || clocked(&deadlines, Deadline::Attach, late)),
-                    );
-                });
+                let (pause, paused) = pause();
+                let step = apart_live(bdf, live, move |_| Scripted::entering(inside, paused));
+                pause.entered();
+                clocked(&step.deadlines, Deadline::Attach, late);
+                pause.resume();
                 let case = format!("{inside:?} ahead of {gated:?}, {how}");
                 let log = parked(&step, bdf, why);
                 assert!(log.contains(&inside), "{case}: {log:?}");

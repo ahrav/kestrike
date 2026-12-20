@@ -234,17 +234,8 @@ impl Fake {
             let expired = super::watchdog::expired(&expiry.shared);
             self.0.borrow_mut().stalled = Some((contained, expired));
         }
-        let inside = {
-            let mut s = self.0.borrow_mut();
-            match s.inside.take() {
-                Some((at, inside)) if at == call => Some(inside),
-                other => {
-                    s.inside = other;
-                    None
-                }
-            }
-        };
-        if let Some(inside) = inside {
+        let inside = self.0.borrow_mut().inside.take_if(|(at, _)| *at == call);
+        if let Some((_, inside)) = inside {
             inside();
         }
         let s = self.0.borrow();
