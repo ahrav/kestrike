@@ -79,6 +79,14 @@ mod regression;
 mod rejudge;
 mod report;
 mod results;
+#[cfg(target_os = "linux")]
+mod row;
+#[cfg(target_os = "linux")]
+mod row_copy;
+#[cfg(target_os = "linux")]
+mod row_receipt;
+#[cfg(target_os = "linux")]
+mod row_workspace;
 mod rows;
 #[cfg(target_os = "linux")]
 mod saved;
@@ -223,6 +231,8 @@ mod module_walk_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod peak_tests;
 #[cfg(all(test, target_os = "linux"))]
+mod pointer_sides_tests;
+#[cfg(all(test, target_os = "linux"))]
 mod pointer_tests;
 #[cfg(test)]
 mod policy_tests;
@@ -236,6 +246,10 @@ mod register_tests;
 mod regression_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod replay_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod row_copy_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod row_receipt_tests;
 #[cfg(test)]
 mod rows_tests;
 #[cfg(test)]

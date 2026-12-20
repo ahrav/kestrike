@@ -33,6 +33,7 @@ use super::measure::{
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable};
 use super::pattern::Pattern;
+#[cfg(test)]
 use super::record::Released;
 use super::rules::{Case, Event, Opening, Peer};
 use super::state;
@@ -46,7 +47,7 @@ use super::units::{
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 
 const ORDINAL: &str = "ORDINAL";
 /// The unit variable that carries the SHA-256 of the workload snapshot `start` chose the owner by.
@@ -460,10 +461,12 @@ pub(crate) fn settle_step(held: Result<Option<bool>, String>) -> Settle {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn settle_of(dir: &Path, serial: &str, pair: Option<(String, String)>) -> Settle {
     settle_by(dir, serial, pair, &Host::system())
 }
 
+#[cfg(test)]
 pub(crate) fn settle_by(
     dir: &Path,
     serial: &str,
@@ -474,6 +477,7 @@ pub(crate) fn settle_by(
 }
 
 /// `settle_held` drops any owner lock acquired by [`settle_under`] before returning.
+#[cfg(test)]
 pub(crate) fn settle_held(
     dir: &Path,
     serial: &str,
@@ -1310,6 +1314,7 @@ impl Untaken {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn is_marked(&self) -> bool {
         matches!(self, Self::Custody(refused) if refused.is_marked())
     }
@@ -1501,6 +1506,10 @@ pub(crate) fn published(
 /// `Unpublished` preserves the original `publish` error. `foreign` records whether the recovery left another
 /// writer's entry at `name` or at the removal's aside name.
 #[derive(Debug)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the cases read the recovery's two outcomes")
+)]
 pub(crate) struct Unpublished {
     pub(crate) error: std::io::Error,
     pub(crate) spared: bool,
@@ -1726,7 +1735,7 @@ pub(crate) fn admitted_workload(exercise: &Exercise) -> Result<Vec<u8>, String> 
     }
 }
 
-fn owner_command(var: Var<'_>) -> i32 {
+pub(crate) fn owner_command(var: Var<'_>) -> i32 {
     owner_of(var, &ebs)
 }
 
@@ -1738,6 +1747,7 @@ pub(crate) fn owner_with(var: Var<'_>, caller: (u32, (u32, &Host)), kind: Kind<'
     owner_by(var, caller, kind, served)
 }
 
+#[cfg(test)]
 pub(crate) fn owner_as(
     var: Var<'_>,
     caller: (u32, (u32, &Host)),
@@ -2137,7 +2147,7 @@ pub(crate) fn opened_by(opened: OpenResult, out: &mut impl Write) -> Result<(), 
     }
 }
 
-fn start_command(var: Var<'_>) -> i32 {
+pub(crate) fn start_command(var: Var<'_>) -> i32 {
     start_of(var, &ebs)
 }
 
@@ -2169,6 +2179,7 @@ pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     )
 }
 
+#[cfg(test)]
 pub(crate) fn start_as<U: Units>(
     var: Var<'_>,
     caller: (u32, (u32, &Host)),
@@ -2410,7 +2421,8 @@ pub(crate) fn submitted(
         .collect();
     let unit = unit_name(base, ordinal);
     let launch = (env.as_slice(), unset.as_slice());
-    let words = cased_words(&unit, base.limit_s, launch, executable, binder.case());
+    let lane = (binder.case(), super::subcommands::started());
+    let words = cased_words(&unit, base.limit_s, launch, executable, lane);
     let ran = units.run(&words);
     let opened = (ran.as_ref())
         .map_err(ToString::to_string)
@@ -2432,7 +2444,7 @@ pub(crate) fn submitted(
     Err(unopened.into_iter().chain(unwound.err()).collect())
 }
 
-fn stop_command(var: Var<'_>) -> i32 {
+pub(crate) fn stop_command(var: Var<'_>) -> i32 {
     stop_of(var, &|binder, _| ebs_stop(var, binder))
 }
 
@@ -2645,6 +2657,7 @@ fn unended(base: &Base, last: u64) -> Result<(), String> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn readied(base: &Base, ordinal: u64, workload_sha256: &str) -> std::io::Result<()> {
     let record = ready_record(base, ordinal, workload_sha256);
     state::publish(&base.state, &ready_name(ordinal), record.as_bytes())
@@ -2714,6 +2727,7 @@ impl std::fmt::Display for Withdrawn {
 impl std::error::Error for Withdrawn {}
 
 /// `withdrawal` is the error a withdrawn writer's publisher returns ahead of a write.
+#[cfg(test)]
 pub(crate) fn withdrawal() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::Interrupted, Withdrawn)
 }

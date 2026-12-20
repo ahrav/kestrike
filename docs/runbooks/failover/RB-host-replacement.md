@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -179,7 +179,12 @@
   names the old host owner after this step's last read, and a `draining` host stays a transfer's target. For each
   shard whose record names the old host standby, its owner serves. The directory edit does not end that role: a
   host reads its role from the shard record (`host/recover.rs`), so while the old host's processes run it stays the
-  named standby and takes the shard over on a nomination, which makes the retired host an owner. The role ends when
+  named standby. Its takeover commits only behind the zone loop's fence mark of the owner, and the loop fences an
+  owner only behind a nomination of a standby it reads live (`Zone::fences` in `failover/zone_loop/plan.rs`):
+  before the edit, while the loop reads the old host live, a nomination can fence the owner and the takeover can
+  commit, which makes the retired host an owner; once the host reads `retired`, the loop reads it lost
+  (`host_evidence` in `failover/zone_loop/evidence.rs`), fences no owner behind it, and its takeover refuses
+  `Unfenced` at step 1 with no write (`failover/takeover.rs`). The role ends when
   the loop reads that standby lost and enrolls another (`need_of`, `Need::Standby`; `TBD - BLOCKS EXECUTION` on this
   tree, behind `StandbyGate`). So this step stops the old host's processes before the edit, and each such shard then
   runs without a standby that can act until that enrollment; record the list and watch its rows.
@@ -187,7 +192,8 @@
   [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records), and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
 - **Action:** stop the old host's owner and standby processes and keep them stopped, by stopping its instance or
-  disabling their supervisor, which otherwise reruns them. Use a stop that a start undoes: do not terminate the
+  disabling their supervisor, which otherwise reruns them. The stop closes the window before the edit in which the
+  loop still reads the host live and can fence an owner behind its nomination. Use a stop that a start undoes: do not terminate the
   instance before this step's read after the stop is clean and the host reads `retired`. The stop:
   `TBD - BLOCKS EXECUTION` (no owner process or supervisor ships on this tree). Confirm that they have exited:
   for a stopped instance, it reads stopped in
@@ -201,14 +207,16 @@
   [editing the directory file](README.md#editing-the-directory-file) states.
 - **Expected invariant:** the old host reads `Lost`; no shard is left without an owner, and no later read of a shard
   record names the old host owner. Its processes stay stopped: started again while a shard record still names the
-  host standby, they would take that shard over on a nomination. Once the production gate
+  host standby, their takeover on a nomination refuses `Unfenced`, since the loop reads a retired host lost and
+  fences no owner behind it, and the shard keeps a standby that cannot act until the loop enrolls another. Once the production gate
   opens, the loop ends the host's remaining live attaches outside the owner and standby roles
   (`TBD - BLOCKS EXECUTION` on this tree).
 - **Timeout:** one tick, then the reclaim times of [RB-attach-slots](RB-attach-slots.md).
 - **Deviation:** The directory edit is refused (the tick reads `Unobserved` with source `Succession` or
   `Directory`): restore the previous content as the README's rule states, then start the old host's processes again,
   which the reversible stop allows, and enter this step again. While they stay stopped, each shard that names the
-  host standby runs without a standby that can act. The read after the stop names the old host owner of a shard: do
+  host standby runs without a standby that can act, and so it does once the host reads `retired`, whose takeovers
+  refuse `Unfenced` until the loop enrolls another standby. The read after the stop names the old host owner of a shard: do
   not retire it. Retired, the loop would read that owner lost: the shard's recovery is then its named standby's
   takeover or, where the record names no standby or one the loop reads lost, a fresh host the loop has to enroll
   (`need-fresh`). For a shard whose record states single reach neither comes: the loop reads no need for it and
