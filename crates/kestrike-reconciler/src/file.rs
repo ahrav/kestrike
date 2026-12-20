@@ -120,6 +120,27 @@ pub fn format(bytes: &[u8]) -> Result<u32, serde_json::Error> {
     serde_json::from_slice::<Format>(bytes).map(|probe| probe.format)
 }
 
+/// The text a loader prints for the parser's `error`, which quotes nothing from the file. serde's text for a
+/// missing or repeated field names a field of the caller's schema, and its text for a syntax error quotes
+/// nothing, so both pass as they are. Any other data error, such as a value of the wrong type or out of its
+/// range, an unknown variant or an unknown field, can quote the file, so it is reported by its line and column
+/// alone.
+pub(crate) fn syntax(error: &serde_json::Error) -> String {
+    let text = error.to_string();
+    let schema = ["missing field `", "duplicate field `"]
+        .iter()
+        .any(|prefix| text.starts_with(prefix));
+    if error.is_data() && !schema {
+        format!(
+            "a value of the wrong type, an unknown variant or an unknown field at line {} column {}",
+            error.line(),
+            error.column()
+        )
+    } else {
+        text
+    }
+}
+
 /// The 32 bytes that `text`, 64 lowercase hexadecimal digits, spells, `None` for any other text.
 pub fn key(text: &str) -> Option<[u8; 32]> {
     let digits = text.as_bytes();

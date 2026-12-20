@@ -413,6 +413,48 @@ mod init {
         }
     }
 
+    /// NO-FILE-VALUE at the process: for a configuration whose `pages` holds a marked string and for a file
+    /// that is the bare marked string, each command exits 2, prints nothing on standard output and prints on
+    /// standard error the one line that names the path, the fault's kind and its place. The place is the
+    /// closing quote of the marked string, on the file's one line, and no part of the line is the mark.
+    #[test]
+    fn a_refused_configuration_s_line_holds_no_value_of_the_file() {
+        const MARK: &str = "zq7-marked-by-the-case";
+        let scratch = Scratch::new("refused-no-value");
+        let config = scratch.config(|config| config["pages"] = json!(MARK));
+        let field = fs::read_to_string(&config).unwrap();
+        let files = [
+            ("a field's string", field.clone(), field.find(MARK).unwrap()),
+            ("a bare string", format!("\"{MARK}\""), 1),
+        ];
+        for (place, file, before) in files {
+            scratch.write("config.json", &file);
+            let line = format!(
+                "kestrike-reconciler: {}: configuration file: a value of the wrong type, an unknown variant \
+                 or an unknown field at line 1 column {}\n",
+                config.display(),
+                before + MARK.len() + 1
+            );
+            for name in ["init", "run", "verdict"] {
+                let output = command(name, &config);
+                assert_eq!(output.status.code(), Some(2), "{place}, {name}");
+                assert!(
+                    output.stdout.is_empty(),
+                    "{place}, {name}: a line on standard output"
+                );
+                let printed = stderr(&output);
+                assert!(
+                    !printed.contains(MARK),
+                    "{place}, {name}: standard error holds the mark"
+                );
+                assert!(
+                    printed == line,
+                    "{place}, {name}: standard error is not the one line of the fault's kind and place"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_refused_command_line_exits_2() {
         let scratch = Scratch::new("command-line");

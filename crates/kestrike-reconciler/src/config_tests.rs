@@ -25,6 +25,23 @@ fn refusal(scratch: &Scratch, edit: impl FnOnce(&mut serde_json::Value)) -> Conf
     load(&path).err().expect("the configuration is refused")
 }
 
+/// What a parse refusal of a value prints ahead of its column, on the one line the fixture writes.
+const DATA: &str = "configuration file: a value of the wrong type, an unknown variant or an unknown field at line 1 \
+                    column ";
+
+/// Whether `error` is a parse refusal that names its kind and a column of `token` in the configuration `scratch`
+/// holds, from the token's first character to the one behind its last.
+fn names(scratch: &Scratch, error: &ConfigError, token: &str) -> bool {
+    let file = fs::read_to_string(scratch.path().join("config.json")).unwrap();
+    let first = file.find(token).expect("the file holds the token") + 1;
+    let text = error.to_string();
+    let column: Option<usize> = text
+        .strip_prefix(DATA)
+        .and_then(|column| column.parse().ok());
+    matches!(error, ConfigError::Syntax(_))
+        && column.is_some_and(|column| (first..=first + token.len()).contains(&column))
+}
+
 /// The fixture names no timer, so each takes its owner default, and no cap, so the census cap is the directory's
 /// two shards.
 #[test]
@@ -119,22 +136,16 @@ fn a_debt_bound_the_file_gives_is_validated_as_given() {
     }
 }
 
+/// An unknown field's name is text of the file, so the refusal names the field's place and not its name.
 #[test]
-fn an_unknown_configuration_field_is_refused_by_name() {
+fn an_unknown_configuration_field_is_refused_by_its_position() {
     let scratch = Scratch::new("unknown-config");
     let error = refusal(&scratch, |config| config["tick_seconds"] = json!(10));
-    let ConfigError::Syntax(message) = &error else {
-        panic!("{error:?}");
-    };
-    assert!(
-        message.contains("unknown field `tick_seconds`"),
-        "{message}"
-    );
+    assert!(names(&scratch, &error, "\"tick_seconds\""), "{error:?}");
+    assert!(!error.to_string().contains("tick_seconds"), "{error}");
     let owner = refusal(&scratch, |config| config["owner"]["slack"] = json!(1));
-    assert!(
-        owner.to_string().contains("unknown field `slack`"),
-        "{owner}"
-    );
+    assert!(names(&scratch, &owner, "\"slack\""), "{owner:?}");
+    assert!(!owner.to_string().contains("slack"), "{owner}");
 }
 
 /// The file takes no field that names a deploy controller, and the loaded bounds read `Controller::Absent`: the
@@ -146,10 +157,7 @@ fn the_service_s_configuration_names_no_deploy_controller_and_refuses_a_field_fo
     assert_eq!(service.bounds.config().controller, Controller::Absent);
     for value in [json!("Serves"), json!(true)] {
         let error = refusal(&scratch, |config| config["controller"] = value);
-        let ConfigError::Syntax(message) = &error else {
-            panic!("{error:?}");
-        };
-        assert!(message.contains("unknown field `controller`"), "{message}");
+        assert!(names(&scratch, &error, "\"controller\""), "{error:?}");
     }
 }
 
@@ -394,7 +402,7 @@ fn a_configuration_record_written_as_an_array_is_refused() {
             config[record] = serde_json::Value::Array(values.collect());
         });
         assert!(
-            matches!(&error, ConfigError::Syntax(message) if message.contains("expected a JSON object")),
+            names(&scratch, &error, &format!("\"{record}\":[")),
             "{record}: {error:?}"
         );
     }
@@ -432,7 +440,7 @@ fn a_null_optional_limit_is_refused() {
     for field in ["population_cap", "host_hold", "tick_us"] {
         let error = refusal(&scratch, |config| config[field] = serde_json::Value::Null);
         assert!(
-            matches!(&error, ConfigError::Syntax(message) if message.contains("invalid type: null")),
+            names(&scratch, &error, &format!("\"{field}\":null")),
             "{field}: {error:?}"
         );
     }
@@ -663,4 +671,153 @@ fn the_loaded_replacement_layout_is_the_one_the_file_states_field_by_field() {
         "entries": entries,
     });
     assert_eq!(loaded, stated);
+}
+
+/// The string the cases below plant in a configuration file.
+const MARK: &str = "zq7-marked-by-the-case";
+/// The number they plant: above `u16`'s range and inside `u32`'s, so `format`, a layout's `slot_units` and the
+/// owners' `window` take it as a value and `pages` refuses it.
+const NUMBER: u32 = 3_062_911_577;
+
+/// NO-FILE-VALUE for the parse and for the format probe ahead of it: a planted string or number that the parser
+/// refuses reaches no refusal's text, as a value of the wrong type, as a record's place, as an unknown field's
+/// name or as a number out of its range. The text names the fault's kind and, on the file's one line, a column
+/// from the planted value's first character to the one behind its last.
+#[test]
+fn a_refused_parse_names_its_place_and_kind_and_no_value_of_the_file() {
+    let scratch = Scratch::new("no-value-parse");
+    let number = NUMBER.to_string();
+    let edits: [(&str, &str, Edit<'_>); 6] = [
+        (
+            "a string where a number stands",
+            MARK,
+            Box::new(|c| c["pages"] = json!(MARK)),
+        ),
+        (
+            "a string in a record's field",
+            MARK,
+            Box::new(|c| c["owner"]["window"] = json!(MARK)),
+        ),
+        (
+            "a string where a record stands",
+            MARK,
+            Box::new(|c| c["replacement"] = json!(MARK)),
+        ),
+        (
+            "the name of an unknown field",
+            MARK,
+            Box::new(|c| c[MARK] = json!(1)),
+        ),
+        (
+            "a string as the format",
+            MARK,
+            Box::new(|c| c["format"] = json!(MARK)),
+        ),
+        (
+            "a number above its field's range",
+            &number,
+            Box::new(|c| c["pages"] = json!(NUMBER)),
+        ),
+    ];
+    for (place, planted, edit) in edits {
+        let error = refusal(&scratch, |config| edit(config));
+        assert!(
+            !error.to_string().contains(planted),
+            "{place}: the refusal's text holds the planted value"
+        );
+        assert!(
+            names(&scratch, &error, planted),
+            "{place}: the refusal's text does not name the kind and a column of the planted value"
+        );
+    }
+}
+
+/// A file that holds one bare value fails the format probe, which reads it ahead of the parse. The place is the
+/// end of that value: the closing quote of the string, two columns behind the mark's length, and the tenth digit
+/// of the number.
+#[test]
+fn a_file_that_is_no_object_is_refused_at_the_format_probe_by_its_place_and_kind() {
+    let scratch = Scratch::new("no-value-bare");
+    let path = scratch.config(|_| {});
+    let files = [
+        ("a bare string", format!("\"{MARK}\""), MARK.len() + 2),
+        ("a bare number", NUMBER.to_string(), 10),
+    ];
+    for (place, file, column) in files {
+        scratch.write("config.json", &file);
+        let error = load(&path).err().expect("the file is refused");
+        assert!(
+            error.to_string() == format!("{DATA}{column}"),
+            "{place}: the refusal's text is not its kind at column {column}"
+        );
+    }
+}
+
+/// NO-FILE-VALUE for the refusals that carried a number of the file: another `format`, and each zone refusal
+/// whose variant holds the owners' window or a field of the replacement layout. Each line is the names of the
+/// refusal's variants, as `failover::bounds` and `failover::records` spell them, and holds no digit of the
+/// number planted in the refused field. Too few slots is a count below three, so its planted number is 2. The
+/// layout's slots are three units each, so its prefix floor is 9 units and three for each slot: 6,000,000,009
+/// for two thousand million slots, above the planted prefix, and for 1,020,970,523 slots the planted number
+/// and one, a prefix the slots take whole. The widest prefix a volume holds is below 2^37 units, and the last
+/// planted prefix is above it.
+#[test]
+fn a_refused_format_and_a_refused_zone_value_print_no_number_of_the_file() {
+    let scratch = Scratch::new("no-value-kinds");
+    let number = u64::from(NUMBER);
+    let wide: u64 = 306_291_157_799;
+    let cases: [(&str, u64, Edit<'_>); 7] = [
+        (
+            "configuration file: a format other than 1",
+            number,
+            Box::new(|c| c["format"] = json!(number)),
+        ),
+        (
+            "zone configuration refused: Bounds(WindowTooShort)",
+            number,
+            Box::new(|c| {
+                c["owner"]["window"] = json!(number);
+                c["owner"]["report_deadline"] = json!(number);
+            }),
+        ),
+        (
+            "zone configuration refused: Layout(TooFewSlots)",
+            2,
+            Box::new(|c| c["replacement"]["slots"] = json!(2)),
+        ),
+        (
+            "zone configuration refused: Layout(SlotUnits)",
+            number,
+            Box::new(|c| c["replacement"]["slot_units"] = json!(number)),
+        ),
+        (
+            "zone configuration refused: Layout(BelowFloor)",
+            number,
+            Box::new(|c| {
+                c["replacement"]["slots"] = json!(2_000_000_000_u32);
+                c["replacement"]["units"] = json!(number);
+            }),
+        ),
+        (
+            "zone configuration refused: Layout(NoDeltaBlock)",
+            number + 1,
+            Box::new(|c| {
+                c["replacement"]["slots"] = json!(1_020_970_523_u32);
+                c["replacement"]["units"] = json!(number + 1);
+            }),
+        ),
+        (
+            "zone configuration refused: Layout(TooWide)",
+            wide,
+            Box::new(|c| c["replacement"]["units"] = json!(wide)),
+        ),
+    ];
+    for (named, planted, edit) in cases {
+        let text = refusal(&scratch, |config| edit(config)).to_string();
+        assert!(
+            !text.contains(&planted.to_string()),
+            "{named}: the refusal's text holds the planted number"
+        );
+        assert!(text == named, "the refusal's text is not {named:?}");
+    }
 }

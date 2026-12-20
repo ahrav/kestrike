@@ -141,23 +141,10 @@ struct KeyFile {
     key: String,
 }
 
-/// The [`DirectoryError::Syntax`] of `error`. serde's text for a missing or repeated field names a field of the
-/// schema, and its text for a syntax error quotes nothing; any other data error, such as a value of the wrong type,
-/// an unknown variant or an unknown field, can quote the file, so it is reported by its line and column alone.
+/// The [`DirectoryError::Syntax`] of `error`, with the text [`file::syntax`] cuts down: a missing or repeated
+/// field by its name, a syntax error by the parser's text, and any other data error by its line and column alone.
 fn syntax(error: &serde_json::Error) -> DirectoryError {
-    let text = error.to_string();
-    let schema = ["missing field `", "duplicate field `"]
-        .iter()
-        .any(|prefix| text.starts_with(prefix));
-    DirectoryError::Syntax(if error.is_data() && !schema {
-        format!(
-            "a value of the wrong type, an unknown variant or an unknown field at line {} column {}",
-            error.line(),
-            error.column()
-        )
-    } else {
-        text
-    })
+    DirectoryError::Syntax(file::syntax(error))
 }
 
 fn host(value: u64) -> Result<Host, DirectoryError> {

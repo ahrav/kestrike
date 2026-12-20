@@ -191,8 +191,15 @@ under the unit the streams go to the journal.
 
 ## Configuration file
 
-One JSON object, `"format": 1`. An unknown field is refused by name, and
-so is a `null` in place of any field's value.
+One JSON object, `"format": 1`. An unknown field is refused, and so is a
+`null` in place of any field's value. A refusal of the file itself, a line
+that opens `configuration file:`, `configuration field` or
+`zone configuration refused:`, holds no value read from it: a parse error
+names the line and column and, for a missing or repeated field, its name,
+so an unknown field and a value of the wrong type are refused by their line
+and column; a file of another format reads `a format other than 1`; a
+refused value names its field; and a refused zone value names its check
+and none of the numbers, as `Zero(DebtMaxUs)` or `Layout(SlotUnits)`.
 
 | Field | Meaning |
 | --- | --- |

@@ -7,12 +7,20 @@
 //! directory file and the status key file the configuration names, builds the zone listings over the configured
 //! region, and returns the first failed check, so a [`Service`] exists only for a configuration whose every file
 //! and value passed. The service reads this file and the status key file once, at its start.
+//!
+//! NO-FILE-VALUE: the text of a refusal of the configuration file itself (`configuration file:`,
+//! `configuration field` and `zone configuration refused:`) holds no value read from the file. A parse error
+//! names its line and column and, for a missing or repeated field, the field's name from this module's schema;
+//! a refused `format` names the format this module reads; a refused value names its field; a zone refusal names
+//! its variants. A `directory file:` line is the directory reader's, under its own rule (NO-KEY-TEXT in
+//! `directory`), and the one this module adds, on a directory file of another zone, prints both zone numbers.
 
 use std::fmt;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
-use kestrike::failover::records::Host;
+use kestrike::failover::bounds::BoundsError;
+use kestrike::failover::records::{Host, LayoutRefusal};
 use kestrike::failover::report::status::StatusKey;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::{
@@ -62,9 +70,10 @@ impl Service {
 #[derive(Debug)]
 pub enum ConfigError {
     File(FileError),
-    /// A JSON parse or shape error; the message names the line, the column and, for an unknown or missing field,
-    /// its name.
+    /// A JSON parse or shape error, in the text `file::syntax` cuts down: the message names the line, the column
+    /// and, for a missing or repeated field, its name, and quotes nothing from the file.
     Syntax(String),
+    /// The file's `format`, another number than [`FORMAT`]. The refusal's text leaves the number out.
     Format(u32),
     /// The named field's value is outside its type.
     Value(&'static str),
@@ -74,6 +83,8 @@ pub enum ConfigError {
         config: Zone,
         directory: Zone,
     },
+    /// The first check of the zone's values that failed. The refusal's text names its variants and leaves out the
+    /// numbers a variant carries.
     Zone(ConfigRefusal),
     StatusKey(FileError),
     /// The status key file holds something other than 64 lowercase hexadecimal digits and an optional newline.
@@ -85,8 +96,8 @@ impl fmt::Display for ConfigError {
         match self {
             Self::File(error) => write!(f, "configuration file: {error}"),
             Self::Syntax(error) => write!(f, "configuration file: {error}"),
-            Self::Format(format) => {
-                write!(f, "configuration file: format {format}, expected {FORMAT}")
+            Self::Format(_) => {
+                write!(f, "configuration file: a format other than {FORMAT}")
             }
             Self::Value(field) => write!(f, "configuration field {field:?}: invalid value"),
             Self::Directory(error) => write!(f, "directory file: {error}"),
@@ -95,12 +106,58 @@ impl fmt::Display for ConfigError {
                 "directory file: zone {}, the configuration's zone is {}",
                 directory.0, config.0
             ),
-            Self::Zone(refusal) => write!(f, "zone configuration refused: {refusal:?}"),
+            Self::Zone(refusal) => {
+                f.write_str("zone configuration refused: ")?;
+                kind(refusal, f)
+            }
             Self::StatusKey(error) => write!(f, "status key file: {error}"),
             Self::StatusKeyDigits => {
                 f.write_str("status key file: expected 64 lowercase hexadecimal digits")
             }
         }
+    }
+}
+
+/// Writes the names of `refusal`'s variants and none of the numbers a variant carries. The `Debug` text of a
+/// window too short and of each layout refusal prints numbers the file gave, or sums of them; every other
+/// variant holds names alone and prints as its `Debug` text.
+fn kind(refusal: &ConfigRefusal, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match refusal {
+        ConfigRefusal::Bounds(BoundsError::WindowTooShort { .. }) => {
+            f.write_str("Bounds(WindowTooShort)")
+        }
+        ConfigRefusal::Layout(layout) => {
+            let name = match layout {
+                LayoutRefusal::TooFewSlots { .. } => "TooFewSlots",
+                LayoutRefusal::SlotUnits { .. } => "SlotUnits",
+                LayoutRefusal::BelowFloor { .. } => "BelowFloor",
+                LayoutRefusal::NoDeltaBlock { .. } => "NoDeltaBlock",
+                LayoutRefusal::TooWide { .. } => "TooWide",
+                LayoutRefusal::Tag { .. } => "Tag",
+            };
+            write!(f, "Layout({name})")
+        }
+        ConfigRefusal::Bounds(BoundsError::Zero(_) | BoundsError::Overflow)
+        | ConfigRefusal::Name
+        | ConfigRefusal::Directory
+        | ConfigRefusal::Zero(_)
+        | ConfigRefusal::PairCap
+        | ConfigRefusal::FreshPeriods
+        | ConfigRefusal::SilentPeriods
+        | ConfigRefusal::LossTicks
+        | ConfigRefusal::Tick
+        | ConfigRefusal::Dwell(_)
+        | ConfigRefusal::AttachStuck
+        | ConfigRefusal::DetachSettle
+        | ConfigRefusal::FenceBound
+        | ConfigRefusal::DebtMax
+        | ConfigRefusal::Backoff
+        | ConfigRefusal::CreateAttempts
+        | ConfigRefusal::HostHold
+        | ConfigRefusal::PopulationCap
+        | ConfigRefusal::Calls
+        | ConfigRefusal::Overflow
+        | ConfigRefusal::Silence => write!(f, "{refusal:?}"),
     }
 }
 
@@ -246,12 +303,12 @@ fn status_key(path: &Path) -> Result<StatusKey, ConfigError> {
 /// zone name ([`ConfigError::Value`] for `name`).
 pub fn load(path: &Path) -> Result<Service, ConfigError> {
     let bytes = file::read(path, LIMIT, Access::Readable).map_err(ConfigError::File)?;
-    let format = file::format(&bytes).map_err(|error| ConfigError::Syntax(error.to_string()))?;
+    let syntax = |error| ConfigError::Syntax(file::syntax(&error));
+    let format = file::format(&bytes).map_err(syntax)?;
     if format != FORMAT {
         return Err(ConfigError::Format(format));
     }
-    let parsed: ConfigFile =
-        serde_json::from_slice(&bytes).map_err(|error| ConfigError::Syntax(error.to_string()))?;
+    let parsed: ConfigFile = serde_json::from_slice(&bytes).map_err(syntax)?;
     let config = |service| kestrike_aws::Config::new(service, &parsed.region);
     let (Some(dynamodb), Some(ec2)) = (config(kestrike_aws::DYNAMODB), config(kestrike_aws::EC2))
     else {
