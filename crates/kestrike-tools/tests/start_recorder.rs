@@ -826,20 +826,24 @@ fn the_walk_refuses_each_entry_that_could_hold_an_unread_source_and_passes_over_
         Err("src: the source directory is a link or no directory".to_owned())
     );
     // The helper's drop ignores a failed removal, so the case hands its scratch to the entry that
-    // returns the removal's error and then looks for the name: the tree it leaves, with a link in
-    // the source directory's place, removes whole.
+    // returns the removal's error: the tree it leaves, with a link in the source directory's
+    // place, removes whole. The case holds the directory open across the call and reads through
+    // that descriptor that no link to it is left. It looks no name up behind the call, since the
+    // name is released by then and another process can take it.
     let root = scratch.clone();
+    let mut directory = fs::OpenOptions::new();
+    directory
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+    let held = directory.open(&root);
+    let held = held.unwrap_or_else(|error| panic!("{}: {error}", root.display()));
     if let Err(error) = made.removed() {
         panic!("{} is not removed: {error}", root.display());
     }
-    match fs::symlink_metadata(&root) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => panic!(
-            "{} does not read behind its removal: {error}",
-            root.display()
-        ),
-        Ok(_) => panic!("{} stands behind the scratch's removal", root.display()),
-    }
+    let links = held
+        .metadata()
+        .map(|status| std::os::unix::fs::MetadataExt::nlink(&status));
+    assert_eq!(links.ok(), Some(0), "{} keeps a link", root.display());
 }
 
 #[cfg(target_os = "linux")]
