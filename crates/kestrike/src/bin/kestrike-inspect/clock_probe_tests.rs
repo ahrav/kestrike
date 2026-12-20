@@ -2,12 +2,16 @@
 //! `report` prints with the exit status they stand for, and how long `take` goes on reading.
 
 use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
+use std::path::Path;
 use std::time::Duration;
 
-use kestrike::storage::portable::{MarkerRead, Reading, SegmentV2Inputs};
-use kestrike::storage::{Trust, Untrusted};
+use kestrike::storage::portable::{
+    DEFAULT_MARKER, DEFAULT_SEGMENT, MarkerRead, Reading, SegmentV2Inputs,
+};
+use kestrike::storage::{ClockScale, Trust, Untrusted};
 
-use crate::clock_probe::{PAUSE, Taken, Wait, report, take};
+use crate::clock_probe::{PAUSE, Taken, Wait, report, take, words};
 
 /// The width the cases give the word, in nanoseconds.
 const WIDTH: u64 = 1_000_000;
@@ -56,7 +60,8 @@ fn a_trusted_reading_inside_the_width_behind_two_passing_reads_ends_0() {
     assert_eq!(status, 0);
 }
 
-/// A trusted reading one nanosecond wider than the given width ends 1 and prints its bounds as trusted.
+/// A trusted reading one nanosecond wider than the given width ends 1 and prints its bounds as trusted. So does
+/// a trusted reading whose bounds stand out of order, which has no width to lie inside the given one.
 #[test]
 fn a_trusted_reading_wider_than_the_width_ends_1() {
     let (lines, status) = report(PASSING, &once(trusted(WIDTH + 1)), WIDTH);
@@ -64,6 +69,14 @@ fn a_trusted_reading_wider_than_the_width_ends_1() {
         lines,
         "read=1 readable\nread=2 equal\nread=3 trust=trusted cause=none earliest=1700000000000000000 latest=1700000000001000001 width=wider readings=1 waited-ms=0\n"
     );
+    assert_eq!(status, 1);
+    let inverted = Reading {
+        earliest: EARLIEST + 1,
+        latest: EARLIEST,
+        trust: Trust::Trusted,
+    };
+    let (lines, status) = report(PASSING, &once(inverted), WIDTH);
+    assert!(lines.contains(" width=wider "), "{lines}");
     assert_eq!(status, 1);
 }
 
@@ -213,4 +226,43 @@ fn a_bound_of_zero_takes_one_reading() {
     let (taken, pauses) = taken(waiting(Duration::ZERO), &script);
     assert_eq!(taken, once(script[0]));
     assert_eq!(pauses, []);
+}
+
+/// With no path the word takes the reader's two default paths, the paths the command for an owner host leaves
+/// out; a path it is given is taken as given; each scale's word names its scale; and each count is the word's own.
+#[test]
+fn the_words_take_the_reader_s_default_paths_and_each_scale_by_its_word() {
+    let parsed = |more: &[&str], scale: &str| {
+        let settings = [
+            "--read-attempts",
+            "4",
+            "--bracket-limit-ns",
+            "5",
+            "--max-uncertainty-ns",
+            "6",
+            "--wait-ms",
+            "7",
+            "--scale",
+            scale,
+        ];
+        let args = more.iter().chain(&settings).map(OsString::from);
+        words(args).unwrap_or_else(|refusal| panic!("{refusal}"))
+    };
+    let defaults = parsed(&[], "utc-stepped");
+    assert_eq!(defaults.segment, Path::new(DEFAULT_SEGMENT));
+    assert_eq!(defaults.marker, Path::new(DEFAULT_MARKER));
+    assert_eq!(defaults.scale, ("utc-stepped", ClockScale::UtcStepped));
+    assert_eq!(
+        (
+            defaults.read_attempts,
+            defaults.bracket_limit_ns,
+            defaults.max_uncertainty_ns,
+            defaults.wait_ms
+        ),
+        (4, 5, 6, 7)
+    );
+    let given = parsed(&["--marker", "/b", "--segment", "/a"], "utc-smeared");
+    assert_eq!(given.segment, Path::new("/a"));
+    assert_eq!(given.marker, Path::new("/b"));
+    assert_eq!(given.scale, ("utc-smeared", ClockScale::UtcSmeared));
 }

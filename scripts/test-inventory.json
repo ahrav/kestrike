@@ -2202,6 +2202,8 @@
             "clock_probe::one_changed_byte_of_the_segment_s_body_ends_1_with_the_reader_s_cause",
             "clock_probe::a_missing_word_ends_2_with_the_word_s_usage_and_no_report",
             "clock_probe::a_reader_that_refuses_its_construction_ends_2",
+            "clock_probe::a_run_whose_wait_does_not_apply_takes_one_reading_however_long_the_wait",
+            "clock_probe::a_report_that_cannot_be_written_ends_2",
             "clock_probe::clock_probe_behind_another_argument_is_the_image_scan_s_unknown_argument",
             "clock_probe::no_run_changes_the_directory_s_listing_or_a_file_s_bytes"
           ]

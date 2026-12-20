@@ -239,9 +239,9 @@ fn a_writerless_fifo_is_refused_without_blocking() {
 
 /// `kestrike-inspect clock-probe` over a segment and a marker device that each case writes in a scratch
 /// directory before it starts the program. No case is ordered by a clock: the files stand whole before the run,
-/// the run takes one reading (`--wait-ms 0`), and the bracket limit is wider than any pause of the host. Each run
-/// is held to writing nothing: the directory's listing and each entry's bytes, mode and modification time are
-/// equal before and after it.
+/// the segment's instants are fixed values that every host's monotonic clock lies between, a run takes one
+/// reading, and the bracket limit is wider than any pause of the host. Each run is held to writing nothing: the
+/// directory's listing and each entry's bytes, mode and modification time are equal before and after it.
 ///
 /// The reader trusts a snapshot only where the writer's update falls between the reader's construction and its
 /// reading, which no file written before the program's start can show. So no case here reads `trusted` or
@@ -253,12 +253,11 @@ mod clock_probe {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
-    use std::process::Output;
+    use std::process::{Command, Output};
 
     use super::{inspect, scratch, status};
 
     const MARKER: u64 = 0xD15C;
-    const NANOS: u64 = 1_000_000_000;
 
     /// The five words that have no default: one reading, no wait, and a bracket limit of an hour.
     const SETTINGS: [&str; 10] = [
@@ -274,30 +273,19 @@ mod clock_probe {
         "0",
     ];
 
-    fn monotonic_ns() -> u64 {
-        let mut now = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: `now` is a `timespec` this frame owns, which the call fills.
-        let read = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
-        assert_eq!(read, 0, "the monotonic clock reads");
-        now.tv_sec as u64 * NANOS + now.tv_nsec as u64
-    }
-
-    /// The 80 bytes of a protocol v2 segment as the daemon leaves them behind an update: generation 4, `as_of` at
-    /// this instant of the monotonic clock, void a day later, a bound of 500 µs, the marker `MARKER`, a drift
-    /// rate of 50,000 ppb, the status synchronized and disruption support on.
+    /// The 80 bytes of a protocol v2 segment as the daemon leaves them behind an update: generation 4, `as_of` one
+    /// second after the monotonic clock's origin, void a thousand million seconds after it, a bound of 500 µs, the
+    /// marker `MARKER`, a drift rate of 50,000 ppb, the status synchronized and disruption support on. A reader
+    /// constructed later than one second after boot reads the snapshot as written before its construction and not
+    /// yet void.
     fn segment() -> Vec<u8> {
         let mut bytes = vec![0; 80];
         bytes[..8].copy_from_slice(&[0x4E, 0x5A, 0x4D, 0x41, 0x00, 0x02, 0x42, 0x43]);
         bytes[8..12].copy_from_slice(&80u32.to_le_bytes());
         bytes[12..14].copy_from_slice(&2u16.to_le_bytes());
         bytes[14..16].copy_from_slice(&4u16.to_le_bytes());
-        let as_of = monotonic_ns();
-        for (at, instant) in [(16, as_of), (32, as_of + 86_400 * NANOS)] {
-            bytes[at..at + 8].copy_from_slice(&((instant / NANOS) as i64).to_le_bytes());
-            bytes[at + 8..at + 16].copy_from_slice(&((instant % NANOS) as i64).to_le_bytes());
+        for (at, seconds) in [(16, 1i64), (32, 1_000_000_000)] {
+            bytes[at..at + 8].copy_from_slice(&seconds.to_le_bytes());
         }
         bytes[48..56].copy_from_slice(&500_000i64.to_le_bytes());
         bytes[56..64].copy_from_slice(&MARKER.to_le_bytes());
@@ -409,6 +397,11 @@ mod clock_probe {
     /// paths and the settings give, and the three lines behind it are returned, the third without the
     /// milliseconds it waited, which are digits.
     fn reads(fixture: &Fixture, output: &Output, ended: i32) -> [String; 3] {
+        reads_waiting(fixture, output, ended, "0")
+    }
+
+    /// [`reads`] for a run whose `--wait-ms` was `wait_ms` in the place of the settings' zero.
+    fn reads_waiting(fixture: &Fixture, output: &Output, ended: i32, wait_ms: &str) -> [String; 3] {
         let stdout = String::from_utf8(output.stdout.clone()).unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(status(output), Some(ended), "{stdout}{stderr}");
@@ -420,7 +413,7 @@ mod clock_probe {
         assert_eq!(
             first,
             format!(
-                "clock-probe segment={:?} marker={:?} scale=utc-smeared read-attempts=3 bracket-limit-ns=3600000000000 max-uncertainty-ns=10000000 wait-ms=0 arch={}",
+                "clock-probe segment={:?} marker={:?} scale=utc-smeared read-attempts=3 bracket-limit-ns=3600000000000 max-uncertainty-ns=10000000 wait-ms={wait_ms} arch={}",
                 fixture.segment(),
                 fixture.marker(),
                 std::env::consts::ARCH,
@@ -631,6 +624,52 @@ mod clock_probe {
         }
     }
 
+    /// A run takes one reading and waits for none where an input did not open at the reader's construction,
+    /// however long the wait it is given: with neither file, and with the marker device alone. On AArch64 the
+    /// same holds over a whole segment and its marker, where the reader trusts no reading. A run that waited
+    /// would take further readings, a pause apart, and print their count.
+    #[test]
+    fn a_run_whose_wait_does_not_apply_takes_one_reading_however_long_the_wait() {
+        let fixture = Fixture::new("no-wait");
+        let words = settings_but("--wait-ms", "60000");
+        let third = |output: &Output| reads_waiting(&fixture, output, 1, "60000")[2].clone();
+        assert_eq!(third(&probe(&fixture, &words)), untrusted("Missing"));
+        fs::write(fixture.marker(), device(MARKER)).unwrap();
+        assert_eq!(third(&probe(&fixture, &words)), untrusted("Missing"));
+        if cfg!(target_arch = "aarch64") {
+            fs::write(fixture.segment(), segment()).unwrap();
+            assert_eq!(third(&probe(&fixture, &words)), untrusted("NoWriterUpdate"));
+        }
+    }
+
+    /// A report that cannot be written ends 2 and says so on standard error: the first line's write to a full
+    /// device fails ahead of any reading, so the run does not end 1 as an untrusted reading does.
+    #[test]
+    fn a_report_that_cannot_be_written_ends_2() {
+        let fixture = Fixture::new("full");
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+            .env_clear()
+            .arg("clock-probe")
+            .arg("--segment")
+            .arg(fixture.segment())
+            .arg("--marker")
+            .arg(fixture.marker())
+            .args(SETTINGS)
+            .stdout(full)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(status(&output), Some(2), "{stderr}");
+        assert!(
+            stderr.starts_with("kestrike-inspect: clock-probe: writing the report: "),
+            "{stderr}"
+        );
+    }
+
     /// `clock-probe` is a command word as the first argument alone. Behind another argument it is the image
     /// scan's unknown argument and ends 2 with the scan's usage.
     #[test]
@@ -661,23 +700,16 @@ mod clock_probe {
         assert_eq!(status(&probe(&fixture, &settings())), Some(1));
         assert_eq!(status(&probe(&fixture, &[])), Some(2));
         assert_eq!(listing(&fixture.0), before, "two runs left the directory");
+        let held: Vec<(&OsStr, &[u8])> = before
+            .2
+            .iter()
+            .map(|(name, bytes, ..)| (name.as_os_str(), bytes.as_slice()))
+            .collect();
         assert_eq!(
-            before.2,
+            held,
             [
-                (
-                    OsString::from("shm0"),
-                    whole.clone(),
-                    before.2[0].2,
-                    before.2[0].3,
-                    before.2[0].4
-                ),
-                (
-                    OsString::from("vmclock0"),
-                    device(MARKER),
-                    before.2[1].2,
-                    before.2[1].3,
-                    before.2[1].4
-                ),
+                (OsStr::new("shm0"), whole.as_slice()),
+                (OsStr::new("vmclock0"), device(MARKER).as_slice()),
             ],
             "premise: the listing holds the two files with their bytes"
         );

@@ -77,6 +77,8 @@ pub(super) struct Fake {
     clocks: [VecDeque<u64>; 3],
     last: [u64; 3],
     segment_reads: usize,
+    /// The count of clock samples taken, each bracket's among them.
+    clock_reads: usize,
     /// The offset and the length of each segment read, in order.
     reads: Vec<(u64, usize)>,
     /// `true` means the reader can observe the segment writer's body stores before its odd generation store.
@@ -143,6 +145,7 @@ impl Host for Fake {
     }
 
     fn clock(&mut self, clock: ClockId) -> Option<u64> {
+        self.clock_reads += 1;
         let at = slot(clock);
         if let Some(sample) = self.clocks[at].pop_front() {
             self.last[at] = sample;
@@ -1159,7 +1162,7 @@ fn the_inputs_of_a_reader_with_no_snapshot_leave_a_readable_marker_unjudged() {
     );
 }
 
-/// `inputs` reads the marker device and changes nothing a reading reads. Two readers run one script of daemon updates, torn attempts, a refused body and a changed marker device, and one of them asks for its inputs before and after every reading. Both take the same readings and make the same segment reads in the same order.
+/// `inputs` reads the marker device and changes nothing a reading reads. Two readers run one script of daemon updates, torn attempts, a refused body and a changed marker device, and one of them asks for its inputs before and after every reading. Both take the same readings, make the same segment reads in the same order and take the same count of clock samples, so the call takes no bracket of its own.
 #[test]
 fn readings_and_segment_reads_are_the_same_with_and_without_the_inputs_call() {
     let torn = image(Fields {
@@ -1205,12 +1208,13 @@ fn readings_and_segment_reads_are_the_same_with_and_without_the_inputs_call() {
             readings,
             std::mem::take(&mut host.reads),
             host.segment_reads,
+            host.clock_reads,
         )
     };
     let (without, with) = (run(false), run(true));
     assert_eq!(
         without, with,
-        "the call changed a reading or a segment read"
+        "the call changed a reading, a segment read or the count of clock samples"
     );
     let causes: Vec<_> = without.0.iter().map(|reading| cause(*reading)).collect();
     assert_eq!(
@@ -1255,10 +1259,9 @@ fn one_changed_byte_of_a_trusted_body_reads_untrusted_by_that_byte_s_cause() {
     }
 }
 
-/// The production reader answers for its two files beside a reading, and judges the marker device as the reading's verdict does. With neither file nothing opened and no snapshot stands. Over a whole segment, an absent device, a device one byte short and a device with another magic number read `MarkerUnavailable` and unreadable, another marker reads `MarkerMismatch` and mismatch, and the snapshot's marker reads equal behind a reading whose marker check passed.
+/// The production reader answers for its two files beside a reading, and judges the marker device as the reading's verdict does. With neither file nothing opened and no snapshot stands. Over a whole segment, an absent device, a device one byte short and a device with another magic number read `MarkerUnavailable` and unreadable, another marker reads `MarkerMismatch` and mismatch, and the snapshot's marker reads equal behind a reading whose marker check passed. With the marker device alone the pair did not open, and its marker reads unjudged.
 #[test]
 fn the_production_reader_s_inputs_say_whether_both_files_opened_and_what_they_gave() {
-    use super::super::os::clock_ticks;
     use super::clock::PhysicalClock;
     use super::segment_v2::{SegmentV2, SegmentV2Inputs};
 
@@ -1275,10 +1278,10 @@ fn the_production_reader_s_inputs_say_whether_both_files_opened_and_what_they_ga
         marker,
     };
     let mut found = vec![read()];
-    let now = clock_ticks(libc::CLOCK_MONOTONIC).unwrap();
+    // A snapshot one second after the monotonic clock's origin and void a thousand million seconds after it: written before every reader's construction, and neither ahead of a host's clock nor stale on it.
     let whole = Fields {
-        as_of: now,
-        void_after: now + 100 * NANOS_PER_SECOND,
+        as_of: NANOS_PER_SECOND,
+        void_after: 1_000_000_000 * NANOS_PER_SECOND,
         ..SYNCED
     };
     std::fs::write(&segment, image(whole)).unwrap();
@@ -1299,6 +1302,8 @@ fn the_production_reader_s_inputs_say_whether_both_files_opened_and_what_they_ga
         std::fs::write(&marker, bytes).unwrap();
         found.push(read());
     }
+    std::fs::remove_file(&segment).unwrap();
+    found.push(read());
     std::fs::remove_dir_all(&dir).unwrap();
     let unavailable = Some(Untrusted::MarkerUnavailable);
     assert_eq!(
@@ -1318,6 +1323,10 @@ fn the_production_reader_s_inputs_say_whether_both_files_opened_and_what_they_ga
             (
                 Some(Untrusted::NoWriterUpdate),
                 gave(true, true, MarkerRead::Equal)
+            ),
+            (
+                Some(Untrusted::Missing),
+                gave(false, false, MarkerRead::Unjudged)
             ),
         ]
     );

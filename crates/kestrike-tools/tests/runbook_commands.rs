@@ -4,10 +4,11 @@
 //! starts with the name of a program of this repository and a command word: a word of lower-case letters,
 //! digits and hyphens that opens with a letter, so an option, a path and a parameter in braces are none.
 //! A program is a binary root of a crate under `crates/`: `src/bin/NAME.rs`, `src/bin/NAME/main.rs`, or
-//! `src/main.rs` under each name its manifest builds it by. The words a program's source lists are the arms
-//! `Some("WORD") =>` of that root file, the form in which a program matches on its first argument; a
-//! program that takes its words elsewhere lists none, and a runbook that names one of them is refused
-//! until the root lists it.
+//! `src/main.rs` under each name its manifest builds it by. The words a program's source lists are the texts
+//! of the arms on `Some(..)` of that root file, the form in which a program matches on its first argument: a
+//! pattern that opens a line with `Some(` and runs to its `=>`, of one text or of several joined by `|`. A
+//! program that takes its words elsewhere lists none, so a runbook that names one of them is refused until
+//! the root lists it; the refusal names the root it read.
 //!
 //! [`read`] returns the commands of one runbook and one line for each whose word its program does not
 //! list, named by the runbook, its step and its line. One case applies it to the checkout's runbooks, and
@@ -20,9 +21,8 @@ use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use kestrike_tools::readiness::spans;
-
-const RUNBOOKS: &str = "docs/runbooks/failover";
+use kestrike_tools::readiness::{Block, RUNBOOKS, blocked, spans};
+use toml::de::{DeTable, DeValue};
 
 fn top() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -50,68 +50,77 @@ fn is_word(text: &str) -> bool {
 /// `[[bin]]` table that gives no `path` or gives `src/main.rs`, and the package's name where the manifest
 /// holds no `[[bin]]` table.
 fn main_names(manifest: &str) -> Vec<String> {
-    let mut tables: Vec<(&str, BTreeMap<&str, &str>)> = Vec::new();
-    for line in manifest.lines().map(str::trim) {
-        if line.starts_with('[') {
-            tables.push((line, BTreeMap::new()));
-        } else if let (Some((key, value)), Some((_, fields))) =
-            (line.split_once('='), tables.last_mut())
-        {
-            fields.insert(key.trim(), value.trim().trim_matches('"'));
-        }
-    }
-    let named = |header: &str| {
-        let of = tables.iter().filter(move |(table, _)| *table == header);
-        of.filter(|(_, fields)| fields.get("path").is_none_or(|path| *path == "src/main.rs"))
-            .filter_map(|(_, fields)| fields.get("name").map(|name| (*name).to_owned()))
-            .collect::<Vec<_>>()
+    let document = DeTable::parse(manifest).expect("the manifest parses");
+    let text = |table: &DeValue, key: &str| match table {
+        DeValue::Table(table) => match table.get(key).map(|value| value.get_ref()) {
+            Some(DeValue::String(text)) => Some(text.to_string()),
+            _ => None,
+        },
+        _ => None,
     };
-    if tables.iter().any(|(table, _)| *table == "[[bin]]") {
-        named("[[bin]]")
-    } else {
-        named("[package]")
+    let named = |table: &DeValue| {
+        let path = text(table, "path");
+        text(table, "name").filter(|_| path.is_none_or(|path| path == "src/main.rs"))
+    };
+    let member = |key: &str| document.get_ref().get(key).map(|value| value.get_ref());
+    match member("bin") {
+        Some(DeValue::Array(bins)) => bins.iter().filter_map(|bin| named(bin.get_ref())).collect(),
+        _ => member("package").and_then(named).into_iter().collect(),
     }
 }
 
-/// The programs of the tree under `top`, each with the path of its root source from `top`.
-fn programs(top: &Path) -> BTreeMap<String, String> {
-    let mut programs = BTreeMap::new();
+/// A program of the tree: the path of its root source from the top, and the command words that source lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Program {
+    source: String,
+    words: BTreeSet<String>,
+}
+
+/// The command words `source` lists: each text that is a command word in a pattern that opens a line with
+/// `Some(` and runs to its `=>` with no `;` and no brace between, so a `Some` inside an expression lists none.
+fn listed(source: &str) -> BTreeSet<String> {
+    let mut words = BTreeSet::new();
+    let mut rest = source;
+    while let Some(at) = rest.find("Some(") {
+        let line = rest[..at].rfind('\n').map_or(0, |end| end + 1);
+        let opens = rest[line..at].trim().is_empty();
+        rest = &rest[at + "Some(".len()..];
+        let Some((pattern, _)) = rest.split_once("=>") else {
+            break;
+        };
+        if opens && !pattern.contains([';', '{', '}']) {
+            let texts = pattern.split('"').skip(1).step_by(2);
+            words.extend(texts.filter(|text| is_word(text)).map(str::to_owned));
+        }
+    }
+    words
+}
+
+/// The programs of the tree under `top`, by name.
+fn programs(top: &Path) -> BTreeMap<String, Program> {
+    let mut roots = BTreeMap::new();
     for krate in entries(&top.join("crates")) {
         let dir = format!("crates/{krate}");
         for entry in entries(&top.join(&dir).join("src/bin")) {
             let nested = format!("{dir}/src/bin/{entry}/main.rs");
             if let Some(name) = entry.strip_suffix(".rs") {
-                programs.insert(name.to_owned(), format!("{dir}/src/bin/{entry}"));
+                roots.insert(name.to_owned(), format!("{dir}/src/bin/{entry}"));
             } else if top.join(&nested).is_file() {
-                programs.insert(entry, nested);
+                roots.insert(entry, nested);
             }
         }
         if top.join(&dir).join("src/main.rs").is_file() {
             let manifest = fs::read_to_string(top.join(&dir).join("Cargo.toml")).unwrap();
             for name in main_names(&manifest) {
-                programs.insert(name, format!("{dir}/src/main.rs"));
+                roots.insert(name, format!("{dir}/src/main.rs"));
             }
         }
     }
-    programs
-}
-
-/// The command words `source` lists: the word of each line that opens with an arm `Some("WORD") =>`.
-fn listed(source: &str) -> BTreeSet<String> {
-    let arm = |line: &str| {
-        Some(
-            line.trim_start()
-                .strip_prefix("Some(\"")?
-                .split_once("\") =>")?
-                .0
-                .to_owned(),
-        )
+    let program = |(name, source): (String, String)| {
+        let words = listed(&fs::read_to_string(top.join(&source)).unwrap());
+        (name, Program { source, words })
     };
-    source
-        .lines()
-        .filter_map(arm)
-        .filter(|word| is_word(word))
-        .collect()
+    roots.into_iter().map(program).collect()
 }
 
 /// What [`read`] finds in one runbook.
@@ -123,46 +132,41 @@ struct Read {
     unlisted: Vec<String>,
 }
 
-/// Reads the runbook `name`, whose text is `text`, against `words`, the words each program lists. A command
-/// stands in a code span of a line outside a fenced block, or is a line of a fenced block; its step is the
-/// last `### Step` heading above it.
-fn read(name: &str, text: &str, words: &BTreeMap<String, BTreeSet<String>>) -> Read {
+/// Reads the runbook `name`, whose text is `text`, against `programs`. A command stands in a code span of a
+/// line outside every block, or is a line of a fenced block; its step is the last `### Step` heading above it.
+fn read(name: &str, text: &str, programs: &BTreeMap<String, Program>) -> Read {
     let mut found = Read::default();
-    let (mut step, mut fenced) = (None, false);
-    for (index, line) in text.lines().enumerate() {
-        if ["```", "~~~"]
-            .iter()
-            .any(|run| line.trim_start().starts_with(run))
-        {
-            fenced = !fenced;
-            continue;
-        }
-        if !fenced && line.starts_with('#') {
-            let heading = line.strip_prefix("### Step ");
-            step = heading.and_then(|rest| Some(rest.split_once(':')?.0.to_owned()));
-        }
-        let texts: Vec<&str> = if fenced {
-            vec![line]
-        } else {
-            let inner = |span: Range<usize>| line[span].trim_matches('`');
-            spans(line).into_iter().map(inner).collect()
+    let mut step = None;
+    for (index, line, block) in blocked(text) {
+        let texts: Vec<&str> = match block {
+            Some(Block::Comment) => continue,
+            Some(Block::Fence) => vec![line],
+            None => {
+                if line.starts_with('#') {
+                    let heading = line.strip_prefix("### Step ");
+                    step = heading.and_then(|rest| Some(rest.split_once(':')?.0.to_owned()));
+                }
+                let inner = |span: Range<usize>| line[span].trim_matches('`');
+                spans(line).into_iter().map(inner).collect()
+            }
         };
         for command in texts {
             let mut parts = command.split_whitespace();
-            let (Some(program), Some(word)) = (parts.next(), parts.next()) else {
+            let (Some(name_of), Some(word)) = (parts.next(), parts.next()) else {
                 continue;
             };
-            let Some(listed) = words.get(program).filter(|_| is_word(word)) else {
+            let Some(program) = programs.get(name_of).filter(|_| is_word(word)) else {
                 continue;
             };
-            found.commands.push((program.to_owned(), word.to_owned()));
-            if !listed.contains(word) {
+            found.commands.push((name_of.to_owned(), word.to_owned()));
+            if !program.words.contains(word) {
                 let place = step
                     .as_ref()
                     .map_or_else(String::new, |step| format!(" step {step},"));
                 found.unlisted.push(format!(
-                    "{name}{place} line {}: `{program} {word}` names a word that the program's source does not list",
-                    index + 1
+                    "{name}{place} line {}: `{name_of} {word}` names a word that {} does not list: no arm on `Some(..)` of that file holds \"{word}\"",
+                    index + 1,
+                    program.source,
                 ));
             }
         }
@@ -175,48 +179,47 @@ fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
     pairs.iter().map(both).collect()
 }
 
-fn words_of(program: &str, words: &[&str]) -> BTreeMap<String, BTreeSet<String>> {
-    let words = words.iter().map(|word| (*word).to_owned()).collect();
-    BTreeMap::from([(program.to_owned(), words)])
+/// The image inspector as a fixture's one program, with `words` as the words its source lists.
+fn inspector(words: &[&str]) -> BTreeMap<String, Program> {
+    let program = Program {
+        source: "crates/kestrike/src/bin/kestrike-inspect/main.rs".to_owned(),
+        words: words.iter().map(|word| (*word).to_owned()).collect(),
+    };
+    BTreeMap::from([("kestrike-inspect".to_owned(), program)])
 }
 
 /// Every command a committed failover runbook names is a word its program's source lists. The premises
-/// show that the reader finds the tree's programs and their arms, and that it reads the two runbooks that
-/// name the clock probe, so a pass does not stand on no command read.
+/// show that the reader finds the tree's programs, and that it reads the two runbooks that name the clock
+/// probe, so a pass does not stand on no command read.
 #[test]
 fn every_command_word_of_a_failover_runbook_stands_in_its_program_s_source() {
     let top = top();
-    let words: BTreeMap<String, BTreeSet<String>> = programs(&top)
-        .into_iter()
-        .map(|(name, source)| (name, listed(&fs::read_to_string(top.join(source)).unwrap())))
-        .collect();
-    assert_eq!(
-        words.get("kestrike-inspect"),
-        words_of("kestrike-inspect", &["clock-probe"]).get("kestrike-inspect"),
-        "premise: the image inspector's source lists its one word"
-    );
+    let programs = programs(&top);
     for program in [
+        "kestrike-inspect",
         "kestrike-bind",
         "kestrike-owner",
         "kestrike-reconciler",
         "campaign",
     ] {
         assert!(
-            words.contains_key(program),
+            programs.contains_key(program),
             "premise: {program} is a program of the tree"
+        );
+    }
+    for word in ["sim", "status"] {
+        assert!(
+            programs["campaign"].words.contains(word),
+            "premise: the reader takes {word} from an arm of the campaign program"
         );
     }
     let (mut commands, mut unlisted) = (Vec::new(), Vec::new());
     for name in entries(&top.join(RUNBOOKS)) {
         if name.ends_with(".md") {
             let text = fs::read_to_string(top.join(RUNBOOKS).join(&name)).unwrap();
-            let found = read(&name, &text, &words);
-            commands.extend(
-                found
-                    .commands
-                    .into_iter()
-                    .map(|command| (name.clone(), command)),
-            );
+            let found = read(&name, &text, &programs);
+            let named = found.commands.into_iter();
+            commands.extend(named.map(|command| (name.clone(), command)));
             unlisted.extend(found.unlisted);
         }
     }
@@ -225,13 +228,10 @@ fn every_command_word_of_a_failover_runbook_stands_in_its_program_s_source() {
         Vec::<String>::new(),
         "a runbook names a command that is not there"
     );
+    let probe = owned(&[("kestrike-inspect", "clock-probe")]).remove(0);
     for runbook in ["RB-activation.md", "RB-route-recovery.md"] {
-        let probe = (
-            runbook.to_owned(),
-            owned(&[("kestrike-inspect", "clock-probe")]).remove(0),
-        );
         assert!(
-            commands.contains(&probe),
+            commands.contains(&(runbook.to_owned(), probe.clone())),
             "premise: {runbook} names the clock probe: {commands:?}"
         );
     }
@@ -246,11 +246,7 @@ const FIXTURE: &str = "# RB-fixture\n\n### Step 1: Read\n\n- **Action:** run `ke
 /// the same runbook passes once the program lists both words.
 #[test]
 fn a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step() {
-    let found = read(
-        "RB-fixture.md",
-        FIXTURE,
-        &words_of("kestrike-inspect", &["clock-probe"]),
-    );
+    let found = read("RB-fixture.md", FIXTURE, &inspector(&["clock-probe"]));
     let names = [
         ("kestrike-inspect", "clock-probe"),
         ("kestrike-inspect", "clock-prob"),
@@ -260,14 +256,11 @@ fn a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step() {
     assert_eq!(
         found.unlisted,
         [
-            "RB-fixture.md step 2, line 9: `kestrike-inspect clock-prob` names a word that the program's source does not list",
-            "RB-fixture.md step 2, line 12: `kestrike-inspect image-scan` names a word that the program's source does not list",
+            "RB-fixture.md step 2, line 9: `kestrike-inspect clock-prob` names a word that crates/kestrike/src/bin/kestrike-inspect/main.rs does not list: no arm on `Some(..)` of that file holds \"clock-prob\"",
+            "RB-fixture.md step 2, line 12: `kestrike-inspect image-scan` names a word that crates/kestrike/src/bin/kestrike-inspect/main.rs does not list: no arm on `Some(..)` of that file holds \"image-scan\"",
         ]
     );
-    let all = words_of(
-        "kestrike-inspect",
-        &["clock-probe", "clock-prob", "image-scan"],
-    );
+    let all = inspector(&["clock-probe", "clock-prob", "image-scan"]);
     assert_eq!(
         read("RB-fixture.md", FIXTURE, &all),
         Read {
@@ -277,13 +270,16 @@ fn a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step() {
     );
 }
 
-/// A source lists a word by an arm on the first argument alone: a `Some` of a text elsewhere on a line, an
-/// arm of another form and an arm whose text is no command word list none. A crate's `src/main.rs` is built
-/// under each `[[bin]]` name that gives no other path, or under the package's name.
+/// A source lists a word by an arm on `Some(..)` alone, of one text or of several joined by `|` over more
+/// than one line: a `Some` of a text elsewhere on a line, a `Some` that opens a line of an expression, an arm
+/// of another form and an arm whose text is no command word list none. A crate's `src/main.rs` is built under
+/// each `[[bin]]` name that gives no other path, or under the package's name.
 #[test]
 fn a_source_lists_its_arms_and_a_manifest_names_its_main() {
-    let source = "    match args.peek().and_then(|word| word.to_str()) {\n        Some(\"clock-probe\") => {\n        Some(\"sim\") => Exit::Sim(sim(&args[1..])),\n        Some(\"Hardware\") => 1,\n        \"retire\" => 2,\n            options(Some(\"r\"), watchdog)\n        serial: Some(\"AWS1\"),\n";
-    let expected: BTreeSet<String> = ["clock-probe", "sim"].map(str::to_owned).into();
+    let source = "    match args.peek().and_then(|word| word.to_str()) {\n        Some(\"clock-probe\") => {\n        Some(\n            command @ (\"admit\" | \"show\"\n            | \"sweep-status\"),\n        ) => run(command),\n        Some(\"sim\") => Exit::Sim(sim(&args[1..])),\n        Some(\"Hardware\") => 1,\n        \"retire\" => 2,\n            options(Some(\"r\"), watchdog)\n        serial: Some(\"AWS1\"),\n        Some(\"kept\");\n        None => 3,\n";
+    let expected: BTreeSet<String> = ["admit", "clock-probe", "show", "sim", "sweep-status"]
+        .map(str::to_owned)
+        .into();
     assert_eq!(listed(source), expected);
     for (manifest, names) in [
         (
@@ -291,7 +287,7 @@ fn a_source_lists_its_arms_and_a_manifest_names_its_main() {
             &["source-anchors"][..],
         ),
         (
-            "[package]\nname = \"campaign-supervisor\"\n\n[[bin]]\nname = \"campaign\"\npath = \"src/main.rs\"\n",
+            "[package]\nname = \"campaign-supervisor\"\n\n[[bin]] # the launcher\nname = \"campaign\" # its name\npath = 'src/main.rs'\n",
             &["campaign"][..],
         ),
         (

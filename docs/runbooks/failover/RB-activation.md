@@ -908,15 +908,19 @@ default build opens the gate, and step 13 decides it.
   `--scale` (`utc-smeared` or `utc-stepped`), `--read-attempts` and `--bracket-limit-ns`, the scale, the read
   attempts and the suspend-bracket limit the owner passes to `SegmentV2::open`; `--max-uncertainty-ns`, the maximum
   uncertainty of the owner's clock contract; and `--wait-ms`, the bound the Timeout names; the last five have no
-  default. The word runs as the user the owner's process runs under, with read access to the segment and the
-  marker device alone: it constructs its own reader by `SegmentV2::open`, takes its `read` and writes no file. It
-  prints `read=1` with `readable` or `unreadable`; `read=2` with `equal`, `mismatch`, `unreadable` for a device
-  that gives no marker, or `unjudged` for a marker with no snapshot to compare it with; and `read=3` with the
-  reading's `trust`, its `cause`, its `earliest` and `latest` bounds, its `width` (`inside`, `wider` or
-  `unjudged`), the count of its readings and the time it waited. It exits 0 where reads 1 and 2 pass and read 3 is
-  a trusted reading inside the width, 1 for every other reading, and 2 for a command line it refuses or a reader
-  that refuses its construction. Where the owner reader's own fresh trusted reading behind its construction cannot
-  be observed, read 3 reads blocked and not passed. Read 3 passes
+  default. The word runs as the user the owner's process runs under: it opens the segment and the marker device
+  for reading and opens nothing else, constructs its own reader by `SegmentV2::open`, takes its `read` and writes
+  no file; the access under which an operator starts it as that user is the Required access row's. It prints a
+  first line with the words it took and its target architecture, which records the paths and the settings of the
+  run, and then `read=1` with `readable` or `unreadable`; `read=2` with `equal`, `mismatch`, `unreadable` for a
+  device that gives no marker, or `unjudged` for a marker with no snapshot to compare it with; and `read=3` with
+  the reading's `trust`, its `cause`, its `earliest` and `latest` bounds, its `width` (`inside`, `wider`, or
+  `unjudged` for an untrusted reading, whose bounds print as 0), the count of its readings and the time it waited.
+  Read 1 passes at `readable`, read 2 at `equal`, and the probe's part of read 3 at `trust=trusted` with
+  `width=inside`. It exits 0 where the three pass, 1 for every other reading, and 2 for a command line it refuses
+  or a reader that refuses its construction, with no line on standard output, and for a report it cannot write.
+  Where the owner reader's own fresh trusted reading behind its construction cannot be observed, read 3 reads
+  blocked and not passed. Read 3 passes
   on a trusted verdict of the probe reader whose reading is no wider than the contract's maximum uncertainty,
   inside the wait the Timeout names, and where the owner reader's own reading is observed; a wait that ends with
   no such verdict fails the read. Where the probe's paths, settings or access cannot be shown to match the
@@ -1062,10 +1066,11 @@ default build opens the gate, and step 13 decides it.
   suspend premise; a pass of the three reads is a necessary condition of a trusted reading and no more.
 - **Timeout:** read 3 waits for a trusted verdict of the probe reader whose reading is no wider than the
   contract's maximum uncertainty, up to a bound the change names, which the probe takes as `--wait-ms` and counts
-  from its start across every attempt; a change that names no bound leaves read 3 blocked; a trusted reading that
-  is wider does not end the wait, and a wait that reaches the bound with no such verdict fails the read. The owner
-  reader's own observation stands outside this wait and is held to the same width. On an AArch64 host the probe
-  takes one reading and waits for none: at this
+  from its start across every attempt; a change that names no bound leaves read 3 blocked on a host where the wait
+  applies, and the probe is then given `--wait-ms 0`, takes one reading and prints reads 1 and 2 as they stand; a
+  trusted reading that is wider does not end the wait, and a wait that reaches the bound with no such verdict
+  fails the read. The owner reader's own observation stands outside this wait and is held to the same width. On
+  an AArch64 host the probe takes one reading and waits for none, whatever bound it is given: at this
   revision no verdict of the reader reads trusted there, so read 3 fails at that reading. Where the probe's
   reader cannot open the segment or the marker device at its construction, it takes one reading and waits for
   none as well: that input stays absent for the reader's life, so read 3 fails at that reading.

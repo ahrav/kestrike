@@ -460,10 +460,11 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   reads are an operator's probe: the word `clock-probe` of the image inspector, `kestrike-inspect clock-probe`, with
   the words and the access RB-activation step 12 names. For the third read it opens the segment and the marker
   device behind its own start, waits for a snapshot whose `as_of` lies at or after its reader's first clock
-  bracket, and compares the reading's width with the contract's maximum uncertainty; it needs read access to both
-  files, the host's clocks, the configured contract and the read attempts and suspend-bracket limit the cache's
-  reader takes, with no more access than the cache's process holds, and it constructs a reader by
-  `SegmentV2::open` and takes its `read`. It prints one line for each read and writes no file. A read whose paths,
+  bracket, and compares the reading's width with the contract's maximum uncertainty; it opens both files for
+  reading, reads the host's clocks, and takes the contract's maximum uncertainty and the scale, the read attempts
+  and the suspend-bracket limit the cache's reader takes as its words, with no more access than the cache's
+  process holds, and it constructs a reader by `SegmentV2::open` and takes its `read`. It prints a first line with
+  the paths and the settings it took and one line for each read, and writes no file. A read whose paths,
   settings or access cannot be shown to match the owner's reads blocked, and a blocked
   read, or one that reaches the Timeout's bound, is recorded as it stands and holds up no escalation. Record the
   fields the inconsistency rule reads before the clock's candidates: the entry's `entries.load_refusal` and
@@ -554,7 +555,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   candidate.
 - **Timeout:** read 3 waits for a trusted verdict of the probe reader whose reading is no wider than the contract's
   maximum uncertainty, up to the bound RB-activation step 12's Timeout names, which the probe takes as `--wait-ms`;
-  where the change named no bound, read 3 is recorded as blocked; a trusted
+  where the change named no bound, the probe is given `--wait-ms 0` and read 3 is recorded as blocked on a host
+  where the wait applies; a trusted
   reading that is wider does not end the wait, and a read that reaches the bound is recorded as failed at that bound.
   On an AArch64 host the probe takes one reading and waits for none: at this revision no verdict of the reader reads
   trusted there, so read 3 is recorded as failed at that reading, with the cause it gives: the reader's floor where no

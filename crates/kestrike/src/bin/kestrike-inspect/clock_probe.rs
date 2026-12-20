@@ -29,7 +29,8 @@
 //!
 //! The word opens the two files for reading and writes to its two standard streams alone: it creates no file and
 //! changes no byte, and it takes no gate. Its reading is its own reader's and says nothing of the reading an
-//! owner's reader takes.
+//! owner's reader takes. The reader's open of a path that names a FIFO with no writer waits for one, as an
+//! owner's open of that path does, and the word's wait bounds no open.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -49,15 +50,15 @@ const USAGE: &str = "give clock-probe [--segment <path>] [--marker <path>] --sca
 pub(super) const PAUSE: Duration = Duration::from_millis(10);
 
 /// The words of one run.
-struct Words {
-    segment: PathBuf,
-    marker: PathBuf,
+pub(super) struct Words {
+    pub(super) segment: PathBuf,
+    pub(super) marker: PathBuf,
     /// The scale's word and the scale it names.
-    scale: (&'static str, ClockScale),
-    read_attempts: u32,
-    bracket_limit_ns: u64,
-    max_uncertainty_ns: u64,
-    wait_ms: u64,
+    pub(super) scale: (&'static str, ClockScale),
+    pub(super) read_attempts: u32,
+    pub(super) bracket_limit_ns: u64,
+    pub(super) max_uncertainty_ns: u64,
+    pub(super) wait_ms: u64,
 }
 
 /// Puts `value` into `slot`, or names a word given twice.
@@ -77,7 +78,7 @@ fn count<T: FromStr>(name: &str, value: &OsStr) -> Result<T, String> {
 }
 
 /// The words of `args`, the command line behind `clock-probe`, or the sentence that refuses it.
-fn words(mut args: impl Iterator<Item = OsString>) -> Result<Words, String> {
+pub(super) fn words(mut args: impl Iterator<Item = OsString>) -> Result<Words, String> {
     let (mut segment, mut marker, mut scale) = (None, None, None);
     let (mut read_attempts, mut bracket_limit_ns) = (None, None);
     let (mut max_uncertainty_ns, mut wait_ms) = (None, None);
@@ -116,7 +117,7 @@ fn words(mut args: impl Iterator<Item = OsString>) -> Result<Words, String> {
         max_uncertainty_ns: max_uncertainty_ns.ok_or_else(|| needed("--max-uncertainty-ns"))?,
         wait_ms: wait_ms.ok_or_else(|| needed("--wait-ms"))?,
     };
-    // A clock contract refuses a zero width, so no reading could lie inside one.
+    // A clock contract refuses a width of zero, and the word takes the contract's width.
     if words.max_uncertainty_ns == 0 {
         return Err("--max-uncertainty-ns needs a width above zero".into());
     }
@@ -135,11 +136,14 @@ enum Width {
 }
 
 fn width(reading: &Reading, max_uncertainty_ns: u64) -> Width {
+    // Bounds out of order have no width to lie inside the given one.
+    let inside = reading
+        .latest
+        .checked_sub(reading.earliest)
+        .is_some_and(|width| width <= max_uncertainty_ns);
     match reading.trust {
         Trust::Untrusted(_) => Width::Unjudged,
-        Trust::Trusted if reading.latest.saturating_sub(reading.earliest) <= max_uncertainty_ns => {
-            Width::Inside
-        }
+        Trust::Trusted if inside => Width::Inside,
         Trust::Trusted => Width::Wider,
     }
 }
@@ -242,14 +246,16 @@ pub(super) fn report(
 )]
 pub(crate) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     let start = Instant::now();
+    // A diagnostic that cannot be written changes no exit status.
+    let refused = |sentence: String| {
+        let _ = writeln!(io::stderr(), "kestrike-inspect: clock-probe: {sentence}");
+        ExitCode::from(2)
+    };
     let words = match words(args) {
         Ok(words) => words,
-        Err(message) => {
-            eprintln!("kestrike-inspect: clock-probe: {message}; {USAGE}");
-            return ExitCode::from(2);
-        }
+        Err(message) => return refused(format!("{message}; {USAGE}")),
     };
-    let mut reader = match SegmentV2::open(
+    let reader = match SegmentV2::open(
         &words.segment,
         &words.marker,
         words.scale.1,
@@ -258,21 +264,27 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     ) {
         Ok(reader) => reader,
         Err(error) => {
-            eprintln!(
-                "kestrike-inspect: clock-probe: the reader refuses its construction: {error:?}"
-            );
-            return ExitCode::from(2);
+            return refused(format!("the reader refuses its construction: {error:?}"));
         }
     };
-    let wait = Wait {
-        ordered: cfg!(target_arch = "x86_64"),
-        opened: reader.inputs().opened,
-        max_uncertainty_ns: words.max_uncertainty_ns,
-        bound: Duration::from_millis(words.wait_ms),
-    };
+    match reported(&words, reader, || start.elapsed(), std::thread::sleep) {
+        Ok(status) => ExitCode::from(status),
+        Err(error) => refused(format!("writing the report: {error}")),
+    }
+}
+
+/// Writes one run's report on standard output and returns its exit status: the first line once the reader
+/// stands and ahead of the first reading, then the three reads behind the last reading. `elapsed` gives the time
+/// since the run's start and `pause` waits the time it is given.
+fn reported(
+    words: &Words,
+    mut reader: SegmentV2,
+    elapsed: impl FnMut() -> Duration,
+    pause: impl FnMut(Duration),
+) -> io::Result<u8> {
     let mut out = io::stdout().lock();
     // `Debug` escapes the bytes a path holds that are not UTF-8, so the line names each path exactly.
-    let written = writeln!(
+    writeln!(
         out,
         "clock-probe segment={:?} marker={:?} scale={} read-attempts={} bracket-limit-ns={} max-uncertainty-ns={} wait-ms={} arch={}",
         words.segment,
@@ -283,25 +295,17 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         words.max_uncertainty_ns,
         words.wait_ms,
         std::env::consts::ARCH,
-    )
-    .and_then(|()| out.flush())
-    .and_then(|()| {
-        let taken = take(
-            &wait,
-            || reader.read(),
-            || start.elapsed(),
-            std::thread::sleep,
-        );
-        let (lines, status) = report(reader.inputs(), &taken, words.max_uncertainty_ns);
-        out.write_all(lines.as_bytes())
-            .and_then(|()| out.flush())
-            .map(|()| status)
-    });
-    match written {
-        Ok(status) => ExitCode::from(status),
-        Err(error) => {
-            eprintln!("kestrike-inspect: clock-probe: writing the report: {error}");
-            ExitCode::from(2)
-        }
-    }
+    )?;
+    out.flush()?;
+    let wait = Wait {
+        ordered: cfg!(target_arch = "x86_64"),
+        opened: reader.inputs().opened,
+        max_uncertainty_ns: words.max_uncertainty_ns,
+        bound: Duration::from_millis(words.wait_ms),
+    };
+    let taken = take(&wait, || reader.read(), elapsed, pause);
+    let (lines, status) = report(reader.inputs(), &taken, words.max_uncertainty_ns);
+    out.write_all(lines.as_bytes())?;
+    out.flush()?;
+    Ok(status)
 }
