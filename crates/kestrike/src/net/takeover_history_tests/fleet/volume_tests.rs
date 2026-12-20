@@ -297,7 +297,9 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         recoveries.last_mut().unwrap().after_crash = false;
     });
     assert_eq!(borrowed, missing(hosts::WARM_AFTER_STALL));
-    // A run with no stalled shard reached none of the two branches' situations.
+    // With no stalled shard the situations that the guards hold to a stalled shard read missing:
+    // `STALE_NOMINATIONS` of the brief branch, and `CURRENT_TAKEOVER`, `SUPERSEDED_UNSERVED` and `WARM_AFTER_STALL`
+    // of the reread branch.
     let unstalled = |report: &Report| {
         let mut copy = report.clone();
         copy.volumes.stalled.clear();

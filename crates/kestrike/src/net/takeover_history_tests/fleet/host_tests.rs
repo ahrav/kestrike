@@ -1907,7 +1907,7 @@ fn printed(log: &hosts::HostLog) -> Vec<(String, String)> {
 /// printing fails the comparison of the two sets until a case edits it. A report that lists a dropped target
 /// differs from the run's and keeps its host log's `Debug` form and its digest. The form leaves out two more lists,
 /// which the witnesses of the two branches behind a hold read: the stale refusals and the tenures deposed unopened
-/// (`HostLog::stale_refusals`, `HostLog::deposed_unopened`).
+/// (`HostLog::stale_refusals`, `HostLog::deposed_unopened`). The form leaves out [`HostLog::held_volume`] as well.
 #[test]
 fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dropped_targets() {
     let report = passing(&Config::host_loss(1));
