@@ -3161,7 +3161,12 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             let taken: Vec<(bool, bool)> = (stalled_rows.iter())
                 .map(|&row| taken_behind_bump(report, row))
                 .collect();
-            let served = |&row: &usize| warm(row) && succeeded(row);
+            // The warm restart is the taker's own: the shard's last recovery, by another host than the first
+            // owner, stands behind a crash and swept every object. One recovery gives the three facts.
+            let served = |&row: &usize| {
+                let last = report.shards[row].recoveries.last();
+                succeeded(row) && last.is_some_and(|last| last.after_crash)
+            };
             vec![
                 (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
                 (blocked(Blocker::VolumeImpaired) >= 1, IMPAIRED),

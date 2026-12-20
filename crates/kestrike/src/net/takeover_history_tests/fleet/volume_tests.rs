@@ -288,6 +288,15 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         r.shards[FAULTED].recoveries.last_mut().unwrap().after_crash = false;
     });
     assert_eq!(cold, missing(hosts::WARM_AFTER_STALL));
+    // The three facts of the warm restart are the taker's own recovery's: the boot recovery, read as one behind a
+    // crash with the taker's whole sweep, does not stand in for a taker's recovery that is no restart.
+    let borrowed = altered(&taken, |r| {
+        let recoveries = &mut r.shards[FAULTED].recoveries;
+        let whole = recoveries.last().unwrap().sweep;
+        (recoveries[0].after_crash, recoveries[0].sweep) = (true, whole);
+        recoveries.last_mut().unwrap().after_crash = false;
+    });
+    assert_eq!(borrowed, missing(hosts::WARM_AFTER_STALL));
 }
 
 #[test]
