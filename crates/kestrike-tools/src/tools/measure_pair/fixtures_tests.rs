@@ -149,10 +149,18 @@ impl Desk {
         self.file(&text(samples), more)
     }
 
-    /// The tool's ending on a samples file of the bytes `samples`, with `more` as the words
+    /// The tool's ending on a samples file of the text `samples`, with `more` as the words
     /// behind the two files'.
     pub(crate) fn file(&self, samples: &str, more: &[&str]) -> Ended {
-        let samples = self.put("samples.jsonl", samples);
+        self.bytes(samples.as_bytes(), more)
+    }
+
+    /// The tool's ending on a samples file of the bytes `samples`, which need be no UTF-8, with
+    /// `more` as the words behind the two files'.
+    pub(crate) fn bytes(&self, samples: &[u8], more: &[&str]) -> Ended {
+        let path = self.path("samples.jsonl");
+        fs::write(&path, samples).expect("the fixture file is written");
+        let samples = path;
         let mut args: Vec<OsString> = vec!["lines".into(), "--workload".into()];
         args.extend([
             self.path("workload.json").into(),

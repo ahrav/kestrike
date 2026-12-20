@@ -6,6 +6,8 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 
+use super::super::handoff::Handoff;
+use super::super::reading::Word;
 use super::super::session::{holding, pair, settle};
 use super::super::stamp::{BLOCK, Stamp, UNIT};
 use super::{MS, PLAN, Rig, status};
@@ -221,16 +223,23 @@ fn a_reservation_command_the_stop_ends_is_a_note_of_its_trial() {
     );
 }
 
-/// The holder's stop follows its last meeting by the window and five seconds: the stop writes a controller
-/// disable, and a reset of the deposed host inside the fencing side's window would be a second act on the write
-/// attempts the fence is to end. A run of one trial, whose two writes the fence aborts past the twentieth
-/// millisecond, reads `counted`. The record alone shows the wait: its end line, written ahead of the stop, holds
-/// the side's clock the window and five seconds behind the meeting its trial's line holds.
-#[test]
-fn the_holders_stop_follows_its_last_meeting_by_the_window_and_five_seconds() {
+/// A run of one trial of the holder, whose two writes the fence aborts past the twentieth millisecond, through
+/// its loop, its quiesce and its end, with the word's margin `margin`. Where `worded`, the issuer's word on the
+/// trial stands in the record directory from the fence on. Returns the record's lines, whether the side ended
+/// at status 0, and the count of reservation commands the holder sent.
+fn last_trial(worded: bool, margin: u64) -> (Vec<Value>, bool, usize) {
     let (rig, [holder, _]) = Rig::new();
     let mut side = rig.side(1, 9, PLAN);
+    side.inputs.word = margin;
     let mut table = rig.table(holder, 2);
+    let word = Handoff {
+        trial: 0,
+        seed: 9,
+        holders: vec![side.nonce],
+        issuer: 0x15,
+        read: Word::Counted,
+    };
+    let file = rig.dir.join(Handoff::file_name(word.issuer, 0));
     let (device, mut fenced) = (rig.pace.devices[0].clone(), false);
     *rig.pace.script.borrow_mut() = Box::new(move |now| {
         let ready = device.ready(Stage::Execute);
@@ -238,6 +247,9 @@ fn the_holders_stop_follows_its_last_meeting_by_the_window_and_five_seconds() {
             fenced = true;
             for write in ready {
                 device.fault(write, Fault::Status(status(PREEMPT_ABORTED)));
+            }
+            if worded {
+                std::fs::write(&file, format!("{}\n", word.line())).unwrap();
             }
         }
     });
@@ -247,16 +259,71 @@ fn the_holders_stop_follows_its_last_meeting_by_the_window_and_five_seconds() {
         "every command of the trial has its terminal"
     );
     assert_eq!(settle(&mut side, &mut table, None, 50 * MS), Some(0));
-    assert!(side.end(), "a counted trial ends the side at status 0");
-    let (_, lines) = rig.record("holder");
-    let [_, line, end] = lines.as_slice() else {
-        panic!("a header, one trial and an end: {lines:?}");
+    let clean = side.end();
+    let sent = rig.registry.borrow().log.len();
+    (rig.record("holder").1, clean, sent)
+}
+
+/// The nanoseconds between the meeting that `trial` holds and the time of `line`, a line with clocks.
+fn behind(trial: &Value, line: &Value) -> Option<u64> {
+    let met = trial["writes"]["fence_met"]["at"].as_u64()?;
+    Some(line["clocks"]["monotonic_ns"].as_u64()? - met)
+}
+
+/// The holder's stop follows its last meeting by no less than the window and five seconds, and the issuer's
+/// word on its last trial. A run of one trial, whose two writes the fence aborts past the twentieth
+/// millisecond, reads `counted`, and the issuer's word on it stands in the record directory from the fence on:
+/// the holder finds it at its first look, the window and five seconds behind the meeting, and its record takes
+/// a `word_ahead_of_stop` line that names the trial and holds the word whole. The end line, written ahead of
+/// the stop, stands at that same time, and the side ends at status 0.
+#[test]
+fn the_holders_stop_follows_its_last_meeting_by_the_window_and_five_seconds() {
+    let (lines, clean, _) = last_trial(true, 60_000 * MS);
+    let [_, line, found, end] = lines.as_slice() else {
+        panic!("a header, one trial, the word ahead of the stop and an end: {lines:?}");
     };
-    let met = line["writes"]["fence_met"]["at"].as_u64();
-    let ended = end["end"]["clocks"]["monotonic_ns"].as_u64();
-    let behind = met.zip(ended).map(|(met, ended)| ended - met);
-    assert_eq!(
-        (&line["word"], behind),
-        (&json!("counted"), Some(PLAN.0 + 5_000 * MS))
+    let word = &found["word_ahead_of_stop"];
+    let named = word["word"].as_str().expect("the word whole");
+    assert!(
+        named.starts_with("WORD other-keys 0 seed=0x0000000000000009 holder=0x"),
+        "{named}"
     );
+    assert_eq!(word["trial"], json!(0));
+    let waited = Some(PLAN.0 + 5_000 * MS);
+    assert_eq!(
+        (&line["word"], behind(line, word), behind(line, &end["end"])),
+        (&json!("counted"), waited, waited)
+    );
+    assert!(clean, "a counted trial ends the side at status 0");
+}
+
+/// A holder whose last trial's word does not come still takes its stop. With no word of the issuer in the
+/// record directory, the holder waits the window and five seconds and looks through the word's margin of six
+/// seconds. It then returns to its stop: its record takes one `unadmitted` line, a look's 10 ms behind the
+/// margin's end, that names the trial past the plan's last and why, the end line follows it, the holder has
+/// sent the four commands of its one take, and the side ends at a status other than 0.
+#[test]
+fn a_holder_with_no_word_on_its_last_trial_takes_its_stop_behind_the_margin_and_ends_unclean() {
+    let (lines, clean, sent) = last_trial(false, 6_000 * MS);
+    let [_, line, unadmitted, end] = lines.as_slice() else {
+        panic!("a header, one trial, an unadmitted line and an end: {lines:?}");
+    };
+    let stopped = &unadmitted["unadmitted"];
+    let why = "no word of the issuer on trial 0 for this run stood in the record directory 6000 ms behind \
+               the window's end; 0 files under that trial's name held none";
+    assert_eq!(
+        (&stopped["trial"], &stopped["why"]),
+        (&json!(1), &json!(why))
+    );
+    let waited = Some(PLAN.0 + 6_010 * MS);
+    assert_eq!(
+        (
+            &line["word"],
+            behind(line, stopped),
+            behind(line, &end["end"])
+        ),
+        (&json!("counted"), waited, waited)
+    );
+    assert_eq!(sent, 4, "the holder sent a command behind its one take");
+    assert!(!clean, "a word that did not come ends the side unclean");
 }

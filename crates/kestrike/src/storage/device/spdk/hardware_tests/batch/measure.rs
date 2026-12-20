@@ -259,6 +259,7 @@ pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> 
                     opens: ran.opens,
                     peaks: Vec::new(),
                     drained: Vec::new(),
+                    busy: Vec::new(),
                     cut: ran.cut,
                 }
             };
