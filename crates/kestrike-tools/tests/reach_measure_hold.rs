@@ -1883,12 +1883,79 @@ fn unshared(words: &[&str]) -> bool {
     false
 }
 
-/// `drained_under` returns `None` if the probe fails to create the namespaces, mount `/proc`, or
-/// find its mountinfo entry.
-fn drained_under(option: &str) -> Option<(Option<String>, Duration, String, Option<i32>)> {
+/// `shows` returns whether `table` holds exactly one mount-table row whose source is `source`,
+/// and that row is a `proc` mount at `/proc` with one of `options` among its super options.
+fn shows(table: &str, source: &str, options: &[&str]) -> bool {
+    let mut rows = table.lines().filter_map(|line| {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let at = 6 + fields.iter().skip(6).position(|field| *field == "-")?;
+        let row = (*fields.get(4)?, *fields.get(at + 1)?, *fields.get(at + 3)?);
+        (fields.get(at + 2) == Some(&source)).then_some(row)
+    });
+    let Some((point, kind, shown)) = rows.next() else {
+        return false;
+    };
+    rows.next().is_none()
+        && point == "/proc"
+        && kind == "proc"
+        && shown.split(',').any(|option| options.contains(&option))
+}
+
+#[test]
+fn a_mount_case_reads_its_option_on_the_row_of_its_own_mount_alone() {
+    let inherited = "281 259 0:24 / /proc rw,nosuid - proc proc rw,hidepid=noaccess";
+    let own = |point: &str, kind: &str, options: &str| {
+        format!("671 281 0:54 / {point} rw,relatime - {kind} reach-hold-own {options}")
+    };
+    let shared = "671 281 0:54 / /proc rw shared:13 master:2 - proc reach-hold-own rw,hidepid=1";
+    let legs = [
+        (
+            vec![inherited.to_owned(), own("/proc", "proc", "rw")],
+            false,
+        ),
+        (vec![inherited.to_owned()], false),
+        (
+            vec![
+                inherited.to_owned(),
+                own("/proc", "proc", "rw,hidepid=noaccess"),
+            ],
+            true,
+        ),
+        (vec![own("/proc", "proc", "rw,hidepid=1")], true),
+        (vec![shared.to_owned()], true),
+        (vec![own("/proc", "proc", "rw,hidepid=10")], false),
+        (vec![own("/mnt", "proc", "rw,hidepid=1")], false),
+        (vec![own("/proc", "tmpfs", "rw,hidepid=1")], false),
+        (
+            vec![
+                own("/proc", "proc", "rw,hidepid=1"),
+                own("/proc", "proc", "rw"),
+            ],
+            false,
+        ),
+    ];
+    for (rows, shown) in legs {
+        let table = rows.join("\n") + "\n";
+        let read = shows(&table, "reach-hold-own", &["hidepid=noaccess", "hidepid=1"]);
+        assert_eq!(read, shown, "{table}");
+    }
+}
+
+/// `drained_under` mounts a procfs with `option` at `/proc` in namespaces of the case, with the
+/// name of the case's scratch directory as the mount's source, and fails the case unless
+/// [`shows`] finds one of `shown` on the row of that source. It returns `None` if the probe
+/// fails to create the namespaces, mount `/proc`, or find a line containing ` /proc ` in
+/// `/proc/self/mountinfo`.
+fn drained_under(
+    option: &str,
+    shown: &[&str],
+) -> Option<(Option<String>, Duration, String, Option<i32>)> {
     let spaces = ["--user", "--map-root-user", "--mount", "--pid", "--fork"];
+    let case = Case::new();
+    let source = case.0.file_name().and_then(|name| name.to_str());
+    let source = source.expect("the name of the scratch directory is UTF-8");
     let mounted = format!(
-        "mount -t proc -o {option} proc /proc && grep ' /proc ' /proc/self/mountinfo >&2 && \
+        "mount -t proc -o {option} {source} /proc && grep ' /proc ' /proc/self/mountinfo >&2 && \
          exec \"$0\" \"$@\""
     );
     let mut probe = spaces.to_vec();
@@ -1896,7 +1963,6 @@ fn drained_under(option: &str) -> Option<(Option<String>, Duration, String, Opti
     if !unshared(&probe) {
         return None;
     }
-    let case = Case::new();
     let mut command = Command::new("unshare");
     command.args(spaces).args(["sh", "-c", &mounted, BINARY]);
     command.args([".", "reach-measure", "hold", "--group", "3", "4", "true"]);
@@ -1909,12 +1975,17 @@ fn drained_under(option: &str) -> Option<(Option<String>, Duration, String, Opti
     hold.stop();
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     let log = case.logged();
+    assert!(
+        shows(&log, source, shown),
+        "premise: the row of the case's own mount {source} at `/proc` shows one of {shown:?}: {log}"
+    );
     Some((line, took, log, code))
 }
 
 #[test]
 fn a_group_drain_under_a_procfs_that_hides_processes_reads_125() {
-    let Some((line, took, log, code)) = drained_under("hidepid=invisible") else {
+    let shown = ["hidepid=invisible"];
+    let Some((line, took, log, code)) = drained_under("hidepid=invisible", &shown) else {
         return;
     };
     assert_eq!(line.as_deref(), Some("125\n"), "{took:?}: {log}");
@@ -1928,13 +1999,10 @@ fn a_group_drain_under_a_procfs_that_hides_processes_reads_125() {
 
 #[test]
 fn a_group_drain_under_a_noaccess_procfs_reads_the_command_s_status() {
-    let Some((line, took, log, code)) = drained_under("hidepid=1") else {
+    let shown = ["hidepid=noaccess", "hidepid=1"];
+    let Some((line, took, log, code)) = drained_under("hidepid=1", &shown) else {
         return;
     };
-    assert!(
-        log.contains("hidepid=noaccess") || log.contains("hidepid=1"),
-        "premise: the mount table names the option at `/proc`: {log}"
-    );
     assert_eq!(line.as_deref(), Some("0\n"), "{took:?}: {log}");
     assert_eq!(code, Some(0), "{log}");
 }
