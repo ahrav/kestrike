@@ -27,8 +27,8 @@
 //! text on both sides. Digest records compare the length and SHA-256 of normalized text before
 //! the incidental step.
 //!
-//! Nine cases run in a process of their own through [`apart`], a start of this executable with the
-//! case's exact name: each word's replay, the replay of the departed rows, and three cases of one
+//! Ten cases run in a process of their own through [`apart`], a start of this executable with the
+//! case's exact name: each word's replay, the replay of the departed rows, and four cases of one
 //! row, the control that alters a verdict among them. That process holds the document, each case's
 //! input texts and the threads that start the rows, at most [`STARTS`] at one time.
 //!
@@ -154,11 +154,11 @@ const KEPT: [&str; 2] = ["PATH", "HOME"];
 const WITHIN: Duration = Duration::from_secs(1800);
 
 /// `STARTS` caps the starts one case runs at one time, where the host has that many processors.
-/// Nine cases of this module run in a process of their own ([`apart`]): the five replays of a word and
-/// the replay of the departed rows start up to `STARTS` rows at one time, and the three cases of one
+/// Ten cases of this module run in a process of their own ([`apart`]): the five replays of a word and
+/// the replay of the departed rows start up to `STARTS` rows at one time, and the four cases of one
 /// row start one. The case of the shards' listings starts the judge in the test's own process, one
 /// start at a time. The cases of this module together therefore run at most six times `STARTS` and
-/// four more starts of the judge at one time, 46.
+/// five more starts of the judge at one time, 47.
 const STARTS: usize = 7;
 
 /// `APART` marks a process that [`apart`] started to run one case of this module.
@@ -4471,20 +4471,20 @@ fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usi
     let mut document = document.clone();
     let fixture = &mut document.fixture;
     let mut moved = Vec::new();
-    let count = |length: &Integer| -> usize {
-        let length = length.to_string().parse();
-        length.expect("a trace length counts")
+    let length = |declared: &Integer| -> usize {
+        let declared = declared.to_string().parse();
+        declared.expect("a trace length counts")
     };
     for case in &cases {
         let f = case.fields();
-        let declared = match (&f.trace, &f.after) {
-            (Some(trace), _) => count(trace),
-            (None, Some(after)) => count(after) + 1,
+        let (declared, floor) = match (&f.trace, &f.after) {
+            (Some(trace), _) => (length(trace), false),
+            (None, Some(after)) => (length(after) + 1, true),
             (None, None) => continue,
         };
         let Some(at) = fixture.cases.iter().position(|made| made.name == f.name) else {
             assert!(
-                f.trace.is_none() || born().made(&f.name).is_some(),
+                floor || born().made(&f.name).is_some(),
                 "the fixture holds {}",
                 f.name
             );
@@ -4493,7 +4493,7 @@ fn at_declared_length(document: &Document) -> (Document, Vec<(String, usize, usi
         let log = fixture.logs[fixture.cases[at].log].clone();
         let tail = fixture.tails[fixture.cases[at].tail].clone();
         let held = log.lines().filter(|l| header.is_match(l)).count();
-        if held == declared || (f.trace.is_none() && held > declared) {
+        if held == declared || (floor && held > declared) {
             continue;
         }
         let head = log.split_inclusive('\n').filter(|l| !header.is_match(l));
@@ -4680,6 +4680,42 @@ fn the_tool_gives_each_departed_row_s_frozen_end_on_evidence_at_the_declared_len
                 found.len(),
                 found.join("\n")
             );
+        },
+    );
+}
+
+/// The control puts one session reach case back at the fixture's four-state log, below the floor its
+/// case declares, in evidence that otherwise stands at the declared lengths. The judge refuses that
+/// evidence at that case with the floor's sentence and credits nothing, where the same row on the
+/// lengthened evidence gives its recorded credit. Rejects a judge of retained evidence that applies no
+/// floor to a session reach case.
+#[test]
+fn a_session_reach_log_below_its_floor_is_refused_by_the_judge() {
+    apart(
+        stringify!(a_session_reach_log_below_its_floor_is_refused_by_the_judge),
+        || {
+            let frozen = recorded();
+            let (mut document, _) = at_declared_length(&frozen);
+            let short = "reach-witnessRestart";
+            let cases = &frozen.fixture.cases;
+            let at = cases.iter().position(|made| made.name == short);
+            let at = at.expect("the fixture holds the case");
+            assert_eq!(document.fixture.cases[at].name, short);
+            document.fixture.cases[at].log = cases[at].log;
+            document.fixture.cases[at].tail = cases[at].tail;
+            let credited = "complete_evidence_credits_every_case";
+            let named = |row: &&Row| row.word == "judge" && row.name == credited;
+            let row = frozen.rows.iter().find(named);
+            let row = row.expect("the document holds the row");
+            let shared = prepared(&document.fixture);
+            let given = started(row, &document, &shared);
+            let sentence = "judge-quint: reach-witnessRestart: raw evidence refused: \
+                            reach-witnessRestart: the violation's trace holds 4 states labelled \
+                            ['1', '2', '3', '4'], not states 1 to N in order with 11 < N <= 4\n";
+            assert_eq!((given.status, given.stderr.as_str()), (Some(1), sentence));
+            let report = given.written.get("evidence/report.json");
+            let report = report.expect("the judge writes its report");
+            assert!(report.contains("\"credited\": false"), "{report}");
         },
     );
 }

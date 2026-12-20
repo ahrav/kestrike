@@ -422,22 +422,6 @@ fn trace_refusal(name: &str, held: usize, declared: &str) -> Option<String> {
     })
 }
 
-/// The runner's refusal of a trace of `held` states, labelled 1 to `held`, under a case's `after` in a
-/// family that binds no `BOUND`: the judge then names the trace's own count as the upper limit.
-fn floor_refusal(name: &str, held: usize, after: usize) -> Option<String> {
-    if held < 2 {
-        return Some(format!("{name}: the violation holds in the initial state"));
-    }
-    (held <= after).then(|| {
-        let labels: Vec<_> = (1..=held).map(|at| format!("'{at}'")).collect();
-        format!(
-            "{name}: the violation's trace holds {held} states labelled [{}], not states 1 to N in order \
-             with {after} < N <= {held}",
-            labels.join(", ")
-        )
-    })
-}
-
 /// Each witness of the session model with the states of its shortest trace, in the model's order, as the
 /// recorded runs gave them.
 pub(crate) fn least_traces() -> Vec<(String, usize)> {
@@ -453,40 +437,46 @@ pub(crate) fn least_traces() -> Vec<(String, usize)> {
     traces.iter().map(trace).collect()
 }
 
-/// The `after` each reach case of `family` holds by the recorded traces, by the case's name: the states
-/// of its witness's shortest trace less one. Only the session family's cases hold such a floor.
-fn recorded_floors(family: &str) -> BTreeMap<String, usize> {
-    let floor = |(witness, states): (String, usize)| (format!("reach-{witness}"), states - 1);
-    let traces = if family == "session" {
-        least_traces()
-    } else {
-        Vec::new()
+/// The run rows of the session recording that hold the runner's refusal of their two-state log under a
+/// reach case's floor, each with the judge's sentence: the row of each witness whose recorded shortest
+/// trace holds more than two states. The session family binds no `BOUND`, so the sentence names the
+/// log's own count as its upper limit. A recording of another family holds no such row.
+fn floored(family: &str) -> BTreeMap<String, String> {
+    let refused = |(witness, least): (String, usize)| {
+        let name = format!("reach-{witness}");
+        let reason = format!(
+            "{name}: the violation's trace holds 2 states labelled ['1', '2'], not states 1 to N in \
+             order with {} < N <= 2",
+            least - 1
+        );
+        (name, reason)
     };
-    traces.into_iter().map(floor).collect()
+    let traces = least_traces().into_iter();
+    let traces = traces.filter(|(_, least)| family == "session" && *least > 2);
+    traces.map(refused).collect()
 }
 
-/// The run rows of `family` that hold the runner's refusal of their two-state log, each with the
-/// refusal's sentence: the rows of [`SHORT_TRACES`], and each reach case whose recorded shortest trace
-/// holds more than two states.
-fn pinned(family: &str) -> BTreeMap<String, String> {
-    let exact = SHORT_TRACES
+/// The run rows of `family` whose two-state log holds another count than the exact trace their case
+/// declares, each with the refusal's sentence: the rows of [`SHORT_TRACES`].
+fn exact(family: &str) -> BTreeMap<String, String> {
+    SHORT_TRACES
         .iter()
         .filter(|(of, ..)| *of == family)
         .filter_map(|(_, name, declared)| {
             let reason = trace_refusal(name, 2, &declared.to_string())?;
             Some(((*name).to_owned(), reason))
-        });
-    let floors = recorded_floors(family)
-        .into_iter()
-        .filter_map(|(name, after)| {
-            let reason = floor_refusal(&name, 2, after)?;
-            Some((name, reason))
-        });
-    exact.chain(floors).collect()
+        })
+        .collect()
 }
 
-/// The run rows of `family` whose recorded log the runner refuses by the length its case declares: a
-/// `trace` of another count, or for a reach case of the session family an `after` at or above the count.
+/// The run rows of `family` that hold the runner's refusal of their two-state log, each with the
+/// refusal's sentence: the rows of [`exact`] and those of [`floored`].
+fn pinned(family: &str) -> BTreeMap<String, String> {
+    let mut pinned = exact(family);
+    pinned.extend(floored(family));
+    pinned
+}
+
 fn short_traces(top: &Path, family: &str, record: &Object) -> BTreeMap<String, String> {
     let cases = kestrike_tools::quint_check::DISPATCH
         .cases(&top.join("quint"))
@@ -497,29 +487,16 @@ fn short_traces(top: &Path, family: &str, record: &Object) -> BTreeMap<String, S
         .filter(|f| f.family == family)
         .filter_map(|f| Some((f.name.as_str(), f.trace.as_ref()?.to_string())))
         .collect();
-    let floors: BTreeMap<&str, usize> = cases
-        .iter()
-        .map(|case| case.fields())
-        .filter(|f| f.family == family && family == "session" && f.trace.is_none())
-        .filter_map(|f| Some((f.name.as_str(), f.after.as_ref()?.to_string().parse().ok()?)))
-        .collect();
     let logs = object(member(record, "logs"));
     let short = |row: &Value| {
         let row = object(row);
         let name = text(member(row, "id")).strip_prefix("run-")?;
-        let (exact, floor) = (declared.get(name), floors.get(name));
-        if exact.is_none() && floor.is_none() {
-            return None;
-        }
+        let declared = declared.get(name)?;
         let [_, log] = array(row.get("override").or_else(|| logs.get(name))?) else {
             panic!("a case log has one exit status and text")
         };
         let held = HEADER.find_iter(text(log)).count();
-        let reason = match exact {
-            Some(declared) => trace_refusal(name, held, declared),
-            None => floor_refusal(name, held, *floor?),
-        };
-        reason.map(|reason| (name.to_owned(), reason))
+        trace_refusal(name, held, declared).map(|reason| (name.to_owned(), reason))
     };
     array(member(record, "rows"))
         .iter()
@@ -527,15 +504,18 @@ fn short_traces(top: &Path, family: &str, record: &Object) -> BTreeMap<String, S
         .collect()
 }
 
+/// The run rows of `family` that hold a refusal by length, each with its sentence. The rows whose log
+/// differs from the exact trace their case declares must be those of [`exact`]; the rows of [`floored`]
+/// join them, and the run of each row holds it to the runner's own end.
 fn departed(top: &Path, family: &str, record: &Object) -> Result<BTreeMap<String, String>, String> {
-    let pinned = pinned(family);
+    let pinned = exact(family);
     let found = short_traces(top, family, record);
     if found != pinned {
         return Err(format!(
             "{family}: the run rows with a short trace are {found:?}, not the pinned {pinned:?}"
         ));
     }
-    Ok(found)
+    Ok(self::pinned(family))
 }
 
 fn note_names(note: Option<&str>, short: &BTreeMap<String, String>) -> Result<(), String> {
