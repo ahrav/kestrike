@@ -48,10 +48,9 @@
 //!
 //! HELD-DIRECTORY: [`Hold::take`] retains the store directory descriptor when the open succeeds, as a
 //! [`HeldDir`]. The store client and its watermark log name every record, staging file and the watermark through
-//! that descriptor, so each open, create, rename and directory sync reaches the directory the check admitted. After
+//! one [`HeldDir`], so each open, create, rename and directory sync reaches the directory the check admitted. After
 //! the directory is renamed, or another directory takes its name, the client keeps reading and writing the directory
-//! it opened. After a rename or replacement, the retained descriptor still refers to the directory
-//! [`Hold::take`] opened.
+//! its [`HeldDir`] refers to.
 //!
 //! The owner lock's exclusion and the sessions' uniqueness hold for a store directory that stays under its name in
 //! the locked state directory from the first open through the last use of a client. A later run finds the store by
