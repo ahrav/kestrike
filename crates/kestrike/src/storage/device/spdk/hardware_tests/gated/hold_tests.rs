@@ -3369,7 +3369,9 @@ fn a_trip_record_of_no_device_range_or_of_another_shape_than_its_state_s_is_none
 /// A landed hold's trip record states, for each piece of its range in the device's order, the digest of
 /// the piece's first bytes at each multiple of 512 below the piece's length, in rising length, and its
 /// reader takes exactly that list: a piece of 4,096 bytes has seven entries, and a last piece of 512
-/// bytes has none. A list with an entry missing, one twice, two swapped, a length of the whole piece
+/// bytes has none. Over two whole pieces the list holds fourteen entries, seven at each piece's offset,
+/// and the second piece's are digests of that piece's own first bytes. A list with an entry missing,
+/// one twice, two swapped, a length of the whole piece
 /// or of no whole sector, an offset past the range or a digest of another form is no trip record's,
 /// and neither is a kept hold's that states an entry.
 #[test]
@@ -3474,6 +3476,34 @@ fn a_trip_record_s_prefixes_are_exactly_the_shorter_lengths_of_a_landed_hold_s_p
         ..tail.clone()
     };
     assert_eq!(Trip::parse(&stating.line()), None, "the last piece's entry");
+    // Two whole pieces, each sector of bytes of its own: the fourteen places by their figures, and
+    // the second piece's entries as digests of that piece's bytes from its own first byte.
+    let two: Vec<u8> = (0..2 * PIECE).map(|at| (at / 512) as u8 + 1).collect();
+    let stated = Trip::prefixes(&two);
+    let places: Vec<(u64, u32)> = (stated.iter())
+        .map(|entry| (entry.offset, entry.len))
+        .collect();
+    let fourteen = [
+        (0, 512),
+        (0, 1024),
+        (0, 1536),
+        (0, 2048),
+        (0, 2560),
+        (0, 3072),
+        (0, 3584),
+        (4096, 512),
+        (4096, 1024),
+        (4096, 1536),
+        (4096, 2048),
+        (4096, 2560),
+        (4096, 3072),
+        (4096, 3584),
+    ];
+    assert_eq!(places, fourteen, "two whole pieces");
+    let (shortest, longest) = (sha256_of(&two[4096..4608]), sha256_of(&two[4096..7680]));
+    assert_eq!(stated[7].sha256, shortest, "the second piece at 512 bytes");
+    assert_eq!(stated[13].sha256, longest, "the second piece at 3,584");
+    assert_ne!(stated[7].sha256, stated[0].sha256, "premise");
 }
 
 /// The hold takes a write only in the shape of its state's. Under `activation-write` a write of two units
