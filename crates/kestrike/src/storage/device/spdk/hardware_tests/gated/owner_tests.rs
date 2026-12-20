@@ -4750,8 +4750,9 @@ fn a_waiting_role_whose_clock_fails_behind_the_entry_reading_still_waits_with_it
 /// A record that names the host standby ends the gated tenure `Exit::Stopped` at its first view period. The
 /// incarnation runs a standby's wait, whose view period is the tenure's park, and the park stores the halt
 /// flag at every call: the wait ends at its first call with no role read of its own, as a refused open with
-/// no driver. The hook counts the park's calls and stores the caller's stop at the third, so a wait that its
-/// first view period did not end is cut there and fails on the count.
+/// no driver. The hook counts the park's calls and fails the case at the second, so a wait that its first view
+/// period did not end fails there, whatever flag the park stores: the park runs outside the wait's unwind
+/// boundary, and the hook's unwind leaves the tenure.
 #[test]
 fn a_record_that_names_the_host_standby_ends_the_tenure_stopped_at_its_first_view_period() {
     let setup = owner_setup();
@@ -4760,22 +4761,17 @@ fn a_record_that_names_the_host_standby_ends_the_tenure_stopped_at_its_first_vie
         record.owner = Host::new(2).unwrap();
     };
     seeded_for(&setup, named, true);
-    let stop: &'static AtomicBool = Box::leak(Box::default());
     let parks = Rc::new(Cell::new(0_u32));
     let counted = Rc::clone(&parks);
     let counting = move || {
         counted.set(counted.get() + 1);
-        stop.store(counted.get() >= 3, Ordering::Release);
+        assert_eq!(counted.get(), 1, "the park's first call ended no wait");
     };
     super::owner::PARKING.with(|hook| *hook.borrow_mut() = Some(Box::new(counting)));
-    let run = Run {
-        stop: Some(stop),
-        ..Run::of(1)
-    };
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, drivers) = rig(&arena);
     let before = store_records(&setup);
-    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
     super::owner::PARKING.with(|hook| drop(hook.borrow_mut().take()));
     assert_eq!(parks.get(), 1, "one view period: {tenured:?}");
     assert_eq!(
