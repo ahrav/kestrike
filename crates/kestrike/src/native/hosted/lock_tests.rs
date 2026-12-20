@@ -1031,7 +1031,7 @@ fn completions(work: Vec<Work>, now_us: u64) -> Vec<(Started, Terminal)> {
         .collect()
 }
 
-/// No wake of a publication is made inside its section, and each entry it wrote a terminal to while a caller was parked there is woken once. Six requests are driven, and three waiters are parked on each of the first, the third and the sixth. One call then reports, in this order: the first's terminal; the sixth's under a key that names no request, which the table refuses; the second's and the fourth's terminals, which nobody waits for; the fifth's, whose caller cancelled it, a late result the table drops; the third's terminal; a retirement no entry owes, refused as well; and the second's retirement. The probe reads the release of the section's guard and behind it two wakes, of the first and of the third entry: none for a written entry with nobody parked, and none for the refused terminal, whose entry has parked callers. Nobody is parked on the dropped result's entry in this case. Both refused reports come back in order, the terminal under the key and with the mark it was reported with, the call allocates nothing, the waiters of the first and the third return, and the sixth's stay parked until its cancel. Each refused report takes the place of the first note standing, once with one note and once with two: a call that moved one note where two stood loses the third's note and wakes the fourth's entry in its place. A publication that woke inside its section is read as a wake ahead of the release, and one whose section took an unwatched guard as wakes with no release.
+/// No wake of a publication is made inside its section, and each entry it wrote a terminal to while a caller was parked there is woken once. Six requests are driven, and three waiters are parked on each of the first, the third and the sixth. One call then reports, in this order: the first's terminal; the sixth's under a key that names no request, which the table refuses; the second's and the fourth's terminals, which nobody waits for; the fifth's, whose caller cancelled it, a late result the table drops; the third's terminal; a retirement no entry owes, refused as well; and the second's retirement. The probe reads the release of the section's guard and behind it two wakes, of the first and of the third entry: none for a written entry with nobody parked, and none for the refused terminal, whose entry has parked callers. Nobody is parked on the dropped result's entry in this case. Both refused reports come back in order, the terminal under the key and with the mark it was reported with, the call allocates nothing, the waiters of the first and the third return, and the sixth's stay parked until its cancel. Each refused report takes the place of the first note standing, once with one note and once with two: a call that moved one note where two stood loses the third's note and wakes the fourth's entry in its place. A publication that woke inside its section is read as a wake ahead of the release, and one whose guard was dropped another way than by the lock's one release as wakes with no release.
 #[test]
 fn a_publication_wakes_each_parked_entry_it_wrote_once_behind_the_release_of_its_lock() {
     let hand = Arc::new(Hand::default());
@@ -1113,16 +1113,15 @@ fn a_publication_wakes_each_parked_entry_it_wrote_once_behind_the_release_of_its
     assert_eq!(read, (WAITERS, vec![]), "each reads gone");
 }
 
-/// The probe's own reading, on one thread: an armed thread notes a wake it is told of ahead of a watched guard's drop, then that drop, then a wake told behind it, in that order; a thread that is not armed notes nothing, and a read disarms the thread. So the case above reads a wake that a publication made inside its section as one ahead of the release, and a publication that watched no guard as one with no release.
+/// The probe's own reading, on one thread: an armed thread notes a wake it is told of ahead of a release, then that release, then a wake told behind it, in that order; a thread that is not armed notes nothing, and a read disarms the thread. So the case above reads a wake that a publication made inside its section as one ahead of the release, and a publication whose guard was dropped another way than by the lock's one release as one with no release.
 #[test]
-fn the_wake_probe_notes_a_watched_guard_s_drop_between_the_wakes_around_it() {
-    let table = Mutex::new(Table::new(1, LIMITS));
-    let guard = probe::watch(table.lock().unwrap());
+fn the_wake_probe_notes_a_release_between_the_wakes_around_it() {
     probe::woke(6);
+    probe::released();
     assert!(probe::noted().is_empty(), "an unarmed thread notes nothing");
     probe::arm(2);
     probe::woke(7);
-    drop(guard);
+    probe::released();
     probe::woke(8);
     assert_eq!(
         probe::noted(),

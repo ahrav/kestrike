@@ -112,6 +112,13 @@ impl Report {
     }
 }
 
+/// Releases `table`, the guard of the publish section, which makes its wakes behind this call. The test build then tells the wake probe of the release, with the table unlocked. Every build releases that guard by this one call, so the probe's record of the release stands where the release is made.
+fn unlock(table: MutexGuard<'_, Table>) {
+    drop(table);
+    #[cfg(all(test, not(loom)))]
+    probe::released();
+}
+
 /// The completion table under its lock, shared by every handle and the polling thread.
 pub(crate) struct Shared<T> {
     table: Mutex<Table>,
@@ -359,11 +366,7 @@ impl<T: Timer> Shared<T> {
 
     /// The end of a polling turn: one section that publishes every report of the turn, in order, with one clock read as the `end_us` of its terminals, and behind the section one wake for each entry that got its terminal while a caller was parked on it, so a call that waits for the lock behind a publish waits for the table's writes alone. Returns the count of the reports the table refused: a terminal or a retirement whose key names no request its entry holds, or an entry that owes none. A REFUSED REPORT COMES BACK WHOLE: every report the table took is consumed, and each refused one is left in `reports`, in order, a terminal with the buffer it carries, so the polling side can report it again under its right key or stop, and no entry loses its one buffer in this call. A polling thread that reports each start once reads zero here and finds `reports` empty. The call allocates nothing: a refused report, and the note of each wake the section owes, is written into a place of `reports` this call already emptied.
     pub(crate) fn publish(&self, reports: &mut Vec<Report>) -> usize {
-        #[cfg(not(all(test, not(loom))))]
         let mut table = self.lock();
-        // The test build's guard tells the wake probe of its drop, which is this section's release.
-        #[cfg(all(test, not(loom)))]
-        let mut table = probe::watch(self.lock());
         let end_us = self.timer.now_us();
         // The refused reports stand first in `reports`, in order, and the notes behind them: a retirement that names each entry the section wrote a terminal to and read as parked. A report gives at most one of the two, so both stand in places the section already emptied.
         let (mut refused, mut noted) = (0, 0);
@@ -402,7 +405,7 @@ impl<T: Timer> Shared<T> {
             }
         }
         // NO LOST WAKE behind the release: a caller the section read as parked is signalled here, and one that comes behind the section reads its terminal ahead of its wait.
-        drop(table);
+        unlock(table);
         for note in &reports[refused..refused + noted] {
             let entry = note.started().entry;
             #[cfg(all(test, not(loom)))]
