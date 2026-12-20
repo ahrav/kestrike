@@ -75,10 +75,15 @@ const PICKS_BEFORE_REMOVAL_READ: u32 = PICKS_PER_REMOVAL_READ - 1;
 /// second connect to an attached controller the same controller, so a
 /// second driver would share its queues and reset; attach refuses it.
 /// Each owner process serves one volume with its own controller.
+/// Under a layer whose [`Native::one_controller`] returns `true`, the set holds one address of that layer at a
+/// time, the one `SOLE` names.
 static ATTACHED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// For a layer whose [`Native::one_controller`] returns `true`, `SOLE` reserves the address from before the native
-/// connect until [`release`] removes the reservation.
+/// connect until [`release`] removes the reservation. `spdk_nvme_connect` to a PCIe address first visits each PCIe
+/// controller the process has attached and fails every one whose PCI removal flag is set, and
+/// `spdk_nvme_ctrlr_disconnect` returns `-ENXIO` for a controller failed that way without starting its disable.
+/// The reservation keeps a second connect from sweeping the first controller during release.
 static SOLE: Mutex<Option<String>> = Mutex::new(None);
 
 pub(super) fn attached() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
