@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -43,7 +43,9 @@
 ### Step 1: Tell an outage from a stopped service
 
 - **Effect:** READ-ONLY
-- **Precondition:** an entry point fired.
+- **Precondition:** an entry point of this runbook fired, or [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard)
+  referred `shard-blocked` here at its timeout beside an empty list, with the document's `format`, `zone`, `tick`
+  and `observed_at_us` and the record that no document that differs from it was read inside the window.
 - **Target proof:** the unit on `{reconciler_host}` whose configuration names `{zone_name}`.
 - **Action:** `systemctl status kestrike-reconciler` and
   `journalctl -u kestrike-reconciler --since '{since}'`. Read the last status line and the last

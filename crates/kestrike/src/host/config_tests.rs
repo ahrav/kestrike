@@ -79,7 +79,7 @@ fn parse(text: &str) -> Result<Config, ConfigError> {
     Config::parse(text.as_bytes())
 }
 
-const VALID: &str = "\
+pub(crate) const VALID: &str = "\
 format=1
 state=/var/lib/kestrike/owner-1
 keys=/etc/kestrike/owner-1.keys
@@ -108,7 +108,7 @@ attachment=i-0123456789abcdef0
 ";
 
 /// `text` with the line of `key` holding `value`, or without that line for no value.
-fn edited(text: &str, key: &str, value: Option<&str>) -> String {
+pub(crate) fn edited(text: &str, key: &str, value: Option<&str>) -> String {
     let line = |line: &str| match (line.split_once('='), value) {
         (Some((named, _)), Some(value)) if named == key => format!("{key}={value}\n"),
         (Some((named, _)), None) if named == key => String::new(),
