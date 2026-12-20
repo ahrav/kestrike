@@ -762,6 +762,25 @@ fn unlink_binds() -> bool {
     refused
 }
 
+/// The unread-name row requires mode 0o000 to block the caller's lookup of an entry.
+fn lookup_binds() -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let probe = state("receipt-lookup-probe");
+    fs::write(probe.join("entry"), b"").unwrap();
+    let writable = Writable(probe.clone());
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o000)).unwrap();
+    let refused = fs::symlink_metadata(probe.join("entry")).is_err();
+    drop(writable);
+    remove(&probe);
+    if !refused {
+        let _written = writeln!(
+            std::io::stderr(),
+            "not run: the caller passes the search check of a directory of mode 0o000"
+        );
+    }
+    refused
+}
+
 #[test]
 fn a_receipt_whose_guard_cannot_look_up_the_store_directory_is_refused_and_creates_no_file() {
     let state = state("receipt-guard-lookup");
@@ -3713,9 +3732,8 @@ fn a_new_receipt_whose_publish_fails_for_another_reason_than_a_taken_name_names_
 #[test]
 fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_behind_it() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    if !unlink_binds() {
-        return;
-    }
+    const UNREAD: &str = "the name cannot be read";
+    let binds = lookup_binds();
     type Behind = fn(&Path);
     let rows: [(&str, Behind); 4] = [
         ("the name links the staged file", |_| {}),
@@ -3725,13 +3743,16 @@ fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_behin
             fs::rename(&written, at).unwrap();
         }),
         ("the name is gone", |at| fs::remove_file(at).unwrap()),
-        ("the name cannot be read", |at| {
+        (UNREAD, |at| {
             fs::set_permissions(at.parent().unwrap(), fs::Permissions::from_mode(0o000)).unwrap();
         }),
     ];
     let mut seen = Vec::new();
     let mut expected = Vec::new();
     for (row, behind) in rows {
+        if row == UNREAD && !binds {
+            continue;
+        }
         let state = state("receipt-link-outcome");
         let outside = state.with_extension("receipts");
         fs::create_dir(&outside).unwrap();
