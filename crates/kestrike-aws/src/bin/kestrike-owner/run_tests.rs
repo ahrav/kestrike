@@ -372,22 +372,26 @@ const ARMED: &str = "armed";
 const PIPE_CASE: &str = "run::tests::a_run_whose_standard_output_is_an_unread_pipe_ends_on_its_stop_request_with_its_status";
 /// The case whose child's standard output is a regular file at its soft size limit.
 const LIMIT_CASE: &str = "run::tests::a_run_whose_standard_output_is_a_file_at_its_size_limit_ends_with_the_unwritten_status";
+/// The case whose child answers a lab word with its standard error a regular file at its soft size limit.
+const UNPROTECTED_CASE: &str = "run::tests::a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal";
 
-/// Standard output as `target` until the guard drops, which puts the process's own back.
-struct Swapped(OwnedFd);
+/// The standard stream `stream` of this process as `target` until the guard drops, which puts the process's
+/// own back.
+struct Swapped(OwnedFd, i32);
 
-fn swapped(target: BorrowedFd<'_>) -> Swapped {
-    let own = io::stdout().as_fd().try_clone_to_owned();
-    let own = own.expect("standard output duplicates");
-    // SAFETY: both descriptors are open, and the case's child is the one process that writes to descriptor 1.
-    assert_eq!(unsafe { libc::dup2(target.as_raw_fd(), 1) }, 1);
-    Swapped(own)
+fn swapped(target: BorrowedFd<'_>, stream: BorrowedFd<'_>) -> Swapped {
+    let own = stream.try_clone_to_owned();
+    let own = own.expect("the standard stream duplicates");
+    let stream = stream.as_raw_fd();
+    // SAFETY: both descriptors are open, and the case's child is the one process that writes to the stream.
+    assert_eq!(unsafe { libc::dup2(target.as_raw_fd(), stream) }, stream);
+    Swapped(own, stream)
 }
 
 impl Drop for Swapped {
     fn drop(&mut self) {
         // SAFETY: as in `swapped`; the saved descriptor is open until this guard drops.
-        assert_eq!(unsafe { libc::dup2(self.0.as_raw_fd(), 1) }, 1);
+        assert_eq!(unsafe { libc::dup2(self.0.as_raw_fd(), self.1) }, self.1);
     }
 }
 
@@ -405,7 +409,7 @@ fn piped() {
     let (unread, writer) = io::pipe().expect("a pipe");
     ignore_write_signals().expect("the signals' dispositions");
     let lines = {
-        let _piped = swapped(writer.as_fd());
+        let _piped = swapped(writer.as_fd(), io::stdout().as_fd());
         Lines::standard().expect("the handoffs")
     };
     drop(writer);
@@ -454,14 +458,13 @@ fn piped() {
     drop((stop, unread));
 }
 
-/// The run's process side in a child whose standard output is a regular file at its soft size limit: with
-/// the signals ignored the open line's write fails as a write, the handoff counts the line as failed, the
-/// process goes on, and the end's status says that a line was not written whole.
-fn limited() {
+/// A new regular file that holds one line, with the soft file size limit of this one-case child set to the
+/// file's size: a write that would grow it is refused. Returns its path, the file and that size.
+fn file_at_its_limit(tag: &str) -> (PathBuf, std::fs::File, u64) {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
-    let name = format!("kestrike-owner-run-limit-{}-{stamp}", std::process::id());
+    let name = format!("kestrike-owner-{tag}-limit-{}-{stamp}", std::process::id());
     let path = std::env::temp_dir().join(name);
     let mut file = std::fs::OpenOptions::new()
         .append(true)
@@ -470,7 +473,6 @@ fn limited() {
         .expect("the case's file");
     file.write_all(b"the file's first line\n").expect("a line");
     let size = file.metadata().expect("the file's size").len();
-    ignore_write_signals().expect("the signals' dispositions");
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -483,8 +485,17 @@ fn limited() {
         libc::setrlimit(libc::RLIMIT_FSIZE, &limit)
     };
     assert_eq!(set, 0, "the soft file size limit is set");
+    (path, file, size)
+}
+
+/// The run's process side in a child whose standard output is a regular file at its soft size limit: with
+/// the signals ignored the open line's write fails as a write, the handoff counts the line as failed, the
+/// process goes on, and the end's status says that a line was not written whole.
+fn limited() {
+    let (path, file, size) = file_at_its_limit("run");
+    ignore_write_signals().expect("the signals' dispositions");
     let lines = {
-        let _filed = swapped(file.as_fd());
+        let _filed = swapped(file.as_fd(), io::stdout().as_fd());
         Lines::standard().expect("the handoffs")
     };
     (&lines.out)
@@ -503,6 +514,26 @@ fn limited() {
     assert_eq!(file.metadata().expect("the file's size").len(), size);
     let end = written(End::Stopped, (out, err));
     child::report(&format!("ended {}", end.status()));
+    std::fs::remove_file(&path).expect("the case's file is removed");
+}
+
+/// The binary's answer to a lab word in a child that starts with the default action for a write at the file
+/// size limit, whatever its parent's was, and whose standard error is a regular file at its soft size limit.
+/// `reset` over a command line of another form answers with its usage on standard error and the status of a
+/// refused command line. The write of that text meets the limit: behind the answer's first act it fails as
+/// a write, the file keeps its size, and the word's status stands.
+fn unprotected() {
+    // An ignored signal stays ignored across the start of a process, so the child sets the default action.
+    // SAFETY: sets one signal's action for this one-case child, which holds no handler of its own.
+    let unset = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_DFL) };
+    assert_ne!(unset, libc::SIG_ERR, "the signal's default action is set");
+    let (path, file, size) = file_at_its_limit("answer");
+    let status = {
+        let _filed = swapped(file.as_fd(), io::stderr().as_fd());
+        crate::answered(&words(&["reset"]))
+    };
+    assert_eq!(file.metadata().expect("the file's size").len(), size);
+    child::report(&format!("answered {status:?}"));
     std::fs::remove_file(&path).expect("the case's file is removed");
 }
 
@@ -565,4 +596,22 @@ fn a_run_whose_standard_output_is_a_file_at_its_size_limit_ends_with_the_unwritt
     }
     let reports = supervised(LIMIT_CASE, None);
     assert!(reports.iter().any(|said| said == "ended 8"), "{reports:?}");
+}
+
+/// A lab word answered in a process that set no signal's action, with its standard error a regular file at
+/// its soft size limit, ends with the word's own status and on no signal: the binary sets the write signals
+/// ignored ahead of all three lab words, and not for `run` alone, so the write of `reset`'s usage fails as a
+/// write ([`unprotected`]). A child the signal ended reports nothing and fails the case.
+#[test]
+fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a_signal() {
+    if child::is_child(UNPROTECTED_CASE) {
+        child::report(&child::entered(UNPROTECTED_CASE));
+        unprotected();
+        return;
+    }
+    let reports = supervised(UNPROTECTED_CASE, None);
+    assert!(
+        reports.iter().any(|said| said == "answered Some(2)"),
+        "{reports:?}"
+    );
 }

@@ -16,7 +16,6 @@ use std::ffi::OsString;
 use std::fmt::Display;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process::ExitCode;
 use std::sync::Arc;
 
 use kestrike::bind::{FreshRecords, Host, Metadata, OwnerLock};
@@ -32,7 +31,7 @@ use kestrike::host::lab::{LabStop, lab_client};
 use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::{HostGate, Inputs, LabQualification};
-use kestrike::native::{bring_up, ignore_write_signals};
+use kestrike::native::bring_up;
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform};
 
 use super::exits::{End, LABELS, usage, word};
@@ -79,13 +78,13 @@ pub(crate) struct Start<'a> {
     pub(crate) lines: &'a dyn Fn() -> io::Result<Lines>,
 }
 
-/// The process's own invocation: the status of `run`, or `None` for an invocation whose first word is another.
-pub(crate) fn invoked() -> Option<ExitCode> {
-    let mut words = std::env::args_os().skip(1);
-    if words.next()? != "run" {
+/// The process's own invocation, whose words behind its name are `words`: the status of `run`, or `None`
+/// where the first word is another. The binary's entry has set the write signals ignored ahead of it.
+pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
+    let (word, words) = words.split_first()?;
+    if word != "run" {
         return None;
     }
-    let words: Vec<OsString> = words.collect();
     let host = Host::system();
     let start = Start {
         host: &host,
@@ -93,7 +92,7 @@ pub(crate) fn invoked() -> Option<ExitCode> {
         err: &mut io::stderr(),
         lines: &Lines::standard,
     };
-    Some(ExitCode::from(start.run(&words)))
+    Some(start.run(words))
 }
 
 impl Start<'_> {
@@ -106,11 +105,6 @@ impl Start<'_> {
 
     /// Runs the command line `words` to the run's status (REFUSE-BEFORE-ACCESS, ORDER).
     pub(crate) fn run(mut self, words: &[OsString]) -> u8 {
-        // Ahead of everything a write could wait on or be answered by: a line at the file size limit, to a
-        // closed pipe or to the terminal from the background then fails as a write on every thread.
-        if let Err(error) = ignore_write_signals() {
-            return self.ended(End::Failed, format!("the write signals: {error}"));
-        }
         let Some(words) = Words::read(words) else {
             let _ = writeln!(self.err, "{}", usage());
             return End::Refused.status();

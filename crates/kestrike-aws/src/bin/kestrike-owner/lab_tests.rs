@@ -1511,7 +1511,7 @@ fn init_on_a_host_whose_instance_or_boot_a_mount_covers_fails_ahead_of_the_owner
     // The read the process's own invocation gives, by the module's text.
     let module = include_str!("lab.rs");
     let invocation = module
-        .split_once("pub(crate) fn invoked() -> Option<ExitCode> {")
+        .split_once("pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {")
         .and_then(|(_, behind)| behind.split_once("\n}\n"))
         .map(|(body, _)| body)
         .expect("the process's own invocation");

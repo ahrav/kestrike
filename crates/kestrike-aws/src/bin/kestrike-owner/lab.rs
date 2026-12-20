@@ -44,7 +44,6 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::ExitCode;
 
 use kestrike::bind::{Host, Imds, Metadata, OwnerLock};
 use kestrike::failover::identity::is_az;
@@ -92,9 +91,9 @@ pub(crate) struct Lab<'a> {
     pub(crate) err: &'a mut dyn Write,
 }
 
-/// The process's own invocation: the status of `init` or `reset`, or `None` for an invocation whose first word
-/// is neither, which the binary refuses.
-pub(crate) fn invoked() -> Option<ExitCode> {
+/// The process's own invocation, whose words behind its name are `words`: the status of `init` or `reset`,
+/// or `None` where the first word is neither, which the binary refuses or its word `run` answers.
+pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let host = Host::system();
     let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
     let mut lab = Lab {
@@ -104,7 +103,7 @@ pub(crate) fn invoked() -> Option<ExitCode> {
         out: &mut out,
         err: &mut err,
     };
-    lab.invoked(std::env::args_os().skip(1)).map(ExitCode::from)
+    lab.invoked(words.iter().cloned())
 }
 
 impl Lab<'_> {
