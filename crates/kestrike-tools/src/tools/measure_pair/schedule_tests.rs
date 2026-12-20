@@ -4,11 +4,11 @@
 
 use super::super::driven;
 use super::super::fixtures::{
-    self, Desk, SEED, WORKLOAD, counted, driver, driver_of, errored, member, number, rows, text,
-    with, workload,
+    self, Desk, SEED, WORKLOAD, admitted, counted, driver, driver_of, errored, member, number,
+    rows, text, with, workload,
 };
 use super::super::rows::{ROWS, lines};
-use super::super::run::{Order, in_flight, in_flight_most};
+use super::super::run::{in_flight, in_flight_most};
 use super::held;
 use crate::heap;
 use crate::measure::tape;
@@ -544,10 +544,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         let phase = if at < load.end { &load } else { &saturation };
         let flights = later[phase.clone()].iter();
         let flights = flights.map(|line| (number(line, 1), number(line, 2)));
-        assert!(
-            in_flight(flights, Order::Admission) <= 4,
-            "the later start crowds no slot"
-        );
+        assert!(in_flight(flights) <= 4, "the later start crowds no slot");
     }
     for (lines, reason) in cases {
         let ended = desk.lines(&lines, &[]);
@@ -560,15 +557,12 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
 /// A request that starts and ends at one stamp holds a slot at that stamp beside the requests
 /// that span it. One that starts where another ends takes that one's place, and requests of no
 /// length at one stamp count as one, since their stamps leave open that they ran one behind
-/// another. Beside a request that starts at its stamp, the order of the rows decides where it
-/// is the order of admission: a request of no length on the row behind it holds a second
-/// slot, and one on the row ahead of it none. Where the rows stand in the tape's order and a
-/// later row may have been admitted first, a request of no length holds no slot beside a
-/// request that starts at its stamp on either side of it, while two requests that span time
-/// from one stamp still stand in flight together.
+/// another. Beside a request that starts at its stamp, the order of admission decides: a
+/// request of no length admitted behind it holds a second slot, and one admitted ahead of it
+/// none.
 #[test]
 fn a_request_of_no_length_holds_one_slot_at_its_stamp() {
-    let most = |spans: &[(u64, u64)]| in_flight(spans.iter().copied(), Order::Admission);
+    let most = |spans: &[(u64, u64)]| in_flight(spans.iter().copied());
     assert_eq!(most(&[]), 0);
     assert_eq!(most(&[(0, 50), (50, 100)]), 1);
     assert_eq!(most(&[(0, 100), (50, 50)]), 2);
@@ -578,25 +572,15 @@ fn a_request_of_no_length_holds_one_slot_at_its_stamp() {
     assert_eq!(most(&[(50, 100), (50, 50)]), 2);
     assert_eq!(most(&[(50, 50), (50, 100)]), 1);
     assert_eq!(most(&[(0, 50), (50, 100), (50, 50)]), 2);
-
-    let least = |spans: &[(u64, u64)]| in_flight(spans.iter().copied(), Order::Tape);
-    assert_eq!(least(&[]), 0);
-    assert_eq!(least(&[(0, 50), (50, 100)]), 1);
-    assert_eq!(least(&[(0, 100), (50, 50)]), 2);
-    assert_eq!(least(&[(0, 100), (50, 50), (50, 50)]), 2);
-    assert_eq!(least(&[(10, 10), (10, 10)]), 1);
-    assert_eq!(least(&[(50, 100), (50, 50)]), 1);
-    assert_eq!(least(&[(50, 50), (50, 100)]), 1);
-    assert_eq!(least(&[(0, 50), (50, 100), (50, 50)]), 1);
-    assert_eq!(least(&[(0, 100), (50, 100), (50, 50)]), 2);
-    assert_eq!(least(&[(50, 100), (50, 120)]), 2);
+    assert_eq!(most(&[(0, 100), (50, 100), (50, 50)]), 3);
+    assert_eq!(most(&[(50, 100), (50, 120)]), 2);
 }
 
 /// The most requests that the stamps admit in flight count each request from its start
 /// through its end, starts ahead of ends at one stamp. A request that starts at another's
 /// end, two that start at one stamp and a request of no length at another's start or end
 /// stand together, and two requests whose stamps do not meet do not. For the same rows the
-/// count is at or above the least count under either order of the rows.
+/// count is at or above the least count that the stamps force.
 #[test]
 fn the_most_requests_in_flight_count_each_request_through_its_end() {
     let most = |spans: &[(u64, u64)]| in_flight_most(spans.iter().copied());
@@ -612,10 +596,8 @@ fn the_most_requests_in_flight_count_each_request_through_its_end() {
     ];
     for (spans, admitted) in rows {
         assert_eq!(most(spans), admitted, "{spans:?}");
-        for order in [Order::Admission, Order::Tape] {
-            let least = in_flight(spans.iter().copied(), order);
-            assert!(least <= admitted, "{spans:?} under {order:?}");
-        }
+        let least = in_flight(spans.iter().copied());
+        assert!(least <= admitted, "{spans:?}");
     }
 }
 
@@ -1100,11 +1082,11 @@ fn a_steady_get_first_tried_ahead_of_the_get_before_it_refuses_the_file() {
     assert_eq!(plain.code, 0, "{:?}", plain.err);
     for (lines, what) in [
         (
-            tried_at(&base, hit, stamp(hit + 1, 8)),
+            admitted(&tried_at(&base, hit, stamp(hit + 1, 8))),
             "two GETs first tried at one stamp",
         ),
         (
-            edited(&base, |lines| lines[hit] = admitted_first),
+            admitted(&edited(&base, |lines| lines[hit] = admitted_first)),
             "a GET started behind the start of the GET behind it",
         ),
     ] {
@@ -1198,7 +1180,7 @@ fn a_steady_get_first_tried_between_a_miss_s_end_and_its_fill_refuses_the_file()
             "a fill first tried at the later GET's first attempt",
         ),
     ] {
-        let ended = desk.lines(&lines, &[]);
+        let ended = desk.lines(&admitted(&lines), &[]);
         assert_eq!(ended.code, 0, "{what} is taken: {:?}", ended.err);
     }
 }

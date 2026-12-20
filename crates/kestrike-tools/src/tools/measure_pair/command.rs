@@ -12,7 +12,7 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use super::run::numbered;
+use super::run::{MARKS, numbered};
 use super::{NAME, driven, gate, record, rows, schedule};
 use crate::measure::input;
 use crate::measure::reader::{self, Value};
@@ -50,6 +50,26 @@ throughput line, and one note: the driver ran with debug assertions, and its lin
 of the kind; beside --targets it gives that note alone as well. The exit status is 0 and
 --record still states the file's counts. A driver's file
 whose header holds no member debug_assertions is refused, and the refusal names the member.
+A driver's header states the patch set of the program that ran the driver as its member patches:
+null where that program linked no native install, and otherwise the client's pair and the owner's,
+each the patch set's digest as the install gave it and as the commit gives it, with null in the
+owner's place where the run's order stated none. A driver's file is refused, with the digests it
+states, where its header holds no member patches, where a pair holds null for the install's
+digest, where a pair's two digests differ and where the owner's pair differs from the client's.
+Each line carries its file's mark as a member of the line's members, under the mark's name at
+the number 1, behind the members the run names: no_install from a driver's file whose patches is
+null, owner_unstated from one whose owner's pair is null, and no_digests from the hit gate's
+file, whose form states no digests. A line from a driver's file that states both pairs carries no
+mark. A driver's header whose members name a mark is refused, and a --member word that names one
+is a usage fault.
+A driver's row holds, behind its owner, order, the count of the run's calls that the client
+admitted ahead of it, in_flight, the count of requests the client held admitted directly behind
+its admission, itself among them, and engine_us, the instant of the engine's admission as the
+client reported it or null, which the command holds to its form and reads for nothing. A
+driver's file is refused where two of its rows hold one order, where within a phase a row that
+started behind another holds a smaller order, and where a phase's greatest in_flight stands
+under the least count of requests in flight that the phase's stamps force or above the most
+that they admit.
 A driver's file is refused where its header or its rows differ from the tape of the workload
 file and the header's seed, where it holds another count of load rows or of steady GETs than
 that tape gives or other counts in its closing line than its rows give, where a row of a
@@ -112,7 +132,8 @@ driver's file, whose header names the run's members. --record creates FILE new, 
 0644 at most so that no group and no other account can write it, ahead of the
 lines, with one JSON object of the run's counts, its table by object size, the two counts of
 each latency row, its closed-loop rates and, for a driver's file, each closed-loop phase's mean
-count of requests in flight and the header's debug_assertions; an entry at FILE is refused. The
+count of requests in flight, the steady phase's greatest in_flight as that phase's count in
+flight and the header's debug_assertions; an entry at FILE is refused. The
 record names the SHA-256 of the samples file's bytes as
 samples_sha256, alike with --samples-sha256 and without it, and, for a driver's file, its
 header's run and members. Where the write or its
@@ -241,6 +262,10 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
         if members.iter().any(|(name, _)| *name == named.0) {
             return Err(format!("--member names {:?} twice", named.0));
         }
+        if MARKS.contains(&named.0.as_str()) {
+            let name = &named.0;
+            return Err(format!("--member names {name:?}, a mark of this command"));
+        }
         members.push(named);
     }
     let names = [
@@ -339,7 +364,7 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
     }
     let notes = verdict.notes().iter();
     let notes = notes.map(|note| format!("{NAME}: {note}")).collect();
-    Ok((membered(&verdict.text(), &run.members), notes))
+    Ok((membered(&verdict.text(), &run.members, run.mark), notes))
 }
 
 /// Creates the record at `path`, which holds no entry, and hands the new file to `write`. The
@@ -398,12 +423,16 @@ fn cleared(
     }
 }
 
-/// `text` with `members` as the last member of each line's object, where the run names any.
-fn membered(text: &str, members: &[(String, u64)]) -> String {
+/// `text` with `members` as the last member of each line's object, where the run names any or
+/// its file gives a mark: the run's members in the order the run names them and, behind them,
+/// `mark` at the whole number 1. A line of a run with neither is `text`'s own.
+fn membered(text: &str, members: &[(String, u64)], mark: Option<&str>) -> String {
+    let marked = mark.map(|mark| (mark.to_owned(), 1));
+    let members: Vec<(String, u64)> = members.iter().cloned().chain(marked).collect();
     if members.is_empty() {
         return text.to_owned();
     }
-    let members = numbered(members);
+    let members = numbered(&members);
     let lines = text.lines().map(|line| {
         let body = line.strip_suffix('}').unwrap_or(line);
         format!("{body}, \"members\": {members}}}\n")

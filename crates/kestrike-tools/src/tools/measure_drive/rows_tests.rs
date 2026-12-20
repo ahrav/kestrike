@@ -1,15 +1,18 @@
 //! On the stand-in, the file of a run holds the header, the three phases and the
 //! closing line in the form of the samples file, one row for each request and fill with its stamps
-//! in order on a clock that reads 0 as the driver starts, and the outcome the client decided. The
+//! in order on a clock that reads 0 as the driver starts, the outcome the client decided, its
+//! place among the run's admitted calls, the client's count of requests in flight behind its
+//! admission and the engine's admission as the client reported it. The
 //! closed loops hold `concurrency` requests in flight and never more, and a saturation GET the
 //! client answers `busy` keeps its place. A row the samples file does
 //! not take ends the run at that row.
 
 use std::io::{self, Write};
 
+use super::samples::{Pair, Patches};
 use super::support_tests::{
-    Asked, CONCURRENCY, Call, Case, Change, File, MEMBER, POPULATION, RATE, Rig, Sample, UNIX_US,
-    WORKLOAD, content, drive, owner,
+    Asked, CONCURRENCY, Call, Case, Change, ENGINE_US, File, MEMBER, POPULATION, RATE, Rig, Sample,
+    UNIX_US, WORKLOAD, content, drive, engine, owner,
 };
 use super::{Decision, Stop, TURN_US};
 use crate::measure::sha256;
@@ -22,7 +25,7 @@ fn the_header_states_the_build_the_caller_of_the_driver_states_and_no_other_byte
     let case = Case::new();
     let run = |debug_assertions: bool| {
         let (mut rig, mut out) = (Rig::default(), Vec::new());
-        let ended = super::drive(&mut rig, &case.tape, debug_assertions, &mut out);
+        let ended = super::drive(&mut rig, &case.tape, debug_assertions, None, &mut out);
         assert!(ended.is_ok(), "{ended:?}");
         String::from_utf8(out).expect("the samples file is UTF-8")
     };
@@ -34,6 +37,42 @@ fn the_header_states_the_build_the_caller_of_the_driver_states_and_no_other_byte
         "\"debug_assertions\":false}\n",
     );
     assert_eq!(stated.replacen(member.0, member.1, 1), other);
+}
+
+/// The header's `patches` is its caller's word on the patch set, as `drive` is given it: a
+/// caller that states none writes `null`, a caller that states the client's pair and the
+/// owner's writes both pairs as stated, and one whose order names no owner's pair writes
+/// `null` in the owner's place. The driver compares no digest: it writes a client's pair whose
+/// digests differ and an owner's pair that is another than the client's. The files differ in
+/// that member alone, so the member moves no row.
+#[test]
+fn the_header_states_the_patch_set_the_caller_of_the_driver_states_and_no_other_byte_moves_with_it()
+{
+    let case = Case::new();
+    let run = |patches: Option<&Patches>| {
+        let (mut rig, mut out) = (Rig::default(), Vec::new());
+        let ended = super::drive(&mut rig, &case.tape, false, patches, &mut out);
+        assert!(ended.is_ok(), "{ended:?}");
+        String::from_utf8(out).expect("the samples file is UTF-8")
+    };
+    let (install, commit, other) = ("5c".repeat(32), "6d".repeat(32), "7e".repeat(32));
+    let client = Pair::new(Some(&install), &commit).expect("two digests");
+    let owner = Pair::new(None, &other).expect("a commit's digest");
+    let client_text = format!("{{\"install\":\"{install}\",\"commit\":\"{commit}\"}}");
+    let owner_text = format!("{{\"install\":null,\"commit\":\"{other}\"}}");
+    let none = run(None);
+    let null = ",\"patches\":null,\"debug_assertions\":false}\n";
+    assert_eq!(none.matches(null).count(), 1, "the header states null once");
+    for (owner, owner_text) in [(Some(owner), owner_text.as_str()), (None, "null")] {
+        let patches = Patches {
+            client: client.clone(),
+            owner,
+        };
+        let member = format!(
+            ",\"patches\":{{\"client\":{client_text},\"owner\":{owner_text}}},\"debug_assertions\":false}}\n"
+        );
+        assert_eq!(run(Some(&patches)), none.replacen(null, &member, 1));
+    }
 }
 
 /// A row of a closed loop: its intended time and its first attempt are its start.
@@ -68,7 +107,7 @@ fn the_file_of_a_run_holds_the_three_phases_one_row_for_each_request_and_fill_an
     let digest = sha256::hex(WORKLOAD.as_bytes());
     let (member, number) = MEMBER;
     let header = format!(
-        "{{\"form\":2,\"kind\":\"io2\",\"seed\":1,\"workload_sha256\":\"{digest}\",\"run\":\"case\",\"members\":{{\"{member}\":{number}}},\"zero_unix_us\":{UNIX_US},\"debug_assertions\":false}}"
+        "{{\"form\":2,\"kind\":\"io2\",\"seed\":1,\"workload_sha256\":\"{digest}\",\"run\":\"case\",\"members\":{{\"{member}\":{number}}},\"zero_unix_us\":{UNIX_US},\"patches\":null,\"debug_assertions\":false}}"
     );
     assert_eq!(file.lines[0], header);
     let names: Vec<&str> = file.spans.iter().map(|span| span.name.as_str()).collect();
@@ -134,6 +173,96 @@ fn the_file_of_a_run_holds_the_three_phases_one_row_for_each_request_and_fill_an
         assert_eq!((metadata.len(), body.len()), (asked.metadata, asked.body));
         let expected = content(*key, asked.metadata + asked.body);
         assert_eq!([&metadata[..], &body[..]].concat(), expected, "key {key}");
+    }
+}
+
+/// A row's `order` is the count of the run's calls that the client admitted ahead of the row's,
+/// and its `in_flight` the count of requests the client held admitted directly behind that
+/// admission. The rig keeps its own record of each call it admits, in the order of admission,
+/// with its own count of the requests it then holds; each row names one of those calls by its
+/// `order` and states that call's operation, key and count. The client holds the first load
+/// fill for five turns and the GET of the first steady miss for a hundred, so the load counts a
+/// held fill beside the two it starts each turn, and the steady phase admits the GETs that come
+/// due meanwhile ahead of the fill of that miss, whose row stands ahead of theirs: a driver
+/// that numbered its rows in the file's order, or counted the requests it had started and not
+/// the ones in flight, states other values. The calls that no row names are the read-backs.
+#[test]
+fn a_row_states_its_place_among_the_admitted_calls_and_the_client_s_count_in_flight_behind_it() {
+    let case = Case::new();
+    let missed = case.steady.iter().position(|asked| asked.key >= POPULATION);
+    let missed = missed.expect("a steady request misses");
+    let held = (case.steady[missed].key, case.steady_place(missed));
+    let mut rig =
+        Rig::put(case.load[0].key, 0, Change::Hold(5)).and_get(held.0, held.1, Change::Hold(100));
+    let file = case.closes(&mut rig);
+    assert_eq!(rig.changed, 2, "both holds reached the driver");
+    let rows: Vec<&Sample> = file.spans.iter().flat_map(|span| &span.rows).collect();
+    for row in &rows {
+        let call = match row.op.as_str() {
+            "get" => Call::Get,
+            _ => Call::Put,
+        };
+        let admitted = rig.admissions.get(row.order as usize).copied();
+        let stated = (call, row.key, row.in_flight as usize);
+        assert_eq!(admitted, Some(stated), "{}", row.line);
+    }
+    let mut orders: Vec<u64> = rows.iter().map(|row| row.order).collect();
+    orders.sort_unstable();
+    orders.dedup();
+    assert_eq!(orders.len(), rows.len(), "no two rows hold one order");
+    // The calls no row names are the read-backs, one GET for each acknowledged steady fill.
+    let unnamed = (0..rig.admissions.len() as u64).filter(|order| !orders.contains(order));
+    let unnamed: Vec<(Call, u64, usize)> = unnamed
+        .map(|order| rig.admissions[order as usize])
+        .collect();
+    assert_eq!(unnamed.len() as u64, file.closed()[3]);
+    assert!(unnamed.iter().all(|(call, ..)| *call == Call::Get));
+    // The loops held what the case plants: a full load beside the held fill, more than one
+    // steady request at once, and steady admissions out of the file's order.
+    let flown = |phase: &str| file.span(phase).rows.iter().map(|row| row.in_flight);
+    assert_eq!(flown("load").max(), Some(CONCURRENCY as u64));
+    assert!(
+        flown("steady").max() > Some(1),
+        "the held GET flies beside others"
+    );
+    let steady: Vec<u64> = file
+        .span("steady")
+        .rows
+        .iter()
+        .map(|row| row.order)
+        .collect();
+    assert!(
+        !steady.is_sorted(),
+        "the fill of the held miss is admitted late"
+    );
+    for phase in ["load", "saturation"] {
+        let orders: Vec<u64> = file.span(phase).rows.iter().map(|row| row.order).collect();
+        assert!(
+            orders.is_sorted(),
+            "a closed loop admits in the file's order"
+        );
+    }
+}
+
+/// A row states the instant of the engine's admission as the client reported it, on the sample
+/// clock, and `null` where the client reported none. The rig's clock starts far above 0 and its
+/// engine admits a request a few microseconds behind the call's admission, at which the
+/// driver read the row's `start_us`; it reports that instant for the requests of two keys in
+/// three and none for the others. A driver that wrote the client's reading as it came, or the
+/// row's own start, states another value.
+#[test]
+fn a_row_states_the_engine_s_admission_on_the_sample_clock_where_the_client_reported_one() {
+    let case = Case::new();
+    let file = case.closes(&mut Rig::default());
+    let rows = || file.spans.iter().flat_map(|span| &span.rows);
+    for row in rows() {
+        let reported = engine(row.key).then_some(row.start_us + ENGINE_US);
+        assert_eq!(row.engine_us, reported, "{}", row.line);
+    }
+    for span in &file.spans {
+        let (some, none): (Vec<&Sample>, Vec<&Sample>) =
+            span.rows.iter().partition(|row| row.engine_us.is_some());
+        assert!(!some.is_empty() && !none.is_empty(), "phase {}", span.name);
     }
 }
 
@@ -345,7 +474,7 @@ fn a_phase_ends_at_the_end_of_its_last_turn_whatever_time_the_writer_takes() {
     // The writer moves the client's clock at each write, so the clock reads later behind a
     // phase's rows than at the end of the phase's last turn.
     let mut slow = rig.slow_writer();
-    let ended = super::drive(&mut rig, &case.tape, false, &mut slow);
+    let ended = super::drive(&mut rig, &case.tape, false, None, &mut slow);
     assert!(ended.is_ok(), "{ended:?}");
     let file = File::read(&String::from_utf8(slow.out).expect("the samples file is UTF-8"));
     assert_eq!(file.spans.len(), 3);
@@ -443,7 +572,7 @@ fn a_row_the_writer_refuses_stops_the_run_with_the_lines_ahead_of_it_and_no_end_
         lines: 0,
         refuses: Some(refused),
     };
-    let ended = super::drive(&mut rig, &case.tape, false, &mut out);
+    let ended = super::drive(&mut rig, &case.tape, false, None, &mut out);
     assert!(matches!(ended, Err(Stop::Write(_))), "{ended:?}");
     assert_eq!(out.refuses, None, "the writer refused the row");
     let text = String::from_utf8(out.out).expect("the samples file is UTF-8");

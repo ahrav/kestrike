@@ -6,10 +6,10 @@
 use std::collections::BTreeMap;
 
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, counted, driver, driver_for, errored, gate, held, latencies, member,
-    number, recorded, rows, text, with, workload,
+    Desk, SEED, WORKLOAD, admitted, counted, driver, driver_for, errored, gate, held, latencies,
+    member, number, recorded, rows, text, with, workload,
 };
-use super::super::run::{Form, Request, Run, Stage};
+use super::super::run::{Form, Phase, Request, Run, Stage};
 use super::{Figures, REHEARSAL, ROWS, Tally, lines_within};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{self, Line, Unit, Verdict};
@@ -82,8 +82,11 @@ fn nearest_rank_held(out: &str, figures: &[Figure<'_>]) {
             line.contains(&value),
             "{name} stands at another rank than the nearest: {line}"
         );
-        let bounds = format!("\"low\": {}, \"high\": {}}}", at(low), at(high));
-        assert!(line.ends_with(&bounds), "{name} holds other bounds: {line}");
+        // The bounds close the line's object, or stand ahead of the members the line carries.
+        let bounds = format!("\"low\": {}, \"high\": {}", at(low), at(high));
+        let behind = line.split_once(&bounds).map(|(_, behind)| behind);
+        let closed = behind.is_some_and(|tail| tail == "}" || tail.starts_with(", \"members\": "));
+        assert!(closed, "{name} holds other bounds: {line}");
     }
 }
 
@@ -144,6 +147,7 @@ fn each_latency_line_stands_on_the_requests_of_its_row_by_the_tape_s_role() {
     let closing = counted(&closing, "compared_bytes", |bytes| bytes - compared);
     let closing = counted(&closing, "fills", |fills| fills + 1);
     refilled[last + 1] = counted(&closing, "read_back", |read| read + 1);
+    let refilled = admitted(&refilled);
     let desk = Desk::new();
     let path = desk.path("refilled.json");
     let ended = desk.lines(&refilled, &["--record", path.to_str().expect("UTF-8")]);
@@ -252,11 +256,19 @@ fn a_rehearsal_past_the_sample_limit_is_refused_and_at_the_limit_gives_its_one_n
         seed: SEED,
         zero_unix_us: 0,
         members: Vec::new(),
-        spans: vec![
+        mark: None,
+        phases: [
             (Stage::Load, 0, 0),
             (Stage::Steady, 0, 100_000),
             (Stage::Saturation, 100_000, 100_000),
-        ],
+        ]
+        .map(|(stage, begin_us, end_us)| Phase {
+            stage,
+            begin_us,
+            end_us,
+            in_flight: 1,
+        })
+        .to_vec(),
         requests,
     };
     let hits = |count: u64| -> Vec<Request> {
@@ -321,7 +333,8 @@ fn negative_control_a_floor_rank_stands_at_another_value() {
 /// `lines` with a saturation phase of `count` hits in place of the fixture's: row `j` is the
 /// fixture's row `j % 64` again, the tape's section from its start again where it ends,
 /// started `spans(j).0` microseconds behind the phase's begin and ended `spans(j).1` behind it.
-/// The closing line holds the counts of the rows.
+/// The closing line holds the counts of the rows, and each row its `order` and `in_flight` as
+/// [`admitted`] numbers the file.
 fn resaturated(lines: &[String], count: usize, spans: impl Fn(u64) -> (u64, u64)) -> Vec<String> {
     let place = rows(lines, "saturation");
     let cycle = workload().population_objects() as usize;
@@ -347,7 +360,7 @@ fn resaturated(lines: &[String], count: usize, spans: impl Fn(u64) -> (u64, u64)
     let hits = |hits: u64| hits - place.len() as u64 + count as u64;
     let closing = counted(&turned[last], "hits", hits);
     turned[last] = counted(&closing, "compared_bytes", |bytes| bytes - old + new);
-    turned
+    admitted(&turned)
 }
 
 /// [`resaturated`] with the rows at equal gaps, each lasting four gaps, so each starts where

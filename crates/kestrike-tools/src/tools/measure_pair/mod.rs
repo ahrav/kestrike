@@ -18,6 +18,17 @@
 //! A first line of any
 //! other shape is refused. The tool takes no word for the class of a run.
 //!
+//! A driver's header states, as its `patches`, the patch set of the program that ran the
+//! driver, and a file whose header does not vouch for one build of the client and of the owner
+//! is refused; `driven` states the member and its refusals. A line from a file that states no
+//! digests carries a mark, a member of the line's `members` at the whole number 1:
+//! `no_install` from a driver's file whose writer linked no native install, `owner_unstated`
+//! from one whose header states no pair for the owner, and `no_digests` from the hit gate's
+//! file, whose form states none; `run` holds the three names. A driver's row states its
+//! `order` among the run's admitted calls and the count `in_flight` directly behind its
+//! admission, which `schedule` holds to the file's stamps, and the instant of the engine's
+//! admission, which the tool reads for nothing.
+//!
 //! A latency is a sample's end less its intended send, a quantile the nearest rank
 //! `ceil(q * n)` of `measure::bounds` with the two ranks of its 95 percent interval as `low` and
 //! `high`, and a line the text `measure::judge` writes, with the run's members as its last

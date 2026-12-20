@@ -3,10 +3,11 @@
 //! fixture files written by hand in the form's text, which follow no edit of the driver. Here
 //! the driver's own writer makes the file, so a change of the driver's header, phase lines,
 //! rows or closing line that the reader does not take fails a case of this crate, for the forms
-//! a clean run on the stand-in writes: no member of the client, the owner 0 on every row, each
+//! a clean run on the stand-in writes: no member of the client, no patch set of a native
+//! install, the owner 0 and no instant of an engine's admission on every row, each
 //! request a hit, a miss or an acknowledged fill, and a closing line of a run that closed.
 
-use super::super::super::fixtures::{Desk, held, recorded, text};
+use super::super::super::fixtures::{Desk, held, number, recorded, rows, text};
 use crate::measure::tape;
 use crate::measure::workload::Workload;
 use crate::tools::measure_drive::{Plan, StandIn, Tape, drive};
@@ -26,10 +27,18 @@ const WORKLOAD: &str = r#"{
 "#;
 
 /// The driver runs the workload's tape on its stand-in, stated as a build without debug
-/// assertions, and the command takes the file it wrote: exit 0, with both throughput lines.
+/// assertions that linked no native install, and the command takes the file it wrote: exit 0,
+/// with both throughput lines, each line with the mark of a writer that linked no install as
+/// the one member of its `members`.
 /// The stand-in admits every request and decides it at its next turn, so each closed loop holds
 /// the workload's 4 requests in flight through its whole span, and the record states a mean of
 /// 4 for both.
+///
+/// The load runs at the workload's concurrency, and its rows say so where its stamps do not:
+/// each turn's four fills end at the stamp at which the next four start, so the stamps admit
+/// eight requests in flight and force four, and the greatest `in_flight` of the phase's rows is
+/// the four the stand-in held. The steady phase's count in the record is the greatest
+/// `in_flight` of its rows.
 #[test]
 fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
     let workload = Workload::read(WORKLOAD.as_bytes()).expect("the workload reads");
@@ -48,7 +57,7 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
     let plan = plan.expect("the plan holds the workload's values");
     let tape = Tape::read(&taped, plan).expect("the driver's reader takes the tape");
     let mut samples = Vec::new();
-    let driven = drive(&mut StandIn::default(), &tape, false, &mut samples);
+    let driven = drive(&mut StandIn::default(), &tape, false, None, &mut samples);
     assert!(driven.is_ok(), "the run closes: {driven:?}");
     let samples = String::from_utf8(samples).expect("the samples file is UTF-8");
     // The command is given the driver's own bytes: each line ends in one line feed and no
@@ -63,7 +72,22 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
         let target = format!("\"io2.{row}\"");
         assert!(ended.out.contains(&target), "{row}: {:?}", ended.err);
     }
+    let mark = ", \"members\": {\"no_install\": 1}}";
+    assert!(
+        ended.out.lines().all(|line| line.ends_with(mark)),
+        "{}",
+        ended.out
+    );
     let means = r#"{"load": 4.0, "saturation": 4.0}"#;
     assert_eq!(held(&record, &["in_flight_mean"]), means);
     assert_eq!(held(&record, &["debug_assertions"]), "false");
+    let stated = |phase: &str| {
+        let stated = lines[rows(&lines, phase)].iter().map(|row| number(row, 11));
+        stated.max().expect("the phase holds a row")
+    };
+    assert_eq!(stated("load"), workload.concurrency());
+    assert_eq!(held(&record, &["in_flight", "load"]), "4");
+    assert_eq!(held(&record, &["in_flight_most", "load"]), "8");
+    let steady = stated("steady").to_string();
+    assert_eq!(held(&record, &["in_flight", "steady"]), steady);
 }

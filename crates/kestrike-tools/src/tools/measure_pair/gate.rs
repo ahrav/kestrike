@@ -58,11 +58,12 @@
 //! does not.
 //!
 //! A line holds no count of compared bytes: the cell gives a GET the stratum `hit` only behind
-//! its own comparison of every returned byte with the record it generates.
+//! its own comparison of every returned byte with the record it generates. The form states no
+//! digests of a patch set either, so each line of the file carries the mark `no_digests`.
 
 use std::collections::BTreeSet;
 
-use super::run::{Form, Order, Request, Run, Stage, in_flight, turned};
+use super::run::{Form, NO_DIGESTS, Request, Run, Stage, in_flight, turned};
 use crate::hit_gate::{self, DIGEST, HEADER_KEYS, MAX_REQUESTS, NOMINAL, Refusal, Sample, Stratum};
 use crate::json::Value;
 use crate::measure::samples::{LINE_MAX_BYTES, Outcome};
@@ -262,7 +263,8 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
         seed,
         zero_unix_us: u128::from(header.started_unix_ms) * 1000,
         members: Vec::new(),
-        spans: Vec::new(),
+        mark: Some(NO_DIGESTS),
+        phases: Vec::new(),
         requests,
     };
     let mut first = None;
@@ -370,7 +372,7 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
     drop(bytes);
     let flights = run.requests.iter();
     let flights = flights.map(|request| (request.start_us, request.end_us));
-    let most = in_flight(flights, Order::Admission);
+    let most = in_flight(flights);
     if most > header.slots {
         let slots = header.slots;
         return Err(format!(

@@ -31,16 +31,18 @@
 //! rows; `rates`, for each closed-loop phase its rows of every outcome a second over its span,
 //! a whole number rounded down, so a phase of less than one row a second reads 0 as a phase
 //! of no row does, and `null` for a phase that spans no time; `in_flight`, for each phase the
-//! file opens, the count of requests in flight at one instant that the stamps and the order of
-//! the rows force, as `run::in_flight` counts it: a request counts from
+//! file opens, a count of requests in flight at one instant. For the steady phase of a
+//! driver's file it is the greatest `in_flight` among the phase's rows, the driver's own count
+//! of the requests its client held admitted directly behind an admission, which `schedule`
+//! holds between the least count that the phase's stamps force and the most that they admit;
+//! the count is 0 for a steady phase that holds no row. For every other phase it is the count
+//! that the stamps and the order of the rows force, as `run::in_flight` counts it: a request
+//! counts from
 //! its start to the instant before its end, ends are applied ahead of starts at one stamp, and
-//! a request of no length holds one slot beside the requests that span its stamp and, where
-//! the rows stand in the order of their admission, beside those that start there on an
-//! earlier row. A driver's two closed loops and the cell admit in the rows' order. A driver's
-//! steady loop does not: its rows stand in the tape's order with each fill behind its miss,
-//! and a call the client answers `busy` can be admitted behind a call on a later row, so in
-//! that phase a request of no length counts beside the requests that span its stamp alone.
-//! The stamps are whole microseconds, and the count is the least that the file forces: no
+//! a request of no length holds one slot beside the requests that span its stamp and beside
+//! those that start there on an
+//! earlier row. A driver's two closed loops and the cell admit in the rows' order.
+//! The stamps are whole microseconds, and that count is the least that the file forces: no
 //! run that wrote the file held fewer requests at once, so the count is never above the
 //! run's own. The count is 0 for a phase that holds no row; the hit
 //! gate's file opens no phase, and its one member `steady` counts every GET from its
@@ -48,7 +50,8 @@
 //! most requests that the stamps admit in flight at one instant, whatever the order of the
 //! rows, as `run::in_flight_most` counts it: a request counts from its start through its end
 //! and starts are applied ahead of ends at one stamp, so no run that wrote the file held
-//! more requests at once. `in_flight` and `in_flight_most` are the lower and the upper bound
+//! more requests at once. In a driver's two closed loops `in_flight` and `in_flight_most` are
+//! the lower and the upper bound
 //! of the run's own count, which is exact where the two are equal; for a driver's file
 //! `in_flight_mean`, for each of its two closed-loop phases the mean count of requests in
 //! flight, the sum of each row's end less its start over the phase's span, as a number of at
@@ -62,9 +65,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::rows::{ROWS, tallies};
-use super::run::{
-    Form, Order, Run, Stage, in_flight, in_flight_most, numbered, object, thousandths,
-};
+use super::run::{Form, Run, Stage, in_flight, in_flight_most, numbered, object, thousandths};
 use crate::hit_gate::{QUANTILES, quantile};
 use crate::measure::samples::Outcome;
 use crate::measure::tape::quoted;
@@ -142,18 +143,18 @@ pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> Stri
     });
     let gets = staged(Stage::Steady).filter(|request| !request.fill);
     let stages: Vec<Stage> = match run.form {
-        Form::Driven { .. } => run.spans.iter().map(|(stage, ..)| *stage).collect(),
+        Form::Driven { .. } => run.phases.iter().map(|phase| phase.stage).collect(),
         Form::Gate { .. } => vec![Stage::Steady],
     };
-    // A driver's steady loop admits a later call ahead of one it keeps waiting, and every
+    // A driver's steady rows state the count: its loop admits a later call ahead of one it
+    // keeps waiting, so the order of its rows says nothing of two starts at one stamp. Every
     // other loop admits in the rows' order.
     let flown = |stage: Stage| {
-        let order = match (&run.form, stage) {
-            (Form::Driven { .. }, Stage::Steady) => Order::Tape,
-            _ => Order::Admission,
-        };
-        let flights = staged(stage).map(|request| (request.start_us, request.end_us));
-        in_flight(flights, order)
+        let steady = run.phases.iter().find(|phase| phase.stage == Stage::Steady);
+        match (stage, steady) {
+            (Stage::Steady, Some(steady)) => steady.in_flight,
+            _ => in_flight(staged(stage).map(|request| (request.start_us, request.end_us))),
+        }
     };
     let most = |stage: Stage| {
         in_flight_most(staged(stage).map(|request| (request.start_us, request.end_us)))
@@ -164,9 +165,9 @@ pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> Stri
     };
     // The two closed-loop phases of a driver's file, each with its span in microseconds.
     let closed = || {
-        let closed = run.spans.iter();
-        let closed = closed.filter(|(stage, ..)| *stage != Stage::Steady);
-        closed.map(|&(stage, begin_us, end_us)| (stage, u128::from(end_us - begin_us)))
+        let closed = run.phases.iter();
+        let closed = closed.filter(|phase| phase.stage != Stage::Steady);
+        closed.map(|phase| (phase.stage, u128::from(phase.end_us - phase.begin_us)))
     };
     let or_null = |figure: Option<String>| figure.unwrap_or("null".to_owned());
     let rates = closed().map(|(stage, span)| {

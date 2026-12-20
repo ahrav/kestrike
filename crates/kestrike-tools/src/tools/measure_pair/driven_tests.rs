@@ -2,18 +2,20 @@
 
 use super::*;
 
-/// The fixture lines of form 2, with `H` in the place of the workload file's digest.
-const FIXTURE: &str = r#"{"form":2,"kind":"io2","seed":1,"workload_sha256":"H","run":"fixture","members":{},"zero_unix_us":0,"debug_assertions":false}
+/// The fixture lines of form 2, with `H` in the place of the workload file's digest. The run's
+/// fifth admitted call is the read-back of the steady fill, which writes no row, so the rows'
+/// `order` passes over 4.
+const FIXTURE: &str = r#"{"form":2,"kind":"io2","seed":1,"workload_sha256":"H","run":"fixture","members":{},"zero_unix_us":0,"patches":null,"debug_assertions":false}
 {"phase":"load","begin_us":0}
-[0,0,40,"fill",0,8192,"acked",null,0,0]
+[0,0,40,"fill",0,8192,"acked",null,0,0,0,1,null]
 {"phase":"load","end_us":50}
 {"phase":"steady","begin_us":100}
-[100,100,160,"get",0,8192,"hit",8240,100,0]
-[1766,1770,1800,"get",1,8192,"miss",null,1768,0]
-[1766,1800,1900,"fill",1,8192,"acked",null,1800,0]
+[100,100,160,"get",0,8192,"hit",8240,100,0,1,1,130]
+[1766,1770,1800,"get",1,8192,"miss",null,1768,0,2,1,null]
+[1766,1800,1900,"fill",1,8192,"acked",null,1800,0,3,1,1850]
 {"phase":"steady","end_us":2000}
 {"phase":"saturation","begin_us":2000}
-[2000,2000,2050,"get",0,8192,"hit",8240,2000,0]
+[2000,2000,2050,"get",0,8192,"hit",8240,2000,0,5,1,null]
 {"phase":"saturation","end_us":2100}
 {"closed":{"hits":2,"compared_bytes":16480,"fills":2,"read_back":1}}
 "#;
@@ -23,8 +25,8 @@ fn fixture() -> String {
 }
 
 /// A row of the fixture: its intended send, first attempt, start and end, with the fixture's
-/// body size and owner.
-fn row(times: [u64; 4], fill: bool, key: u64, outcome: Outcome) -> Entry {
+/// body size and owner, its `order` and the fixture's one request in flight.
+fn row(times: [u64; 4], fill: bool, key: u64, outcome: Outcome, order: u64) -> Entry {
     let [intended_us, attempted_us, start_us, end_us] = times;
     Entry {
         intended_us,
@@ -37,11 +39,16 @@ fn row(times: [u64; 4], fill: bool, key: u64, outcome: Outcome) -> Entry {
         compared: (outcome == Outcome::Hit).then_some(8240),
         attempted_us,
         owner: Some(0),
+        order,
+        in_flight: 1,
     }
 }
 
 /// The reader takes the form's fixture lines, each member as the form states it: the header's
-/// members, each phase's stamps and line, each row's ten members and the closing line's counts.
+/// members, each phase's stamps and line, each row's members and the closing line's counts. A
+/// header whose `patches` is `null` gives the file the mark of a writer that linked no install.
+/// The reader takes an instant of the engine's admission or `null` in a row's last place and
+/// keeps neither, so two files that differ there alone read as one.
 #[test]
 fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
     let span = |line, begin_us, end_us, entries| Span {
@@ -51,9 +58,9 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
         entries,
     };
     let steady = vec![
-        row([100, 100, 100, 160], false, 0, Outcome::Hit),
-        row([1766, 1768, 1770, 1800], false, 1, Outcome::Miss),
-        row([1766, 1800, 1800, 1900], true, 1, Outcome::Acked),
+        row([100, 100, 100, 160], false, 0, Outcome::Hit, 1),
+        row([1766, 1768, 1770, 1800], false, 1, Outcome::Miss, 2),
+        row([1766, 1800, 1800, 1900], true, 1, Outcome::Acked, 3),
     ];
     let expected = Driven {
         kind: "io2".to_owned(),
@@ -63,14 +70,20 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
         members: Vec::new(),
         zero_unix_us: 0,
         debug_assertions: false,
+        mark: Some(NO_INSTALL),
         spans: vec![
-            span(2, 0, 50, vec![row([0, 0, 0, 40], true, 0, Outcome::Acked)]),
+            span(
+                2,
+                0,
+                50,
+                vec![row([0, 0, 0, 40], true, 0, Outcome::Acked, 0)],
+            ),
             span(5, 100, 2000, steady),
             span(
                 10,
                 2000,
                 2100,
-                vec![row([2000, 2000, 2000, 2050], false, 0, Outcome::Hit)],
+                vec![row([2000, 2000, 2000, 2050], false, 0, Outcome::Hit, 5)],
             ),
         ],
         closing: Closing {
@@ -81,6 +94,12 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
         },
     };
     assert_eq!(read(fixture().as_bytes()), Ok(expected));
+    let unreported = fixture().replace(",1,1,130]", ",1,1,null]");
+    assert_eq!(fixture().matches(",1,1,130]").count(), 1);
+    assert_eq!(read(unreported.as_bytes()), read(fixture().as_bytes()));
+    let flown = fixture().replace(",2,1,null]", ",2,7,null]");
+    let flown = read(flown.as_bytes()).expect("a row beside six others in flight reads");
+    assert_eq!(flown.spans[1].entries[1].in_flight, 7);
     let named = fixture().replace("\"members\":{}", "\"members\":{\"b\":2,\"a\":1}");
     let named = read(named.as_bytes()).expect("a header with members reads");
     assert_eq!(named.members, [("b".to_owned(), 2), ("a".to_owned(), 1)]);
@@ -91,22 +110,28 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
     let debug = fixture().replace("\"debug_assertions\":false}", "\"debug_assertions\":true}");
     let debug = read(debug.as_bytes()).expect("a header of a driver with debug assertions reads");
     assert!(debug.debug_assertions);
-    let unowned = fixture().replace(",1800,0]", ",1800,null]");
+    let unowned = fixture().replace(",1800,0,3,", ",1800,null,3,");
     let unowned = read(unowned.as_bytes()).expect("a row with no owner reads");
     assert_eq!(unowned.spans[1].entries[2].owner, None);
-    let waited = fixture().replace(LOAD_ROW, "[0,1,40,\"fill\",0,8192,\"acked\",null,1,0]");
+    let waited = LOAD_ROW
+        .replace("[0,0,40,", "[0,1,40,")
+        .replace("null,0,0,", "null,1,0,");
+    let waited = fixture().replace(LOAD_ROW, &waited);
     let waited = read(waited.as_bytes()).expect("a load row started behind its intended send");
     assert_eq!(waited.spans[0].entries[0].start_us, 1);
     let spaced = fixture()
         .replace(
             LOAD_ROW,
-            "[0 , 0,\t40, \"fill\",0,8192,\"acked\",null,0,0 ]",
+            "[0 , 0,\t40, \"fill\",0,8192,\"acked\",null,0,0,0,1,null ]",
         )
         .replace("\"seed\":", "\"seed\" : ");
     assert_eq!(read(spaced.as_bytes()), read(fixture().as_bytes()));
 }
 
-const LOAD_ROW: &str = "[0,0,40,\"fill\",0,8192,\"acked\",null,0,0]";
+const LOAD_ROW: &str = "[0,0,40,\"fill\",0,8192,\"acked\",null,0,0,0,1,null]";
+
+/// The saturation's row of the fixture.
+const SATURATION_ROW: &str = "[2000,2000,2050,\"get\",0,8192,\"hit\",8240,2000,0,5,1,null]";
 
 /// The reader refuses, at its line, a row whose four times are out of order, a row intended
 /// before its phase begins, a closed-loop row started behind its first attempt, a GET that
@@ -119,14 +144,22 @@ const LOAD_ROW: &str = "[0,0,40,\"fill\",0,8192,\"acked\",null,0,0]";
 /// the third phase's end, inside an open phase and behind two closed ones, a `failed` line
 /// whose phase or cause is outside the form's words or whose key or offset is no whole number,
 /// a header whose digest is no SHA-256 or whose `run` is no text, a header that holds no member
-/// `debug_assertions`, under that name, or holds it as another value than a boolean, and a file
+/// `debug_assertions`, under that name, or holds it as another value than a boolean, a header
+/// that holds no member `patches` or holds it as a number, a row with one member fewer or one
+/// more than the form's thirteen, a row whose `order` is no whole number, whose `in_flight` is
+/// 0 or whose `engine_us` is neither a whole number nor `null`, and a file
 /// with
 /// no final line feed. A file that ends ahead of its closing line is refused with no line
 /// number.
 #[test]
 fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
     let steady = "is no row of the phase steady in form 2";
-    let long = LOAD_ROW.replace(",0]", &format!(",{}0]", " ".repeat(LINE_MAX_BYTES)));
+    let load = "line 3: is no row of the phase load in form 2";
+    let long = LOAD_ROW.replace(",null]", &format!(",{}null]", " ".repeat(LINE_MAX_BYTES)));
+    let indented = format!(" {LOAD_ROW}");
+    let saturation_end = "{\"phase\":\"saturation\",\"end_us\":2100}";
+    let last_phase_row = format!("{SATURATION_ROW}\n{saturation_end}");
+    let last_phase = format!("{{\"phase\":\"saturation\",\"begin_us\":2000}}\n{last_phase_row}\n");
     let (digest, unhexed) = ("ab".repeat(32), "zz".repeat(32));
     let closing = "{\"closed\":{\"hits\":2,\"compared_bytes\":16480,\"fills\":2,\"read_back\":1}}";
     let unfailed = "line 13: is no failed line of form 2";
@@ -139,9 +172,21 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
         ),
         (
             LOAD_ROW,
-            " [0,0,40,\"fill\",0,8192,\"acked\",null,0,0]",
+            indented.as_str(),
             "line 3: holds white space around its value".to_owned(),
         ),
+        (",0,1,null]", ",0,1]", load.to_owned()),
+        (",0,1,null]", ",0,1,null,null]", load.to_owned()),
+        (",0,1,null]", ",null,1,null]", load.to_owned()),
+        (",0,1,null]", ",0,0,null]", load.to_owned()),
+        (",0,1,null]", ",0,1,\"x\"]", load.to_owned()),
+        (",0,1,null]", ",0,1,-1]", load.to_owned()),
+        (
+            "\"patches\":null,",
+            "",
+            "line 1: is a header that holds no member patches".to_owned(),
+        ),
+        ("\"patches\":null,", "\"patches\":7,", unheaded.to_owned()),
         (
             "{\"phase\":\"load\",\"end_us\":50}\n",
             "{\"phase\":\"load\",\"end_us\":50}\r\n",
@@ -154,19 +199,15 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
         ),
         ("[100,100,160,", "[99,100,160,", format!("line 6: {steady}")),
         (
-            "[2000,2000,2050,\"get\",0,8192,\"hit\",8240,2000,0]\n{\"phase\":\"saturation\",\"end_us\":2100}",
+            last_phase_row.as_str(),
             "{\"phase\":\"saturation\",\"end_us\":1999}",
             "line 11: closes its phase before its begin_us".to_owned(),
         ),
-        (
-            "8240,100,0]\n[1766",
-            "8240,99,0]\n[1766",
-            format!("line 6: {steady}"),
-        ),
-        ("null,1768,0]", "null,1771,0]", format!("line 7: {steady}")),
+        ("8240,100,0,1,", "8240,99,0,1,", format!("line 6: {steady}")),
+        ("null,1768,0,", "null,1771,0,", format!("line 7: {steady}")),
         ("[100,100,160,", "[100,100,99,", format!("line 6: {steady}")),
-        (",1768,0]", ",1768,-1]", format!("line 7: {steady}")),
-        (",1768,0]", ",1768,\"a\"]", format!("line 7: {steady}")),
+        (",1768,0,2,", ",1768,-1,2,", format!("line 7: {steady}")),
+        (",1768,0,2,", ",1768,\"a\",2,", format!("line 7: {steady}")),
         (
             "\"miss\",null,",
             "\"miss\",8240,",
@@ -177,19 +218,15 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
             "\"hit\",null,100,",
             format!("line 6: {steady}"),
         ),
+        ("[0,0,40,\"fill\"", "[0,1,40,\"fill\"", load.to_owned()),
         (
-            "[0,0,40,\"fill\",0,8192,\"acked\",null,0,0]",
-            "[0,1,40,\"fill\",0,8192,\"acked\",null,0,0]",
-            "line 3: is no row of the phase load in form 2".to_owned(),
+            "[0,0,40,\"fill\",0,8192,\"acked\"",
+            "[0,0,40,\"get\",0,8192,\"miss\"",
+            load.to_owned(),
         ),
         (
-            "[0,0,40,\"fill\",0,8192,\"acked\",null,0,0]",
-            "[0,0,40,\"get\",0,8192,\"miss\",null,0,0]",
-            "line 3: is no row of the phase load in form 2".to_owned(),
-        ),
-        (
-            "[2000,2000,2050,\"get\",0,8192,\"hit\",8240,2000,0]",
-            "[2000,2000,2050,\"fill\",0,8192,\"acked\",null,2000,0]",
+            "[2000,2000,2050,\"get\",0,8192,\"hit\",8240,",
+            "[2000,2000,2050,\"fill\",0,8192,\"acked\",null,",
             "line 11: is no row of the phase saturation in form 2".to_owned(),
         ),
         (
@@ -208,18 +245,18 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
             "line 1: is no header of form 2".to_owned(),
         ),
         (
-            "[100,100,160,\"get\",0,8192,\"hit\",8240,100,0]",
-            "[100,100,160,\"get\",0,8192,\"acked\",null,100,0]",
+            "[100,100,160,\"get\",0,8192,\"hit\",8240,",
+            "[100,100,160,\"get\",0,8192,\"acked\",null,",
             format!("line 6: {steady}"),
         ),
         (
-            "[100,100,160,\"get\",0,8192,\"hit\",8240,100,0]",
-            "[100,100,160,\"get\",0,8192,\"mismatched\",null,100,0]",
+            "[100,100,160,\"get\",0,8192,\"hit\",8240,",
+            "[100,100,160,\"get\",0,8192,\"mismatched\",null,",
             format!("line 6: {steady}"),
         ),
         (
-            "\"fill\",1,8192,\"acked\",null,1800,0]",
-            "\"fill\",1,8192,\"miss\",null,1800,0]",
+            "\"fill\",1,8192,\"acked\",",
+            "\"fill\",1,8192,\"miss\",",
             format!("line 8: {steady}"),
         ),
         (
@@ -263,7 +300,7 @@ fn the_reader_refuses_a_line_outside_the_form_at_its_number() {
             "line 12: closes a file ahead of its third phase's end".to_owned(),
         ),
         (
-            "{\"phase\":\"saturation\",\"begin_us\":2000}\n[2000,2000,2050,\"get\",0,8192,\"hit\",8240,2000,0]\n{\"phase\":\"saturation\",\"end_us\":2100}\n",
+            last_phase.as_str(),
             "",
             "line 10: closes a file ahead of its third phase's end".to_owned(),
         ),

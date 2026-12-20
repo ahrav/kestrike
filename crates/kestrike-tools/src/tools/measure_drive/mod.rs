@@ -31,7 +31,7 @@ pub use client::{Admission, Client, Decided, Decision};
 pub use command::run;
 pub use driver::{Stop, drive};
 pub use plan::Plan;
-pub use samples::{Cause, Phase};
+pub use samples::{Cause, Pair, Patches, Phase};
 pub use stand_in::{StandIn, TURN_US};
 pub use tape::Tape;
 

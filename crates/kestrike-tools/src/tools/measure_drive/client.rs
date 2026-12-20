@@ -31,12 +31,16 @@ pub enum Decision {
 }
 
 /// One request that a client turn decided. `owner` is the index of the configured owner endpoint
-/// that answered, counted from 0, and `None` where none did.
+/// that answered, counted from 0, and `None` where none did. `engine_us` is the instant at which
+/// the client's engine admitted the request, on the clock of [`Client::now_us`], and `None` where
+/// the client reports none: the driver writes it into the request's row as the client gave it
+/// and holds it to no other stamp.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decided {
     pub token: u64,
     pub decision: Decision,
     pub owner: Option<u64>,
+    pub engine_us: Option<u64>,
 }
 
 /// A key is the tape's number. Among the requests a client holds admitted, each token names one.

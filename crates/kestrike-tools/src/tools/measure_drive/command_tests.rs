@@ -1,17 +1,75 @@
 //! The two commands on a workload of kind `io2`: `plan` gives the seven lines of the workload's
 //! plan, and `dry` on that plan and the workload's tape creates a samples file that holds the three
-//! phases and the closing line, the same bytes at a second run. `dry` refuses a plan and a tape
-//! of two workload files ahead of the samples file.
+//! phases and the closing line, the same bytes at a second run, and gives the line of the
+//! file's digest behind its close alone. `dry` refuses a plan and a tape of two workload files
+//! ahead of the samples file.
 
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-use super::command::{dry, plan};
+use super::command::{dried, dry, plan};
 use super::readers_tests::{PLAN, edited};
-use super::support_tests::{WORKLOAD, tape_text, written};
+use super::support_tests::{Case, Change, Rig, WORKLOAD, tape_text, written};
+use super::{Decision, StandIn};
 use crate::measure::sha256;
 use crate::paths::tests::Scratch;
+
+/// Behind the close of the samples file of a run that closed, the dry run gives one line:
+/// `samples_sha256`, a space, the SHA-256 of the file's bytes as they stand at the path, in 64
+/// lowercase hexadecimal digits, and a line feed. A run that the driver stopped gives no line,
+/// at exit 1, with the file left as the driver wrote it: a hit that differs from its key's
+/// content stops the run at its failed line, and a line printed there would name a file that
+/// holds no closing line. A samples path that names an entry gives no line either, at exit 2.
+#[test]
+fn a_dry_run_gives_the_digest_line_behind_a_closed_file_and_none_behind_a_stopped_run() {
+    let scratch = Scratch::new("measure-drive-digest");
+    let case = Case::new();
+    let closed = scratch.0.join("closed.jsonl");
+    let line = dried(&mut StandIn::default(), &case.tape, &closed).expect("the run closes");
+    let bytes = fs::read(&closed).expect("the samples file reads");
+    let last = bytes
+        .strip_suffix(b"\n")
+        .and_then(|bytes| bytes.rsplit(|byte| *byte == b'\n').next());
+    assert!(
+        last.is_some_and(|last| last.starts_with(b"{\"closed\":")),
+        "the file closed"
+    );
+    let digest = sha256::hex(&bytes);
+    assert_eq!(line, format!("samples_sha256 {digest}\n"));
+    let digits = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    assert!(digest.len() == 64 && digest.bytes().all(digits), "{digest}");
+    // The digest is the file's: one byte more at the path gives another line's digest.
+    assert_ne!(sha256::hex(&[&bytes[..], b"\n"].concat()), digest);
+
+    // The first steady GET of a loaded key comes back with one bit flipped.
+    let first = case.steady[0].key;
+    let mut rig = Rig::get(first, 0, Change::Flip(0));
+    let stopped = scratch.0.join("stopped.jsonl");
+    let (status, reason) = dried(&mut rig, &case.tape, &stopped).expect_err("the run stops");
+    assert_eq!(status, 1, "{reason}");
+    assert!(reason.starts_with("the run stopped in steady"), "{reason}");
+    let left = fs::read_to_string(&stopped).expect("the file stands as the driver wrote it");
+    let last = left.lines().last().expect("a last line");
+    assert!(
+        last.starts_with("{\"failed\":{\"phase\":\"steady\""),
+        "{last}"
+    );
+    // A client that breaks its interface stops the run with neither last line, and no line.
+    let mut rig = Rig::put(case.load[0].key, 0, Change::To(Decision::Miss));
+    let broken = scratch.0.join("broken.jsonl");
+    let (status, reason) = dried(&mut rig, &case.tape, &broken).expect_err("the run stops");
+    assert_eq!(status, 1, "{reason}");
+    assert!(
+        reason.starts_with("the client broke its interface"),
+        "{reason}"
+    );
+
+    let (status, reason) =
+        dried(&mut StandIn::default(), &case.tape, &closed).expect_err("the entry stands");
+    assert_eq!(status, 2, "{reason}");
+    assert_eq!(fs::read(&closed).expect("the file reads"), bytes);
+}
 
 /// A plan names the workload file it was made from, and the tape's header the one the tape was
 /// made from. A dry run on a plan of a second workload file and the first's tape would write a
@@ -45,7 +103,9 @@ fn a_dry_run_refuses_a_plan_and_a_tape_of_two_workload_files() {
     assert!(!samples.exists());
     // The first workload's own plan runs on the same tape.
     let own = written(&scratch.0, "own.txt", PLAN);
-    assert_eq!(dry(&own, &tape, &samples), Ok(()));
+    let line = dry(&own, &tape, &samples).expect("the run closes");
+    let bytes = fs::read(&samples).expect("the samples file reads");
+    assert_eq!(line, format!("samples_sha256 {}\n", sha256::hex(&bytes)));
 }
 
 /// A tape that gives a key two classes, or a new key out of its order, is an input fault: the
@@ -73,7 +133,7 @@ fn a_dry_run_refuses_a_tape_whose_key_names_two_classes_or_whose_new_key_is_out_
     }
     let whole = written(&scratch.0, "whole.jsonl", &tape);
     let samples = scratch.0.join("whole.samples");
-    assert_eq!(dry(&plan, &whole, &samples), Ok(()));
+    assert!(dry(&plan, &whole, &samples).is_ok());
 }
 
 #[test]
@@ -93,10 +153,15 @@ fn a_dry_run_on_a_plan_and_a_tape_of_kind_io2_closes_and_a_second_run_writes_the
     let tape = written(&scratch.0, "tape.jsonl", &tape_text());
     let first = scratch.0.join("first.jsonl");
     let second = scratch.0.join("second.jsonl");
-    assert_eq!(dry(&plan, &tape, &first), Ok(()));
-    assert_eq!(dry(&plan, &tape, &second), Ok(()));
+    // Two runs write the same bytes, so both give the one line.
+    let line = dry(&plan, &tape, &first).expect("the run closes");
+    assert_eq!(dry(&plan, &tape, &second), Ok(line.clone()));
     let text = fs::read_to_string(&first).expect("the samples file reads");
     assert_eq!(fs::read_to_string(&second).expect("the file reads"), text);
+    assert_eq!(
+        line,
+        format!("samples_sha256 {}\n", sha256::hex(text.as_bytes()))
+    );
     // The open asks for the mode 0644 and the umask takes from it: no bit outside it stands.
     let mode = fs::metadata(&first).expect("the samples file's entry");
     let mode = mode.permissions().mode() & 0o7777;
@@ -106,9 +171,10 @@ fn a_dry_run_on_a_plan_and_a_tape_of_kind_io2_closes_and_a_second_run_writes_the
     let header = "{\"form\":2,\"kind\":\"io2\",\"seed\":1,\"workload_sha256\":\"";
     assert!(lines[0].starts_with(header), "{}", lines[0]);
     // The header's last member is the build's own: these cases and the command are one build.
+    // The member ahead of it states that the command's program linked no native install.
     let built = cfg!(debug_assertions);
     let run = format!(
-        "\",\"run\":\"dry-1\",\"members\":{{}},\"zero_unix_us\":0,\"debug_assertions\":{built}}}"
+        "\",\"run\":\"dry-1\",\"members\":{{}},\"zero_unix_us\":0,\"patches\":null,\"debug_assertions\":{built}}}"
     );
     assert!(lines[0].ends_with(&run), "{}", lines[0]);
     let phases: Vec<&str> = lines
