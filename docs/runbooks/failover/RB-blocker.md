@@ -1016,8 +1016,8 @@ The code tells a volume of another format from a damaged one by the root pair:
   measures the deadline; with a standing authority, a stamp and valid advancing
   samples the attach ends held at the first drained tick strictly past the bound with the read still outstanding.
   On the SPDK driver the cases of [RB-activation](RB-activation.md) step 9 run the driver's own statement over
-  scripted native work and a cold bootstrap through the command table and the tick over the native fake; a sealed
-  warm open over the native fake through the real tick stands in no test of this tree. A withdrawal of the
+  scripted native work, a cold bootstrap through the command table and the tick over the native fake, and a sealed
+  warm open over the native fake through the real tick. A withdrawal of the
   readiness, or of a record-basis tenure's authority, ends the host's bring-up while that read is still in the
   device. Behind the readiness move a withdrawal leaves the outcome and the answer as they stand, a withdrawal that
   lands between the move and the store included, and so
