@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 36 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -45,8 +45,9 @@ store records, their watermark and its local records and seeds nothing. `reset` 
 cycle alone: a restart and a takeover run no `reset`. It neither wipes nor reads the volume, and the store's
 sessions start again behind it. The wipe of a volume ahead of a lab cycle is its operator's precondition, and
 no code checks it: the refusal of a bootstrap over roots that hold a session at or above the store's next one
-compares one open's session with the roots' and is no wipe interlock, since the sessions that start again
-pass the roots' in time and a volume that was not wiped then opens. A build made with the lab cfg stands
+compares one open's session with the roots' and is no wipe interlock: the sessions start again behind a
+`reset` and rise with each run, so they can come to pass the roots' of a volume that was not wiped, which
+then passes this refusal; runs alone pass no roots of a higher generation than the new store's. A build made with the lab cfg stands
 outside this procedure under three conditions, which no code enforces. A setter of the cfg built it: on this
 tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter
 when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of
@@ -61,34 +62,47 @@ The files of a lab host, which a lab build's `init` reads and writes: `init` rea
 configuration at the path it is given and never writes it. It writes the principal key file that the
 configuration's `keys` line names, then the host key, then the assignment, each only where absent, each created
 exclusively and closed to group and others ahead of its first byte, synced, and published by one rename whose
-directory is synced. That rename replaces no entry: where a file took the name between `init`'s look and the
+directory is synced. Ahead of that rename `init` sets the staged file's mode to 0600 through a descriptor of
+it and reads the mode back, so a file it publishes reads 0600 whatever the process's mask or the directory's
+default access rules took from the mode at the file's creation; where the mode cannot be set or does not
+read back, it publishes nothing. That rename replaces no entry: where a file took the name between `init`'s look and the
 publication, `init` ends with status 1, says that a file took the name during the run and is kept, leaves it
-byte for byte as it stood and leaves no staging file, and writes nothing behind it. It refuses a configuration whose own path or whose `keys` line names, in the owner's
+byte for byte as it stood, unlinks its own staging file where the staging name still links it, and writes nothing behind it. It refuses a configuration whose own path or whose `keys` line names, in the owner's
 state directory, a name the owner uses there (the lock's file, the host key, the assignment, the authority
 record, the mappings, the store directory or a retained record; of the other names in that directory, one
 of plain ASCII with no period or space at its end is admitted, and another spelling is refused, since a
 directory that folds names could read it as one of the owner's),
 names a staging name anywhere, stands at or below the store directory, whose files `reset`
 removes, or reaches its file through a process's own view, a view mounted at the file's own name among
-them; a `keys` path that continues past its file's name, or whose directory is a file, is refused as well;
+them; a `keys` path that continues past its file's name, or whose directory is a file, is refused as well,
+and so is one whose last component is a link, whatever the link names, since no start follows a final link,
+and one whose file's name the directory cannot hold with the staging suffix `.tmp` behind it, whether a key
+file stands under the name or not, since `init` stages the key file under that longer name;
 `reset` refuses the same places ahead of the owner
 lock. Both refuse a path that runs through an entry of the state directory under such a name or under a
 staging name, the entries of a link's target among them, through the store directory, or through the entry
 under the key file's staging name beside the key file. Neither removes an
 entry that is no regular file: `init` ends with status 1 over a link or a directory under the staging name of
 a file it is about to write, and `reset` over one under a local record's name, each with nothing removed.
-`init` signs the assignment for the zone the host's metadata reports, read ahead of the owner lock; where
+`init` reads the host's instance and boot as the binder stamps them and as a start reads them, each only
+where no mount covers its file, and ends with status 1 ahead of the owner lock where either cannot be read
+so. `init` signs the assignment for the zone the host's metadata reports, read ahead of the owner lock; where
 that zone cannot be read it ends with status 1 and writes nothing, and an assignment that stands for another
-zone is refused as one no start accepts. Where a write or a sync fails and the file's name links a file,
-`init` stops and reports the file as
-standing with its publication unconfirmed; where the name cannot be read behind the failure it says so; it
+zone is refused as one no start accepts, as is one whose deletion observation the admission of a start
+refuses for the volume of the mappings: `init` holds an assignment that stands to that admission. Where a write or a sync fails and the file's name links a file,
+`init` stops and says that a file stands under the name behind a write of this run that failed, that the
+write may have published nothing, and that the file is compared before any removal: the write may have
+failed ahead of its rename with another writer's file under the name, or behind it with its own file
+published and unproven, and `init` does not report which step failed. It names the file neither as absent
+nor as this run's publication. Where the name cannot be read behind the failure it says so; it
 reports no earlier state as kept, and the next `init` syncs the directory of each file it keeps. That later
-sync covers a sync an earlier run did not reach; it proves no publication whose own sync failed, and such a
-file is proven by removing it, with an assignment signed under an unconfirmed host key, and running `init`
-again. That advice is for a file the failed run itself wrote: a file that `init` only kept, and whose
+sync covers a sync an earlier run did not reach; it proves no publication whose own sync failed. A file of
+the failed run's own is proven only by a new write behind its removal, with an assignment signed under such
+a host key, and that removal is for a file its operator has compared and knows to be that run's. A file
+that `init` only kept, and whose
 directory's sync failed in that run, is reported as kept with that sync failed, which is no ground to remove
-it, since `init` writes no kept file again as it was; where an earlier run reported the same file's own
-publication as unconfirmed, that run's advice stands. A file that
+it, since `init` writes no kept file again as it was; where an earlier run reported a failed write under
+the same file's name, that run's line stands. A file that
 stands is kept only where a start accepts it: `init` loads a key file that stands and verifies an assignment
 that stands, and where either refuses it ends with status 1, names the file and writes nothing. A later change
 of the keys is no `init`'s. Its writer writes the whole new key file under a name no configuration has named,
@@ -107,18 +121,29 @@ guard their paths against other users alone: they read the configuration through
 its place by a second resolution of its path, and they resolve the key file's
 directory by its path behind the admission, so a move of it by the same user or root between the two
 is not seen; where its admission read a store directory, `reset` compares the directory under the store's
-name with it once, ahead of its first removal, and refuses another one with nothing removed. `reset` also
+name with it once, ahead of its first removal, and refuses another one with nothing removed; the admitted
+store directory is held open from the admission through the reset, so a directory made under the name
+behind the admitted one's removal is another one, whatever inode number the file system gives it. Over a
+store that holds no shard record, `reset` reads, before its first removal, whether its removals would take
+away the only reason for which the next open refuses the store: a second name of the watermark's file, in
+the store directory or among the local records, or a first coverage page that the create of the shard
+refuses. Where they would, it ends with status 1 and removes nothing, and its line names the entry and the
+step that lets a reset run; a reset that stopped behind such an entry's removal would otherwise leave a store
+the open takes for a first run beside the volume's local records. `reset` also
 compares each entry it is about to remove, in the store directory and among the local records, with the
 configuration and the key file by device and inode, and removes nothing where an entry is one of them under
 another name, as a hard link or a file system's second spelling gives one; a key file that does not stand at
 the reset has no numbers to compare, and for it the rule on the state directory's file system is the one
-protection. On a state
+protection. A configuration that no longer stands at its path at the reset is no such file: it stood there
+when the command read it, so it was moved since, and `reset` ends with status 1 and removes nothing. On a state
 directory that does not fold case, `reset` also removes the regular files whose
 names are an ASCII-case spelling of `authority` or a staged spelling of it (`.tmp` in any ASCII case, with a
 trailing period behind it among them), or that open with
 `authority-refused-` or `authority-unconfirmed-` in any ASCII case; no writer of the owner's makes such a
 name, the admission refuses the configuration and the key file under each, and only the directory's user or
-root can place one.
+root can place one. A name that holds a byte outside ASCII is no spelling of `authority` or of its staged
+name, and `reset` leaves a file under one, though the admission still refuses the configuration and the key
+file under such a name, as a staging name.
 
 ### Step 1: The supervisor backs off and keeps retrying
 
@@ -361,7 +386,7 @@ root can place one.
 - **Action:** confirm that the proof of the pairing of volume and shard holds for each of the four steps
   the Target proof names: each refuses, before its first write, a volume that the store's records do not show to
   be the given shard's. On this tree `retire`, `retire_spare` and `add_spare` each do, and the flip refuses a
-  volume whose record names another shard and passes one whose record names none. Each step of
+  spare whose record names another shard or none and a displaced volume whose record names another shard. Each step of
   `Reconciler` takes the shard and the volume it
   acts on as separate inputs and judges the volume against that shard's record, so the caller supplies a volume
   the shard owns (the doc of `Reconciler`). A volume record names its shard where a replacement's create or a
@@ -378,16 +403,15 @@ root can place one.
   that another shard's record holds over it is no proof of the pairing (ACTIVE-NOT-RETIRED in
   `failover/reconcile.rs`). For a named spare whose record reads provisioning it refuses `Conflict`, before any
   write, while the shard's receipt reads issued. A named spare that already reads retired it clears from the
-  slot whatever the volume record names, by the settling shard write alone. The flip is the limit of this
-  proof. It names its shard on a spare whose record names none, in its first write, and that name stands when
-  the flip then fails. So where a spare slot that a writer other than `add_spare` wrote names another shard's
-  first volume, under the host of that volume's one attach event, a flip of the slot's shard that fails after
-  that write leaves a record that passes the removal's check, and `retire_spare` under the slot's shard then
-  retires a volume that the other shard still names active. A flip that commits names the volume active under
-  the slot's shard as well, and a retirement under the name the flip wrote retires it once a further flip
-  displaces it. The test
-  `a_failed_flip_s_name_lets_the_removal_retire_another_shard_s_first_volume` holds that path as it stands on
-  this tree. Confirm that `add_spare` is the one writer of a spare slot in the change's tree, or name the other
+  slot whatever the volume record names, by the settling shard write alone. The flip gives no spare its name.
+  It activates a spare only where the spare's record names its shard, and its write of that record stores the
+  record as it read it, so a flip that fails leaves no name on a record that held none. So where a spare slot
+  that a writer other than `add_spare` wrote names another shard's first volume, under the host of that
+  volume's one attach event, a flip of the slot's shard refuses `ForeignVolume` before any write, and
+  `retire_spare` under the slot's shard refuses the volume as well, whose record still names no shard. The test
+  `a_flip_leaves_no_name_on_another_shard_s_first_volume_and_the_removal_refuses_it` holds that on this tree.
+  Such a slot stands until an operator repairs it: the loop neither flips to that spare nor retires it.
+  Confirm that `add_spare` is the one writer of a spare slot in the change's tree, or name the other
   writer and the check that holds its slot to the volume record's name. `retire_spare` makes its reads and
   every pairing refusal in `judge_spare`, before any write, and its writes in
   `retire_judged`, which takes only the reads `judge_spare` returned; a write of `retire_judged` can still fail
@@ -405,11 +429,13 @@ root can place one.
   `ForeignVolume`, before its receipt read and any write, for a record that names another shard or none, and it
   returns a shard record that already names the spare as it is, with no write. The flip reads the record of the
   spare it activates and the record of the active volume it displaces before its first write, and refuses
-  `ForeignVolume` where either names another shard than the shard record it read; it names its shard on a
-  record that names none, which its own shard read names spare or active. The tests
+  `ForeignVolume` where the spare's record names another shard than the shard record it read, or none, and where
+  the displaced volume's record names another shard; it names its shard on the displaced volume's record where
+  that record names none, and on no spare. The tests
   `add_spare_refuses_a_volume_whose_record_names_another_shard`,
   `add_spare_refuses_a_volume_whose_record_names_no_shard`,
-  `a_flip_refuses_a_spare_whose_record_names_another_shard_before_any_write` and
+  `a_flip_refuses_a_spare_whose_record_names_another_shard_before_any_write`,
+  `a_flip_refuses_a_spare_whose_record_names_no_shard_before_any_write` and
   `a_flip_refuses_a_displaced_volume_whose_record_names_another_shard_before_any_write` hold these refusals, and
   `two_shards_cannot_both_name_and_activate_one_volume` holds the two steps together. So those two name and
   activate no volume that the records show under another shard, and the removal of a spare that `add_spare`
@@ -429,10 +455,10 @@ root can place one.
   state of a volume under a shard that the volume's record does not name, and write nothing for it; the one
   write `retire_spare` makes under any name is the settling shard write that clears a named spare already
   retired or deleted from the given shard's slot; `add_spare` and the flip refuse a volume that the
-  records show under another shard; a test that fails without its refusal holds each of those four refusals; no
-  test holds a retirement under another shard as its expected outcome, but
-  `a_failed_flip_s_name_lets_the_removal_retire_another_shard_s_first_volume`, which holds the flip's open path;
-  and a caller of `create_shard` that the change adds names active only a volume that its own flow provisioned.
+  records show under another shard, and the flip a spare whose record names no shard; a test that fails without
+  its refusal holds each of those four refusals; no test holds a retirement under another shard as its expected
+  outcome; and a caller of `create_shard` that the change adds names active only a volume that its own flow
+  provisioned.
 - **Timeout:** none.
 - **Deviation:** `retire`, `retire_spare`, `add_spare` or the flip still takes its caller's word for the shard,
   or a caller of `create_shard` names a volume that its flow did not provision: the gate stays closed, and no
@@ -513,8 +539,9 @@ root can place one.
     not act in that tick, while a loss the same pick observed still ends the bootstrap lost. No finite time to a
     held exit holds without drained ticks and progress of the
     clock: not while every tick skips its pick, its pick returns a completion, a stale one among them, or its driver
-    does not state the queue empty. A driver that states nothing reads no expiry, the measurement cell's capped
-    driver among them, which forwards no word. With a standing authority, a stamp and valid advancing
+    does not state the queue empty. A driver that states nothing reads no expiry. The measurement cell's capped
+    driver forwards its inner driver's statement, latched loss and loss word, and no run of the measurement cell
+    measures the deadline. With a standing authority, a stamp and valid advancing
     samples, the open ends held at the first drained tick strictly past the bound with the command still
     outstanding. The device command itself stays in the command table's custody. The bound of 30,000,000
     microseconds is assumed and unmeasured; the condition below the list adopts it against a measured figure.
@@ -538,23 +565,28 @@ root can place one.
   kind's real devices under load and the recovery share's throttle, from the accepted submit to the terminal the
   owner observes, poll delay included: a healthy warm recovery, a refused load's scan with long slots and its
   confirming read, and a cold bootstrap with its RESET writes and retries; the bound is adopted against that figure
-  with its margin: `TBD - BLOCKS EXECUTION`. No single case of this tree is both a sealed warm attempt and a native
-  SPDK poll: the warm fixtures write their medium through the simulated device, the SPDK driver's native fake keeps
-  its medium as a sector map, and the reservation report, the sealed verdict and the opened data gate over that fake
-  are set by helpers private to three test files. Three cases stand together: over the native fake the SPDK driver
+  with its margin: `TBD - BLOCKS EXECUTION`. A sealed warm attempt over the SPDK driver's native fake through the
+  real tick keeps its overdue slot read loading behind a native poll that returns its whole effective budget and
+  stages nothing, applies the read at the next pick and opens warm with the root gate's two root reads, writing nothing
+  to the medium, and its index finds each checkpoint object but the one the suffix removes; its medium is a tenure's
+  checkpoint and suffix block copied into the fake's sector map, its attach carries the sealed verdict of an `nvme`
+  record under a committed label that names the format ID of the tenure's roots, and the attach gate opens on the
+  driver's single-reach statement
+  (`storage::device::spdk::reach_tests::an_overdue_slot_read_behind_a_native_poll_that_spends_its_budget_waits_and_the_sealed_attempt_opens_warm`).
+  Three cases stand beside it: over the native fake the SPDK driver
   reads `drained` false behind a poll that returns its whole effective budget and stages nothing, and true behind
   the next poll below that budget
   (`storage::device::spdk::disk_tests::a_poll_that_spends_its_effective_budget_reads_false`); a sealed warm attempt
-  over the reserving test double, whose spent pick models that statement and runs no native poll, keeps an overdue
-  read loading behind it and opens warm with the gate's two root reads
+  over the reserving test double, whose spent pick models the driver's false `drained` and runs no native poll, keeps
+  an overdue read loading behind it and opens warm with the root gate's two root reads
   (`storage::volume::bootstrap_deadline_tests::an_overdue_read_whose_success_waits_behind_a_pick_that_proved_nothing_opens_warm`);
   and on a cold bootstrap over the fake the SPDK driver's own report reaches the tick through the command table, and
   the overdue probe read stays outstanding and applies at the next pick
   (`storage::device::spdk::reach_tests::an_overdue_bootstrap_read_behind_a_native_poll_that_spends_its_budget_stays_outstanding_and_applies_next`).
   They compose because the deadline check reads every outstanding bootstrap command alike, warm or cold
-  (`Volume::deadline` in `storage/volume/metadata.rs`). The one case, a sealed warm open over the native fake
-  through the real tick, stands in no test of this tree; until it and the real-device measurement stand, no gate
-  rests on the bound over the SPDK driver.
+  (`Volume::deadline` in `storage/volume/metadata.rs`). The three bootstrap cases read the test platform's scripted
+  clock samples, the driver's case reads no clock, and the four show no figure of the bound; until the real-device
+  measurement stands, no gate rests on the bound over the SPDK driver.
 - **Expected invariant:** every tenure of a deployed owner serves under duties built through all four builders,
   a composition that drops meets the first four conditions, and every `Unbrought` that a `bring_up` returns
   reaches `fall_back`. A change that opens a production gate of a sealed kind carries the bootstrap deadline's

@@ -10,11 +10,12 @@ use super::report::TOOL;
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any};
 use crate::text::Text;
 
-const USAGE: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}";
-const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate}\n\n\
+const USAGE: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}";
+const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggregate,gate,row}\n\n\
     Admit obligation records and credit them from lane receipts.\n\n\
     options: --lanes --event --action --run --run-attempt --job --module --evidence --revision\n\
-    --receipt --read-only --base --ledger\n\n\
+    --receipt --read-only --base --ledger --project --row --record --package --target --test\n\
+    --mutant\n\n\
     admit --ledger PATH, once for each ledger, reads the ledger at PATH, a path below the\n\
     checkout's top, and refuses an entry whose link to a record of verification/obligations.json\n\
     does not resolve. A verification ledger holds rows, each with the judge that names its record;\n\
@@ -22,9 +23,72 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     file of another form is refused by name. With no --ledger, admit reads each ledger that a line\n\
     of verification/ledgers.txt names, and no ledger where that file is absent or empty. With\n\
     --base REF, admit also holds each ledger it reads and, with no --ledger, the list to the merge\n\
-    base of REF and HEAD.\n";
+    base of REF and HEAD.\n\n\
+    row --ledger PATH [--project PATH] --row ID --job LANE with --record ID, or with --package\n\
+    NAME --target TARGET and --test ID once or more, judges one row of a verification ledger\n\
+    through its lane's own judge. The row's judge is scripts/tool.sh verify-receipts row and\n\
+    these words in this order; row takes them in any order, each but --test once, and refuses\n\
+    words that name another judge than the row's. It reads the ledger, the project file and the\n\
+    row's files as HEAD holds them, and the lane run whose evidence directory EVIDENCE names,\n\
+    with the receipt the lane's receipt step saved there; with no EVIDENCE it runs the lane's\n\
+    own recipe in a clean scratch copy of HEAD, under the toolchains and the versions of the\n\
+    native install that HEAD's workflow states. An exact test is held to an ok outcome in the\n\
+    lane's receipt and under the judge's own target in the lane's run, the library's for lib; a\n\
+    target that HEAD's package does not hold, or whose test executable's name a second tested\n\
+    target of the package bears, or that scripts/test-inventory.json does not list for the\n\
+    package, or lists for another as well, is exit 2. A run of exact tests, stored or live,\n\
+    reads HEAD's targets from Cargo in a scratch copy, so it needs a TMPDIR that the caller\n\
+    alone controls and cargo on the search path. The mutant run takes a test by its package\n\
+    and target, the library as lib or an integration test of the package, and no other kind\n\
+    of target.\n\
+    --receipt FILE names the row's receipt, outside the tree and in a directory that the caller\n\
+    alone controls: a receipt in or below a directory that another user owns or can write, a\n\
+    plain /tmp among them, is exit 2. --mutant applies the row's one-line mutant in a scratch\n\
+    copy, where an item of frozen_paths of the project file covers its target, and reruns the\n\
+    selection's tests through reproduce-test, under the stable toolchain that HEAD's workflow\n\
+    states and the lane's dev profile. Exit 0 is credited, or a surviving mutant, 1 a\n\
+    mismatch, or a mutant the row's own check rejected, 3 an incomplete run and 2 a tool\n\
+    failure. Under --mutant a request that row refuses (a target no frozen path covers, an\n\
+    old text that does not stand once, a selection the reproducer cannot rerun) is exit 2\n\
+    ahead of the live judgment, also where the lane run is incomplete. A run that row refuses\n\
+    behind its reading of the receipt's place leaves no file there, and a place that row\n\
+    refuses is left as it stood. Words that the tool's reader refuses ahead of row (an option\n\
+    of another command, an unknown option, an ambiguous prefix) touch no file, so a receipt of\n\
+    an earlier run stays. A run removes its scratch copies; one that the system kills leaves\n\
+    verify-receipts-row-* under TMPDIR.\n\
+    For the quint lane row judges a record on a stored lane run alone: with no EVIDENCE it is\n\
+    exit 2, and exact tests are exit 2. A run of one job is judged in the evidence directory\n\
+    its runner wrote, and a join of shards as the run its shards name: the caller's\n\
+    environment holds GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, or QUINT_HOST_RUN with neither of\n\
+    them, as the lane's join held them, and with another run or none it is exit 2. row takes\n\
+    no run from the saved receipt: with another run or none, a live and a mutant judgment\n\
+    alike write no receipt and credit nothing. To judge a stored join away from the run that\n\
+    made it, set those variables to the producing run's values, which the saved receipt\n\
+    states in its ci, or in its host for a host run, and unset the others. A stored run with\n\
+    no results.json, or with a shard that holds none, states no revision and is exit 2, and\n\
+    one whose results state another revision than HEAD is exit 2 whatever the run's exit.\n\
+    There --mutant reruns nothing. Of the record's controls it takes the one whose case\n\
+    declares the mutant's old and new text as its one replacement in the file at the mutant's\n\
+    path; no such control, or two, is exit 2. Exit 1 names that control with its declared\n\
+    outcome, where the row's expected text ends that line and holds the outcome whole; with\n\
+    another expected text it is exit 2.\n";
 
-pub(super) const COMMANDS: [&str; 5] = ["admit", "receipt", "credit", "aggregate", "gate"];
+pub(super) const COMMANDS: [&str; 6] = ["admit", "receipt", "credit", "aggregate", "gate", "row"];
+
+/// The options `row` shares with another command. The reader keeps each value of an option
+/// that `row` takes once, so that `row` refuses a second value where another command takes the
+/// last.
+const SHARED: [&str; 3] = ["--ledger", "--job", "--receipt"];
+/// The options of `row` alone. `row` takes each but `--test` once, which it holds its words to.
+const ROW: [&str; 7] = [
+    "--project",
+    "--row",
+    "--record",
+    "--package",
+    "--target",
+    "--test",
+    "--mutant",
+];
 
 const fn value(names: &'static [&'static str]) -> Opt {
     Opt {
@@ -33,6 +97,13 @@ const fn value(names: &'static [&'static str]) -> Opt {
             required: false,
             check: any,
         },
+    }
+}
+
+const fn repeated(names: &'static [&'static str]) -> Opt {
+    Opt {
+        names,
+        kind: Kind::Repeated { check: any },
     }
 }
 
@@ -50,19 +121,26 @@ const OPTIONS: &[Opt] = &[
     value(&["--action"]),
     value(&["--run"]),
     value(&["--run-attempt"]),
-    value(&["--job"]),
+    repeated(&["--job"]),
     value(&["--module"]),
     value(&["--evidence"]),
     value(&["--revision"]),
-    value(&["--receipt"]),
+    repeated(&["--receipt"]),
     Opt {
         names: &["--read-only"],
         kind: Kind::Flag,
     },
     value(&["--base"]),
+    repeated(&["--ledger"]),
+    repeated(&["--project"]),
+    repeated(&["--row"]),
+    repeated(&["--record"]),
+    repeated(&["--package"]),
+    repeated(&["--target"]),
+    repeated(&["--test"]),
     Opt {
-        names: &["--ledger"],
-        kind: Kind::Repeated { check: any },
+        names: &["--mutant"],
+        kind: Kind::Flag,
     },
 ];
 
@@ -107,7 +185,7 @@ pub(super) fn parse(args: &[OsString]) -> Parsed<Values> {
                     .expect("command is a required positional");
                 if !COMMANDS.iter().any(|command| word == *command) {
                     return reader.refuse(format!(
-                        "argument command: invalid choice: {} (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate')",
+                        "argument command: invalid choice: {} (choose from 'admit', 'receipt', 'credit', 'aggregate', 'gate', 'row')",
                         Text::from_os(word).repr()
                     ));
                 }
@@ -128,18 +206,35 @@ fn present(values: &Values, name: &str) -> bool {
     values.get(name).is_some_and(|value| !value.is_empty())
 }
 
-/// `checked` returns the first argument error in this order: `--base`, then `--ledger`, on a
-/// command other than `admit`; for `aggregate`, missing `--lanes` or an unrecognized or missing
-/// `--event`, then a missing or empty `--revision`, `--run`, or `--run-attempt`; for `receipt` and
-/// `credit`, missing `--job` or `--evidence`; then, for `admit` as well, missing `--module` for
-/// jobs `loom`, `genmc`, `kani`, or `tlc`.
+/// `checked` returns the first argument error in this order: `--base` on a command other than
+/// `admit`; for `row`, an option outside [`SHARED`] and [`ROW`], its other needs being the
+/// judge's, which the command holds to the row's own; `--ledger` on a command other than
+/// `admit`, then an option of `row` alone; for `aggregate`, missing `--lanes` or an
+/// unrecognized or missing `--event`, then a missing or empty `--revision`, `--run`, or
+/// `--run-attempt`; for `receipt` and `credit`, missing `--job` or `--evidence`; then, for
+/// `admit` as well, missing `--module` for jobs `loom`, `genmc`, `kani`, or `tlc`.
 fn checked(values: &Values) -> Option<String> {
     let command = values.get("command")?;
     if values.get("--base").is_some() && command != "admit" {
         return Some("--base names the commit admit compares the catalog with".into());
     }
+    let given = |name: &&&str| !values.all(name).is_empty();
+    if command == "row" {
+        let own = |name: &&&str| SHARED.contains(name) || ROW.contains(name);
+        let names = OPTIONS.iter().flat_map(|option| option.names);
+        let mut foreign = names.filter(|name| **name != "command" && !own(name));
+        let name = foreign.find(given)?;
+        let named = match *name {
+            "--evidence" => "; the variable EVIDENCE names a stored lane run",
+            _ => "",
+        };
+        return Some(format!("{name} is no option of row{named}"));
+    }
     if values.get("--ledger").is_some() && command != "admit" {
         return Some("--ledger names a ledger admit reads".into());
+    }
+    if let Some(name) = ROW.iter().find(given) {
+        return Some(format!("{name} is an option of row alone"));
     }
     if command == "gate" {
         return None;

@@ -42,6 +42,9 @@ use crate::storage::{
     SuffixRefusal, WorkBudget,
 };
 
+#[path = "duties_power_cut_tests.rs"]
+mod power_cut_tests;
+
 /// `NEVER` puts the time ceiling beyond the test duration, so only a due publication starts a capture pass.
 pub(crate) const NEVER: u64 = 1 << 60;
 
@@ -2607,6 +2610,8 @@ fn floor_zero_log(
     };
     let storage = crate::storage::warm_sim::storage(1);
     storage.set_attached_pair((shard(), session)).unwrap();
+    // The storage stands in for an attach that bound the layout the log opens over and each step's set names.
+    storage.set_attached_layout(layout()).unwrap();
     storage.set_block_write(write).unwrap();
     let store = restart_tests::store(
         ShardRecord {

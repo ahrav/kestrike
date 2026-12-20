@@ -11,7 +11,7 @@ use kestrike_tools::fis_controller::write_file;
 use kestrike_tools::host_stop::{Delivered, Record};
 
 use crate::fis_support::steps::{Steps, Write1};
-use crate::fis_support::{Scratch, listing};
+use crate::fis_support::{Folder, listing};
 
 /// The outcome of one write: its error, the file's text where a regular file stands at the name, and
 /// the directory's entries.
@@ -31,10 +31,9 @@ fn outcome(directory: &Path, target: &Path, result: Result<(), String>) -> Outco
     }
 }
 
-/// The outcome a row expects. `error` names the scratch directory as `<d>`, and [`Scratch::filled`]
-/// fills it.
+/// [`Folder::filled`] replaces `<d>` in `error` with the scratch directory's path.
 fn expected(
-    scratch: &Scratch,
+    scratch: &Folder,
     error: Option<&str>,
     content: Option<&str>,
     listing: &[&str],
@@ -47,7 +46,7 @@ fn expected(
 }
 
 /// A directory `write-<name>` under the scratch directory and the path `f.json` in it.
-fn place(scratch: &Scratch, name: &str) -> (PathBuf, PathBuf) {
+fn place(scratch: &Folder, name: &str) -> (PathBuf, PathBuf) {
     let directory = scratch.path().join(format!("write-{name}"));
     fs::create_dir(&directory).expect("the directory is made");
     let target = directory.join("f.json");
@@ -62,7 +61,7 @@ fn written(files: &Steps, target: &Path) -> Result<(), String> {
 #[test]
 fn the_published_file_is_the_file_that_was_synced() {
     use std::os::unix::fs::MetadataExt;
-    let scratch = Scratch::new("write-identity");
+    let scratch = Folder::new("write-identity");
     let entry = |path: &Path| {
         let found = fs::symlink_metadata(path).expect("the entry stands");
         assert!(found.is_file(), "a regular file stands at the name");
@@ -91,7 +90,7 @@ fn the_published_file_is_the_file_that_was_synced() {
 /// alone at the name.
 #[test]
 fn a_write_puts_the_new_text_whole_at_the_name() {
-    let scratch = Scratch::new("write-states");
+    let scratch = Folder::new("write-states");
     for (name, prepare) in [
         ("absent", None),
         ("present", Some(("f.json", "old"))),
@@ -114,7 +113,7 @@ fn a_write_puts_the_new_text_whole_at_the_name() {
 /// and no partial file is made; a stale partial file beside it stays as it was.
 #[test]
 fn a_link_at_the_name_is_refused_and_left_as_it_stands() {
-    let scratch = Scratch::new("write-link");
+    let scratch = Folder::new("write-link");
     let (directory, target) = place(&scratch, "link");
     fs::write(directory.join("target"), "kept").expect("the target is written");
     symlink(directory.join("target"), &target).expect("the link is made");
@@ -164,7 +163,7 @@ fn a_link_at_the_name_is_refused_and_left_as_it_stands() {
 fn a_write_that_fails_leaves_the_previous_version_and_no_partial_file() {
     // The scratch directory's name holds a single quote, so each error's quoted path stands
     // between double quotes.
-    let scratch = Scratch::new("write's-failures");
+    let scratch = Folder::new("write's-failures");
     let (directory, target) = place(&scratch, "step3");
     fs::write(&target, "old").expect("the file is written");
     fs::create_dir(directory.join("f.json.partial")).expect("the directory is made");
@@ -222,7 +221,7 @@ fn a_write_that_fails_leaves_the_previous_version_and_no_partial_file() {
 /// with the `mkdir`'s error.
 #[test]
 fn a_directory_another_maker_made_first_is_taken() {
-    let scratch = Scratch::new("write-raced");
+    let scratch = Folder::new("write-raced");
     for made in [true, false] {
         let base = scratch.path().join(format!("raced-{made}"));
         fs::create_dir(&base).expect("the directory is made");
@@ -260,7 +259,7 @@ fn a_directory_another_maker_made_first_is_taken() {
 /// failed open names the directory, a failed sync names none.
 #[test]
 fn a_failed_sync_of_the_directory_returns_with_the_new_file_in_place() {
-    let scratch = Scratch::new("write-step8");
+    let scratch = Folder::new("write-step8");
     let (directory, target) = place(&scratch, "step8");
     fs::write(&target, "old").expect("the file is written");
     let files = Steps {
@@ -302,7 +301,7 @@ fn a_failed_sync_of_the_directory_returns_with_the_new_file_in_place() {
 /// it with nothing made.
 #[test]
 fn a_write_makes_each_missing_directory_and_syncs_its_parent() {
-    let scratch = Scratch::new("write-deep");
+    let scratch = Folder::new("write-deep");
     let base = scratch.path();
     let target = base.join("write-deep/a/b/f.json");
     let files = Steps {
@@ -351,7 +350,7 @@ fn a_write_makes_each_missing_directory_and_syncs_its_parent() {
 /// the file is written.
 #[test]
 fn a_failed_sync_of_a_made_directory_s_parent_ends_the_write() {
-    let scratch = Scratch::new("write-made-sync");
+    let scratch = Folder::new("write-made-sync");
     for failing in [true, false] {
         let base = scratch.path().join(format!("made-{failing}"));
         fs::create_dir(&base).expect("the directory is made");
@@ -380,7 +379,7 @@ fn a_failed_sync_of_a_made_directory_s_parent_ends_the_write() {
 /// partial file.
 #[test]
 fn the_write_loop_takes_short_interrupted_failed_and_stalled_writes() {
-    let scratch = Scratch::new("write-loop");
+    let scratch = Folder::new("write-loop");
     let cap = std::iter::repeat_n(Write1::Cap(1), 8).collect();
     for (name, writes, error) in [
         ("short", cap, None),
@@ -420,7 +419,7 @@ fn the_write_loop_takes_short_interrupted_failed_and_stalled_writes() {
 /// durable as the failed sync left it.
 #[test]
 fn a_directory_an_earlier_write_left_gets_no_sync_of_its_parent() {
-    let scratch = Scratch::new("write-left");
+    let scratch = Folder::new("write-left");
     let base = scratch.path().join("base");
     fs::create_dir(&base).expect("the directory is made");
     let target = base.join("sub/f.json");

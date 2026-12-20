@@ -202,6 +202,7 @@ fn a_table_without_reservations_charges_what_its_slots_allocate_at_each_depth() 
 #[test]
 fn a_table_with_reservations_charges_its_slots_and_reservation_slots_together() {
     let arena = arena();
+    super::loss_pairing::unlatched::<Reserving>(&Reserving::default());
     let reservation = CommandTable::<Reserving>::reservation_metadata_bytes(&Reserving::default());
     assert!(reservation > 0, "two reservation slots have metadata");
     for depth in [4u16, 8] {
