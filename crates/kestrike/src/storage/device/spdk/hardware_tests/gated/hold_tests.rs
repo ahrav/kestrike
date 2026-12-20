@@ -2249,7 +2249,8 @@ fn a_second_driver_of_the_tenure_neither_ends_nor_trips_a_landed_write_s_hold() 
 /// fails leaves no park, whichever step it is. Where the mark is not proven durable, no rename is
 /// reached and no trip record is installed. Where a step of the trip record's own publish fails, no
 /// trip record stands and the mark does. Where the mark's removal fails behind a publish that returned,
-/// the trip record stands whole with no park behind it. A hold's line that does not append, here over a
+/// the mark has left its name, and the trip record is withdrawn: no entry stands at its name, and no
+/// reader takes one. A hold's line that does not append, here over a
 /// record that left its name, leaves no line of a hold, no mark and no trip record.
 #[test]
 fn the_trip_record_is_synced_and_installed_ahead_of_the_park_and_no_failed_step_parks() {
@@ -2336,9 +2337,14 @@ fn the_trip_record_is_synced_and_installed_ahead_of_the_park_and_no_failed_step_
                         assert_eq!(entry, None, "{failing:?}: no trip record stands");
                     }
                     _ => {
-                        let whole = std::fs::read_to_string(dir.join(TRIP)).unwrap();
-                        let whole = Trip::parse(&whole);
-                        assert!(whole.is_some(), "{failing:?}: the trip record, whole");
+                        // The cell's removal moved the mark from its name ahead of the step that
+                        // failed, so a trip record left there is one a reader would take.
+                        assert_eq!(stands.1, Ok(false), "{failing:?}: the mark left its name");
+                        let taken = Trip::standing(&dir);
+                        assert_eq!(taken, Ok(None), "{failing:?}: no reader takes a record");
+                        let entry = std::fs::symlink_metadata(dir.join(TRIP));
+                        let gone = entry.map_err(|error| error.kind());
+                        assert_eq!(gone.err(), Some(io::ErrorKind::NotFound), "{failing:?}");
                     }
                 }
             }

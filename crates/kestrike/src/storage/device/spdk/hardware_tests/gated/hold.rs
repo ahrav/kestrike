@@ -967,21 +967,40 @@ fn marked(dir: &Path, of: &Header) -> bool {
 /// `unmarked` takes the mark of a pending publish away from `dir`, behind a publish of the trip record
 /// that returned, and returns whether it is gone, by a removal the directory's sync confirmed. It removes
 /// the entry only where it is the file [`marked`] installed in this process. Where the removal does not
-/// return, the trip record stands whole beside a mark that may stand: the owner does not park, and says
-/// at once, past a deferral of its lines, that both entries must be removed ahead of the next start.
+/// return, the trip record stands whole and the mark may stand at its name or not: the cell's removal
+/// moves the entry from its name ahead of the steps that can fail. The owner does not park, the caller
+/// withdraws the trip record ([`withdrawn`]), and the owner says at once, past a deferral of its lines,
+/// that both entries must be removed ahead of the next start.
 fn unmarked(dir: &Path) -> bool {
     match state::remove_own(dir, PENDING) {
         Ok(()) => true,
         Err(error) => {
             said::written(&format_args!(
                 "cell: {TRIP} is published and {PENDING} did not come away: {:?}; the owner does not \
-                 park, and a reader refuses a trip record beside that entry: remove {TRIP} and \
-                 {PENDING} from the state directory ahead of the next start",
+                 park and withdraws the trip record, which may stand beside no mark: remove {TRIP} \
+                 and {PENDING} from the state directory ahead of the next start",
                 error.kind()
             ));
             false
         }
     }
+}
+
+/// `withdrawn` leaves no trip record in `dir`, where it can, behind a publish of one that returned and
+/// a mark whose removal did not ([`unmarked`]), and tells what each step gave. The mark may have left
+/// its name there, and a trip record beside no mark is one every reader takes as a hold that stands
+/// ([`Trip::confirmed`]), which this one, with no park behind it, is not. The entry is cut to no byte
+/// in place and its name is then removed, as behind a publish that failed ([`unpublished`]): an entry
+/// that was cut and not removed is no trip record. Both steps are best effort. Where both failed, the
+/// whole record may stand, beside the mark or beside none, and what holds it out is the line
+/// [`unmarked`] wrote.
+fn withdrawn(dir: &Path) {
+    let cut = cut(dir, TRIP).map_err(|error| error.kind());
+    let removed = state::remove(dir, TRIP).map_err(|error| error.kind());
+    told(format_args!(
+        "{TRIP} is withdrawn behind a mark that did not come away: the cut of the entry at the \
+         record's name gave {cut:?} and the removal of the name {removed:?}"
+    ));
 }
 
 /// `unpublished` leaves no trip record behind a publish of one that failed with `error`, where it can,
@@ -1695,6 +1714,8 @@ impl<D: Disk> HoldAt<D> {
     /// record is renamed into place only behind a durable mark, and a reader takes one only beside no
     /// mark ([`Trip::confirmed`]), so a record that a failed publish left, or one that stands where the
     /// owner ended between the rename and the publish's return, is taken by no start, reading or check.
+    /// Where the mark's removal does not return, the mark may have left its name: the trip record is
+    /// withdrawn ([`withdrawn`]), and the owner does not park.
     /// The record is latched from the hold's line on, so no later
     /// command reaches the inner driver and no write's completion is handed on, whatever the trip record's
     /// publish gives and also behind a park that returns. A trip record that does not publish leaves a
@@ -1729,6 +1750,7 @@ impl<D: Disk> HoldAt<D> {
                 return;
             }
             if !unmarked(&hold.dir) {
+                withdrawn(&hold.dir);
                 return;
             }
             writes.parked = true;
