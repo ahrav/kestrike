@@ -205,17 +205,19 @@ fn stutters(line: &str) -> bool {
 enum Ending<'l> {
     Last,
     Stuttering,
-    Back(&'l str),
+    Back { from: Integer, to: &'l str },
 }
 
 struct Trace<'l> {
     states: BTreeMap<Integer, &'l str>,
     ending: Ending<'l>,
+    rising: bool,
 }
 
 fn blocks<'l>(log: &'l str, name: &str, invariant: bool) -> Result<Trace<'l>, Refused> {
     let headers: Vec<_> = HEADER.captures_iter(log).collect();
     let mut states = BTreeMap::new();
+    let mut printed = BTreeMap::new();
     let mut ending = Ending::Last;
     for (at, header) in headers.iter().enumerate() {
         let next = headers.get(at + 1);
@@ -250,17 +252,26 @@ fn blocks<'l>(log: &'l str, name: &str, invariant: bool) -> Result<Trace<'l>, Re
         if held.trim().is_empty() {
             refuse! { Mismatch, name, "the trace's state {} holds no state under its header", &header[1] }
         }
-        states.insert(number(&header[1])?, text);
+        let state = number(&header[1])?;
+        states.insert(state.clone(), text);
+        printed.insert(state.clone(), at);
         let back = if next.is_none() {
             BACK.captures_at(log, end)
         } else {
             None
         };
         if let Some(back) = back.filter(|back| back.get_match().start() == end) {
-            ending = Ending::Back(first(back));
+            let to = first(back);
+            ending = Ending::Back { from: state, to };
         }
     }
-    Ok(Trace { states, ending })
+    let kept = printed.values();
+    let rising = kept.clone().zip(kept.skip(1)).all(|(low, high)| low < high);
+    Ok(Trace {
+        states,
+        ending,
+        rising,
+    })
 }
 
 fn state_end(log: &str, start: usize, limit: usize) -> usize {
@@ -356,12 +367,15 @@ fn listed(names: &BTreeSet<&str>) -> String {
 fn lasso(log: &str, trace: &Trace<'_>) -> Result<Value, Refused> {
     let one = BACK.find_iter(log).count() == 1;
     let states = &trace.states;
-    let (Ending::Back(back), true, Some(end)) = (&trace.ending, one, states.keys().next_back())
+    let end = states.keys().next_back();
+    let (Ending::Back { from, to }, true, Some(end)) = (&trace.ending, one && trace.rising, end)
     else {
-        let refused = "the counterexample is not one lasso";
-        return Err(Refused::Mismatch(refused.into()));
+        return Err(Refused::Mismatch(NO_LASSO.into()));
     };
-    let start = number(back)?;
+    if from != end {
+        return Err(Refused::Mismatch(NO_LASSO.into()));
+    }
+    let start = number(to)?;
     let cycle = events(states, start.clone(), |at| at <= end)?;
     let mut reached = events(states, Integer::from(1u64), |at| at < &start)?;
     let mismatch = peers(&cycle, &MISMATCH);
@@ -572,6 +586,7 @@ fn simulated(name: &str, log: &str, passed: bool, session: &SessionModel) -> Fac
 const INVARIANT: &str = "Error: Invariant q_inv is violated.";
 const TEMPORAL: &str = "Error: Temporal property q_temporalProps was violated.";
 const RECIPE_END: &str = ", which end at its recipe's last action";
+const NO_LASSO: &str = "the counterexample is not one lasso";
 
 fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts {
     let f = case.fields();

@@ -1610,3 +1610,39 @@ fn every_state_s_text_ends_at_the_first_report_line_below_its_header() {
         Err(Refused::Mismatch(refused.into()))
     );
 }
+
+#[test]
+fn a_lasso_s_back_edge_follows_the_largest_state_of_a_trace_printed_in_rising_order() {
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let log = text(get(row, "log"));
+    let (first, rest) = log.split_once("State 2: ").unwrap();
+    let (second, rest) = rest.split_once("State 3: ").unwrap();
+    let (third, tail) = rest.split_once(BACK_EDGE).unwrap();
+    let printed = |blocks: &[(u64, &str)]| {
+        let block = |&(state, block): &(u64, &str)| match state {
+            1 => block.to_owned(),
+            _ => format!("State {state}: {block}"),
+        };
+        let blocks: String = blocks.iter().map(block).collect();
+        format!("{blocks}{BACK_EDGE}{tail}")
+    };
+    let lasso = |log: &str| rejudged(row, log).map(|facts| facts.get("lasso").cloned());
+    let looped = [2u64, 3].map(|state| Value::Integer(Integer::from(state)));
+    let own = printed(&[(1, first), (2, second), (3, third)]);
+    assert_eq!(own, log);
+    assert_eq!(lasso(&own), Ok(Some(Value::Array(looped.into()))));
+    let longer = [2u64, 4].map(|state| Value::Integer(Integer::from(state)));
+    let fourth = printed(&[(1, first), (2, second), (3, third), (4, third)]);
+    assert_eq!(lasso(&fourth), Ok(Some(Value::Array(longer.into()))));
+    for exchanged in [
+        printed(&[(1, first), (3, third), (2, second)]),
+        printed(&[(2, second), (1, first), (3, third)]),
+        printed(&[(1, first), (3, third), (2, second), (4, third)]),
+    ] {
+        assert_eq!(
+            lasso(&exchanged),
+            Err(Refused::Mismatch(NO_LASSO.into())),
+            "{exchanged}"
+        );
+    }
+}
