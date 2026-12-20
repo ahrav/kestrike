@@ -1416,3 +1416,81 @@ fn tlc_s_trace_path_line_names_no_counts_and_no_depth_of_the_search() {
         assert_eq!(facts.get("trace"), Some(&count(2)), "{directory}");
     }
 }
+
+#[test]
+fn a_last_summary_or_depth_line_with_other_blanks_between_its_words_is_refused() {
+    let session = recorded_session();
+    let zero = Value::Integer(Integer::from(0u64));
+    let deep = Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        depth: Some(Depth::from(Integer::from(17u64))),
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    let whole = "8 states generated, 7 distinct states found, 0 states left on queue.\n";
+    let depth = "The depth of the complete state graph search is 17.\n";
+    let judged = |last: &str| {
+        let log = format!(
+            "[ok] No violation found\nModel checking completed. No error has been found.\n{whole}{depth}{last}"
+        );
+        judge(&DISPATCH, &deep, &log, &zero, &session)
+    };
+    let seventeen = Value::Integer(Integer::from(17u64));
+    let rest = "states generated, 7 distinct states found, 0 states left on queue.";
+    for unread in [
+        String::new(),
+        format!("note:\t9 {rest}\n"),
+        format!("Progress: 9 {rest}\n"),
+        format!("Progress(2): 9 {rest}\n"),
+        format!("wrote /x/9 {rest}\n"),
+        format!("Trace exploration spec path: /x/9 {rest}\n"),
+    ] {
+        let facts = judged(&unread).unwrap_or_else(|refused| panic!("{unread}: {refused:?}"));
+        assert_eq!(facts.get("depth"), Some(&seventeen), "{unread}");
+    }
+    for (last, shown) in [
+        (format!("9\t{rest}"), format!(r"9\t{rest}")),
+        (format!("9  {rest}"), format!("9  {rest}")),
+        (format!("9 \t {rest}"), format!(r"9 \t {rest}")),
+        (format!("\t{rest}"), format!(r"\t{rest}")),
+        (format!("  9 {rest}"), format!("  9 {rest}")),
+    ] {
+        let refused = format!(
+            "stray: the log's last state-count summary is '{shown}', not one of the form '<count> \
+             states generated, <count> distinct states found, <count> states left on queue'"
+        );
+        assert_eq!(
+            judged(&format!("{last}\n")),
+            Err(Refused::Mismatch(refused)),
+            "{last}"
+        );
+    }
+    let undeclared = Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        ..CaseFields::new("stray")
+    })
+    .unwrap();
+    for (line, shown) in [
+        (
+            "The depth of the complete state graph search\tis 17.",
+            r"The depth of the complete state graph search\tis 17.",
+        ),
+        (
+            "The depth  of the complete state graph search is 17.",
+            "The depth  of the complete state graph search is 17.",
+        ),
+    ] {
+        let log = format!(
+            "[ok] No violation found\nModel checking completed. No error has been found.\n{whole}{line}\n"
+        );
+        let refused = format!(
+            "stray: the log's depth line is '{shown}', not one of the form 'The depth of the \
+             complete state graph search is <depth>'"
+        );
+        assert_eq!(
+            judge(&DISPATCH, &undeclared, &log, &zero, &session),
+            Err(Refused::Mismatch(refused)),
+            "{line}"
+        );
+    }
+}

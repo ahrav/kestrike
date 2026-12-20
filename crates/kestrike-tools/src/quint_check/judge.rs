@@ -136,9 +136,9 @@ patterns! {
     LENGTHS = r"Trace length statistics: max=(\d+), min=(\d+), average=([\d.]+)";
     WITNESSED = r"(?m)^(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored";
     STATES = r"(?m)^(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?$";
-    SUMMARY = r"(?m)^[ \t]*[^\s]* states generated";
+    SUMMARY = r"(?m)^[ \t]*[^\s]*[ \t]+states generated";
     DEPTH = r"\A\nThe depth of the complete state graph search is (\d+)\.?(?:\n|\z)";
-    SEARCHED = r"\A\n[ \t]*The depth of the complete state graph search is\b";
+    SEARCHED = r"\A\n[ \t]*The[ \t]+depth[ \t]+of[ \t]+the[ \t]+complete[ \t]+state[ \t]+graph[ \t]+search[ \t]+is\b";
     TRAILER = r"(?m)^(?:Back to state \d|Error:|Finished (?:in|checking) |\d+ states generated, \d+ distinct states found, \d+ states left on queue\.?$)";
     LABEL = r"(?m)^State ([^\s:]+): ";
     HEADING = r"(?m)^[ \t]*State[ \t]+(?:[^\s:]+[ \t]*:.?|:(?:[ \t]|$)|\d+(?:[^\n:]|$))";
@@ -272,7 +272,7 @@ fn last_end(log: &str, start: usize) -> usize {
 
 /// `summary` returns the counts of the search's state-count summary. The summary is the last line of `log`
 /// that opens as one: spaces or tabs or none, characters other than white space or none, and
-/// ` states generated`. Its counts read where the whole line is `<count> states generated, <count>
+/// one or more spaces or tabs before `states generated`. `summary` accepts counts only if the whole line matches `<count> states generated, <count>
 /// distinct states found, <count> states left on queue`, with or without a final period. A line that
 /// holds those words behind other words, as `note: 9 states generated` does, opens as no summary: it
 /// names no counts, and the line behind it names no depth. `summary` returns `Ok(None)` where no line
