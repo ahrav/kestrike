@@ -1805,6 +1805,7 @@
             "failover::zone_loop::tests::reclaim::a_kept_listing_is_dropped_when_its_shard_reads_another_volume_or_leaves_the_directory",
             "failover::zone_loop::tests::reclaim::a_listed_unenrolled_attach_is_ended_after_the_stuck_bound_from_a_new_loops_first_survey",
             "failover::zone_loop::tests::reclaim::a_listing_with_an_unreadable_identifier_is_kept_for_no_release",
+            "failover::zone_loop::tests::reclaim::an_unreadable_identifier_between_the_two_clean_listings_restarts_the_release_pair",
             "failover::zone_loop::tests::reclaim::a_lost_named_standby_is_replaced_at_the_pair_cap_floor_of_three",
             "failover::zone_loop::tests::reclaim::a_lost_slot_host_whose_pair_key_refuses_its_end_keeps_its_attach_and_is_replaced",
             "failover::zone_loop::tests::reclaim::a_named_standby_attached_under_an_entry_bound_to_another_instance_or_none_returns_its_inflight_unit",

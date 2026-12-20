@@ -2478,6 +2478,41 @@ fn a_listing_with_an_unreadable_identifier_is_kept_for_no_release() {
     cell.clean();
 }
 
+/// A malformed instance ID in a survey row or in the release step's own listing, and an empty one in a survey row,
+/// drop the kept listing. The release then requires two new clean listings at least `detach_settle_us` apart.
+#[test]
+fn an_unreadable_identifier_between_the_two_clean_listings_restarts_the_release_pair() {
+    let settle = config_of(6).detach_settle_us;
+    let row = |entry: &'static str| {
+        move |cell: &mut Cell| {
+            let mut rows = cell.fixture.world.volumes.iter_mut();
+            let row = rows.find(|row| row.volume == volume(1)).unwrap();
+            row.attachments.push(entry.to_owned());
+        }
+    };
+    let (malformed, empty) = (row("i-0BAD"), row(""));
+    let own = |cell: &mut Cell| {
+        let mut ids = cell.listed(1);
+        ids.push("i-0BAD".to_owned());
+        let scripted = std::iter::repeat_n(ids, 8).collect();
+        cell.fixture
+            .world
+            .faults
+            .listings
+            .insert(volume(1), scripted);
+    };
+    let cases: [(&str, &dyn Fn(&mut Cell)); 3] =
+        [("malformed", &malformed), ("empty", &empty), ("own", &own)];
+    for (name, unread) in cases {
+        let (cell, answered, released) = released_behind(unread);
+        assert!(
+            released >= answered + 10 * S + settle,
+            "{name}: released {released}, the unread answer at {answered}"
+        );
+        cell.clean();
+    }
+}
+
 #[test]
 fn a_fresh_listing_with_an_unreadable_identifier_and_no_instance_makes_no_detach() {
     let mut cell = Cell::new(6, 1);

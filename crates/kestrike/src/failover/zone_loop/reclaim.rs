@@ -226,10 +226,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.forget_seen(seen);
     }
 
-    /// For the same volume, an entry of `seen` that names a `clean` entry's instance clears that entry, and any
-    /// entry, readable or unreadable, clears `fencing.kept`. `seen` holds a survey's attachment entries by volume:
-    /// of its whole listing (`Self::forget_sighted`), or of the rows a volume source read before it refused the
-    /// listing (`VolumeSource::sighted`), whose sightings stand whatever the listing's completeness.
+    /// Within a volume, a matching attachment ID invalidates the corresponding `clean` entry, and an attachment ID
+    /// that `InstanceId::new` rejects invalidates every `clean` entry for that volume. Any attachment ID of a fence's
+    /// volume clears `fencing.kept`. `seen` comes from the survey's whole listing (`Self::forget_sighted`) or from the
+    /// rows read before a refused listing (`VolumeSource::sighted`).
     pub(super) fn forget_seen<'a>(
         &mut self,
         seen: impl Iterator<Item = (VolumeId, &'a [String])> + Clone,
@@ -237,7 +237,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let of = |volume: VolumeId| (seen.clone()).filter(move |(at, _)| *at == volume);
         self.clean.retain(|(volume, _), kept| {
             let instance = kept.instance.as_str();
-            !of(*volume).any(|(_, ids)| ids.iter().any(|id| id == instance))
+            let shown = |id: &String| id == instance || InstanceId::new(id).is_none();
+            !of(*volume).any(|(_, ids)| ids.iter().any(shown))
         });
         for fencing in self.fences.values_mut() {
             if of(fencing.witness.volume()).any(|(_, ids)| !ids.is_empty()) {
@@ -270,7 +271,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         ids: &[String],
     ) {
         self.clean.retain(|(held, _), kept| {
-            *held != volume || ids.iter().all(|id| id != kept.instance.as_str())
+            let shown = |id: &String| id == kept.instance.as_str() || InstanceId::new(id).is_none();
+            *held != volume || !ids.iter().any(shown)
         });
         if !ids.is_empty() {
             let fenced = self.fences.values_mut();
