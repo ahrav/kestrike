@@ -424,7 +424,7 @@ fn an_attached_nvme_or_hdd_hands_the_volume_the_block_write_verdict_of_its_recor
 #[test]
 fn an_attached_nvme_or_hdd_hands_the_volume_the_kept_read_share_of_its_recorded_kind() {
     for (row, kind) in LOCAL {
-        let bdf = format!("0000:5d:1c.{row}");
+        let bdf = format!("0000:5d:14.{row}");
         let setup = recorded_attach(row, Live::Recorded, &bdf);
         let _assumed = assume_supplies(kind);
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
