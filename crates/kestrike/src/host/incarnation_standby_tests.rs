@@ -1247,6 +1247,135 @@ impl Drop for Unwinding {
     }
 }
 
+/// What a case of the unused serving clock reads of one incarnation: its exit, its open, the calls of the
+/// caller's closures, the stop's result and what the stop was handed.
+type ClockEnd = (
+    Exit,
+    Opening,
+    Vec<&'static str>,
+    Stopped<(), ()>,
+    Option<Handed>,
+);
+
+/// Two incarnations of C over a world of `world` each, nominated at the first view period, whose takeover ends
+/// behind its acknowledged write with no tenure: one under a serving clock whose drop unwinds and one under a
+/// clock that drops in quiet. With `geometry` the connect plants a driver whose geometry unwinds inside the
+/// fencer's ready step. No authority takes the clock of such an end, and the arm drops it inside an unwind
+/// boundary behind the end that holds what the fencer released. So no unwind leaves the driver, and the drop
+/// that unwinds changes the exit alone, to `Rerun(Unwound)`: the refused open keeps its cause, and the
+/// caller's stop runs once with the same custody. Returns the end under the quiet clock.
+fn ends_with_an_unused_clock(world: impl Fn() -> World, geometry: bool) -> ClockEnd {
+    let [sour, quiet] = [true, false].map(|sours| {
+        let (world, link) = (world(), Link::default());
+        let witness = witness_of(&world.store);
+        let mut deliver = || {
+            let _ = link.inbox.deliver(Inbound::Nominate(witness));
+        };
+        let _cleared = Unwinding;
+        let clock: Box<dyn ServingClock> = match sours {
+            true => Box::new(SourClock),
+            false => Box::new(ZeroClock),
+        };
+        let drive = Drive {
+            clock,
+            connecting: Box::new(move || GEOMETRY_UNWINDS.set(geometry)),
+            ..nominated(&mut deliver)
+        };
+        let run = std::panic::AssertUnwindSafe(|| incarnation(&world, &link, drive));
+        let ran = std::panic::catch_unwind(run).expect("no unwind leaves through incarnate");
+        GEOMETRY_UNWINDS.set(false);
+        let ending = ran.ending.expect("the takeover ended the incarnation");
+        assert_eq!(ran.opened, Some(ending.open.clone()), "{sours}");
+        assert_eq!(
+            shard_now(&world.store).owner,
+            c_host(),
+            "{sours}: the takeover's write stands"
+        );
+        let end: ClockEnd = (
+            ending.exit,
+            ending.open,
+            ran.events,
+            ending.stopped,
+            ran.custody,
+        );
+        end
+    });
+    assert_eq!(
+        sour.0,
+        Exit::Rerun(Rerun::Unwound),
+        "the drop that unwound is the exit"
+    );
+    assert_eq!(sour.1, quiet.1, "the refused open keeps its cause");
+    let stops = sour.2.iter().filter(|event| **event == "stop").count();
+    assert_eq!(stops, 1, "the stop ran once: {:?}", sour.2);
+    assert_eq!(
+        (&sour.2, sour.3, sour.4),
+        (&quiet.2, quiet.3, quiet.4),
+        "the stop and the custody of the quiet drop"
+    );
+    quiet
+}
+
+/// Beside a first Report that is accepted and never completes, the fencer's table goes to the caller's stop
+/// once where the unused serving clock unwinds as it drops, as it does where the clock drops in quiet.
+#[test]
+fn an_unused_clock_whose_drop_unwinds_beside_a_withheld_report_leaves_the_table_for_the_stop() {
+    let withheld = || {
+        let world = World::standby();
+        world.registry.borrow_mut().budget = Some(0);
+        world
+    };
+    let (exit, open, events, stopped, custody) = ends_with_an_unused_clock(withheld, false);
+    let check = crate::failover::takeover::Check::FirstReport(restart::Failed(None));
+    assert_eq!(exit, Exit::Rerun(Rerun::Takeover));
+    assert_eq!(open, Opening::Refused(Cause::Takeover(check)));
+    assert_eq!(events, ["park", "told", "stop"]);
+    assert_eq!(
+        (stopped, custody),
+        (Stopped::Custody(Err(())), Some(Handed::Table)),
+        "the harness's stop refuses a table"
+    );
+}
+
+/// Beside a driver whose geometry unwinds inside the fencer's ready step, the driver the fencer released goes
+/// to the caller's stop once where the unused serving clock unwinds as it drops, as it does where the clock
+/// drops in quiet.
+#[test]
+fn an_unused_clock_whose_drop_unwinds_beside_a_ready_step_that_unwound_leaves_the_driver_for_the_stop()
+ {
+    let (exit, open, _, stopped, custody) = ends_with_an_unused_clock(World::standby, true);
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    assert_eq!(open, Opening::Refused(Cause::Exit(unwound.clone())));
+    assert_eq!(exit, unwound);
+    assert_eq!(
+        (stopped, custody),
+        (Stopped::Custody(Ok(())), Some(Handed::Driver))
+    );
+}
+
+/// Beside a takeover that the holder check refused behind its acknowledged write, the driver the fencer
+/// released goes to the caller's stop once where the unused serving clock unwinds as it drops, as it does where
+/// the clock drops in quiet.
+#[test]
+fn an_unused_clock_whose_drop_unwinds_beside_a_refused_holder_leaves_the_driver_for_the_stop() {
+    let unheld = || {
+        let nobody = vec![registrant(own(), 1, false), registrant(c_pair(), 2, false)];
+        World {
+            registry: shared_table(nobody),
+            ..World::standby()
+        }
+    };
+    let (exit, open, events, stopped, custody) = ends_with_an_unused_clock(unheld, false);
+    let unresolved = crate::failover::takeover::Check::Holder(HolderRefusal::Unresolved);
+    assert_eq!(exit, Exit::Rerun(Rerun::Takeover));
+    assert_eq!(open, Opening::Refused(Cause::Takeover(unresolved)));
+    assert_eq!(events, ["park", "told", "stop"]);
+    assert_eq!(
+        (stopped, custody),
+        (Stopped::Custody(Ok(())), Some(Handed::Driver))
+    );
+}
+
 /// A driver whose geometry unwinds inside the fencer's ready step, behind the connect that attached it, stays
 /// the fencer's: the step reads the driver through a borrow for all that the table's build needs of it, so the
 /// unwind leaves the state with the driver in it. The sequence ends `Rerun(Unwound)`, the fencer releases the
