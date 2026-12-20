@@ -4,18 +4,32 @@
   "blob": "afe2dd30bec6d7e35e05b71e070a6e8145b364c5",
   "python": "3.9.25",
   "command": "python3 -I -B record-writer.py CHECKOUT",
-  "again": {
-   "commit": "9febb7aa2ecd9e00231b0082aac2084d9712fc8c",
-   "paths": [
-    "quint/standbys.qnt",
-    "crates/kestrike/src/failover/standbys_replay_fixtures"
-   ],
-   "blobs": {
-    "quint/standbys.qnt": "afcb412e26ca04a8aad86b0e643da45ff9ff9b35"
+  "again": [
+   {
+    "commit": "9febb7aa2ecd9e00231b0082aac2084d9712fc8c",
+    "paths": [
+     "quint/standbys.qnt",
+     "crates/kestrike/src/failover/standbys_replay_fixtures"
+    ],
+    "blobs": {
+     "quint/standbys.qnt": "afcb412e26ca04a8aad86b0e643da45ff9ff9b35"
+    },
+    "rows": "the model blob of blobs, the SHA-256 and the blob of each of the 97 traces and each replay input's model digest",
+    "command": "bash scripts/tool.sh standbys_fixtures --quint <quint> --output crates/kestrike/src/failover/standbys_replay_fixtures over the model of commit writes each trace, which differs from the trace the recorder wrote in its model digest alone; each digest and blob is that of the file commit holds, taken by the tree's tools and by no frozen recorder"
    },
-   "rows": "the model blob of blobs, the SHA-256 and the blob of each of the 97 traces and each replay input's model digest",
-   "command": "bash scripts/tool.sh standbys_fixtures --quint <quint> --output crates/kestrike/src/failover/standbys_replay_fixtures over the model of commit writes each trace, which differs from the trace the recorder wrote in its model digest alone; each digest and blob is that of the file commit holds, taken by the tree's tools and by no frozen recorder"
-  },
+   {
+    "commit": "290b2970e0e8ec6589805a28d689d907f70d0df5",
+    "paths": [
+     "crates/kestrike-tools/src/quint_check/standbys/fixtures.rs",
+     "crates/kestrike/src/failover/standbys_replay_fixtures"
+    ],
+    "blobs": {
+     "quint/standbys.qnt": "afcb412e26ca04a8aad86b0e643da45ff9ff9b35"
+    },
+    "rows": "the rows of the sixteen write-back traces among the traces, each with its metadata, the SHA-256 of its trace and of its case module and its Quint arguments",
+    "command": "bash scripts/tool.sh standbys_fixtures --quint <quint> --output <scratch> over commit with the sixteen write-back recipes that the standbys declaration of crates/kestrike-tools/src/quint_check/standbys/fixtures.rs adds, at their place ahead of the seeded runs, and the sixteen traces that the tree's standbys_fixtures writer wrote for them, as the commit that holds this document holds both; the 97 traces it writes beside them equal commit's byte for byte, and their rows stay as recorded"
+   }
+  ],
   "blobs": {
    "quint/standbys_check.py": "d2058c622258a25b280daa90a234e10b947a906a",
    "quint/standbys_fixtures.py": "afe2dd30bec6d7e35e05b71e070a6e8145b364c5",
@@ -3756,6 +3770,1020 @@
     "1",
     "--max-steps",
     "11",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_recordBackUnknownCommitted",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 8,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"commit\")"
+    ]
+   },
+   "96f7c6b2a852feaaa1c3656e49725800e8b2ce5ebd8abf3750ec8f15034316d6",
+   "95e056938566dd87f1e34a5a134daf152fad5edf29a85dadfb8b68e4200ce3d8",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "8",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_recordBackUnknownLost",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 8,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"lost\")"
+    ]
+   },
+   "5f9fac6d0a434eba406680e2b19a01cf3aa4451fa0d5bde8f844db3d6ff9061d",
+   "67831495dc42d136d709b3fdcf4543674916240dacd7270ff2c8a6e2f572f45e",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "8",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_recordBackHeldDelivered",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 9,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"hold\")",
+     "deliver"
+    ]
+   },
+   "0327993d314e0b236c5017bd9d50763998a7d9d6ce534225f27496806b3acc5f",
+   "4446273ad6b0b617963f245022bc4a82abb42dc078cd8feefee47eaceb6b8b49",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "9",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_recordBackHeldRefused",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 10,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"hold\")",
+     "bump(1)",
+     "deliver"
+    ]
+   },
+   "518717eafa2eedaa2a1401ed8c5ddcdde37a4e4f0e3f051c125accf69876dc45",
+   "8b53fba6ef599b6126ad3b2a0c21893d417e9a5a734df293b998b0f9938e3a52",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "10",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_recordBackRefusedAfterBump",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 9,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "bump(1)",
+     "request(0)"
+    ]
+   },
+   "afcf72e4f046819e16ca00ced7af36eb11a0b337a4dc69c1bcc2d0803323f1ee",
+   "71f4f40c22f9c3eeafd8782a13462fc8a6d5dad51bbf53ee4f4130a5ad3461f1",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "9",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_recordRetryBackUnknownCommitted",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 11,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"lost\")",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "unknown(0, \"commit\")"
+    ]
+   },
+   "acff8bd34e8b9a2b6d51d2d5b34fdf555496cf17dd08494e9f0e097ef2a479af",
+   "dd9451c58a8bbb056b4d822761336d625fcb5b37018e6ee0da07bf6ce976c6dd",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "11",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_recordRetryBackHeldDelivered",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 12,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"lost\")",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "unknown(0, \"hold\")",
+     "deliver"
+    ]
+   },
+   "8bb103be8e0862a5dd93c0a3df920fa0fdd26d3db823171c259869b25d043dba",
+   "4a848ccbeda8ec3378285ce60639f912923e8475c931419d322be82318d81f62",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "12",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_recordRetryBackRefusedAfterBump",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 12,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"lost\")",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "bump(1)",
+     "request(0)"
+    ]
+   },
+   "1bfdf1d9b639a6172095f76d2676609dbf86fc136c533e54790e9e9a9f992016",
+   "cd6764f2ff6238072e5c7af7edbc894dbc2a118354fbff41d89603a0bf752a89",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "12",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_enrollBackUnknownCommitted",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 13,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "attachEnds(1, 3, true)",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"commit\")"
+    ]
+   },
+   "246d07780af0a38356c1572e483ccfac2331ec094312bdfc3c0b1ba46ac0a19b",
+   "72f788c1bc3d7a9dd1ba00a2a62f936f04cce714996caf8590019b1d60a685cf",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "13",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_enrollBackUnknownLost",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 13,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "attachEnds(1, 3, true)",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"lost\")"
+    ]
+   },
+   "6b08289509c143d942ce76a90e2c0a5959fe378ceeab0b35e2ef5b37601a4341",
+   "8565d93d82e2494642c011a57427aac4b1512b7ab4b01395b5d88f8daf2436da",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "13",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_enrollBackHeldDelivered",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 14,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "attachEnds(1, 3, true)",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"hold\")",
+     "deliver"
+    ]
+   },
+   "a5798117e22c112b970212873dcf4498645873a95fa1250845b364b1df7f8475",
+   "460cd6446fb7529ef9fe505c3c7dfe0bb2b13b158920f0242f39e2ff294d4e10",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "14",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_enrollBackHeldRefused",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 15,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "attachEnds(1, 3, true)",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"hold\")",
+     "bump(1)",
+     "deliver"
+    ]
+   },
+   "7f3e9145c9d814afb95fc34d91b35e53abda36df925b8e9e51e2f72ba473eaec",
+   "41174e6e62e15879967f5aa58e57abc9369e4aa63e72d1c6172164637effe445",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "15",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_enrollBackRefusedAfterBump",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 14,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "attachEnds(1, 3, true)",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "bump(1)",
+     "request(0)"
+    ]
+   },
+   "3aacbd9ffc5c259cb8026bf513ab3d3e4e25983907eb229e9259d1d9b9f8cb6c",
+   "fb1a751c1d044d1a899c7c9aed197e82222a8363c98f148fa89aa121f2d1db7c",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "14",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_enrollRetryBackUnknownCommitted",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 16,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "attachEnds(1, 3, true)",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"lost\")",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "unknown(0, \"commit\")"
+    ]
+   },
+   "e5ca8fe728937f8e13e219946ea2913fcdfaef057ec38bb36d282c8edb0225fe",
+   "9499051ccb21628ca998891621da1533ea299a5e4c9a000f9d5a6612cb553e98",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "16",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_enrollRetryBackHeldDelivered",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 17,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "attachEnds(1, 3, true)",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"lost\")",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "unknown(0, \"hold\")",
+     "deliver"
+    ]
+   },
+   "ba1aa11b421ccbce51580329a615202989a96deb8b063e4c8050eb8c282f470f",
+   "02e3c60480989f3891909ccd5b32355189b1ce9ada16bc581ec088fa905e4027",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "17",
+    "--n-traces",
+    "1",
+    "--out-itf",
+    "quint.itf.json"
+   ]
+  ],
+  [
+   "replay_enrollRetryBackRefusedAfterBump",
+   "standbys.qnt",
+   {
+    "settings": {
+     "CAP": "2",
+     "STANDBY": "Map(1 -> 0, 2 -> 0)",
+     "PAIRED": "Map(1 -> Set(1), 2 -> Set(2))",
+     "ATTACH": "3",
+     "USED": "Map(1 -> 0, 2 -> 0, 3 -> 0)",
+     "ROLES": "2",
+     "LOSSES": "0",
+     "SUSPECTS": "0",
+     "OCCUPY": "0",
+     "GMAX": "1"
+    },
+    "limits": {
+     "cap": 2,
+     "attach": 3
+    },
+    "seed": "0x5af0",
+    "steps": 17,
+    "recipe": [
+     "begin(0, \"reserve\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "begin(0, \"record\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "request(0)",
+     "attachEnds(1, 3, true)",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "request(0)",
+     "unknown(0, \"lost\")",
+     "begin(0, \"enroll\", 1, 3)",
+     "request(0)",
+     "bump(1)",
+     "request(0)"
+    ]
+   },
+   "afb3f6b31c4927aed3709aad7679a56534e85f0e0499564ee0710f69f2d9a6d0",
+   "de8bfae473172400f90a300e8b9cbc2c274c23c5e961a4571485ba8f09efdd6c",
+   [
+    "run",
+    "case.qnt",
+    "--main",
+    "standbysCase",
+    "--step",
+    "recipe",
+    "--backend",
+    "typescript",
+    "--mbt",
+    "--invariant",
+    "safety",
+    "--seed",
+    "0x5af0",
+    "--max-samples",
+    "1",
+    "--max-steps",
+    "17",
     "--n-traces",
     "1",
     "--out-itf",
