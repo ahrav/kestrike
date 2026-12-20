@@ -7,9 +7,11 @@
 //! of this binary is an owner.
 //!
 //! Under the lab cfg the test build of this target holds the lab cases (`lab_tests`), which construct both gates
-//! from the qualification of a verified assignment, and the binary answers the two words of its lab module
-//! (`lab`), `init` and `reset`, which construct no gate, serve no volume and open no device. It refuses every
-//! other invocation with the same line and status.
+//! from the qualification of a verified assignment, and the binary answers three words. `init` and `reset`, the
+//! two words of its lab module (`lab`), construct no gate, serve no volume and open no device. `run`, the word
+//! of its module `run`, runs one incarnation of an owner: it constructs both gates from the qualification of the
+//! state directory's verified assignment and serves the volume of its mappings. The binary refuses every other
+//! invocation with the same line and status.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -18,13 +20,15 @@ use std::process::ExitCode;
 mod lab;
 #[cfg(all(test, kestrike_lab))]
 mod lab_tests;
+#[cfg(kestrike_lab)]
+mod run;
 
 /// The one line a refusing build prints.
 const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host gate, so it serves no volume and opens no device, table or store";
 
 fn main() -> ExitCode {
     #[cfg(kestrike_lab)]
-    if let Some(status) = lab::invoked() {
+    if let Some(status) = lab::invoked().or_else(run::invoked) {
         return status;
     }
     let _ = writeln!(std::io::stderr().lock(), "{REFUSAL}");
