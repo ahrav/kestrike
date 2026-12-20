@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - [`DataHash::digest`] reads a body's two slices as one stream zero-padded to whole 16-byte blocks and returns the stream's POLYVAL under the hash's key, the same value on every CPU, and allocates nothing.
-//! - On x86_64 with `avx512f`, `avx512bw`, `avx512vbmi2` and `vpclmulqdq`, a hash keeps its key's powers H^1 to H^32 under POLYVAL's product and absorbs the stream in one pass, 32 blocks per step, reading each 64-byte register of the stream from the slice that holds it and assembling a register that straddles the slices from both: the accumulator joins the step's first block, each block takes the carry-less product with the power equal to its distance from the step's end, the products sum unreduced in the four 128-bit lanes of AVX-512 registers, and one reduction per step, a multiplication by x^-128 modulo x^128 + x^127 + x^126 + x^121 + 1, runs on all four lanes' sums before they add to the next accumulator. Each block's product is Karatsuba's three 64-bit carry-less products, of the low halves, the high halves and the halves' sums; registers go two at a time with both registers' halves' sums packed into one register, so a pair of registers takes six multiplications, and an odd last register of the last step takes its three alone. The stream's last step of n blocks, n from 1 to 32 with the last block partial when its bytes end inside one, takes the powers H^n to H^1, and its masked loads read no byte past either slice or the powers. On aarch64 with `neon`, `aes` and `sha3`, whose carry-less multiply is `pmull` and whose `eor3` adds three registers, a hash keeps the powers H^1 to H^64 two to a table entry, as the three vectors a pair of blocks multiplies by: the two powers' low halves, their high halves and each power's halves summed. It absorbs each run of the stream in steps of at most 64 blocks in 128-bit registers: each block's product is Karatsuba's three 64-bit carry-less products, so a pair of blocks takes six and a block that goes alone takes three, the products sum unreduced, and one reduction per step, two carry-less multiplies by x^63 + x^62 + x^57, yields the next accumulator. A step of n blocks, n from 1 to 64, takes the powers H^n to H^1. A run of fewer than 64 blocks, the last one zero-padded when partial, is one step; a longer run is a first step of the blocks it holds beyond a multiple of 64, when it holds any, and then steps of 64 that end with the run. A partial last block comes from the run's last 16 bytes moved down by a table lookup, or from loads inside its own bytes when the run is shorter than a block or the second slice completes it, so no load reads past either slice. The steps of 64 go through an assembly loop written out over a step's 32 pairs: it reads the last step's last two blocks through a pointer of their own, at a copy with the partial block zero-padded when the run ends inside one, adds each kind's two products to their sum in a single `eor3` and reduces each step's sums among the first pairs of the next step. On every other CPU the `polyval` crate computes the same function.
+//! - On x86_64 with `avx512f`, `avx512bw`, `avx512vbmi2` and `vpclmulqdq`, a hash keeps its key's powers H^1 to H^32 under POLYVAL's product and absorbs the stream in one pass, 32 blocks per step, reading each 64-byte register of the stream from the slice that holds it and assembling a register that straddles the slices from both: the accumulator joins the step's first block, each block takes the carry-less product with the power equal to its distance from the step's end, the products sum unreduced in the four 128-bit lanes of AVX-512 registers, and one reduction per step, a multiplication by x^-128 modulo x^128 + x^127 + x^126 + x^121 + 1, runs on all four lanes' sums before they add to the next accumulator. Each block's product is Karatsuba's three 64-bit carry-less products, of the low halves, the high halves and the halves' sums; registers go two at a time with both registers' halves' sums packed into one register, so a pair of registers takes six multiplications, and an odd last register of the last step takes its three alone. The stream's last step of n blocks, n from 1 to 32 with the last block partial when its bytes end inside one, takes the powers H^n to H^1, and its masked loads read no byte past either slice or the powers. On aarch64 with `neon`, `aes` and `sha3`, whose carry-less multiply is `pmull` and whose `eor3` adds three registers, a hash keeps the powers H^1 to H^64 two to a table entry, as the three vectors a pair of blocks multiplies by: the two powers' low halves, their high halves and each power's halves summed. It absorbs each run of the stream in steps of at most 64 blocks in 128-bit registers: each block's product is Karatsuba's three 64-bit carry-less products, so a pair of blocks takes six and a block that goes alone takes three, the products sum unreduced, and one reduction per step, two carry-less multiplies by x^63 + x^62 + x^57, yields the next accumulator. A step of n blocks, n from 1 to 64, takes the powers H^n to H^1. A run of fewer than 64 blocks, the last one zero-padded when partial, is one step; a longer run is a first step of the blocks it holds beyond a multiple of 64, when it holds any, and then steps of 64 that end with the run. A partial last block comes from the run's last 16 bytes moved down by a table lookup, or from loads inside its own bytes when the run is shorter than a block or the second slice completes it, so no load reads past either slice. The steps of 64 go through an assembly loop written out over a step's 32 pairs: it reads the last step's last two blocks through a pointer of their own, at a copy with the partial block zero-padded when the run ends inside one, adds each kind's two products to their sum in a single `eor3` and reduces each step's sums among the first pairs of the next step. A step with another behind it first hints the sixteen cache lines of that step. On every other CPU the `polyval` crate computes the same function.
 //! - A hash's key, powers and accumulator stay in the hash and the computation; the type has no `Debug`, so diagnostics carry none of them.
 
 use polyval::Polyval;
@@ -427,6 +427,8 @@ mod pmull {
     ///
     /// Blocks 62 and 63 of a step load through a pointer of their own, which in the last step is `last`.
     ///
+    /// A step with another behind it opens with sixteen `prfm` hints, one for each cache line of that step. A body's bytes mostly lie outside the first cache when the digest reaches them, because a read command's bytes are verified through to its end before any of them is digested, and the loop's loads alone then bring the lines in more slowly than the products run. The last step issues none, so every hinted address lies inside the run.
+    ///
     /// # Safety
     ///
     /// `count` is at least 1; `steps` points to `count - 1` steps of 1,024 readable bytes followed by 992 readable bytes, and `last` to 32 readable bytes, the last step's last two blocks; the CPU has `neon`, `aes` and `sha3`.
@@ -440,7 +442,7 @@ mod pmull {
         last: *const u8,
     ) -> u128 {
         let (low, high): (u64, u64);
-        // SAFETY: the caller gives `count` steps at `steps` and 32 readable bytes at `last`. The loop runs once for each step: a pass reads the first 992 bytes of one step from `data`, which then advances by 1024, the step's last 32 bytes from `data + 992`, or from `last` in the last pass, and the three vectors of each of the 32 `entries`, those of entry 16 on through `keys_hi`. So every load is inside the steps, the 32 bytes at `last` or `entries`. Every register the instructions write is an output or a clobber, and they touch no stack.
+        // SAFETY: the caller gives `count` steps at `steps` and 32 readable bytes at `last`. The loop runs once for each step: a pass reads the first 992 bytes of one step from `data`, which then advances by 1024, the step's last 32 bytes from `data + 992`, or from `last` in the last pass, and the three vectors of each of the 32 `entries`, those of entry 16 on through `keys_hi`. So every load is inside the steps, the 32 bytes at `last` or `entries`. A `prfm` is a hint with no architectural memory effect and cannot fault, whatever its address. Every register the instructions write is an output or a clobber, and they touch no stack.
         unsafe {
             std::arch::asm!(
                 "fmov d3, {low}",
@@ -454,6 +456,25 @@ mod pmull {
                 "add {pair}, {data}, #992",
                 "cmp {count}, #1",
                 "csel {pair}, {last}, {pair}, eq",
+                // The step behind this one starts 1,024 bytes on; the last step has none.
+                "b.eq 3f",
+                "prfm pldl1keep, [{data}, #1024]",
+                "prfm pldl1keep, [{data}, #1088]",
+                "prfm pldl1keep, [{data}, #1152]",
+                "prfm pldl1keep, [{data}, #1216]",
+                "prfm pldl1keep, [{data}, #1280]",
+                "prfm pldl1keep, [{data}, #1344]",
+                "prfm pldl1keep, [{data}, #1408]",
+                "prfm pldl1keep, [{data}, #1472]",
+                "prfm pldl1keep, [{data}, #1536]",
+                "prfm pldl1keep, [{data}, #1600]",
+                "prfm pldl1keep, [{data}, #1664]",
+                "prfm pldl1keep, [{data}, #1728]",
+                "prfm pldl1keep, [{data}, #1792]",
+                "prfm pldl1keep, [{data}, #1856]",
+                "prfm pldl1keep, [{data}, #1920]",
+                "prfm pldl1keep, [{data}, #1984]",
+                "3:",
                 "movi v16.2d, #0",
                 "movi v17.2d, #0",
                 "movi v18.2d, #0",
