@@ -746,16 +746,16 @@ fn a_leader_that_no_group_signal_reaches_ends_in_the_helper_s_kill_and_panic() {
 /// error open, so the call runs to its limit, where the signal function sends nothing: the helper's
 /// kill and its wait take the ended leader, and behind the panic the sleeper runs on in the group of
 /// the leader's number. In the second row the sleeper holds no stream, so the call returns the
-/// leader's status and its output, and the sleeper runs on behind the return. A helper that sends a
-/// group signal of its own, at the limit or behind a return, ends the sleeper, and the row fails
-/// where it pins the sleeper: the pin takes a process that runs.
+/// leader's status and its output inside the standing limit, and the sleeper runs on behind the
+/// return. A helper that sends a group signal of its own, at the limit or behind a return, ends the
+/// sleeper, and the row fails where it pins the sleeper: the pin takes a process that runs.
 #[test]
 fn a_member_that_the_signal_function_spares_outlives_the_call() {
     let rows = [
-        ("the limit", ">/dev/null", true),
-        ("a return", ">/dev/null 2>&1", false),
+        ("the limit", ">/dev/null", SHORT, true),
+        ("a return", ">/dev/null 2>&1", LIMIT, false),
     ];
-    for (row, rest, held) in rows {
+    for (row, rest, limit, held) in rows {
         let tree = Tree::new(workflow_text("\n").as_bytes());
         let mut command = Command::new(bash());
         command
@@ -767,7 +767,7 @@ fn a_member_that_the_signal_function_spares_outlives_the_call() {
             .env(TOKEN, &tree.root);
         let mut spared = None;
         let ended = catch_unwind(AssertUnwindSafe(|| {
-            finish_within(command, b"", SHORT, |group| spared = Some(group))
+            finish_within(command, b"", limit, |group| spared = Some(group))
         }));
         // The pin stands ahead of the assertions, and its drop ends the sleeper where one fails.
         let sleeper = published(&tree, "sleeper");
@@ -775,7 +775,7 @@ fn a_member_that_the_signal_function_spares_outlives_the_call() {
             Err(payload) if held => {
                 assert_eq!(
                     payload.downcast_ref::<String>().map(String::as_str),
-                    Some(format!("the call ran past {SHORT:?}").as_str()),
+                    Some(format!("the call ran past {limit:?}").as_str()),
                     "{row}"
                 );
                 spared.unwrap_or_else(|| panic!("{row}: the limit calls the signal function"))
