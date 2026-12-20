@@ -85,6 +85,14 @@ pub(crate) use super::write_cache::{
 thread_local! {
     /// While set, a flush step begins only on a turn that leaves no accepted write waiting to execute.
     pub(crate) static OUTSIDE_STEP_WAITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Under [`Delivery::Covered`], a successful write waits for a covering flush step only if its starting device byte is below this threshold.
+    pub(crate) static OUTSIDE_EARLY_FROM: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+    /// While set, a write that starts below [`OUTSIDE_EARLY_FROM`] executes once a flush step has covered every write that executed before the device accepted it.
+    pub(crate) static OUTSIDE_BARRIER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The device byte that splits the counts of [`OUTSIDE_WRITES`]; zero turns the counting off.
+    pub(crate) static OUTSIDE_COUNT_BELOW: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Executed writes that start below and at or above [`OUTSIDE_COUNT_BELOW`], those of each whose completion waits for a flush step, and the writes a barrier held.
+    pub(crate) static OUTSIDE_WRITES: std::cell::Cell<[u64; 5]> = const { std::cell::Cell::new([0; 5]) };
 }
 use crate::sim::choice::{CANDIDATE_LEN, Candidate, Domain};
 
@@ -538,6 +546,8 @@ struct Command {
     /// A gray delay the command still serves; its execution ends it.
     delay: Option<Delay>,
     awaits_cover: Option<u64>,
+    /// The count of executed writes that a flush step must cover before this command executes.
+    barred: Option<u64>,
 }
 
 /// A pending command's progress.
@@ -569,7 +579,7 @@ impl Command {
 
     /// Whether the command belongs to the `Execute` or `Post` ready set on a running device at device time `now`: the one readiness rule the seeded tick and the selection seam share. Admission readiness belongs to posted records.
     fn ready_for(&self, stage: Stage, now: u64) -> bool {
-        let open = !self.held && self.due(now);
+        let open = !self.held && self.barred.is_none() && self.due(now);
         match stage {
             Stage::Execute => open && self.progress == Progress::Waiting,
             Stage::Post => open && !matches!(self.progress, Progress::Omitted(_)),
@@ -1347,6 +1357,13 @@ impl Core {
                 unwritable.refused += u64::from(covered);
                 covered
             });
+        let counts = self.cache.as_ref().map(Cache::counts);
+        let barred = counts.filter(|counts| {
+            OUTSIDE_BARRIER.get()
+                && op == Operation::Write
+                && device.start() < OUTSIDE_EARLY_FROM.get()
+                && counts.covered < counts.taken
+        });
         self.pending.push(Command {
             token,
             op,
@@ -1358,7 +1375,13 @@ impl Core {
             ordinal: self.ordinals,
             delay: None,
             awaits_cover: None,
+            barred: barred.map(|counts| counts.taken),
         });
+        if barred.is_some() && OUTSIDE_COUNT_BELOW.get() > 0 {
+            let mut counts = OUTSIDE_WRITES.get();
+            counts[4] += 1;
+            OUTSIDE_WRITES.set(counts);
+        }
         self.capture(Captured::Submitted {
             token,
             operation: op,
@@ -1571,6 +1594,15 @@ impl Core {
         let now = self.now;
         if !self.halted && (self.cache.as_mut()).is_some_and(|cache| cache.end_step(now)) {
             self.log(Event::Flushed);
+            let covered = self
+                .cache
+                .as_ref()
+                .map_or(0, |cache| cache.counts().covered);
+            for command in &mut self.pending {
+                if command.barred.is_some_and(|barrier| barrier <= covered) {
+                    command.barred = None;
+                }
+            }
         }
     }
 
@@ -1638,7 +1670,9 @@ impl Core {
         };
         let mut waiting: Vec<&Command> = (self.pending.iter())
             .filter(|command| {
-                command.op == Operation::Write && command.progress == Progress::Waiting
+                command.op == Operation::Write
+                    && command.progress == Progress::Waiting
+                    && command.barred.is_none()
             })
             .collect();
         waiting.sort_by_key(|command| std::cmp::Reverse(command.ordinal));
@@ -1816,12 +1850,22 @@ impl Core {
             }
         };
         self.pending[at].progress = Progress::Executed(status);
+        let early = self.pending[at].device.start() >= OUTSIDE_EARLY_FROM.get();
         let gated = self
             .cache
             .as_ref()
             .is_some_and(|cache| cache.setting().delivery == Delivery::Covered)
+            && !early
             && status.classify(len) == Classification::Success;
         self.pending[at].awaits_cover = number.filter(|_| gated);
+        let split = OUTSIDE_COUNT_BELOW.get();
+        if split > 0 && op == Operation::Write {
+            let above = usize::from(self.pending[at].device.start() >= split);
+            let mut counts = OUTSIDE_WRITES.get();
+            counts[above] += 1;
+            counts[2 + above] += u64::from(self.pending[at].awaits_cover.is_some());
+            OUTSIDE_WRITES.set(counts);
+        }
         Some(status)
     }
 

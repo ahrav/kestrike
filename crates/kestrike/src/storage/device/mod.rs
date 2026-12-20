@@ -190,6 +190,8 @@ pub(crate) use pool::Pools;
 pub use pool::{
     Buffer, BufferPoolReport, HoldError, NicHold, PoolExhausted, RxPosted, SourceRange, SpanError,
 };
+#[cfg(test)]
+pub(crate) use profile::OUTSIDE_COVERED;
 pub use profile::{
     AtomicsRefusal, Boundary, DeriveRefusal, PersistenceProfile, ProfileKind, ProfileRefusal,
     UnitSource, completion_is_durable,

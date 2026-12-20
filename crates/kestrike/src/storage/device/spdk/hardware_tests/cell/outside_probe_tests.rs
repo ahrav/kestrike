@@ -14,13 +14,13 @@ use super::sim::{CLOCK, Sim};
 use super::timed::{Bounds, Ends, Mode, Row, Sample, run};
 use crate::storage::device::profile::OUTSIDE_COVERED;
 use crate::storage::device::sim::{
-    CacheSetting, Captured, Delivery, FlushCounts, OUTSIDE_RUN_COST, OUTSIDE_STEP_WAITS, REPORTED,
-    SimControl, Stage, UNWRITABLE,
+    CacheSetting, Captured, Delivery, FlushCounts, OUTSIDE_BARRIER, OUTSIDE_EARLY_FROM,
+    OUTSIDE_RUN_COST, OUTSIDE_STEP_WAITS, REPORTED, SimControl, Stage, UNWRITABLE,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::volume_fixture::OUTSIDE_REPORTS_CACHE;
-use crate::storage::{CommandToken, Operation};
+use crate::storage::{CommandToken, IO_UNIT, Operation};
 
 pub(super) const SEED: u64 = 6;
 
@@ -728,6 +728,8 @@ impl Drop for Reported {
         OUTSIDE_COVERED.set(false);
         OUTSIDE_RUN_COST.set(0);
         OUTSIDE_STEP_WAITS.set(false);
+        OUTSIDE_EARLY_FROM.set(u64::MAX);
+        OUTSIDE_BARRIER.set(false);
     }
 }
 
@@ -817,7 +819,7 @@ fn outside_probe_runs_the_phases_under_a_device_clock() {
             idle(&control);
             control.set_cache(CacheSetting {
                 delivery: match cache {
-                    "covered" | "gathered" => Delivery::Covered,
+                    "covered" | "gathered" | "barred" => Delivery::Covered,
                     "held" | "early" => Delivery::Early,
                     other => panic!("OUTSIDE_PROBE_CACHE={other}"),
                 },
@@ -826,6 +828,11 @@ fn outside_probe_runs_the_phases_under_a_device_clock() {
             });
             OUTSIDE_RUN_COST.set(flush.1);
             OUTSIDE_STEP_WAITS.set(cache == "gathered");
+            if cache == "barred" {
+                let layout = shape.admitted().expect("an admitted layout");
+                OUTSIDE_EARLY_FROM.set(layout.units * IO_UNIT as u64);
+                OUTSIDE_BARRIER.set(true);
+            }
         }
         let mut ops = Clocked {
             ops: local,

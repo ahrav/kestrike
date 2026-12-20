@@ -103,6 +103,10 @@ enum Planted {
 
 thread_local! {
     static PLANTED: Cell<Option<Planted>> = const { Cell::new(None) };
+    /// The cache setting that [`tenure`] gives its simulated disk ahead of its first round.
+    static OUTSIDE_CUT_CACHE: Cell<Option<crate::storage::device::sim::CacheSetting>> = const { Cell::new(None) };
+    /// The microseconds that [`tenure`] advances its simulated disk's clock at the start of each round.
+    static OUTSIDE_CUT_CLOCK: Cell<u64> = const { Cell::new(0) };
 }
 
 fn planted<R>(planted: Planted, body: impl FnOnce() -> R) -> R {
@@ -445,6 +449,13 @@ fn tenure(
             if PLANTED.get() == Some(Planted::Overflow) {
                 stage.rounds.control.set_capture_bound(0);
             }
+            if let Some(setting) = OUTSIDE_CUT_CACHE.get() {
+                let control = &stage.rounds.control;
+                for _ in 0..4 {
+                    control.advance_to(control.now());
+                }
+                control.set_cache(setting);
+            }
             let faulty = Faulty {
                 inner: stage.store.clone(),
                 arms: shape.faults.map(Choices::of),
@@ -489,6 +500,10 @@ fn tenure(
             let (served, _) = stage.serve_until(
                 |rounds, turn, stop| {
                     span.set((span.get().0.min(turn), turn));
+                    if OUTSIDE_CUT_CLOCK.get() > 0 {
+                        let control = &rounds.control;
+                        control.advance_to(control.now() + OUTSIDE_CUT_CLOCK.get());
+                    }
                     let count = shape.window.map_or(0, |(count, _)| count);
                     if windowed.get().is_none() && acked.borrow().len() >= count {
                         windowed.set(Some(turn));
@@ -2772,3 +2787,6 @@ fn a_restart_over_an_earlier_tenure_s_image_under_a_later_record_drops_and_opens
         "{earlier:#?}"
     );
 }
+
+#[path = "outside_cache_cut_tests.rs"]
+mod outside_cache_cut_tests;
