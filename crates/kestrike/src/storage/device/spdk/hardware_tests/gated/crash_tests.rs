@@ -2901,7 +2901,7 @@ fn a_check_behind_a_refused_open_names_no_judged_start_behind_a_later_start_and_
             "premise: the standing check passes behind the refused open of start 3"
         );
         // Behind the standing check start 4 opens under the session that the adopted owner answered under, and
-        // holds a report of its own: the two witnesses of a later start agree on start 4, which the standing
+        // holds a report of its own under its name: that open and that entry name start 4, which the standing
         // check neither selected nor reported under.
         let stood = RefCell::new(None);
         let checked = check_behind(exercise, || {
@@ -3269,7 +3269,7 @@ fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
     let name = record_name("check", 2);
-    let ((exit, out), rows) = behind_a_kill(&cycle, || {
+    let ((exit, out), rows, told) = behind_a_kill(&cycle, || {
         let checked = check(exercise);
         let session = second_session(dir);
         // The whole check's report of start 2 stands in for the one its standing check handed, and the same
@@ -3383,6 +3383,15 @@ fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a
                 None,
             ),
         ]);
+        // Each of those two refusals names its report: the entry above the judged start's, and the handed one.
+        let told = [
+            (session, "cell-check.3 is no report of start 2,"),
+            (session + 2, "cell-check.2 is no report of start 3,"),
+        ]
+        .map(|(session, names)| {
+            let refused = super::crash::read_start(exercise, 2, (Some(session), false), &own);
+            (refused.unwrap_err(), names)
+        });
         std::fs::remove_file(dir.join(&third_name)).unwrap();
         state::publish(dir, &record_name("open", 3), b"{}\n").unwrap();
         rows.push((
@@ -3410,11 +3419,15 @@ fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a
         for name in &planted {
             std::fs::remove_file(dir.join(name)).unwrap();
         }
-        (checked, rows)
+        (checked, rows, told)
     });
     assert_eq!(exit, 0, "the check whose report the rows read: {out}");
-    for (row, read, judged) in rows {
-        assert_eq!(read, judged, "{row}");
+    let differing: Vec<_> = (rows.iter())
+        .filter(|(_, read, judged)| read != judged)
+        .collect();
+    assert!(differing.is_empty(), "{differing:?}");
+    for (refused, names) in told {
+        assert!(refused.starts_with(names), "{names}: {refused}");
     }
 }
 

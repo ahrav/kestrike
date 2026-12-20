@@ -1575,8 +1575,8 @@ impl Handed {
 /// `read_start` returns an error if `last_start` fails, and if `handed` is no report of the start the other
 /// witnesses name. If a later start began, it returns an error if the check read behind a refused open, if the
 /// check read no reply, if an open record in the interval is refused or absent, if the count of opens that
-/// name `session` is not one, if the check reports cannot be listed, or if a check report stands in the
-/// interval above the start that open names.
+/// name `session` is not one, if the open records or the check reports cannot be listed, or if a check report
+/// stands in the interval above the start that open names.
 pub(super) fn read_start(
     exercise: &Exercise,
     start: u64,
