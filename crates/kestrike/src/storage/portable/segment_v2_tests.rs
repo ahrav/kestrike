@@ -10,8 +10,8 @@ use super::clock::{ClockScale, Reading, Trust, Untrusted};
 use super::expiry::NANOS_PER_SECOND;
 use super::plant::{Plant, plant};
 use super::segment_v2::{
-    Attempt, BODY_LEN, Body, ClockId, HEADER_LEN, Header, Host, MARKER_LEN, Reader, SegmentV2Error,
-    body, header,
+    Attempt, BODY_LEN, Body, ClockId, HEADER_LEN, Header, Host, MARKER_LEN, MarkerRead, Reader,
+    SegmentV2Error, body, header,
 };
 
 const REAL: u64 = 1_700_000_000 * NANOS_PER_SECOND;
@@ -1056,5 +1056,269 @@ fn a_refused_consistent_body_leaves_no_older_snapshot_to_trust() {
     assert!(
         trusted.is_empty(),
         "refused at generation 6, then every attempt torn at generation 7, yet trusted: {trusted:?}"
+    );
+}
+
+/// A reader whose daemon wrote `image` after construction, as [`reader`] builds one from fields.
+fn reader_over(image: Vec<u8>) -> Reader<Fake> {
+    let mut host = Fake::holding(before_construction(SYNCED));
+    host.then([Some(image)]);
+    Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader")
+}
+
+/// A reading names only its first failing check, and the marker's check stands behind the status, age and support checks. Behind a snapshot that fails one of those three the reading keeps that check's cause whatever the marker device holds, and `inputs` still answers for the device: equal, another marker, or unreadable.
+#[test]
+fn the_inputs_answer_for_the_marker_behind_a_snapshot_whose_status_age_or_support_check_fails() {
+    for (fields, expected) in [
+        (
+            Fields {
+                status: 3,
+                ..SYNCED
+            },
+            Untrusted::Disrupted,
+        ),
+        (
+            Fields {
+                status: 0,
+                ..SYNCED
+            },
+            Untrusted::Unknown,
+        ),
+        (
+            Fields {
+                void_after: MONO - 1,
+                ..SYNCED
+            },
+            Untrusted::Stale,
+        ),
+        (
+            Fields {
+                support: 0,
+                ..SYNCED
+            },
+            Untrusted::DisruptionSupportOff,
+        ),
+    ] {
+        for (device, answer) in [
+            (Some(MARKER), MarkerRead::Equal),
+            (Some(MARKER + 1), MarkerRead::Mismatch),
+            (None, MarkerRead::Unreadable),
+        ] {
+            let mut reader = reader(fields);
+            reader.host_mut().marker = device;
+            assert_eq!(
+                cause(reader.read()),
+                Some(expected),
+                "the reading keeps the earlier check's cause with the device at {device:?}"
+            );
+            assert_eq!(
+                reader.inputs(),
+                (true, answer),
+                "behind {expected:?} with the device at {device:?}"
+            );
+        }
+    }
+}
+
+/// With no snapshot a marker the device gives has nothing to be compared with and reads unjudged, and a device that gives none reads unreadable. No snapshot stands before the first reading, over an absent segment, and behind a consistent body the reader refused.
+#[test]
+fn the_inputs_of_a_reader_with_no_snapshot_leave_a_readable_marker_unjudged() {
+    let mut unread = reader(SYNCED);
+    assert_eq!(
+        unread.inputs(),
+        (false, MarkerRead::Unjudged),
+        "no attempt has read the segment yet"
+    );
+    assert_eq!(
+        cause(unread.read()),
+        None,
+        "premise: the reading is trusted"
+    );
+    assert_eq!(unread.inputs(), (true, MarkerRead::Equal));
+
+    let absent = Fake {
+        marker: Some(MARKER),
+        last: [REAL, MONO, MONO + BOOT_OFFSET],
+        ..Fake::default()
+    };
+    let mut reader = Reader::new(absent, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
+    assert_eq!(cause(reader.read()), Some(Untrusted::Missing));
+    assert_eq!(reader.inputs(), (false, MarkerRead::Unjudged));
+    reader.host_mut().marker = None;
+    assert_eq!(reader.inputs(), (false, MarkerRead::Unreadable));
+
+    let mut refused = reader_over(image(Fields {
+        support: 2,
+        ..SYNCED
+    }));
+    assert_eq!(cause(refused.read()), Some(Untrusted::Malformed));
+    assert_eq!(
+        refused.inputs(),
+        (false, MarkerRead::Unjudged),
+        "a refused body leaves no snapshot"
+    );
+}
+
+/// `inputs` reads the marker device and changes nothing a reading reads. Two readers run one script of daemon updates, torn attempts, a refused body and a changed marker device, and one of them asks for its inputs before and after every reading. Both take the same readings and make the same segment reads in the same order.
+#[test]
+fn readings_and_segment_reads_are_the_same_with_and_without_the_inputs_call() {
+    let torn = image(Fields {
+        generation: 7,
+        ..SYNCED
+    });
+    let later = image(Fields {
+        generation: 8,
+        ..SYNCED
+    });
+    let refused = image(Fields {
+        generation: 10,
+        version: 3,
+        ..SYNCED
+    });
+    let steps: [(Option<Vec<u8>>, Option<u64>); 7] = [
+        (None, Some(MARKER)),
+        (Some(torn.clone()), Some(MARKER)),
+        (Some(later), Some(MARKER + 1)),
+        (None, None),
+        (Some(refused), Some(MARKER)),
+        (Some(torn), Some(MARKER)),
+        (Some(image(SYNCED)), Some(MARKER)),
+    ];
+    let run = |asks: bool| {
+        let mut reader = reader(SYNCED);
+        let mut readings = Vec::with_capacity(steps.len());
+        for (update, device) in &steps {
+            if let Some(update) = update {
+                reader.host_mut().then([Some(update.clone())]);
+            }
+            reader.host_mut().marker = *device;
+            if asks {
+                let _ = reader.inputs();
+            }
+            readings.push(reader.read());
+            if asks {
+                let _ = reader.inputs();
+            }
+        }
+        let host = reader.host_mut();
+        (
+            readings,
+            std::mem::take(&mut host.reads),
+            host.segment_reads,
+        )
+    };
+    let (without, with) = (run(false), run(true));
+    assert_eq!(
+        without, with,
+        "the call changed a reading or a segment read"
+    );
+    let causes: Vec<_> = without.0.iter().map(|reading| cause(*reading)).collect();
+    assert_eq!(
+        causes,
+        [
+            None,
+            None,
+            Some(Untrusted::MarkerMismatch),
+            Some(Untrusted::MarkerUnavailable),
+            Some(Untrusted::Unsupported),
+            Some(Untrusted::NoSnapshot),
+            None,
+        ],
+        "premise: the script reaches a trusted reading, a re-evaluated snapshot, both marker causes, a refused body and a reading with no snapshot"
+    );
+}
+
+/// Control for the rule that a viewer's verdict comes from the bytes its files hold. One byte of a trusted segment's body is changed, at the status, at the support flag and at the marker, and the reading is no longer trusted and names the changed field by its cause.
+#[test]
+fn one_changed_byte_of_a_trusted_body_reads_untrusted_by_that_byte_s_cause() {
+    let trusted = image(SYNCED);
+    assert_eq!(
+        cause(reader_over(trusted.clone()).read()),
+        None,
+        "premise: the unchanged image reads trusted"
+    );
+    for (at, byte, expected) in [
+        (HEADER_LEN + 52, 3, Untrusted::Disrupted),
+        (HEADER_LEN + 52, 0, Untrusted::Unknown),
+        (HEADER_LEN + 56, 0, Untrusted::DisruptionSupportOff),
+        (HEADER_LEN + 56, 2, Untrusted::Malformed),
+        (HEADER_LEN + 40, 0x5D, Untrusted::MarkerMismatch),
+    ] {
+        let mut changed = trusted.clone();
+        assert_ne!(changed[at], byte, "premise: offset {at} changes");
+        changed[at] = byte;
+        assert_eq!(
+            cause(reader_over(changed).read()),
+            Some(expected),
+            "one changed byte of the body, at offset {at}, left the reading trusted or named another cause"
+        );
+    }
+}
+
+/// The production reader answers for its two files beside a reading, and judges the marker device as the reading's verdict does. With neither file nothing opened and no snapshot stands. Over a whole segment, an absent device, a device one byte short and a device with another magic number read `MarkerUnavailable` and unreadable, another marker reads `MarkerMismatch` and mismatch, and the snapshot's marker reads equal behind a reading whose marker check passed.
+#[test]
+fn the_production_reader_s_inputs_say_whether_both_files_opened_and_what_they_gave() {
+    use super::super::os::clock_ticks;
+    use super::clock::PhysicalClock;
+    use super::segment_v2::{SegmentV2, SegmentV2Inputs};
+
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "segment-v2-inputs", 0o777);
+    let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
+    let read = || {
+        let mut reader = SegmentV2::open(&segment, &marker, ClockScale::UtcSmeared, 3, 100_000_000)
+            .expect("a reader on an admitted target");
+        (cause(reader.read()), reader.inputs())
+    };
+    let gave = |opened, snapshot, marker| SegmentV2Inputs {
+        opened,
+        snapshot,
+        marker,
+    };
+    let mut found = vec![read()];
+    let now = clock_ticks(libc::CLOCK_MONOTONIC).unwrap();
+    let whole = Fields {
+        as_of: now,
+        void_after: now + 100 * NANOS_PER_SECOND,
+        ..SYNCED
+    };
+    std::fs::write(&segment, image(whole)).unwrap();
+    found.push(read());
+    let device = |magic: u32, marker: u64| {
+        let mut device = [0; MARKER_LEN];
+        device[..4].copy_from_slice(&magic.to_le_bytes());
+        device[16..].copy_from_slice(&marker.to_le_bytes());
+        device
+    };
+    let magic = 0x4B4C_4356;
+    for bytes in [
+        &device(magic, MARKER)[..MARKER_LEN - 1],
+        &device(magic + 1, MARKER),
+        &device(magic, MARKER + 1),
+        &device(magic, MARKER),
+    ] {
+        std::fs::write(&marker, bytes).unwrap();
+        found.push(read());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    let unavailable = Some(Untrusted::MarkerUnavailable);
+    assert_eq!(
+        found,
+        [
+            (
+                Some(Untrusted::Missing),
+                gave(false, false, MarkerRead::Unreadable)
+            ),
+            (unavailable, gave(false, true, MarkerRead::Unreadable)),
+            (unavailable, gave(true, true, MarkerRead::Unreadable)),
+            (unavailable, gave(true, true, MarkerRead::Unreadable)),
+            (
+                Some(Untrusted::MarkerMismatch),
+                gave(true, true, MarkerRead::Mismatch)
+            ),
+            (
+                Some(Untrusted::NoWriterUpdate),
+                gave(true, true, MarkerRead::Equal)
+            ),
+        ]
     );
 }

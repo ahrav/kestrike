@@ -6,6 +6,7 @@
 //! Each attempt reads the header, the body and the header again, three `pread` calls into stack buffers, and accepts the body only when both generations are equal, even and nonzero; it then reads `CLOCK_REALTIME` and the suspend bracket `CLOCK_MONOTONIC` (m1), `CLOCK_BOOTTIME` (b), `CLOCK_MONOTONIC` (m2), which places the boot offset in `[b - m2, b - m1]`, with the lower bound raised to zero because boot time never runs behind monotonic time; a short read, a torn or rewritten body or a bracket wider than the validated limit fails the attempt. After at most `read_attempts` failed attempts the reader re-evaluates its cached snapshot with one more clock read. The snapshot is the last consistent header and body any attempt read, so a restarted daemon's sequence that returns to a cached generation still replaces the body.
 //! Every bracket since construction, the one construction takes included, is compared with the one before it: a lower bound above the previous upper bound shows a suspend between them, and from then on only a snapshot whose `as_of` lies at or after that bracket's m2 is trusted; before any suspend shows, only a snapshot whose `as_of` lies at or after the first bracket's m2, one the daemon wrote after the reader was constructed. Jitter between the three clock reads only widens a bracket and never marks a reading untrusted.
 //! A reading is trusted only when the snapshot's status is synchronized or free-running, its `as_of` lies at or before m1 and its void-after instant at or after it, disruption support is on, the hypervisor's marker equals the snapshot's, neither construction nor a detected suspend separates `as_of` from now, and `Host::writer_stores_ordered` returns `true`; the bound then grows from `as_of` to m1 by the drift rate with integer ceiling arithmetic in `u128`. The fine m1, read after the realtime sample, lies at or after the coarse clock the daemon's instants use, so the growth covers the realtime sample.
+//! A reading names only the first check that fails. `Reader::inputs` answers for the two inputs apart from that verdict: whether a snapshot stands, and whether the marker device gives the snapshot's marker. It reads the marker device once and changes neither the snapshot nor the bracket chain, so every reading is the one the reader takes without it.
 //!
 //! On 64-bit Linux, x86-64 and AArch64 construct a reader, and every other architecture refuses. The consistency check rests on one fact per target: the executing CPU observes the kernel's loads inside the three `pread` calls in system-call order. x86-64 orders loads with loads. On AArch64 `Reader::attempt` calls `order_loads`, a `dmb ishld`, after the first header read and after the body read, and `dmb ishld` orders the executing CPU's loads inside one `pread` before its loads inside the next. The system-call entry and the exception return are context-synchronization events; the barrier alone supplies the memory order between the calls.
 //!
@@ -173,6 +174,30 @@ pub enum SegmentV2Error {
     ZeroBracketLimit,
 }
 
+/// What one read of the marker device gives beside the reader's snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkerRead {
+    /// The device is absent, its read failed or fell short, or its magic number differs.
+    Unreadable,
+    /// The device gave a marker and the reader holds no snapshot to compare it with.
+    Unjudged,
+    /// The device's marker equals the one the snapshot records.
+    Equal,
+    /// The device's marker differs from the one the snapshot records.
+    Mismatch,
+}
+
+/// What a reader's two inputs give, apart from a reading's verdict, which names only the first check that fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SegmentV2Inputs {
+    /// Whether the segment and the marker device both opened at construction; one that did not stays absent for the reader's life.
+    pub opened: bool,
+    /// Whether the segment gave the snapshot the reader holds: the last consistent header and body an attempt read.
+    pub snapshot: bool,
+    /// What the marker device gives beside that snapshot.
+    pub marker: MarkerRead,
+}
+
 /// The reading logic over a [`Host`].
 pub(crate) struct Reader<H> {
     host: H,
@@ -215,6 +240,22 @@ impl<H: Host> Reader<H> {
     #[cfg(test)]
     pub(crate) fn host_mut(&mut self) -> &mut H {
         &mut self.host
+    }
+
+    /// Whether a snapshot stands, and what one read of the marker device gives beside it. The device is judged as a reading's verdict judges it: it gives a marker where its read is whole and its magic number matches. The call reads the marker device and nothing else, and changes neither the snapshot nor the bracket chain, so every reading is the one the reader takes without it.
+    pub(crate) fn inputs(&mut self) -> (bool, MarkerRead) {
+        let mut device = [0; MARKER_LEN];
+        let gave = self.host.marker(&mut device) == Some(MARKER_LEN)
+            && u32::from_le_bytes(field(&device, 0)) == MARKER_MAGIC;
+        let marker = match self.snapshot {
+            _ if !gave => MarkerRead::Unreadable,
+            None => MarkerRead::Unjudged,
+            Some((_, body)) if u64::from_le_bytes(field(&device, 16)) == body.marker => {
+                MarkerRead::Equal
+            }
+            Some(_) => MarkerRead::Mismatch,
+        };
+        (self.snapshot.is_some(), marker)
     }
 
     pub(crate) fn read(&mut self) -> Reading {
@@ -425,6 +466,17 @@ impl SegmentV2 {
             marker: File::open(marker).ok(),
         };
         Reader::new(host, scale, read_attempts, bracket_limit_ns).map(Self)
+    }
+
+    /// What the two files give beside the reader's last reading: whether both opened at construction, whether a snapshot stands, and whether the marker device gives the snapshot's marker. A reading names only the first check that fails, and the marker's check stands behind the status, age and support checks; this call answers for the two inputs whatever that verdict was. It reads the marker device once, writes nothing and leaves every later reading as the reader takes it without the call.
+    pub fn inputs(&mut self) -> SegmentV2Inputs {
+        let opened = self.0.host.segment.is_some() && self.0.host.marker.is_some();
+        let (snapshot, marker) = self.0.inputs();
+        SegmentV2Inputs {
+            opened,
+            snapshot,
+            marker,
+        }
     }
 }
 
