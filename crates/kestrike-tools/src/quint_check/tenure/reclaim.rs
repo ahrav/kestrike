@@ -2,6 +2,7 @@
 
 use std::sync::LazyLock;
 
+use super::handoff::edit;
 use super::head::{FENCE, Replacement, TAKEOVER_HOLDER, arm};
 use super::runs::REUSED_KEY;
 
@@ -94,9 +95,7 @@ pub static RECLAIM_ROOTS_PAUSED: LazyLock<Vec<String>> = LazyLock::new(|| [
     r_fenced_cas("h2", 2).as_slice(), &["nameStandby(\"h3\")"].map(String::from), &r_fenced_takeover("h3", 3),
 ].concat());
 #[rustfmt::skip]
-pub static PAUSED_ENDED: LazyLock<Vec<String>> = LazyLock::new(|| [
-    r_fenced_cas("h2", 2).as_slice(), &["nameStandby(\"h3\")"].map(String::from), &r_fenced_takeover("h3", 3),
-].concat());
+pub static PAUSED_ENDED: LazyLock<Vec<String>> = LazyLock::new(|| RECLAIM_ROOTS_PAUSED.clone());
 #[rustfmt::skip]
 pub static LATE_REGISTER: LazyLock<Vec<String>> = LazyLock::new(|| [
     PAUSED_ENDED.as_slice(), &["reportPoll", "dropPair(2)", "takeoverReport1(2)", "reportPoll"].map(String::from),
@@ -515,16 +514,10 @@ pub const UNFENCED: [Replacement; 1] = [(
     "def deposed(h: str): bool = true or newest(h) > 0 and",
 )];
 pub fn stale_register() -> Vec<(String, String)> {
-    STALE_REGISTER
-        .iter()
-        .map(|&(old, new)| (old.into(), new.into()))
-        .collect()
+    STALE_REGISTER.map(edit).to_vec()
 }
 pub fn unfenced() -> Vec<(String, String)> {
-    UNFENCED
-        .iter()
-        .map(|&(old, new)| (old.into(), new.into()))
-        .collect()
+    UNFENCED.map(edit).to_vec()
 }
 pub const FENCEABLE: &str = "def fenceable: bool = rec.e > 0 and";
 pub const FENCEABLE_STANDBY: &str =
