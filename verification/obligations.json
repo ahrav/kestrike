@@ -1597,11 +1597,11 @@
         },
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
-          "violation": "crates/kestrike/src/host/gate.rs holds `include!`, whose text the rule does not read"
+          "violation": "form R6: crates/kestrike/src/host/gate.rs:1: the word `include`"
         },
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
-          "violation": "crates/kestrike/src/host/gate.rs holds `macro_rules!`, whose expansion the rule does not read"
+          "violation": "form R6: crates/kestrike/src/host/gate.rs:1: the word `macro_rules`"
         },
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
@@ -1609,7 +1609,7 @@
         },
         {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
-          "violation": "names the field `0` in a brace form under a name the rule does not read"
+          "violation": "the tokens `0 :` in a brace form"
         },
         {
           "test": "gates_closed_tests::a_function_under_a_listed_constructors_short_name_is_not_credited_with_its_site",
