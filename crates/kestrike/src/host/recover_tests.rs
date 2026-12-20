@@ -2563,3 +2563,43 @@ fn a_role_without_a_sequence_ends_unwound_with_nothing_connected_where_its_unuse
         assert_eq!(sour, Some((Exit::Rerun(Rerun::Unwound), cause)), "{role:?}");
     }
 }
+
+/// A restart whose sequence succeeded while its fencer kept a command builds no tenure, and the authority it built
+/// drops inside an unwind boundary behind the end that holds the fencer's table. Where that drop unwinds, through
+/// the serving clock the authority owns, the exit reads `Rerun(Unwound)`, the cause is the held exit of the quiet
+/// drop, and the table that still owns the command comes back for the proven stop, once, with the attempt left
+/// running as the quiet drop leaves it.
+#[test]
+fn a_kept_command_s_discarded_authority_ends_unwound_with_the_held_exit_as_its_cause_where_its_drop_unwinds()
+ {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let [quiet, sour] = [false, true].map(|sours| {
+        let records = store(shard_record(4), with_c());
+        // The device completes the restart's three commands and leaves the Report the release submits pending.
+        let registry = own_holds();
+        registry.borrow_mut().budget = Some(3);
+        super::fencer::KEEPS_COMMAND.with(|keeps| keeps.set(true));
+        let (disk, control) = driver(&registry);
+        let (arena, ticking) = (arena_with(16, 9), Ticking::default());
+        let mut status = RecoveryStatus::NO_ATTEMPT;
+        let run = AssertUnwindSafe(|| {
+            let marks = (&mut status, STARTED_US);
+            let serving = serving_clock(sours);
+            recovered_on(Role::Restart, &records, disk, &arena, &ticking, serving, marks)
+        });
+        let recovery = catch_unwind(run).expect("no unwind leaves recover");
+        let untaken = super::fencer::KEEPS_COMMAND.with(std::cell::Cell::get);
+        assert!(!untaken, "the release took the kept command");
+        let ended = ended_with_its_table(recovery, &control);
+        (ended, commands(&registry), status.running())
+    });
+    let held = Exit::Held {
+        recovery: Target::of(&shard_record(5)),
+    };
+    let issued = ["report", "preempt", "report", "report"];
+    assert_eq!(quiet.0, (held.clone(), None, None), "the quiet drop");
+    assert_eq!((&quiet.1[..], quiet.2), (&issued[..], true));
+    let kept = Some(super::cause::Cause::Exit(held));
+    assert_eq!(sour.0, (Exit::Rerun(Rerun::Unwound), kept, None));
+    assert_eq!((&sour.1, sour.2), (&quiet.1, quiet.2), "the commands and the attempt");
+}
