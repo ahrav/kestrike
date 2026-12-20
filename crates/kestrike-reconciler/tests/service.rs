@@ -855,7 +855,7 @@ mod runs {
         assert_eq!(exit_code(&mut first), Some(3));
         let watermark = scratch.path().join("state").join("watermark");
         let raised = fs::read(&watermark).unwrap();
-        assert_ne!(raised, Watermark::default().encode());
+        assert_ne!(raised, Watermark::default().encode().unwrap());
         let init = command("init", &scratch.path().join("config.json"));
         assert_eq!(init.status.code(), Some(4), "{}", stderr(&init));
         assert_eq!(fs::read(&watermark).unwrap(), raised);
@@ -917,7 +917,7 @@ mod runs {
         let (exit, calls) = calls(&scratch);
         assert_eq!(exit, json!("State(Linked)"));
         assert!(calls.is_empty(), "{calls:?}");
-        let recorded = Watermark::default().encode();
+        let recorded = Watermark::default().encode().unwrap();
         for name in ["state/watermark", "second-name"] {
             assert_eq!(
                 fs::read(scratch.path().join(name)).unwrap(),
@@ -946,7 +946,7 @@ mod runs {
         let (exit, calls) = calls(&scratch);
         assert_eq!(exit, json!("Withdrawn(Log)"));
         assert_eq!(calls.first().map(String::as_str), Some("DescribeTable"));
-        let recorded = Watermark::default().encode();
+        let recorded = Watermark::default().encode().unwrap();
         for name in ["state/watermark", "second-name"] {
             assert_eq!(
                 fs::read(scratch.path().join(name)).unwrap(),

@@ -459,7 +459,7 @@ fn a_slot_of_another_shard_fails_the_reading_of_the_file() {
             .read::<CoveragePage>(Key::Page(shard(), page))
             .unwrap();
     }
-    let file = reader.watermark().encode();
+    let file = reader.watermark().encode().unwrap();
     assert_eq!(slots(&file)[..3], [(1, 1), (2, 1), (0, 0)]);
     for slot in [SLOT, 2 * SLOT] {
         for byte in slot + 1..slot + 5 {

@@ -411,16 +411,26 @@ impl Watermark {
 
     /// The 64-byte header, then the slots. The header is magic `WMRK`, format version `u16` and the slot count
     /// `u32`, zeros to byte 32 and the SHA-256 of those 32 bytes. The slots hold each mark in key order, one per
-    /// slot, then free slots, at least `MIN_SLOTS` and twice the marks in all. A slot is its entry, or the free
-    /// marker `FREE` and zeros, followed by the leading `SLOT_DIGEST` bytes of the SHA-256 of its index `u32` and
-    /// those entry bytes. An entry is the key's kind (0 shard, 1 page), shard `u32` and page `u16` (zero for a
-    /// shard), the version `u64`, the value `(u64, u32)`, the adopted checkpoint after its flag, and its generation
-    /// `u32` (zero when absent). All integers are big-endian.
-    pub fn encode(&self) -> Vec<u8> {
-        self.encoded(self.doubled())
+    /// slot, then free slots: twice the marks and at least `MIN_SLOTS` in all, and no more than `MAX_SLOTS`, the
+    /// most a file holds, so more than half that many marks leave fewer free slots than marks. A slot is its
+    /// entry, or the free marker `FREE` and zeros, followed by the leading `SLOT_DIGEST` bytes of the SHA-256 of
+    /// its index `u32` and those entry bytes. An entry is the key's kind (0 shard, 1 page), shard `u32` and page
+    /// `u16` (zero for a shard), the version `u64`, the value `(u64, u32)`, the adopted checkpoint after its flag,
+    /// and its generation `u32` (zero when absent). All integers are big-endian.
+    ///
+    /// # Errors
+    ///
+    /// `Length`, before anything is laid out, for more than `MAX_SLOTS` marks: no file holds them, and
+    /// [`Watermark::decode`] refuses a longer table.
+    pub fn encode(&self) -> Result<Vec<u8>, CodecError> {
+        if self.marks.len() > MAX_SLOTS {
+            return Err(CodecError::Length);
+        }
+        Ok(self.encoded(self.doubled().min(MAX_SLOTS)))
     }
 
-    /// The slots a whole record gives the marks: twice their number and at least `MIN_SLOTS`.
+    /// The slots a whole record gives the marks: twice their number and at least `MIN_SLOTS`. A record refuses a
+    /// table of more than `MAX_SLOTS` slots, where [`Watermark::encode`] holds the table to that many.
     fn doubled(&self) -> usize {
         (2 * self.marks.len()).max(MIN_SLOTS)
     }
@@ -430,7 +440,8 @@ impl Watermark {
     ///
     /// # Panics
     ///
-    /// If `slots` is below the number of marks, since each mark takes a slot of its own. A record passes
+    /// If `slots` is below the number of marks, since each mark takes a slot of its own. An encoding passes the
+    /// lesser of [`Watermark::doubled`] and `MAX_SLOTS` for no more marks than that, a record
     /// [`Watermark::doubled`], and a converting reload the slot count of the file it decoded the marks from.
     fn encoded(&self, slots: usize) -> Vec<u8> {
         let marks = self.marks.len();

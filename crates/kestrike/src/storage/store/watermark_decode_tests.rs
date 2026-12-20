@@ -41,7 +41,7 @@ fn valid() -> (Watermark, Vec<u8>) {
         .marks
         .insert(Entry::Page(shard(1), 4), mark(9, (6, 0), None));
     assert_eq!(watermark.marks.len(), MARKS);
-    let file = watermark.encode();
+    let file = watermark.encode().unwrap();
     assert_eq!(file.len(), SLOT * (1 + MIN_SLOTS));
     assert_eq!(MIN_SLOTS, 64);
     assert_eq!(Watermark::decode(&file).as_ref(), Ok(&watermark));

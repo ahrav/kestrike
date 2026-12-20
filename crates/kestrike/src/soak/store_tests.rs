@@ -1517,7 +1517,7 @@ fn a_marked_watermark_in_the_held_directory_refuses_whatever_watermark_stands_un
     volume_session(&mut lock, "vol-0a").unwrap();
     fs::remove_file(store.join("shard-1")).unwrap();
     let marked = fs::read(store.join("watermark")).unwrap();
-    let unmarked = Watermark::default().encode();
+    let unmarked = Watermark::default().encode().unwrap();
     assert_ne!(marked, unmarked, "premise: the two watermarks differ");
 
     let (dir, owner) = store_dir(&lock).unwrap();

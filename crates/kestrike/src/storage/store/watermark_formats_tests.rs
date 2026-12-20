@@ -181,7 +181,7 @@ const V3: &[u8] = include_bytes!("fixtures/watermark-v3.marks");
 fn the_committed_format_2_file_is_this_build_s_encoding_of_its_marks() {
     let expected = watermark(&committed());
     assert_eq!(Watermark::decode(V2).as_ref(), Ok(&expected));
-    assert_eq!(expected.encode(), V2);
+    assert_eq!(expected.encode().as_deref(), Ok(V2));
 }
 
 /// The committed format 3 file decodes to the marks of [`committed`], the marks the committed format 2 file
@@ -545,7 +545,8 @@ fn the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrow
 /// The largest format 3 file that loads, 128 MiB, holds the slot count of the largest format 2 file, 64 MiB. Its
 /// reload keeps every mark in a format 2 file of that slot count: the table here is filled past half, with
 /// 524,288 marks, the fewest whose record, at two slots a mark, passes the most slots. That record is refused
-/// before it writes and leaves the file.
+/// before it writes and leaves the file. The encoding of those marks, and of as many marks as a file has slots,
+/// holds a table of the most slots and decodes to them; one mark more is refused with `Length`.
 #[test]
 fn the_reload_of_the_largest_format_3_file_that_loads_keeps_every_mark_in_a_table_of_its_slots() {
     const MARKS: u32 = 524_288;
@@ -582,6 +583,23 @@ fn the_reload_of_the_largest_format_3_file_that_loads_keeps_every_mark_in_a_tabl
         "the file stands"
     );
     std::fs::remove_dir_all(&directory).unwrap();
+    drop(converted);
+
+    // The marks a file holds decode from their encoding, which holds its table to the most slots: the marks of
+    // the table filled past half, and then those of a table with no free slot. One mark more has no encoding.
+    for full in [false, true] {
+        if full {
+            let rest = (MARKS + 1..=MOST as u32).map(numbered);
+            let rest = rest.map(|(entry, mark, _)| (entry, mark));
+            expected.marks.extend(rest);
+        }
+        let encoded = expected.encode().unwrap();
+        assert_eq!(encoded.len(), 64 << 20, "a table of the most slots");
+        assert!(Watermark::decode(&encoded).as_ref() == Ok(&expected));
+    }
+    let (entry, over, _) = numbered(MOST as u32 + 1);
+    expected.marks.insert(entry, over);
+    assert!(expected.encode() == Err(CodecError::Length));
 }
 
 /// A converted table holds the source's slot count and no more: over a format 3 file filled to its last slot the
@@ -766,7 +784,7 @@ fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusa
         theirs.observe(page, (Version::new(5).unwrap(), (7, 0))),
         Ok(true)
     );
-    let theirs = theirs.encode();
+    let theirs = theirs.encode().unwrap();
     // Each case: the record's step at which the staging entry changes, the reload's error with its cause, and
     // the file the path names behind the reload.
     let cases = [
@@ -943,7 +961,7 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
             Ok(meta) if meta.file_type().is_symlink() => "a link",
             Ok(_) => match std::fs::read(&path).unwrap() {
                 bytes if bytes == V2 => "format 2",
-                bytes if bytes == theirs.encode() => "theirs",
+                bytes if Ok(&bytes) == theirs.encode().as_ref() => "theirs",
                 bytes if bytes.starts_with(wrote) => "as written",
                 _ => "other bytes",
             },
