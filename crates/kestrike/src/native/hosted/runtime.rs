@@ -1003,6 +1003,13 @@ impl Polling {
         }
         // A TURN'S COUNTERS STAND AHEAD OF ITS TERMINALS: the engine's counters as this turn left them are recorded first, with the starts the table would not take back, so a caller that holds a completion this turn publishes reads counters that hold the turn.
         shell.report(driver.counters(), unreturned);
+        // A case's witness of a payload send: the source slots that hold a fragment of an upload as this turn left them.
+        #[cfg(test)]
+        shell.sourced(
+            (driver.client().sources().iter())
+                .filter(|slot| slot.piece().is_some())
+                .count(),
+        );
         // ONE ANSWER A START, UNDER THE START'S KEY: the table refuses none of a turn that reports each start once, and takes back every start this turn returned.
         let refused = shell.lock.publish(&mut self.reports);
         // A REFUSED REPORT ENDS WITH ITS TURN: the table handed each refused report back whole. This side reported it under its start's key and holds no other key to report it under, so the count is its record and the report is dropped here, outside the lock; its request ends at its deadline by the table's own write, and its entry stays occupied.

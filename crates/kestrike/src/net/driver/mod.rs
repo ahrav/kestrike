@@ -375,7 +375,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
 
     /// The engine client, for a test's reading of its session and its requests.
     #[cfg(test)]
-    pub(super) fn client(&self) -> &Client<'m, D> {
+    pub(crate) fn client(&self) -> &Client<'m, D> {
         &self.client
     }
 

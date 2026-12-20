@@ -1298,7 +1298,7 @@ fn negative_control_source_slots_of_a_foreign_arena() {
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn a_stopped_runtime_s_handle_counts_occupied_entries_after_driven_requests_stop() {
+fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(None, &gate, Custody::Lent);
     let handle = runtime.handle();
@@ -1430,6 +1430,69 @@ fn negative_control_a_stop_that_ends_a_sent_put_not_started() {
         outcome,
         Outcome::Stopped,
         "a sent put ended {outcome:?} at the stop"
+    );
+}
+
+/// A put of twenty fragments that the engine admitted and the stop ended, with the owner silent from ahead of its BEGIN, or, where `granted`, only once source slots hold fragments of the put behind the owner's grant: the outcome and whether the completion names an admission, as the put's ticket reads them behind the stop, and the source slots that held a fragment at the last finished turn.
+fn stopped_upload(granted: bool) -> (Outcome, bool, usize) {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    // The turns behind the session's first answer retire it.
+    gate.passed(8);
+    gate.stall();
+    gate.silent.store(!granted, Ordering::SeqCst);
+    let object = vec![0xB7; 20 * FRAGMENT_LEN as usize];
+    let mut lent = handle.lend().expect("an entry is free");
+    assert!(lent.write(&object), "the object fits the body's cap");
+    let deadline_us = handle.now_us() + FAR_US;
+    let submitted = lent.put(KEY, 1, 0, object.len() as u32, 60_000, 0, deadline_us);
+    let ticket = submitted.expect("the table takes the put").ticket;
+    // Each step is one poll of the driver and, unless the owner is silent, one turn of the owner behind it. Behind a grant the steps end with the first turn that leaves a source slot holding a fragment.
+    let mut steps = 0;
+    while if granted {
+        handle.sources_held() == 0
+    } else {
+        steps < 8
+    } {
+        assert!(steps < 64, "the owner's grant brings the put's fragments");
+        gate.step();
+        steps += 1;
+    }
+    // From here on nothing of the owner's settles the put.
+    gate.silent.store(true, Ordering::SeqCst);
+    gate.step();
+    assert!(matches!(handle.take(ticket), Taken::Pending));
+    let stopper = thread::spawn(move || runtime.stop());
+    let began = Instant::now();
+    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
+        assert!(began.elapsed() < PROMPT, "the stop closes admission");
+        thread::yield_now();
+    }
+    gate.open();
+    let report = stopper.join().expect("the stop returns");
+    assert_eq!(report.outcome, Some(Outcome::Stopped), "a proven stop");
+    let held = handle.sources_held();
+    let completion = done(handle.take(ticket));
+    let admitted = completion.admitted_us().is_some();
+    (completion.outcome(), admitted, held)
+}
+
+/// A stopped put that names its admission does not witness that a byte of its payload left. Two puts of one object are each admitted by the engine and ended by the stop, and each reads `Stopped` with its admission. The first stands ahead of its BEGIN's answer, the owner silent throughout, and no source slot held a fragment of it at the last finished turn. The second stands behind the owner's grant, and source slots held its fragments at that turn. So the positive count of source slots is the witness of a payload send, and the admission alone is none.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn an_admitted_stopped_put_does_not_witness_a_payload_send() {
+    let (outcome, admitted, held) = stopped_upload(false);
+    assert_eq!((outcome, admitted), (Outcome::Stopped, true));
+    assert_eq!(held, 0, "no fragment was supplied ahead of a grant");
+    let (outcome, admitted, held) = stopped_upload(true);
+    assert_eq!((outcome, admitted), (Outcome::Stopped, true));
+    assert!(
+        held > 0,
+        "the premise: source slots hold the put's fragments at the last finished turn"
     );
 }
 

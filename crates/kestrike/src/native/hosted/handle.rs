@@ -38,6 +38,9 @@ struct Turns {
     /// The starts the polling side's driver did not take and the table took back.
     #[cfg(test)]
     returned_starts: u64,
+    /// The source slots that held a fragment of an upload at the end of the last finished turn.
+    #[cfg(test)]
+    sources_held: usize,
 }
 
 impl Shell {
@@ -81,6 +84,20 @@ impl Shell {
     pub(crate) fn returned_starts(&self) -> u64 {
         let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.returned_starts
+    }
+
+    /// Notes the source slots that hold a fragment of an upload as a polling turn left them.
+    #[cfg(test)]
+    pub(crate) fn sourced(&self, held: usize) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.sources_held = held;
+    }
+
+    /// The source slots that held a fragment of an upload at the end of the last finished turn.
+    #[cfg(test)]
+    pub(crate) fn sources_held(&self) -> usize {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.sources_held
     }
 
     /// A handle to this shell's requests.
@@ -140,6 +157,12 @@ impl Handle {
     #[cfg(test)]
     pub(crate) fn refused_reports(&self) -> u64 {
         self.shell.refused_reports()
+    }
+
+    /// The source slots that held a fragment of an upload at the end of the polling thread's last finished turn, which stays readable behind the runtime's stop.
+    #[cfg(test)]
+    pub(crate) fn sources_held(&self) -> usize {
+        self.shell.sources_held()
     }
 
     /// The time on the runtime's one monotonic clock, in microseconds since the runtime's start.
