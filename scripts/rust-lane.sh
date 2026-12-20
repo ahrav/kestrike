@@ -942,8 +942,15 @@ workspace() {
   export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
-  step fmt deadline 2m "${STABLE_CARGO[@]}" fmt --all -- --check
+  step fmt deadline 1m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 3m "${STABLE_CARGO[@]}" check --locked --workspace
+  # The `kestrike-measure` target requires the `measure` feature. Any Clippy warning, including an unfulfilled
+  # `expect`, fails the `measure` step. In posix mode bash refuses to import a function under the name of a
+  # special builtin such as `unset`, and `unset -f` clears an inherited function `cargo`.
+  step measure deadline 2m bash --posix -c '\unset -f cargo &&
+    "$@" check --locked -p kestrike --features measure --bin kestrike-measure &&
+    "$@" clippy --locked -p kestrike --features measure --bin kestrike-measure -- -D warnings' bash \
+    "${STABLE_CARGO[@]}"
   began=$SECONDS
   deadline 3m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
     || status=$?
@@ -994,8 +1001,9 @@ workspace() {
   # The lane's
   # deadlines, the 60 s of the run of the cases that mount, the 30 s of the probe of the suite's hold and the 30 s of
   # those listings among them, sum to 298 minutes, leaving 5 minutes in the workflow's 303-minute step.
-  # At two Cargo jobs in such a cgroup on an aarch64 host of 16 CPUs (Neoverse V2), `fmt` took 25 s and the
-  # `tool` step, which finds the binary built, under a second; their deadlines hold above four times those runs.
+  # At two Cargo jobs in such a cgroup on an aarch64 host of 16 CPUs (Neoverse V2), `fmt` took 25 s, and with the
+  # binary already built the `tool` step took less than a second. The 60-second deadlines allow 2.4 times the
+  # measured `fmt` runtime and more than 60 times the measured `tool` runtime.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
@@ -1058,7 +1066,7 @@ workspace() {
   RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
     "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
-  judge 124m --cfg ordinary
+  judge 123m --cfg ordinary
   # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
