@@ -9,10 +9,11 @@
 //! `volume=<id> state=<state> status=<status> verdict=<Available|Impaired|Lost|none>`, each value under its variant
 //! name. An incomplete read prints no volume line.
 //!
-//! - COMPLETE-AS-THE-LOOP: a read is complete as `Completeness::volumes` of `ZoneLoop::observe` is. The source
-//!   returned a whole listing, the listing names each volume in one form (`observe::one_form`) and
-//!   `VolumeMemory::observe` took it. The verdict of a volume is `VolumeMemory::health` for it. This module holds
-//!   no listing code and no verdict rule.
+//! - COMPLETE-AS-THE-LOOP: a run makes the loop's own volume read, `observe::volume_read`, the one feed of a
+//!   volume memory for `ZoneLoop::observe` and for this module. A read is therefore complete as
+//!   `Completeness::volumes` of a tick is: the source returned a whole listing, the listing names each volume in
+//!   one form and the volume memory took it. The verdict of a volume is `VolumeMemory::health` for it. This
+//!   module holds no listing code, no one-form test and no verdict rule.
 //! - ONE-OBSERVATION: a run makes one observation and keeps no count for the next run. The loop reads `Lost` only
 //!   behind `loss_run` consecutive complete observations of state `error` with a status value, two at the least,
 //!   so a volume in state `error` prints `Impaired`, or `none` under `InsufficientData`, and no run prints `Lost`.
@@ -32,7 +33,7 @@ use kestrike::failover::loss::Health;
 use kestrike::failover::records::VolumeId;
 use kestrike::failover::zone_loop::config::ZoneBounds;
 use kestrike::failover::zone_loop::evidence::{VolumeCondition, VolumeMemory, loss_run};
-use kestrike::failover::zone_loop::observe::one_form;
+use kestrike::failover::zone_loop::observe::volume_read;
 use kestrike::failover::zone_loop::sources::VolumeSource;
 
 use crate::cli;
@@ -91,14 +92,14 @@ pub fn report(
     };
     let config = bounds.config();
     let mut memory = VolumeMemory::new(bounds);
-    let rows: Option<BTreeMap<VolumeId, VolumeCondition>> = match volumes.volumes(config.zone) {
-        Ok(listed) if one_form(&listed) => {
-            let conditions = Vec::from_iter(listed.iter().map(|v| (v.volume, v.condition)));
-            let taken = memory.observe(Ok(&conditions), OBSERVATION, now_us);
-            taken.ok().map(|()| BTreeMap::from_iter(conditions))
-        }
-        _ => None,
-    };
+    let listed = volume_read(
+        &mut memory,
+        volumes.volumes(config.zone),
+        OBSERVATION,
+        now_us,
+    );
+    let rows: Option<BTreeMap<VolumeId, VolumeCondition>> =
+        (listed.ok()).map(|rows| BTreeMap::from_iter(rows.iter().map(|v| (v.volume, v.condition))));
     let (word, tail, exit) = match &rows {
         Some(rows) => {
             let lines: String = (rows.iter())

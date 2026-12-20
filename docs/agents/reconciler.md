@@ -474,8 +474,11 @@ kestrike-reconciler: verdict zone=<zone> volumes=<complete|incomplete> observati
 A complete read adds ` listed=<n>` to that line. `<zone>` is the zone's
 number. `volumes` is the loop's completeness of a volume read, in one word
 for both describe actions: `complete` when the listing's result is whole and
-names each volume in one form, the test behind `complete.volumes` of a tick
-(`one_form` in `crates/kestrike/src/failover/zone_loop/observe.rs`). A
+names each volume in one form, the read behind `complete.volumes` of a tick:
+the command and the loop's tick make it through one function, the one feed
+of a volume memory (`volume_read` in
+`crates/kestrike/src/failover/zone_loop/observe.rs`, with the form test
+`one_form` inside it). A
 listing names a volume in one form when every row it holds for the volume
 states the same state and status, the same attachment entries in any order,
 the same capacity and the same layout. An attachment entry is the

@@ -6,10 +6,13 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use kestrike::failover::attachments::Unlisted;
+use kestrike::failover::loss::Health;
 use kestrike::failover::records::{Layout, VolumeId};
 use kestrike::failover::standbys::Zone;
-use kestrike::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, VolumeStatus};
-use kestrike::failover::zone_loop::observe::one_form;
+use kestrike::failover::zone_loop::evidence::{
+    ListedVolumeState, VolumeCondition, VolumeMemory, VolumeStatus,
+};
+use kestrike::failover::zone_loop::observe::volume_read;
 use kestrike::failover::zone_loop::sources::{ListedVolume, VolumeSource};
 use serde_json::json;
 
@@ -244,8 +247,8 @@ fn a_volume_in_a_state_other_than_in_use_or_available_prints_impaired_under_ok()
 }
 
 /// Two rows of one volume that differ in the condition, the attachment entries, the capacity or the stated layout
-/// name it in two forms, by the loop's one-form test alone. The run reads such a listing incomplete behind its
-/// one call and lists no second time.
+/// name it in two forms, by the loop's own volume read, which refuses the pair. The run reads such a listing
+/// incomplete behind its one call and lists no second time.
 #[test]
 fn a_volume_named_in_two_forms_reads_incomplete() {
     let scratch = Scratch::new("verdict-two-forms");
@@ -267,13 +270,65 @@ fn a_volume_named_in_two_forms_reads_incomplete() {
         },
     ];
     for second in seconds {
-        assert!(!one_form(&[first(), second.clone()]), "{second:?}");
+        let mut memory = VolumeMemory::new(&service.bounds);
+        let pair = vec![first(), second.clone()];
+        let taken = volume_read(&mut memory, Ok(pair), 1, NOW_US);
+        assert_eq!(taken, Err(Unlisted), "{second:?}");
         let other = volume("vol-0b", ListedVolumeState::InUse, VolumeStatus::Ok);
         let (text, code, calls) = read(&service, NOW_US, Ok(vec![first(), other, second.clone()]));
         assert_eq!(text, head("incomplete", None), "{second:?}");
         assert_eq!(code, 5, "{second:?}");
         assert_eq!(calls, [Zone(1)], "{second:?}");
     }
+}
+
+/// The command's verdicts are the loop's. The loop's own volume read (`volume_read`, the one feed of the volume
+/// memory in `ZoneLoop::observe`) takes one listing at the loop's first tick, and the run over that listing
+/// prints, for each row the read returned, the health that memory holds for the volume: `Available`, `Impaired`,
+/// or `none` where it holds no value. The three healths are pinned, so the two do not agree on an empty memory.
+#[test]
+fn each_volume_line_carries_the_health_the_loops_volume_read_holds_for_the_volume() {
+    let scratch = Scratch::new("verdict-health");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    let listing = vec![
+        volume("vol-0c", ListedVolumeState::Error, VolumeStatus::Ok),
+        volume("vol-0a", ListedVolumeState::InUse, VolumeStatus::Ok),
+        volume(
+            "vol-0d",
+            ListedVolumeState::Available,
+            VolumeStatus::InsufficientData,
+        ),
+        volume("vol-0b", ListedVolumeState::InUse, VolumeStatus::Warning),
+        volume("vol-0a", ListedVolumeState::InUse, VolumeStatus::Ok),
+    ];
+    let mut memory = VolumeMemory::new(&service.bounds);
+    let rows = volume_read(&mut memory, Ok(listing.clone()), 1, NOW_US).unwrap();
+    assert_eq!(rows, listing);
+    let held: Vec<Option<Health>> = ["vol-0a", "vol-0b", "vol-0c", "vol-0d"]
+        .map(|id| memory.health(VolumeId::new(id).unwrap(), 1))
+        .to_vec();
+    let pinned = [
+        Some(Health::Available),
+        Some(Health::Impaired),
+        Some(Health::Impaired),
+        None,
+    ];
+    assert_eq!(held, pinned);
+    let mut listed: Vec<&ListedVolume> = rows.iter().collect();
+    listed.sort_by_key(|row| row.volume);
+    listed.dedup_by_key(|row| row.volume);
+    let lines: String = (listed.iter())
+        .map(|row| {
+            let VolumeCondition { state, status } = row.condition;
+            let verdict = (memory.health(row.volume, 1))
+                .map_or_else(|| "none".to_owned(), |health| format!("{health:?}"));
+            let id = row.volume.as_str();
+            format!("volume={id} state={state:?} status={status:?} verdict={verdict}\n")
+        })
+        .collect();
+    let (text, code, _) = read(&service, NOW_US, Ok(listing));
+    assert_eq!(text, head("complete", Some(4)) + &lines);
+    assert_eq!(code, 0);
 }
 
 /// The clock is read ahead of the source, so a clock that fails to read ends the run before any request, and the
@@ -448,7 +503,7 @@ fn the_module_reaches_nothing_beside_what_its_run_is_handed() {
         "use kestrike::failover::records::VolumeId;",
         "use kestrike::failover::zone_loop::config::ZoneBounds;",
         "use kestrike::failover::zone_loop::evidence::{VolumeCondition, VolumeMemory, loss_run};",
-        "use kestrike::failover::zone_loop::observe::one_form;",
+        "use kestrike::failover::zone_loop::observe::volume_read;",
         "use kestrike::failover::zone_loop::sources::VolumeSource;",
         "use crate::cli;",
     ];

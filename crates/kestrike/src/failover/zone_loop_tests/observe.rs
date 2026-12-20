@@ -24,7 +24,7 @@ use crate::failover::zone_loop::directory::{
 };
 use crate::failover::zone_loop::evidence::{
     HostEvidence, Instance, InstanceEvidence, InstanceState, ListedVolumeState, StatusCheck,
-    VolumeCondition, VolumeMemory, VolumeStatus,
+    VolumeCondition, VolumeStatus,
 };
 use crate::failover::zone_loop::observe::{
     Completeness, Observation, ShardRecords, Source, ZoneView, one_form,
@@ -1720,14 +1720,15 @@ fn volume_rows_that_differ_in_capacity_or_layout_tag_are_two_forms() {
     }
 }
 
-/// A reader of one listing outside the loop composes the loop's volume completeness from public pieces: a whole
-/// source result that passes [`one_form`], and `VolumeMemory::observe` over its conditions. For a failed listing,
-/// a listing that repeats a row in one form, its attachment entries in the same order or in another, and a
-/// listing that names a volume in two forms by its state, its status, its attachments (one entry more, or
-/// another entry at the same count), its capacity or its layout tag, that composition gives the tick's
-/// `complete.volumes`, and [`one_form`] alone tells the second row's form from the first's.
+/// The tick's volume completeness on nine listings: a failed listing reads incomplete, a listing that repeats a
+/// row in one form, its attachment entries in the same order or in another, reads complete, and a listing that
+/// names a volume in two forms by its state, its status, its attachments (one entry more, or another entry at
+/// the same count), its capacity or its layout tag reads incomplete. `volume_read` is the one feed of a volume
+/// memory, for the tick and for a reader of one listing outside the loop, so each listing reads the same for
+/// both. A listing that names one volume with two conditions is refused by the form test and, behind it, by the
+/// volume memory, so each listing the source returns is held on [`one_form`] itself as well.
 #[test]
-fn one_form_and_the_volume_memory_give_the_ticks_volume_completeness() {
+fn a_tick_reads_its_volumes_complete_only_where_the_listing_names_each_volume_in_one_form() {
     type Change = fn(&mut ListedVolume, &mut ListedVolume);
     let cases: [(&str, bool, Option<Change>); 9] = [
         ("a failed listing", false, None),
@@ -1781,18 +1782,11 @@ fn one_form_and_the_volume_memory_give_the_ticks_volume_completeness() {
             }
             None => fixture.world.faults.volumes = true,
         }
-        let composed = fixture.world.volumes(ZONE).is_ok_and(|listed| {
-            let conditions: Vec<(VolumeId, VolumeCondition)> = listed
-                .iter()
-                .map(|row| (row.volume, row.condition))
-                .collect();
-            let taken = VolumeMemory::new(&bounds()).observe(Ok(&conditions), 1, START);
+        if let Ok(listed) = fixture.world.volumes(ZONE) {
             assert_eq!(one_form(&listed), expected, "one_form: {case}");
-            one_form(&listed) && taken.is_ok()
-        });
-        assert_eq!(composed, expected, "{case}");
+        }
         let observation = fixture.observe(START);
-        assert_eq!(observation.complete.volumes, composed, "{case}");
+        assert_eq!(observation.complete.volumes, expected, "{case}");
     }
 }
 
