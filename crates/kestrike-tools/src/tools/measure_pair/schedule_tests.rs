@@ -263,8 +263,8 @@ fn closed(mut lines: Vec<String>, changes: &[(&str, i64)]) -> Vec<String> {
 /// miss and in a steady fill; a row of each closed loop started ahead of the row before it, in a
 /// file that holds no more requests in flight for it; the requests in flight in each closed
 /// loop, also where the request that crowds it counts for no measure; the saturation phase's span
-/// and a saturation row started at the phase's begin plus `saturation_s`, and one intended ahead
-/// of that instant and started behind it in a phase that closes later; a hit's
+/// and a saturation row started at the phase's begin plus `saturation_s`, and one intended and
+/// started behind that instant in a phase that closes later; a hit's
 /// compared bytes in `steady` and in `saturation`; each count of the closing line, and a hit's
 /// compared bytes whose sum with the others passes a `u64`, under the closing count that a
 /// wrapped sum would give; and the

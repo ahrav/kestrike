@@ -1,6 +1,7 @@
 //! The words of `measure-pair` and the one command `lines`.
 //!
-//! [`observed`] gives a run's ending, its exit status with the text of its two streams, and
+//! [`observed`] gives a run's ending, the exit status of a run whose lines are written whole
+//! with the text of its two streams, and
 //! beside it the lines of the run's observation, and writes none of them, so a refused input
 //! holds no line by construction; [`run`] writes them, the observation on standard error
 //! behind the ending's own lines and behind the lines of standard output. The one file

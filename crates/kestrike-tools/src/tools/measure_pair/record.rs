@@ -17,7 +17,7 @@
 //! the member is of a call that was given no plan: its absence states that no plan was held,
 //! and a reader takes it for no pass; for a driver's file `run`,
 //! the header's name of the run, and `members`, the header's members, each as the header states
-//! it, where the hit gate's record holds `samples_sha256` alone of the three: by the digest,
+//! it, where the hit gate's record holds `samples_sha256` alone of the four: by the digest,
 //! the run and the members a reader joins a record to the one file its counts were taken from
 //! and to the records that the run's own programs keep of it, which the command leaves unread;
 //! `seed`;

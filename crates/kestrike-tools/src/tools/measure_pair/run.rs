@@ -140,8 +140,9 @@ impl Run {
 /// is a whole count of thousandths, so a mean reads under that bound exactly where it stands
 /// under it.
 ///
-/// `dividend` times 1,000 stands in 128 bits: both callers give the microseconds in flight of
-/// one phase, as [`Run::flown_us`] bounds them, or 19 times a concurrency.
+/// `dividend` times 1,000 stands in 128 bits: each caller gives the microseconds in flight of
+/// one phase, as [`Run::flown_us`] bounds them, 19 times a concurrency, or a count of a run's
+/// rows.
 pub(super) fn thousandths(dividend: u128, divisor: u128) -> Option<String> {
     (dividend * 1_000).checked_div(divisor).map(decimal)
 }
@@ -149,7 +150,8 @@ pub(super) fn thousandths(dividend: u128, divisor: u128) -> Option<String> {
 /// [`thousandths`] rounded up to a thousandth: the share of a phase's slot time that its
 /// requests of another outcome held, their microseconds in flight over that slot time. The
 /// most share a throughput line allows is a whole count of thousandths, so a share reads
-/// above that bound exactly where it stands above it.
+/// above that bound exactly where it stands above it. `dividend` times 1,000 stands in 128
+/// bits: its caller gives a part of one phase's microseconds in flight.
 pub(super) fn thousandths_up(dividend: u128, divisor: u128) -> Option<String> {
     (divisor != 0).then(|| decimal((dividend * 1_000).div_ceil(divisor)))
 }
