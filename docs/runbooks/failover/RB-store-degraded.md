@@ -276,8 +276,8 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   of its second stop. Where this
   step's rollback ran: its time, and each unit it started or left as it was, with the time of the rollback's
   read of step R1's evidence for each unit it started or left stopped for that read and, for a unit it left
-  stopped for that read, the record that holds the unit or the words that step R1's disposition of the unit is
-  unknown, each record of step R1 that was read and the escalation. That record ends the hold of this
+  stopped for that read, the record that holds the unit or, where its disposition is unknown, the words that
+  say so with each record of step R1 that was read and the escalation. That record ends the hold of this
   run of step R1, which [step 1](#step-1-confirm-the-outage) and RB-control-plane step 3 read for these units,
   and the hold of no other run of step R1: a unit that a record of another run of step R1 still holds stays
   held.
