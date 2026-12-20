@@ -6825,7 +6825,7 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
             format!("{step} --document-private-items -- {HOSTED}\n"),
             true,
         ),
-        (format!("{step} --lib -- \"a --doc b {HOSTED}\"\n"), true),
+        (format!("{step} --lib \"a --doc b {HOSTED}\"\n"), true),
         (
             format!("{step} --doc -- a_filter; {step} --lib -- {HOSTED}\n"),
             true,
