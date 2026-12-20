@@ -3735,7 +3735,7 @@ fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_behin
     const UNREAD: &str = "the name cannot be read";
     let binds = lookup_binds();
     type Behind = fn(&Path);
-    let rows: [(&str, Behind); 4] = [
+    let rows: [(&str, Behind); 5] = [
         ("the name links the staged file", |_| {}),
         ("another writer's file took the name", |at| {
             let written = at.with_extension("written");
@@ -3743,6 +3743,11 @@ fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_behin
             fs::rename(&written, at).unwrap();
         }),
         ("the name is gone", |at| fs::remove_file(at).unwrap()),
+        ("a symbolic link to the staged file took the name", |at| {
+            let aside = at.with_extension("aside");
+            fs::rename(at, &aside).unwrap();
+            std::os::unix::fs::symlink(&aside, at).unwrap();
+        }),
         (UNREAD, |at| {
             fs::set_permissions(at.parent().unwrap(), fs::Permissions::from_mode(0o000)).unwrap();
         }),
@@ -3791,6 +3796,9 @@ fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_behin
             "the name is gone" => {
                 let gone = Err(std::io::ErrorKind::NotFound);
                 (Some(failed), None, (gone, 0))
+            }
+            "a symbolic link to the staged file took the name" => {
+                (Some(failed), None, (Ok(Vec::new()), 2))
             }
             _ => {
                 let denied = io::Error::from_raw_os_error(libc::EACCES);
