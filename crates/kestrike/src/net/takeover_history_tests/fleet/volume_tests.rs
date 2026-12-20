@@ -315,6 +315,18 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         recoveries.last_mut().unwrap().after_crash = false;
     });
     assert_eq!(borrowed, missing(hosts::WARM_AFTER_STALL));
+    // The warm restart is the recovery of the taker's tenure on the taker's host: with that recovery read as no
+    // restart, a later whole recovery of another tenure behind a crash does not stand in for it.
+    let later = altered(&taken, |r| {
+        let boot = r.shards[FAULTED].activated[0].0;
+        let recoveries = &mut r.shards[FAULTED].recoveries;
+        let taker = recoveries.last_mut().unwrap();
+        taker.after_crash = false;
+        let mut other = *taker;
+        (other.tenure, other.after_crash) = (boot, true);
+        recoveries.push(other);
+    });
+    assert_eq!(later, missing(hosts::WARM_AFTER_STALL));
     // With no stalled shard the situations that the guards hold to a stalled shard read missing:
     // `WARM_AFTER_STALL` and `STALE_NOMINATIONS` of the brief branch, `CURRENT_TAKEOVER`, `SUPERSEDED_UNSERVED` and
     // `WARM_AFTER_STALL` of the reread branch, and `RESTART_AFTER_STALL` of the impaired and the shared stall.

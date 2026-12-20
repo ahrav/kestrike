@@ -3173,27 +3173,24 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             ),
         ],
         Scenario::ImpairedReread => {
-            let taken: Vec<(bool, bool)> = (stalled_rows.iter())
+            let taken: Vec<(bool, bool, bool)> = (stalled_rows.iter())
                 .map(|&row| taken_behind_bump(report, row))
                 .collect();
-            // The warm restart is the taker's own: the shard's last recovery, by another host than the first
-            // owner, stands behind a crash and swept every object. One recovery gives the three facts.
-            let served = |&row: &usize| {
-                let last = report.shards[row].recoveries.last();
-                succeeded(row) && last.is_some_and(|last| last.after_crash)
-            };
             vec![
                 (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
                 (blocked(Blocker::VolumeImpaired) >= 1, IMPAIRED),
                 (
-                    stalled && taken.iter().all(|(moved, _)| *moved),
+                    stalled && taken.iter().all(|(moved, ..)| *moved),
                     CURRENT_TAKEOVER,
                 ),
                 (
-                    stalled && taken.iter().all(|(_, unserved)| *unserved),
+                    stalled && taken.iter().all(|(_, unserved, _)| *unserved),
                     SUPERSEDED_UNSERVED,
                 ),
-                (stalled && stalled_rows.iter().all(served), WARM_AFTER_STALL),
+                (
+                    stalled && taken.iter().all(|(.., warm)| *warm),
+                    WARM_AFTER_STALL,
+                ),
             ]
         }
         Scenario::Wave { .. } | Scenario::WaveCase(_) => super::waves::witnesses(report),
@@ -6467,26 +6464,28 @@ fn refused_stale(report: &super::Report, shard: u32) -> bool {
     kept && !rounds.is_empty() && periods.map(|attempt| attempt.round).eq(rounds)
 }
 
-/// The takeover witness of the stalled shard at `row`, as two facts. The first: the shard's record changed owner
+/// The takeover witness of the stalled shard at `row`, as three facts. The first: the shard's record changed owner
 /// once, on the record a same-host restart bumped, to the standby that record names and one attempt above it, by the
 /// run's one committed takeover, whose nominating witness named the bumped record. The second: the tenure the bump
 /// activated stands ahead of the taker's among the shard's activations, was deposed before its client session
 /// opened ([`HostLog::deposed_unopened`]) and has no recovery, so it admitted nothing; and the taker's tenure
 /// recovered on the volume the bumped record names and swept that volume's whole retained set. The retained-set
 /// check asks no sweep of a tenure deposed unopened (`Cell::dropped_rising`), and the second fact holds that
-/// exemption to a run in which a later tenure swept the same volume's set.
-fn taken_behind_bump(report: &super::Report, row: usize) -> (bool, bool) {
+/// exemption to a run in which a later tenure swept the same volume's set. The third: the warm restart is the
+/// taker's own, the recovery of the taker's tenure on the taker's host, which swept every object and stands behind
+/// a crash.
+fn taken_behind_bump(report: &super::Report, row: usize) -> (bool, bool, bool) {
     use crate::failover::flip;
     use crate::failover::retire::Target;
     let shard = &report.shards[row];
     let id = shard.placement.shard.get();
     let Some(versions) = history_at(report, row) else {
-        return (false, false);
+        return (false, false, false);
     };
     let mut changes =
         (versions.windows(2).enumerate()).filter(|(_, pair)| pair[0].owner != pair[1].owner);
     let (Some((at, pair)), None) = (changes.next(), changes.next()) else {
-        return (false, false);
+        return (false, false, false);
     };
     let (bump, taken) = (&pair[0], &pair[1]);
     // The restart's bump is the last write at or ahead of the takeover's that raised the attempt count: the whole
@@ -6522,8 +6521,10 @@ fn taken_behind_bump(report: &super::Report, row: usize) -> (bool, bool) {
             && (recovery.sweep).is_some_and(|(of, received)| of > 0 && of == received)
     };
     let swept = taken.active == bump.active && shard.recoveries.iter().any(whole);
+    let warm = (shard.recoveries.iter()).any(|recovery| whole(recovery) && recovery.after_crash);
     (
         bumped && current && named && committed,
         ahead && unserved && swept,
+        warm,
     )
 }
