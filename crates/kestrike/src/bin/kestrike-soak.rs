@@ -25,6 +25,11 @@
 //! even when it fails later. That store stays with the bound volume for the
 //! volume's whole life; a store refusal exits 2 before any device access.
 //!
+//! The state directory requires a mount whose syncs make both a renamed file and its directory entry durable:
+//! a read-write xfs mount or a journaled ext4 mount (`data=ordered` or `data=journal`, barriers on). The soak
+//! store writes `watermark` in place, so the disk must write each 512-byte sector atomically. Before the first
+//! soak run, the operator must verify the mount configuration and the disk's 512-byte sector-write atomicity.
+//!
 //! With 4 KiB reservation buffers, the soak run maps four 2 MiB hugepages on NUMA node 0 for its DMA arena. Larger buffers require additional hugepages when the arena exceeds 8 MiB.
 //! In IOMMU mode the arena's registration requires a memlock limit of at least the arena's extent, 8 MiB for four hugepages.
 //!

@@ -298,6 +298,27 @@ stopped: starting it over an older copy accepts that regression. `init`
 refuses a directory that holds other entries, since a run over an empty
 watermark accepts a store that has gone back to any version.
 
+The mount is one of two premises under the bytes a crash leaves, and the
+disk under the mount is the other. A raise rewrites the 64-byte slots of its
+marks in place and syncs the file's data once, and each start writes the file
+back over itself, so the disk must write a 512-byte sector whole or not at
+all (the row SECTOR-ATOMIC of `docs/storage-assumptions.md`).
+`cat /sys/block/<disk>/queue/physical_block_size` prints the smallest unit
+the kernel reads the disk as writing atomically, and `write_cache` beside it
+prints `write through` for a disk with no volatile cache. The service reads
+neither file. On such a mount and disk a host crash, a power loss or a
+`SIGKILL` leaves a `watermark` that the next start loads with every mark a
+returned raise wrote, so a crash alone calls for no restored copy. A sector
+written in part, or a renamed file whose bytes the mount lost, leaves a
+header or a slot that fails its digest: the next start exits 4 with
+`state directory: invalid data` and changes no byte of the file, and step 3
+of `docs/runbooks/failover/RB-control-plane.md` routes that exit. A run that
+ends inside a publish can leave `.status.json.staged` and
+`.status.sealed.staged` in the directory, and a run that ends inside a whole
+replace of the watermark can leave `watermark.tmp`. The next publish removes
+the first two, the next whole replace removes the third, and a start reads
+none of the three.
+
 The service writes `watermark` in place, and a write in place changes the
 bytes under every hard link of the file. `run` therefore refuses a
 `watermark` with more than one hard link: it exits 4 with
