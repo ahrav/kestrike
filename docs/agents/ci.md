@@ -4261,9 +4261,12 @@ require:
   host's own group of that id, `nobody` or `nogroup` under the default
   65534, fails so too. So a checkout made under a umask of 002, whose
   top, `target`, `.cargo` and tracked configuration files carry the group's
-  write bit and one group, runs the row, where the directories above its top
-  pass too: a `.cargo` or a configuration file above the top that its group
-  can write, in the pushing user's home directory for one, still fails it.
+  write bit and one group, passes this judgment, where the directories above
+  its top pass too: a `.cargo` or a configuration file above the top that its
+  group can write, in the pushing user's home directory for one, still fails
+  it. The row then starts `cargo`, and each of its cases that takes the
+  scratch root panics in such a checkout, since `scratch_root` refuses a top
+  or a `target` that its group can write.
   The row judges these files by owner, group and mode and does not follow
   what their content names: a file that a configuration includes, a
   `rustc-wrapper`, a linker or a runner. A route through a link of procfs,
@@ -4275,8 +4278,9 @@ require:
   group no search access, for a group-writable Cargo or rustup entry that
   misses a condition of the allowance (`chmod g-w`), for a `target` or `target/tools` with a write bit the top
   lacks, as Cargo makes under a umask of 002 in a checkout whose top is
-  closed to its group (`chmod g-w`, again after each `cargo clean`, or give
-  the top the group's write bit), for one of another group than the top's
+  closed to its group (`chmod g-w`, again after each `cargo clean`; giving
+  the top the group's write bit passes this judgment too, and the row's
+  cases that take the scratch root then panic), for one of another group than the top's
   (`chgrp`), for a `target/tools` of mode 0777, for a directory above the
   top that its group or other users can write, and for a `target` or
   `target/tools` linked below such a directory (push from a checkout, and
