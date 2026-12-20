@@ -421,9 +421,11 @@ pub(super) fn one_form(listed: &[ListedVolume]) -> bool {
 /// the rows the memory took. A failed listing and a listing that names a volume in two forms (`one_form`) read
 /// `Unlisted`, and `memory` is fed `Unlisted` for both, so it holds no health for the observation.
 ///
-/// [`ZoneLoop::observe`] makes this read once a tick, and [`Completeness::volumes`] is whether it returned rows.
-/// A caller that judges one listing outside the loop makes the same read on a memory of its own, so its read is
-/// complete, and a volume's health is the memory's, exactly where the loop's are on that listing.
+/// Each call of [`ZoneLoop::observe`] that admits its directory makes this read once, also where the numbered
+/// tick has not advanced, and [`Completeness::volumes`] is whether it returned rows; a call that refuses its
+/// directory makes no read and feeds its memory `Unlisted` itself. A caller that judges one listing outside the
+/// loop makes the same read on a memory of its own, so its read is complete exactly where the loop's is on that
+/// listing, and a volume's health is what the loop's memory holds behind the same observations.
 ///
 /// # Errors
 ///

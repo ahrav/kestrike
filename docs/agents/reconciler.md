@@ -475,8 +475,8 @@ A complete read adds ` listed=<n>` to that line. `<zone>` is the zone's
 number. `volumes` is the loop's completeness of a volume read, in one word
 for both describe actions: `complete` when the listing's result is whole and
 names each volume in one form, the read behind `complete.volumes` of a tick:
-the command and the loop's tick make it through one function, the one feed
-of a volume memory (`volume_read` in
+the command and the loop's tick make it through one function, the one that
+feeds a listing to a volume memory (`volume_read` in
 `crates/kestrike/src/failover/zone_loop/observe.rs`, with the form test
 `one_form` inside it). A
 listing names a volume in one form when every row it holds for the volume
@@ -550,11 +550,14 @@ keeps the region, the zone name, the `pages` and the `loss_ticks` it loaded
 at its start. It holds no credentials at its start, so its one read begins
 with a read of the instance role's credentials through IMDSv2, for which it
 waits at most 500 ms. The service signs with the credentials it holds for as
-long as they are unexpired: once less than 10 minutes of their lifetime
-remain (`REFRESH_MARGIN` in `crates/kestrike-aws/src/credentials.rs`), a
-read first attempts one refresh under its deadline, and it signs with the
-held credentials still where that refresh fails. A run and a tick of the
-service can therefore differ with no change at the provider between them.
+long as the host's wall clock reads them unexpired: once less than 10
+minutes of their lifetime remain (`REFRESH_MARGIN` in
+`crates/kestrike-aws/src/credentials.rs`), a read first attempts one refresh
+under its deadline. Where that refresh fails, it signs with the held
+credentials still if a reading taken behind the refresh finds them
+unexpired, and sends no request if it finds them expired. A run and a tick
+of the service can therefore differ with no change at the provider between
+them.
 
 ## Deployment
 
@@ -621,13 +624,17 @@ test holds its text free of the names that reach the state directory, the
 store client and the table. A second test holds that the module's run
 creates no entry at the configured `state` path and, by the modification
 time of the directory that holds its files, makes no entry there that it
-removes again. The binary hands the
-zone's bounds and the volume listing it built to one function of the crate,
+removes again; a run that set that time back itself would pass it. The
+binary hands the zone's bounds and the volume listing it built to one
+function of the crate,
 `process::verdict`, which runs the command over the process's boot clock and
 standard output and returns its exit code. The crate's tests run that
 function over a volume listing of their own, each in a process of its own,
 and hold its lines on standard output, its empty standard error, its exit
-code and the entries of the directory that holds its files. No test runs
-the binary's own `verdict` over a configuration that loads, since the
-listing the binary builds would call EC2: the construction of that listing
-and its hand-over are the two statements of the binary that no test runs.
+code and what the directory that holds its files held ahead of the run. No
+test runs the binary's own `verdict` over a configuration that loads, since
+the listing the binary builds would call EC2: the dispatch of such a
+command line to `verdict`, the construction of that listing and its
+hand-over are the statements of the binary that no test runs, and the
+branch of `process::verdict` for a boot clock that fails to read is run by
+none either, since the clock is the process's own.
