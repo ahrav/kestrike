@@ -1,9 +1,13 @@
 //! The warm recovery limits cover `min(READ_DEPTH, table_depth)` read windows, and the cell's arena holds a maintenance
-//! buffer for each of those reads.
+//! buffer for each of those reads. Each committed workload's warm attach charge stays within `ENGINE_BUDGET` for
+//! its measurement shape.
 
-use super::owner::Shape;
+use std::path::Path;
+
+use super::inputs::Workload;
+use super::owner::{ENGINE_BUDGET, Shape};
 use super::owner_tests::shape;
-use super::shape::Record;
+use super::shape::{Arena, Record, charged, dry_checked};
 use crate::storage::PoolKind;
 use crate::storage::checkpoint::{READ_DEPTH, READ_LEN, WINDOWS};
 use crate::storage::test_platform::TestPlatform;
@@ -50,5 +54,72 @@ fn the_cell_s_plan_sizes_its_warm_limits_and_maintenance_pool_for_the_table_s_de
         let other = shape.arena(TestPlatform::heap(4096));
         assert_eq!(held(&cell), metadata.max(reads as u32), "{depth}");
         assert_eq!(held(&other), metadata, "{depth}");
+    }
+}
+
+fn committed(root: &Path, workload: &str, record: Option<&str>) -> Shape {
+    let read = |path: &str| {
+        std::fs::read(root.join(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
+    };
+    let parsed =
+        Workload::parse(&read(workload)).unwrap_or_else(|error| panic!("{workload}: {error}"));
+    let mut shape = parsed.plan("run", parsed.volume_bytes(), u64::MAX).shape;
+    (shape.prefix()).unwrap_or_else(|error| panic!("{workload}: {error}"));
+    (parsed.held(&shape)).unwrap_or_else(|error| panic!("{workload}: {error}"));
+    shape.record = record
+        .map(|path| Record::parse(&read(path)).unwrap_or_else(|error| panic!("{path}: {error}")));
+    shape
+}
+
+#[test]
+fn each_committed_workload_s_dry_warm_charge_stays_within_the_engine_budget() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        eprintln!("skipped: the start tree holds no committed workload");
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let targets = "verification/measurement/targets";
+    let listed = std::fs::read_dir(root.join(targets)).expect("the targets directory");
+    let mut files: Vec<String> = listed
+        .map(|entry| {
+            entry
+                .expect("an entry of the targets directory")
+                .file_name()
+        })
+        .map(|name| name.into_string().expect("a UTF-8 file name"))
+        .filter(|name| name.starts_with("workload-") && name.ends_with(".json"))
+        .collect();
+    files.sort();
+    for kind in ["ebs", "io2", "nvme"] {
+        assert!(files.contains(&format!("workload-{kind}.json")), "{kind}");
+    }
+    let contract = (
+        "campaign-perf/bench/workload.json".to_owned(),
+        Some("campaign-perf/bench/shape.json"),
+    );
+    let targeted = files.iter().map(|name| (format!("{targets}/{name}"), None));
+    for (workload, record) in std::iter::once(contract).chain(targeted) {
+        let shape = committed(&root, &workload, record);
+        assert!(shape.guard().unwrap().is_some(), "{workload}: a warm guard");
+        let (_, warm, _) = shape.plan(true).unwrap();
+        let limits = warm.volume().recovery;
+        let reserved = limits.input_bytes + limits.output_bytes;
+        for arena in [Arena::Cell, Arena::Stand] {
+            let charge = charged(&shape, arena)
+                .unwrap_or_else(|refused| panic!("{workload} over {arena:?}: {refused}"));
+            assert!(
+                charge > reserved,
+                "{workload} over {arena:?}: {charge} holds the warm limits' {reserved}"
+            );
+            assert!(
+                charge <= ENGINE_BUDGET,
+                "{workload} over {arena:?}: {charge} bytes of {ENGINE_BUDGET}"
+            );
+            assert_eq!(
+                dry_checked(&shape, arena),
+                Ok(()),
+                "{workload} over {arena:?}"
+            );
+        }
     }
 }
