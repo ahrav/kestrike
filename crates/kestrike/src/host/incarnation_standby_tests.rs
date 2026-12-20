@@ -451,7 +451,8 @@ fn control_a_fencer_started_ahead_of_the_arm_ends_a_standby_s_begin_before_any_v
         &now,
         &mut |_, _, _| panic!("a wait the arm refused runs no view period"),
     );
-    assert!(matches!(left.exit, Some(Exit::Fault(_))), "{:?}", left.exit);
+    let fault = "a waiting role took a fencer that had connected";
+    assert_eq!(left.exit, Some(Exit::Fault(fault.to_owned())));
     assert_eq!(
         (left.device, left.connected_at),
         (Some("driver"), Some(2)),

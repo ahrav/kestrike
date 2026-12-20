@@ -1059,6 +1059,15 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         alter(&mut report);
         unrun(&report)
     };
+    // The texts the isolated cell's two witnesses fail by, as a record that cites this control states them.
+    let (conflict, offered) = (
+        "witness reservation-conflict missing",
+        "witness deposed-offered missing",
+    );
+    assert_eq!(
+        (hosts::RESERVATION_CONFLICT, hosts::DEPOSED_OFFERED),
+        (conflict, offered)
+    );
     assert_eq!(
         missing(&isolated, &|r| {
             for of in &mut r.degraded.successive.deposed {

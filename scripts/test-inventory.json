@@ -2975,6 +2975,7 @@
             "net::takeover_history_tests::fleet::host_tests::a_takeover_s_next_incarnation_that_ends_at_a_rerun_exit_over_a_stalled_volume_keeps_the_shard",
             "net::takeover_history_tests::fleet::host_tests::a_takeover_that_holds_after_its_write_blocks_the_shard_and_every_running_host_reads_the_taken_record",
             "net::takeover_history_tests::fleet::host_tests::a_takeover_that_succeeds_with_a_kept_command_holds_and_its_rerun_serves_the_shard",
+            "net::takeover_history_tests::fleet::host_tests::a_takeover_that_unwinds_inside_the_standbys_view_period_fails_the_period",
             "net::takeover_history_tests::fleet::host_tests::a_takeover_whose_swap_reply_is_unknown_is_taken_again_on_the_next_witness_or_restarted",
             "net::takeover_history_tests::fleet::host_tests::a_tape_recorded_with_another_set_of_runnable_actors_is_refused_before_its_round_steps",
             "net::takeover_history_tests::fleet::host_tests::a_teardown_that_replaces_a_queued_rerun_fails_the_run_by_name",
