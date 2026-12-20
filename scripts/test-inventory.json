@@ -331,6 +331,11 @@
             "storage::device::spdk::hardware_tests::gated"
           ],
           "tests": [
+            "storage::device::spdk::hardware_tests::cell::binding::forward_tests::a_clean_stop_whose_last_run_lands_in_the_pick_that_latches_the_loss_leaves_no_owner_file",
+            "storage::device::spdk::hardware_tests::cell::binding::forward_tests::the_capped_driver_and_its_table_read_the_loss_the_inner_driver_latches",
+            "storage::device::spdk::hardware_tests::cell::owner_tests::a_clean_stop_cut_inside_a_joined_run_leaves_no_owner_file_and_the_next_open_is_cold",
+            "storage::device::spdk::hardware_tests::cell::owner_tests::a_clean_stop_writes_ceil_units_over_the_run_and_the_warm_open_installs_the_same_entries",
+            "storage::device::spdk::hardware_tests::cell::shape_tests::a_record_s_optional_write_join_reaches_the_plan_and_the_attach_check_and_an_absent_one_reads_zero",
             "storage::device::spdk::hardware_tests::gated::commands_tests::a_coverage_write_that_drops_the_first_of_two_invalidations_on_one_page_reads_check_2",
             "storage::device::spdk::hardware_tests::gated::commands_tests::a_hit_s_bytes_take_the_issued_version_they_equal_and_bytes_of_none_read_check_1",
             "storage::device::spdk::hardware_tests::gated::commands_tests::a_killed_owner_s_next_start_in_a_second_boot_opens_warm_and_the_checker_passes",
