@@ -243,12 +243,14 @@
   last run. Read step R1's evidence again immediately ahead of each start that a responder issues in this step,
   by whatever road the responder reached the step: the start for exit 1 or a stop, the start behind each repair
   and the `Log` start of exit 3 are among them. Where a record of step R1 holds the unit at that read, start
-  nothing and repair nothing, also where this step made a repair ahead of the start. That read shows the
-  records of step R1 that stand when it is made and none that is written behind it: a record that is written
-  between the read and the start is not seen, and the start then stands behind it. Step R1's later read of the
-  unit's state, the last that step makes, is the one read of this step and of step R1 that can find such a
-  start: a start that lands behind it is caught by no read of either step. For every unit not under
-  the hold, by exit status:
+  nothing and repair nothing: a repair that this step made ahead of the read stays as it was made, and no start
+  follows it. That read shows the records of step R1 that stand when it is made and none that is written
+  later: a record that is written between the read and the start is not seen, and the start then stands behind
+  that record. The run of step R1 that wrote the record reads the unit's state once more behind its stops, and
+  that later read, the last of that run's Action, finds such a start only where the unit still runs then. A
+  start whose unit has stopped again by then, and a start that lands behind that later read, are caught by no
+  read of this step and by no read of that run's Action. For every
+  unit not under the hold, by exit status:
   - 1, or a stop: `sudo systemctl start kestrike-reconciler` (the unit restarts by itself after 30 s).
   - 2: the journal's line names the failed check after the path of `{config}`, and its prefix names the file. A
     line with the usage text under it is a command-line error: the unit's `ExecStart` is not the shipped one.
@@ -489,7 +491,9 @@
   file found readable by its group or others, the report to
   `{escalation_security}` and `{key_custodian}` with its request to replace the keys. For a removed name of the
   watermark file, the link count and the listing of the names before, each removed name, both persons, and the
-  count after.
+  count after. For each start, the time of the Action's read of step R1's evidence immediately ahead of it;
+  where that read found the unit held, the record of step R1 that holds it, each repair that this step made
+  ahead of the read and the words that no start followed.
 
 ### Step 4: Reconcile provider operations left unknown
 
