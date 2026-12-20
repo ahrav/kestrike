@@ -1529,6 +1529,43 @@ fn the_exit_code_goes_into_a_new_file_and_never_through_a_link() {
     assert_eq!((written, exit), (Ok(()), Ok(b"7".to_vec())));
 }
 
+/// An empty `$place` would make `ln -sf` target `/$name`. With a nonempty relative `$place`,
+/// `ln -sf` would resolve `$place/$name` from the working directory.
+fn links() -> String {
+    format!(
+        "#!/bin/sh\nplace=$(tr '\\0' '\\n' < /proc/$PPID/environ | sed -n 's/^{ROLE}=//p')\n\
+         case \"$place\" in /*) ;; *) exit 125 ;; esac\n\
+         for name in exit stdout stderr; do ln -sf environ \"$place/$name\" || exit 70; done\n"
+    )
+}
+
+/// The test sets or clears [`ROLE`] on the parent because the child reads `/proc/$PPID/environ`.
+/// An empty value would make `"$place/$name"` a root-level path, and a relative value would
+/// resolve from the working directory, so in either case the script exits 125 before invoking
+/// `ln`.
+#[test]
+fn the_linking_lines_ask_for_a_link_only_below_an_absolute_directory_their_parent_names() {
+    let lines = format!("ln() {{ printf '%s\\n' \"$*\"; }}\n{}", links());
+    let asked = |token: Option<&str>| {
+        let mut parent = Command::new("/bin/sh");
+        parent
+            .args(["-c", "/bin/sh -c \"$0\"; exit $?", &lines])
+            .env_remove(ROLE)
+            .stdin(Stdio::null());
+        if let Some(token) = token {
+            parent.env(ROLE, token);
+        }
+        let ran = parent.output().expect("the parent shell starts");
+        let links = String::from_utf8_lossy(&ran.stdout).into_owned();
+        (ran.status.code(), links)
+    };
+    for unnamed in [None, Some(""), Some("held"), Some("./held")] {
+        assert_eq!(asked(unnamed), (Some(125), String::new()), "{unnamed:?}");
+    }
+    let below = ["exit", "stdout", "stderr"].map(|name| format!("-sf environ /held/{name}\n"));
+    assert_eq!(asked(Some("/held")), (Some(0), below.concat()));
+}
+
 /// The stand-in gets the token's directory from [`ROLE`] in the row process's environment and
 /// links `exit`, `stdout` and `stderr` there to `environ`. [`process`] reports each link under
 /// its file's name, and the row's process fails to write `exit`.
@@ -1538,10 +1575,7 @@ fn a_link_the_run_leaves_at_each_file_of_the_token_s_directory_is_a_fault_of_its
     let id = "a-complete-live-run";
     let row = document.rows().find(|row| text_of(row, "id") == id);
     let row = row.unwrap_or_else(|| panic!("{FILE} holds the row {id}"));
-    let links = format!(
-        "#!/bin/sh\nplace=$(tr '\\0' '\\n' < /proc/$PPID/environ | sed -n 's/^{ROLE}=//p')\n\
-         for name in exit stdout stderr; do ln -sf environ \"$place/$name\" || exit 70; done\n"
-    );
+    let links = links();
     let linked = rewritten(row, "edits", "campaign", |text| {
         text.replacen("#!/bin/sh\n", &links, 1)
     });
