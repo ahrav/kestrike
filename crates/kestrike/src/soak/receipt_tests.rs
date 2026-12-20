@@ -63,33 +63,47 @@ fn cannot(receipt: &Path) -> String {
     format!("{} cannot be created", receipt.display())
 }
 
+/// `staging` returns the result of `call` with the number of `Entry::stage` calls it made on this thread.
+fn staging<T>(call: impl FnOnce() -> T) -> (T, usize) {
+    let before = STAGE_CALLS.get();
+    let result = call();
+    (result, STAGE_CALLS.get() - before)
+}
+
+type Seen = std::rc::Rc<std::cell::Cell<Option<usize>>>;
+
+/// The hook snapshots the entry count in `directory` so tests can inspect it after `open` returns.
+fn counting(directory: &Path) -> (Seen, impl FnOnce() + 'static) {
+    let seen = Seen::default();
+    let (into, at) = (seen.clone(), directory.to_owned());
+    (seen, move || into.set(Some(records(&at))))
+}
+
 #[test]
-fn a_refused_receipt_leaves_no_entry_in_the_directory_it_held_after_its_directory_link_moves() {
-    let state = state("receipt-moved-link");
+fn a_refused_staged_receipt_has_no_name_while_it_is_staged_and_leaves_no_entry() {
+    let state = state("receipt-staged-refusal");
     looped_store_entry(&state);
     fs::write(state.join("authority"), b"the authority record").unwrap();
     let outside = state.with_extension("receipts");
-    let created = outside.join("created");
     fs::create_dir(&outside).unwrap();
-    fs::create_dir(&created).unwrap();
-    let link = outside.join("link");
-    std::os::unix::fs::symlink(&created, &link).unwrap();
-    let moved = (link.clone(), state.clone());
-    BEFORE_REMOVAL.set(Some(Box::new(move || {
-        fs::remove_file(&moved.0).unwrap();
-        std::os::unix::fs::symlink(&moved.1, &moved.0).unwrap();
-    })));
+    let (seen, count) = counting(&outside);
+    BEHIND_STAGED_REFUSAL.set(Some(Box::new(count)));
 
-    let refused = open(&link.join("authority"), &state).unwrap_err();
+    let (refused, stages) = staging(|| open(&outside.join("authority"), &state).unwrap_err());
 
-    let hook = BEFORE_REMOVAL.take();
+    let hook = BEHIND_STAGED_REFUSAL.take();
     let kept = fs::read(state.join("authority")).unwrap();
-    let left = lookup(&created.join("authority"));
-    let rest = fs::read_dir(&created).unwrap().count();
+    let left = lookup(&outside.join("authority"));
+    let rest = fs::read_dir(&outside).unwrap().count();
     let entries = records(&state);
     fs::remove_dir_all(&outside).unwrap();
     remove(&state);
-    assert!(hook.is_none(), "the refusal followed a staging: {refused}");
+    assert_eq!(
+        (stages, hook.is_none(), seen.get()),
+        (1, true, Some(0)),
+        "(the files the open staged, the hook ran behind the staged refusal, the directory's entries while the \
+         staged file was open): {refused}"
+    );
     assert!(
         refused.starts_with("receipt: ") && refused.ends_with(&looped()),
         "the refusal is the check's alone: {refused}"
@@ -117,18 +131,25 @@ fn a_file_another_writer_renames_onto_the_receipt_s_name_behind_the_refusal_keep
     looped_store_entry(&state);
     let (receipt, written) = (state.join("fresh"), state.join("written"));
     let replaced = receipt.clone();
-    BEFORE_REMOVAL.set(Some(Box::new(move || {
+    let (seen, count) = counting(&state);
+    BEHIND_STAGED_REFUSAL.set(Some(Box::new(move || {
+        count();
         fs::write(&written, b"another writer's file").unwrap();
         fs::rename(&written, &replaced).unwrap();
     })));
 
-    let refused = open(&receipt, &state).unwrap_err();
+    let (refused, stages) = staging(|| open(&receipt, &state).unwrap_err());
 
-    let hook = BEFORE_REMOVAL.take();
+    let hook = BEHIND_STAGED_REFUSAL.take();
     let kept = read(&receipt);
     let entries = records(&state);
     remove(&state);
-    assert!(hook.is_none(), "the refusal followed a staging: {refused}");
+    assert_eq!(
+        (stages, hook.is_none(), seen.get()),
+        (1, true, Some(1)),
+        "(the files the open staged, the hook ran behind the staged refusal, the state directory's entries \
+         while the staged file was open, the store alone): {refused}"
+    );
     assert!(
         refused.starts_with("receipt: ") && refused.ends_with(&looped()),
         "the refusal is the check's alone: {refused}"
@@ -142,11 +163,13 @@ fn a_file_another_writer_makes_at_the_receipt_s_name_while_the_open_validates_ke
     let state = state("receipt-writer-s-file");
     let receipt = state.join("fresh");
     let at = receipt.clone();
+    let (seen, count) = counting(&state);
     BEHIND_OPEN.set(Some(Box::new(move || {
+        count();
         fs::write(&at, b"another writer's file").unwrap();
     })));
 
-    let refused = open(&receipt, &state).err();
+    let (refused, stages) = staging(|| open(&receipt, &state).err());
 
     let hook = BEHIND_OPEN.take();
     let left = (read(&receipt), records(&state));
@@ -154,6 +177,11 @@ fn a_file_another_writer_makes_at_the_receipt_s_name_while_the_open_validates_ke
     assert!(
         hook.is_none(),
         "premise: the writer's file appeared while the open validated"
+    );
+    assert_eq!(
+        (stages, seen.get()),
+        (1, Some(0)),
+        "(the files the open staged, the state directory's entries while the staged file was open)"
     );
     assert_eq!(
         refused,
@@ -191,26 +219,32 @@ fn another_writer_s_entry_of_each_kind_made_at_the_receipt_s_name_while_the_open
             fs::FileType::is_dir,
         ),
     ];
-    let expected = plants.map(|(kind, ..)| (kind, true, true, true, 1));
+    let expected = plants.map(|(kind, ..)| (kind, true, (1, Some(0)), true, true, 1));
     let mut seen = Vec::new();
     for (kind, plant, is) in plants {
         let state = state("receipt-kinds");
         let receipt = state.join("fresh");
         let at = receipt.clone();
-        BEHIND_OPEN.set(Some(Box::new(move || plant(&at))));
-        let refused = open(&receipt, &state).err();
+        let (staged, count) = counting(&state);
+        BEHIND_OPEN.set(Some(Box::new(move || {
+            count();
+            plant(&at);
+        })));
+        let (refused, stages) = staging(|| open(&receipt, &state).err());
         let hook = BEHIND_OPEN.take();
         let stands = fs::symlink_metadata(&receipt).map(|named| named.file_type());
         let entries = records(&state);
         fs::remove_dir_all(&state).unwrap();
         let unpublished = refused == Some(cannot(&receipt));
         let is_kind = stands.is_ok_and(|named| is(&named));
-        seen.push((kind, hook.is_none(), unpublished, is_kind, entries));
+        let unnamed = (stages, staged.get());
+        seen.push((kind, hook.is_none(), unnamed, unpublished, is_kind, entries));
     }
     assert_eq!(
         seen, expected,
-        "(the kind, its plant ran while the open validated, the open refused its create, the entry stands, \
-         the entries of the state directory)"
+        "(the kind, its plant ran while the open validated, (the files the open staged, the state directory's \
+         entries while the staged file was open), the open refused its create, the entry stands, the entries of \
+         the state directory)"
     );
 }
 
@@ -227,23 +261,27 @@ fn a_receipt_whose_name_is_at_the_directory_s_limit_is_published_or_refused_with
         let limit = unsafe { libc::fpathconf(directory.as_raw_fd(), libc::_PC_NAME_MAX) };
         drop(directory);
         let receipt = state.join("r".repeat(usize::try_from(limit).unwrap()));
-        let opened = open(&receipt, &state).map(drop);
+        let (staged, count) = counting(&state);
+        BEHIND_OPEN.set(Some(Box::new(count)));
+        let (opened, stages) = staging(|| open(&receipt, &state).map(drop));
+        let unnamed = (BEHIND_OPEN.take().is_none(), stages, staged.get());
         let left = (read(&receipt), records(&state));
         fs::remove_dir_all(&state).unwrap();
         let check_alone = opened
             .as_ref()
             .is_err_and(|text| text.starts_with("receipt: ") && text.ends_with(&looped()));
-        seen.push((refused, opened.is_ok(), check_alone, left));
+        seen.push((refused, opened.is_ok(), check_alone, unnamed, left));
     }
     let gone = std::io::ErrorKind::NotFound;
     assert_eq!(
         seen,
         [
-            (false, true, false, (Ok(Vec::new()), 1)),
-            (true, false, true, (Err(gone), 1)),
+            (false, true, false, (true, 1, Some(0)), (Ok(Vec::new()), 1)),
+            (true, false, true, (true, 1, Some(1)), (Err(gone), 1)),
         ],
-        "(the store refuses, the receipt opened, the refusal is the check's alone, the receipt and the entries \
-         of the state directory)"
+        "(the store refuses, the receipt opened, the refusal is the check's alone, (the hook ran while the open \
+         validated, the files the open staged, the state directory's entries while the staged file was open), \
+         the receipt and the entries of the state directory)"
     );
 }
 
@@ -253,7 +291,10 @@ fn a_created_receipt_stands_at_its_name_as_the_file_the_open_returns_and_leaves_
     let state = state("receipt-published");
     let (receipt, control) = (state.join("fresh"), state.join("control"));
     drop(fs::File::create(&control).unwrap());
-    let file = open(&receipt, &state).unwrap();
+    let (staged, count) = counting(&state);
+    BEHIND_OPEN.set(Some(Box::new(count)));
+    let (file, stages) = staging(|| open(&receipt, &state).unwrap());
+    let hook = BEHIND_OPEN.take();
     let [own, named, plain] = [
         file.metadata().unwrap(),
         fs::symlink_metadata(&receipt).unwrap(),
@@ -261,6 +302,12 @@ fn a_created_receipt_stands_at_its_name_as_the_file_the_open_returns_and_leaves_
     ];
     let entries = records(&state);
     remove(&state);
+    assert_eq!(
+        (hook.is_none(), stages, staged.get()),
+        (true, 1, Some(1)),
+        "(the hook ran while the open validated, the files the open staged, the state directory's entries while \
+         the staged file was open, the control file alone)"
+    );
     assert_eq!(
         (named.dev(), named.ino()),
         (own.dev(), own.ino()),
@@ -375,19 +422,14 @@ fn a_receipt_whose_guard_cannot_look_up_the_store_directory_is_refused_and_creat
     let mode = <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode;
     let (lookup_only, owner_all) = (mode(0o500), mode(0o700));
     fs::set_permissions(&outside, lookup_only).unwrap();
-    BEFORE_REMOVAL.set(Some(Box::new(|| {})));
-    let refusal = open(&receipt, &state).err();
-    let hook_kept = BEFORE_REMOVAL.take().is_some();
+    let (refusal, stages) = staging(|| open(&receipt, &state).err());
     let entry = lookup(&receipt);
     fs::set_permissions(&outside, owner_all).unwrap();
     fs::remove_dir_all(&outside).unwrap();
     fs::remove_file(&looped).unwrap();
     remove(&state);
     assert_eq!(refusal, Some(no_store_directory()));
-    assert!(
-        hook_kept,
-        "the cleanup of a created entry ran, so the open created one"
-    );
+    assert_eq!(stages, 0, "the refusal came ahead of any staged file");
     assert_eq!(
         entry,
         Some(std::io::ErrorKind::NotFound),
@@ -425,9 +467,7 @@ fn a_receipt_beside_a_store_entry_that_is_no_directory_is_refused_and_writes_no_
         fs::create_dir(&outside).unwrap();
         plant(&state.join(STORE_DIR), &outside);
         let absent = outside.join("receipt");
-        BEFORE_REMOVAL.set(Some(Box::new(|| {})));
-        let created = open(&absent, &state).err();
-        let hook_kept = BEFORE_REMOVAL.take().is_some();
+        let (created, stages) = staging(|| open(&absent, &state).err());
         let entry = lookup(&absent);
         let existing = outside.join("existing");
         fs::write(&existing, b"an earlier receipt").unwrap();
@@ -435,13 +475,13 @@ fn a_receipt_beside_a_store_entry_that_is_no_directory_is_refused_and_writes_no_
         let kept = fs::read(&existing).unwrap();
         fs::remove_dir_all(&outside).unwrap();
         remove(&state);
-        results.push((case, created, hook_kept, entry, opened, kept));
+        results.push((case, created, stages, entry, opened, kept));
     }
-    for (case, created, hook_kept, entry, opened, kept) in results {
+    for (case, created, stages, entry, opened, kept) in results {
         assert_eq!(created, Some(no_store_directory()), "{case}");
-        assert!(
-            hook_kept,
-            "{case}: the cleanup of a created entry ran, so the open created one"
+        assert_eq!(
+            stages, 0,
+            "{case}: the refusal came ahead of any staged file"
         );
         assert_eq!(
             entry,
@@ -575,18 +615,16 @@ fn a_receipt_naming_an_absent_soak_store_entry_is_refused_and_creates_no_file() 
         (&store, "receipt"),
         (&store, "shard-1.tmp"),
     ] {
-        BEFORE_REMOVAL.set(Some(Box::new(|| {})));
-        let refusal = open(&directory.join(name), &state).err();
-        let hook_kept = BEFORE_REMOVAL.take().is_some();
+        let (refusal, stages) = staging(|| open(&directory.join(name), &state).err());
         let entries = fs::read_dir(&store).unwrap().count();
-        results.push((name, refusal, hook_kept, entries));
+        results.push((name, refusal, stages, entries));
     }
     let existing = open(&store.join("shard-0"), &state).err();
     let kept = fs::read(store.join("shard-0")).unwrap();
     let beside = open(&outside.join("shard-1"), &state).err();
     fs::remove_dir_all(&outside).unwrap();
     remove(&state);
-    for (name, refusal, hook_kept, entries) in results {
+    for (name, refusal, stages, entries) in results {
         assert_eq!(
             refusal,
             Some(format!(
@@ -594,9 +632,9 @@ fn a_receipt_naming_an_absent_soak_store_entry_is_refused_and_creates_no_file() 
             )),
             "a receipt at the absent store entry {name} is refused"
         );
-        assert!(
-            hook_kept,
-            "{name}: the cleanup of a created entry ran, so the open created one"
+        assert_eq!(
+            stages, 0,
+            "{name}: the refusal came ahead of any staged file"
         );
         assert_eq!(entries, 1, "{name}: the refused open created no entry");
     }
@@ -1868,7 +1906,6 @@ fn a_receipt_naming_an_absent_hold_path_is_refused_and_creates_no_file() {
     fs::create_dir(&outside).unwrap();
     let link = outside.join("state");
     std::os::unix::fs::symlink(&setup.state, &link).unwrap();
-    let removed = std::rc::Rc::new(std::cell::Cell::new(false));
     let cased = other_case(&name, "Authority-UNCONFIRMED-");
     let entries = fs::read_dir(&setup.state).unwrap().count();
     for path in [
@@ -1880,19 +1917,16 @@ fn a_receipt_naming_an_absent_hold_path_is_refused_and_creates_no_file() {
         setup.state.join(&cased).with_extension("tmp"),
         link.join(&cased),
     ] {
-        let created = std::rc::Rc::clone(&removed);
-        BEFORE_REMOVAL.set(Some(Box::new(move || created.set(true))));
-        let refusal = open_receipt(&path, &setup.lock);
-        BEFORE_REMOVAL.take();
+        let (refusal, stages) = staging(|| open_receipt(&path, &setup.lock));
         let refusal = refusal.expect_err("a receipt at an absent hold name is refused");
         let named = path.file_name().unwrap().to_string_lossy();
         assert_eq!(
             refusal,
             format!("KESTRIKE_SOAK_RECEIPT names the {named} record")
         );
-        assert!(
-            !removed.get(),
-            "{path:?}: the cleanup of a created entry ran, so the open created one"
+        assert_eq!(
+            stages, 0,
+            "{path:?}: the refusal came ahead of any staged file"
         );
         assert_eq!(hold_files(&setup), 0, "the refused open created no entry");
         assert_eq!(
@@ -1919,35 +1953,31 @@ fn other_case(name: &str, prefix: &str) -> String {
     format!("{prefix}{}", &name[prefix.len()..])
 }
 
-/// `BEFORE_REMOVAL` detects cleanup of a newly created entry that the final directory count would miss.
 #[test]
 fn a_receipt_naming_an_absent_reserved_name_is_refused_and_creates_no_file() {
     let state = state("receipt-reserved-absent");
     let outside = state.with_extension("receipts");
     fs::create_dir(&outside).unwrap();
-    let removed = std::rc::Rc::new(std::cell::Cell::new(false));
     let names = reserved_names();
     let mut results = Vec::new();
     for name in &names {
-        let created = std::rc::Rc::clone(&removed);
-        BEFORE_REMOVAL.set(Some(Box::new(move || created.set(true))));
-        let refusal = open(&state.join(name), &state);
-        BEFORE_REMOVAL.take();
+        let (refusal, stages) = staging(|| open(&state.join(name), &state));
         let entries = records(&state);
-        let beside = open(&outside.join(name), &state).err();
-        results.push((name, refusal.err(), removed.replace(false), entries, beside));
+        let (beside, control) = staging(|| open(&outside.join(name), &state).err());
+        results.push((name, refusal.err(), [stages, control], entries, beside));
     }
     fs::remove_dir_all(&outside).unwrap();
     remove(&state);
-    for (name, refusal, cleaned, entries, beside) in results {
+    for (name, refusal, stages, entries, beside) in results {
         assert_eq!(
             refusal,
             Some(format!("KESTRIKE_SOAK_RECEIPT names the {name} record")),
             "a receipt at the absent name {name} is refused"
         );
-        assert!(
-            !cleaned,
-            "{name}: the cleanup of a created entry ran, so the open created one"
+        assert_eq!(
+            stages,
+            [0, 1],
+            "{name}: the files staged by (the refused open, the open of the same name in another directory)"
         );
         assert_eq!(entries, 0, "{name}: the refused open created no entry");
         assert_eq!(
@@ -2099,10 +2129,10 @@ fn a_receipt_addressed_through_a_re_pointed_state_path_is_refused_and_the_stand_
             fs::rename(&stand_in, &state).unwrap();
         }
 
-        BEFORE_REMOVAL.set(Some(Box::new(|| {})));
-        let refused = ["authority", "mappings", "assignment"]
-            .map(|name| open_receipt(&state.join(name), &lock).err());
-        let never_created = BEFORE_REMOVAL.take().is_some();
+        let (refused, stages) = staging(|| {
+            ["authority", "mappings", "assignment"]
+                .map(|name| open_receipt(&state.join(name), &lock).err())
+        });
         let beside = open_receipt(&outside, &lock).err();
 
         let kept = ["authority", "mappings"].map(|name| fs::read(state.join(name)).unwrap());
@@ -2141,10 +2171,7 @@ fn a_receipt_addressed_through_a_re_pointed_state_path_is_refused_and_the_stand_
             "{row}"
         );
         assert_eq!(created, Some(std::io::ErrorKind::NotFound), "{row}");
-        assert!(
-            never_created,
-            "{row}: no call created a file and removed it"
-        );
+        assert_eq!(stages, 0, "{row}: no call staged a file");
         assert_eq!(locked, b"the locked record", "{row}");
         assert_eq!(receipt, b"a receipt outside", "{row}");
     }
@@ -2209,14 +2236,12 @@ fn a_receipt_whose_parent_was_opened_in_a_stand_in_is_refused_when_the_state_pat
             fs::rename(&path, &other).unwrap();
             fs::rename(&held, &path).unwrap();
         })));
-        BEFORE_REMOVAL.set(Some(Box::new(|| {})));
-        let refused = open_receipt(&state.join(name), &lock).err();
-        let never_created = BEFORE_REMOVAL.take().is_some();
+        let (refused, stages) = staging(|| open_receipt(&state.join(name), &lock).err());
         let restored = BEHIND_PARENT.take().is_none();
         seen.push((
             name,
             refused,
-            (restored, never_created),
+            (restored, stages),
             fs::read(stand_in.join("authority")).ok(),
             lookup(&stand_in.join("assignment")),
             fs::read(state.join("authority")).ok(),
@@ -2235,14 +2260,14 @@ fn a_receipt_whose_parent_was_opened_in_a_stand_in_is_refused_when_the_state_pat
             (
                 "authority",
                 moved.clone(),
-                (true, true),
+                (true, 0),
                 kept.clone(),
                 absent,
                 locked.clone()
             ),
-            ("assignment", moved, (true, true), kept, absent, locked),
+            ("assignment", moved, (true, 0), kept, absent, locked),
         ],
-        "(name, refusal, (the path named the locked directory again, no file created), the stand-in's record, the stand-in's absent name, the locked record)"
+        "(name, refusal, (the path named the locked directory again, the files the open staged), the stand-in's record, the stand-in's absent name, the locked record)"
     );
 }
 
@@ -2298,10 +2323,9 @@ fn a_receipt_addressed_through_a_retargeted_link_to_the_state_directory_is_refus
     fs::write(stand_in.join("authority"), b"the stand-in's record").unwrap();
     fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(&stand_in, &link).unwrap();
-    BEFORE_REMOVAL.set(Some(Box::new(|| {})));
-    let refused =
-        ["authority", "assignment"].map(|name| open_receipt(&link.join(name), &lock).err());
-    let never_created = BEFORE_REMOVAL.take().is_some();
+    let (refused, stages) = staging(|| {
+        ["authority", "assignment"].map(|name| open_receipt(&link.join(name), &lock).err())
+    });
     let kept = fs::read(stand_in.join("authority")).ok();
     let created = lookup(&stand_in.join("assignment"));
     drop(lock);
@@ -2314,7 +2338,7 @@ fn a_receipt_addressed_through_a_retargeted_link_to_the_state_directory_is_refus
     );
     assert_eq!(stable, Ok(()), "the control, with the link stable");
     assert_eq!(refused, [other.clone(), other]);
-    assert!(never_created);
+    assert_eq!(stages, 0, "no call staged a file");
     assert_eq!(kept, Some(b"the stand-in's record".to_vec()));
     assert_eq!(created, Some(std::io::ErrorKind::NotFound));
 }
@@ -3056,10 +3080,8 @@ fn a_receipt_at_an_absent_name_in_the_held_store_is_refused_where_the_store_left
     let aside = state.with_extension("store-aside");
     let (at, moved) = (store.clone(), aside.clone());
     BEHIND_PARENT.set(Some(Box::new(move || fs::rename(&at, &moved).unwrap())));
-    BEFORE_REMOVAL.set(Some(Box::new(|| {})));
-    let refused = open_receipt(&receipt, &lock).err();
+    let (refused, stages) = staging(|| open_receipt(&receipt, &lock).err());
     let ran = BEHIND_PARENT.take().is_none();
-    let unstaged = BEFORE_REMOVAL.take().is_some();
     if ran {
         fs::rename(&aside, &store).unwrap();
     }
@@ -3079,7 +3101,7 @@ fn a_receipt_at_an_absent_name_in_the_held_store_is_refused_where_the_store_left
         )),
         "the receipt's parent is the held store"
     );
-    assert!(unstaged, "the refusal came ahead of any staged file");
+    assert_eq!(stages, 0, "the refusal came ahead of any staged file");
     assert_eq!(made, 0, "the held store holds no entry");
 }
 
@@ -3099,17 +3121,20 @@ fn a_store_that_appears_behind_a_first_open_that_found_none_refuses_an_existing_
         }
         let lock = OwnerLock::acquire(&state).unwrap();
         let at = store.clone();
+        let (staged, count) = counting(&outside);
         BEHIND_OPEN.set(Some(Box::new(move || {
+            count();
             fs::DirBuilder::new().mode(0o700).create(&at).unwrap();
         })));
-        let refused = open_receipt(&receipt, &lock).err();
+        let (refused, stages) = staging(|| open_receipt(&receipt, &lock).err());
         let appeared = BEHIND_OPEN.take().is_none();
         drop(lock);
         let left = (read(&receipt), fs::read_dir(&outside).unwrap().count());
         let stored = fs::read_dir(&store).map(Iterator::count).ok();
         fs::remove_dir_all(&outside).unwrap();
         remove(&state);
-        seen.push((existing, appeared, refused, left, stored));
+        let unnamed = (stages, staged.get());
+        seen.push((existing, appeared, unnamed, refused, left, stored));
     }
     let gone = std::io::ErrorKind::NotFound;
     assert_eq!(
@@ -3118,14 +3143,23 @@ fn a_store_that_appears_behind_a_first_open_that_found_none_refuses_an_existing_
             (
                 true,
                 true,
+                (0, Some(1)),
                 Some(held_otherwise()),
                 (Ok(b"an earlier receipt".to_vec()), 1),
                 Some(0)
             ),
-            (false, true, Some(held_otherwise()), (Err(gone), 0), Some(0)),
+            (
+                false,
+                true,
+                (1, Some(0)),
+                Some(held_otherwise()),
+                (Err(gone), 0),
+                Some(0)
+            ),
         ],
-        "(an existing receipt, the store appeared behind the first open, the refusal, the receipt's bytes and \
-         its directory's entries, the entries of the store that appeared)"
+        "(an existing receipt, the store appeared behind the first open, (the files the open staged, the \
+         receipt directory's entries while the open validated), the refusal, the receipt's bytes and its \
+         directory's entries, the entries of the store that appeared)"
     );
 }
 
@@ -3142,17 +3176,24 @@ fn a_new_receipt_whose_directory_link_moves_behind_the_last_store_check_is_refus
     std::os::unix::fs::symlink(&first, &link).unwrap();
     let lock = OwnerLock::acquire(&state).unwrap();
     let (at, target) = (link.clone(), second.clone());
+    let (staged, count) = counting(&first);
     BEHIND_STILL_STORE.set(Some(Box::new(move || {
+        count();
         fs::remove_file(&at).unwrap();
         std::os::unix::fs::symlink(&target, &at).unwrap();
     })));
-    let refused = open_receipt(&link.join("fresh"), &lock).err();
+    let (refused, stages) = staging(|| open_receipt(&link.join("fresh"), &lock).err());
     let moved = BEHIND_STILL_STORE.take().is_none();
     drop(lock);
     let held = [&first, &second].map(|directory| fs::read_dir(directory).unwrap().count());
     fs::remove_dir_all(&outside).unwrap();
     remove(&state);
     assert!(moved, "premise: the link moved behind the last store check");
+    assert_eq!(
+        (stages, staged.get()),
+        (1, Some(0)),
+        "(the files the open staged, the first directory's entries while the staged file was open)"
+    );
     assert_eq!(
         refused.as_deref(),
         Some(MOVED),
@@ -3169,9 +3210,7 @@ fn a_new_receipt_in_a_directory_at_another_spelling_of_the_store_s_name_is_refus
     fs::create_dir(&spelled).unwrap();
     fs::write(spelled.join("shard-0"), b"a shard record").unwrap();
     let apart = lookup(&state.join(STORE_DIR));
-    BEFORE_REMOVAL.set(Some(Box::new(|| {})));
-    let refused = open(&spelled.join("fresh"), &state).err();
-    let unstaged = BEFORE_REMOVAL.take().is_some();
+    let (refused, stages) = staging(|| open(&spelled.join("fresh"), &state).err());
     let entries = fs::read_dir(&spelled).unwrap().count();
     let kept = fs::read(spelled.join("shard-0")).unwrap();
     fs::remove_file(spelled.join("shard-0")).unwrap();
@@ -3186,7 +3225,7 @@ fn a_new_receipt_in_a_directory_at_another_spelling_of_the_store_s_name_is_refus
         refused.as_deref(),
         Some("KESTRIKE_SOAK_RECEIPT names the Soak-Store/fresh record")
     );
-    assert!(unstaged, "the refusal came ahead of any staged file");
+    assert_eq!(stages, 0, "the refusal came ahead of any staged file");
     assert_eq!(
         (entries, kept.as_slice()),
         (1, &b"a shard record"[..]),
@@ -3206,8 +3245,12 @@ fn a_new_receipt_whose_publish_fails_for_another_reason_than_a_taken_name_names_
     let receipt = outside.join("fresh");
     let lock = OwnerLock::acquire(&state).unwrap();
     let (writable, closed) = (Writable(outside.clone()), outside.clone());
-    BEHIND_STILL_STORE.set(Some(Box::new(move || shut(&closed))));
-    let refused = open_receipt(&receipt, &lock).err();
+    let (staged, count) = counting(&outside);
+    BEHIND_STILL_STORE.set(Some(Box::new(move || {
+        count();
+        shut(&closed);
+    })));
+    let (refused, stages) = staging(|| open_receipt(&receipt, &lock).err());
     let shut_behind = BEHIND_STILL_STORE.take().is_none();
     drop(writable);
     drop(lock);
@@ -3217,6 +3260,11 @@ fn a_new_receipt_whose_publish_fails_for_another_reason_than_a_taken_name_names_
     assert!(
         shut_behind,
         "premise: the directory refused writes behind the last store check"
+    );
+    assert_eq!(
+        (stages, staged.get()),
+        (1, Some(0)),
+        "(the files the open staged, the directory's entries while the staged file was open)"
     );
     let denied = std::io::Error::from_raw_os_error(libc::EACCES);
     assert_eq!(

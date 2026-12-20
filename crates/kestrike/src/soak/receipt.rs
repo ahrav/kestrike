@@ -151,7 +151,7 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
         Ok(own) => own,
         Err(error) => {
             #[cfg(test)]
-            if staged && let Some(pause) = BEFORE_REMOVAL.take() {
+            if staged && let Some(pause) = BEHIND_STAGED_REFUSAL.take() {
                 pause();
             }
             return Err(error);
@@ -222,6 +222,8 @@ impl<'p> Entry<'p> {
     }
 
     fn stage(&self) -> io::Result<File> {
+        #[cfg(test)]
+        STAGE_CALLS.set(STAGE_CALLS.get() + 1);
         std::fs::OpenOptions::new()
             .write(true)
             .mode(0o666)
@@ -630,7 +632,8 @@ fn listed_record(name: &[u8]) -> bool {
 
 #[cfg(test)]
 thread_local! {
-    static BEFORE_REMOVAL: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static STAGE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static BEHIND_STAGED_REFUSAL: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_PARENT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_OPEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_FIXED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
