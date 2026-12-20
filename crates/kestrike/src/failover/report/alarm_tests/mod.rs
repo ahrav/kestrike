@@ -10,7 +10,11 @@
 //! The reference evaluator reads accepted reports and statuses through their contract views, one row and one source
 //! at a time, and accepts a record only if its sequence exceeds the highest sequence seen for that writer boot. A
 //! row fires once when its condition holds for its window on one series: an entry (writer host, shard, volume), a
-//! host (writer host and boot) or a zone part (writer host, zone). For run conditions, the evaluator also applies
+//! host (writer host and boot) or a zone part (writer host, zone). A firing (`Fired`) holds the row, the series, the
+//! receive time of the input it fired on and the severity the evaluator gives the row. A firing that one accepted
+//! record raises on a row whose condition is `in` over one report, where the record's series reads one of the row's
+//! values, also names what matched (`Matched`): the row's signal, that value and the record's writer host, writer
+//! boot and sequence. Every other firing names none. For run conditions, the evaluator also applies
 //! `missing` when a writer's record omits an entry or zone part. A `guard` filter on a hold flag
 //! (`zones.flags.warm-up`, `zones.flags.zone-host`, `zones.flags.operator`) holds every record it matches. Among the
 //! records a guard filter on a source-completeness flag (`zones.flags.reports`, `zones.flags.instances`,
@@ -29,6 +33,7 @@ use sha2::{Digest, Sha256};
 
 pub(crate) mod controls;
 mod emitters;
+mod matched;
 
 pub(crate) const CATALOG: &str = include_str!("../alarms.json");
 const REPORT_CONTRACT: &str = include_str!("../contract.json");
@@ -778,13 +783,54 @@ pub(crate) enum Input {
     },
 }
 
-/// One firing of a row on one series.
+/// One firing of a row on one series: the row's id, the series key, the receive time of the input the row fired on
+/// and the severity the evaluator gives the row (`severity`), `page` for a paging row none of whose numbers is
+/// assumed and `ticket` for every other row. `matched` is `Some` where one accepted record raised the firing on a
+/// row whose condition is `in` over one report and the record's series reads one of the row's values, and `None` on
+/// every other firing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Fired {
     pub(crate) row: String,
     pub(crate) series: String,
     pub(crate) at_us: u64,
     pub(crate) severity: &'static str,
+    pub(crate) matched: Option<Matched>,
+}
+
+/// What a firing names of the one accepted record that raised it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Matched {
+    /// The row's `signal`.
+    pub(crate) field: String,
+    /// The value the row read at `field` for the firing's series: one of the row's `condition.values`, a label or
+    /// a flag.
+    pub(crate) value: Value,
+    /// The record that raised the firing.
+    pub(crate) reference: Reference,
+}
+
+/// The key `evaluate` accepts a record under: the writer host and writer boot it keeps a highest sequence for, with
+/// the record's sequence. Each writer boot counts its sequence from 1, so the three together name one accepted
+/// record of the row's source, and a host and a sequence without the boot can name two. `host` and `boot` hold the
+/// JSON text the contract view prints: the host as a decimal number, the boot nonce as a quoted string of
+/// hexadecimal digits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reference {
+    pub(crate) host: String,
+    pub(crate) boot: String,
+    pub(crate) sequence: u64,
+}
+
+impl Reference {
+    /// The reference of `record`, a record's contract view.
+    fn of(record: &Value) -> Self {
+        let writer = &record["writer"];
+        Self {
+            host: writer["host"].to_string(),
+            boot: writer["boot"].to_string(),
+            sequence: record["sequence"].as_u64().unwrap_or_default(),
+        }
+    }
 }
 
 /// How the evaluator computes a counter's rise: within one reset identity, as the reference does, or as the plain
@@ -1180,6 +1226,19 @@ impl<'r> Rule<'r> {
     fn damaged(&self, state: &mut Series, scope: &Value, holds: bool) -> bool {
         holds && activated(scope).is_some_and(|tenure| state.damaged.insert(tenure))
     }
+
+    /// What a firing that `record` raised names of it: `Some` for a row whose condition is `in` over one report,
+    /// where `value`, the value the row read for the firing's series, is one of the row's values. A firing on an
+    /// unavailable value, which a `breach` row counts as holding, names none.
+    fn matched(&self, value: Option<Value>, record: &Value) -> Option<Matched> {
+        let one_report = self.op == "in" && self.reports == Some(1);
+        let value = value.filter(|value| one_report && self.meets(value))?;
+        Some(Matched {
+            field: self.signal.to_owned(),
+            value,
+            reference: Reference::of(record),
+        })
+    }
 }
 
 /// Evaluates `row` over `inputs`, in order, and returns each firing. A record of the other source is skipped. A
@@ -1191,12 +1250,13 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
     let mut highest: BTreeMap<(String, String), u64> = BTreeMap::new();
     let mut last_seen: BTreeMap<String, u64> = BTreeMap::new();
     let id = row["id"].as_str().unwrap();
-    let mut fire = |key: &str, at_us: u64| {
+    let mut fire = |key: &str, at_us: u64, matched: Option<Matched>| {
         fired.push(Fired {
             row: id.to_owned(),
             series: key.to_owned(),
             at_us,
             severity: severity(rule.row),
+            matched,
         })
     };
     for input in inputs {
@@ -1206,10 +1266,12 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
             Input::Tick { at_us } => (*at_us, None),
         };
         if let Some(record) = record {
-            let writer = &record["writer"];
-            let boot = (writer["host"].to_string(), writer["boot"].to_string());
-            let sequence = record["sequence"].as_u64().unwrap_or_default();
-            let high = highest.entry(boot).or_default();
+            let Reference {
+                host,
+                boot,
+                sequence,
+            } = Reference::of(record);
+            let high = highest.entry((host, boot)).or_default();
             if sequence <= *high {
                 continue;
             }
@@ -1220,7 +1282,7 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
             for (key, last) in &last_seen {
                 let absent = at_us.saturating_sub(*last) > window;
                 if series.entry(key.clone()).or_default().latch(absent) {
-                    fire(key, at_us);
+                    fire(key, at_us, None);
                 }
             }
             let carried = record.map(|record| series_of(rule.signal, record));
@@ -1251,6 +1313,7 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
                 continue;
             }
             let state = series.entry(key.clone()).or_default();
+            let mut read = None;
             let starts = match rule.op {
                 "delta" if partial => continue,
                 "delta" => rule.delta(state, record, scope, at_us, deltas),
@@ -1267,6 +1330,7 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
                     if partial && !holds {
                         continue;
                     }
+                    read = value;
                     match rule.retention() {
                         true => rule.damaged(state, scope, holds),
                         false => rule.run(state, holds),
@@ -1274,7 +1338,7 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
                 }
             };
             if starts {
-                fire(&key, at_us);
+                fire(&key, at_us, rule.matched(read, record));
             }
         }
         let carries = (rule.is_run() && !rule.retention()) || rule.reports.is_some();
@@ -1294,7 +1358,7 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
                     _ => rule.run(state, rule.breach),
                 };
                 if starts {
-                    fire(key, at_us);
+                    fire(key, at_us, None);
                 }
             }
         }

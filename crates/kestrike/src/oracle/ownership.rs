@@ -107,9 +107,14 @@
 //!   histories is a harness result until its replay traces the failure to
 //!   cache code.
 //! - The harness judges a device capture beyond its bound inconclusive. No test
-//!   fills a capture past its bound, no control fails the seeded cycles' wiring
-//!   of this verdict or the ownership arms of the actual-volume-loss control,
-//!   and no count records how often each rule's precondition forms.
+//!   fills a capture past the bound its device starts with. Two cases of the
+//!   takeover history tests lower a bound instead: one lowers a successor's to
+//!   no event ahead of its bootstrap and reads this verdict from the world's
+//!   judgment while that tenure is live, and one lowers a torn-down tenure's
+//!   to the events its capture holds, so that the drain passes it, and reads
+//!   the overflow flag of the step list. No control fails the seeded cycles'
+//!   wiring of this verdict or the ownership arms of the actual-volume-loss
+//!   control, and no count records how often each rule's precondition forms.
 //! - The deposed-fill history and its control check that C's accepted-write
 //!   count rises over a fill offered after D's fence; `so4` under `Frozen`
 //!   checks that C's accepted-read count rises after the pause and that C's

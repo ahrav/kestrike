@@ -3,6 +3,7 @@
 //! items, the option reader's abbreviations with the option `--ledger` in its table, and the
 //! rule's reads of a commit through a stand-in for Git.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
@@ -12,14 +13,19 @@ use super::contract_tests::{blob_id, crash, stand_in};
 use super::fault::Fault;
 use super::pointer::{judgment, shown};
 use super::pointer_frozen::frozen_paths;
-use super::pointer_items::{Item, Items, Registered, differing, record_items, rest_items};
-use super::pointer_links::{JUDGE_FORM, check, judge, linked, names_catalog, words};
+use super::pointer_items::{
+    Item, Items, LINKED, Registered, differing, property_items, record_items, rest_items, row_items,
+};
+use super::pointer_links::{
+    JUDGE_FORM, Selection, assumed, check, judge, judge_of, linked, names_catalog,
+};
 use super::pointer_sides::{Tree, below, plain};
 use super::quint_cases::Runner;
 use super::report::Refusal;
 use super::shared::READ_LIMIT;
 use super::starts::Starts;
 use crate::args::Parsed;
+use crate::chaos_contract::yaml_list;
 use crate::environ::Environ;
 use crate::json::{self, Object, Text, Value};
 use crate::measurement_frame::test_support::shell_word;
@@ -33,31 +39,74 @@ fn object(text: &str) -> Object {
     }
 }
 
-/// A judge names its ledger, row, job and record in the one form of words, one space apart: a
-/// form without the ledger, a further word, another order, an empty word, a word with a tab or
-/// a control character, a word the command's reader takes as an option and a value that is no
-/// text name nothing. The form a refusal states is the form the reader takes. An operand is a
-/// value where the command's own reader takes it as one: `-` and a negative number are values,
-/// and an option, a prefix of one, an unknown option and `--` are none.
+/// A judge names its ledger, row, job and selection in the one form of words, one space apart:
+/// a form without the ledger, a further word, another order, an empty word, a word with a tab
+/// or a control character, a word the command's reader takes as an option and a value that is
+/// no text name nothing. The form a refusal states is a form the reader takes. Each value is a
+/// word of `[A-Za-z0-9_./:-]`, so a value that holds a character a shell reads names nothing.
+/// An operand is a value where the command's own reader takes it as one: `-` and a negative
+/// number are values, and an option, a prefix of one, an unknown option and `--` are none. A
+/// selection is one record or, behind a package and a target, exact tests of
+/// `[A-Za-z0-9_:]+`, each once; a project file stands behind the ledger alone.
 #[test]
-fn a_judge_is_read_in_its_one_form_alone() {
+fn a_judge_is_read_in_its_forms_alone() {
     let form =
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record m";
     let read = |text: &str| {
         let row = object(&format!(r#"{{"judge": "{text}"}}"#));
         let named = judge(&row)?;
-        Some([named.ledger, named.row, named.job, named.record].join(" "))
+        assert_eq!(
+            named.words().join(" "),
+            text,
+            "a judge's words are its text"
+        );
+        let selection = match &named.selection {
+            Selection::Record(record) => format!("record {record}"),
+            Selection::Exact {
+                package,
+                target,
+                tests,
+            } => format!("{package} {target} {}", tests.join(",")),
+        };
+        assert_eq!(named.record().is_some(), selection.starts_with("record "));
+        let parts = [
+            named.ledger,
+            named.project.unwrap_or("-"),
+            named.row,
+            named.job,
+            &selection,
+            &named.subject(),
+        ];
+        Some(parts.join(" "))
     };
-    assert_eq!(read(form).as_deref(), Some("a/l.json r quint m"));
-    let stated = JUDGE_FORM
+    assert_eq!(read(form).as_deref(), Some("a/l.json - r quint record m m"));
+    let opening = "scripts/tool.sh verify-receipts row --ledger a/l.json";
+    let tests = format!(
+        "{opening} --project a/p.yaml --row r --job workspace --package p --target lib --test a::b --test c_1"
+    );
+    assert_eq!(
+        read(&tests).as_deref(),
+        Some("a/l.json a/p.yaml r workspace p lib a::b,c_1 p lib")
+    );
+    let stated: Vec<&str> = JUDGE_FORM.split('`').collect();
+    let opening = stated[1].replace(" [--project <project path>]", "");
+    let stated = format!("{opening} {}", stated[3])
         .replace("<ledger path>", "a/l.json")
         .replace("<row id>", "r")
         .replace("<lane>", "quint")
         .replace("<record id>", "m");
-    assert_eq!(stated, form);
+    assert_eq!(
+        stated, form,
+        "the form a refusal states is a form the reader takes"
+    );
     for other in [
         "scripts/tool.sh verify-receipts row --row r --job quint --record m",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record m --mutant",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record --mutant",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record m;id",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row $(id) --job quint --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json>x --row r --job quint --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package -p --target lib --test a",
         "scripts/tool.sh verify-receipts row --row r --ledger a/l.json --job quint --record m",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record  m",
         "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record ",
@@ -69,13 +118,22 @@ fn a_judge_is_read_in_its_one_form_alone() {
         r"scripts/tool.sh verify-receipts row --ledger a/l.json --row r\tx --job quint --record m",
         r"scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint --record m\u0001",
         r"scripts/tool.sh verify-receipts row --ledger a/l.json --row r\u00a0x --job quint --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --project a/p.yaml --job quint --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job quint",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --target lib",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --test a",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --target lib --test a",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --target lib --test a --test a",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --target lib --test a-b",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --package p --target lib --test a --record m",
+        "scripts/tool.sh verify-receipts row --ledger a/l.json --row r --job workspace --record m --package p --target lib --test a",
     ] {
         assert_eq!(read(other), None, "{other}");
     }
     assert_eq!(judge(&object(r#"{"judge": 7}"#)), None);
     let named = |row: &str| form.replace("--row r", &format!("--row {row}"));
     for value in ["-1", "-", "-0.5", "r-1"] {
-        let expected = format!("a/l.json {value} quint m");
+        let expected = format!("a/l.json - {value} quint record m m");
         assert_eq!(read(&named(value)), Some(expected), "{value}");
     }
     for option in ["--", "--base", "--ledger", "--l", "--unknown", "-x", "-h"] {
@@ -83,17 +141,22 @@ fn a_judge_is_read_in_its_one_form_alone() {
     }
 }
 
-/// A judge text of many spaces is cut into no more words than a judge holds and one, so its
-/// reading costs what a judge's does, and it names nothing.
+/// A judge text of many spaces names nothing, at its first word and behind a judge's words: the
+/// reader stops at the first word that is none of the form's. An option at the text's end
+/// with no value is none of the form's, behind a record as behind a test.
 #[test]
-fn a_text_of_many_spaces_is_cut_into_a_judge_s_count_of_words() {
+fn a_text_of_many_spaces_or_with_an_option_left_open_names_nothing() {
     let spaces = " ".repeat(1 << 16);
-    assert_eq!(words(&spaces).len(), 12);
+    assert_eq!(judge_of(&spaces), None);
     let form = "scripts/tool.sh verify-receipts row --ledger l --row r --job j --record m";
-    assert_eq!(words(form).len(), 11);
-    let long = format!("{form}{spaces}");
-    assert_eq!(words(&long).len(), 12);
-    assert_eq!(judge(&object(&format!(r#"{{"judge": "{long}"}}"#))), None);
+    assert!(judge_of(form).is_some());
+    assert_eq!(judge_of(&format!("{form}{spaces}")), None);
+    assert_eq!(judge_of(&format!("{form} --record")), None);
+    let exact = "scripts/tool.sh verify-receipts row --ledger l --row r --job j --package p --target lib --test a";
+    assert!(judge_of(exact).is_some());
+    for open in [" --test", " --test b --test", " --package", " "] {
+        assert_eq!(judge_of(&format!("{exact}{open}")), None, "{open:?}");
+    }
 }
 
 /// A check names its job, record and commit in the lane form alone: a commit of 39, 41 or 64
@@ -153,6 +216,253 @@ fn a_property_links_a_record_by_the_one_form_of_its_intent_ref() {
         assert_eq!(linked_by(other), None, "{other}");
     }
     assert_eq!(linked(&object(r#"{"intent": "a text"}"#)), None);
+}
+
+/// A row names a record it assumes among its `assumptions` by the words that open a property's
+/// `intent.ref`. Each such assumption gives the id behind those words, in the member's order
+/// and as it is written; an assumption in other words names none; a row with no such member
+/// assumes none; and a member that is no list of texts is read as no list, never as a row that
+/// assumes none. Each assumed record is an item of the row's links under its own name, behind
+/// the record the judge names, and one the catalog lacks is an item with no bytes.
+#[test]
+fn a_row_s_assumed_records_are_read_in_one_form_and_compared_under_their_own_names() {
+    let read = |assumptions: &str| {
+        let row = object(&format!(r#"{{"assumptions": {assumptions}}}"#));
+        assumed(&row).map(|ids| ids.join("|"))
+    };
+    assert_eq!(assumed(&object("{}")), Some(Vec::new()));
+    for (assumptions, ids) in [
+        ("[]", Some("")),
+        (r#"["one caller"]"#, Some("")),
+        (
+            r#"["verification/obligations.json, record a", "one caller",
+ "verification/obligations.json, record b c"]"#,
+            Some("a|b c"),
+        ),
+        (
+            r#"["see verification/obligations.json, record a"]"#,
+            Some(""),
+        ),
+        (r#""verification/obligations.json, record a""#, None),
+        (r#"["verification/obligations.json, record a", 1]"#, None),
+        ("null", None),
+    ] {
+        assert_eq!(read(assumptions).as_deref(), ids, "{assumptions}");
+    }
+    let scratch = Scratch::new("pointer-assumed");
+    let catalog = r#"{"records": [{"id": "r", "job": "workspace"}, {"id": "a", "job": "miri"}]}"#;
+    let catalog = json::parse(catalog).unwrap();
+    let environ = environ();
+    let side = Registered::tree(Tree::new(&scratch.0, &environ).side, &catalog);
+    let row = object(
+        r#"{"judge": "scripts/tool.sh verify-receipts row --ledger l.json --row x --job workspace --record r",
+ "assumptions": ["verification/obligations.json, record a", "one caller",
+  "verification/obligations.json, record gone"]}"#,
+    );
+    let items = row_items(&side, &row).unwrap();
+    let held = |id: &str| Item::Bytes(Some(format!(r#"{{"id": "{id}", "job": "miri"}}"#).into()));
+    let named: Vec<&str> = items.iter().map(|(name, _)| name.as_str()).collect();
+    let names = [
+        LINKED,
+        r#"the assumed record "a""#,
+        r#"the assumed record "gone""#,
+    ];
+    assert_eq!(named, names);
+    assert_eq!(items[1].1, held("a"));
+    assert_eq!(items[2].1, Item::Bytes(None));
+    let formless = object(r#"{"assumptions": "verification/obligations.json, record a"}"#);
+    let items = row_items(&side, &formless).unwrap();
+    assert_eq!(items, vec![(LINKED.to_owned(), Item::Bytes(None))]);
+}
+
+/// The judge of a row that names the workspace record `r`, and the assumption that names the
+/// record `id`.
+const JUDGE_R: &str =
+    "scripts/tool.sh verify-receipts row --ledger l.json --row x --job workspace --record r";
+fn assumption(id: &str) -> String {
+    format!(r#""verification/obligations.json, record {id}""#)
+}
+
+/// The block of a case of a record that a row assumes is read from the `blocked` mapping as the
+/// lane validates it on the working tree's side: a mapping that is no object, or that names a
+/// case the declaration lacks, is the lane's own fault there and never a mapping that holds no
+/// block of the case, and a mapping the lane validates gives the case's gate.
+#[test]
+fn a_working_tree_s_blocked_mapping_that_the_lane_refuses_is_the_lane_s_fault_of_a_block() {
+    let scratch = Scratch::new("pointer-assumed-block");
+    let top = &scratch.0;
+    let expected = top.join("verification/quint/expected.json");
+    fs::create_dir_all(expected.parent().unwrap()).unwrap();
+    let catalog = r#"{"records": [{"id": "r", "job": "workspace"},
+ {"id": "q", "job": "quint", "tests": ["good"], "controls": []}]}"#;
+    let catalog = json::parse(catalog).unwrap();
+    let environ = environ();
+    let row = object(&format!(
+        r#"{{"judge": "{JUDGE_R}", "assumptions": [{}]}}"#,
+        assumption("q")
+    ));
+    let read = |blocked: &str| {
+        let declared = format!(
+            r#"{{"tests": ["good"], "cases": {{"good": {{"outcome": "ok"}}}}, "blocked": {blocked}}}"#
+        );
+        fs::write(&expected, declared).unwrap();
+        let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+        row_items(&side, &row)
+    };
+    let block = |items: Items| items.into_iter().next_back().map(|(_, block)| block);
+    let gate = Item::Bytes(Some(br#""a gate""#.to_vec()));
+    assert_eq!(read(r#"{"good": "a gate"}"#).map(block), Ok(Some(gate)));
+    assert_eq!(read("{}").map(block), Ok(Some(Item::Bytes(None))));
+    let refused = "the blocked mapping names an undeclared case or empty gate";
+    for blocked in ["[]", "null", r#""good""#, r#"{"other": "a gate"}"#] {
+        let fault = read(blocked).unwrap_err();
+        let said = (fault.class(), fault.reason().to_string());
+        assert_eq!(said, ("Crash", refused.to_owned()), "{blocked}");
+    }
+}
+
+/// `names` is the name of each item of `items`, in their order.
+fn names(items: &Items) -> Vec<&str> {
+    items.iter().map(|(name, _)| name.as_str()).collect()
+}
+
+/// A record that a row's assumptions name more than once is expanded once on a side, at its
+/// first place: its own item and, for a Quint record, the expected outcome and the block of
+/// each of its cases stand once, so a row's items grow with the records it assumes and not
+/// with the length of the member. The member is compared whole among the row's own members,
+/// so a row that names a record once and one that names it again still differ.
+#[test]
+fn a_record_that_a_row_assumes_more_than_once_is_expanded_once_a_side() {
+    let scratch = Scratch::new("pointer-assumed-again");
+    let top = &scratch.0;
+    let expected = top.join("verification/quint/expected.json");
+    fs::create_dir_all(expected.parent().unwrap()).unwrap();
+    let declared = r#"{"tests": ["good"], "cases": {"good": {"outcome": "ok"}},
+ "blocked": {"good": "a gate"}}"#;
+    fs::write(&expected, declared).unwrap();
+    let catalog = r#"{"records": [{"id": "r", "job": "workspace"}, {"id": "a", "job": "miri"},
+ {"id": "q", "job": "quint", "tests": ["good"], "controls": []}]}"#;
+    let catalog = json::parse(catalog).unwrap();
+    let environ = environ();
+    let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+    let row = |assumptions: &[String]| {
+        let assumptions = assumptions.join(", ");
+        object(&format!(
+            r#"{{"judge": "{JUDGE_R}", "assumptions": [{assumptions}]}}"#
+        ))
+    };
+    let (q, a, caller) = (
+        assumption("q"),
+        assumption("a"),
+        r#""one caller""#.to_owned(),
+    );
+    let once = row(&[q.clone(), a.clone()]);
+    let again = row(&[q.clone(), a.clone(), caller, q.clone(), a, q]);
+    let items = row_items(&side, &again).unwrap();
+    let stated = [
+        LINKED,
+        r#"the assumed record "q""#,
+        "the expected outcome of the case good",
+        "the block of the case good",
+        r#"the assumed record "a""#,
+    ];
+    assert_eq!(names(&items), stated);
+    assert_eq!(row_items(&side, &once).unwrap(), items);
+    let (once, again) = (rest_items(&once), rest_items(&again));
+    assert_eq!(unread(&once, &again), Some("its assumptions"));
+}
+
+/// The expected outcome and the block of a case stand once among the items of a row's links on
+/// a side, at the first record that cites the case: the record the row's judge names, or the
+/// first record its assumptions name that does. Each record's own item stays, and it holds
+/// every place the record names the case at, so a change of either record, of the shared
+/// outcome or of the shared block is still the item that differs. A held property's items are
+/// counted apart from a row's: the cases of its record stand among them whatever a row of
+/// the same side held.
+#[test]
+fn a_case_that_several_records_of_a_row_cite_is_expanded_once_for_the_row_and_a_side() {
+    let scratch = Scratch::new("pointer-shared-case");
+    let top = &scratch.0;
+    let expected = top.join("verification/quint/expected.json");
+    fs::create_dir_all(expected.parent().unwrap()).unwrap();
+    let environ = environ();
+    let sampled = object(&format!(
+        r#"{{"judge": "{JUDGE_R}", "strength": "sampled", "assumptions": [{}, {}]}}"#,
+        assumption("p"),
+        assumption("s")
+    ));
+    let direct = object(&format!(
+        r#"{{"judge": "scripts/tool.sh verify-receipts row --ledger l.json --row x --job quint --record p",
+ "strength": "sampled", "assumptions": [{}]}}"#,
+        assumption("s")
+    ));
+    // The items of `row` on a side of its own, whose declaration gates the shared case by
+    // `gate`, pins `outcome` for it and whose catalog holds `more` in each Quint record.
+    let read = |row: &Object, gate: &str, outcome: &str, more: [&str; 2]| {
+        let declared = format!(
+            r#"{{"tests": ["shared", "first", "second"], "blocked": {{"shared": "{gate}"}},
+ "cases": {{"shared": {{"outcome": "{outcome}"}}, "first": {{"outcome": "ok"}},
+  "second": {{"outcome": "ok"}}}}}}"#
+        );
+        fs::write(&expected, declared).unwrap();
+        let catalog = format!(
+            r#"{{"records": [{{"id": "r", "job": "workspace"}},
+ {{"id": "p", "job": "quint", "tests": ["shared", "first"], "controls": []{}}},
+ {{"id": "s", "job": "quint", "tests": ["second"], "controls": [{{"test": "shared"}}]{}}}]}}"#,
+            more[0], more[1]
+        );
+        let catalog = json::parse(&catalog).unwrap();
+        let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+        let items = row_items(&side, row).unwrap();
+        let property = object(
+            r#"{"intent": {"ref": "verification/obligations.json, record s"}, "target": "t"}"#,
+        );
+        let held = property_items(&side, &Value::Null, &property).unwrap();
+        let cited = |(name, _): &&(String, Item)| name.ends_with(" of the case shared");
+        assert_eq!(held.iter().filter(cited).count(), 2, "{held:?}");
+        items
+    };
+    let was = read(&sampled, "a gate", "ok", ["", ""]);
+    let cases = [
+        "the expected outcome of the case shared",
+        "the block of the case shared",
+        "the expected outcome of the case first",
+        "the block of the case first",
+    ];
+    let behind = [
+        r#"the assumed record "s""#,
+        "the expected outcome of the case second",
+        "the block of the case second",
+    ];
+    let stated = [
+        &[LINKED, r#"the assumed record "p""#],
+        &cases[..],
+        &behind[..],
+    ]
+    .concat();
+    assert_eq!(names(&was), stated);
+    let stated = [&[LINKED], &cases[..], &behind[..]].concat();
+    assert_eq!(names(&read(&direct, "a gate", "ok", ["", ""])), stated);
+    for (gate, outcome, more, named) in [
+        ("a gate", "ok", ["", ""], None),
+        ("another gate", "ok", ["", ""], Some(cases[1])),
+        ("a gate", "violation", ["", ""], Some(cases[0])),
+        (
+            "a gate",
+            "ok",
+            [r#", "reference": "a""#, ""],
+            Some(r#"the assumed record "p""#),
+        ),
+        (
+            "a gate",
+            "ok",
+            ["", r#", "reference": "a""#],
+            Some(behind[0]),
+        ),
+    ] {
+        let is = read(&sampled, gate, outcome, more);
+        assert_eq!(unread(&was, &is), named, "{gate} {outcome} {more:?}");
+    }
 }
 
 /// A text names the catalog where it holds the catalog's path as a path of its own, with or
@@ -276,7 +586,10 @@ fn a_refusal_shows_a_long_path_cut() {
 
 /// With `--ledger` in the option table, `--l` names two options and is refused, where it named
 /// `--lanes` before; every longer abbreviation reads as it did, and `--le` reads the new option,
-/// which keeps each of its values in order and belongs to `admit` alone.
+/// which keeps each of its values in order and belongs to `admit` and `row` alone. The options
+/// of `row` change two more abbreviations on every command: `--rec`, which named `--receipt`,
+/// and `--m`, which named `--module`, each name two options and are refused. An option of
+/// `row` alone is refused on each other command, and `row` refuses an option of another.
 #[test]
 fn an_abbreviation_reads_as_before_except_the_one_the_new_option_shares() {
     let parsed = |words: &[&str]| {
@@ -311,6 +624,38 @@ fn an_abbreviation_reads_as_before_except_the_one_the_new_option_shares() {
         (
             &["admit", "--ledger"],
             "argument --ledger: expected one argument",
+        ),
+        (
+            &["gate", "--rec", "x"],
+            "ambiguous option: --rec could match --receipt, --record",
+        ),
+        (
+            &["gate", "--m", "x"],
+            "ambiguous option: --m could match --module, --mutant",
+        ),
+        (&["admit", "--row", "x"], "--row is an option of row alone"),
+        (
+            &[
+                "credit",
+                "--job",
+                "workspace",
+                "--evidence",
+                "e",
+                "--mutant",
+            ],
+            "--mutant is an option of row alone",
+        ),
+        (
+            &["row", "--ledger", "a", "--evidence", "e"],
+            "--evidence is no option of row; the variable EVIDENCE names a stored lane run",
+        ),
+        (
+            &["row", "--ledger", "a", "--base", "main"],
+            "--base names the commit admit compares the catalog with",
+        ),
+        (
+            &["row", "--ledger", "a", "--read-only"],
+            "--read-only is no option of row",
         ),
     ] {
         let Parsed::Refused { code: 2, text } = parsed(line) else {
@@ -411,7 +756,7 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let top = &scratch.0;
     let expected = top.join("verification/quint/expected.json");
     fs::create_dir_all(expected.parent().unwrap()).unwrap();
-    let cases = r#"{"cases": {"good": {"outcome": "ok"}, "\ud800": {"outcome": "ok"}},
+    let cases = r#"{"tests": ["good"], "cases": {"good": {"outcome": "ok"}, "\ud800": {"outcome": "ok"}},
  "blocked": {"good": "a gate"}}"#;
     fs::write(&expected, cases).unwrap();
     let catalog = r#"{"records": [{"id": "r", "job": "quint", "tests": ["good", "\ud800"],
@@ -421,7 +766,7 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let tree = Tree::new(top, &environ);
     let side = Registered::tree(tree.side, &catalog);
     let mut items = Vec::new();
-    record_items(&side, Some("r"), &mut items).unwrap();
+    record_items(&side, Some("r"), LINKED, &mut HashSet::new(), &mut items).unwrap();
     let held = |name: &str| {
         items
             .iter()
@@ -443,7 +788,7 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let again = json::parse(again).unwrap();
     let side = Registered::tree(tree.side, &again);
     let mut items = Vec::new();
-    record_items(&side, Some("r"), &mut items).unwrap();
+    record_items(&side, Some("r"), LINKED, &mut HashSet::new(), &mut items).unwrap();
     assert_eq!(items.len(), 3, "{items:?}");
     // The working tree's side crashes on a case with no expected outcome whichever way it was
     // made: a side with no commit is the working tree's, with or without a catalog lent to it.
@@ -455,7 +800,14 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let unlent = Registered::at(tree.side);
     let lacked = r#"{"cases": {}}"#;
     fs::write(&expected, lacked).unwrap();
-    assert!(record_items(&unlent, Some("r"), &mut Vec::new()).is_err());
+    let lacking = record_items(
+        &unlent,
+        Some("r"),
+        LINKED,
+        &mut HashSet::new(),
+        &mut Vec::new(),
+    );
+    assert!(lacking.is_err());
 }
 
 /// The cases the lane withholds from credit are read from the rule's own copy of the
@@ -600,6 +952,45 @@ fn the_frozen_paths_are_read_only_in_a_form_both_list_readers_give_alike() {
     }
 }
 
+/// Each item of the list stands at the first item's indentation. A dash line that stands
+/// deeper than the item above it is a part of that item's text to a YAML reader and an item of
+/// its own to the chaos contract's reader, and one that stands less deep is no entry of the
+/// same sequence, so the list is refused by the sentence that names the line. A blank line and
+/// a comment are held to no indentation, and the items of another key are none of the list.
+/// The two project files of the tree read as the lists the chaos contract's reader gives.
+#[test]
+fn a_frozen_list_whose_items_stand_at_more_than_one_indentation_is_refused() {
+    for (text, line) in [
+        ("frozen_paths:\n  - a\n    - b\n", "    - b"),
+        ("frozen_paths:\n    - a\n  - b\n", "  - b"),
+        (
+            "frozen_paths:\n  - a\n\n      # deeper\n  - b\n   - c\n  - d\n",
+            "   - c",
+        ),
+    ] {
+        let stated = format!(
+            "its item line {line:?} stands at another indentation than the list's first item, which the list's two readers read differently"
+        );
+        assert_eq!(frozen_paths(text), Err(stated), "{text:?}");
+    }
+    let parted = "scope:\n - x\nfrozen_paths:\n    - a\n\n# c\n        # deeper\n \n    - b\ntools:\n  - t\n";
+    assert_eq!(
+        frozen_paths(parted),
+        Ok(vec!["a".to_owned(), "b".to_owned()])
+    );
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for project in [
+        "chaos/project.yaml",
+        "crates/kestrike-tools/tests/chaos_contract_streams/project.yaml",
+    ] {
+        let text = fs::read_to_string(top.join(project)).unwrap();
+        let shared = yaml_list(&Text::from(text.as_str()), "frozen_paths", None);
+        let shared: Vec<String> = shared.iter().map(Text::to_string).collect();
+        assert!(!shared.is_empty(), "{project}");
+        assert_eq!(frozen_paths(&text), Ok(shared), "{project}");
+    }
+}
+
 const LIST: &str = "verification/ledgers.txt";
 const LINE: &str = "verification/e/ledger.json";
 
@@ -608,7 +999,15 @@ const LINE: &str = "verification/e/ledger.json";
 fn said(top: &Path, environ: &Environ, named: &[&str], base: &str) -> Result<Vec<String>, Fault> {
     let quint = Runner::new(Starts::own(top));
     let named: Vec<OsString> = named.iter().map(OsString::from).collect();
-    let pointed = judgment(top, environ, &Value::Null, &quint, &named, Some(base))?;
+    let pointed = judgment(
+        top,
+        environ,
+        &Value::Null,
+        &Value::Null,
+        &quint,
+        &named,
+        Some(base),
+    )?;
     let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
     Ok(pointed.refusals.iter().map(said).collect())
 }
@@ -788,7 +1187,16 @@ fn a_case_the_runner_lists_more_than_once_resolves_to_no_case() {
             fs::write(listed.0.join("supervisor.case.2"), second).unwrap();
         }
         let named = [OsString::from("formal/ledger.json")];
-        let pointed = judgment(top, &Environ::new(), &catalog, &quint, &named, None).unwrap();
+        let pointed = judgment(
+            top,
+            &Environ::new(),
+            &catalog,
+            &Value::Null,
+            &quint,
+            &named,
+            None,
+        )
+        .unwrap();
         let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
         pointed.refusals.iter().map(said).collect::<Vec<_>>()
     };
@@ -863,7 +1271,7 @@ fn held_said(top: &Path, catalog: &Value, environ: &Environ, cases: &[String]) -
     let listed = Scratch::new("pointer-held-runner");
     let quint = super::quint_cases_tests::listing(&listed, &format!("[{}]", cases.join(", ")));
     let named = [OsString::from("formal/ledger.json")];
-    let pointed = judgment(top, environ, catalog, &quint, &named, None).unwrap();
+    let pointed = judgment(top, environ, catalog, &Value::Null, &quint, &named, None).unwrap();
     let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
     pointed.refusals.iter().map(said).collect()
 }
@@ -957,7 +1365,16 @@ fn the_frozen_paths_are_compared_with_a_base_alike_under_each_pathspec_mode() {
         given.extend(mode.map(|mode| (mode.into(), "1".into())));
         let quint = Runner::new(Starts::own(top));
         let named = [OsString::from(LINE)];
-        let pointed = judgment(top, &given, &catalog, &quint, &named, Some(&base)).unwrap();
+        let pointed = judgment(
+            top,
+            &given,
+            &catalog,
+            &Value::Null,
+            &quint,
+            &named,
+            Some(&base),
+        )
+        .unwrap();
         let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
         pointed.refusals.iter().map(said).collect::<Vec<_>>()
     };
@@ -1009,7 +1426,16 @@ fn the_frozen_comparison_starts_no_git_child_for_a_listed_file() {
         let _ = fs::remove_file(&log);
         let quint = Runner::new(Starts::own(top));
         let named = [OsString::from(LINE)];
-        let pointed = judgment(top, &given, &catalog, &quint, &named, Some(&base)).unwrap();
+        let pointed = judgment(
+            top,
+            &given,
+            &catalog,
+            &Value::Null,
+            &quint,
+            &named,
+            Some(&base),
+        )
+        .unwrap();
         let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
         let said: Vec<String> = pointed.refusals.iter().map(said).collect();
         let at_base = |line: &String, path: &String| line.ends_with(&format!("{base}:{path}"));
@@ -1099,7 +1525,15 @@ fn a_ledger_whose_parse_finds_no_room_is_a_crash_and_never_a_side_with_no_ledger
     let said = || {
         let quint = Runner::new(Starts::own(top));
         let named = [OsString::from(LINE)];
-        let pointed = judgment(top, &environ, &catalog, &quint, &named, Some(&base))?;
+        let pointed = judgment(
+            top,
+            &environ,
+            &catalog,
+            &Value::Null,
+            &quint,
+            &named,
+            Some(&base),
+        )?;
         let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
         Ok::<_, Fault>(pointed.refusals.iter().map(said).collect::<Vec<_>>())
     };

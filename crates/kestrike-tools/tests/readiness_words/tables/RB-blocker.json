@@ -477,7 +477,7 @@
   {"case": "a_committed_format_refusal_names_where_each_attach_of_a_single_reach_kind_ends_ahead_of_a_root_read",
    "document": "crates/kestrike/src/storage/device/acceptance.rs",
    "region": [],
-   "in": ["#[cfg(not(test))]\nconst fn assumed(_: DeviceKind) -> bool {\n    false\n}",
+   "in": ["#[cfg(not(any(test, feature = \"measure\")))]\nconst fn assumed(_: DeviceKind) -> bool {\n    false\n}",
           "crate::bind::identity_row(kind, pci).is_some() && attaches_row(mechanisms(kind, pci))"]},
   {"case": "a_committed_format_refusal_names_where_each_attach_of_a_single_reach_kind_ends_ahead_of_a_root_read",
    "document": "crates/kestrike/src/storage/device/acceptance.rs",

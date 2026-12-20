@@ -134,6 +134,7 @@
    "crates/kestrike/src/net/requests.rs",
    "crates/kestrike/src/storage/mod.rs"
   ],
+  "crates/kestrike/src/net/driver/policy.rs": [],
   "crates/kestrike/src/net/fetch/releases_kani.rs": [
    "crates/kestrike/src/net/fetch.rs",
    "crates/kestrike/src/net/fetch/wire_generation_kani.rs",
