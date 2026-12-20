@@ -19,7 +19,7 @@ use crate::host::recover_tests::{class_of, two_reads};
 use crate::host::standby_tests::{d_record, record_d};
 use crate::host::wait_tests::keyed;
 use crate::storage::HolderRefusal;
-use crate::storage::gate_fixture::{GEOMETRY_UNWINDS, bounds_of};
+use crate::storage::gate_fixture::{GEOMETRY_UNWINDS, LIMITS_UNWIND_BEHIND, bounds_of};
 
 /// C's local record, the named standby's.
 fn c_record() -> LocalRecord {
@@ -1158,10 +1158,11 @@ impl Drop for Unwinding {
 }
 
 /// A driver whose geometry unwinds inside the fencer's ready step, behind the connect that attached it, stays
-/// the fencer's: the step checks the driver through a borrow ahead of the table's build, so the unwind leaves
-/// the state with the driver in it. The sequence ends `Rerun(Unwound)`, the fencer releases the driver, and the
-/// caller's stop runs once with it, under a standby's takeover and under a restart. Without that check the
-/// build drops the driver in its own frame, the fencer releases as unconnected, and no stop runs.
+/// the fencer's: the step reads the driver through a borrow for all that the table's build needs of it, so the
+/// unwind leaves the state with the driver in it. The sequence ends `Rerun(Unwound)`, the fencer releases the
+/// driver, and the caller's stop runs once with it, under a standby's takeover and under a restart. Where the
+/// build reads the driver it took by value, it drops the driver in its own frame, the fencer releases as
+/// unconnected, and no stop runs.
 #[test]
 fn a_driver_whose_geometry_unwinds_in_the_ready_step_still_reaches_the_caller_s_stop() {
     for takeover in [true, false] {
@@ -1187,6 +1188,60 @@ fn a_driver_whose_geometry_unwinds_in_the_ready_step_still_reaches_the_caller_s_
         };
         let ran = incarnation(&world, &link, drive);
         GEOMETRY_UNWINDS.set(false);
+        let ending = ran.ending.expect("the sequence ended the incarnation");
+        assert_eq!(ending.exit, Exit::Rerun(Rerun::Unwound), "{takeover}");
+        assert_eq!(
+            (ending.stopped, ran.custody),
+            (Stopped::Custody(Ok(())), Some(Handed::Driver)),
+            "{takeover}: the stop ran once, with the driver"
+        );
+        let stops = ran.events.iter().filter(|event| **event == "stop").count();
+        assert_eq!(stops, 1, "{takeover}: {:?}", ran.events);
+    }
+}
+
+/// Clears the driver double's plant of reservation limits that unwind when it drops, on return and on unwind.
+struct Limited;
+
+impl Drop for Limited {
+    fn drop(&mut self) {
+        LIMITS_UNWIND_BEHIND.set(None);
+    }
+}
+
+/// A driver that answers the ready step's own two reads of its reservation limits and unwinds at the next one,
+/// which the command table's build makes, stays the fencer's. The build reads the driver through a borrow and
+/// the driver leaves the fencer's state for the table's assembly alone, which calls no method of it: no call
+/// can unwind between the two. The sequence ends `Rerun(Unwound)`, the fencer releases the driver, and the
+/// caller's stop runs once with it, under a standby's takeover and under a restart. Where the build reads the
+/// driver it took by value, behind a first check through a borrow, it drops the driver in its own frame and no
+/// stop runs.
+#[test]
+fn a_driver_that_unwinds_inside_the_table_s_build_still_reaches_the_caller_s_stop() {
+    for takeover in [true, false] {
+        let world = match takeover {
+            true => World::standby(),
+            false => World::warm(false),
+        };
+        let link = Link::default();
+        let witness = witness_of(&world.store);
+        let mut deliver = || {
+            if takeover {
+                let _ = link.inbox.deliver(Inbound::Nominate(witness));
+            }
+        };
+        let _cleared = Limited;
+        let role = match takeover {
+            true => nominated(&mut deliver),
+            false => Drive::plain(),
+        };
+        let drive = Drive {
+            connecting: Box::new(|| LIMITS_UNWIND_BEHIND.set(Some(2))),
+            ..role
+        };
+        let ran = incarnation(&world, &link, drive);
+        let left = LIMITS_UNWIND_BEHIND.replace(None);
+        assert_eq!(left, Some(0), "{takeover}: the build's read unwound");
         let ending = ran.ending.expect("the sequence ended the incarnation");
         assert_eq!(ending.exit, Exit::Rerun(Rerun::Unwound), "{takeover}");
         assert_eq!(

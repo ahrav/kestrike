@@ -397,33 +397,27 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             .checked_add(1)
             .and_then(|depth| u16::try_from(depth).ok())
             .ok_or(Failed(None))?;
-        // The budget covers exactly the metadata charge of this one `CommandTable::new` call.
+        // The budget covers exactly the metadata charge of this one table.
         let mut budget = EngineBudget::new(
             CommandTable::<D>::metadata_bytes(depth)
                 .saturating_add(CommandTable::<D>::reservation_metadata_bytes(disk)),
         );
-        // The table's build takes the driver by value and checks it there, so an unwind of that check would drop
-        // the driver in the build's frame with the state emptied, and the release would report no connect. The
-        // check runs here first, through a borrow, while the state still holds the driver: where it unwinds, the
-        // release returns the driver and the caller's stop still runs.
-        if CommandTable::<D>::check_driver(disk, depth).is_err() {
+        // Everything the table's build reads of the driver and takes of the arena runs here, through a borrow,
+        // while the state still holds the driver: where a call of the driver unwinds, the state is as it was, the
+        // release returns the driver and the caller's stop still runs. The driver then leaves the state for the
+        // table's assembly alone, which calls no method of it: once the driver has left the state, no call can
+        // unwind before the table holds it, so the caller's stop runs for every controller the fencer acquired.
+        let Ok(planned) = CommandTable::<D>::planned(disk, self.arena, depth, &mut budget) else {
             return Err(Failed(None));
-        }
+        };
         let State::Connected { disk, pair } =
             std::mem::replace(&mut self.state, State::Unconnected(None))
         else {
             unreachable!("the state was connected above")
         };
-        match CommandTable::new(disk, self.arena, depth, &mut budget) {
-            Ok(table) => {
-                self.state = State::Ready { table, pair };
-                Ok(())
-            }
-            Err((_, disk)) => {
-                self.state = State::Connected { disk, pair };
-                Err(Failed(None))
-            }
-        }
+        let table = CommandTable::assembled(disk, self.arena, depth, planned);
+        self.state = State::Ready { table, pair };
+        Ok(())
     }
 
     /// Confirms that the controller connected with `exhid`, the host ID of the local record's pair.

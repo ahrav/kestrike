@@ -320,6 +320,16 @@ struct ReservationSlot<'a> {
     report: Option<Snapshot>,
 }
 
+/// What [`CommandTable::planned`] read of a driver and took of the arena for one table: the validated geometry,
+/// the reservation share and report size the driver states, and the share's buffers, which
+/// [`CommandTable::assembled`] puts into the table.
+pub(crate) struct Planned<'a> {
+    geometry: ValidDeviceGeometry,
+    reservation_share: u32,
+    reservation_bytes: u32,
+    reservation_buffers: Vec<ReservationSlot<'a>>,
+}
+
 /// A successful Report's token and whether the driver's identity check refused it: [`CommandTable::reservation_report`]
 /// exposes a passed one and [`CommandTable::refused_report`] a refused one.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -627,21 +637,36 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         depth: u16,
         budget: &mut EngineBudget,
     ) -> Result<Self, (TableError, D)> {
-        let geometry = match Self::check_driver(&disk, depth) {
-            Ok(geometry) => geometry,
-            Err(error) => return Err((error, disk)),
-        };
-        if let Err(error) = Self::check_reservation_reserve(&disk, arena, depth, geometry) {
-            return Err((error, disk));
+        match Self::planned(&disk, arena, depth, budget) {
+            Ok(planned) => Ok(Self::assembled(disk, arena, depth, planned)),
+            Err(error) => Err((error, disk)),
         }
+    }
+
+    /// Everything [`new`](Self::new) reads of the driver and takes of the arena, through a borrow of the driver:
+    /// its checks, the charge to `budget` and the reservation buffers, in the order `new` states. A caller that
+    /// must keep its hold of the driver until none of its methods is left to call runs this first and hands the
+    /// driver to [`assembled`](Self::assembled), which calls none.
+    ///
+    /// # Errors
+    ///
+    /// As [`new`](Self::new), with the driver still the caller's.
+    pub(crate) fn planned<P: Platform>(
+        disk: &D,
+        arena: &'a BufferArena<P>,
+        depth: u16,
+        budget: &mut EngineBudget,
+    ) -> Result<Planned<'a>, TableError> {
+        let geometry = Self::check_driver(disk, depth)?;
+        Self::check_reservation_reserve(disk, arena, depth, geometry)?;
         let reservation_share = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
-        if let Err(exceeded) = budget.charge(
-            Self::metadata_bytes(depth).saturating_add(Self::reservation_metadata_bytes(&disk)),
-        ) {
-            return Err((TableError::Envelope(exceeded), disk));
-        }
+        budget
+            .charge(
+                Self::metadata_bytes(depth).saturating_add(Self::reservation_metadata_bytes(disk)),
+            )
+            .map_err(TableError::Envelope)?;
         let reservation_buffers = (0..reservation_share)
             .map(|_| {
                 let buffer = arena
@@ -656,7 +681,31 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         let reservation_bytes = disk
             .reservation_limits()
             .map_or(0, |limits| limits.report_bytes());
-        Ok(Self {
+        Ok(Planned {
+            geometry,
+            reservation_share,
+            reservation_bytes,
+            reservation_buffers,
+        })
+    }
+
+    /// The table over `disk` from what [`planned`](Self::planned) read of it and took of `arena` at `depth`. It
+    /// calls no method of the driver, so a caller that moved the driver out of its own state for this call meets
+    /// no unwind of the driver before the table holds it: the driver is stopped through the table or through the
+    /// caller, and is dropped in no frame between them.
+    pub(crate) fn assembled<P: Platform>(
+        disk: D,
+        arena: &'a BufferArena<P>,
+        depth: u16,
+        planned: Planned<'a>,
+    ) -> Self {
+        let Planned {
+            geometry,
+            reservation_share,
+            reservation_bytes,
+            reservation_buffers,
+        } = planned;
+        Self {
             disk,
             pools: arena.pools(),
             _arena_use: BorrowUntilDrop::new(),
@@ -681,7 +730,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             reservation_pending: 0,
             reservation_tick: None,
             reservation_buffers,
-        })
+        }
     }
 
     /// The driver's validated geometry, when a table of `depth` slots fits it: the checks [`new`](Self::new) makes before charging.

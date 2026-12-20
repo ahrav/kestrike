@@ -467,6 +467,9 @@ thread_local! {
     pub(crate) static PICK_EVENTS: RefCell<Vec<PickEvent>> = const { RefCell::new(Vec::new()) };
     /// While set, `geometry` of each [`Reserving`] instance on this thread unwinds.
     pub(crate) static GEOMETRY_UNWINDS: Cell<bool> = const { Cell::new(false) };
+    /// While `Some(passes)`, `reservation_limits` of each [`Reserving`] instance on this thread answers that many
+    /// calls, counted down here, and unwinds at each later one.
+    pub(crate) static LIMITS_UNWIND_BEHIND: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 /// For each recorded [`Reserving`] pick, `limit` counts free sink slots at entry and `raw` counts completions pushed. `Drained` records the boolean `drained` returned.
@@ -808,6 +811,13 @@ unsafe impl Disk for Reserving {
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
+        match LIMITS_UNWIND_BEHIND.get() {
+            Some(0) => {
+                std::panic::resume_unwind(Box::new("the driver's reservation limits unwound"))
+            }
+            Some(passes) => LIMITS_UNWIND_BEHIND.set(Some(passes - 1)),
+            None => {}
+        }
         Some(self.limits)
     }
 
