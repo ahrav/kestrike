@@ -8867,8 +8867,7 @@ fn a_fill_relays_no_record_behind_a_first_request_that_is_not_written_and_relays
     }
 }
 
-/// The seam's provided body runs its hook and then the call, also behind `&mut dyn Call`: a connection that
-/// holds `call` alone raises the fill's flag ahead of its call, as the fill's relay did before the seam.
+/// The seam's provided body runs its hook once and then the call, also behind `&mut dyn Call`.
 #[test]
 fn the_call_seam_s_provided_body_runs_its_hook_ahead_of_the_call_behind_a_dyn_call() {
     let cycle = Cycle::new();
@@ -8887,11 +8886,15 @@ fn the_call_seam_s_provided_body_runs_its_hook_ahead_of_the_call_behind_a_dyn_ca
     let calls = Cell::new(0);
     let mut counting = Counting(&calls, SESSION);
     let call: &mut dyn Call = &mut counting;
-    let mut at_hook = None;
-    let reply = call.call_noting(request, &mut || at_hook = Some(calls.get()));
+    let mut at_hook = Vec::new();
+    let reply = call.call_noting(request, &mut || at_hook.push(calls.get()));
     assert_eq!(
-        (at_hook, calls.get(), reply.map(|reply| reply.session)),
-        (Some(0), 1, Ok(SESSION)),
+        (
+            at_hook.as_slice(),
+            calls.get(),
+            reply.map(|reply| reply.session)
+        ),
+        ([0].as_slice(), 1, Ok(SESSION)),
         "the hook ran once, ahead of the one call"
     );
 }
@@ -9099,6 +9102,16 @@ fn a_failed_call_is_noted_with_whether_its_request_was_written_and_is_the_cut_on
         assert_eq!(cut(Some(&failed)), expected, "{row}");
     }
     assert_eq!(cut(None), None, "no failed call");
+    let stated = Cut::Unsent.stated();
+    assert!(
+        stated.is_some_and(|line| line.contains("no request written")),
+        "the fill states a cut whose call wrote no request: {stated:?}"
+    );
+    assert_eq!(
+        Cut::LostReply.stated(),
+        None,
+        "and states nothing for a cut that lost a reply"
+    );
 }
 
 /// A connection that passes each call through and, where `at` names a count, changes the session of the

@@ -240,6 +240,10 @@ const TAKEN: u8 = 1;
 const CLOSED: u8 = 2;
 
 impl Word {
+    fn open() -> Self {
+        Self(AtomicU8::new(OPEN))
+    }
+
     /// `take` takes an open word for the watcher and returns whether it did: a closed word stays closed.
     fn take(&self) -> bool {
         let taken = (self.0).compare_exchange(OPEN, TAKEN, Ordering::AcqRel, Ordering::Acquire);
@@ -280,7 +284,7 @@ impl<C> Noted<C> {
             under: RefCell::new(Some((pattern, Some(session)))),
             acked: Cell::new(0),
             sent: AtomicBool::new(false),
-            word: Word(AtomicU8::new(OPEN)),
+            word: Word::open(),
             lost: AtomicBool::new(false),
             failed: RefCell::new(None),
         }
@@ -356,13 +360,18 @@ impl<C: Call> Call for Relay<'_, C> {
 pub(super) enum Cut {
     /// The call's request was written whole, and its reply did not come.
     LostReply,
-    /// The call wrote no request, so it lost no reply of the owner's: the fill states [`UNSENT`].
+    /// The call wrote no request, so it lost no reply of the owner's.
     Unsent,
 }
 
-/// The line of the error stream that states a cut whose call wrote no request.
-const UNSENT: &str = "the fill's call ended behind the relayed instant with no request written: it lost no \
+impl Cut {
+    /// The line of the error stream that states the cut, for a cut whose call wrote no request.
+    pub(super) fn stated(self) -> Option<&'static str> {
+        let unsent = "the fill's call ended behind the relayed instant with no request written: it lost no \
                       reply of the owner's";
+        (self == Self::Unsent).then_some(unsent)
+    }
+}
 
 /// `cut` reads the first failed call of a fill at an instant as the cut, where it is one: the call ended with
 /// no reply or at its limit, as [`unanswered`] reads its error, and found the relay's word taken, so the
@@ -627,7 +636,7 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// A call that ends with no reply behind the take wrote its request or not, as the call seam's hook tells; where
 /// it wrote none, it lost no reply of the owner's, and the fill states that cut in one line of the error stream
 /// beside its exit 0. The fill closes the word behind its wait for the relay, so a record that the watcher
-/// first takes behind the limit is not relayed and the fill exits 1 with no line.
+/// first takes behind that close is not relayed and the fill exits 1 with no line.
 /// An exit of 0 of `fill` is no witness of a kill: a fill that sent every act behind a relayed instant exits 0
 /// with no kill, and the cut is read from the channel's end and not from the owner's. The process cannot order
 /// the channel's end against its own read of it: a call whose error [`Relay`] notes behind the watcher's take
@@ -718,7 +727,7 @@ pub(super) fn filling_with<C: Call>(
         under: RefCell::new(None),
         acked: Cell::new(0),
         sent: AtomicBool::new(false),
-        word: Word(AtomicU8::new(OPEN)),
+        word: Word::open(),
         lost: AtomicBool::new(false),
         failed: RefCell::new(None),
     };
@@ -806,8 +815,8 @@ pub(super) fn filling_with<C: Call>(
             while !watcher.is_finished() && inside(clock(), limit_us) {
                 std::thread::sleep(WATCH);
             }
-            // The wait is over. Where the word is still open the wait ended at its limit, and the close keeps
-            // the watcher's last read from relaying a record that it first takes behind the limit.
+            // The wait is over. Where the word is still open the watcher took no record inside the wait, and
+            // this close, ahead of the flag that ends the watcher, keeps its last read from relaying one.
             word.close();
         }
         drop(ended);
@@ -832,8 +841,8 @@ pub(super) fn filling_with<C: Call>(
             if let Err(why) = behind {
                 told(format_args!("{why}"));
             }
-            if ending == Some(Cut::Unsent) {
-                told(format_args!("{UNSENT}"));
+            if let Some(stated) = ending.and_then(Cut::stated) {
+                told(format_args!("{stated}"));
             }
             0
         }
