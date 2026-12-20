@@ -615,7 +615,9 @@ fn a_violation_in_the_item_behind_a_declaration_with_no_body_is_refused() {
 }
 
 /// The attribute of `m::several` runs over several lines below `#[test]`, so it stands above the
-/// function's item, and the catalog does not derive the test. Its expected text is read there:
+/// item that the read of the expected text takes. The catalog's lookup from one root reads the
+/// whole run, so the test is one of its target `k`, while the reader over a package's roots
+/// reads it as no `#[test]` fn. Its expected text is read there:
 /// the text and a part of it are admitted, where the item's text lacks both, and the message of
 /// the guard in the body is refused.
 #[test]
