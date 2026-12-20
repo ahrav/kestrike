@@ -132,7 +132,9 @@
 //! linked, or `null` where that install gave none, and `commit_patches`, the digest of the patch set in the
 //! commit the executable was built from. The tool `measure-raw-pair` refuses a file that lacks either member,
 //! states `null` for the first or states two digests that differ: it prints no line of record from a writer
-//! that linked an install of another patch set than its commit's.
+//! that linked an install of another patch set than its commit's. The two digests are those of the pinger's
+//! executable alone: the responder, which serves every exchange, states no patch set, and nothing in this file
+//! holds the responder's build to the pinger's.
 //!
 //! The parts `open`, `hit-1`, `hit`, `fill-1` and `fill` follow the header, each opened by
 //! `{"part":NAME,"depth":D,"begin_us":N}` and closed by `{"part":NAME,"end_us":N}` around its rows

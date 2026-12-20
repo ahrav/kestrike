@@ -111,6 +111,10 @@ fn header(transfer: u32, large: usize, plan_sha256: &str, tape_sha256: &str) -> 
 /// The header states the install's patch set as its digest in quotes, and as `null` with no quotes where the
 /// install gave none, ahead of the commit's digest: the two members in the form the tool `measure-raw-pair`
 /// reads, so a file of an install that gave no patch set is refused for its `null` and for no other form.
+/// The writer hands those members the binding crate's two constants, the install's first: the code of its
+/// file defines the line once, calls it once with the two and names them nowhere else, so a header that
+/// stated the commit's digest as the install's, or `null` for every install, fails here on a build whose
+/// two digests are one.
 #[test]
 fn the_header_states_the_install_s_patch_set_or_null_ahead_of_the_commit_s() {
     let (linked, built) = ("0f".repeat(32), "a5".repeat(32));
@@ -121,6 +125,19 @@ fn the_header_states_the_install_s_patch_set_or_null_ahead_of_the_commit_s() {
     assert_eq!(
         patch_sets(None, &built),
         format!(r#""install_patches":null,"commit_patches":"{built}""#)
+    );
+    let named: Vec<&str> = include_str!("raw_volume.rs")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//"))
+        .filter(|line| line.contains("patch_sets(") || line.contains("_PATCHES"))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "fn patch_sets(installed: Option<&str>, committed: &str) -> String {",
+            "patch_sets(spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES),",
+        ]
     );
 }
 
