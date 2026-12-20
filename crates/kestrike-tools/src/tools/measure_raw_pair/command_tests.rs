@@ -859,8 +859,11 @@ mod on_files {
     /// other facts, and the sentence names the two members and what the file states of each. A header that
     /// states two digests that differ, in either member, and one that states `null` for the install's are
     /// refused with both values and their cause. A member of another form names no patch set: a digest in
-    /// capitals or of 63 digits, a number, `null` for the commit's, and one text in capitals in both
-    /// members, which are equal and no digest. The usage states the members and the refusals.
+    /// capitals or of 63 digits, a number, which the sentence names by its digits, `null` for the commit's,
+    /// one text in capitals in both members, which are equal and no digest, and a text with a control byte
+    /// and a line feed, which the sentence names escaped, so a header's text writes no line of its own on
+    /// standard error. A pair whose two files each state one patch set, and two between them, is refused
+    /// with both paths and both digests. The usage states the members and the refusals.
     #[test]
     fn lines_refuses_a_file_whose_writer_linked_another_patch_set_than_its_commit_s() {
         let (scratch, paths) = planted("raw-pair-patches");
@@ -885,7 +888,7 @@ mod on_files {
         ];
         // What stands in the header, what the row puts in its place, what the sentence says the file states
         // of the install's patch set and of the commit's, and the cause, where the facts are the form's.
-        let rows: [(&str, String, [&str; 2], Option<&str>); 13] = [
+        let rows: [(&str, String, [&str; 2], Option<&str>); 14] = [
             (&installed, String::new(), [absent_member, &held], None),
             (&committed, String::new(), [&held, absent_member], None),
             (&both, String::new(), [absent_member, absent_member], None),
@@ -920,10 +923,11 @@ mod on_files {
                 [&short, &held],
                 Some(causes[2]),
             ),
+            (&installed, install("7"), ["7", &held], Some(causes[2])),
             (
                 &installed,
-                install("7"),
-                ["another value", &held],
+                install(r#""o\u001bk\n""#),
+                [r#""o\u{1b}k\n""#, &held],
                 Some(causes[2]),
             ),
             (&committed, commit("null"), [&held, "null"], Some(causes[2])),
@@ -973,17 +977,42 @@ mod on_files {
                 assert!(absent(&record), "no record for a refused file");
             }
         }
+        // Each file states one patch set, and the pair two.
+        let mut pair = paths.clone();
+        pair[2] = scratch.0.join("other-patches.samples");
+        let digest = &other[1..65];
+        fs::write(&pair[2], samples(Which::Wire, 3).replace(PATCHES, digest)).unwrap();
+        let (status, out, err) = recorded_run(&pair, &record);
+        assert_eq!((status, out.as_str()), (1, ""));
+        assert_eq!(
+            err,
+            format!(
+                "measure-raw-pair: {:?} states the patch set {PATCHES} and {:?} the patch set {digest}\n",
+                pair[1], pair[2]
+            )
+        );
+        assert!(absent(&record), "no record for a refused pair");
         let usage = usage();
         let members = "ahead of those two its facts state install_patches, the SHA-256 on the Patches line of \
                        the build record of the native install that the file's writer linked, or null where \
                        that install gave none, and commit_patches, the SHA-256 of the patch set in the \
-                       commit that writer was built from, and the two are one digest";
+                       commit that writer was built from, each 64 lowercase hexadecimal digits, and the two \
+                       are one digest";
         assert!(usage.contains(members), "the usage states the two members");
         let refusals = "it refuses a file whose facts lack install_patches or commit_patches, state null for \
                         install_patches, the mark of an install that gave no patch set, or state two digests \
                         that differ, with exit 1, standard output empty and no record created, whichever of \
                         the two files it is";
         assert!(usage.contains(refusals), "the usage states the refusals");
+        let formed = "A member of another form than 64 lowercase hexadecimal digits is refused the same way, \
+                      also where both members hold one text.";
+        assert!(usage.contains(formed), "the usage states the members' form");
+        let paired = "It refuses a pair whose two files state two patch sets, with both paths and both \
+                      digests";
+        assert!(
+            usage.contains(paired),
+            "the usage states the pair's refusal"
+        );
     }
 
     /// `lines` ends at status 1 at a volume's file whose objects in flight take more commands than the queue

@@ -27,8 +27,8 @@
 //!   `null` for the install's: its writer linked an install of another patch set than its commit's, or one
 //!   whose patch set no build record states, and no line of record is printed from it. The refusal names both
 //!   members as the file states them, and so does the refusal of a header that lacks one of them, which holds
-//!   other facts. The `facts` end with
-//!   `"plan_sha256"` and `"tape_sha256"`, each 64 lowercase
+//!   other facts. The command holds the two files of a pair to one patch set, as it holds them to one commit.
+//!   The `facts` end with `"plan_sha256"` and `"tape_sha256"`, each 64 lowercase
 //!   hexadecimal digits: a raw case writes there the SHA-256 of the bytes of the plan file it ran by and of the
 //!   tape file it read. The reader holds the first to the SHA-256 of the plan `plan::text` prints for the
 //!   workload, so a file that was run by another plan is refused, and [`Opened::read`] holds the second to the
@@ -455,7 +455,8 @@ struct Arm {
 }
 
 /// What the `facts` of a header state of the two patch sets, as a refusal names them: each member's text as
-/// written, `null`, that another value stands there, or that the facts hold no such member.
+/// written, with a control byte escaped, `null`, a number by its digits, a boolean by its word, an array or
+/// an object by its kind, or that the facts hold no such member.
 fn patch_sets(facts: &Value) -> String {
     let shown = |key: &str| {
         let Value::Object(stated) = facts else {
@@ -464,7 +465,11 @@ fn patch_sets(facts: &Value) -> String {
         match stated.iter().find(|(name, _)| name == key) {
             Some((_, Value::Text(text))) => format!("{text:?}"),
             Some((_, Value::Null)) => "null".to_owned(),
-            Some(_) => "another value".to_owned(),
+            Some((_, Value::Bool(stated))) => stated.to_string(),
+            Some((_, Value::Integer(stated))) => stated.to_string(),
+            Some((_, Value::Decimal(stated))) => stated.clone(),
+            Some((_, Value::Array(_))) => "an array".to_owned(),
+            Some((_, Value::Object(_))) => "an object".to_owned(),
             None => "no member".to_owned(),
         }
     };
@@ -475,19 +480,23 @@ fn patch_sets(facts: &Value) -> String {
     )
 }
 
-/// Holds the two patch sets that `facts` state, `installed` and `committed`, to one digest: the file's
-/// writer linked an install of the patch set of the commit it was built from.
+/// Holds the two patch sets that `facts` state, `installed` and `committed`, to one digest, and returns it:
+/// the file's writer linked an install of the patch set of the commit it was built from.
 ///
 /// # Errors
 ///
 /// Two digests that differ, `null` for the install's, and a member of another form, each with both members
 /// as the file states them.
-fn patched(facts: &Value, installed: &Value, committed: &Value) -> Result<(), String> {
+fn patched<'v>(
+    facts: &Value,
+    installed: &'v Value,
+    committed: &'v Value,
+) -> Result<&'v str, String> {
     fn digest(value: &Value) -> Option<&str> {
         word(value).filter(|text| sha256::is_hex(text))
     }
     let cause = match (installed, digest(installed), digest(committed)) {
-        (_, Some(linked), Some(built)) if linked == built => return Ok(()),
+        (_, Some(linked), Some(built)) if linked == built => return Ok(built),
         (_, Some(_), Some(_)) => {
             "its writer linked an install of another patch set than its commit's"
         }
@@ -501,14 +510,14 @@ fn patched(facts: &Value, installed: &Value, committed: &Value) -> Result<(), St
 
 /// Checks a header's `facts` against the ceiling run's derivation for `workload`, the two patch sets they
 /// state against each other, and the digest of the plan the
-/// case ran by against the plan the tool prints for `workload`. Returns their last member, the digest of the
-/// tape the case read, each class's commands at the volume's stated block and transfer, which is empty
-/// for the wire, and the arm the facts of a volume state.
+/// case ran by against the plan the tool prints for `workload`. Returns the one patch set the facts state,
+/// their last member, the digest of the tape the case read, each class's commands at the volume's stated
+/// block and transfer, which is empty for the wire, and the arm the facts of a volume state.
 fn facts(
     which: Which,
     facts: &Value,
     workload: &Workload,
-) -> Result<(String, Vec<u64>, Arm), String> {
+) -> Result<(String, String, Vec<u64>, Arm), String> {
     let unrounded = "belongs to a workload with an object too long to round";
     let totals = totals(workload).ok_or(unrounded)?;
     let (patches, planned, taped, commands, arm) = match which {
@@ -663,7 +672,7 @@ fn facts(
             )
         }
     };
-    patched(facts, patches.0, patches.1)?;
+    let patches = patched(facts, patches.0, patches.1)?;
     let printed = sha256::hex(plan::text(workload).as_bytes());
     match word(planned) {
         Some(stated) if stated == printed => {}
@@ -674,14 +683,16 @@ fn facts(
     }
     let taped = word(taped).filter(|stated| sha256::is_hex(stated));
     let taped = taped.ok_or("names no tape digest of 64 lowercase hexadecimal digits")?;
-    Ok((taped.to_owned(), commands, arm))
+    Ok((patches.to_owned(), taped.to_owned(), commands, arm))
 }
 
-/// What an accepted header gives its parts: its seed, its commit, the digest of the tape its case read, each
-/// class's commands on the volume and the arm of the volume's run, as [`facts`] returns them.
+/// What an accepted header gives its parts: its seed, its commit, the one patch set it states, the digest of
+/// the tape its case read, each class's commands on the volume and the arm of the volume's run, as [`facts`]
+/// returns them.
 struct Head {
     seed: u64,
     commit: String,
+    patches: String,
     tape_sha256: String,
     commands: Vec<u64>,
     arm: Arm,
@@ -714,10 +725,11 @@ fn head(which: Which, header: &Value, workload: &Workload) -> Result<Head, Strin
     let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
     let commit = word(built).filter(|text| text.len() == 40 && text.bytes().all(digit));
     let commit = commit.ok_or("names no commit of 40 lowercase hexadecimal digits")?;
-    let (tape_sha256, commands, arm) = facts(which, stated, workload)?;
+    let (patches, tape_sha256, commands, arm) = facts(which, stated, workload)?;
     Ok(Head {
         seed,
         commit: commit.to_owned(),
+        patches,
         tape_sha256,
         commands,
         arm,
@@ -735,6 +747,7 @@ pub struct Opened<R> {
     workload_sha256: String,
     seed: u64,
     commit: String,
+    patches: String,
     tape_sha256: String,
     commands: Vec<u64>,
     arm: Arm,
@@ -765,6 +778,7 @@ impl<R: BufRead> Opened<R> {
             workload_sha256: workload.sha256().to_owned(),
             seed: head.seed,
             commit: head.commit,
+            patches: head.patches,
             tape_sha256: head.tape_sha256,
             commands: head.commands,
             arm: head.arm,
@@ -780,6 +794,11 @@ impl<R: BufRead> Opened<R> {
     /// The commit the header names under `built_from`.
     pub fn commit(&self) -> &str {
         &self.commit
+    }
+
+    /// The one patch set the header states as its install's and as its commit's.
+    pub fn patches(&self) -> &str {
+        &self.patches
     }
 
     /// Reads the file's parts against `schedule`, which is [`Schedule::of`] the workload the file was opened for

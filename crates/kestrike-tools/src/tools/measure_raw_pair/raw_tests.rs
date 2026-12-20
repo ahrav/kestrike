@@ -1996,7 +1996,9 @@ const GEOMETRY: &str = include_str!("../../../../kestrike/src/net/geometry.rs");
 /// in, and `PLAN` of both cases holds the names of [`NAMES`] in their order. So a limit that changes in a case
 /// alone, or in the reader alone, fails here and not as a file refused behind a run on the pair. The suffix
 /// under which `lines` refuses a samples path, [`PENDING`], is held the same way: each case declares it once,
-/// as the suffix of its samples file's second name.
+/// as the suffix of its samples file's second name. So are the two patch sets of a header: each case formats
+/// them by one line under the names and in the order of the fixture headers' [`PATCHED`], so a member renamed
+/// or moved in a case alone fails here.
 #[test]
 fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
     let views = [code(RAW_VOLUME), code(RAW_WIRE), code(GEOMETRY)];
@@ -2115,8 +2117,19 @@ fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
         .collect();
     let plan = format!("const PLAN: [&str; {}] = [\n{names}];\n", NAMES.len());
     let suffix = format!("\nconst PENDING: &str = \"{PENDING}\";\n");
+    // The two patch sets of a header: each case formats them by one line, under the names and in the order
+    // of the fixture headers.
+    let members =
+        r#"format!("\"install_patches\":{installed},\"commit_patches\":\"{committed}\"")"#;
+    let fixture = format!("\"install_patches\":\"{PATCHES}\",\"commit_patches\":\"{PATCHES}\"");
+    assert_eq!(PATCHED, fixture, "the fixture headers' two members");
     for (file, source) in [(volume.0, RAW_VOLUME), (wire.0, RAW_WIRE)] {
         let kept = code_text(source, Path::new(file)).expect("each comment closes");
+        assert_eq!(
+            kept.matches(members).count(),
+            1,
+            "{file} holds `{members}` once"
+        );
         assert_eq!(
             kept.matches(&plan).count(),
             1,
@@ -2696,8 +2709,8 @@ fn a_volume_s_file_is_held_to_the_arm_its_header_states() {
     let behind = "stands behind the last row of the open section's steady span";
     assert_eq!(refused(&long), (2214, behind.to_owned()));
     let wire = samples(Which::Wire, 3).replacen(
-        "\"plan_sha256\"",
-        "\"reads_only\":true,\"plan_sha256\"",
+        "\"install_patches\"",
+        "\"reads_only\":true,\"install_patches\"",
         1,
     );
     assert_eq!(refusal(Which::Wire, &wire), (1, other_facts(Which::Wire)));
