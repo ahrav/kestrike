@@ -893,7 +893,7 @@ fn charged(class: &Class) -> u64 {
     ((class.metadata + class.body + HEADER).next_multiple_of(IO_UNIT)) as u64
 }
 
-/// The classes of a run: the workload's four, the workload's with its large class at sixteen sizes from 29 to 59 units, or one class for each size from 2 to 59 units.
+/// The classes of a run: the workload's four, the workload's with its large class at sixteen sizes from 29 to 59 units, one class for each size from 2 to 59 units, or, for `under:` and a list of body lengths, one class with no metadata for each length.
 fn class_set(name: &str) -> Vec<Class> {
     let sized = |units: usize| Class {
         metadata: 48,
@@ -908,7 +908,15 @@ fn class_set(name: &str) -> Vec<Class> {
             })
             .collect(),
         "spread" => (2..=59).map(sized).collect(),
-        other => panic!("classes: {other}"),
+        other => match other.strip_prefix("under:") {
+            Some(bodies) => (bodies.split(','))
+                .map(|body| Class {
+                    metadata: 0,
+                    body: body.parse().expect("a body length"),
+                })
+                .collect(),
+            None => panic!("classes: {other}"),
+        },
     }
 }
 
@@ -1915,5 +1923,48 @@ fn outside_probe_a_slot_bound_pool_with_no_log_hits_as_a_unit_bound_pool_of_its_
     assert!(
         (slot_hits - unit_hits).abs() < 0.01,
         "{slot_hits} {unit_hits}"
+    );
+}
+
+/// On a pool of 256 MiB whose plan holds one slot a unit, with eight classes of 8 to 3,900 body bytes under a power law of 0.9 over twice the objects the pool holds, the full pool holds one resident in each of its 55,900 payload units but the watermark's last ten at most, evicts one resident a fill and leaves under one thousandth of its payload free.
+#[test]
+fn outside_probe_a_full_pool_of_objects_under_the_unit_holds_one_object_a_unit() {
+    SLOTS.with(|slots| {
+        slots.set(Some(Slots {
+            units: 1,
+            free: 1,
+            exact: 0,
+            keys: 0,
+        }))
+    });
+    let readings = full_pool(Settings {
+        mib: 256,
+        payloads: 3.0,
+        spread: 2.0,
+        exponent: 0.9,
+        wide: true,
+        waits: 64,
+        settle: 0,
+        trace: String::new(),
+        seed: SEED,
+        set: "under:8,41,87,300,640,809,2000,3900".to_owned(),
+        promises: 1,
+        allowance: 1,
+        flight: 1,
+        journal: None,
+        admission: Admission::default(),
+    });
+    SLOTS.with(|slots| slots.set(None));
+    let last = readings.last().expect("a last window");
+    assert!(
+        (55_890..=55_900).contains(&last.residents),
+        "{}",
+        last.residents
+    );
+    assert!(last.free_share < 0.001, "{}", last.free_share);
+    assert!(
+        (last.evicted_per_fill - 1.0).abs() < 0.01,
+        "{}",
+        last.evicted_per_fill
     );
 }

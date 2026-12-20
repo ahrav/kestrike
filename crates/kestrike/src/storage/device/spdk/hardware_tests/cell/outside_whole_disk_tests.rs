@@ -739,3 +739,5 @@ fn outside_probe_a_recovery_share_sets_the_ticks_of_a_stop_and_a_warm_open() {
     assert!(fallen.fallback);
     assert_eq!(fallen.outcomes.first(), Some(&Outcome::Miss));
 }
+
+mod under_unit_tests;
