@@ -482,3 +482,48 @@ fn a_state_directory_entry_on_a_served_type_or_an_unread_type_is_refused() {
     );
     assert!(!made_exists, "the refused preparation made nothing");
 }
+
+/// A preparation whose walk fails to read an entry's file system type
+/// returns that read's error kind and a message with the entry and the
+/// error. The same entry on a served type returns the rule's
+/// `PermissionDenied`. Each refused preparation leaves the level unmade.
+#[test]
+fn a_preparation_names_the_entry_and_the_error_of_an_unread_type() {
+    let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
+    let base = home.join(HOME_BASE);
+    prepare_state_dir(&base, euid()).expect("premise: the home fallback is private");
+    let dir = own_dir(&base, "bind-unread-state", 0o700);
+    let state = dir.join("state");
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let made = state.join("made");
+    STAND_IN_TYPE.set(Some(stand_in_type));
+    SERVED_AT.set(None);
+    UNREAD_AT.set(Some(link_identity(&state)));
+    let unread = prepare_state_dir(&made, euid());
+    SERVED_AT.set(Some(link_identity(&state)));
+    UNREAD_AT.set(None);
+    let served = prepare_state_dir(&made, euid());
+    STAND_IN_TYPE.set(None);
+    SERVED_AT.set(None);
+    let made_exists = made.exists();
+    fs::remove_dir_all(&dir).unwrap();
+    let cause = io::Error::from_raw_os_error(libc::EIO);
+    assert_eq!(
+        unread.map_err(|error| (error.kind(), error.to_string())),
+        Err((cause.kind(), format!("{}: {cause}", state.display()))),
+        "a type read that fails is reported with the entry and the read's error"
+    );
+    assert_eq!(
+        served.map_err(|error| (error.kind(), error.to_string())),
+        Err((
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} must be root's or the owner's, writable by them alone, on a local file system type",
+                state.display()
+            )
+        )),
+        "control: the same entry on a served type is refused by the rule"
+    );
+    assert!(!made_exists, "a refused preparation made nothing");
+}

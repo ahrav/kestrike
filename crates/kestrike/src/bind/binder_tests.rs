@@ -3438,6 +3438,33 @@ fn preparing_a_state_dir_creates_nothing_through_a_shared_directory() {
     );
 }
 
+/// Below a regular file a level's lookup answers `NotADirectory`. The
+/// preparation returns that kind with a message that holds the level and
+/// the lookup's error, and the file stays a file.
+#[test]
+fn preparing_below_a_regular_file_names_the_level_and_the_lookups_error() {
+    let base = std::env::var_os("HOME")
+        .map_or_else(
+            || std::env::current_dir().unwrap(),
+            std::path::PathBuf::from,
+        )
+        .join(".tmp/kestrike-binder-tests");
+    prepare_state_dir(&base, euid()).unwrap();
+    let scratch = fs::canonicalize(crate::scratch::own_dir(&base, "below-a-file", 0o700)).unwrap();
+    let file = scratch.join("file");
+    fs::write(&file, b"").unwrap();
+    let level = file.join("state");
+    let refused = prepare_state_dir(&level, euid()).unwrap_err();
+    let still_a_file = fs::symlink_metadata(&file).unwrap().is_file();
+    fs::remove_dir_all(&scratch).unwrap();
+    let cause = io::Error::from_raw_os_error(libc::ENOTDIR);
+    assert_eq!(
+        (refused.kind(), refused.to_string()),
+        (cause.kind(), format!("{}: {cause}", level.display()))
+    );
+    assert!(still_a_file);
+}
+
 fn carrier(path: &Path, owner: u32) -> &Path {
     use std::os::unix::fs::MetadataExt;
     path.ancestors()

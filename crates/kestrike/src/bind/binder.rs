@@ -306,6 +306,37 @@ pub(crate) fn private_canonical_outside_proc(
     trusted.canonical_outside_proc(state_dir, proc_mounts)
 }
 
+/// A path the state-directory walk refuses. `cause` holds the error of the
+/// call that could not examine `entry`; it is `None` where every call
+/// answered and `entry` fails the rule.
+#[derive(Debug)]
+pub(crate) struct Unmet {
+    pub(crate) entry: PathBuf,
+    pub(crate) cause: Option<io::Error>,
+}
+
+impl Unmet {
+    fn rule(entry: &Path) -> Self {
+        Self {
+            entry: entry.to_owned(),
+            cause: None,
+        }
+    }
+
+    fn call(entry: &Path, cause: io::Error) -> Self {
+        Self {
+            entry: entry.to_owned(),
+            cause: Some(cause),
+        }
+    }
+}
+
+impl From<Unmet> for PathBuf {
+    fn from(unmet: Unmet) -> Self {
+        unmet.entry
+    }
+}
+
 /// The owners the state-directory rule trusts: root and `owner`, each only
 /// where it differs from the kernel's overflow user ID.
 #[derive(Clone, Copy)]
@@ -337,7 +368,7 @@ impl Trusted {
             if component.starts_with("/proc")
                 || proc_mounts.iter().any(|mount| component.starts_with(mount))
             {
-                return Err(component.to_owned());
+                return Err(Unmet::rule(component));
             }
             self.private(component)
         })
@@ -347,19 +378,29 @@ impl Trusted {
     /// file system and metadata checks examine the same object even if the
     /// path changes. `fstatfs` on a symlink's `O_PATH` descriptor reports the
     /// file system of the directory that holds the link.
-    fn private(self, component: &Path) -> Result<fs::Metadata, PathBuf> {
-        fs::OpenOptions::new()
+    ///
+    /// # Errors
+    ///
+    /// `private` returns `Unmet::call(component, error)` when opening
+    /// `component`, reading its file system type, or reading its metadata
+    /// fails, and `Unmet::rule(component)` when `component` fails the rule.
+    fn private(self, component: &Path) -> Result<fs::Metadata, Unmet> {
+        let failed = |cause| Unmet::call(component, cause);
+        let held = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
             .open(component)
-            .ok()
-            .filter(|held| file_system_type(held.as_fd()).is_ok_and(local_fs::local))
-            .and_then(|held| held.metadata().ok())
-            .filter(|meta| {
-                self.admits(meta.uid())
-                    && (meta.file_type().is_symlink() || meta.mode() & 0o022 == 0)
-            })
-            .ok_or_else(|| component.to_owned())
+            .map_err(failed)?;
+        let local = local_fs::local(file_system_type(held.as_fd()).map_err(failed)?);
+        let meta = held.metadata().map_err(failed)?;
+        if local
+            && self.admits(meta.uid())
+            && (meta.file_type().is_symlink() || meta.mode() & 0o022 == 0)
+        {
+            Ok(meta)
+        } else {
+            Err(Unmet::rule(component))
+        }
     }
 
     pub(crate) fn admits(self, uid: u32) -> bool {
@@ -386,10 +427,19 @@ pub(super) fn file_system_type(held: BorrowedFd<'_>) -> io::Result<local_fs::Mag
     local_fs::type_of(held)
 }
 
-fn canonical_where(
+/// `canonical_where` passes `state_dir` as given, its canonical form and
+/// every entry its resolution reads to `check`.
+///
+/// # Errors
+///
+/// `canonical_where` returns the first [`Unmet`] of `check`, converted to
+/// `E`. A failed call returns `Unmet::call(path, error)` converted to `E`:
+/// `canonicalize` and `current_dir` failures name `state_dir`, and
+/// `read_link` failures name the entry read.
+fn canonical_where<E: From<Unmet>>(
     state_dir: &Path,
-    check: impl Fn(&Path) -> Result<fs::Metadata, PathBuf>,
-) -> Result<PathBuf, PathBuf> {
+    check: impl Fn(&Path) -> Result<fs::Metadata, Unmet>,
+) -> Result<PathBuf, E> {
     // In such a path every entry it names is one of its ancestors, each
     // spelled without a trailing separator, so the `O_PATH | O_NOFOLLOW`
     // descriptor that `Trusted::private` opens holds the entry itself,
@@ -409,7 +459,7 @@ fn canonical_where(
     if !linked {
         return Ok(state_dir.to_owned());
     }
-    let canonical = fs::canonicalize(state_dir).map_err(|_| state_dir.to_owned())?;
+    let canonical = fs::canonicalize(state_dir).map_err(|error| Unmet::call(state_dir, error))?;
     for component in canonical.ancestors() {
         check(component)?;
     }
@@ -422,7 +472,7 @@ fn canonical_where(
     let mut pending = Vec::new();
     follow(&mut pending, state_dir);
     if state_dir.is_relative() {
-        let start = std::env::current_dir().map_err(|_| state_dir.to_owned())?;
+        let start = std::env::current_dir().map_err(|error| Unmet::call(state_dir, error))?;
         follow(&mut pending, &start);
     }
     let mut resolved = PathBuf::from("/");
@@ -440,9 +490,9 @@ fn canonical_where(
                 links += 1;
                 // The kernel follows at most this many links in one resolution.
                 if links > LINKS_FOLLOWED {
-                    return Err(entry);
+                    return Err(Unmet::rule(&entry).into());
                 }
-                let target = fs::read_link(&entry).map_err(|_| entry.clone())?;
+                let target = fs::read_link(&entry).map_err(|error| Unmet::call(&entry, error))?;
                 follow(&mut pending, &target);
             }
             _ => {}
@@ -463,25 +513,36 @@ fn canonical_where(
 /// # Errors
 ///
 /// `prepare_state_dir` propagates errors from `Trusted::read(owner)` before
-/// creating any directory. If `canonical_where` returns an error,
-/// `prepare_state_dir` returns `PermissionDenied` with a message naming the
-/// failing component. `prepare_state_dir` propagates unhandled directory
-/// creation errors.
-/// The message states the owner, write bits and file system type that the
-/// rule requires of the failing component.
+/// creating any directory. For a component that fails the rule,
+/// `prepare_state_dir` returns `PermissionDenied` with a message that names
+/// the component and states the owner, write bits and file system type the
+/// rule requires. For a component that a call could not examine, it returns
+/// that call's error kind with a message that names the component and the
+/// error. `prepare_state_dir` treats `NotFound` as a missing level and
+/// returns any other lookup error before directory creation, preserving the
+/// error kind and naming the level. `prepare_state_dir` propagates unhandled
+/// directory creation errors.
 pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     let trusted = Trusted::read(owner)?;
-    let shared = |component: PathBuf| {
-        io::Error::new(
+    let unexamined = |entry: &Path, error: io::Error| {
+        io::Error::new(error.kind(), format!("{}: {error}", entry.display()))
+    };
+    let refused = |unmet: Unmet| match unmet.cause {
+        Some(error) => unexamined(&unmet.entry, error),
+        None => io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
                 "{} must be root's or the owner's, writable by them alone, on a local file system type",
-                component.display()
+                unmet.entry.display()
             ),
-        )
+        ),
     };
-    let private = |path: &Path| trusted.canonical(path).map(drop).map_err(shared);
+    let private = |path: &Path| {
+        canonical_where::<Unmet>(path, |component| trusted.private(component))
+            .map(drop)
+            .map_err(refused)
+    };
     let levels: Vec<&Path> = state_dir
         .ancestors()
         .map(|ancestor| {
@@ -492,10 +553,14 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             }
         })
         .collect();
-    let missing = levels
-        .iter()
-        .take_while(|level| fs::symlink_metadata(level).is_err())
-        .count();
+    let mut missing = 0;
+    for level in &levels {
+        match fs::symlink_metadata(level) {
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing += 1,
+            Err(error) => return Err(unexamined(level, error)),
+        }
+    }
     let existing = levels.get(missing).copied().unwrap_or(Path::new("/"));
     private(existing)?;
     if missing == 0 {
