@@ -6,7 +6,8 @@
 //! A run reads the row from the named ledger and holds the row's `judge` to the command's own
 //! words. It reads one lane run's evidence, from the directory `EVIDENCE` names or from a run of
 //! the lane's own recipe in a clean scratch copy of `HEAD`, through the read-only path of
-//! `credit` with the receipt the lane's receipt step saved there, and decides a record from
+//! `credit` with the receipt the lane's receipt step saved there and the module the judge
+//! names, and decides a record from
 //! `credit`'s refusals alone. A selection of exact tests it decides itself, behind those
 //! refusals: each test has an `ok` outcome in the lane's receipt and under the judge's own
 //! target, which the lane's arm reads of the judged commit, by the names that the receipt's
@@ -272,8 +273,9 @@ fn one_line(text: &str) -> String {
 ///
 /// # Errors
 ///
-/// The words lack a ledger, a row or a job, give one of the judge's single words twice, name
-/// no one selection, are none of [`JUDGE_FORM`], or hold an absolute path, which no key holds.
+/// The words lack a ledger, a row or a job, give one of the judge's single words twice, the
+/// module among them, name no one selection, name a module that misfits the job, by
+/// [`Judge::unfit`], are none of [`JUDGE_FORM`], or hold an absolute path, which no key holds.
 fn asked(values: &Values) -> Result<Judge<'_>, Fault> {
     let once = |name: &str| match values.all(name) {
         [] => Ok(None),
@@ -303,8 +305,12 @@ fn asked(values: &Values) -> Result<Judge<'_>, Fault> {
         project: once("--project")?,
         row: needed("--row")?,
         job: needed("--job")?,
+        module: once("--module")?,
         selection,
     };
+    if let Some(unfit) = asked.unfit("the command's words name") {
+        return Err(refusal(format!("row takes --module by the job: {unfit}")));
+    }
     if !asked.whole() {
         return Err(refusal(format!("the command's words are not {JUDGE_FORM}")));
     }
@@ -701,7 +707,9 @@ pub(super) fn verdict(
 /// receipt the lane's receipt step saved in the run's evidence: the stored run whose evidence
 /// `stored` names, where the arm binds it to a commit by [`Arm::bound`], or a run of the lane's
 /// own recipe in a clean scratch copy of the judged
-/// commit, which is removed behind the judgment. A recipe that a signal interrupted is an
+/// commit, which is removed behind the judgment. It hands `credit` the judge's module, so
+/// that `credit` holds the run's receipt to the module the row names. A recipe that a signal
+/// interrupted is an
 /// incomplete run. `mutated` says that the run is one under `--mutant`, as [`verdict`] reads
 /// it.
 fn live(
@@ -713,9 +721,10 @@ fn live(
 ) -> Result<Verdict, Fault> {
     let judged_from = |evidence: &Path| {
         let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));
+        let module = run.judge.module.map(Text::from);
         let saved = named(evidence, "receipt.json");
         let (saved, read_only) = (Some(saved.as_os_str()), true);
-        let lane = ("credit", &job, None, evidence, saved, read_only);
+        let lane = ("credit", &job, module.as_ref(), evidence, saved, read_only);
         let lane = judged(run.checkout, lane, Vec::new(), &revision, run.environ)?;
         verdict(run, arm, &lane, assumed, mutated)
     };

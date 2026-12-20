@@ -7,7 +7,7 @@ use super::super::cycles::Verdict;
 use super::alarms::{self, AlarmLog, Expected, Source};
 use super::hosts::{self, Scenario};
 use super::*;
-use crate::failover::report::alarm_tests::catalog;
+use crate::failover::report::alarm_tests::{catalog, window_of};
 use std::collections::BTreeSet;
 
 /// The shipped catalog with row `id` removed.
@@ -551,7 +551,8 @@ fn the_standby_target_witness_reads_the_exception_row_of_s5() {
 /// control fails the standby-target member by F5: its report with the refusal link of s5's logged blockers dropped
 /// fires its set and holds its outcome and witnesses, and `member` reads "a blocker was recorded with no typed
 /// refusal behind it". The scenarios' names and configuration identities are distinct. The last line counts the
-/// three kinds and the four `ALARM_SET` controls.
+/// three kinds and the four `ALARM_SET` controls. Each scenario of a volume loss is held to the ground of
+/// `shard-silent` beside its set ([`holds_shard_silent_to_its_ground`]).
 #[test]
 #[ignore = "every fleet scenario's alarm set on root 1; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
@@ -577,6 +578,9 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
                 let reached = member(&report);
                 assert_eq!(reached, Verdict::Pass, "{name}: {}", report.summary());
                 assert!(credited(&report), "{name}: {}", report.summary());
+                if loses_a_volume(config.scenario) {
+                    holds_shard_silent_to_its_ground(&name, &config, &report);
+                }
                 println!("fleet: scheduled alarms-{name} root {root}: pass");
                 passed.push(verdict.clone());
             }
@@ -807,12 +811,14 @@ fn the_unknown_bump_scenario_fires_unknown_recovery_write_and_its_control_fails_
     assert_eq!(passed, []);
 }
 
-/// In the lone volume loss, the zone loop judges s3's volume lost (`volume-lost`), the owner's
-/// restart over the lost device holds at a device check, which its host's reports carry (`hold-device`), and the shard
-/// has no live owner for longer than six statuses while the flip waits for the lost volume's detach to settle
-/// (`shard-silent`). Under `HeldNoRecovery` (code 100) at s3 the held entry carries no recovery attempt and
-/// `hold-device` reads missing; under `LostListedHealthy` (code 101) at s3 the zone double lists the lost volume
-/// healthy, so `volume-lost` reads missing.
+/// In the lone volume loss, the zone loop judges s3's volume lost (`volume-lost`), the owner's restart over the lost
+/// device holds at a device check, which its host's reports carry (`hold-device`), and s3 reads `Cold` while its
+/// replacement is pending and `Silent` behind the flip to the replacement until its owner's cold start reports: the
+/// flip waits for the lost volume's detach to settle, the length of that silent run follows where the flip's round
+/// lands in the hosts' report period, and the run reaches the row's window of six statuses (`shard-silent`). Under
+/// `HeldNoRecovery` (code 100) at s3 the held entry carries no recovery attempt and `hold-device` reads missing;
+/// under `LostListedHealthy` (code 101) at s3 the zone double lists the lost volume healthy, so `volume-lost` reads
+/// missing.
 #[test]
 fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fail_them() {
     let rule = "the fired alarm rows differ from the scenario's expected set";
@@ -841,6 +847,215 @@ fn the_correlated_loss_fires_replacement_held_and_its_control_fails_it() {
         listed,
         "missing [\"replacement-held\", \"volume-lost\"] extra []"
     );
+}
+
+/// The two figures of a loss run's silent span, from `log`'s sealed statuses in receive order. The first is the
+/// series the row `shard-silent` evaluates: over each writer host and zone, the longest run of that host's statuses
+/// on which the zone's count of silent shards is positive. The second is the longest run, in one writer host's
+/// statuses, on which the exception row of the shard `lost` of zone `zone` reads `Silent`. A series is its writer
+/// host's and holds through that host's boots, as the row's is: a restarted loop's statuses go on with the run its
+/// earlier boot left. A status whose zone part reads warm-up neither counts nor ends a run: the row's guard holds on
+/// it, and a held record leaves the row's series as it stands. A status of the host that holds no part of the zone
+/// ends both runs, as the row reads a missing part quiet.
+fn silent_runs(
+    log: &AlarmLog,
+    (zone, lost): (
+        crate::failover::standbys::Zone,
+        crate::net::ownership::Shard,
+    ),
+) -> (usize, usize) {
+    use crate::failover::report::status::{CLASSES, Class, StatusReader, tests as status};
+    let silent = CLASSES.iter().position(|class| *class == Class::Silent);
+    let silent = silent.expect("the table lists the silent class");
+    let mut reader = StatusReader::default();
+    let mut series: Vec<(
+        (
+            crate::failover::records::Host,
+            crate::failover::standbys::Zone,
+        ),
+        (usize, usize),
+    )> = Vec::new();
+    let mut longest = (0, 0);
+    for sealed in (log.sealed.iter()).filter(|sealed| sealed.source == Source::Status) {
+        let accepted = reader.accept(&sealed.bytes, status::key_of);
+        let accepted = accepted.expect("a sealed status the reader accepts");
+        let host = accepted.writer.host;
+        for part in &accepted.zones {
+            let key = (host, part.zone);
+            if series.iter().all(|(of, _)| *of != key) {
+                series.push((key, (0, 0)));
+            }
+        }
+        let own = series.iter_mut().filter(|(key, _)| key.0 == host);
+        for ((_, of), run) in own {
+            match accepted.zones.iter().find(|part| part.zone == *of) {
+                Some(part) if part.flags.warm_up => {}
+                Some(part) => {
+                    let row = part.rows.iter().find(|row| row.shard == lost);
+                    let cell = *of == zone && row.is_some_and(|row| row.class == Class::Silent);
+                    run.0 = if part.classes[silent] > 0 {
+                        run.0 + 1
+                    } else {
+                        0
+                    };
+                    run.1 = if cell { run.1 + 1 } else { 0 };
+                }
+                None => *run = (0, 0),
+            }
+            longest = (longest.0.max(run.0), longest.1.max(run.1));
+        }
+    }
+    longest
+}
+
+/// Whether `scenario` loses a volume: the lone loss, the two correlated losses and the replacement crash cells.
+fn loses_a_volume(scenario: Scenario) -> bool {
+    let correlated = matches!(scenario, Scenario::Correlated | Scenario::CorrelatedLate);
+    correlated || matches!(scenario, Scenario::LostAlone | Scenario::Replace(_))
+}
+
+/// Holds the run `report` of the loss scenario `config`, named `name`, to the ground of `shard-silent`. Behind the
+/// flip to the replacement, which waits for the lost volume's detach to settle, the lost volume's shard has no live
+/// owner's entry until its owner's cold start reports. The check counts that span from the run's sealed statuses as
+/// the row counts it ([`silent_runs`]) and reads the row's window from the shipped catalog: the scenario's stated set
+/// holds the row where the count reaches the window and lacks it where the count stays under it; where the set holds
+/// the row, the lost volume's own shard reads `Silent` for the window; and the run fires its stated set and holds its
+/// scenario's outcome and credit.
+///
+/// The span follows where the flip's round lands in the hosts' report period, so a change that moves the flip can
+/// move a scenario across the window. The first assertion then fails with the scenario's name and its figures: where
+/// the two figures agree, the lost volume's shard is the one silent and the scenario's stated set is the side to
+/// change; where they part, another shard or another writer's series carries the count, and the run is the side to
+/// read.
+fn holds_shard_silent_to_its_ground(name: &str, config: &Config, report: &Report) {
+    let window = window_of("shard-silent");
+    // The cell whose volume the scenario loses: the faulted cell of `small`, and s0 of `tiny` for a replacement cell.
+    let lost = match config.scenario {
+        Scenario::Replace(_) => 0,
+        _ => hosts::FAULTED,
+    };
+    let placement = report.shards[lost].placement;
+    let (silent, cell) = silent_runs(&report.alarm_log, (placement.zone, placement.shard));
+    let Expected::Rows(rows) = alarms::expected(config) else {
+        panic!("{name} states its set");
+    };
+    let states = rows.contains(&"shard-silent");
+    assert_eq!(
+        states,
+        silent >= window,
+        "{name}: one writer's statuses count a silent shard of one zone on {silent} in a row at the most, and read \
+         cell {lost} silent on {cell}, against the row's window of {window}; the scenario's stated set {} \
+         shard-silent",
+        if states { "holds" } else { "lacks" }
+    );
+    assert!(
+        !states || cell >= window,
+        "{name}: cell {lost}, whose volume is lost, reads silent on {cell} statuses in a row at the most, under the \
+         row's window of {window}, while a zone's count reaches it on {silent}"
+    );
+    assert_eq!(
+        report.alarms(),
+        Verdict::Pass,
+        "{name}: {}",
+        report.summary()
+    );
+    assert_eq!(
+        member(report),
+        Verdict::Pass,
+        "{name}: {}",
+        report.summary()
+    );
+    assert!(credited(report), "{name}: {}", report.summary());
+}
+
+/// Whether the fast tier of the volume cases runs replacement cell `cell`: one ending of each boundary, the ending
+/// turning with the boundary's place in the table, and the committed and the lost ending of the two boundaries at
+/// the created volume.
+fn on_the_fast_tier(cell: super::volumes::ReplaceCell) -> bool {
+    use super::reconcile::Ending;
+    use super::volumes::Boundary;
+    let code = usize::from(cell.code());
+    let turning = code % 3 == (code / 3) % 3;
+    let created = matches!(
+        cell.boundary,
+        Boundary::CreateIssued | Boundary::CreateCreated
+    );
+    turning || (created && cell.ending != Ending::Acknowledged)
+}
+
+/// Each scenario of a volume loss that the fast tier runs states `shard-silent` exactly where the row has its
+/// ground on the scenario's scheduled root ([`holds_shard_silent_to_its_ground`]): the lone loss, the two
+/// correlated losses and the replacement crash cells of the fast tier. The scheduled case holds every loss
+/// scenario, the other replacement cells among them, to the same check.
+#[test]
+fn each_loss_scenario_states_shard_silent_exactly_where_a_silent_run_reaches_the_rows_window() {
+    let losses = scenarios()
+        .into_iter()
+        .filter(|(_, config)| match config.scenario {
+            Scenario::Replace(cell) => on_the_fast_tier(cell),
+            scenario => loses_a_volume(scenario),
+        });
+    let mut ran = 0;
+    for (name, config) in losses {
+        let report = run_shared(&config).expect("a run that ends");
+        holds_shard_silent_to_its_ground(&name, &config, &report);
+        ran += 1;
+    }
+    // The three losses of `small` and the ten replacement cells of the fast tier.
+    assert_eq!(ran, 13);
+}
+
+/// The counter of the silent-run check over built series ([`silent_runs`]): seven statuses of one writer host, each
+/// with one part of one zone that counts one silent shard and holds that shard's row. With the sixth in warm-up the
+/// zone's count and the shard's row each read six in a row, since a warm-up status neither counts nor ends a run.
+/// With the sixth quiet they read five. With the first three under one boot and the other four under the host's
+/// next, the fourth in warm-up as a restarted loop's first is, the reference evaluator fires `shard-silent` over the
+/// statuses, whose series is the host's through its boots, and the two figures read the row's window.
+#[test]
+fn a_warm_up_status_neither_counts_nor_ends_a_silent_run_and_a_quiet_status_ends_it() {
+    use crate::failover::report::status::{CLASSES, Class, ZonePart, tests as status};
+    let silent = CLASSES.iter().position(|class| *class == Class::Silent);
+    let silent = silent.expect("the table lists the silent class");
+    let part = || {
+        let mut part = status::sample(1, 4);
+        part.rows.retain(|row| row.class == Class::Silent);
+        part.classes = [0; CLASSES.len()];
+        part.classes[silent] = 1;
+        part
+    };
+    let (zone, shard) = (part().zone, part().rows[0].shard);
+    let log_of = |second: Option<u64>, altered: u64, alter: &dyn Fn(&mut ZonePart)| {
+        let mut writer = status::writer();
+        let mut log = AlarmLog::default();
+        for at in 0..7u64 {
+            if second == Some(at) {
+                writer = status::writer_at([0x3D; 16]);
+            }
+            let mut part = part();
+            if at == altered {
+                alter(&mut part);
+            }
+            let (stamp, elapsed) = (1_750_000_000_000_000 + at, at * 1_000_000);
+            let sealed = writer.seal(&[part], stamp, elapsed);
+            log.receive(Source::Status, at, &sealed.expect("a sealed status"));
+        }
+        log
+    };
+    let runs = |log: &AlarmLog| silent_runs(log, (zone, shard));
+    let warm_up = |part: &mut ZonePart| part.flags.warm_up = true;
+    assert_eq!(runs(&log_of(None, 5, &warm_up)), (6, 6));
+    let quiet = |part: &mut ZonePart| {
+        part.classes[silent] = 0;
+        part.rows.clear();
+    };
+    assert_eq!(runs(&log_of(None, 5, &quiet)), (5, 5));
+    let restarted = log_of(Some(3), 3, &warm_up);
+    let (inputs, refused) = alarms::inputs(&restarted);
+    assert_eq!(refused, 0);
+    let fired = alarms::rows(&alarms::fired(&catalog(), &inputs));
+    assert!(fired.contains("shard-silent"), "{fired:?}");
+    let window = window_of("shard-silent");
+    assert_eq!(runs(&restarted), (window, window));
 }
 
 /// The forged-report scenario fires its stated set, `report-forged`: H2's first report after the boot reaches the
