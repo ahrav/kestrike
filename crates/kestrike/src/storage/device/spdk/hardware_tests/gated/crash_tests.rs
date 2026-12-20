@@ -9423,6 +9423,11 @@ fn a_failed_call_is_noted_with_whether_its_request_was_written_and_is_the_cut_on
              request was written and raised its flag behind a written request alone; no watcher took the \
              word, so the call found it open"
         );
+        assert!(
+            noted.closed(),
+            "refill {at}, written {written}: the failed call closed the word behind its return, ahead of \
+             the end of the fill's work"
+        );
         assert_eq!(
             cut(unreplied.as_ref()),
             None,

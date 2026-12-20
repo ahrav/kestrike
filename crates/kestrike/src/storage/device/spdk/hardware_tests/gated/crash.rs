@@ -342,6 +342,11 @@ impl<C> Noted<C> {
         let (_, session) = under.as_ref().ok_or("the fill connected to no owner")?;
         session.ok_or_else(|| "the open record names no session".to_owned())
     }
+
+    /// Whether the relay's word is closed.
+    pub(super) fn closed(&self) -> bool {
+        self.word.0.load(Ordering::Acquire) == CLOSED
+    }
 }
 
 /// `Relay` is the `Call` the standing fill sends through. Beside `streaming` it publishes the fill's one ask
