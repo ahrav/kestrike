@@ -976,8 +976,9 @@ pub(super) fn exited(exit: impl FnOnce() -> String) {
 }
 
 /// `stopped` tells the thread's watch the outcome of the tenure's stop, behind the tenure's teardown, which stops
-/// the driver or keeps an owner that refused to shut down, and a watch that holds a loss's sample and the serving
-/// loop's exit then hands `publish` its loss record. With no watch installed it reads [`WATCH`] and returns.
+/// the driver or keeps an owner that refused to shut down. A watch that holds a loss's sample and the serving
+/// loop's exit then hands `publish` its loss record, unless a publication of the watch failed before. With no
+/// watch installed it reads [`WATCH`] and returns.
 pub(super) fn stopped(stopped: &Stopped, publish: &dyn Fn(&str, &[u8]) -> io::Result<()>) {
     WATCH.with_borrow_mut(|watch| {
         if let Some(watch) = watch {
