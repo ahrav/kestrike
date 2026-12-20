@@ -1227,24 +1227,245 @@ fn the_pattern_changes_with_each_of_seed_key_and_version() {
     assert!(content(6, 3, 1, 0).is_empty());
 }
 
-/// `Pattern::matches` accepts the bytes of `content` in pieces of any size, across word boundaries, and rejects a piece with one changed byte.
+/// `Pattern::matches` compares each piece with the corresponding bytes from `content` and advances by the full piece length on either result. Swapping distinct words yields two identical nonzero differences whose XOR is zero. Read as little-endian `u64` values, the first two word differences in `opposed` are 1 and `u64::MAX`, whose wrapping sum is zero. In both cases, `Pattern::matches` must reject a piece containing both words.
 #[test]
 fn the_pattern_matches_its_bytes_in_pieces_of_any_size() {
-    let bytes = content(6, 3, 1, 61);
-    for size in [1, 3, 7, 8, 9, 13, 61] {
-        let mut pattern = Pattern::new(6, 3, 1);
-        let pieces = bytes.chunks(size);
-        assert!(pieces.fold(true, |all, piece| all & pattern.matches(piece)));
-        for at in [0, 8, 37, 60] {
-            let mut changed = bytes.clone();
-            changed[at] ^= 1;
-            let mut pattern = Pattern::new(6, 3, 1);
-            let pieces = changed.chunks(size);
-            let equal = pieces.fold(true, |all, piece| all & pattern.matches(piece));
-            assert!(!equal, "{size} {at}");
+    let longer = content(6, 3, 1, 72);
+    let (bytes, behind) = longer.split_at(61);
+    let mut objects = vec![bytes.to_vec()];
+    for at in 0..bytes.len() {
+        for flip in [0x01, 0x80, 0xff] {
+            let mut changed = bytes.to_vec();
+            changed[at] ^= flip;
+            objects.push(changed);
         }
     }
-    assert!(!Pattern::new(6, 3, 2).matches(&bytes));
+    assert_ne!(bytes[..8], bytes[8..16]);
+    let mut swapped = bytes.to_vec();
+    swapped[..16].rotate_left(8);
+    objects.push(swapped);
+    let mut opposed = bytes.to_vec();
+    opposed[0] ^= 0x01;
+    opposed[8..16].iter_mut().for_each(|byte| *byte ^= 0xff);
+    objects.push(opposed);
+    let sizes = [1, 3, 7, 8, 9, 13, 16, 24, 61];
+    let cuts = |size: usize| (size..bytes.len()).step_by(size).chain([bytes.len()]);
+    let mut splits: Vec<Vec<usize>> = sizes.map(|size| cuts(size).collect()).into();
+    for first in 0..=bytes.len() {
+        for second in first..=bytes.len() {
+            splits.push(vec![first, second, bytes.len()]);
+        }
+    }
+    for (at, object) in objects.iter().enumerate() {
+        for ends in &splits {
+            let mut pattern = Pattern::new(6, 3, 1);
+            let mut start = 0;
+            for &end in ends {
+                let piece = &object[start..end];
+                let allocations = crate::instrument::allocations();
+                let matched = pattern.matches(piece);
+                assert_eq!(crate::instrument::allocations(), allocations, "allocated");
+                let equal = *piece == bytes[start..end];
+                assert_eq!(matched, equal, "object {at} {ends:?} piece {start}..{end}");
+                start = end;
+            }
+            assert!(pattern.matches(behind), "object {at} {ends:?}");
+        }
+    }
+    let mut long = content(6, 3, 1, BUFFER_BYTES as usize + 5);
+    for at in 0..long.len() {
+        long[at] ^= 0x01;
+        let mut pattern = Pattern::new(6, 3, 1);
+        let (head, rest) = long.split_at(3);
+        let matched = (pattern.matches(head), pattern.matches(rest));
+        assert_eq!(matched, (at >= 3, at < 3), "byte {at}");
+        long[at] ^= 0x01;
+    }
+    assert!(!Pattern::new(6, 3, 2).matches(bytes));
+}
+
+/// The closed-load case uses `Counted::poll` calls as clock ticks.
+struct Counted<'c, O> {
+    ops: O,
+    polls: &'c std::cell::Cell<u64>,
+}
+
+impl<O: Ops> Ops for Counted<'_, O> {
+    fn prepare(&mut self, request: Request) {
+        self.ops.prepare(request);
+    }
+
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        self.ops.start(id, request)
+    }
+
+    fn poll(&mut self) {
+        self.ops.poll();
+        self.polls.set(self.polls.get() + 1);
+    }
+
+    fn failed(&self) -> Option<String> {
+        self.ops.failed()
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.ops.settle(ended);
+    }
+}
+
+/// `sample.end_us - sample.start_us` measures elapsed owner polls. The subsequent gets verify that every filled key remains readable after the load.
+#[test]
+fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_polls() {
+    use super::timed::{Bounds, Ends, Mode, Row, Sample, run};
+    const FILLS: u64 = 2000;
+    const BOUND: u64 = 64;
+    const WRITES: u64 = 9000;
+    const ROOM: u32 = 4;
+    const LOAD_POLLS: u64 = WRITES / ROOM as u64 + 1;
+    let class = |metadata, body| Class { metadata, body };
+    let classes = vec![
+        class(48, 8192),
+        class(48, 15_743),
+        class(48, 241_011),
+        class(0, 8076),
+    ];
+    let in_turn = |op: Op, key: u64| Request {
+        op,
+        key,
+        version: 1,
+        class: key as usize % classes.len(),
+    };
+    let rows = |op: Op| -> Vec<Row> {
+        let row = |key| Row {
+            offset_us: None,
+            request: in_turn(op, key),
+        };
+        (0..FILLS).map(row).collect()
+    };
+    let unit = crate::storage::IO_UNIT;
+    let per_fill = |key: u64| {
+        let staged = classes[in_turn(Op::Fill, key).class].staged();
+        (staged + unit).next_multiple_of(unit) as u64
+    };
+    let headroom: u64 = 24 << 20;
+    let pinned = r#"{"read_ops":8,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
+    let tuned = Shape {
+        bytes: ((0..FILLS).map(per_fill).sum::<u64>() + headroom).next_multiple_of(1 << 20),
+        keys: FILLS,
+        classes: classes.clone(),
+        concurrency: 8,
+        record: Some(super::shape::Record::parse(pinned.as_bytes()).unwrap()),
+        cpus: None,
+    };
+    let scratch = Scratch::new();
+    let arena = tuned.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &tuned);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    assert_eq!(tenure.volume().write_room(), ROOM, "the write room");
+    let control = rig.control().expect("the simulated device").clone();
+    let polls = std::cell::Cell::new(0);
+    let ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+    let mut counted = Counted { ops, polls: &polls };
+    let mut load = |op: Op, outcome: Outcome| {
+        let begin = polls.get();
+        let bounds = Bounds {
+            concurrency: std::num::NonZeroUsize::new(8).expect("8 slots"),
+            cut_us: begin + FILLS * BOUND,
+            cut: "limit",
+            phase: op.word(),
+            filling: false,
+            ends: Ends::AtPoll,
+        };
+        let mut samples = Vec::new();
+        let ran = run(
+            &mut counted,
+            &mut || Some(polls.get()),
+            (&rows(op), &classes),
+            Mode::Closed,
+            bounds,
+            &mut |sample| {
+                samples.push(sample);
+                Ok(())
+            },
+        );
+        assert!(ran.is_ok(), "{op:?}: {ran:?}");
+        let ended = |sample: &&Sample| (sample.op, sample.outcome) != (op, outcome);
+        let other: Vec<&Sample> = samples.iter().filter(ended).collect();
+        assert!(other.is_empty(), "{other:?}");
+        assert_eq!(samples.len(), FILLS as usize, "{op:?}");
+        (samples, polls.get() - begin)
+    };
+    let accepted = control.capture().accepted;
+    let (filled, spent) = load(Op::Fill, Outcome::Acked);
+    let writes = control.capture().accepted - accepted;
+    assert_eq!(
+        writes, WRITES,
+        "the commands the device accepted over the load"
+    );
+    let waited = filled.iter().map(|sample| sample.end_us - sample.start_us);
+    let waited = waited.max().expect("a fill");
+    assert!(waited <= BOUND, "the longest fill took {waited} polls");
+    let mut ends: Vec<_> = (filled.iter())
+        .map(|sample| (sample.key, sample.end_us))
+        .collect();
+    ends.sort_unstable();
+    let overtaken = ends.windows(2).find(|pair| pair[0].1 > pair[1].1);
+    assert_eq!(overtaken, None, "a fill ended behind a later fill");
+    let needed = WRITES / u64::from(ROOM);
+    assert!(
+        (needed..=LOAD_POLLS).contains(&spent),
+        "the load took {spent} polls"
+    );
+    load(Op::Get, Outcome::Hit);
+    drop(counted);
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_fill_that_fails_behind_a_pending_fill_ends_alone_and_the_later_fills_end_in_start_order() {
+    use crate::storage::device::sim::{Fault, Stage};
+    let wide = Shape {
+        concurrency: 8,
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = wide.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, wide.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let control = rig.control().expect("the simulated device").clone();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &wide.classes).expect("a reader");
+    let keys = [0u64, 2, 1, 3, 5];
+    for (id, &key) in keys.iter().enumerate() {
+        assert_eq!(ops.start(id as u64, request(Op::Fill, key)), None);
+    }
+    let mut ended = Vec::new();
+    ops.step(&mut ended);
+    let writes = control.ready(Stage::Execute);
+    assert_eq!((writes.len(), ended.len()), (4, 0), "{ended:?}");
+    control.hold(writes[0]);
+    control.fault(writes[1], Fault::Status(DeviceStatus::Kernel(-5)));
+    ops.step(&mut ended);
+    assert_eq!(ended, [(1, Outcome::Error)]);
+    control.release(writes[0]);
+    for _ in 0..256 {
+        if ops.in_flight() == 0 {
+            break;
+        }
+        ops.step(&mut ended);
+    }
+    let acked = |id| (id, Outcome::Acked);
+    let reported = [(1, Outcome::Error), acked(0), acked(2), acked(3), acked(4)];
+    assert_eq!(ended, reported);
+    let gets = keys.map(|key| ops.start(10 + key, request(Op::Get, key)));
+    assert_eq!(gets, [None, Some(Outcome::Miss), None, None, None]);
+    let hit = |key: u64| (10 + key, Outcome::Hit);
+    assert_eq!(drained(&mut ops, || {}), [hit(0), hit(1), hit(3), hit(5)]);
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
 }
 
 /// The request passed to `start` determines the stored key and pattern. After `prepare` for key 1 and `start` for key 2, key 2 yields `Outcome::Hit` and key 1 yields `Outcome::Miss`. Reading key 0 with class 1 yields `Outcome::Mismatched`.
