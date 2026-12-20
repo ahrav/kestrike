@@ -38,8 +38,9 @@ block device.
   debugging needs full symbols.
 - A case of `kestrike` that makes a scratch directory or a state directory
   makes it below the temporary directory or below `HOME`, and only where each
-  directory from `/` down reads as root's or yours, closed to writes by group
-  and others, on a local file system (`select` in
+  directory from `/` down reads as root's or yours and is closed to writes by
+  group and others, or for a scratch directory is sticky and reads as root's,
+  on a local file system (`select` in
   `crates/kestrike/src/scratch.rs`, `prepare_state_dir` in
   `crates/kestrike/src/bind/binder.rs`). A user namespace that maps your user
   alone shows root's directories, `/home` and `/tmp` among them, as the
