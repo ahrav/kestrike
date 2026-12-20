@@ -6,6 +6,7 @@ use crate::storage::outside_tape::poisson;
 
 thread_local! {
     static FLIGHT: std::cell::Cell<usize> = const { std::cell::Cell::new(8) };
+    static EVEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 const SLOW_US: f64 = 500_000.0;
 
@@ -65,6 +66,12 @@ fn mixed(
         Start { at_us, request }
     });
     starts.collect()
+}
+
+fn spaced(tape: &mut [Start], a_second: f64) {
+    for (at, start) in tape.iter_mut().enumerate() {
+        start.at_us = at as f64 * 1e6 / a_second;
+    }
 }
 
 fn bunched(tape: &mut [Start], burst: usize) {
@@ -202,6 +209,7 @@ fn outside_probe_prints_gets_beside_fills_on_the_arm() {
     let requests: usize = setting("OUTSIDE_BESIDE_REQUESTS", 3_000);
     let seed: u64 = setting("OUTSIDE_BESIDE_SEED", 56);
     let flight: usize = setting("OUTSIDE_BESIDE_FLIGHT", 8);
+    let even = setting("OUTSIDE_BESIDE_EVEN", 0u8) > 0;
     let paces = listed("OUTSIDE_BESIDE_PACES", "0,10,30,50,60,70,80");
     let misses = listed("OUTSIDE_BESIDE_MISSES", "0,0.05");
     let record = std::env::var("OUTSIDE_JARM_RECORD").unwrap_or_else(|_| record_of(262_144, 8, 0));
@@ -218,6 +226,9 @@ fn outside_probe_prints_gets_beside_fills_on_the_arm() {
                 let loaded = (objects, shape.classes.len());
                 let mut tape = mixed(seed, (requests, pace, miss), loaded, &mut fresh);
                 bunched(&mut tape, setting("OUTSIDE_BESIDE_BURST", 0));
+                if even && pace > 0.0 {
+                    spaced(&mut tape, pace);
+                }
                 let line = measured(drive, &tape, flight);
                 shown(name, (pace, miss, seed), &line);
                 drive.rest();
@@ -250,13 +261,16 @@ fn burst(
 ) -> Mixed {
     FLUSHES.set(Some(flushes));
     let shape = sealed_shape(SMALL_POOL, tape.0 as u64, record);
-    let stretch = 600_000.0 / SMALL_POOL as f64;
+    let (stretch, rate) = (600_000.0 / SMALL_POOL as f64, tape.1);
     let mut line = None;
     pooled(&shape, SMALL_POOL, (terms, stretch), &mut |drive, _| {
         drive.rest();
         let loaded = (SMALL_POOL, shape.classes.len());
         let mut tape = mixed(7, tape, loaded, &mut { SMALL_POOL });
         bunched(&mut tape, bunch);
+        if EVEN.get() {
+            spaced(&mut tape, rate);
+        }
         line = Some(measured(drive, &tape, FLIGHT.get()));
     });
     FLUSHES.set(None);
@@ -282,6 +296,7 @@ fn the_storage_keeps_a_gets_pieces_together_under_the_wait_where_a_read_command_
         (0.99..=1.0).contains(&paced.positioned) && paced.hit[3] < 25_000.0,
         "{paced:?}"
     );
+    assert!(paced.hit[1] > 6_200.0, "{paced:?}");
 }
 
 #[test]
@@ -357,4 +372,17 @@ fn the_composition_falls_behind_at_a_pace_that_eight_read_commands_or_four_gets_
     assert!(fewer.slow == 0 && fewer.positioned < 1.05, "{fewer:?}");
     let bunch = burst(None, waiting(), Flushes::None, (1_600, 40.0, 0.0), 64);
     assert!(bunch.slow > 0 && bunch.tail_us < 30_000.0, "{bunch:?}");
+}
+
+#[test]
+fn an_evenly_spaced_tape_keeps_the_composition_where_a_streams_arrivals_at_its_pace_leave_it_behind()
+ {
+    let pace = (2_400, 120.0, 0.0);
+    let stream = ran(None, waiting(), Flushes::None, pace);
+    assert!(stream.slow > 1_000 && stream.positioned > 2.0, "{stream:?}");
+    EVEN.set(true);
+    let even = ran(None, waiting(), Flushes::None, pace);
+    EVEN.set(false);
+    assert!(even.slow == 0 && even.positioned < 1.05, "{even:?}");
+    assert!(even.hit[3] < 15_000.0, "{even:?}");
 }
