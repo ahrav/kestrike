@@ -99,6 +99,11 @@
       entries. A rollback's record ends the hold of its own run of step R1 alone: a unit that the rollback
       returned or left as it was is held no longer by that run, the branches below apply to it only where no
       record of another run of step R1 still holds it, and a unit that such a record still holds stays held.
+      A unit that this evidence does not show free of the hold, because it cannot be read or its records do
+      not show that none of them holds the unit, stays stopped as a unit under the hold does, and
+      RB-control-plane step 3 is not followed for it: record that step R1's disposition of the unit is unknown,
+      and never that none was recorded, escalate to `{escalation_store}` with each record of step R1 that was
+      read, and go on to step 2 with the hosts' entries.
     - Exit 1 with `store table ...: DescribeTable call failed` and `stage: Connect` or `stage: Exchange` in the
       line: the one call that opens the table at the start ended on the wire, before its first request byte or
       before a complete reply, which the outage itself gives. The unit starts again by itself; go on to step
@@ -257,7 +262,8 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   does not see a record that is written between it and the start. A unit that such a record still holds, or
   that the read does not show free of such a hold, stays stopped, and the rollback's record names it among the
   units it left as they were, with its start withheld and with the record that holds it or the words that step
-  R1's disposition of the unit is unknown. A rollback that ends the last hold of step R1 on a unit whose start
+  R1's disposition of the unit is unknown; a unit of unknown disposition is escalated to `{escalation_store}`
+  with each record of step R1 that was read. A rollback that ends the last hold of step R1 on a unit whose start
   a rollback's record names as withheld follows RB-control-plane step 3 for that unit behind its own record. A
   unit that read `inactive`, `failed` or `deactivating` stays as it was: this step's first stop ended no run of
   it, and it stays stopped behind the rollback also where the Action's second stop ended a run of it. On a
@@ -267,7 +273,9 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   state at the Action's later read with its read time and, for each unit found started at that read, the time
   of its second stop. Where this
   step's rollback ran: its time, and each unit it started or left as it was, with the time of the rollback's
-  read of step R1's evidence ahead of each start. That record ends the hold of this
+  read of step R1's evidence for each unit it started or whose start it withheld and, for a unit whose start it
+  withheld, that mark with the record that holds the unit or the words that step R1's disposition of the unit
+  is unknown. That record ends the hold of this
   run of step R1, which [step 1](#step-1-confirm-the-outage) and RB-control-plane step 3 read for these units,
   and the hold of no other run of step R1: a unit that a record of another run of step R1 still holds stays
   held.
