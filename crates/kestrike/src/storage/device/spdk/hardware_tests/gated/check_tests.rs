@@ -144,6 +144,7 @@ fn an_event_check_refuses_a_word_of_a_crash_s_instant_and_a_control_check_reads_
         "payload-write-outstanding",
         "suffix-write-outstanding",
         "streaming",
+        "loss",
     ];
     for word in crashes {
         let crash = super::instants::Instant::parse(word);

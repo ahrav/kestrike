@@ -1,9 +1,10 @@
 //! A crash exercise names the instant of its kill. The gated `start` takes the instant's word, the owner holds at a
 //! held instant with device writes outstanding, and the owner states what stood at that turn in a record of its own.
+//! A start that is given `loss`, the word of a cycle whose device is lost while its owner serves, arms no hold.
 //!
 //! Invariants:
 //!
-//! - WORD-ADMITTED: an instant is one of the three words of [`Instant`]; an empty word is no instant, and another
+//! - WORD-ADMITTED: an instant is one of the four words of [`Instant`]; an empty word is no instant, and another
 //!   word is refused ahead of any launch.
 //! - UNARMED-FREE: the serving turn calls [`turned`] once, which reads [`WATCH`]. The thread-local holds nothing
 //!   unless [`watching`] installed a watch on the owner's thread, and the call then builds no view and reads no
@@ -51,13 +52,19 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::suffix::SuffixLog;
 use crate::storage::{AllocationId, Storage, VolumeReport};
 
-/// The short names of the gated cases' own variables: the instant, and the stream's rounds and pace.
+/// The short names of the gated cases' own variables: the instant, the stream's rounds and pace, and the limit
+/// of the watch for a loss record.
 pub(crate) const INSTANT: &str = "INSTANT";
 pub(crate) const ROUNDS: &str = "STREAM_ROUNDS";
 pub(crate) const PACE: &str = "STREAM_PACE_MS";
+pub(crate) const LOSS_LIMIT: &str = "LOSS_LIMIT_S";
 /// A stream sends 20 rounds, with 5 ms between two refills, where its variables are unset.
 pub(crate) const DEFAULT_ROUNDS: u64 = 20;
 pub(crate) const DEFAULT_PACE_MS: u64 = 5;
+/// The watch for the owner's loss record lasts 60 s where its variable is unset, and a week at most, the bound
+/// of the cell's own limit.
+pub(crate) const DEFAULT_LOSS_LIMIT_S: u64 = 60;
+pub(crate) const MAX_LOSS_LIMIT_S: u64 = 604_800;
 /// The longest pace of a stream, in milliseconds. The pace is one sleep between two refills of the stream, which
 /// the crash exercise's `fill` sends; that `fill` is a command the exercise's cases add, and no command of this
 /// module paces a stream. Through each such sleep the streaming fill holds the ledger: it can hold the ledger for
@@ -69,8 +76,8 @@ pub(crate) const ASK_PERIOD_US: u64 = 10_000;
 /// The word of a record that answers an ask.
 pub(crate) const ASKED: &str = "asked";
 
-/// The instant of a cycle's kill. The two held instants park the owner; `Streaming` leaves it serving. A record
-/// holds an instant as its word.
+/// The instant of a cycle's kill, or `Loss` for a cycle whose device is lost while its owner serves. The two held
+/// instants park the owner; `Streaming` and `Loss` leave it serving. A record holds an instant as its word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub(crate) enum Instant {
@@ -82,10 +89,17 @@ pub(crate) enum Instant {
     SuffixWrite,
     /// The fill refills its filled keys behind the pattern's last act until it is ended.
     Streaming,
+    /// The owner's device is lost while it serves. The owner holds at nothing, and a fill relays no record.
+    Loss,
 }
 
 impl Instant {
-    const ALL: [Self; 3] = [Self::PayloadWrite, Self::SuffixWrite, Self::Streaming];
+    const ALL: [Self; 4] = [
+        Self::PayloadWrite,
+        Self::SuffixWrite,
+        Self::Streaming,
+        Self::Loss,
+    ];
 
     pub(crate) fn parse(word: &str) -> Option<Self> {
         (Self::ALL.into_iter()).find(|instant| instant.word() == word)
@@ -96,11 +110,21 @@ impl Instant {
             Self::PayloadWrite => "payload-write-outstanding",
             Self::SuffixWrite => "suffix-write-outstanding",
             Self::Streaming => "streaming",
+            Self::Loss => "loss",
         }
     }
 
     pub(crate) fn held(self) -> bool {
-        self != Self::Streaming
+        matches!(self, Self::PayloadWrite | Self::SuffixWrite)
+    }
+
+    /// Whether a fill relays the owner's record of this instant: at a held instant and beside `streaming`. A
+    /// fill that is given `loss` relays nothing and ends as a fill with no instant does.
+    pub(crate) fn relayed(self) -> bool {
+        match self {
+            Self::PayloadWrite | Self::SuffixWrite | Self::Streaming => true,
+            Self::Loss => false,
+        }
     }
 }
 
@@ -160,18 +184,17 @@ fn stream_admitted(rounds: u64, pace_ms: u64) -> Result<(), String> {
 
 impl Given {
     /// `read` takes the instant, and beside `streaming` the stream's two variables. An unset or empty variable takes
-    /// its default: no instant, `DEFAULT_ROUNDS` and `DEFAULT_PACE_MS`. Beside a held instant or none the stream's
-    /// variables are not read, and the stream holds its defaults.
+    /// its default: no instant, `DEFAULT_ROUNDS` and `DEFAULT_PACE_MS`. Beside a held instant, `loss` or none the
+    /// stream's variables are not read, and the stream holds its defaults.
     ///
     /// # Errors
     ///
     /// `read` returns the variable's name with the values it admits: for an instant of another word than the
-    /// three, and beside `streaming` for text that is no whole number, for 0 rounds and for a pace above
+    /// four, and beside `streaming` for text that is no whole number, for 0 rounds and for a pace above
     /// `MAX_PACE_MS`. A value that is not UTF-8 returns the name alone.
     pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
         let reader = Reader(var);
-        let set = |short: &str| Ok::<_, String>(reader.set(short)?.filter(|text| !text.is_empty()));
-        let instant = match set(INSTANT)? {
+        let instant = match set(&reader, INSTANT)? {
             None => None,
             Some(word) => Some(Instant::parse(&word).ok_or_else(|| {
                 let words = Instant::ALL.map(Instant::word).join(", ");
@@ -184,15 +207,9 @@ impl Given {
                 ..Self::default()
             });
         }
-        let number = |short: &str, unset: u64, values: &str| match set(short)? {
-            None => Ok(unset),
-            // The number's reader takes the text this read returned, so each variable is read once.
-            Some(text) => (Reader(&|_| Some(text.clone().into())).number(short))
-                .map_err(|_| admits(short, values)),
-        };
-        let rounds = number(ROUNDS, DEFAULT_ROUNDS, "a whole number above 0")?;
+        let rounds = number(&reader, ROUNDS, DEFAULT_ROUNDS, "a whole number above 0")?;
         let paces = format!("a whole number of at most {MAX_PACE_MS}");
-        let pace_ms = number(PACE, DEFAULT_PACE_MS, &paces)?;
+        let pace_ms = number(&reader, PACE, DEFAULT_PACE_MS, &paces)?;
         stream_admitted(rounds, pace_ms)?;
         Ok(Self {
             instant,
@@ -253,6 +270,41 @@ impl Given {
 pub(crate) fn refilled(acts: &Pattern) -> u64 {
     let filled = |key: &u64| acts.fate(*key) != Fate::Invalidated;
     (0..acts.keys).filter(filled).count() as u64
+}
+
+/// The text of the variable `short`, read once, and `None` where the variable is unset or empty.
+fn set(reader: &Reader<'_>, short: &str) -> Result<Option<String>, String> {
+    Ok(reader.set(short)?.filter(|text| !text.is_empty()))
+}
+
+/// The whole number of the variable `short`, and `unset` where the variable is unset or empty.
+///
+/// # Errors
+///
+/// `number` returns the variable's name with `values`, the values it admits, for text that is no whole number.
+fn number(reader: &Reader<'_>, short: &str, unset: u64, values: &str) -> Result<u64, String> {
+    match set(reader, short)? {
+        None => Ok(unset),
+        // The number's reader takes the text this read returned, so each variable is read once.
+        Some(text) => (Reader(&|_| Some(text.clone().into())).number(short))
+            .map_err(|_| admits(short, values)),
+    }
+}
+
+/// `loss_limit_s` reads how many seconds a command watches for the owner's loss record:
+/// `DEFAULT_LOSS_LIMIT_S` where its variable is unset or empty. It reads the variable once.
+///
+/// # Errors
+///
+/// `loss_limit_s` returns the variable's name with the values it admits for text that is no whole number, for 0
+/// and for a number above `MAX_LOSS_LIMIT_S`.
+pub(crate) fn loss_limit_s(var: Var<'_>) -> Result<u64, String> {
+    let limits = format!("a whole number from 1 to {MAX_LOSS_LIMIT_S}");
+    let limit_s = number(&Reader(var), LOSS_LIMIT, DEFAULT_LOSS_LIMIT_S, &limits)?;
+    match (1..=MAX_LOSS_LIMIT_S).contains(&limit_s) {
+        true => Ok(limit_s),
+        false => Err(admits(LOSS_LIMIT, &limits)),
+    }
 }
 
 /// `recorded` reads the record `cell-<kind>.<ordinal>` of `base`'s run and cycle. It returns `None` where no entry
@@ -362,9 +414,10 @@ pub(crate) fn earlier(
 
 /// `same_stream` holds the start that comes next in `dir` to the stream of the start it stands behind. It accepts
 /// `given` where [`earlier`] finds no such start, and where `given` streams the rounds that start's armed record
-/// states: none where that start holds no armed record or the record of a held instant. An accepted start that
-/// was given an instant holds its armed record, since its owner's command lodges the record ahead of its tenure.
-/// It compares the rounds alone: they size a tenure, and a held word and a pace size none.
+/// states: none where that start holds no armed record or the record of a held instant or of `loss`. An accepted
+/// start that was given an instant holds its armed record, since its owner's command lodges the record ahead of
+/// its tenure. It compares the rounds alone: they size a tenure, and a word that streams nothing and a pace size
+/// none.
 ///
 /// # Errors
 ///
@@ -433,7 +486,7 @@ impl Armed {
     ///
     /// `read` returns [`recorded`]'s error, and an error for a record that no start that [`Given::read`] admitted
     /// writes: `streaming` with no rounds, no pace or a stream that [`stream_admitted`] refuses, and a held instant
-    /// with either.
+    /// or `loss` with either.
     pub(crate) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
         let armed: Option<Self> = recorded(dir, "armed", ordinal, base)?;
         let whole = |armed: &Self| match (armed.instant, armed.rounds, armed.pace_ms) {
@@ -594,12 +647,13 @@ impl Outstanding {
         }
     }
 
-    /// The operations outstanding of the kind `instant` holds at; `None` for `streaming`, which holds at none.
+    /// The operations outstanding of the kind `instant` holds at; `None` for `streaming` and `loss`, which hold at
+    /// none.
     pub(crate) fn of_kind(&self, instant: Instant) -> Option<u64> {
         match instant {
             Instant::PayloadWrite => Some(self.payload_writes),
             Instant::SuffixWrite => Some(self.metadata_commands),
-            Instant::Streaming => None,
+            Instant::Streaming | Instant::Loss => None,
         }
     }
 }

@@ -36,15 +36,18 @@ fn given(vars: &[(&str, &str)]) -> Result<Given, String> {
 }
 
 #[test]
-fn an_instant_is_one_of_three_words_an_empty_word_is_none_and_another_word_is_refused() {
+fn an_instant_is_one_of_four_words_an_empty_word_is_none_and_another_word_is_refused() {
     let words = [
         ("payload-write-outstanding", Instant::PayloadWrite),
         ("suffix-write-outstanding", Instant::SuffixWrite),
         ("streaming", Instant::Streaming),
+        ("loss", Instant::Loss),
     ];
     for (word, instant) in words {
         assert_eq!(Instant::parse(word), Some(instant));
-        assert_eq!(instant.held(), instant != Instant::Streaming);
+        let parks = matches!(instant, Instant::PayloadWrite | Instant::SuffixWrite);
+        assert_eq!(instant.held(), parks, "{word}");
+        assert_eq!(instant.relayed(), word != "loss", "{word}");
         let read = given(&[("INSTANT", word)]).unwrap();
         assert_eq!(
             (read.instant, read.rounds, read.pace_ms),
@@ -58,15 +61,91 @@ fn an_instant_is_one_of_three_words_an_empty_word_is_none_and_another_word_is_re
         ("STREAM_PACE_MS", ""),
     ];
     assert_eq!(given(&empty), Ok(Given::default()));
-    for word in ["Streaming", "payload", "suffix-write-outstanding ", ASKED] {
+    for word in [
+        "Streaming",
+        "payload",
+        "suffix-write-outstanding ",
+        ASKED,
+        "Loss",
+        "lost",
+    ] {
         let refused = given(&[("INSTANT", word)]).unwrap_err();
-        let words = "payload-write-outstanding, suffix-write-outstanding, streaming";
+        let words = "payload-write-outstanding, suffix-write-outstanding, streaming, loss";
         assert_eq!(
             refused,
             format!("KESTRIKE_CELL_INSTANT: it admits one of {words}"),
             "{word:?}"
         );
     }
+}
+
+#[test]
+fn a_start_given_loss_hands_its_unit_the_word_alone_and_loss_watches_60_s_where_its_limit_is_unset()
+{
+    let lost = given(&[
+        ("INSTANT", "loss"),
+        ("STREAM_ROUNDS", "3"),
+        ("STREAM_PACE_MS", "a pace"),
+    ]);
+    let lost = lost.expect("beside loss the stream's variables are not read");
+    assert_eq!((lost.rounds, lost.pace_ms), (20, 5), "{lost:?}");
+    let word = ("KESTRIKE_CELL_INSTANT".to_owned(), "loss".to_owned());
+    assert_eq!(lost.passed(), [word], "the unit is handed the word alone");
+    assert_eq!(
+        (lost.streamed(), lost.refills(&acts()), lost.streams()),
+        (0, Some(0), Ok(())),
+        "a loss sizes no stream"
+    );
+    let setup = owner_setup();
+    let armed = Armed::of((&based(&setup.state), 1), &lost).expect("an armed record");
+    assert_eq!(
+        (
+            armed.instant,
+            armed.rounds,
+            armed.pace_ms,
+            armed.holds(&lost)
+        ),
+        (Instant::Loss, None, None, true),
+        "the armed record of a start given loss holds the word alone"
+    );
+    let outstanding = super::instants::Outstanding {
+        payload_writes: 1,
+        metadata_commands: 1,
+        table_commands: 2,
+    };
+    assert_eq!(
+        outstanding.of_kind(Instant::Loss),
+        None,
+        "a loss holds at no operation"
+    );
+    let limit = |value: Option<&str>| {
+        super::instants::loss_limit_s(&|name| {
+            let own = name == "KESTRIKE_CELL_LOSS_LIMIT_S";
+            value.filter(|_| own).map(std::ffi::OsString::from)
+        })
+    };
+    assert_eq!((limit(None), limit(Some(""))), (Ok(60), Ok(60)));
+    assert_eq!(
+        (limit(Some("1")), limit(Some("5")), limit(Some("604800"))),
+        (Ok(1), Ok(5), Ok(604_800))
+    );
+    for refused in ["0", "a minute", "-1", "604801", "18446744073710"] {
+        let admitted = "KESTRIKE_CELL_LOSS_LIMIT_S: it admits a whole number from 1 to 604800";
+        assert_eq!(limit(Some(refused)), Err(admitted.to_owned()), "{refused}");
+    }
+    // The limit's variable is read once: a value that reads as no number from its second read on is taken as
+    // its first read gave it.
+    let reads = Cell::new(0);
+    let changing = |name: &str| {
+        assert_eq!(name, "KESTRIKE_CELL_LOSS_LIMIT_S");
+        reads.set(reads.get() + 1);
+        let value = if reads.get() == 1 { "7" } else { "seven" };
+        Some(std::ffi::OsString::from(value))
+    };
+    assert_eq!(
+        (super::instants::loss_limit_s(&changing), reads.get()),
+        (Ok(7), 1)
+    );
 }
 
 #[test]
@@ -835,6 +914,7 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
         "a start behind an earlier accepted open arms no hold"
     );
     assert_eq!(armed(1, Instant::Streaming), [false; 3]);
+    assert_eq!(armed(1, Instant::Loss), [false; 3], "a loss arms no hold");
     // The owner's record pairs its word with its ask: the word of an answer beside a number above 0, and a held
     // instant's word beside none.
     let read = |record: &Record| {

@@ -4689,7 +4689,7 @@ fn relabeled(exercise: &Exercise) -> (u64, u64, String) {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let answer = Record::read(dir, base, 2).unwrap();
     let mut answer = answer.expect("the answer to the fill's ask");
-    (answer.acked, answer.owed) = (KEYS, KEYS);
+    (answer.taken, answer.acked, answer.owed) = (KEYS, KEYS, KEYS);
     state::publish(dir, &record_name("instant", 2), line(&answer).as_bytes()).unwrap();
     let rows = {
         let held = Book::open(dir, &exercise.header()).unwrap();
@@ -5109,7 +5109,7 @@ fn a_binding_invalidation_behind_the_fill_of_a_clean_tenure_excuses_the_miss_of_
         "the fill of the clean tenure is the key's last binding row"
     );
     let mut answer = held_record("asked", (1, 1), &[]);
-    (answer.ask, answer.acked, answer.owed) = (Some(1), 2, 1);
+    (answer.ask, answer.taken, answer.acked, answer.owed) = (Some(1), 2, 2, 1);
     let invalidated = [
         filled,
         (Op::Invalidate, 0, 1, SESSION),
@@ -5235,6 +5235,20 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
     );
     assert!(cut("streaming", None, None, 12).contains("left no record"));
     assert_eq!(cut("streaming", Some(asked.clone()), None, 15), "");
+    // A start that was armed with `loss` falls into no rule of the streaming word: beside an answer to an ask
+    // that the streaming rule passes, beside a ledger that holds a stream's last act and beside no record, its
+    // cycle is no result in the words of the loss.
+    for (record, rows) in [
+        (Some(asked.clone()), 15),
+        (Some(asked.clone()), 16),
+        (None, 12),
+    ] {
+        assert_eq!(
+            cut("loss", record, None, rows),
+            "start 1 was armed with loss, and the check reads no loss record",
+            "{rows} rows"
+        );
+    }
     let streamed = Interrupted {
         ordinal: 1,
         session: Some(SESSION),
@@ -5457,7 +5471,7 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
     answer.ask = Some(1);
     // A record that counts three acknowledged acts more than its session has rows.
     let mut far = held_record(payload, (1, 0), &[]);
-    (far.acked, far.owed) = (6, 6);
+    (far.taken, far.acked, far.owed) = (6, 6, 6);
     let pattern = Stream {
         acts: 3,
         refilled: 1,
@@ -5468,9 +5482,9 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
     let ranged = held_record(payload, (1, 0), &[[4096, 8192]]);
     // A hold's record that counts one acknowledged act fewer than its session has rows.
     let mut few = held_record(payload, (1, 0), &[]);
-    (few.acked, few.owed) = (2, 2);
+    (few.taken, few.acked, few.owed) = (2, 2, 2);
     let mut twin = held_record("asked", (0, 0), &[]);
-    (twin.ask, twin.acked, twin.owed) = (Some(1), 3, 3);
+    (twin.ask, twin.taken, twin.acked, twin.owed) = (Some(1), 3, 3, 3);
     let asked = |ordinal: u64| Interrupted {
         ordinal,
         session: Some(SESSION),
@@ -9418,5 +9432,66 @@ fn kill_exits_1_behind_a_release_whose_settle_step_admitted_another_directory_th
         "each row signals the unit, releases the device once and prints both lines. A settle step that \
          admitted the directory the kill holds, and one that admitted none, pass; one that admitted another \
          directory is a cut behind the release that ran"
+    );
+}
+
+fn loss() -> Given {
+    Given {
+        instant: Some(Instant::Loss),
+        ..Given::default()
+    }
+}
+
+/// A fill that is given `loss` relays no record: it sends the pattern, waits as a fill with no instant does
+/// until the owner's answer counts every acknowledged act as owed, prints no line and exits 0, and its owner
+/// holds at nothing. A fill that took the word for an instant it relays would end on the refusal that the owner
+/// stated no record of the instant, and one that settled nothing would leave no answer.
+#[test]
+fn a_fill_given_loss_relays_no_record_and_ends_as_a_fill_with_no_instant_does() {
+    let given = loss();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let unarmed = Given::default();
+    let (first, ((exit, out), refused), parks) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+            let refused = fill(exercise, &unarmed).0;
+            (fill(exercise, &given), refused)
+        });
+    assert_eq!(
+        refused, 2,
+        "a fill given no instant behind a start that was armed with loss, ahead of its first act"
+    );
+    assert_eq!(
+        (exit, out.as_str(), parks),
+        (0, "", 0),
+        "the fill relays nothing and the owner holds at nothing: {first:?}"
+    );
+    assert_eq!(
+        (first.open, &first.stopped),
+        (Opened::Cold, &Stopped::Clean),
+        "{first:?}"
+    );
+    let word = Armed::read(dir, base, 1)
+        .unwrap()
+        .expect("the armed record");
+    assert_eq!(
+        (word.instant, word.rounds, word.pace_ms),
+        (Instant::Loss, None, None),
+        "the start's armed record holds the word alone"
+    );
+    let sent = cycle.acts.steps().count() as u64;
+    let record = cycle.record(1).expect("the record behind the fill's asks");
+    assert_eq!(
+        (record.instant.as_str(), record.acked, record.owed),
+        (super::instants::ASKED, sent, sent),
+        "the fill ends once every acknowledged act is owed, as a fill with no instant does"
+    );
+    assert_eq!(
+        cycle.ledger().lines.len() as u64,
+        sent,
+        "a row for each act"
     );
 }

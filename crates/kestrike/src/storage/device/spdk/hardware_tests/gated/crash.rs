@@ -471,7 +471,8 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// At a held instant a watcher relays the owner's record while the act in flight waits for its reply; the fill
 /// sends nothing more, and its wait ends with the channel or at the limit. Beside `streaming` the fill asks for
 /// the record behind the acknowledgment of half of the first fills, relays it once it stands and streams behind
-/// the pattern's last act. With no instant it waits until the owner's record counts every acknowledged act as
+/// the pattern's last act. With no instant, and beside `loss`, which arms no hold and whose record a fill does
+/// not relay ([`Instant::relayed`]), it waits until the owner's record counts every acknowledged act as
 /// owed. The watcher and the settlement take a record only under the session of the last start's open record.
 /// Behind a pattern or a stream that it sent whole, a fill at a held instant or behind its published ask waits
 /// for the relay to its limit; a streaming fill whose ask could not be published waits for no relay and sends
@@ -481,7 +482,8 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// It exits 2 for a state directory it cannot hold, where the standing fill exits 2, where the start history,
 /// the last start's armed record or its open record is refused, where `given` is not what the last start was
 /// armed with, and where `given` holds a held instant and the last start stands behind an earlier start of the
-/// cycle, which arms no hold. With an instant it exits 0 where the instant was relayed and the fill sent every
+/// cycle, which arms no hold. With an instant that it relays it exits 0 where the instant was relayed and the
+/// fill sent every
 /// act or its call ended with no reply or at its limit, as [`unanswered`] reads the call's error, and 1
 /// otherwise: also behind a relayed instant for another error of a call, such as a reply under another session
 /// or a clock that cannot be read, and where the owner's record is refused or stands under another session, the
@@ -495,7 +497,8 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// A call error counts as an unanswered call only if [`Relay`] records the error while [`Noted::relayed`] is
 /// set.
 /// A fill that is refused ahead of its first request prints neither line.
-/// With none it exits as the standing fill, and 1 at once where the clock cannot be read, where an ask cannot be
+/// With no instant, and beside `loss`, it exits as the standing fill, and 1 at once where the clock cannot be
+/// read, where an ask cannot be
 /// published and where the owner's record is refused or answers the ask under another session, and 1 at its
 /// limit where no record answers the ask inside it or the acts are not owed.
 /// `filling` exits 2 before connecting if the cycle already has a pattern record or if reading the workload or
@@ -590,6 +593,7 @@ pub(super) fn filling_with<C: Call>(
     let unrelayed = &noted.lost;
     let half = (exercise.keys / 2).max(1);
     let ask = (given.instant == Some(Instant::Streaming)).then_some((at, half, asking));
+    let relay = given.instant.filter(|instant| instant.relayed());
     let any_launch = Base {
         launch: None,
         ..base.clone()
@@ -631,7 +635,7 @@ pub(super) fn filling_with<C: Call>(
     };
     let (standing, behind, relayed) = std::thread::scope(|threads| {
         let ended = Ended(done);
-        let watcher = (given.instant).map(|instant| {
+        let watcher = relay.map(|instant| {
             let (asks, ends) = ((asking, sent), (done, flushed));
             Box::new(move || {
                 let relayed = watched(at, (instant, session), asks, ends, out);
@@ -649,7 +653,7 @@ pub(super) fn filling_with<C: Call>(
             }
         };
         let standing = commands::filled(exercise, noting);
-        let behind = match (standing, given.instant) {
+        let behind = match (standing, relay) {
             (0, None) => noted.session().and_then(|session| {
                 let counted = (noted.acked.get(), session);
                 settled(at, counted, (&mut *clock, &mut *pause))
@@ -660,8 +664,7 @@ pub(super) fn filling_with<C: Call>(
             (0, Some(Instant::Streaming)) => streamed(exercise, given, &noted, pause),
             _ => Ok(()),
         };
-        let awaited =
-            given.instant.is_some_and(Instant::held) || asking.load(Ordering::Acquire) != 0;
+        let awaited = relay.is_some_and(Instant::held) || asking.load(Ordering::Acquire) != 0;
         if let (0, Ok(()), Some(watcher), true) = (standing, &behind, &watcher, awaited) {
             let limit_us = window(clock, base.limit_s).unwrap_or(0);
             while !watcher.is_finished() && inside(clock(), limit_us) {
@@ -682,7 +685,7 @@ pub(super) fn filling_with<C: Call>(
     };
     let cut =
         (noted.failed.borrow().as_ref()).is_some_and(|(why, behind)| *behind && unanswered(why));
-    match (given.instant, standing, behind) {
+    match (relay, standing, behind) {
         (None, 0, Err(why)) => failed(&why),
         (None, exit, _) => exit,
         (Some(_), 0, Ok(())) if relayed => 0,
@@ -1343,7 +1346,9 @@ pub(super) struct Stream {
 /// an ask's number, a number that is not held to the fill's own ask; the reuse
 /// record covers fewer ranges than the record names and names no hit with other bytes, at which
 /// a reuse ends; or the instant is `streaming` and the interrupted session's rows behind the stream's `acts`
-/// number the stream's rounds times its `refilled` keys, so the kill interrupted no refill.
+/// number the stream's rounds times its `refilled` keys, so the kill interrupted no refill. A start that was
+/// armed with `loss` holds at no instant and streams nothing: it is judged by none of the rules above, and its
+/// cycle is no result, whatever record its owner left, since the check reads no loss record.
 pub(super) fn unreached(
     interrupted: &Interrupted,
     reused: Option<&Reused>,
@@ -1352,6 +1357,11 @@ pub(super) fn unreached(
 ) -> Option<String> {
     let (start, instant) = (interrupted.ordinal, interrupted.instant()?);
     let word = instant.word();
+    if instant == Instant::Loss {
+        return Some(format!(
+            "start {start} was armed with {word}, and the check reads no loss record"
+        ));
+    }
     let Some(record) = &interrupted.record else {
         return Some(format!(
             "start {start} was armed with {word} and its owner left no record"
