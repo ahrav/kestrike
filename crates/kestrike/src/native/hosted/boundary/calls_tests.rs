@@ -450,14 +450,27 @@ fn a_refused_start_returns_its_error_s_number_writes_nothing_and_the_corrected_r
     assert_eq!(second, sentinel());
 }
 
-/// A stop spends its runtime once, and the handle's calls stay behind it. Ahead of the stop the runtime gives its handle's token, the same one at each call; a stop with no report to write spends nothing. Behind the stop a second stop and a handle asked of the runtime are refused, each with nothing written, and the clock and the counters still answer through the token taken before, which names the table the handle keeps.
+/// A stop spends its runtime once, and the handle's calls stay behind it. Ahead of the stop the runtime gives its handle's token, the same one at each call, and the clock read through that token stands between two reads of the handle's own clock; a stop with no report to write spends nothing. Behind the stop a second stop and a handle asked of the runtime are refused, each with nothing written, and the clock and the counters still answer through the token taken before, which names the table the handle keeps.
 #[test]
 fn a_stop_spends_its_runtime_once_and_the_handle_s_calls_stay_behind_it() {
     let runtime = started(proven());
     let token = handle_of(runtime);
     assert_eq!(handle_of(runtime), token);
+    let direct = tables::resolve(token).expect("the token names the runtime's handle");
+    let ahead = loop {
+        let now_us = direct.now_us();
+        if now_us > 0 {
+            break now_us;
+        }
+        std::hint::spin_loop();
+    };
     let mut before = 0;
     assert_eq!(now_us(token, &mut before), OK);
+    let behind = direct.now_us();
+    assert!(
+        ahead <= before && before <= behind,
+        "the clock is the handle's own: {ahead}, {before}, {behind}"
+    );
     assert_eq!(stop(runtime, std::ptr::null_mut()), REFUSED);
 
     let mut report = sentinel::<StopReport>();
@@ -537,7 +550,7 @@ fn the_counters_call_at_another_size_writes_nothing_and_the_own_size_then_reads(
     assert_eq!(stop(runtime, &mut report), OK);
 }
 
-/// A stop's report states what the release left. A release that ran no port stop gives no outcome and holds nothing; a release held at a stage behind the registration's undo, which shows the port's stop proven, gives the stop's outcome and names the stage it is held at.
+/// A stop's report states what the release left. A release that ran no port stop gives no outcome and holds nothing; a release held at a stage behind the registration's undo, which shows the port's stop proven, gives the stop's outcome and names the stage it is held at. Each stage a release can be held at has a number of its own, and none is zero, so the report names one stage.
 #[test]
 fn a_stop_s_report_states_an_unproven_stop_and_a_held_stage() {
     let mut report = sentinel::<StopReport>();
@@ -564,6 +577,25 @@ fn a_stop_s_report_states_an_unproven_stop_and_a_held_stage() {
         outcome: abi::outcome(Outcome::Stopped),
     };
     assert_eq!(report, at_the_close);
+
+    let stages = [
+        ReleaseStage::PortBack,
+        ReleaseStage::CallerStop,
+        ReleaseStage::PortStop,
+        ReleaseStage::ReceivePool,
+        ReleaseStage::HeaderPool,
+        ReleaseStage::PayloadPool,
+        ReleaseStage::Undo,
+        ReleaseStage::PortClose,
+        ReleaseStage::CallerDetach,
+        ReleaseStage::EnvironmentFinish,
+        ReleaseStage::ViewDrop,
+        ReleaseStage::ArenaRelease,
+    ];
+    let numbers: std::collections::BTreeSet<u32> =
+        stages.into_iter().map(abi::release_stage).collect();
+    assert_eq!(numbers.len(), stages.len(), "two stages share a number");
+    assert!(!numbers.contains(&0), "zero numbers no stage");
 }
 
 /// The time a wake of another thread must arrive within.

@@ -1,6 +1,6 @@
 //! The boundary's request calls, over a runtime with no dataplane behind it whose polling thread a case scripts: an owner in one map, the handle's loopback.
 //!
-//! A refused argument leaves its out-parameter as the case stood it and starts, lends and spends nothing; a loan is written, put once and released once, and a spent token names nothing again; a completion's record holds each value in the member of its name, with absence under its presence member; every call behind a stop answers the stop's cause or outcome, and what was taken or lent ahead of it stays readable; the all-zero ticket names no request; a wait blocks with the tables' lock released; and four threads' gets each reach a terminal or a refusal while a fifth stops the runtime.
+//! A refused argument leaves its out-parameter as the case stood it and starts, lends and spends nothing; a loan is written, put once and released once, and a spent token names nothing again; each number of a request reaches the handle in its own place; a completion's record holds each value in the member of its name, with absence under its presence member; every call behind a stop answers the stop's cause or outcome, and what was taken or lent ahead of it stays readable; the all-zero ticket names no request; a wait blocks with the tables' lock released; and four threads' gets each reach a terminal or a refusal while a fifth stops the runtime.
 //!
 //! No case writes the value of an enumerator: the header's numbers are held in the C interface's own test targets.
 
@@ -26,6 +26,7 @@ use super::requests;
 use crate::net::Status;
 use crate::net::driver::table::Work;
 use crate::net::driver::{Object, Request, Submit, Terminal};
+use crate::storage::CacheVersion;
 
 /// The caller's own instant of every request of the cases: a number no clock of a case reaches, so no other instant of a completion equals it.
 const INTENDED_US: u64 = 1 << 40;
@@ -418,6 +419,62 @@ fn a_loan_is_written_put_once_and_released_once_and_its_spent_token_names_nothin
     let none = waited(handle, missing);
     assert_eq!(none.outcome, abi::outcome(Outcome::Missing));
     assert_eq!((read(&none), none.bytes), (&[][..], ptr::null()));
+    ended(runtime);
+}
+
+/// Each number of a request reaches the handle in its own place. The polling side tells each submit as the handle queued it, and a get, an invalidate and a put read there with the key, the caller's instant, the deadline, the invalidate's two versions, and the put's version, two lengths and time to live that the caller stated, every one a number no other of the case holds: a call that crossed two of them, dropped one or passed a number of its own reads another submit, or is refused where the case reads a ticket.
+#[test]
+fn each_number_of_a_request_reaches_the_handle_in_its_own_place() {
+    let (told, seen) = mpsc::channel();
+    let answer = move |_: &Shell, submit: Submit, now_us| {
+        let stated = (submit.key, submit.request);
+        let _ = told.send((stated, submit.intended_us, submit.deadline_us));
+        Some(Terminal::of(submit, Outcome::Failed, now_us))
+    };
+    let runtime = started_over(&config(), proven(), serving(answer), || {});
+    let handle = handle_of(runtime);
+    let keys = [[21; 32], [22; 32], [23; 32]];
+    let deadline_us = far(handle);
+    let mut result = sentinel::<SubmitResult>();
+
+    // SAFETY: the key is 32 bytes of this frame, and the result a record of it.
+    let code = unsafe { requests::get(handle, keys[0].as_ptr(), 31, deadline_us + 1, &mut result) };
+    assert_eq!((code, result.ticket_present), (OK, PRESENT));
+    let got = seen
+        .recv_timeout(PROMPT)
+        .expect("the polling side saw the get");
+    assert_eq!(got, ((keys[0], Request::Get), 31, deadline_us + 1));
+
+    let (key, deadline) = (keys[1].as_ptr(), deadline_us + 2);
+    // SAFETY: as the get's.
+    let code = unsafe { requests::invalidate(handle, key, 11, 12, 32, deadline, &mut result) };
+    assert_eq!((code, result.ticket_present), (OK, PRESENT));
+    let invalidated = (seen.recv_timeout(PROMPT)).expect("the polling side saw the invalidate");
+    let range = Request::Invalidate { low: 11, high: 12 };
+    assert_eq!(invalidated, ((keys[1], range), 32, deadline));
+
+    let loan = lent(handle, b"abc");
+    let put = Put {
+        key: keys[2].as_ptr(),
+        version: 13,
+        intended_us: 33,
+        deadline_us: deadline_us + 3,
+        metadata_len: 1,
+        body_len: 2,
+        ttl_ms: 14_000,
+    };
+    assert_eq!(lent_put(handle, loan, &put, &mut result), OK);
+    assert_eq!(result.ticket_present, PRESENT);
+    let stored = seen
+        .recv_timeout(PROMPT)
+        .expect("the polling side saw the put");
+    let request = Request::Put {
+        version: CacheVersion(13),
+        metadata_len: 1,
+        body_len: 2,
+        ttl_ms: 14_000,
+    };
+    assert_eq!(stored, ((keys[2], request), 33, deadline_us + 3));
     ended(runtime);
 }
 
