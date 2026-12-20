@@ -3385,6 +3385,59 @@ fn a_receipt_path_at_or_past_the_path_limit_is_refused_and_one_byte_under_it_ope
 }
 
 #[test]
+fn a_receipt_in_a_directory_at_another_spelling_of_the_store_s_name_is_refused_where_the_store_stands_too()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    let state = state("receipt-spelling-beside-store");
+    let (store, spelled) = (state.join(STORE_DIR), state.join("Soak-Store"));
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    fs::create_dir(&spelled).unwrap();
+    fs::write(spelled.join("shard-0"), b"a shard record").unwrap();
+    fs::write(state.join("SOAK-STORE"), b"a regular file").unwrap();
+    let apart = lookup(&store.join("shard-0"));
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let link = outside.join("link");
+    std::os::unix::fs::symlink(&spelled, &link).unwrap();
+    let (fresh, stages) = staging(|| open(&spelled.join("fresh"), &state).err());
+    let through = open(&link.join("fresh"), &state).err();
+    let existing = open(&spelled.join("shard-0"), &state).err();
+    let kept = fs::read(spelled.join("shard-0")).unwrap();
+    let entries = fs::read_dir(&spelled).unwrap().count();
+    let (control, staged) = staging(|| open(&outside.join("receipt"), &state).map(drop));
+    fs::remove_dir_all(&outside).unwrap();
+    fs::remove_dir_all(&spelled).unwrap();
+    remove(&state);
+    assert_eq!(
+        apart,
+        Some(std::io::ErrorKind::NotFound),
+        "premise: the scratch directory tells the spellings apart"
+    );
+    let refused = |name: &str| {
+        Some(format!(
+            "KESTRIKE_SOAK_RECEIPT names the Soak-Store/{name} record"
+        ))
+    };
+    assert_eq!(
+        (fresh, stages, through, existing),
+        (refused("fresh"), 0, refused("fresh"), refused("shard-0")),
+        "(a new receipt in the directory and the files its open staged, the same receipt through a link to the \
+         directory, an existing file of the directory)"
+    );
+    assert_eq!(
+        (entries, kept.as_slice()),
+        (1, &b"a shard record"[..]),
+        "the directory keeps its one entry and its bytes"
+    );
+    assert_eq!(
+        (control, staged),
+        (Ok(()), 1),
+        "the control: a receipt outside opens beside the store, the directory at another spelling and a file at a \
+         third"
+    );
+}
+
+#[test]
 fn a_stage_that_every_attempt_interrupts_is_refused_once_its_retries_are_spent_and_one_fewer_publishes()
  {
     use crate::bind::{INTERRUPTED, OPEN_RETRIES};

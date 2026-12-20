@@ -44,8 +44,7 @@ impl Locked<'_> {
     /// a different directory, if the final lookup of [`STORE_DIR`] differs from the alias scan in directory identity or
     /// presence, and if the receipt's opened parent is the store directory the alias scan listed, the one [`STORE_DIR`]
     /// names at that check, the store directory this run holds, or the locked directory with the receipt at a
-    /// reserved name. When [`STORE_DIR`] is absent, `open_receipt` rejects a parent whose name matches
-    /// [`STORE_DIR`] under ASCII case folding.
+    /// reserved name.
     /// A first open that fails `ENXIO` at an entry that reads as a FIFO or a socket returns the
     /// `NO_READER` text. A first open that fails `EWOULDBLOCK`, as under a conflicting lease, returns
     /// `receipt: <path>: <error>`, and this call leaves the file untruncated. `open_receipt` also propagates
@@ -320,14 +319,28 @@ fn placed(
     if held || listed {
         return stored();
     }
-    match self::store(state).map_err(store_lookup)? {
-        Some(store) if store.is(&own).map_err(store_lookup)? => stored(),
-        Some(_) => Ok(None),
-        None => spelled(state, &own, &shown),
+    let standing = self::store(state).map_err(store_lookup)?;
+    if let Some(store) = &standing
+        && store.is(&own).map_err(store_lookup)?
+    {
+        return stored();
     }
+    spelled(state, &own, &shown, standing.is_some())
 }
 
-fn spelled(state: &HeldDirectory, own: &Metadata, shown: &str) -> Result<Option<String>, String> {
+/// `spelled` matches `own` by device and inode against each directory that `state` lists under an ASCII-case
+/// spelling of [`STORE_DIR`]. If `beside` is true, the caller found a directory at [`STORE_DIR`], and `spelled` skips a
+/// spelling whose open fails with `NotADirectory` or `NotFound`.
+///
+/// # Errors
+///
+/// `spelled` propagates listing errors and identifies the spelling in any open or metadata error it returns.
+fn spelled(
+    state: &HeldDirectory,
+    own: &Metadata,
+    shown: &str,
+    beside: bool,
+) -> Result<Option<String>, String> {
     for spelling in state.names().map_err(state_lookup)? {
         if !spelling
             .as_bytes()
@@ -335,8 +348,19 @@ fn spelled(state: &HeldDirectory, own: &Metadata, shown: &str) -> Result<Option<
         {
             continue;
         }
-        let directory = (state.subdirectory(&spelling))
-            .map_err(|error| spelled_lookup(&spelling, bare(error)))?;
+        let directory = match state.subdirectory(&spelling) {
+            Ok(directory) => directory,
+            Err(error)
+                if beside
+                    && matches!(
+                        error.kind(),
+                        io::ErrorKind::NotADirectory | io::ErrorKind::NotFound
+                    ) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(spelled_lookup(&spelling, bare(error))),
+        };
         if directory
             .is(own)
             .map_err(|error| spelled_lookup(&spelling, error))?
