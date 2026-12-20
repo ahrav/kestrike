@@ -12,7 +12,7 @@
 //! - A SEND REPORTS WHAT THE DEVICE MAY HOLD: the port's burst sets aside the first frame of a post its device may have taken and reports the prefix ahead of it. The loan, [`OnLoan`], reports that frame to the driver as taken, so the engine offers it no second time: an invalidate offered again goes out under a new request number, and the owner could apply one ticket's purge twice. The request behind such a frame waits for the owner's reply and ends at its deadline where the device never sent the frame.
 //! - THE PUBLIC START LENDS THE PORT: which transport the driver is lent is a member of the polling thread's rig, [`Wire`], visible in this crate alone. [`start`] builds the one rig whose wire is the port, and no field of [`Config`] and no public call selects another. The other wire, [`Silent`], sends and receives nothing: the client program's rig lends it, since the program proves a host's lifecycle and is to open no session on an owner, and so do the cases over the scripted stages.
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
-//! - ADMISSION CLOSES WITH THE THREAD: [`Runtime::stop`] closes admission ahead of the thread's last turn, and a polling thread that unwinds closes it as its frames go, so no request is admitted that no turn will run. A request the unwind found pending still ends at its own deadline, through `take` or `wait`.
+//! - ADMISSION CLOSES WITH THE THREAD: [`Runtime::stop`] closes admission, which is what ends the thread's loop, and a polling thread that unwinds closes it as its frames go, so no request is admitted that no turn will run. A request the unwind found pending still ends at its own deadline, through `take` or `wait`.
 //! - THE LOCK OUTLIVES AN UNWIND: the polling thread gives the lock of the mappings' directory back only behind a release that ran to its end. Behind a held release, and where the bring-up, a stage, a hook or the body unwinds, the port, the pools and the arena stay held, so the lock stays with the process for its life and no other process binds that directory or starts on it.
 //! - ONE START IN A PROCESS: a start takes the one reservation of the process's one environment on its calling thread, behind its configuration's checks and ahead of its table and its polling thread, and holds it through the bring-up, which takes none of its own. A second start whose configuration passes finds none and returns [`StartError::Started`] there, with nothing allocated or spawned and no native step taken; this module keeps no latch of its own.
 //! - THE TABLE'S ENTRIES ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and debited the completion table's entries to, their buffers, their records and their waiters in one debit, ahead of the table's allocation, the thread's spawn and every stage. A budget short of that debit is refused as the configuration's, with no stage called and no release to run.
@@ -79,7 +79,7 @@ pub enum Stage {
 pub enum Failure {
     /// The operating system refused the polling thread.
     Spawn(std::io::ErrorKind),
-    /// The bring-up's own error, which names its stage; an unreadable core names none and reads as the thread's.
+    /// The bring-up's own error, which names its stage; an unreadable core names none and reads as the thread's, and so does a thread that is allowed no CPU the native environment can name.
     Dataplane(bringup::StartError<Infallible>),
     /// The start's budget does not hold the polling side's own storage, the release board or the shard routes.
     Budget(EngineBudgetExceeded),
@@ -235,7 +235,7 @@ impl Drop for Runtime {
 /// What the polling thread tells its starter, once: the bring-up stages' times where the driver stands over the lent transport, or why the start gave no runtime.
 pub(crate) type Told = Result<Vec<(bringup::Stage, u64)>, StartError>;
 
-/// The polling thread's own frame over its shell, which closes admission where the thread unwinds. No turn runs behind an unwind, so a request admitted then would have no answer but its deadline's; closed, each later `lend`, `get`, `invalidate` and `put` is refused `Stopped`, as behind a stop. A thread that returns leaves admission as it stands: the stop closed it ahead of the thread's last turn, and a refused start has no handle.
+/// The polling thread's own frame over its shell, which closes admission where the thread unwinds. No turn runs behind an unwind, so a request admitted then would have no answer but its deadline's; closed, each later `lend`, `get`, `invalidate` and `put` is refused `Stopped`, as behind a stop. A thread that returns leaves admission as it stands: a stop closed it, which is what ended the thread's loop, and a refused start has no handle.
 struct Unwound<'s>(&'s Shell);
 
 impl Drop for Unwound<'_> {
@@ -381,7 +381,7 @@ where
     })
 }
 
-/// THE POLLING THREAD'S CORE, placed: holds the calling thread to a CPU the native environment can name as its core, ahead of the bring-up's read of that CPU. The environment refuses a core at or above `limit`, its bound on a core's number, and the scheduler puts a new thread on any CPU its affinity allows. So a thread that is allowed a CPU at or above `limit` is bound here to one CPU below it: the one it runs on where that lies below the limit, else its lowest allowed one. A thread whose allowed CPUs all lie below the limit is left as it is, and so is one whose affinity cannot be read: the bring-up's own read then decides, and the environment's initialization binds the thread to the core it names.
+/// Holds the calling thread, a start's polling thread, to a CPU the native environment can name as its core, ahead of the bring-up's read of that CPU. The environment refuses a core at or above `limit`, its bound on a core's number, and the scheduler puts a new thread on any CPU its affinity allows. So a thread that is allowed a CPU at or above `limit` is bound here to one CPU below it: the one it runs on where that lies below the limit, else the lowest it is allowed below the limit. A thread whose allowed CPUs all lie below the limit is left as it is, and so is one whose affinity cannot be read: the bring-up's own read then decides, and the environment's initialization binds the thread to the core it names.
 ///
 /// # Errors
 ///
@@ -573,7 +573,7 @@ where
             tell(Err(StartError::Started));
             None
         }
-        // The inventory is the mappings' own content, judged ahead of every stage and of the start's reservation.
+        // The inventory is the mappings' own content, judged ahead of every stage; the bring-up gave the start's reservation back behind it.
         Err(bringup::StartError::Inventory(error)) => {
             let refusal = format!("{:?}: {error:?}", charged.config.mappings);
             tell(Err(StartError::Config(ConfigError::Mappings(refusal))));
