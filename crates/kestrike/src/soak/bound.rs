@@ -40,6 +40,103 @@ pub fn allows_no_iommu(value: Result<String, std::env::VarError>) -> bool {
     value.is_ok_and(|value| value == "1")
 }
 
+/// `kestrike-soak` reads these environment variables.
+const INPUT_NAMES: [&str; 14] = [
+    "KESTRIKE_MAPPINGS",
+    "KESTRIKE_SOAK_RECEIPT",
+    "KESTRIKE_N_REG",
+    "KESTRIKE_N_RESV",
+    "KESTRIKE_T_REPORT",
+    "KESTRIKE_T_PA",
+    "KESTRIKE_N_RETRY",
+    "KESTRIKE_SERVING_WINDOW_US",
+    "KESTRIKE_REPORT_PERIOD_US",
+    "KESTRIKE_CLOCK_ERROR_US",
+    "KESTRIKE_SOAK_SECONDS",
+    "KESTRIKE_SOAK_SEED",
+    "KESTRIKE_ALLOW_NO_IOMMU",
+    "KESTRIKE_DEVICE_ACCEPTANCE",
+];
+
+/// [`misspelled`] reports a name at an edit distance up to `NEAR`, inclusive.
+const NEAR: usize = 2;
+
+/// An environment name that [`misspelled`] reported, with each input at the least edit distance from it, in
+/// the order of [`INPUT_NAMES`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Misspelled {
+    pub given: String,
+    pub inputs: Vec<&'static str>,
+}
+
+impl std::fmt::Display for Misspelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is set and is no input of this command; the nearest input by spelling is {}",
+            self.given,
+            self.inputs.join(" or ")
+        )
+    }
+}
+
+/// [`misspelled`] reports the first unrecognized ASCII name of `names` within [`NEAR`] edits of an entry in
+/// [`INPUT_NAMES`], with every entry at the least distance. Letters compare without case, so
+/// `kestrike_soak_seconds` stands at zero edits from `KESTRIKE_SOAK_SECONDS` and is reported.
+pub fn misspelled<I, N>(names: I) -> Option<Misspelled>
+where
+    I: IntoIterator<Item = N>,
+    N: AsRef<std::ffi::OsStr>,
+{
+    names.into_iter().find_map(|name| {
+        let given = name.as_ref().to_str().filter(|name| name.is_ascii())?;
+        if INPUT_NAMES.contains(&given) {
+            return None;
+        }
+        let folded = given.to_ascii_uppercase();
+        let near: Vec<(usize, &'static str)> = INPUT_NAMES
+            .iter()
+            .filter_map(|input| Some((edits(folded.as_bytes(), input.as_bytes())?, *input)))
+            .collect();
+        let least = near.iter().map(|&(edits, _)| edits).min()?;
+        Some(Misspelled {
+            given: given.to_owned(),
+            inputs: near
+                .into_iter()
+                .filter(|&(edits, _)| edits == least)
+                .map(|(_, input)| input)
+                .collect(),
+        })
+    })
+}
+
+/// Returns the optimal string alignment distance from `given` to `input` when it is at most [`NEAR`]. One edit
+/// inserts, removes or replaces a byte, or exchanges two neighbouring bytes.
+fn edits(given: &[u8], input: &[u8]) -> Option<usize> {
+    if given.len().abs_diff(input.len()) > NEAR {
+        return None;
+    }
+    let width = input.len() + 1;
+    let mut before: Vec<usize> = Vec::new();
+    let mut previous: Vec<usize> = (0..width).collect();
+    for (row, &byte) in given.iter().enumerate() {
+        let mut current = Vec::with_capacity(width);
+        current.push(row + 1);
+        for (column, &other) in input.iter().enumerate() {
+            let replaced = previous[column] + usize::from(byte != other);
+            let mut best = replaced
+                .min(previous[column + 1] + 1)
+                .min(current[column] + 1);
+            if row > 0 && column > 0 && byte == input[column - 1] && given[row - 1] == other {
+                best = best.min(before[column - 1] + 1);
+            }
+            current.push(best);
+        }
+        before = std::mem::replace(&mut previous, current);
+    }
+    Some(previous[width - 1]).filter(|&edits| edits <= NEAR)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct BoundConfig {
     /// Bytes of the volume the storage occupies, from its start.
@@ -1186,5 +1283,158 @@ mod operator_input_tests {
                 ))
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod environment_name_tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use super::{INPUT_NAMES, Misspelled, NEAR, edits, misspelled};
+
+    /// The six ways `name` is changed: its last byte dropped, its last byte doubled, its last two bytes
+    /// exchanged, every letter in lower case, one byte dropped from the prefix, and its last two bytes dropped.
+    fn changed(name: &str) -> [String; 6] {
+        let (head, last) = name.split_at(name.len() - 1);
+        let (body, before) = head.split_at(head.len() - 1);
+        [
+            head.to_owned(),
+            format!("{name}{last}"),
+            format!("{body}{last}{before}"),
+            name.to_ascii_lowercase(),
+            name.replacen("KESTRIKE_", "KESTRIK_", 1),
+            body.to_owned(),
+        ]
+    }
+
+    #[test]
+    fn every_input_name_passes_and_so_does_a_name_far_from_all_of_them() {
+        assert_eq!(misspelled(INPUT_NAMES), None);
+        let far = [
+            "PATH",
+            "HOME",
+            "SOAK_SECONDS",
+            "KESTRIKE_SERVE_SECONDS",
+            "KESTRIKE_SOAK_STORE_HELD",
+            "KESTRIKE_CELL_SHAPE",
+            "KESTRIKE_SOAK_S",
+            "KESTRIKE_",
+            "",
+        ];
+        assert_eq!(misspelled(far), None);
+        assert_eq!(misspelled(INPUT_NAMES.iter().chain(&far)), None);
+    }
+
+    #[test]
+    fn a_name_within_two_edits_of_an_input_is_reported_with_the_nearest_input() {
+        for input in INPUT_NAMES {
+            for given in changed(input) {
+                // `KESTRIKE_N_RES` stands one edit from `KESTRIKE_N_REG` and from `KESTRIKE_N_RESV`.
+                // `KESTRIKE_N_RE` and `KESTRIKE_N_RET` each stand one edit from `KESTRIKE_N_REG` and two
+                // from `KESTRIKE_N_RESV` and `KESTRIKE_N_RETRY`, respectively.
+                let nearest = match given.as_str() {
+                    "KESTRIKE_N_RES" => vec!["KESTRIKE_N_REG", "KESTRIKE_N_RESV"],
+                    "KESTRIKE_N_RE" | "KESTRIKE_N_RET" => vec!["KESTRIKE_N_REG"],
+                    _ => vec![input],
+                };
+                assert_eq!(
+                    misspelled([given.as_str()]),
+                    Some(Misspelled {
+                        given: given.clone(),
+                        inputs: nearest
+                    }),
+                    "{given}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_reported_name_in_the_given_order_is_returned() {
+        let names = [
+            "PATH",
+            "KESTRIKE_MAPPINGS",
+            "KESTRIKE_SOAK_SEEDS",
+            "KESTRIKE_T_AP",
+        ];
+        assert_eq!(
+            misspelled(names).map(|found| found.given),
+            Some("KESTRIKE_SOAK_SEEDS".to_owned())
+        );
+        let reversed = names.iter().rev();
+        assert_eq!(
+            misspelled(reversed).map(|found| found.given),
+            Some("KESTRIKE_T_AP".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_not_ascii_passes() {
+        assert_eq!(misspelled(["KESTRIKE_SOAK_SECÖNDS"]), None);
+        assert_eq!(
+            misspelled([OsStr::from_bytes(b"KESTRIKE_SOAK_SECOND\xff")]),
+            None
+        );
+    }
+
+    #[test]
+    fn the_line_holds_the_name_found_and_each_nearest_input_s_name() {
+        let line = misspelled(["KESTRIKE_SOAK_SECOND"]).unwrap().to_string();
+        assert_eq!(
+            line,
+            "KESTRIKE_SOAK_SECOND is set and is no input of this command; the nearest input by spelling is KESTRIKE_SOAK_SECONDS"
+        );
+        let line = misspelled(["KESTRIKE_N_RES"]).unwrap().to_string();
+        assert_eq!(
+            line,
+            "KESTRIKE_N_RES is set and is no input of this command; the nearest input by spelling is KESTRIKE_N_REG or KESTRIKE_N_RESV"
+        );
+    }
+
+    #[test]
+    fn edits_counts_an_insertion_a_removal_a_replacement_and_an_exchange_as_one_each() {
+        for (given, input, count) in [
+            ("abc", "abc", Some(0)),
+            ("abc", "abxc", Some(1)),
+            ("abxc", "abc", Some(1)),
+            ("abc", "axc", Some(1)),
+            ("abc", "acb", Some(1)),
+            ("abcd", "badc", Some(2)),
+            ("abcd", "ab", Some(2)),
+            ("abcd", "wxyz", None),
+            ("abcde", "ab", None),
+            ("", "abc", None),
+            ("", "ab", Some(2)),
+        ] {
+            assert_eq!(
+                edits(given.as_bytes(), input.as_bytes()),
+                count,
+                "{given} {input}"
+            );
+        }
+        assert_eq!(NEAR, 2);
+    }
+
+    #[test]
+    fn the_binary_s_source_names_the_inputs_of_the_list_and_no_other() {
+        let source = include_str!("../bin/kestrike-soak.rs");
+        let mut named: Vec<&str> = source
+            .match_indices("KESTRIKE_")
+            .map(|(start, _)| {
+                let rest = &source[start..];
+                let end = rest
+                    .find(|byte: char| {
+                        !(byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == '_')
+                    })
+                    .unwrap_or(rest.len());
+                &rest[..end]
+            })
+            .collect();
+        named.sort_unstable();
+        named.dedup();
+        let mut inputs = INPUT_NAMES.to_vec();
+        inputs.sort_unstable();
+        assert_eq!(named, inputs);
     }
 }

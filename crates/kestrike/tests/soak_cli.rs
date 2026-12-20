@@ -1212,3 +1212,65 @@ mod chaos {
         ));
     }
 }
+
+#[test]
+fn a_misspelled_input_name_is_a_usage_error_that_names_both_names_and_touches_no_file() {
+    let dir = scratch("misspelled");
+    let record = dir.join("mappings");
+    fs::write(&record, b"the binding record").unwrap();
+    let receipt = dir.join("receipt");
+    for (given, input) in [
+        ("KESTRIKE_SOAK_SECOND", "KESTRIKE_SOAK_SECONDS"),
+        ("KESTRIKE_SOAK_SEDE", "KESTRIKE_SOAK_SEED"),
+        ("kestrike_allow_no_iommu", "KESTRIKE_ALLOW_NO_IOMMU"),
+        ("KESTRIKE_DEVICE_ACCEPTENCE", "KESTRIKE_DEVICE_ACCEPTANCE"),
+    ] {
+        let output = soak_command(&record, &receipt, "1")
+            .env(given, "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert_eq!(
+            stderr,
+            format!(
+                "kestrike-soak: {given} is set and is no input of this command; the nearest input by spelling is {input}\n"
+            )
+        );
+        assert!(output.stdout.is_empty());
+        assert!(!receipt.exists(), "no receipt for a refused run");
+        assert!(
+            !dir.join("bind.lock").exists(),
+            "no owner lock for a refused run"
+        );
+        assert!(
+            !dir.join("soak-store").exists(),
+            "no store for a refused run"
+        );
+        assert_eq!(fs::read(&record).unwrap(), b"the binding record");
+    }
+}
+
+#[test]
+fn a_misspelled_selector_is_refused_in_the_acceptance_mode_s_place() {
+    let dir = scratch("selector");
+    let record = dir.join("mappings");
+    fs::write(&record, b"the binding record").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+        .env_clear()
+        .env("KESTRIKE_DEVICE_ACCEPTANCE", "1")
+        .env("KESTRIKE_MAPPINGS", &record)
+        .env("KESTRIKE_ALLOW_NO_IOMU", "1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert_eq!(
+        stderr,
+        "kestrike-soak: KESTRIKE_ALLOW_NO_IOMU is set and is no input of this command; the nearest input by spelling is KESTRIKE_ALLOW_NO_IOMMU\n"
+    );
+    assert!(
+        !dir.join("bind.lock").exists(),
+        "no owner lock for a refused run"
+    );
+}

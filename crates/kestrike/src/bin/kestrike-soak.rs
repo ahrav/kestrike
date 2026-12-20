@@ -8,6 +8,10 @@
 //!     kestrike-soak
 //! ```
 //!
+//! Both modes read their inputs from the environment by the names above. A variable whose name stands within two
+//! edits of one of those names, in either case, and is none of them is a usage error in both modes: the run
+//! prints the name it found and each input nearest to it by spelling, and exits 2 before it reads an input.
+//!
 //! The soak run exits 0 when the soak drained with no failure, 1 when it
 //! recorded a failure, a failed receipt write included, or ended
 //! inconclusive, and 2 for a usage error, a receipt it cannot create, a
@@ -52,7 +56,7 @@ use std::time::Duration;
 use kestrike::bind::OwnerLock;
 use kestrike::soak::{
     BoundConfig, SMOKE, SMOKE_BOUND, SoakConfig, allows_no_iommu, complain, device_acceptance,
-    exit_status, names_mappings, open_receipt, selected, soak_bound,
+    exit_status, misspelled, names_mappings, open_receipt, selected, soak_bound,
 };
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
@@ -84,6 +88,10 @@ fn acceptance(selector: &std::ffi::OsStr) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    if let Some(name) = misspelled(std::env::vars_os().map(|(name, _)| name)) {
+        complain(format_args!("kestrike-soak: {name}"));
+        return ExitCode::from(2);
+    }
     let selector = std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE");
     match selected(selector.as_deref(), soak, acceptance) {
         Ok(status) => status,
