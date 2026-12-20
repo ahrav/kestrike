@@ -37,8 +37,9 @@ use std::collections::BTreeMap;
 use super::MAX_ROWS;
 use super::events::{at, count_one};
 use super::part::{
-    Budgets, CLASSES, Class, Events, ExceptionRow, Flags, GENERATION_MAX, RECEIPTS, ReceiptCount,
-    STANDBYS, Standby, StoreState, ZonePart, closed_at, health_at, need_at, verdict_at,
+    Budgets, CLASSES, Class, Events, ExceptionRow, Flags, GENERATION_MAX, LSN_END_MAX, RECEIPTS,
+    ReceiptCount, STANDBYS, Standby, StoreState, ZonePart, closed_at, health_at, need_at,
+    verdict_at,
 };
 use crate::failover::assignment::hmac;
 use crate::failover::bounds::Bounds;
@@ -55,6 +56,7 @@ use crate::failover::zone_loop::observe::{HostView, ShardRecords, held_entry};
 use crate::failover::zone_loop::plan::need_of;
 use crate::failover::zone_loop::status::{EnrollPhase, ShardState, ShardStatus, ZoneStatus};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
+use crate::storage::checkpoint::suffix_start;
 use crate::storage::store::{Alarm, Tally};
 
 /// A tenure `(g, 2E)`.
@@ -155,11 +157,20 @@ pub struct Builder<'a> {
     /// shard, as [`Memory`] keeps it.
     enrolling: Vec<(Shard, u64)>,
     rows: Vec<ExceptionRow>,
-    attempts: Option<u64>,
-    generation: Option<u64>,
+    /// The highest attempt counter, generation and next LSN over the shard records read, `None` before the first.
+    highest: Option<Highest>,
     /// Recorded pairs and the pair caps summed over the active volumes.
     pairs_used: u64,
     pairs_limit: u64,
+}
+
+/// `Highest` tracks the maximum attempt counter, generation, and next LSN across the shard records a tick reads.
+/// Each field takes its maximum independently, so the three values can come from three records.
+#[derive(Debug, Clone, Copy)]
+struct Highest {
+    attempts: u64,
+    generation: u64,
+    lsn: u64,
 }
 
 /// The tenure `(g, 2E)` of `record`, `None` past the activated epochs.
@@ -293,8 +304,7 @@ impl<'a> Builder<'a> {
             unread_stale: BTreeMap::new(),
             enrolling,
             rows: Vec::new(),
-            attempts: None,
-            generation: None,
+            highest: None,
             pairs_used: 0,
             pairs_limit: 0,
         };
@@ -424,8 +434,16 @@ impl<'a> Builder<'a> {
         {
             count_one(&mut self.part.attaches.closed[closed_at(closed)]);
         }
-        self.attempts = self.attempts.max(Some(u64::from(record.attempts)));
-        self.generation = self.generation.max(Some(record.generation.get()));
+        let read = Highest {
+            attempts: u64::from(record.attempts),
+            generation: record.generation.get(),
+            lsn: suffix_start(record),
+        };
+        self.highest = Some(self.highest.map_or(read, |held| Highest {
+            attempts: held.attempts.max(read.attempts),
+            generation: held.generation.max(read.generation),
+            lsn: held.lsn.max(read.lsn),
+        }));
         self.stale(record);
         class
     }
@@ -590,7 +608,12 @@ impl<'a> Builder<'a> {
                 limit: self.pairs_limit,
             };
         }
-        if let (Some(attempts), Some(generation)) = (self.attempts, self.generation) {
+        if let Some(Highest {
+            attempts,
+            generation,
+            lsn,
+        }) = self.highest
+        {
             part.budgets = Budgets {
                 attempts: Members::Known {
                     used: attempts,
@@ -599,6 +622,10 @@ impl<'a> Builder<'a> {
                 generation: Members::Known {
                     used: generation.min(GENERATION_MAX),
                     limit: GENERATION_MAX,
+                },
+                lsn: Members::Known {
+                    used: lsn,
+                    limit: LSN_END_MAX,
                 },
             };
         }
