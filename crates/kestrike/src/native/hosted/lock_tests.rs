@@ -2,8 +2,9 @@
 //!
 //! Every case bounds its waits: a deadline far above the case's own run time stands where a wake must come first, so a lost wake fails the case's time bound and does not hang it.
 //!
-//! Four further timers stand in for the production one where it cannot show a clause. Under a clock the case moves by hand, whose wait returns at a signal alone, three waiters parked on one ticket are woken by the take, the turn, the publication and the stop that ends their request, so a wake that the production timer's own deadline would hide is seen; under it the lock's probe reads where a publication makes its wakes, one for each written entry with a parked caller and each behind the release of the guard its section took. Under the same wait over a clock that moves at each read, the waiters of several entries of one publication each read their own terminal, all stamped by one read. Under a wait that returns at once, with neither a signal nor its deadline, a wait reads its request pending and waits again. Under a clock whose read asks for the table's lock from another thread, each call reads its time on its own side of the lock.
+//! Six further timers stand in for the production one where it cannot show a clause. Under the production clock over a wait that fails its case, a wait on a ticket that names no request and an idle whose time is not ahead of the clock return without a park. Under a clock the case moves by hand, whose wait returns at a signal alone, three waiters parked on one ticket are woken by the take, the turn, the publication and the stop that ends their request, so a wake that the production timer's own deadline would hide is seen; under it the lock's probe reads where a publication makes its wakes, one for each written entry with a parked caller and each behind the release of the guard its section took. Under the same wait over a clock that moves at each read, the waiters of several entries of one publication each read their own terminal, all with one `end_us`. Under a wait that returns at once, with neither a signal nor its deadline, a wait reads its request pending and waits again, to the same deadline. Under a wait that returns so once on each thread and at a signal alone from then on, the waiters are counted parked a second time and their request's publication wakes them there. Under a clock whose read asks for the table's lock from another thread, each call reads its time on its own side of the lock.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak, mpsc};
 use std::thread::{self, JoinHandle};
@@ -918,7 +919,7 @@ fn parked_waiters(lock: &Arc<Shared<Signalled>>, hand: &Hand, ticket: Ticket) ->
     parked_readers(lock, hand, ticket, |done| done.terminal().outcome)
 }
 
-/// Starts [`WAITERS`] waiters of `ticket`, under a timer whose waits `hand` counts, and returns once each is parked on its entry's condition. Each wait began under the table's lock, and the lock this call takes last is free only once the last of them released it into its wait. A waiter returns its terminal and sends what `own` read of it.
+/// Starts [`WAITERS`] waiters of `ticket`, under a timer whose waits `hand` counts, and returns once each is parked on its entry's condition: the hand counts that many waits begun, and the entry's own count of parked callers, read under the table's lock, holds them all. A wait that a waiter of another entry began again counts for the hand alone, so it stands for no waiter of this ticket. Each wait began under the table's lock, and the read this call makes last holds the lock only once the last of them released it into its wait. A waiter returns its terminal and sends what `own` read of it.
 fn parked_readers<T: Timer, R: Send + 'static>(
     lock: &Arc<Shared<T>>,
     hand: &Hand,
@@ -945,11 +946,12 @@ fn parked_readers<T: Timer, R: Send + 'static>(
         })
         .collect();
     let clock = Instant::now();
-    while hand.parked.load(Ordering::SeqCst) < began + WAITERS {
+    while hand.parked.load(Ordering::SeqCst) < began + WAITERS
+        || lock.sleepers(ticket.entry).1 < WAITERS as u32
+    {
         assert!(clock.elapsed() < PROMPT, "each waiter reaches its wait");
         thread::yield_now();
     }
-    let _ = lock.counters();
     (reads, waiters)
 }
 
@@ -1031,7 +1033,7 @@ fn completions(work: Vec<Work>, now_us: u64) -> Vec<(Started, Terminal)> {
         .collect()
 }
 
-/// No wake of a publication is made inside its section, and each entry it wrote a terminal to while a caller was parked there is woken once. Six requests are driven, and three waiters are parked on each of the first, the third and the sixth. One call then reports, in this order: the first's terminal; the sixth's under a key that names no request, which the table refuses; the second's and the fourth's terminals, which nobody waits for; the fifth's, whose caller cancelled it, a late result the table drops; the third's terminal; a retirement no entry owes, refused as well; and the second's retirement. The probe reads the release of the section's guard and behind it two wakes, of the first and of the third entry: none for a written entry with nobody parked, and none for the refused terminal, whose entry has parked callers. Nobody is parked on the dropped result's entry in this case. Both refused reports come back in order, the terminal under the key and with the mark it was reported with, the call allocates nothing, the waiters of the first and the third return, and the sixth's stay parked until its cancel. Each refused report takes the place of the first note standing, once with one note and once with two: a call that moved one note where two stood loses the third's note and wakes the fourth's entry in its place. A publication that woke inside its section is read as a wake ahead of the release, and one whose guard was dropped another way than by the lock's one release as wakes with no release.
+/// No wake of a publication is made inside its section, and each entry it wrote a terminal to while a caller was parked there is woken once. Six requests are driven, and three waiters are parked on each of the first, the third and the sixth. One call then reports, in this order: the first's terminal; the sixth's under a key that names no request, which the table refuses; the second's and the fourth's terminals, which nobody waits for; the fifth's, whose caller cancelled it, a late result the table drops; the third's admission and then its terminal; a retirement no entry owes, refused as well; and the first's retirement. The probe reads the release of the section's guard and behind it two wakes, of the first and of the third entry: none for a written entry with nobody parked, none for the refused terminal, whose entry has parked callers, and no second one for the third's admission or for the first's accepted retirement, whose entries have parked callers too. Nobody is parked on the dropped result's entry in this case. Both refused reports come back in order, the terminal under the key and with the mark it was reported with, the call allocates nothing, the waiters of the first and the third return, and the sixth's stay parked until its cancel. Each refused report takes the place of the first note standing, once with one note and once with two: a call that moved one note where two stood loses the third's note and wakes the fourth's entry in its place. A publication that woke inside its section is read as a wake ahead of the release, and one whose guard was dropped another way than by the lock's one release as wakes with no release.
 #[test]
 fn a_publication_wakes_each_parked_entry_it_wrote_once_behind_the_release_of_its_lock() {
     let hand = Arc::new(Hand::default());
@@ -1050,15 +1052,20 @@ fn a_publication_wakes_each_parked_entry_it_wrote_once_behind_the_release_of_its
         generation: sixth.0.generation + 1,
         ..sixth.0
     };
-    let retiring = second.0;
+    let retiring = first.0;
+    let admitted = Report::Admitted {
+        started: third.0,
+        admitted_us: now_us,
+    };
     let ended = |(started, terminal)| Report::Ended { started, terminal };
-    let mut reports = Vec::with_capacity(8);
+    let mut reports = Vec::with_capacity(9);
     reports.extend([
         ended(first),
         ended((stale, sixth.1)),
         ended(second),
         ended(fourth),
         ended(fifth),
+        admitted,
         ended(third),
         Report::Retired { started: stale },
         Report::Retired { started: retiring },
@@ -1131,7 +1138,7 @@ fn the_wake_probe_notes_a_release_between_the_wakes_around_it() {
     assert!(probe::noted().is_empty(), "a read disarms the thread");
 }
 
-/// [`Signalled`] over a clock that moves one microsecond at each read: two reads never give one time, so the terminals of a call that read its clock more than once would differ in their `end_us`.
+/// [`Signalled`] over a clock that moves one microsecond at each read: two reads never give one time, so the terminals of a call that stamped each with a read of its own would differ in their `end_us`.
 struct Ticking(Signalled);
 
 impl Timer for Ticking {
@@ -1187,7 +1194,10 @@ fn the_waiters_of_several_entries_of_one_publication_each_read_their_own_termina
     }
 }
 
-/// A clock its case reads through [`Hand`], over a wait that never blocks: the first returns at once with the clock unmoved, with neither a signal nor its deadline, and each later one moves the clock to its deadline. A seventeenth read of the clock, or a seventeenth wait, fails the case: a call that makes so many has reached no deadline.
+/// How far past the deadline the clock of [`Unsignalled`] stands when a wait behind its first returns.
+const OVERSLEPT_US: u64 = 3;
+
+/// A clock its case reads through [`Hand`], over a wait that never blocks and holds the table throughout. Each wait is asked to `DUE_US`, the deadline of the case's request: the first returns with the clock one microsecond short of it, with neither a signal nor its deadline, and each later one with the clock [`OVERSLEPT_US`] past it. A seventeenth read of the clock, or a seventeenth wait, fails the case: a call that makes so many has reached no deadline.
 struct Unsignalled {
     hand: Arc<Hand>,
     reads: AtomicUsize,
@@ -1208,14 +1218,17 @@ impl Timer for Unsignalled {
     ) -> MutexGuard<'a, Table> {
         let parks = self.hand.parked.fetch_add(1, Ordering::SeqCst);
         assert!(parks < 16, "a wait parks and reaches no deadline");
-        if parks > 0 {
-            self.hand.now_us.store(until_us, Ordering::SeqCst);
-        }
+        assert_eq!(until_us, DUE_US, "each wait is asked to the deadline");
+        let now_us = match parks {
+            0 => DUE_US - 1,
+            _ => DUE_US + OVERSLEPT_US,
+        };
+        self.hand.now_us.store(now_us, Ordering::SeqCst);
         table
     }
 }
 
-/// A waiter woken with its condition unchanged waits again. A publication signals an entry behind the release of its lock, so its wake can reach a waiter of that entry's next request, which has no terminal; the timer's wait may return so in any case. One wait on a queued get, whose timer first returns with neither a signal nor the deadline, reads its request pending, parks a second time, and returns the expiry stamped at the deadline, and behind it the entry counts no parked caller. A wait that took its first return for its deadline would park once.
+/// A waiter woken with its condition unchanged waits again. A publication signals an entry behind the release of its lock, so its wake can reach a waiter of that entry's next request, which has no terminal; the timer's wait may return so in any case. One wait on a queued get, whose timer first returns short of the deadline with no signal, reads its request pending, parks a second time, to the same deadline, and returns the expiry stamped at its clock read behind that deadline, and behind it the entry counts no parked caller. A wait that took its first return for its deadline would park once, and one that began its interval again would ask for a later time.
 #[test]
 fn a_wait_woken_with_its_condition_unchanged_waits_again() {
     let hand = Arc::new(Hand::default());
@@ -1236,14 +1249,70 @@ fn a_wait_woken_with_its_condition_unchanged_waits_again() {
             expired.terminal().decided_us,
             expired.end_us()
         ),
-        (Outcome::Expired, DUE_US, DUE_US),
-        "the expiry at the deadline"
+        (
+            Outcome::Expired,
+            DUE_US + OVERSLEPT_US,
+            DUE_US + OVERSLEPT_US
+        ),
+        "the expiry at the clock read behind the deadline"
     );
     assert_eq!(
         lock.sleepers(tickets[0].entry),
         (false, 0),
         "each park left the entry's count"
     );
+}
+
+/// [`Signalled`] behind one return with neither a signal nor a deadline on each thread: a thread's first wait returns at once, the table held throughout, and each later one blocks until a signal. Each is counted where it begins.
+struct OnceUnsignalled(Signalled);
+
+impl Timer for OnceUnsignalled {
+    fn now_us(&self) -> u64 {
+        self.0.now_us()
+    }
+
+    fn wait<'a>(
+        &self,
+        table: MutexGuard<'a, Table>,
+        wake: &Condvar,
+        until_us: u64,
+    ) -> MutexGuard<'a, Table> {
+        thread_local! {
+            /// Whether the calling thread's first wait has returned.
+            static RETURNED: Cell<bool> = const { Cell::new(false) };
+        }
+        if RETURNED.replace(true) {
+            return self.0.wait(table, wake, until_us);
+        }
+        (self.0).0.parked.fetch_add(1, Ordering::SeqCst);
+        table
+    }
+}
+
+/// A waiter that waits again behind a return with its condition unchanged is counted parked again, and its request's publication wakes it there. Three waiters of one driven request each return once from their wait with neither a signal nor the deadline, read the request pending and park a second time, under a wait that then returns at a signal alone. The lock counts all three on the entry in that second park, and one publication of the request's terminal wakes them inside the case's time bound: one reads the terminal and the others `Gone`. A wait whose second park left the entry's count would leave the entry read as short of its three waiters, and a publication that read nobody parked there would signal nobody.
+#[test]
+fn a_waiter_parked_again_behind_an_unchanged_condition_is_counted_and_woken_by_its_publication() {
+    let hand = Arc::new(Hand::default());
+    let timer = OnceUnsignalled(Signalled(Arc::clone(&hand)));
+    let (lock, tickets) = queued_gets(1, timer, DUE_US);
+    let mut work = Vec::new();
+    let (now_us, _) = lock.drain(&mut work);
+    let parked = parked_readers(&lock, &hand, tickets[0], |done| done.terminal().outcome);
+    assert!(
+        hand.parked.load(Ordering::SeqCst) >= 2 * WAITERS,
+        "each waiter began a second wait"
+    );
+    assert_eq!(
+        lock.sleepers(tickets[0].entry),
+        (false, WAITERS as u32),
+        "each is counted in its second park"
+    );
+    let mut reports: Vec<_> = (completions(work, now_us).into_iter())
+        .map(|(started, terminal)| Report::Ended { started, terminal })
+        .collect();
+    assert_eq!(lock.publish(&mut reports), 0, "the table took the terminal");
+    let read = woken(parked, "the publication woke each waiter parked again");
+    assert_eq!(read, (WAITERS - 1, vec![Outcome::Complete]));
 }
 
 /// NO LOST WAKE for the stop: with three waiters parked on a queued request and no deadline that comes by itself, the stop wakes them; one reads `Stopped` and the others `Gone`.
