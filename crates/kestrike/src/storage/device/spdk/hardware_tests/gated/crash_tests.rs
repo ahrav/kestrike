@@ -1425,6 +1425,148 @@ fn a_fill_of_a_tenure_that_stopped_clean_stays_owed_behind_a_later_interruption(
     );
 }
 
+/// The carried judgment takes its debt from the list of the cycle's accepted opens and its interruptions from
+/// reads of the open records behind that list, and holds each open of those reads to the accepted one of its
+/// ordinal. Start 1 fills and stops clean, start 2 is killed with no row, the reuse of start 3 records a miss
+/// of a key that start 1 filled, and start 3 stops clean. The `check` of start 4 judges that miss: the fill of
+/// a clean tenure stays owed behind the kill of start 2, so the cycle fails. Each arm runs a hook between the
+/// list of the accepted opens and the reads behind it. With the three open records published again as they
+/// stood, the judgment is as it is with no hook. Another session in the open of the recording start at the
+/// judgment's read of it, in the open of the interrupted start at the read of the interruptions, and in the
+/// open of the clean start, which that read takes for no interrupted start, each leave the judged history
+/// unknown, and the check gives no result. The first two stand as accepted again behind the read that took
+/// them, so the list of the accepted opens reads the same behind the interruptions as ahead of them.
+#[test]
+fn a_carried_miss_is_no_result_where_an_open_reads_another_session_behind_the_list_of_the_accepted_opens()
+ {
+    use super::instants::LISTED;
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+        fill(exercise, &given)
+    });
+    assert_eq!(
+        (first.open, &first.stopped, sent),
+        (Opened::Cold, &Stopped::Clean, (0, String::new())),
+        "the fill of start 1, which stops clean: {first:?}"
+    );
+    cycle.ended(1);
+    let (key, _) = filled(&cycle.ledger())[0];
+    let second = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &second);
+    let (second, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |kill| {
+        kill.store(true, Ordering::Release);
+    });
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    let third = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &third);
+    let (third, reused, _) = tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| {
+        let missing = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            Ok(Changing {
+                call,
+                miss: Some(key),
+                other: None,
+                sent: None,
+            })
+        };
+        reusing(exercise, own_euid(), missing, &mut clock_us)
+    });
+    assert_eq!(
+        (reused, third.open, &third.stopped),
+        (0, Opened::Warm, &Stopped::Clean),
+        "{third:?}"
+    );
+    cycle.ended(3);
+    let fourth = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fourth);
+    let (fourth, checked, _) = tenure(&cycle, (&mut rig, &mut doubled), (4, &given), |_| {
+        // One check whose first reader of the open records behind the list of the accepted opens publishes the
+        // opens of starts 1 to 3 again: as they stood, but for `changed`, which reads another session of a
+        // later generation. The reader of that kind that runs as the `until`th publishes that open as it stood
+        // again, where one does. The three records stand as they stood behind the check.
+        let behind = |(changed, until): (Option<u64>, usize)| {
+            let stood = [1, 2, 3].map(|ordinal| {
+                let name = record_name("open", ordinal);
+                let text = state::read(dir, &name).unwrap().expect("the open record");
+                (ordinal, name, text)
+            });
+            let (held, opens, mut fired) = (dir.to_path_buf(), stood.clone(), 0);
+            let hook = move |_: &str| {
+                fired += 1;
+                if fired != 1 && fired != until {
+                    return;
+                }
+                for (ordinal, name, text) in &opens {
+                    let mut open: Value = serde_json::from_str(text.trim_end()).unwrap();
+                    let session = open["session"].as_u64().expect("an accepted open") + (1 << 40);
+                    (open["session"], open["generation"]) =
+                        (session.into(), (session >> 32).into());
+                    let other = format!("{open}\n");
+                    let text = if changed == Some(*ordinal) && fired == 1 {
+                        &other
+                    } else {
+                        text
+                    };
+                    state::publish(&held, name, text.as_bytes()).unwrap();
+                }
+            };
+            LISTED.with(|listed| *listed.borrow_mut() = Some(Box::new(hook)));
+            let checked = check_with(exercise, None, 4);
+            LISTED.with(|listed| listed.borrow_mut().take());
+            for (_, name, text) in &stood {
+                state::publish(dir, name, text.as_bytes()).unwrap();
+            }
+            checked
+        };
+        [(None, 0), (Some(3), 2), (Some(2), 3), (Some(1), 0)].map(behind)
+    });
+    assert_eq!(fourth.open, Opened::Warm, "{fourth:?}");
+    let [unchanged, recording, interrupted, clean] = checked;
+    let (exit, result, report) = unchanged;
+    assert_eq!(
+        (exit, &result["reason_code"], &report["missed_carried"]),
+        (0, &json!("check:missed-fill"), &json!(1)),
+        "each open published again as it stood: the miss of a fill that the clean start 1 owes fails the \
+         cycle, as with no hook: {report}"
+    );
+    let rows = [
+        (
+            recording,
+            "the open record of start 3",
+            "the recording start at the judgment's read of it",
+        ),
+        (
+            interrupted,
+            "the open record of start 2",
+            "the interrupted start at the read of the interruptions",
+        ),
+        (
+            clean,
+            "the accepted opens of the cycle read another list",
+            "the clean start, whose open the interruptions' read takes for no interrupted start",
+        ),
+    ];
+    for ((exit, result, report), why, row) in rows {
+        let told = report["no_result"].as_str().unwrap_or_default();
+        assert_eq!(
+            (
+                exit,
+                &result,
+                result_of(&report),
+                told.contains("cell-reuse.3") && told.contains(why)
+            ),
+            (1, &Value::Null, &Value::Null, true),
+            "another session in the open of {row}, behind the list of the accepted opens: the judged \
+             history is unknown, and the check publishes no judgment: {report}"
+        );
+    }
+}
+
 /// Another directory at a state directory's name, with the state directory beside it. Its drop removes the other
 /// directory and puts the state directory back at its name.
 struct Swapped {

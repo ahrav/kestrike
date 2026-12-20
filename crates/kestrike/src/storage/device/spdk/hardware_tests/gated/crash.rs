@@ -2068,6 +2068,11 @@ impl Held<'_> {
 ///
 /// `unserved` returns the refusal of the ledger's open, of the recovery's open record, which is an error where
 /// it left its name, of a record of an interrupted start, and the error of [`in_flight`]. It returns an error
+/// where an open record that it reads is another open than the accepted one of its ordinal in `opens`: the
+/// recovery's own, an interrupted start's, by its session, and any accepted open of the list as it reads
+/// again behind the interruptions. The debt of each start is taken from `opens` and the interruptions from
+/// those reads, so the two then name no one history, and the check takes the way out of a history it cannot
+/// tell: no result. It returns an error
 /// where the list of that recovery's interruptions is empty, though its reuse record was admitted against an
 /// interrupted start, which a record that changed between the two reads alone gives, the refusal of
 /// [`admitted`] where the latest of them admits `reused` no more, and the rule that
@@ -2095,7 +2100,37 @@ fn unserved(
             record_name("open", recovery)
         ));
     };
+    // The debt is taken from `opens`, and the interruptions from the reads of the open records below. Each
+    // open that those reads take is held to the accepted open of its ordinal, and the list is read again
+    // behind them, so the debt and the interruptions come from one open of each ordinal.
+    let listed = |ordinal: u64| {
+        let open = opens.iter().find(|(open, _)| *open == ordinal);
+        open.map(|&(_, session)| session)
+    };
+    let moved = |ordinal: u64| {
+        format!(
+            "the open record of start {ordinal} reads another open than the accepted one that the list of \
+             the cycle's opens took, so the history that the reuse of start {recovery} stood behind is \
+             unknown"
+        )
+    };
+    let own = matches!(opening.open, Opened::Warm | Opened::Cold);
+    if listed(recovery) != opening.session.filter(|_| own) {
+        return Err(moved(recovery));
+    }
     let interrupted = Interrupted::all(dir, base, (recovery, &opening))?;
+    let other = |start: &&Interrupted| listed(start.ordinal) != start.session;
+    if let Some(start) = interrupted.iter().find(other) {
+        return Err(moved(start.ordinal));
+    }
+    let bound = opens.last().map_or(recovery, |&(ordinal, _)| ordinal);
+    if accepted_opens(dir, base, bound)? != opens {
+        return Err(format!(
+            "the accepted opens of the cycle read another list behind the read of the interruptions of \
+             start {recovery} than ahead of it, so the history that the reuse of start {recovery} stood \
+             behind is unknown"
+        ));
+    }
     interrupted
         .iter()
         .try_for_each(|start| start.halved(keys))?;
