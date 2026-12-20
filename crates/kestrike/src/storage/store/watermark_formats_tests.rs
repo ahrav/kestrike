@@ -746,11 +746,12 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
 
 /// Each refusal the reload makes of a format 2 file it makes of a format 3 file, ahead of its record: the file's
 /// mode and kind, a link at the path, its size, its decode, a second name, and a path that names the file no
-/// longer behind the read. Each leaves the file's bytes under the name that holds them and stages nothing. A file
-/// another writer renames over the path is judged by where the rename falls: ahead of the record's own rename it
-/// is replaced, as by any record, and the reload returns the marks; behind the writer's look at the name it
-/// refuses the reload `NotFound`, since a later load of the path reads that file. The control reloads and leaves
-/// the format 2 file.
+/// longer behind the read. Each leaves the file's bytes under the name that holds them and stages nothing. A path
+/// that stops naming the file the reload read while the record stages its file refuses the reload `NotFound`
+/// ahead of the record's rename: a file renamed aside stays under its new name with nothing put at the path, and
+/// a file another writer renamed over the path stays in place. A file renamed over the path behind the writer's
+/// look at the name it renamed onto refuses the reload `NotFound` as well, since a later load of the path reads
+/// that file. The control reloads and leaves the format 2 file.
 #[test]
 fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
     use std::os::unix::ffi::OsStrExt;
@@ -781,6 +782,7 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
         ("decode", &torn[..]),
         ("second name", V3),
         ("renamed aside", V3),
+        ("aside ahead", V3),
         ("replaced ahead", V3),
         ("renamed over", V3),
         ("control", V3),
@@ -809,18 +811,22 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
                 let (from, to) = (path.clone(), aside.clone());
                 DECODED.set(Some(Box::new(move || std::fs::rename(&from, &to).unwrap())));
             }
-            "replaced ahead" | "renamed over" => {
-                FileLog::new(other.clone())
-                    .unwrap()
-                    .record(&theirs)
-                    .unwrap();
-                // The record's create stands ahead of its rename, and its directory open behind its look at
-                // the name it renamed onto.
-                let at = match case {
-                    "replaced ahead" => RecordStep::Create,
-                    _ => RecordStep::DirectoryOpen,
+            "aside ahead" | "replaced ahead" | "renamed over" => {
+                // The rename each case makes and the record's step it makes it at. The record's create stands
+                // ahead of its look at the name it renames onto, and its directory open behind its look at the
+                // name it renamed onto.
+                let (from, to, at) = match case {
+                    "aside ahead" => (&path, &aside, RecordStep::Create),
+                    "replaced ahead" => (&other, &path, RecordStep::Create),
+                    _ => (&other, &path, RecordStep::DirectoryOpen),
                 };
-                let (from, to, mut done) = (other.clone(), path.clone(), false);
+                if from == &other {
+                    FileLog::new(other.clone())
+                        .unwrap()
+                        .record(&theirs)
+                        .unwrap();
+                }
+                let (from, to, mut done) = (from.clone(), to.clone(), false);
                 SCRIPT.set(Some(Script {
                     outcomes: Vec::new(),
                     reached: Vec::new(),
@@ -878,7 +884,8 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
             ("decode", refused(InvalidData), true, false, "as written"),
             ("second name", linked, true, false, "as written"),
             ("renamed aside", refused(NotFound), true, false, "nothing"),
-            ("replaced ahead", Ok(true), false, false, "format 2"),
+            ("aside ahead", refused(NotFound), true, false, "nothing"),
+            ("replaced ahead", refused(NotFound), false, false, "theirs"),
             ("renamed over", refused(NotFound), false, false, "theirs"),
             ("control", Ok(true), false, false, "format 2"),
         ],

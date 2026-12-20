@@ -676,7 +676,8 @@ fn observation(entry: Entry, bytes: &[u8]) -> Result<Option<Seen>, CodecError> {
 /// writes the bytes it read back where they lie, syncs them and the directory, refuses when the path then names
 /// another file, and keeps that handle for in-place raises. Over a file of the other format it reads, behind the
 /// same refusals, it replaces the file whole with the marks in the format this build writes, in a table of the
-/// source's slot count, through the atomic writer, refuses when the path then names another file than the one it
+/// source's slot count, through the atomic writer, which renames only where the path still names the file the
+/// reload read; it refuses when the path then names another file than the one it
 /// wrote, and keeps the writer's handle. [`WatermarkLog::raise`] rewrites the raised marks' slots in that file and syncs its data once, and
 /// at most one new mark takes the next free slot, so a crash during the raise leaves each slot's previous or new
 /// bytes and the marks still fill a prefix of the slots. A raise replaces the file whole when it brings two or more
@@ -791,7 +792,7 @@ impl WatermarkLog for FileLog {
     /// refuse, before it replaces the file.
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
         self.table = None;
-        self.table = Some(written(&self.path, mark, mark.doubled())?);
+        self.table = Some(written(&self.path, mark, mark.doubled(), None)?);
         Ok(())
     }
 
@@ -821,8 +822,10 @@ impl WatermarkLog for FileLog {
     /// in format 2, in a table of the source's slot count: a crash leaves the format 3 file or the format 2 file,
     /// each whole, and both load the same marks. It returns the record's error, with the format 3 file or the new
     /// one in place, and `NotFound` when the path names another file than the one it wrote once the directory is
-    /// synced. The record replaces whatever file the path names at its rename, as every record does: a file another
-    /// writer renames over the path between the reload's checks and that rename is replaced.
+    /// synced. Its record makes its rename only where the path still names the file the reload read, looked at
+    /// behind the new file's sync: a path that names another file by then, or none, returns `NotFound` with that
+    /// file as it stands and nothing staged. That look and the rename are two calls, so a file another writer
+    /// renames over the path between them is replaced, as by any record.
     fn reload(&mut self) -> io::Result<Watermark> {
         self.table = None;
         let owner = std::fs::metadata("/proc/self")?.uid();
@@ -855,7 +858,7 @@ impl WatermarkLog for FileLog {
                     capacity,
                 }
             }
-            false => written(&self.path, &mark, capacity)?,
+            false => written(&self.path, &mark, capacity, Some(&file))?,
         };
         if !names(&self.path, &table.file)? {
             return Err(io::ErrorKind::NotFound.into());
@@ -866,17 +869,25 @@ impl WatermarkLog for FileLog {
 }
 
 /// Replaces the file at `path` whole with `mark` in a table of `slots` slots, as [`Watermark::encoded`] lays it
-/// out, through the crate's atomic writer, and returns the written file with the slot of each mark.
+/// out, through the crate's atomic writer, and returns the written file with the slot of each mark. With `read`,
+/// the file a converting reload read at `path`, the writer makes its rename only where the path's name still
+/// links that file behind the new file's sync; a record passes none and replaces whatever file the path names,
+/// since the marks it writes are the client's own.
 ///
 /// # Errors
 ///
-/// `InvalidInput`, before any write, for a table of more than `MAX_SLOTS` slots, which a load would refuse; the
-/// writer's error otherwise.
-fn written(path: &Path, mark: &Watermark, slots: usize) -> io::Result<Table> {
+/// `InvalidInput`, before any write, for a table of more than `MAX_SLOTS` slots, which a load would refuse;
+/// with `read`, `NotFound`, with no rename made and nothing staged, where the path names another file than
+/// `read` or none; the writer's error otherwise.
+fn written(path: &Path, mark: &Watermark, slots: usize, read: Option<&File>) -> io::Result<Table> {
     if slots > MAX_SLOTS {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let file = crate::bind::Mappings::write_kept(path, &mark.encoded(slots))?;
+    let bytes = mark.encoded(slots);
+    let file = match read {
+        Some(read) => crate::bind::Mappings::write_kept_over(path, &bytes, read)?,
+        None => crate::bind::Mappings::write_kept(path, &bytes)?,
+    };
     let indices = mark
         .marks
         .keys()

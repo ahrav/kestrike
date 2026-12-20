@@ -131,7 +131,8 @@ pub enum MappingsError {
     Boot,
 }
 
-/// The cause a record write carries when the entry it checked is another file than the one it wrote. The write
+/// The cause a record write carries when the entry it checked is another file than the one it wrote, or than the
+/// one its caller read. The write
 /// reports it as the payload of its `io::Error`, so a caller tells these refusals from every other error of the
 /// same kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +145,10 @@ pub(crate) enum Unconfirmed {
     /// may have taken the record's name after the rename. The write reports this cause in an error of kind
     /// `Other`.
     Installed,
+    /// Ahead of the rename the record's name linked another file than the one the caller read there, or none.
+    /// The write made no rename and removed its staging file: the entry at the record's name stands as it
+    /// stood. Only [`Mappings::write_kept_over`] returns it, in an error of kind `NotFound`.
+    Displaced,
 }
 
 impl Unconfirmed {
@@ -157,6 +162,7 @@ impl Unconfirmed {
         let kind = match self {
             Self::Staging => io::ErrorKind::InvalidData,
             Self::Installed => io::ErrorKind::Other,
+            Self::Displaced => io::ErrorKind::NotFound,
         };
         io::Error::new(kind, self)
     }
@@ -167,6 +173,7 @@ impl std::fmt::Display for Unconfirmed {
         f.write_str(match self {
             Self::Staging => "the staging name links another file than the one written",
             Self::Installed => "the record's name links another file than the one written",
+            Self::Displaced => "the record's name links another file than the one read, or none",
         })
     }
 }
@@ -559,10 +566,33 @@ impl Mappings {
     /// the rename. After the rename succeeds, `write_kept` checks the record's name once. A confirmation error
     /// takes precedence even if the subsequent directory sync also fails.
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
+        Self::kept(path, bytes, None)
+    }
+
+    /// Replaces the file at `path` with `bytes` as [`write_kept`](Self::write_kept) does, for a caller that
+    /// replaces the file it read at `path`: the write makes its rename only where the record's name, in the
+    /// directory the write holds, links `read`. A caller whose bytes are a conversion of what it read takes this
+    /// write, so a file that another writer put at `path` behind the read is left in place.
+    ///
+    /// The look at the record's name and the rename are two calls: an entry that takes the name between them is
+    /// replaced, as [`write_kept`](Self::write_kept) replaces it.
+    ///
+    /// # Errors
+    ///
+    /// Beside the errors of [`write_kept`](Self::write_kept), an error of kind `NotFound` that carries
+    /// [`Unconfirmed::Displaced`] where, behind the staging file's sync, the record's name links another file
+    /// than `read` or links none. The write then makes no rename and unlinks its staging file.
+    pub(crate) fn write_kept_over(path: &Path, bytes: &[u8], read: &File) -> io::Result<File> {
+        Self::kept(path, bytes, Some(read))
+    }
+
+    /// The write of [`write_kept`](Self::write_kept), and with `read` that of
+    /// [`write_kept_over`](Self::write_kept_over).
+    fn kept(path: &Path, bytes: &[u8], read: Option<&File>) -> io::Result<File> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
         let directory = HeldDirectory::open(parent)?;
-        let file = Self::installed_in(&directory, name, bytes)?;
+        let file = Self::installed_in(&directory, name, bytes, read)?;
         let installed = directory.links(name, &file);
         let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
             directory.readable()
@@ -579,7 +609,7 @@ impl Mappings {
         name: &OsStr,
         bytes: &[u8],
     ) -> io::Result<()> {
-        let file = Self::installed_in(directory, name, bytes)?;
+        let file = Self::installed_in(directory, name, bytes, None)?;
         let installed = directory.links(name, &file);
         Self::confirmed(installed, Self::sync_in(directory))
     }
@@ -591,11 +621,20 @@ impl Mappings {
     /// The staging file's mode is set on its descriptor ahead of the write, so the installed record reads mode
     /// `0o600` whatever the process's umask took from the mode its create asked for.
     ///
+    /// With `read`, the file the caller read at `name`, the rename runs only where `name` links that file behind
+    /// the staging file's sync. That look and the rename are two calls as well.
+    ///
     /// # Errors
     ///
     /// `installed_in` returns `InvalidInput` ahead of its first step for a `name` that [`HeldDirectory::admits`] or
-    /// [`check_record_name`] refuses.
-    fn installed_in(directory: &HeldDirectory, name: &OsStr, bytes: &[u8]) -> io::Result<File> {
+    /// [`check_record_name`] refuses. With `read`, it returns an error that carries [`Unconfirmed::Displaced`]
+    /// where `name` links another file than `read` or none, with no rename made and its staging file unlinked.
+    fn installed_in(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+        read: Option<&File>,
+    ) -> io::Result<File> {
         HeldDirectory::admits(name)?;
         check_record_name(name)?;
         let mut staging = name.to_owned();
@@ -611,8 +650,18 @@ impl Mappings {
             .and_then(|()| StepWriter(&file).write_all(bytes))
             .and_then(|()| step(RecordStep::FileSync, || file.sync_all()))
             .and_then(|()| match directory.links(&staging, &file)? {
-                true => step(RecordStep::Rename, || directory.rename(&staging, name)),
+                true => Ok(()),
                 false => Err(Unconfirmed::Staging.error()),
+            })
+            .and_then(|()| match read.map(|read| directory.links(name, read)) {
+                None | Some(Ok(true)) => {
+                    step(RecordStep::Rename, || directory.rename(&staging, name))
+                }
+                Some(Ok(false)) => Err(Unconfirmed::Displaced.error()),
+                Some(Err(absent)) if absent.kind() == io::ErrorKind::NotFound => {
+                    Err(Unconfirmed::Displaced.error())
+                }
+                Some(Err(error)) => Err(error),
             });
         if let Err(error) = renamed {
             if directory.links(&staging, &file).is_ok_and(|own| own) {
