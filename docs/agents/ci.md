@@ -421,7 +421,7 @@ Pull requests and pushes to `main` run, in dependency order:
    there. The watchdog holds 1.84 times the suite's 3,990 seconds, where
    it held 140 minutes and twice them: the workflow's step holds 303
    minutes, its file changes by the chaos contract's route alone, the
-   lab steps behind `lab-test` take 6 of those minutes, the step
+   lab steps behind `lab-doc` take 6 of those minutes, the step
    `measure` 1, and the step
    `build-cell` and the build steps at 1.8 times their builds take 13
    more. The watchdog has every minute the listings, `clippy` and the
