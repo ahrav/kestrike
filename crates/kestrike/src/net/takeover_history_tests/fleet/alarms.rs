@@ -416,22 +416,32 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "shard-silent",
             "volume-lost",
         ],
-        Replace(cell) if cell.boundary == Boundary::Flip && cell.ending != Ending::Lost => {
-            &["hold-device", "volume-lost", "volume-unnamed"]
-        }
-        Replace(cell)
-            if cell.ending != Ending::Lost
-                && matches!(
-                    cell.boundary,
-                    Boundary::Replacement
-                        | Boundary::CreateCreated
-                        | Boundary::RecordAttach
-                        | Boundary::AddSpare
-                ) =>
-        {
-            &["hold-device", "volume-lost"]
-        }
-        Replace(_) => &["hold-device", "shard-silent", "volume-lost"],
+        Replace(cell) => match (cell.boundary, cell.ending) {
+            (Boundary::Flip, Ending::Acknowledged | Ending::Committed) => {
+                &["hold-device", "volume-lost", "volume-unnamed"]
+            }
+            (
+                Boundary::Replacement
+                | Boundary::CreateCreated
+                | Boundary::RecordAttach
+                | Boundary::AddSpare,
+                Ending::Acknowledged | Ending::Committed,
+            ) => &["hold-device", "volume-lost"],
+            (
+                Boundary::CreateOpen | Boundary::CreateIssued,
+                Ending::Acknowledged | Ending::Committed,
+            )
+            | (
+                Boundary::Replacement
+                | Boundary::CreateOpen
+                | Boundary::CreateIssued
+                | Boundary::CreateCreated
+                | Boundary::RecordAttach
+                | Boundary::AddSpare
+                | Boundary::Flip,
+                Ending::Lost,
+            ) => &["hold-device", "shard-silent", "volume-lost"],
+        },
         Wave { .. } | WaveCase(WaveCase::Apart | WaveCase::Unenrolled | WaveCase::Retried) => {
             &["producer-missing", "shard-silent"]
         }
