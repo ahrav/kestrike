@@ -522,7 +522,8 @@ fn the_standby_target_witness_reads_the_exception_row_of_s5() {
 /// control fails the standby-target member by F5: its report with the refusal link of s5's logged blockers dropped
 /// fires its set and holds its outcome and witnesses, and `member` reads "a blocker was recorded with no typed
 /// refusal behind it". The scenarios' names and configuration identities are distinct. The last line counts the
-/// three kinds and the four `ALARM_SET` controls.
+/// three kinds and the four `ALARM_SET` controls. Each scenario of a volume loss is held to the ground of
+/// `shard-silent` beside its set ([`holds_shard_silent_to_its_ground`]).
 #[test]
 #[ignore = "every fleet scenario's alarm set on root 1; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
@@ -548,6 +549,9 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
                 let reached = member(&report);
                 assert_eq!(reached, Verdict::Pass, "{name}: {}", report.summary());
                 assert!(credited(&report), "{name}: {}", report.summary());
+                if loses_a_volume(config.scenario) {
+                    holds_shard_silent_to_its_ground(&name, &config, &report);
+                }
                 println!("fleet: scheduled alarms-{name} root {root}: pass");
                 passed.push(verdict.clone());
             }
@@ -933,22 +937,41 @@ fn holds_shard_silent_to_its_ground(name: &str, config: &Config, report: &Report
     assert!(credited(report), "{name}: {}", report.summary());
 }
 
-/// Each scenario of a volume loss states `shard-silent` exactly where the row has its ground on the scenario's
-/// scheduled root ([`holds_shard_silent_to_its_ground`]): the lone loss, the two correlated losses and the
-/// replacement crash cells.
+/// Whether the fast tier of the volume cases runs replacement cell `cell`: one ending of each boundary, the ending
+/// turning with the boundary's place in the table, and the committed and the lost ending of the two boundaries at
+/// the created volume.
+fn on_the_fast_tier(cell: super::volumes::ReplaceCell) -> bool {
+    use super::reconcile::Ending;
+    use super::volumes::Boundary;
+    let code = usize::from(cell.code());
+    let turning = code % 3 == (code / 3) % 3;
+    let created = matches!(
+        cell.boundary,
+        Boundary::CreateIssued | Boundary::CreateCreated
+    );
+    turning || (created && cell.ending != Ending::Acknowledged)
+}
+
+/// Each scenario of a volume loss that the fast tier runs states `shard-silent` exactly where the row has its
+/// ground on the scenario's scheduled root ([`holds_shard_silent_to_its_ground`]): the lone loss, the two
+/// correlated losses and the replacement crash cells of the fast tier. The scheduled case holds every loss
+/// scenario, the other replacement cells among them, to the same check.
 #[test]
 fn each_loss_scenario_states_shard_silent_exactly_where_a_silent_run_reaches_the_rows_window() {
     let losses = scenarios()
         .into_iter()
-        .filter(|(_, config)| loses_a_volume(config.scenario));
+        .filter(|(_, config)| match config.scenario {
+            Scenario::Replace(cell) => on_the_fast_tier(cell),
+            scenario => loses_a_volume(scenario),
+        });
     let mut ran = 0;
     for (name, config) in losses {
         let report = run_shared(&config).expect("a run that ends");
         holds_shard_silent_to_its_ground(&name, &config, &report);
         ran += 1;
     }
-    // The three losses of `small` and the 21 replacement cells.
-    assert_eq!(ran, 24);
+    // The three losses of `small` and the ten replacement cells of the fast tier.
+    assert_eq!(ran, 13);
 }
 
 /// The forged-report scenario fires its stated set, `report-forged`: H2's first report after the boot reaches the
