@@ -504,9 +504,9 @@ fn inode(path: &Path) -> u64 {
 
 /// A scratch directory of a case that writes files of a table's whole length: it is removed where the case ends,
 /// also by an assertion's failure.
-struct Scratch(std::path::PathBuf);
+struct Removed(std::path::PathBuf);
 
-impl Drop for Scratch {
+impl Drop for Removed {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
@@ -687,7 +687,7 @@ fn the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrow
 #[test]
 fn the_reload_of_the_largest_format_3_file_that_loads_keeps_every_mark_in_a_table_of_its_slots() {
     const MARKS: u32 = 524_288;
-    let scratch = Scratch(crate::scratch::own_dir(
+    let scratch = Removed(crate::scratch::own_dir(
         &std::env::temp_dir(),
         "watermark-largest",
         0o700,
@@ -814,7 +814,7 @@ fn a_table_of_one_slot_past_the_most_is_refused_in_either_format() {
             assert_eq!(decoded, Err(refusal), "format {version}, {slots} slots");
         }
     }
-    let scratch = Scratch(crate::scratch::own_dir(
+    let scratch = Removed(crate::scratch::own_dir(
         &std::env::temp_dir(),
         "watermark-over",
         0o700,
