@@ -860,7 +860,7 @@ decision; the later wording of the close clause does not move it. At the end of 
 admission closed under the gate, `reusable` in `crates/kestrike/src/storage/recovery/durable.rs` admitted a
 retired slot at any position exactly when it held no rights; on 2026-12-16 the base branch took the close
 clause that EXCLUSION-BEFORE-REUSE quotes from `crates/kestrike/src/storage/recovery/mod.rs` and later reached
-`399ab7e0`, `d0e27e47` and `a73f6c1373601927902bfb386286198f2488ef09`, the commit both records cite. Under the provisional
+`399ab7e0`, `d0e27e47` and `a73f6c1373601927902bfb386286198f2488ef09`, the commit this record cites. Under the provisional
 decision, the completed, undamaged handoff load is compared with the withdrawal membership less live-only
 bindings, versions excluded by fenced coverage, and permanently expired pairs. For expiry, the stored deadline
 must be at or below the earliest bound, reduced by one second to a floor of zero on a stepped scale.

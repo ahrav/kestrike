@@ -370,3 +370,30 @@ fn a_grant_that_leaves_no_write_is_the_tables_refusal_and_ends_through_the_prove
         },
     );
 }
+
+/// A grant that leaves room beside the reservation commands gives the writer a table as deep as the grant, and
+/// as many writes in flight as the grant holds beside those commands: six commands granted beside four of the
+/// reservation steps are a table six deep that keeps two writes in flight. The arena holds the reservation
+/// buffers the table reserves, and the table then stops clean.
+#[test]
+fn a_grant_beside_the_reservation_commands_is_the_count_of_writes_in_flight() {
+    in_child(
+        "a_grant_beside_the_reservation_commands_is_the_count_of_writes_in_flight",
+        || {
+            const BDF: &str = "0000:ab:10.0";
+            let arena = arena_on(TestPlatform::heap(4096), 16, 5);
+            let env = Environment::detached();
+            let mut registration = registration_tests::ready(&env, &arena);
+            let disk = scripted(BDF)(&mut registration).unwrap();
+            let held = (registration, disk);
+            let granted = tabled(held, &arena, (6, 4), Refused::Stops(WITHIN));
+            let (registration, table, in_flight) = match granted {
+                Ok(tabled) => tabled,
+                Err(reason) => panic!("a grant of six beside four commands is taken: {reason}"),
+            };
+            assert_eq!((table.report().depth, in_flight), (6, 2));
+            assert!(connect::stop_table(table, registration, WITHIN).is_ok());
+            assert!(!attached().contains(BDF));
+        },
+    );
+}

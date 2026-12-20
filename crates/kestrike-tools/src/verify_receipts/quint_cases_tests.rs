@@ -137,6 +137,33 @@ fn the_runner_lists_its_cases_once_and_gives_each_its_outcome() {
 const TEXTS: &str =
     r#""extra": "  val x = y\n", "inputs": {"a.qnt": "module a {}\n"}, "module": "m""#;
 
+/// The runner reads each replacement a case declares as its old text with its new one, in the
+/// case's order, and none for a case that declares none. A replacement's texts are kept as
+/// the listing holds them, a line feed and a quote among them.
+#[test]
+fn the_runner_reads_each_replacement_a_case_declares_in_the_case_s_order() {
+    let scratch = Scratch::new("quint-cases");
+    let cases = [
+        case("kept", "a", ""),
+        case("once", "a", r#""mutations": [["keep(x)", "drop(x)"]]"#),
+        case(
+            "twice",
+            "a",
+            r#""mutations": [["b\n", "a \"b\""], ["keep(x)", "drop(x)"]]"#,
+        ),
+    ];
+    let runner = listing(&scratch, &format!("[{}]", cases.join(", ")));
+    let read: Vec<_> = runner.cases().unwrap().iter().collect();
+    let pair = |old: &str, new: &str| (old.to_owned(), new.to_owned());
+    assert!(read[0].replacements.is_empty());
+    assert_eq!(read[1].replacements, [pair("keep(x)", "drop(x)")]);
+    assert_eq!(
+        read[2].replacements,
+        [pair("b\n", "a \"b\""), pair("keep(x)", "drop(x)")]
+    );
+    assert_eq!(starts(&scratch), [start("--fields")]);
+}
+
 /// The five cases of one family: two that pass, then one that expects a violation, one that
 /// applies a mutation and one that runs another command.
 fn family() -> String {
@@ -400,6 +427,26 @@ fn an_output_that_lists_no_cases_is_a_crash() {
         (
             &case("a", "a", r#""inputs": {"a.qnt": 7}"#),
             "a case's inputs hold a value that is no text",
+        ),
+        (
+            &case("a", "a", r#""mutations": [["old"]]"#),
+            "a case's mutations hold a value that is no pair of texts",
+        ),
+        (
+            &case("a", "a", r#""mutations": [["old", "new"], ["old", 7]]"#),
+            "a case's mutations hold a value that is no pair of texts",
+        ),
+        (
+            &case("a", "a", r#""mutations": ["old", "new"]"#),
+            "a case's mutations hold a value that is no pair of texts",
+        ),
+        (
+            &case("a", "a", r#""mutations": [["old", "new", "newer"]]"#),
+            "a case's mutations hold a value that is no pair of texts",
+        ),
+        (
+            &case("a", "a", r#""mutations": [[]]"#),
+            "a case's mutations hold a value that is no pair of texts",
         ),
     ];
     for (cases, reason) in rows {

@@ -7,7 +7,9 @@
 //! ...},"zero_unix_us":Z}`. Every stamp of the file is on the driver's sample clock, which reads
 //! 0 as the driver starts, and `zero_unix_us` is the client's wall clock at that instant, in
 //! microseconds since the Unix epoch: it places an event of another host among the requests. No
-//! figure reads it, and the reader holds it to a whole number alone.
+//! figure reads it, and the reader holds it to a whole number alone. `RUN` is the name of the run,
+//! a text, which no figure reads either: the record of `--record` names it and the members as
+//! the header states them.
 //!
 //! The phases `load`, `steady` and `saturation` follow in that order, each opened by
 //! `{"phase":NAME,"begin_us":N}` and closed by `{"phase":NAME,"end_us":N}`, with
@@ -95,6 +97,8 @@ pub(super) struct Driven {
     pub(super) kind: String,
     pub(super) seed: u64,
     pub(super) workload_sha256: String,
+    /// The header's `run`, the name of the run.
+    pub(super) name: String,
     pub(super) members: Vec<(String, u64)>,
     pub(super) zero_unix_us: u64,
     pub(super) spans: Vec<Span>,
@@ -102,8 +106,9 @@ pub(super) struct Driven {
 }
 
 impl Driven {
-    /// What the figures and the record read of the file.
-    pub(super) fn run(&self, population: u64) -> Run {
+    /// What the figures and the record read of the file, whose run name and members move into
+    /// the run.
+    pub(super) fn run(self, population: u64) -> Run {
         let staged = || Stage::ALL.into_iter().zip(&self.spans);
         let rows = self.spans.iter().map(|span| span.entries.len()).sum();
         let mut requests = Vec::with_capacity(rows);
@@ -121,14 +126,15 @@ impl Driven {
                 end_us: entry.end_us,
             })
         }));
+        let spans = staged();
+        let spans = spans.map(|(stage, span)| (stage, span.begin_us, span.end_us));
+        let spans = spans.collect();
         Run {
-            form: Form::Driven,
+            form: Form::Driven { name: self.name },
             seed: self.seed,
             zero_unix_us: u128::from(self.zero_unix_us),
-            members: self.members.clone(),
-            spans: staged()
-                .map(|(stage, span)| (stage, span.begin_us, span.end_us))
-                .collect(),
+            members: self.members,
+            spans,
             requests,
         }
     }
@@ -277,11 +283,12 @@ fn headed(value: &Value) -> Option<Driven> {
     let named = named.iter();
     let named = named.map(|(name, number)| Some((name.clone(), integer(number)?)));
     let digest = text(digest).filter(|digest| sha256::is_hex(digest))?;
-    (integer(form) == Some(FORM) && text(run).is_some()).then_some(())?;
+    (integer(form) == Some(FORM)).then_some(())?;
     Some(Driven {
         kind: text(kind)?.to_owned(),
         seed: integer(seed)?,
         workload_sha256: digest.to_owned(),
+        name: text(run)?.to_owned(),
         members: named.collect::<Option<_>>()?,
         zero_unix_us: integer(zero)?,
         spans: Vec::new(),
