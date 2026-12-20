@@ -1560,6 +1560,20 @@ pub(super) fn release_right<P: Platform>(storage: &Storage<P>, id: AllocationId)
     );
 }
 
+/// The caller must hold a counted write right for `id`'s incarnation through
+/// the call to [`word::fail_write`].
+pub(super) fn mark_write_failed<P: Platform>(storage: &Storage<P>, id: AllocationId) {
+    let pool = storage.pool();
+    let slot = id.slot().0;
+    assert!(
+        slot < pool.records().len(),
+        "a failed write outside the slot table"
+    );
+    // SAFETY: `slot < O`, checked above.
+    let slot_word = unsafe { pool.slot_word(slot) };
+    word::fail_write(slot_word);
+}
+
 /// One right on `id` that a registered lookup reserved under [`Credit::Read`],
 /// owned until a volume read's record takes it over. Dropping the guard
 /// releases the right with [`release_right`], so a read refused after its

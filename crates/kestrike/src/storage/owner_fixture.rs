@@ -1173,6 +1173,29 @@ fn holds_run(free: &[(u64, u64)], (start, len): (u64, u32)) -> bool {
     free.iter().any(|&(at, run)| at <= start && end <= at + run)
 }
 
+/// `write_holds` reads the `(start, len)` pairs and the held-unit count under one pool lock, preserving `holds()`
+/// iteration order.
+pub(crate) fn write_holds(storage: &Storage<TestPlatform>) -> (Vec<(u64, u64)>, u64) {
+    let pool = storage.live_pool().expect("a live storage");
+    let mut access = pool.lock().expect("the pool gate");
+    let mut tables = access.tables();
+    let extents = tables.extents();
+    let holds = (extents.holds().iter())
+        .map(|held| (held.start, held.len))
+        .collect();
+    let units = extents.held_units();
+    access.release();
+    (holds, units)
+}
+
+/// The recorded hold count reaches `HOLD_LIMIT` even when the hold set contains fewer entries.
+pub(crate) fn fill_holds(storage: &Storage<TestPlatform>, count: usize) {
+    let pool = storage.live_pool().expect("a live storage");
+    let mut access = pool.lock().expect("the pool gate");
+    access.tables().extents().plant_hold_count(count as u64);
+    access.release();
+}
+
 /// The units the one-extent member `id` holds: its extent's first unit and its unit count, read under one pool hold.
 pub(crate) fn held_units(storage: &Storage<TestPlatform>, id: AllocationId) -> (u64, u32) {
     let pool = storage.live_pool().expect("a live storage");

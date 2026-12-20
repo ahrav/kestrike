@@ -152,6 +152,8 @@ impl Default for Holdings {
 
 const UNTAKEN: &str = "no snapshot filled the buffers";
 
+pub(crate) const HOLD_SET: u32 = u32::MAX;
+
 const fn level0_words(slots: usize) -> usize {
     let words = slots.div_ceil(u64::BITS as usize);
     if words == 0 { 1 } else { words }
@@ -242,6 +244,12 @@ impl<P: Platform> Storage<P> {
         let extents = tables.extents();
         out.raw = extents.ledger();
         extents.free_runs_into(&mut out.free_runs);
+        out.extents
+            .extend(extents.holds().iter().map(|held| Extent {
+                start: held.start,
+                len: held.len,
+                slot: HOLD_SET,
+            }));
         let free = tables.free_slots();
         let records = pool.records();
         // Level 0 holds whole words, at least one, so the copy reaches the

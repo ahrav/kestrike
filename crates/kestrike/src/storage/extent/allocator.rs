@@ -37,6 +37,27 @@ pub(crate) struct ExtentRoot {
     pub(super) charge: u64,
     /// `placeable` sums [`plan::placeable`]`(len, charge)` over the maximal free runs, where `len` is each run's length; the sum is at most the free units.
     pub(super) placeable: u64,
+    /// The first `hold_count` entries identify the held runs.
+    pub(super) holds: [HeldRun; HOLD_LIMIT],
+    pub(super) hold_count: u64,
+    /// The units the first `hold_count` entries of `holds` cover.
+    pub(super) held_units: u64,
+}
+
+/// `HOLD_LIMIT` caps the hold set's entry count.
+pub(crate) const HOLD_LIMIT: usize = 16;
+
+/// The hold set's unit cap is one sixteenth of `payload_units`, rounded down with a minimum cap of one unit.
+pub(crate) fn hold_unit_limit(payload_units: u64) -> u64 {
+    (payload_units / HOLD_LIMIT as u64).max(1)
+}
+
+/// Each entry identifies a held run by its first unit and its length in units.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct HeldRun {
+    pub(crate) start: u64,
+    pub(crate) len: u64,
 }
 
 /// The refusal an allocator constructor reports for its volume size, full-extent charge, index capacity, tables or held extents.
@@ -274,6 +295,9 @@ impl<'t> ExtentAllocator<'t> {
             edge: edge_chunk(payload_units),
             charge,
             placeable: 0,
+            holds: [HeldRun::default(); HOLD_LIMIT],
+            hold_count: 0,
+            held_units: 0,
         };
         let mut allocator = Self::attach(root, space, nodes);
         allocator.index_init(capacity);
@@ -711,6 +735,59 @@ impl<'t> ExtentAllocator<'t> {
         Ok(())
     }
 
+    /// On `Ok(true)`, the tables reserve the extent named by `locator` for their lifetime and charge its `payload`
+    /// bytes in `phase` to waste.
+    ///
+    /// `hold` applies [`release`](Self::release)'s held check and preserves the free term, the bitmap, the index
+    /// and the placeable count. It returns `Ok(false)` with every table unchanged when the hold set holds
+    /// [`HOLD_LIMIT`] entries or the extent would take the held units past [`hold_unit_limit`].
+    ///
+    /// # Errors
+    ///
+    /// `hold` uses the same error conditions as [`release`](Self::release). On `Err`, the tables and ledger retain
+    /// their prior state.
+    pub fn hold(
+        &mut self,
+        locator: ExtentLocator,
+        phase: HeldPhase,
+        payload: usize,
+    ) -> Result<bool, ExtentStateError> {
+        let (start, len) = (locator.start_unit(), u64::from(locator.len_units()));
+        let end = start + len;
+        self.work = 0;
+        let count = self.root.hold_count as usize;
+        let units = self.root.held_units.saturating_add(len);
+        if count >= HOLD_LIMIT || units > hold_unit_limit(self.root.payload_units) {
+            return Ok(false);
+        }
+        self.prefetch(start);
+        if len == 0 || end > self.root.payload_units || !self.taken(start, len) {
+            return Err(ExtentStateError::NotHeld);
+        }
+        let extent = len as usize * IO_UNIT;
+        self.root.ledger = (self.root.ledger)
+            .release(phase, extent, payload)
+            .and_then(|ledger| ledger.reserve(extent, 0))?;
+        self.root.holds[count] = HeldRun { start, len };
+        self.root.hold_count += 1;
+        self.root.held_units += len;
+        debug_assert_eq!(
+            self.root.held_units,
+            self.holds().iter().map(|held| held.len).sum::<u64>()
+        );
+        debug_assert!(self.work <= self.bound_for(len));
+        Ok(true)
+    }
+
+    pub(crate) fn holds(&self) -> &[HeldRun] {
+        &self.root.holds[..self.root.hold_count as usize]
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held_units(&self) -> u64 {
+        self.root.held_units
+    }
+
     pub fn ledger(&self) -> RawPartition {
         self.root.ledger
     }
@@ -736,6 +813,11 @@ impl ExtentAllocator<'_> {
     /// Sets the ledger's free term to `free` bytes and returns the term it replaced, for a plant whose reservations the ledger refuses while the bitmap still holds a free run.
     pub(crate) fn plant_ledger_free(&mut self, free: usize) -> usize {
         std::mem::replace(&mut self.root.ledger.free, free)
+    }
+
+    /// The recorded count can differ from the number of entries in the hold set.
+    pub(crate) fn plant_hold_count(&mut self, count: u64) -> u64 {
+        std::mem::replace(&mut self.root.hold_count, count)
     }
 
     /// Sets the root's summary level count to `levels` and returns the count it replaced, for a plant of a malformed root that a read of the longest free run panics on.

@@ -81,9 +81,10 @@ use super::pending::unmark_parked_slot;
 use super::portable::PortableExpiry;
 use super::probe::{self, Primitive};
 use super::tables::{
-    EXTENT_REFUSED, PoolAccess, SEQUENCE_REFUSED, SlotIndex, SlotState, Tables, release_extent,
+    EXTENT_REFUSED, PoolAccess, SEQUENCE_REFUSED, SlotIndex, SlotState, Tables, hold_extent,
+    release_extent,
 };
-use super::word::{self, FLAGS, INCARNATION, MARKER, POLICY, STATE, VISITED};
+use super::word::{self, FLAGS, INCARNATION, MARKER, POLICY, STATE, VISITED, WRITE_FAILED};
 
 /// Why a reservation produced no allocation. Every variant leaves existing
 /// allocations, identities and charges untouched.
@@ -712,7 +713,7 @@ pub(crate) fn return_extent(
     // relaxed read-modify-write is a check, not the synchronization; it
     // extends every release sequence on the word to the next claim.
     let previous = pool.records()[slot].ident.fetch_and(
-        !(FLAGS | VISITED | STATE | POLICY | MARKER),
+        !(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_FAILED),
         Ordering::Relaxed,
     );
     assert!(
@@ -731,7 +732,8 @@ pub(crate) fn return_extent(
     // The record's locator, fixed since the claim, names what the allocator
     // and, for a sequence, the arena take back; an extent whose units are not all held is corrupt, and the
     // panic poisons the gate the caller holds.
-    let (units, visits) = return_held(tables, pool, slot, phase);
+    let failed = previous & WRITE_FAILED != 0;
+    let (units, visits) = return_held(tables, pool, slot, phase, failed);
     #[cfg(test)]
     RETURN_VISITS.with(|total| total.set(total.get() + visits));
     // The extent's return ends membership: a still-linked slot leaves its
@@ -775,6 +777,7 @@ fn return_held(
     pool: &Pool,
     slot: usize,
     phase: HeldPhase,
+    failed: bool,
 ) -> (u32, usize) {
     let tail = tables.tails[slot];
     let returned = match tables.held(slot) {
@@ -782,13 +785,14 @@ fn return_held(
             let payload = pool.extent_payload(locator, Some(tail));
             (
                 locator.len_units(),
-                release_extent(&mut tables.extents(), locator, phase, payload),
+                give_back(&mut tables.extents(), locator, (phase, payload), failed),
             )
         }
         Held::Sequence { block, count } => {
             let owner = tables.owner(slot);
             let (arena, extents) = tables.blocks_and_extents();
-            return_sequence(arena, extents, pool, (block, count, owner), tail, phase)
+            let held = (block, count, owner);
+            return_sequence(arena, extents, pool, held, tail, (phase, failed))
         }
     };
     tables.bound_runs();
@@ -809,9 +813,9 @@ fn return_sequence(
     pool: &Pool,
     (block, count, owner): (Block, u32, AllocationId),
     tail: u16,
-    phase: HeldPhase,
+    (phase, failed): (HeldPhase, bool),
 ) -> (u32, usize) {
-    let (mut units, mut visits) = (0, 0);
+    let (mut units, mut visits, mut holding) = (0, 0, failed);
     // The run of adjoining popped extents not yet returned: its first and
     // end units and its payload bytes.
     let mut run: Option<(u64, u64, usize)> = None;
@@ -830,6 +834,16 @@ fn return_sequence(
             payload <= locator.len_units() as usize * IO_UNIT,
             "{EXTENT_REFUSED}"
         );
+        if holding {
+            if let Some(held) = hold_extent(&mut extents, locator, phase, payload) {
+                visits += held;
+                if let Some(other) = run.take() {
+                    visits += release_run(&mut extents, other, phase);
+                }
+                continue;
+            }
+            holding = false;
+        }
         run = match run {
             Some((low, high, held)) if end == low => Some((start, high, held + payload)),
             Some((low, high, held)) if start == high => Some((low, end, held + payload)),
@@ -895,6 +909,7 @@ pub(crate) fn return_last(
         "an extent returned while a right or the anchor is outstanding, or with a malformed word"
     );
     let owner = AllocationId::new(SlotIndex(slot), word::incarnation(current));
+    let failed = current & WRITE_FAILED != 0;
     let tail = tables.tails[slot];
     let (mut arena, mut extents) = tables.blocks_and_extents();
     let mut prefix = arena.open(block, owner, count).expect(SEQUENCE_REFUSED);
@@ -913,7 +928,7 @@ pub(crate) fn return_last(
     let extent = ReturnedExtent {
         index,
         units: locator.len_units(),
-        visits: 1 + release_extent(&mut extents, locator, phase, payload),
+        visits: 1 + give_back(&mut extents, locator, (phase, payload), failed),
     };
     tables.bound_runs();
     tables.queue().returned_part(extent.units, current);
@@ -923,6 +938,19 @@ pub(crate) fn return_last(
     #[cfg(test)]
     RETURN_VISITS.with(|total| total.set(total.get() + extent.visits));
     Some(extent)
+}
+
+#[inline(always)]
+fn give_back(
+    extents: &mut ExtentAllocator<'_>,
+    locator: ExtentLocator,
+    (phase, payload): (HeldPhase, usize),
+    failed: bool,
+) -> usize {
+    if failed && let Some(visits) = hold_extent(extents, locator, phase, payload) {
+        return visits;
+    }
+    release_extent(extents, locator, phase, payload)
 }
 
 /// Returns the run `(low, high, payload)` of adjoining extents from phase

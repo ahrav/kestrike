@@ -37,6 +37,7 @@ use super::read::{
     ChunkTables, Place, ReadEvent, ReadOp, ReadRecord, ReadStatus, Stage, VerifiedReadInfo,
     Verifying,
 };
+use super::write::Ending;
 
 const ARRIVAL_HINTS: usize = 2;
 
@@ -670,13 +671,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         };
         match mapped.owner {
             Owner::Read(slot) => self.apply_read(slot, terminal, now),
-            Owner::Write(slot) => {
-                let written = matches!(terminal, Terminal::Written { .. });
-                self.apply_write(slot, written, mapped.units);
-            }
-            Owner::Run(index) => {
-                self.apply_run(index, matches!(terminal, Terminal::Written { .. }));
-            }
+            Owner::Write(slot) => self.apply_write(slot, Ending::of(&terminal), mapped.units),
+            Owner::Run(index) => self.apply_run(index, Ending::of(&terminal)),
             Owner::Metadata(cell) => self.apply_metadata(cell, terminal),
         }
     }

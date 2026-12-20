@@ -99,6 +99,20 @@ pub(crate) fn release_extent(
     extents.visits()
 }
 
+#[inline(always)]
+pub(crate) fn hold_extent(
+    extents: &mut ExtentAllocator<'_>,
+    locator: ExtentLocator,
+    phase: HeldPhase,
+    payload: usize,
+) -> Option<usize> {
+    match extents.hold(locator, phase, payload) {
+        Ok(true) => Some(extents.visits()),
+        Ok(false) => None,
+        Err(_) => panic!("{EXTENT_REFUSED}"),
+    }
+}
+
 /// Units of `block`'s held prefix, kept out of line so the direct-extent
 /// path of [`Tables::held_units`] stays small.
 #[cold]

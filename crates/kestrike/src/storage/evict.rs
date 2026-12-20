@@ -104,7 +104,7 @@ use super::recovery::reusable;
 use super::remove::RemoveError;
 use super::slot::Record;
 use super::tables::{SlotIndex, SlotState, Tables};
-use super::word::{self, ABANDONED, ANCHORED, RESERVED, STATE, VISITED};
+use super::word::{self, ABANDONED, ANCHORED, RESERVED, STATE, VISITED, WRITE_FAILED};
 use crate::index::HASH_CHARGE;
 
 /// Shard-gate attempts one commit makes.
@@ -673,7 +673,8 @@ fn walk(mut queue: Queue<'_>, records: &[Record], visits: usize) -> Walked {
                 while visited < stop {
                     let record = &records[at as usize];
                     let current = record.ident.load(Ordering::Relaxed);
-                    if current & (ABANDONED | RESERVED | STATE) != SlotState::Resident.bits()
+                    if current & (ABANDONED | RESERVED | WRITE_FAILED | STATE)
+                        != SlotState::Resident.bits()
                         || word::refs(current) < 2
                     {
                         break;
@@ -805,7 +806,7 @@ pub(super) fn pay_visits(budget: &mut WorkBudget, visits: usize) {
 
 #[inline(always)]
 fn visit(current: u64) -> Visit {
-    if current & (ABANDONED | RESERVED | STATE) == SlotState::Resident.bits() {
+    if current & (ABANDONED | RESERVED | WRITE_FAILED | STATE) == SlotState::Resident.bits() {
         return match word::refs(current) {
             0 => Visit::Kept(Kept::Retain(Retained::Unpublished)),
             1 if current & VISITED != 0 => Visit::Clear,
@@ -830,12 +831,13 @@ fn visit(current: u64) -> Visit {
 #[inline(always)]
 fn clearable(current: u64) -> bool {
     let set = SlotState::Resident.bits() | VISITED;
-    current & (ABANDONED | VISITED | RESERVED | STATE) == set && word::refs(current) == 1
+    current & (ABANDONED | VISITED | RESERVED | WRITE_FAILED | STATE) == set
+        && word::refs(current) == 1
 }
 
 #[inline(always)]
 fn candidate(current: u64) -> bool {
-    current & (ABANDONED | VISITED | RESERVED | STATE) == SlotState::Resident.bits()
+    current & (ABANDONED | VISITED | RESERVED | WRITE_FAILED | STATE) == SlotState::Resident.bits()
         && word::refs(current) == 1
 }
 

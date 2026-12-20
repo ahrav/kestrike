@@ -21,12 +21,14 @@ use super::claim_exit_tests::{FILLING, FREE, PARKED, conserved_after_service, co
 use super::config::StorageConfig;
 use super::device::sim::{Event, Fault, Injection};
 use super::device::{CommandToken, Completion, DeviceStatus, IO_UNIT, Operation};
+use super::extent::HOLD_LIMIT;
 use super::extent::RawPartition;
 use super::fill::Record;
 use super::geometry::EXTENT_PAYLOAD;
 use super::ledger::SlotPartition;
 use super::lookup_tests::lookup;
 use super::owner::Storage;
+use super::owner_fixture::{fill_holds, units_free, write_holds};
 use super::publish_tests::{
     PAGE, RETRIES, TRIES, budget, index_config, storage_config, storage_from,
 };
@@ -303,7 +305,8 @@ fn extent_writes(storage: &Storage<TestPlatform>, len: usize) -> Vec<usize> {
 /// A replacement of three extents whose write at the first, middle or final
 /// extent fails publishes nothing: publication refuses `Incomplete`, the
 /// incumbent's bytes still read back, and once the fill ends and service
-/// runs, every unit of the replacement is free again.
+/// runs, the hold set holds the replacement's extents in pop order to its
+/// cap and every other unit of the replacement is free again.
 #[test]
 fn a_failed_write_at_any_extent_publishes_nothing_and_keeps_the_incumbent() {
     for failed in 0..3 {
@@ -355,13 +358,61 @@ fn a_failed_write_at_any_extent_publishes_nothing_and_keeps_the_incumbent() {
             service(&storage);
             let _ = storage.service(&mut budget());
         }
+        let (holds, held) = write_holds(&storage);
+        assert!(
+            !holds.is_empty() && held > 0,
+            "extent {failed}: the hold set holds the failed fill's extents in pop order to its cap"
+        );
         assert_eq!(
             storage.domain_report().map(|d| d.free_units),
-            free,
-            "extent {failed}"
+            free.map(|free| free - held),
+            "extent {failed}: every unit of the replacement the hold set leaves is free again"
         );
         drop(lease);
     }
+}
+
+#[test]
+fn a_failed_sequence_at_the_hold_cap_holds_its_last_extent_and_returns_the_rest_as_one_run() {
+    let storage = storage();
+    let buffers = arena_with(4, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    fill_holds(&storage, HOLD_LIMIT - 1);
+    let free = pool(&storage).0.free / IO_UNIT;
+    let replacement = payload(3, 10);
+    let mut fill = reserve(&storage, &key(1), &replacement);
+    let total = free - pool(&storage).0.free / IO_UNIT;
+    stream(&mut dev, &mut fill, &replacement, |dev, count, token| {
+        if count == 0 {
+            dev.control
+                .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+        }
+    });
+    assert!(fill.progress(&dev.volume).failed, "premise: the set failed");
+    fill.abort();
+    settle(&mut dev.volume, &dev.control);
+    for _ in 0..8 {
+        service(&storage);
+        let _ = storage.service(&mut budget());
+    }
+    let (holds, held) = write_holds(&storage);
+    assert_eq!(
+        holds.len(),
+        HOLD_LIMIT,
+        "the last extent takes the last entry"
+    );
+    let (start, len) = holds[HOLD_LIMIT - 1];
+    assert_eq!(held, len, "the planted entries hold no unit");
+    assert_eq!(
+        pool(&storage).0.free / IO_UNIT,
+        free - len as usize,
+        "the replacement's other extents are free again"
+    );
+    let rest = total as u64 - len;
+    assert!(
+        units_free(&storage, (start - rest, rest as u32)),
+        "the other extents adjoin below the held one and return as one free run"
+    );
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

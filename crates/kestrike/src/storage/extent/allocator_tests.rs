@@ -7,7 +7,7 @@ use super::super::budget::WorkBudget;
 use super::super::device::IO_UNIT;
 use super::super::ledger::LedgerOverflow;
 use super::super::seeded::SplitMix64;
-use super::allocator::{ExtentConfigError, ExtentStateError, bound};
+use super::allocator::{ExtentConfigError, ExtentStateError, HOLD_LIMIT, HeldRun, bound};
 use super::bitmap::{
     Change, levels, longest, longest_partial, pack_narrow, run_in, space_base, span,
 };
@@ -2314,4 +2314,93 @@ fn a_restore_keeps_the_charge_that_init_set_and_refuses_a_zero_charge() {
         totals,
     ));
     assert_eq!(snapshot(&tables.view()), before, "nothing written");
+}
+
+#[test]
+fn a_hold_lasts_the_view_and_a_restore_or_an_init_frees_its_extent() {
+    let mut tables = Tables::new(64, 8);
+    let extent = {
+        let mut allocator = tables.init();
+        let limit = limit(&allocator, 3);
+        let extent =
+            (allocator.reserve(3, 2 * IO_UNIT, limit, &mut WorkBudget::new(limit))).expect("fits");
+        let free = allocator.free_set();
+        let ledger = allocator.ledger();
+        assert_eq!(
+            allocator.hold(extent, HeldPhase::Reserved, 2 * IO_UNIT),
+            Ok(true)
+        );
+        assert!(allocator.work <= limit);
+        assert_eq!(allocator.free_set(), free, "a hold frees no unit");
+        let held = allocator.ledger();
+        assert_eq!(
+            (held.free, held.reserved, held.waste),
+            (
+                ledger.free,
+                ledger.reserved - 2 * IO_UNIT,
+                ledger.waste + 2 * IO_UNIT
+            ),
+            "the payload moves from reserved to waste and the free term stays"
+        );
+        allocator.check(METADATA_UNITS);
+        extent
+    };
+    let entry = HeldRun {
+        start: extent.start_unit(),
+        len: 3,
+    };
+    assert_eq!(tables.view().holds(), [entry], "the per-hold view keeps it");
+    assert_eq!(tables.view().held_units(), 3);
+    {
+        let view = tables.view();
+        let root = (&mut *view.root, &mut *view.space, &mut *view.nodes);
+        assert!(ExtentAllocator::restore_runs(
+            root,
+            std::iter::empty(),
+            (0, 0)
+        ));
+    }
+    let restored = tables.view();
+    assert_eq!((restored.holds(), restored.held_units()), (&[][..], 0));
+    assert_eq!(restored.free_set(), [(0, 64)], "the warm restore frees it");
+    let mut allocator = tables.init();
+    assert_eq!(
+        allocator.hold(extent, HeldPhase::Reserved, 0),
+        Err(ExtentStateError::NotHeld)
+    );
+    assert_eq!(
+        (allocator.holds(), allocator.free_set()),
+        (&[][..], vec![(0, 64)])
+    );
+}
+
+#[test]
+fn a_full_hold_set_refuses_with_the_tables_unchanged() {
+    for (units, len, holds) in [(1024, 1, HOLD_LIMIT), (64, 1, 4), (64, 3, 1)] {
+        let mut tables = Tables::new(units, 64);
+        let mut allocator = tables.init();
+        for at in 0..holds {
+            let extent = reserve(&mut allocator, len);
+            assert_eq!(
+                allocator.hold(extent, HeldPhase::Reserved, 0),
+                Ok(true),
+                "{units} {at}"
+            );
+        }
+        let extent = reserve(&mut allocator, len);
+        let before = snapshot(&allocator);
+        assert_eq!(
+            allocator.hold(extent, HeldPhase::Reserved, 0),
+            Ok(false),
+            "{units} {len}"
+        );
+        assert_eq!(
+            snapshot(&allocator),
+            before,
+            "{units} {len}: nothing written"
+        );
+        release(&mut allocator, extent);
+        assert_eq!(allocator.holds().len(), holds, "{units} {len}");
+        allocator.check(METADATA_UNITS);
+    }
 }

@@ -21,12 +21,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::allocation::AllocationId;
 use super::super::device::{
-    Buffer, Disk, IO_UNIT, PoolExhausted, PoolKind, ReadShare, Refusal, RefusalReason, Rejected,
-    SubmitRefusal,
+    Buffer, Disk, Failure, IO_UNIT, PoolExhausted, PoolKind, ReadShare, Refusal, RefusalReason,
+    Rejected, SubmitRefusal, Terminal,
 };
 use super::super::extent::ExtentLocator;
 use super::super::fill::{self, FillSerial};
-use super::super::lease::release_right;
+use super::super::lease::{mark_write_failed, release_right};
 use super::super::os::Platform;
 use super::super::owner::Storage;
 use super::super::record::Crc32c;
@@ -203,10 +203,24 @@ impl Run<'_> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Ending {
+pub(super) enum Ending {
     Written,
     Failed,
     Refused,
+    Device,
+}
+
+impl Ending {
+    pub(super) fn of(terminal: &Terminal<'_>) -> Self {
+        match terminal {
+            Terminal::Written { .. } => Self::Written,
+            Terminal::Failed {
+                failure: Failure::Device | Failure::Short { .. },
+                ..
+            } => Self::Device,
+            _ => Self::Failed,
+        }
+    }
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
@@ -877,19 +891,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Applies a joined command's terminal to every member of run `index`, and counts the command done when every member completed its units and failed otherwise.
     /// A `Written` terminal completes units only on a device the driver reads live behind the deadline sample: on a lost device every member ends as a device failure, whatever its token reads.
     /// The run stands charged as a submit whose driver call unwound while the driver answers, so a loss query that unwinds leaves the run for the proven stop to end.
-    pub(super) fn apply_run(&mut self, index: u32, written: bool) {
-        let written = written && {
+    pub(super) fn apply_run(&mut self, index: u32, ending: Ending) {
+        let lost = ending == Ending::Written && {
             self.runs[index as usize].state = RunState::Submitting;
             self.unwound_writes += 1;
             let lost = self.observe_driver_loss();
             self.unwound_writes -= 1;
-            !lost
+            lost
         };
-        let ending = if written {
-            Ending::Written
-        } else {
-            Ending::Failed
-        };
+        let ending = if lost { Ending::Failed } else { ending };
         if self.end_run(index, ending) {
             self.report.writes_done += 1;
         } else {
@@ -942,6 +952,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 .is_ok(),
             Ending::Failed => {
                 record.device_failed = true;
+                false
+            }
+            Ending::Device => {
+                record.device_failed = true;
+                mark_write_failed(self.storage, record.id);
                 false
             }
             Ending::Refused => false,
@@ -1017,12 +1032,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Applies one write terminal. `written` counts only while the set's serving
     /// token admits fills at the owner's latest deadline sample; a write that
     /// completes after its incarnation ended fails the set.
-    pub(super) fn apply_write(&mut self, slot: u32, written: bool, units: u32) {
-        let ending = if written {
-            Ending::Written
-        } else {
-            Ending::Failed
-        };
+    pub(super) fn apply_write(&mut self, slot: u32, ending: Ending, units: u32) {
         let Some(written) = self.end_member(slot, None, ending, units) else {
             return;
         };
