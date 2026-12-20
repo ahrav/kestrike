@@ -180,16 +180,60 @@ fn a_put_inside_the_cap_and_above_the_written_count_is_refused_on_a_fresh_loan()
     assert_eq!(answer(&shell, Outcome::Published), []);
 }
 
+/// A put whose body length and time to live trade places is refused. On a one-entry table a loan with 13 bytes written, one of metadata and twelve of body, meant to live seven milliseconds, is put with the last two numbers in each other's place: the lengths then sum to eight, below the count, and the put is refused `Invalid`, starts no request and returns its entry. A fresh loan with the same bytes, put with the numbers in their order, is admitted and carries all thirteen.
 #[test]
-fn a_put_of_a_written_prefix_is_admitted_and_carries_the_bytes_written() {
+fn a_put_whose_body_length_and_time_to_live_trade_places_is_refused() {
     let shell = shell(1);
     let handle = shell.handle();
-    let mut lent = written(&handle, b"mb");
-    assert!(lent.write(b"ody"), "a second write follows the first");
-    assert!(!lent.write(&[0; 12]), "bytes past the room are not written");
-    assert_eq!(lent.written(), 5);
-    let submitted =
-        put(lent, &handle, 1, 3).expect("declared lengths below the count stay admitted");
+    let object = *b"m-twelve-body";
+    let deadline_us = handle.now_us() + FAR_US;
+    let traded = written(&handle, &object).put(KEY, 1, 1, 7, 12, 0, deadline_us);
+    assert_eq!(traded.unwrap_err().cause, Refusal::Invalid);
+    assert_eq!(
+        answer(&shell, Outcome::Published),
+        [],
+        "the next turn starts no request"
+    );
+    assert_eq!(handle.counters().entries_in_use, 0);
+    let meant = written(&handle, &object).put(KEY, 1, 1, 12, 7, 0, deadline_us);
+    let submitted = meant.expect("the lengths in their order sum to the bytes written");
+    let mut carried = Vec::new();
+    let started = turn(&shell, |submit, now_us| {
+        carried.extend_from_slice(&submit.buffer[..13]);
+        Terminal::of(submit, Outcome::Published, now_us)
+    });
+    let put = Request::Put {
+        version: CacheVersion(1),
+        metadata_len: 1,
+        body_len: 12,
+        ttl_ms: 7,
+    };
+    assert_eq!(started, [put]);
+    assert_eq!(carried, object);
+    let completion = done(handle.wait(submitted.ticket));
+    assert_eq!(completion.outcome(), Outcome::Published);
+}
+
+/// A put publishes the bytes written on its loan, all of them: with five bytes written in two calls, declared lengths that sum to four are refused `Invalid` and queue no work, and a fresh loan with the same five bytes, put with lengths that sum to five, is admitted and its start carries all five.
+#[test]
+fn a_put_below_the_written_count_is_refused_and_one_of_the_whole_count_carries_the_bytes_written() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let five = |handle: &Handle| {
+        let mut lent = written(handle, b"mb");
+        assert!(lent.write(b"ody"), "a second write follows the first");
+        assert!(!lent.write(&[0; 12]), "bytes past the room are not written");
+        assert_eq!(lent.written(), 5);
+        lent
+    };
+    assert_eq!(put(five(&handle), &handle, 1, 3), Err(Refusal::Invalid));
+    assert_eq!(
+        answer(&shell, Outcome::Published),
+        [],
+        "the refused put queued no work"
+    );
+    assert_eq!(handle.counters().entries_in_use, 0);
+    let submitted = put(five(&handle), &handle, 1, 4).expect("lengths that sum to the count");
     let mut carried = Vec::new();
     let started = turn(&shell, |submit, now_us| {
         carried.extend_from_slice(&submit.buffer[..5]);
@@ -198,7 +242,7 @@ fn a_put_of_a_written_prefix_is_admitted_and_carries_the_bytes_written() {
     let put = Request::Put {
         version: CacheVersion(1),
         metadata_len: 1,
-        body_len: 3,
+        body_len: 4,
         ttl_ms: 1_000,
     };
     assert_eq!(started, [put]);
@@ -208,7 +252,7 @@ fn a_put_of_a_written_prefix_is_admitted_and_carries_the_bytes_written() {
     assert_eq!(completion.attempted_us(), submitted.attempted_us);
 }
 
-/// Each byte limit bounds its own component, and spare room of one pays for none of the other: on a one-entry table, with the entry's buffer written whole, a put one byte above its metadata limit and a put one byte above its body limit are each refused `Invalid`, start no request and give the entry back, though the buffer holds the declared bytes; a put with both lengths at their limits passes.
+/// Each byte limit bounds its own component, and spare room of one pays for none of the other. On a one-entry table a put one byte above its metadata limit and a put one byte above its body limit are each refused `Invalid`, start no request and give the entry back; each loan wrote exactly the bytes its put declares, so the limit is the one cause. A put with both lengths at their limits passes.
 #[test]
 fn a_put_one_byte_above_either_limit_is_refused_and_one_at_both_limits_is_admitted() {
     let shell = shell(1);
@@ -216,11 +260,17 @@ fn a_put_one_byte_above_either_limit_is_refused_and_one_at_both_limits_is_admitt
     let whole = [0xA5; (LIMITS.metadata_cap + LIMITS.body_cap) as usize];
     for (metadata_len, body_len) in [(LIMITS.metadata_cap + 1, 0), (0, LIMITS.body_cap + 1)] {
         const { assert!(LIMITS.metadata_cap >= 1 && LIMITS.body_cap >= 1) };
-        let lent = written(&handle, &whole);
+        let declared = (metadata_len + body_len) as usize;
+        let lent = written(&handle, &whole[..declared]);
+        assert_eq!(
+            lent.written(),
+            declared,
+            "the loan wrote what the put declares"
+        );
         assert_eq!(
             put(lent, &handle, metadata_len, body_len),
             Err(Refusal::Invalid),
-            "lengths of ({metadata_len}, {body_len}) within the buffer's room"
+            "lengths of ({metadata_len}, {body_len}) over as many bytes written"
         );
         assert_eq!(
             answer(&shell, Outcome::Published),

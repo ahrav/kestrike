@@ -5,7 +5,7 @@
 //! - NO NATIVE MEMORY: a [`Handle`] shares the table and its heap buffers with the runtime and every other handle, and the table lives until the last of them is gone. Completions, the clock and the counters stay readable through it behind a stop.
 //! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, and [`Handle::counters`] beside it for the lock of the polling thread's last report, which is held for one copy; [`Handle::wait`] alone blocks, and no longer than its request's deadline.
 //! - A BUFFER MOVES: a [`Lent`] and a [`Completion`] each hold one entry's buffer and return it once, in their drop, a put by handing it on. No call copies an object byte under the lock: the caller writes a `Lent` and reads a `Completion` outside it.
-//! - A WRITTEN PREFIX ALONE IS PUBLISHED: a [`Lent`] is written through [`Lent::write`] alone, which counts the bytes of this loan from zero, and it hands out no slice and no pointer. A put whose declared lengths pass that count is refused ahead of its queueing, so no byte an earlier loan left in the buffer leaves with a later put.
+//! - THE WRITTEN BYTES ARE WHAT A PUT PUBLISHES: a [`Lent`] is written through [`Lent::write`] alone, which counts the bytes of this loan from zero, and it hands out no slice and no pointer. A put whose declared lengths, summed by a checked addition, differ from that count, above it or below it, is refused ahead of its queueing. So a put publishes exactly the bytes written on its loan: no byte an earlier loan left in the buffer leaves with a later put, and no object leaves cut short of what its caller wrote, as two numbers passed in each other's place would cut it.
 //! - A REFUSAL CHANGES NOTHING but the count of `Busy` refusals: it starts no request and issues no ticket, and a refused put returns its entry. Its cause is numbered as the contract numbers it: 1 `Busy`, 2 `Invalid`, 3 `Stopped`.
 //! - THE HANDLE IS THE TABLE'S ONE PUBLIC SURFACE: the completion table of `net::driver` is visible in the crate alone, and no caller outside the crate reaches its raw loan, whose buffer shows what an earlier request left. This module exports by name the items its signatures name, [`Ticket`], [`Submitted`], [`Refused`], [`Refusal`] and [`Outcome`], and a service writes an entry's buffer through [`Lent::write`] alone and reads it through [`Completion::bytes`] alone.
 //!
@@ -294,11 +294,13 @@ impl Lent {
         self.written
     }
 
-    /// Submits a put of the first `metadata_len + body_len` bytes written on this loan for `key` at cache `version`, to live `ttl_ms` milliseconds. Declared lengths below the written count are admitted: the put publishes that prefix.
+    /// Submits a put of the bytes written on this loan for `key` at cache `version`, to live `ttl_ms` milliseconds. The three numbers stand in this order: the metadata's length, the body's length, the time to live. The two lengths sum to exactly the bytes written, which [`written`](Self::written) reads ahead of the put: the put publishes all of them and no others.
+    ///
+    /// The check holds the sum alone. A metadata length and a body length passed in each other's place keep the sum and are not refused.
     ///
     /// # Errors
     ///
-    /// `Stopped` behind a stop, also for a buffer lent ahead of it; else `Invalid` for declared lengths whose sum passes the bytes written on this loan, a length above its cap, a zero time to live or a deadline not after the call. A refused put starts no request, its entry returns to the table, and the bytes written into the loan are gone with it.
+    /// `Stopped` behind a stop, also for a buffer lent ahead of it; else `Invalid` for declared lengths whose checked sum differs from the bytes written on this loan, above them or below them, a length above its cap, a zero time to live or a deadline not after the call. A refused put starts no request, its entry returns to the table, and the bytes written into the loan are gone with it.
     #[expect(
         clippy::too_many_arguments,
         reason = "the contract's put: the key, the version, both lengths, the time to live and both instants"
@@ -316,8 +318,8 @@ impl Lent {
         // The buffer stands until this call or the drop takes it, and this call consumes the loan.
         let lent = self.lent.take().expect("a lent buffer is put once");
         let declared = u64::from(metadata_len).checked_add(u64::from(body_len));
-        // A WRITTEN PREFIX ALONE IS PUBLISHED: the declared bytes lie within what this loan wrote.
-        if declared.is_none_or(|declared| declared > self.written as u64) {
+        // THE WRITTEN BYTES ARE WHAT A PUT PUBLISHES: the declared lengths sum to exactly what this loan wrote.
+        if declared != Some(self.written as u64) {
             return Err(self.shell.lock.refuse(lent));
         }
         let request = Request::Put {

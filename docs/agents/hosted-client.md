@@ -310,14 +310,14 @@ A `Handle` is `Send`, `Sync` and `Clone`; a `Lent` and a `Completion` move betwe
 
 A `Lent` is written through `Lent::write` alone. Each call copies the caller's bytes into the entry's one buffer, contiguous from its start, metadata first and then the body, behind what this loan already wrote. It returns false, with nothing copied, where the bytes pass the room left of `metadata_cap + body_cap`. The runtime counts the bytes written so, from zero on every loan, whatever an earlier loan left in the buffer; `written` reads the count. The `Lent` hands out no slice and no pointer, so no byte reaches the buffer unseen. The copy runs outside the lock.
 
-`put` consumes the `Lent` and submits the first `metadata_len + body_len` bytes written on this loan for `key` at cache `version`, to live `ttl_ms` milliseconds. Declared lengths below the written count are admitted: the put publishes that prefix. A `Lent` dropped unused returns its entry.
+`put` consumes the `Lent` and submits the bytes written on this loan for `key` at cache `version`, to live `ttl_ms` milliseconds. Its three numbers stand in this order: the metadata's length, the body's length, the time to live. The two lengths sum to exactly the bytes written on the loan, which `Lent::written` reads ahead of the put. A put whose lengths sum to more than that count, or to fewer, is refused `Invalid`, and a refused put loses the bytes of its loan. One swap the check cannot see: `metadata_len` and `body_len` traded keep the sum and are not refused, and closing that would take a change of the put's signature. A `Lent` dropped unused returns its entry.
 
 ### Refusals
 
 | No. | Cause | When |
 | --- | --- | --- |
 | 1 | `Busy` | The table holds no free entry. `Counters::busy` counts it. |
-| 2 | `Invalid` | A deadline not after the call; `low > high`; a put's length above its cap; a zero time to live; a put whose declared lengths, summed by a checked addition, pass the bytes written on this loan. |
+| 2 | `Invalid` | A deadline not after the call; `low > high`; a put's length above its cap; a zero time to live; a put whose declared lengths, summed by a checked addition, differ from the bytes written on this loan, above them or below them. |
 | 3 | `Stopped` | Admission is closed: the runtime stopped. A `put` through a `Lent` taken ahead of the stop is refused so too. |
 | 4 | reserved | The number is kept for a containment. This runtime answers no call with it. |
 
@@ -439,7 +439,7 @@ Outcome numbers and wire status numbers are two lists. Outcome 3 is `Published` 
 - A buffer moves with its request: it stands in its entry, with a `Lent`, with the polling thread, or in a `Completion`. No call copies an object byte under the lock. A dropped `Lent` and a dropped `Completion` each return their entry once, in their drop.
 - A get costs one copy: the polling thread copies each fragment from its receive box into the entry's buffer, and `bytes()` reads that buffer in place, metadata then body.
 - Where a get ends without an object after it copied a fragment, the polling thread also zeros the buffer through the end of that object: the object's metadata and body, not the copied prefix alone, and no room beyond the object. A partial get still gives no byte. A replacing READY can cause several such clears in one turn, and no time budget bounds the clear.
-- Only a written prefix of the entry's one preallocated buffer may be published. A put costs one copy through the `Lent`'s write call, two where the caller's bytes stand elsewhere. The polling thread then copies each fragment from the entry's buffer into a source slot that the device reads.
+- A put publishes exactly the bytes written on its loan, which stand in the entry's one preallocated buffer from its start and need not fill it. A put costs one copy through the `Lent`'s write call, two where the caller's bytes stand elsewhere. The polling thread then copies each fragment from the entry's buffer into a source slot that the device reads.
 - A completion gives what the wire carries, under the engine's names, with three exceptions: the allocation of an object with no byte, which the driver does not observe; the status of a `Missing` get; and the status and the endpoint of an `Unknown` put.
 
 ### Timely hits
