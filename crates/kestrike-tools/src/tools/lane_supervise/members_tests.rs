@@ -137,21 +137,81 @@ fn a_pass_fails_at_a_record_it_cannot_judge() {
     assert!(error.to_string().contains("/8/stat"), "{error}");
 
     let root = planted();
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(root.0.join("9"))
-        .expect("the entry is made");
-    assert_eq!(
-        pass(&root.0, 4, 7, &scripted(&[(9, Ok(7))])).ok(),
-        Some(false),
-        "an entry without a record left"
-    );
-
     let missing = root.0.join("absent");
     assert!(
         pass(&missing, 4, 7, &scripted(&[])).is_err(),
         "a root that does not list is no answer"
     );
+}
+
+/// The returned closure scripts successive `getpgid` results for `pid`. It panics at a call for
+/// another PID or past the last result.
+fn in_turn<'a>(
+    pid: u32,
+    answers: &'a [Result<u32, i32>],
+    calls: &'a Cell<usize>,
+) -> impl Fn(u32) -> io::Result<u32> + 'a {
+    move |id| {
+        assert_eq!(id, pid, "the case scripts no group for {id}");
+        let at = calls.replace(calls.get() + 1);
+        let answer = answers.get(at);
+        let answer = answer.unwrap_or_else(|| panic!("the case scripts no call {at} for {pid}"));
+        answer.map_err(io::Error::from_raw_os_error)
+    }
+}
+
+/// The read of `<root>/<entry>/stat` fails with `ENOENT`.
+fn unrecorded(entry: &str) -> Scratch {
+    let root = planted();
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(root.0.join(entry))
+        .expect("the entry is made");
+    root
+}
+
+#[test]
+fn a_missing_record_counts_as_an_exit_where_the_second_group_call_names_no_member() {
+    for second in [Err(libc::ESRCH), Ok(9)] {
+        let root = unrecorded("9");
+        let calls = Cell::new(0);
+        let read = pass(&root.0, 4, 7, &in_turn(9, &[Ok(7), second], &calls));
+        assert_eq!(
+            read.map_err(|error| error.to_string()),
+            Ok(false),
+            "{second:?}"
+        );
+        assert_eq!(calls.get(), 2, "{second:?}: the group calls");
+    }
+}
+
+#[test]
+fn a_missing_record_fails_a_pass_where_the_second_group_call_does_not_clear_the_id() {
+    let root = unrecorded("9");
+    let calls = Cell::new(0);
+    let error = pass(&root.0, 4, 7, &in_turn(9, &[Ok(7), Ok(7)], &calls))
+        .expect_err("a missing record of an ID the kernel names in the group is no exit");
+    assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+    let text = error.to_string();
+    assert!(text.contains("/9/stat"), "{text}");
+    assert!(text.contains("names 9 in the group of 7"), "{text}");
+    assert_eq!(calls.get(), 2, "the group calls");
+
+    let root = unrecorded("9");
+    let calls = Cell::new(0);
+    let error = pass(
+        &root.0,
+        4,
+        7,
+        &in_turn(9, &[Ok(7), Err(libc::EPERM)], &calls),
+    )
+    .expect_err("a refused second group call is no answer");
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+    assert!(
+        error.to_string().contains("the process group of 9"),
+        "{error}"
+    );
+    assert_eq!(calls.get(), 2, "the group calls");
 }
 
 #[test]

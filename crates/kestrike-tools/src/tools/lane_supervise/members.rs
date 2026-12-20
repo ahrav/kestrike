@@ -43,15 +43,17 @@ fn grouped(pid: u32) -> io::Result<u32> {
 
 /// `live` returns whether a process other than `leader` runs in the process group `leader` leads,
 /// by one pass over the numeric entries of `root`, where the `NStgid` line of `<root>/self/status`
-/// holds the one ID `own`. An entry that left between the listing and its
-/// read counts as no member.
-/// `live` skips a nonleader PID when `getpgid` reports `ESRCH` and returns an error for every
-/// other `getpgid` failure.
+/// holds only `own`. `live` reads `<root>/<pid>/stat` when `getpgid` names `leader`'s group for a
+/// nonleader PID, and skips the PID when `getpgid` reports `ESRCH` or names another group. When
+/// the `stat` read fails with `ENOENT` or `ESRCH`, `live` calls `getpgid` again and skips the PID
+/// only on `ESRCH` or another group.
 ///
 /// # Errors
 ///
-/// `live` returns an error if `own_view` refuses `root`, the listing fails, a record's read fails other than with `ENOENT` or
-/// `ESRCH`, or a record does not parse.
+/// `live` returns an error if `own_view(root, own)` fails, listing `root` fails, `getpgid` fails
+/// other than with `ESRCH`, a `stat` file is missing while `getpgid` still names `leader`'s
+/// group, a `stat` read fails other than with `ENOENT` or `ESRCH`, or a `stat` file does not
+/// parse.
 pub(crate) fn live(root: &Path, own: u32, leader: u32) -> io::Result<bool> {
     pass(root, own, leader, &grouped)
 }
@@ -62,28 +64,34 @@ fn pass(
     leader: u32,
     group: &dyn Fn(u32) -> io::Result<u32>,
 ) -> io::Result<bool> {
+    let joined = |pid: u32| match group(pid) {
+        Ok(named) => Ok(named == leader),
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(false),
+        Err(error) => {
+            let text = format!("the process group of {pid}: {error}");
+            Err(io::Error::new(error.kind(), text))
+        }
+    };
     own_view(root, own)?;
     for entry in fs::read_dir(root)? {
         let name = entry?.file_name();
         let Some(pid) = name.to_str().and_then(|name| name.parse::<u32>().ok()) else {
             continue;
         };
-        if pid == leader {
+        if pid == leader || !joined(pid)? {
             continue;
-        }
-        match group(pid) {
-            Ok(named) if named == leader => {}
-            Ok(_) => continue,
-            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => continue,
-            Err(error) => {
-                let text = format!("the process group of {pid}: {error}");
-                return Err(io::Error::new(error.kind(), text));
-            }
         }
         let path = root.join(&name).join("stat");
         let stat = match fs::read(&path) {
             Ok(stat) => stat,
             Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {
+                if joined(pid)? {
+                    let text = format!(
+                        "{}: {error}, and the kernel names {pid} in the group of {leader}",
+                        path.display()
+                    );
+                    return Err(io::Error::new(error.kind(), text));
+                }
                 continue;
             }
             Err(error) => {
