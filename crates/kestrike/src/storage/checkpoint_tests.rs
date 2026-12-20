@@ -4236,9 +4236,7 @@ fn a_slot_and_suffix_stream_equals_batch_replay_and_guard() {
     use crate::storage::recovery::checkpoint::KEEP_SUPERSEDED;
     let mut rng = SplitMix64::new(0x1445B);
     let (mut refusals, mut reach, mut keep_superseded) =
-        (std::collections::BTreeSet::new(), [0; 10], false);
-    let mut reached_units = false;
-    let mut reached_wide = false;
+        (std::collections::BTreeSet::new(), [0; 12], false);
     for case in 0..300 {
         let (mut entries, mut limits) = match case % 3 {
             0 => generated(&mut rng),
@@ -4348,10 +4346,16 @@ fn a_slot_and_suffix_stream_equals_batch_replay_and_guard() {
         report.withheld.retain(|id| !identities.contains(id));
         let superseded = batch.report.superseded.len() - report.superseded.len();
         let withheld = batch.report.withheld.len() - report.withheld.len();
-        // The units of each entry the batch replay names superseded, by the extents the entry holds.
+        // The units of each entry the batch replay names superseded, by the extents the entry holds. One set of the
+        // named identities, built once a case, answers each entry's probe.
+        let quad = |id: &crate::storage::recovery::delta::Identity| {
+            (id.key, id.allocation, id.session, id.version)
+        };
+        let names: std::collections::HashSet<_> =
+            batch.report.superseded.iter().map(quad).collect();
         let spanned = |held: &CaptureEntry| {
             let id = crate::storage::recovery::delta::identity_of(held);
-            let named = batch.report.superseded.contains(&id);
+            let named = names.contains(&quad(&id));
             let lens =
                 (held.extents.iter()).map(|&bits| ExtentLocator::from_bits(bits).len_units());
             u64::from(named) * lens.map(u64::from).sum::<u64>()
@@ -4374,8 +4378,6 @@ fn a_slot_and_suffix_stream_equals_batch_replay_and_guard() {
             "case {case}: the slot's sum holds the units of the checkpoint entries the suffix superseded, and \
              the batch replay's the units of every superseded entry"
         );
-        reached_units |= slot_units > 0 && suffix_units > 0;
-        reached_wide |= slot_units > superseded as u64;
         let excluded = identities
             .iter()
             .filter(|id| report.excluded.contains(id))
@@ -4393,6 +4395,10 @@ fn a_slot_and_suffix_stream_equals_batch_replay_and_guard() {
             ancestry
                 .iter()
                 .any(|suffix| suffix.start < cut && cut < suffix.end),
+            // Superseded units in the slot and in the suffix at once, and a superseded checkpoint entry of more
+            // than one unit, which tells the slot's sum from a count of entries.
+            slot_units > 0 && suffix_units > 0,
+            slot_units > superseded as u64,
         ]
         .into_iter()
         .enumerate()
@@ -4411,11 +4417,6 @@ fn a_slot_and_suffix_stream_equals_batch_replay_and_guard() {
     assert!(
         reach.iter().all(|&count| count > 0),
         "every case kind is reached: {reach:?}"
-    );
-    assert!(
-        reached_units && reached_wide,
-        "a case holds superseded units in its slot and in its suffix at once, and a case holds a superseded \
-         checkpoint entry of more than one unit"
     );
     for refusal in ["Entries", "Units"] {
         assert!(

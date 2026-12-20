@@ -887,10 +887,11 @@ fn a_slot_and_suffix_load_gets_the_batch_verdict_at_one_four_and_many_helpers() 
             .map(crate::storage::recovery::delta::identity_of)
             .collect();
         let mut report = batch.report.clone();
-        report.superseded.retain(|id| !identities.contains(id));
-        report.withheld.retain(|id| !identities.contains(id));
         // The units of the checkpoint entries the batch replay superseded: the slot's sum holds them, and the
-        // suffix's report, which the batch replay's sum includes them in, leaves them out.
+        // suffix's report, which the batch replay's sum includes them in, leaves them out. The search that takes a
+        // checkpoint identity out of the report's list finds the entry whose units leave the sum. They leave it
+        // only where the guard accepted the base, whose identities are each one entry's: a refused base can hold
+        // two entries of one identity, and its cases compare the refusal alone.
         let spanned = |entry: &crate::storage::recovery::CaptureEntry| {
             let lens = entry
                 .extents
@@ -898,10 +899,20 @@ fn a_slot_and_suffix_load_gets_the_batch_verdict_at_one_four_and_many_helpers() 
                 .map(|&bits| crate::storage::extent::ExtentLocator::from_bits(bits).len_units());
             lens.map(u64::from).sum::<u64>()
         };
-        let gone = (entries.iter().zip(&identities))
-            .filter(|(_, id)| batch.report.superseded.contains(id));
-        let slot_units: u64 = gone.map(|(entry, _)| spanned(entry)).sum();
-        report.superseded_units -= slot_units;
+        let mut slot_units = 0;
+        report
+            .superseded
+            .retain(|id| match identities.iter().position(|held| held == id) {
+                Some(at) => {
+                    slot_units += spanned(&entries[at]);
+                    false
+                }
+                None => true,
+            });
+        report.withheld.retain(|id| !identities.contains(id));
+        if expected.is_ok() {
+            report.superseded_units -= slot_units;
+        }
         let counts = (
             (batch.report.superseded.len() - report.superseded.len()) as u64,
             (batch.report.withheld.len() - report.withheld.len()) as u64,
