@@ -502,6 +502,46 @@ fn the_reload_of_a_format_3_file_leaves_a_whole_format_2_file_of_the_source_s_sl
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// The file a reload records over a format 3 file reads mode 0600 under a umask that takes the owner's write bit
+/// from the mode a create asks for, so the next load and reload admit it, and so does the file of a whole record.
+/// The case runs in a child of its own, since a umask is the whole process's.
+#[test]
+fn the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrows_a_create() {
+    crate::exact_child::run(
+        "storage::store::watermark::formats_tests::\
+         the_reload_of_a_format_3_file_leaves_a_private_file_under_a_umask_that_narrows_a_create",
+        std::time::Duration::from_secs(120),
+        || {
+            let directory =
+                crate::scratch::own_dir(&std::env::temp_dir(), "watermark-umask", 0o700);
+            let path = directory.join("mark");
+            put(&path, V3);
+            let source = std::fs::metadata(&path).unwrap().mode() & 0o7777;
+            assert_eq!(source, 0o600, "the format 3 file's mode");
+            // SAFETY: `umask` reads no memory, and the child runs this one test, so no other sees the changed mask.
+            unsafe { libc::umask(0o200) };
+            let expected = watermark(&committed());
+            let kind = |error: std::io::Error| error.kind();
+            let mode = || std::fs::metadata(&path).unwrap().mode() & 0o7777;
+            let reloaded = FileLog::new(path.clone()).unwrap().reload().map_err(kind);
+            assert_eq!(reloaded.as_ref(), Ok(&expected), "the reload");
+            assert_eq!(mode(), 0o600, "the converted file's mode");
+            assert_eq!(std::fs::read(&path).unwrap(), V2, "the converted file");
+            let mut next = FileLog::new(path.clone()).unwrap();
+            assert_eq!(next.load().map_err(kind).as_ref(), Ok(&expected), "a load");
+            assert_eq!(
+                next.reload().map_err(kind).as_ref(),
+                Ok(&expected),
+                "the next reload"
+            );
+            assert_eq!(next.record(&expected).map_err(kind), Ok(()), "a record");
+            assert_eq!(mode(), 0o600, "the recorded file's mode");
+            assert_eq!(next.load().map_err(kind).as_ref(), Ok(&expected));
+            std::fs::remove_dir_all(&directory).unwrap();
+        },
+    );
+}
+
 /// The largest format 3 file that loads, 128 MiB, holds the slot count of the largest format 2 file, 64 MiB. Its
 /// reload keeps every mark in a format 2 file of that slot count: the table here is filled past half, with
 /// 524,288 marks, the fewest whose record, at two slots a mark, passes the most slots. That record is refused

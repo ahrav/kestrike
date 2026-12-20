@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use super::eni::{Eni, NetState, format_mac, parse_cidr, parse_mac};
@@ -588,6 +588,9 @@ impl Mappings {
     /// renames it onto `name`. The match and the rename are two calls: an entry that takes the staging name
     /// between them is installed by the rename, and the caller's look at `name` behind the rename refuses it.
     ///
+    /// The staging file's mode is set on its descriptor ahead of the write, so the installed record reads mode
+    /// `0o600` whatever the process's umask took from the mode its create asked for.
+    ///
     /// # Errors
     ///
     /// `installed_in` returns `InvalidInput` ahead of its first step for a `name` that [`HeldDirectory::admits`] or
@@ -603,8 +606,9 @@ impl Mappings {
         let file = step(RecordStep::Create, || {
             directory.entry(&staging, flags, 0o600)
         })?;
-        let renamed = StepWriter(&file)
-            .write_all(bytes)
+        let renamed = file
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .and_then(|()| StepWriter(&file).write_all(bytes))
             .and_then(|()| step(RecordStep::FileSync, || file.sync_all()))
             .and_then(|()| match directory.links(&staging, &file)? {
                 true => step(RecordStep::Rename, || directory.rename(&staging, name)),
