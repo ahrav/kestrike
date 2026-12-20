@@ -73,7 +73,7 @@ impl Mappings {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
         let directory = HeldDirectory::open(parent)?;
-        let file = Self::published_in(&directory, name, bytes, left_standing)?;
+        let file = Self::published_in(&directory, name, bytes, false, left_standing)?;
         let installed = directory.links(name, &file);
         let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
             directory.readable()
@@ -89,7 +89,7 @@ impl Mappings {
         name: &OsStr,
         bytes: &[u8],
     ) -> io::Result<()> {
-        let file = Self::published_in(directory, name, bytes, left_standing)?;
+        let file = Self::published_in(directory, name, bytes, false, left_standing)?;
         let installed = directory.links(name, &file);
         Self::confirmed(installed, Self::sync_in(directory))
     }
