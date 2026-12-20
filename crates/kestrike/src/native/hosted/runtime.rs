@@ -125,6 +125,19 @@ pub struct StopReport {
 /// One started hosted client: the one owner of its polling thread, not `Clone`. Dropping it stops it as [`stop`](Self::stop) does and discards the report: a service that wants to read the report calls `stop`.
 ///
 /// Where a stop, the drop's among them, leaves its release held, the process keeps the memory the device may still reach, and where the port's stop stays unproven the supervisor holds the polling thread and the stop with it. In both cases the process and that memory are to stay alive until the host or the device is confirmed contained from outside; neither the return of a call nor the drop of a handle is that confirmation.
+///
+/// # A process that ends with no stop
+///
+/// The stop runs where ordinary code reaches [`stop`](Self::stop) or drops the runtime, and nowhere else. A linked service ends with neither in four ways:
+///
+/// - a `SIGTERM`, or any other signal, under its default disposition: the process ends with no destructor run;
+/// - [`std::process::exit`], which runs no destructor of a value that is alive, on the calling thread or on another;
+/// - a runtime kept in a `static`, which nothing drops when the process ends;
+/// - a panic in a build whose panics abort, which unwinds no frame.
+///
+/// In each the polling thread ends with the process inside the bring-up's call: the ordered release does not run, the port's stop is not proven, no request is given the stop's outcome and no report is read. The host is then left as a death by signal leaves it, which shows no return of its pages.
+///
+/// So a service is ended through a path on which its manager's stop reaches [`Runtime::stop`] in ordinary code: it takes the signal its manager sends in a handler or a waiting thread of its own, leaves its own loop, and calls `stop` from the frame that owns the runtime, ahead of its return from `main`. The runtime installs no signal handler of its own.
 pub struct Runtime {
     shell: Arc<Shell>,
     /// The polling thread, until the stop joins it.
@@ -158,6 +171,8 @@ impl Runtime {
     /// Stops the runtime: closes admission, so every later `lend`, `get`, `invalidate` and `put` is refused `Stopped`; lets the polling thread leave the bring-up call, whose ordered release runs with the port handed back; joins the thread; and, where the port's stop was proven, ends each request that has no terminal `Stopped`, or `NotStarted` for a put that still waits in its entry. Completions stay readable through every handle, and a loan held across the stop stays valid, its put refused.
     ///
     /// The call returns behind the release. Where the port's stop stays unproven the port asks the supervisor to contain, and under the parking supervisor the polling thread is held for the life of the process: this call then does not return.
+    ///
+    /// Nothing calls this for a service: a signal's default disposition, `std::process::exit`, a runtime in a `static` and a panic that aborts each end the process with no stop, as [`Runtime`] states, so a service's own code brings its manager's stop here.
     ///
     /// # Panics
     ///

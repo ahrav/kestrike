@@ -671,6 +671,39 @@ fn a_stop_with_requests_pending_ends_each_stopped_and_leaves_completions_readabl
     assert_eq!(handle.counters().entries_in_use, 0);
 }
 
+/// The drop of a runtime is a stop: ordinary code that lets the one owner go closes admission, runs the whole release behind the port's proven stop and ends a pending request `Stopped`, as [`Runtime::stop`] does, with the report discarded. A process that ends with no such code runs none of it.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_dropped_runtime_stops_as_the_stop_does_and_ends_its_pending_request_stopped() {
+    let scene = Scripted::new();
+    let runtime = dark_start(&scene, None);
+    let handle = runtime.handle();
+    scene.gate.stall();
+    let pending = get(&handle, KEY);
+    let dropper = thread::spawn(move || drop(runtime));
+    let began = Instant::now();
+    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
+        assert!(began.elapsed() < PROMPT, "the drop closes admission");
+        thread::yield_now();
+    }
+    assert!(
+        matches!(handle.take(pending), Taken::Pending),
+        "the release is not through"
+    );
+    scene.gate.open();
+    dropper.join().expect("the drop returns behind the release");
+    let completion = done(handle.take(pending));
+    assert_eq!(completion.outcome(), Outcome::Stopped);
+    assert_eq!(completion.decided_us(), completion.end_us());
+    drop(completion);
+    assert_eq!(handle.counters().entries_in_use, 0);
+    let second = scene.start(config(), None, None).err();
+    assert_eq!(second, Some(StartError::Started), "behind the drop's stop");
+}
+
 /// A stop whose release shows no proven stop of the port gives the requests it finds pending no outcome: the report names none, the request stays pending behind the stop, and it ends at its own deadline.
 #[cfg_attr(
     miri,
