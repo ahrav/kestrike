@@ -15,7 +15,7 @@ use crate::tools::measure_drive::{
 /// One class of 64 bytes over 8 keys, 30 requests a second for one second with no miss, two
 /// requests in flight in a closed loop and two seconds of saturation.
 const WORKLOAD: &str = r#"{
- "kind": "io2",
+ "kind": "io2-served",
  "inputs": [],
  "sizes": {"object_bytes": [64], "metadata_bytes": [48],
   "weights": [1], "large_object_bytes": 64, "volume_gib": 1,
@@ -154,7 +154,7 @@ fn a_throughput_row_gives_a_note_where_other_outcomes_held_its_phase_s_slots() {
     desk.put("workload.json", WORKLOAD);
     let line = |value: u64, low: u64, high: u64| {
         format!(
-            "MEASURE {{\"target\": \"io2.hit-throughput\", \"value\": {value}, \"low\": {low}, \
+            "MEASURE {{\"target\": \"io2-served.hit-throughput\", \"value\": {value}, \"low\": {low}, \
              \"high\": {high}}}"
         )
     };
@@ -216,7 +216,7 @@ fn the_fills_throughput_row_gives_a_note_where_a_failed_put_held_the_load_s_slot
 
     let under = driven(&workload, Some((0, 52_000)));
     let (ended, record) = recorded(&desk, &under, "under.json");
-    let line = "MEASURE {\"target\": \"io2.fill-throughput\", \"value\": 121551, \"low\": 63269, \
+    let line = "MEASURE {\"target\": \"io2-served.fill-throughput\", \"value\": 121551, \"low\": 63269, \
                 \"high\": 128973}";
     assert!(
         ended.out.lines().any(|found| found == line),

@@ -42,10 +42,10 @@ const RATE: u64 = 400;
 const STEADY_S: u64 = 8;
 const SEED: u64 = 1;
 
-/// A workload file of the kind `io2`: `RATE` requests a second for `STEADY_S` seconds over four
+/// A workload file of the kind `io2-served`: `RATE` requests a second for `STEADY_S` seconds over four
 /// classes of the weights `WEIGHTS`.
 const WORKLOAD: &str = r#"{
- "kind": "io2",
+ "kind": "io2-served",
  "inputs": [],
  "sizes": {"object_bytes": [8192, 15743, 241011, 8076], "metadata_bytes": [48, 48, 48, 0],
   "weights": [1, 1, 1, 1], "large_object_bytes": 241011, "volume_gib": 1,

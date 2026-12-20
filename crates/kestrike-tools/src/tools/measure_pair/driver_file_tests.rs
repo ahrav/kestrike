@@ -14,7 +14,7 @@ use crate::tools::measure_drive::{Plan, StandIn, Tape, drive};
 /// 30 requests a second for 2 seconds, a tenth of them misses, over 64 keys of four small
 /// classes, with 4 requests in flight in a closed loop and one second of saturation.
 const WORKLOAD: &str = r#"{
- "kind": "io2",
+ "kind": "io2-served",
  "inputs": [],
  "sizes": {"object_bytes": [64, 123, 1883, 63], "metadata_bytes": [48, 48, 48, 0],
   "weights": [1, 1, 1, 1], "large_object_bytes": 1883, "volume_gib": 1,
@@ -60,7 +60,7 @@ fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
     desk.put("workload.json", WORKLOAD);
     let (ended, record) = recorded(&desk, &lines, "record.json");
     for row in ["hit-throughput", "fill-throughput"] {
-        let target = format!("\"io2.{row}\"");
+        let target = format!("\"io2-served.{row}\"");
         assert!(ended.out.contains(&target), "{row}: {:?}", ended.err);
     }
     let means = r#"{"load": 4.0, "saturation": 4.0}"#;

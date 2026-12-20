@@ -4,7 +4,7 @@ use super::super::fixtures::{Desk, driver, number, rows, with};
 use super::*;
 
 /// The fixture lines of form 2, with `H` in the place of the workload file's digest.
-const FIXTURE: &str = r#"{"form":2,"kind":"io2","seed":1,"workload_sha256":"H","run":"fixture","members":{},"zero_unix_us":0,"debug_assertions":false}
+const FIXTURE: &str = r#"{"form":2,"kind":"io2-served","seed":1,"workload_sha256":"H","run":"fixture","members":{},"zero_unix_us":0,"debug_assertions":false}
 {"phase":"load","begin_us":0}
 [0,0,40,"fill",0,8192,"acked",null,0,0]
 {"phase":"load","end_us":50}
@@ -57,7 +57,7 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
         row([1766, 1800, 1800, 1900], true, 1, Outcome::Acked),
     ];
     let expected = Driven {
-        kind: "io2".to_owned(),
+        kind: "io2-served".to_owned(),
         seed: 1,
         workload_sha256: "ab".repeat(32),
         name: "fixture".to_owned(),

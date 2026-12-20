@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use super::samples::{Op, Outcome, Phase, Row, Samples};
 
 /// The fixture rows of the form, with 64 digits in the place of the workload's digest.
-const FIXTURE: &str = r#"{"form":2,"kind":"io2","seed":1,"workload_sha256":"0000000000000000000000000000000000000000000000000000000000000000","run":"fixture","members":{},"zero_unix_us":0,"caller":"polling","debug_assertions":false}
+const FIXTURE: &str = r#"{"form":2,"kind":"io2-served","seed":1,"workload_sha256":"0000000000000000000000000000000000000000000000000000000000000000","run":"fixture","members":{},"zero_unix_us":0,"caller":"polling","debug_assertions":false}
 {"phase":"load","begin_us":0}
 [0,0,40,"fill",0,8192,"acked",null,0,0]
 {"phase":"load","end_us":50}
@@ -49,7 +49,7 @@ fn the_samples_writer_writes_the_fixture_lines_byte_for_byte() {
     let mut samples = Samples::new(&mut out, false);
     let digest = "0".repeat(64);
     let lines = [
-        samples.header("io2", 1, &digest, "fixture", &BTreeMap::new(), 0),
+        samples.header("io2-served", 1, &digest, "fixture", &BTreeMap::new(), 0),
         samples.begin(Phase::Load, 0),
         samples.row(&acked([0, 0, 40, 0], 0)),
         samples.end(Phase::Load, 50),
@@ -73,7 +73,14 @@ fn the_samples_writer_writes_the_fixture_lines_byte_for_byte() {
     let members = BTreeMap::from([("window".to_owned(), 8), ("a \"b\"".to_owned(), 7)]);
     let refused = row([5, 6, 7, 5], Op::Get, 3, Outcome::Refused, None, None);
     let lines = [
-        samples.header("io2", 2, &digest, "r-1", &members, 1_797_300_000_000_000),
+        samples.header(
+            "io2-served",
+            2,
+            &digest,
+            "r-1",
+            &members,
+            1_797_300_000_000_000,
+        ),
         samples.row(&refused),
     ];
     assert!(lines.iter().all(Result::is_ok), "{lines:?}");

@@ -75,7 +75,7 @@ fn nearest_rank_held(out: &str, figures: &[Figure<'_>]) {
             ranks.low().expect("a low rank"),
             ranks.high().expect("a high rank"),
         );
-        let head = format!("MEASURE {{\"target\": \"io2.{name}\", ");
+        let head = format!("MEASURE {{\"target\": \"io2-served.{name}\", ");
         let line = out.lines().find(|line| line.starts_with(&head));
         let line = line.expect("the row's line");
         let nearest = n * a / b + u64::from(!(n * a).is_multiple_of(*b));
@@ -317,7 +317,7 @@ fn negative_control_a_floor_rank_stands_at_another_value() {
             at(ranks.high()),
         )
     });
-    let planted = Verdict::new("io2", &[], lines.to_vec(), Vec::new());
+    let planted = Verdict::new("io2-served", &[], lines.to_vec(), Vec::new());
     nearest_rank_held(&planted.text(), &figures);
 }
 
@@ -571,7 +571,7 @@ fn rate_line(lines: &[String], name: &str, phase: &str) -> String {
     let rate = |bytes: u128, over: u128| bytes * 1_000_000 / over;
     let tenths = parts.map(|bytes| rate(bytes * 10, span));
     format!(
-        "MEASURE {{\"target\": \"io2.{name}\", \"value\": {}, \"low\": {}, \"high\": {}}}",
+        "MEASURE {{\"target\": \"io2-served.{name}\", \"value\": {}, \"low\": {}, \"high\": {}}}",
         rate(parts.iter().sum(), span),
         tenths.iter().min().expect("ten parts"),
         tenths.iter().max().expect("ten parts"),
@@ -679,7 +679,7 @@ fn each_throughput_line_holds_its_phase_s_body_bytes_over_its_span() {
 #[test]
 fn a_throughput_row_gives_a_note_past_its_bound_by_record_size() {
     let desk = Desk::new();
-    let named = |out: &str, name: &str| out.contains(&format!("\"io2.{name}\""));
+    let named = |out: &str, name: &str| out.contains(&format!("\"io2-served.{name}\""));
     let (hits, fills) = (
         ("hit-throughput", "saturation"),
         ("fill-throughput", "load"),
@@ -768,7 +768,7 @@ fn a_throughput_row_gives_a_note_past_its_bound_by_record_size() {
 fn first_form(lines: &[String]) -> String {
     let digest = workload().sha256().to_owned();
     let mut first = vec![format!(
-        "{{\"form\":1,\"kind\":\"io2\",\"seed\":{SEED},\"workload_sha256\":\"{digest}\",\
+        "{{\"form\":1,\"kind\":\"io2-served\",\"seed\":{SEED},\"workload_sha256\":\"{digest}\",\
          \"run\":\"fixture\"}}"
     )];
     let closing = lines.len() - 1;
@@ -812,7 +812,7 @@ fn each_line_is_the_line_the_first_form_s_judge_gives_the_same_rows() {
         assert_eq!(ended.code, 0, "{:?}", ended.err);
         let found: Vec<&str> = ended.out.lines().collect();
         let named = |(line, row): &(&&str, &str)| {
-            line.starts_with(&format!("MEASURE {{\"target\": \"io2.{row}\", "))
+            line.starts_with(&format!("MEASURE {{\"target\": \"io2-served.{row}\", "))
         };
         let named = found.iter().zip(ROWS).filter(named).count();
         assert_eq!((found.len(), named), (7, 7), "{found:?}");

@@ -373,7 +373,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
     );
     let mut cases = vec![
         (
-            headed("\"kind\":\"io2\"", "\"kind\":\"io9\""),
+            headed("\"kind\":\"io2-served\"", "\"kind\":\"io9\""),
             whole("the header names another kind than the workload file"),
         ),
         (
@@ -918,7 +918,7 @@ fn the_schedule_takes_each_file_the_form_allows() {
     ] {
         let ended = desk.lines(&lines, &[]);
         assert_eq!(ended.code, 0, "{what}: {:?}", ended.err);
-        let printed = |row: &&str| ended.out.contains(&format!("\"io2.{row}\""));
+        let printed = |row: &&str| ended.out.contains(&format!("\"io2-served.{row}\""));
         let printed: Vec<&str> = ROWS.iter().copied().filter(printed).collect();
         let expected: Vec<&str> = ROWS
             .iter()

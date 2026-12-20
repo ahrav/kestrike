@@ -56,7 +56,7 @@ fn targets(out: &str) -> Vec<String> {
 }
 
 fn kind_rows(rows: &[&str]) -> Vec<String> {
-    rows.iter().map(|row| format!("io2.{row}")).collect()
+    rows.iter().map(|row| format!("io2-served.{row}")).collect()
 }
 
 /// The large row is held to its own requests. The driver's fixture with two hits of the large
@@ -193,11 +193,10 @@ fn a_driver_s_file_gives_its_lines_by_the_build_its_header_states() {
     *members.get_mut("samples_sha256").expect("the member") =
         json::parse(&digest).expect("a JSON text");
     assert_eq!(record, kept, "the rehearsal's record");
-    let two =
-        r#"{"kind":"io2","targets":[{"id":"io2.hit-latency-p99"},{"id":"io2.fill-throughput"}]}"#;
+    let two = r#"{"kind":"io2-served","targets":[{"id":"io2-served.hit-latency-p99"},{"id":"io2-served.fill-throughput"}]}"#;
     for (name, targets) in [
         ("two.json", two),
-        ("none.json", r#"{"kind":"io2","targets":[]}"#),
+        ("none.json", r#"{"kind":"io2-served","targets":[]}"#),
     ] {
         let path = desk.put(name, targets);
         let beside = desk.lines(&debug, &["--targets", path.to_str().expect("UTF-8")]);
@@ -282,13 +281,13 @@ fn a_targets_file_prints_only_the_rows_it_holds() {
     let driver = driver();
     let all = desk.lines(&driver, &[]);
     let left_out = |err: &[String], row: &str| {
-        let note =
-            format!("measure-pair: \"io2.{row}\": left out; the targets file holds no such target");
+        let note = format!(
+            "measure-pair: \"io2-served.{row}\": left out; the targets file holds no such target"
+        );
         err.contains(&note)
     };
     let held = [ROWS[2], ROWS[6]];
-    let two =
-        r#"{"kind":"io2","targets":[{"id":"io2.hit-latency-p99"},{"id":"io2.fill-throughput"}]}"#;
+    let two = r#"{"kind":"io2-served","targets":[{"id":"io2-served.hit-latency-p99"},{"id":"io2-served.fill-throughput"}]}"#;
     let two = desk.put("two.json", two);
     let ended = desk.lines(&driver, &["--targets", two.to_str().expect("UTF-8")]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
@@ -298,7 +297,7 @@ fn a_targets_file_prints_only_the_rows_it_holds() {
     for row in ROWS {
         assert_eq!(left_out(&ended.err, row), !held.contains(&row), "{row}");
     }
-    let none = desk.put("none.json", r#"{"kind":"io2","targets":[]}"#);
+    let none = desk.put("none.json", r#"{"kind":"io2-served","targets":[]}"#);
     let ended = desk.lines(&driver, &["--targets", none.to_str().expect("UTF-8")]);
     assert_eq!((ended.code, ended.out.as_str()), (0, ""), "{:?}", ended.err);
     assert!(
@@ -317,7 +316,7 @@ fn a_targets_file_prints_only_the_rows_it_holds() {
         let noted = at < 4 && at != 2;
         assert_eq!(left_out(&ended.err, row), noted, "{row}");
     }
-    let pair = r#"{"kind":"io2","targets":[{"id":"io2.hit-latency-p50"},{"id":"io2.hit-latency-large-p99"}]}"#;
+    let pair = r#"{"kind":"io2-served","targets":[{"id":"io2-served.hit-latency-p50"},{"id":"io2-served.hit-latency-large-p99"}]}"#;
     let pair = desk.put("pair.json", pair);
     let ended = desk.lines(&gate, &["--targets", pair.to_str().expect("UTF-8")]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
@@ -347,7 +346,7 @@ fn a_targets_file_that_is_refused_prints_no_line() {
             ("other.json", Some(r#"{"kind":"ebs","targets":[]}"#)),
             (
                 "unknown.json",
-                Some(r#"{"kind":"io2","targets":[{"id":"io2.hit-latency-p75"}]}"#),
+                Some(r#"{"kind":"io2-served","targets":[{"id":"io2-served.hit-latency-p75"}]}"#),
             ),
             ("broken.json", Some("{")),
             ("absent.json", None),
@@ -1236,8 +1235,7 @@ fn the_hit_gate_s_record_names_no_run_and_no_members() {
 #[test]
 fn the_stated_digest_of_the_bytes_read_changes_no_line_and_no_exit_status() {
     let desk = Desk::new();
-    let two =
-        r#"{"kind":"io2","targets":[{"id":"io2.hit-latency-p99"},{"id":"io2.fill-throughput"}]}"#;
+    let two = r#"{"kind":"io2-served","targets":[{"id":"io2-served.hit-latency-p99"},{"id":"io2-served.fill-throughput"}]}"#;
     let two = desk.put("two.json", two);
     let targets = ["--targets", two.to_str().expect("UTF-8")];
     let warm = ["--member", "warm=1"];

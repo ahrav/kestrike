@@ -68,7 +68,7 @@ fn the_file_of_a_run_holds_the_three_phases_one_row_for_each_request_and_fill_an
     let digest = sha256::hex(WORKLOAD.as_bytes());
     let (member, number) = MEMBER;
     let header = format!(
-        "{{\"form\":2,\"kind\":\"io2\",\"seed\":1,\"workload_sha256\":\"{digest}\",\"run\":\"case\",\"members\":{{\"{member}\":{number}}},\"zero_unix_us\":{UNIX_US},\"caller\":\"polling\",\"debug_assertions\":false}}"
+        "{{\"form\":2,\"kind\":\"io2-served\",\"seed\":1,\"workload_sha256\":\"{digest}\",\"run\":\"case\",\"members\":{{\"{member}\":{number}}},\"zero_unix_us\":{UNIX_US},\"caller\":\"polling\",\"debug_assertions\":false}}"
     );
     assert_eq!(file.lines[0], header);
     let names: Vec<&str> = file.spans.iter().map(|span| span.name.as_str()).collect();

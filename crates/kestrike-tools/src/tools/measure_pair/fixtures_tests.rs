@@ -1,4 +1,4 @@
-//! The fixtures of the tool's cases: a small workload file of the kind `io2`, a samples file in
+//! The fixtures of the tool's cases: a small workload file of the kind `io2-served`, a samples file in
 //! the hit gate's form and one in the driver's form made from the workload's tape, each as the
 //! file's lines so that a case changes one point of it, a scratch directory for a case's
 //! files, and the readers of the record the command writes.
@@ -23,7 +23,7 @@ pub(crate) const SEED: u64 = 1;
 /// 400 requests a second for 8 seconds, a quarter of them misses, over 64 keys of the kind's
 /// four classes, with 4 requests in flight in a closed loop.
 pub(crate) const WORKLOAD: &str = r#"{
- "kind": "io2",
+ "kind": "io2-served",
  "inputs": [],
  "sizes": {"object_bytes": [8192, 15743, 241011, 8076], "metadata_bytes": [48, 48, 48, 0],
   "weights": [1, 1, 1, 1], "large_object_bytes": 241011, "volume_gib": 1,
@@ -363,7 +363,7 @@ pub(crate) fn driver_for(workload: &Workload, seed: u64) -> Vec<String> {
         |name: &str, edge: &str, at: u64| format!("{{\"phase\":\"{name}\",\"{edge}_us\":{at}}}");
     let digest = workload.sha256();
     let mut lines = vec![format!(
-        "{{\"form\":2,\"kind\":\"io2\",\"seed\":{seed},\"workload_sha256\":\"{digest}\",\
+        "{{\"form\":2,\"kind\":\"io2-served\",\"seed\":{seed},\"workload_sha256\":\"{digest}\",\
          \"run\":\"fixture\",\"members\":{{}},\"zero_unix_us\":1700000000000000,\
          \"debug_assertions\":false}}"
     )];
