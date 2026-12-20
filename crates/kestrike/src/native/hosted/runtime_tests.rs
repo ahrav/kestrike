@@ -7,6 +7,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use spdk_sys as sys;
+
 use super::super::bringup::{self, ReleaseReport, ReleaseStage};
 use super::super::bringup_tests::{self, hosted_start, process_latch};
 use super::super::dataplane_tests::mappings;
@@ -1750,4 +1752,48 @@ fn the_public_start_s_rig_lends_the_port_s_own_transport() {
     );
     drop(rig);
     let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// This thread's allowed CPUs, the value of `Cpus_allowed_list` in `/proc/thread-self/status`, or `unread`.
+fn allowed_cpus() -> String {
+    let status = std::fs::read_to_string("/proc/thread-self/status").unwrap_or_default();
+    (status.lines())
+        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
+        .map_or_else(|| "unread".to_owned(), |list| list.trim().to_owned())
+}
+
+/// The polling thread's CPU. A hosted start's environment stage names one core to the native environment, as its core list and as its main core: the CPU the polling thread was on when the bring-up read it. The environment's initialization binds its calling thread to that one core, so behind it the thread's allowed CPUs are that core alone, whatever they were ahead of it, and the polling thread turns on the core the start read for the runtime's life. The case names its own CPU the same two ways and initializes the environment with no PCI device, no hugepage and 64 MiB, so it needs no device and no root; it runs in a child of the test executable, since a process initializes the environment once.
+#[cfg_attr(miri, ignore = "the case initializes the native environment")]
+#[test]
+fn the_environment_s_initialization_binds_its_thread_to_the_one_core_a_start_names() {
+    const ID: &str = "native::hosted::runtime_tests::the_environment_s_initialization_binds_its_thread_to_the_one_core_a_start_names";
+    crate::exact_child::run(ID, Duration::from_secs(120), || {
+        let core = crate::soak::current_cpu().expect("this thread's CPU reads");
+        let before = allowed_cpus();
+        let list = std::ffi::CString::new(format!("[{core}]")).expect("a list with no NUL");
+        let mut opts = sys::spdk_env_opts {
+            opts_size: size_of::<sys::spdk_env_opts>(),
+            // SAFETY: the options are plain data that `spdk_env_opts_init` fills.
+            ..unsafe { std::mem::zeroed() }
+        };
+        // SAFETY: `opts` is a valid, sized options structure, the name is a static C string, and `list` lives to the end of this closure, behind the initialization that reads it.
+        let rc = unsafe {
+            sys::spdk_env_opts_init(&mut opts);
+            opts.name = c"hosted-polling-core".as_ptr();
+            opts.core_mask = list.as_ptr();
+            opts.main_core = i32::try_from(core).expect("a CPU number an i32 holds");
+            opts.no_pci = true;
+            opts.no_huge = true;
+            opts.mem_size = 64;
+            opts.shm_id = -1;
+            sys::spdk_env_init(&opts)
+        };
+        assert_eq!(rc, 0, "the environment initializes with no device");
+        let after = allowed_cpus();
+        assert_eq!(
+            after,
+            core.to_string(),
+            "the initialization binds its thread to core {core}; ahead of it the thread was allowed {before}"
+        );
+    });
 }

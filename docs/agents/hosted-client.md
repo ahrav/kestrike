@@ -268,6 +268,10 @@ The engine expires gets ahead of reading a turn's receive batch. So a get whose 
 
 An idle runtime still services its device. Every turn of the client calls the transport's reclaim, which services the port. The port's periodic check, its timers and its reset-cause counters, runs on the first service and on every 64th after it (`CAUSE_TURNS`). An idle driver may return no time, so with no request live the wait is bound by `idle_sleep_us` alone. For a wanted spacing `T` of the check, budget the gap `G` between turns so that `64 × G` is at most `T`: gaps of 5 ms space the check 320 ms apart, and gaps of 20 ms space it 1.28 s apart. A sleep's argument promises no cadence.
 
+### The polling thread's CPU
+
+The polling thread runs on one CPU for the runtime's life. The bring-up reads the CPU the thread is on once, ahead of the arena's stage, and the environment's stage names that one core to the native environment, as its core list and as its main core. The environment's initialization binds its calling thread to that core: behind that stage the polling thread's allowed CPUs are that core alone, whatever they were ahead of it. `Config` has no field for the core. The CPU read is the one the operating system had the new thread on, among the CPUs the thread was allowed, which a thread takes from the thread that called `start`. At an `idle_sleep_us` of zero the polling thread holds that core whole.
+
 ## The handle's calls
 
 ```rust
