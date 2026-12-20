@@ -1775,7 +1775,7 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "    #[cfg(kestrike_lab)]\n",
         "    let _ = writeln!(std::io::stderr().lock(), \"{LAB}\");\n",
         "    #[cfg(kestrike_lab)]\n",
-        "    if let Some(status) = lab::invoked() {\n",
+        "    if let Some(status) = lab::invoked().or_else(run::invoked) {\n",
         "        return status;\n",
         "    }\n",
         "    let _ = writeln!(std::io::stderr().lock(), \"{REFUSAL}\");\n",
