@@ -18,12 +18,7 @@ struct Scratch(PathBuf, (u64, u64));
 
 impl Scratch {
     fn new() -> Self {
-        let parent = scratch_root().canonicalize().unwrap();
-        assert!(
-            kestrike_tools::ownership::shared_directories(&parent)
-                .unwrap()
-                .is_empty()
-        );
+        let parent = crate::scratch_support::judged(scratch_root());
         let path = make_temp_dir("tenure-writer-replay-", &parent).unwrap();
         let status = path.symlink_metadata().unwrap();
         Self(path, (status.dev(), status.ino()))

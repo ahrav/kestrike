@@ -27,7 +27,6 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use kestrike_tools::json::{self, Object, Value};
-use kestrike_tools::ownership::shared_directories;
 use kestrike_tools::text::Text;
 
 use super::standins::{CARGO, GIT, RECORDED, SLEEPER};
@@ -72,8 +71,10 @@ pub type Env = Vec<(OsString, OsString)>;
 
 static HOST: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
-/// `prepare_host` sets the umask and the subreaper flag and checks the host programs and the scratch
-/// directory once; it returns the real `git` by an absolute path or fails the case with the reason.
+/// `prepare_host` sets the umask and the subreaper flag and checks the host programs once, and holds
+/// the scratch root to the test support's `judgment`, under whose refused lineage the runner would
+/// refuse an artifacts directory; it returns the real `git` by an absolute path or fails the case
+/// with the reason.
 fn prepare_host() -> PathBuf {
     let prepared = HOST.get_or_init(|| {
         // SAFETY: `umask` takes and returns a mode and touches no memory of the caller.
@@ -81,7 +82,10 @@ fn prepare_host() -> PathBuf {
         // SAFETY: `prctl` with `PR_SET_CHILD_SUBREAPER` reads its integer arguments alone.
         let (on, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
         if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, on, unused, unused, unused) } != 0 {
-            return Err(format!("prctl(PR_SET_CHILD_SUBREAPER) failed: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "prctl(PR_SET_CHILD_SUBREAPER) failed: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         for program in HOST_PROGRAMS {
             if on_path(program).is_none() {
@@ -92,14 +96,7 @@ fn prepare_host() -> PathBuf {
         if !fraction.is_ok_and(|status| status.success()) {
             return Err("the stand-ins need a `sleep` that takes a fractional second".to_owned());
         }
-        let scratch = crate::scratch_support::scratch_root();
-        let shared = shared_directories(scratch).map_err(|error| error.to_string())?;
-        if !shared.is_empty() {
-            return Err(format!(
-                "the runner refuses an artifacts directory under {shared:?}, which another user can write; \
-                 move CARGO_TARGET_TMPDIR under a private directory"
-            ));
-        }
+        crate::scratch_support::judgment(crate::scratch_support::scratch_root())?;
         Ok(on_path("git").expect("git is on PATH"))
     });
     prepared.clone().unwrap_or_else(|reason| panic!("{reason}"))

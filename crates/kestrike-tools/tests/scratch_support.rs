@@ -685,10 +685,8 @@ fn the_probe_starts_no_git_command() {
     );
 }
 
-/// A case file that read the variable itself could meet the root before a first call of
-/// [`scratch_root`]. The cases under `measure` keep their own read: in a run that starts with the
-/// write bits set they pass once another case has called [`scratch_root`], and a run of them alone
-/// fails.
+/// A case file that read the variable itself could take the root ahead of the preparation and the
+/// judgment that the first call of [`scratch_root`] makes.
 #[test]
 fn this_file_alone_names_the_variable_of_the_root_in_a_string() {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
@@ -704,8 +702,8 @@ fn this_file_alone_names_the_variable_of_the_root_in_a_string() {
 const NAMED: &str = "\"CARGO_TARGET_TMPDIR\"";
 
 /// `readers` returns, relative to `tests` and sorted, each regular `.rs` file below `tests` whose
-/// text holds [`NAMED`]. It skips dot-prefixed entries, the `measure` subtree directly under
-/// `tests`, and each entry `kind` reports as neither a directory nor a regular file.
+/// text holds [`NAMED`]. It skips dot-prefixed entries and each entry `kind` reports as neither a
+/// directory nor a regular file.
 ///
 /// # Errors
 ///
@@ -723,8 +721,7 @@ fn readers(
             let entry = entry.map_err(|error| failed(&directory, error))?;
             let path = entry.path();
             let below = path.strip_prefix(tests).expect("below tests/");
-            let dotted = entry.file_name().as_encoded_bytes().starts_with(b".");
-            if dotted || below == Path::new("measure") {
+            if entry.file_name().as_encoded_bytes().starts_with(b".") {
                 continue;
             }
             let kind = kind(&entry).map_err(|error| failed(&path, error))?;
@@ -752,19 +749,19 @@ fn readers(
 fn the_scan_reports_regular_rs_files_alone_and_names_the_entry_whose_type_read_fails() {
     let own = Own::new();
     let tree = own.directory(".tree", 0o700);
-    for directory in ["sub", "sub/measure", ".dot", "measure"] {
+    for directory in ["sub", "sub/inner", ".dot"] {
         own.directory(&format!(".tree/{directory}"), 0o700);
     }
     let source = "let root = std::env::var(\"CARGO_TARGET_TMPDIR\");";
-    let skipped = [".dotted.rs", ".dot/in.rs", "measure/in.rs", "named.txt"];
-    for file in ["sub/named.rs", "sub/measure/in.rs"].iter().chain(&skipped) {
+    let skipped = [".dotted.rs", ".dot/in.rs", "named.txt"];
+    for file in ["sub/named.rs", "sub/inner/in.rs"].iter().chain(&skipped) {
         fs::write(tree.join(file), source).expect("the file is written");
     }
     let unnamed = "CARGO_TARGET_TMPDIR \"XCARGO_TARGET_TMPDIR\" \"CARGO_TARGET_TMPDIR_X\"";
     fs::write(tree.join("plain.rs"), unnamed).expect("the file is written");
     symlink(tree.join("sub/named.rs"), tree.join("link.rs")).expect("the link is made");
     symlink(tree.join("sub"), tree.join("linked")).expect("the link is made");
-    let reported = Ok(["sub/measure/in.rs", "sub/named.rs"]
+    let reported = Ok(["sub/inner/in.rs", "sub/named.rs"]
         .map(PathBuf::from)
         .to_vec());
     assert_eq!(readers(&tree, fs::DirEntry::file_type), reported);

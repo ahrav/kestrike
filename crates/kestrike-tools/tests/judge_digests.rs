@@ -3099,22 +3099,13 @@ fn the_tree_digest_of_this_checkout_is_the_builds_digest() {
     }
 }
 
-/// `scratch` makes a directory of the checked helper under the resolved scratch root, in whose
-/// lineage the library's `shared_directories` lists no directory: none whose owner reads as
-/// another id than this user's and 0, and none that group or others can write. The listing reads
-/// owner ids as this process sees them.
+/// `scratch` makes a directory of the checked helper under the scratch root as the test support's
+/// `judged` returns it: resolved, with no directory of its lineage that another user than this
+/// one and root owns or that group or others can write. The judgment reads owner ids as this
+/// process sees them.
 #[cfg(target_os = "linux")]
 fn scratch() -> Scratch {
-    let root = crate::scratch_support::scratch_root();
-    let parent = root
-        .canonicalize()
-        .unwrap_or_else(|error| panic!("{}: {error}", root.display()));
-    let shared = kestrike_tools::ownership::shared_directories(&parent)
-        .unwrap_or_else(|error| panic!("{error}"));
-    assert!(
-        shared.is_empty(),
-        "{shared:?}: another user can write a directory above the scratch root"
-    );
+    let parent = crate::scratch_support::judged(crate::scratch_support::scratch_root());
     Scratch::within(&parent, "judge-digests")
 }
 

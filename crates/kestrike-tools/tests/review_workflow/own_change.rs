@@ -52,10 +52,10 @@ struct History {
     merged: String,
 }
 
-/// `history` builds the scratch history under `root` as [`super::checked`] returns it.
+/// `history` builds the scratch history under `root`, which [`Repository::under`] judges ahead of
+/// its first directory and resolves.
 fn history(root: &Path) -> History {
-    let root = super::checked(root);
-    let repository = Repository::under(&root, "review-own-change");
+    let repository = Repository::under(root, "review-own-change");
     let event_base = repository.commit(&[("base.txt", "base\n")]);
     repository.git(&["checkout", "-q", "-b", "landed"]);
     let landed = repository.commit(&[("landed.txt", "landed\n")]);

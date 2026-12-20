@@ -94,14 +94,7 @@ fn draw(seed: u64, c: u64, i: u64) -> u64 {
 }
 
 fn scratch() -> PathBuf {
-    let parent = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    fs::create_dir_all(parent).expect("the build tree's temporary directory is made");
-    let parent = fs::canonicalize(parent).expect("the build tree's temporary directory resolves");
-    let shared = kestrike_tools::ownership::shared_directories(&parent).expect("the lineage reads");
-    assert!(
-        shared.is_empty(),
-        "another user owns or can write {shared:?}; build under a target directory of your own"
-    );
+    let parent = crate::scratch_support::judged(crate::scratch_support::scratch_root());
     kestrike_tools::temp_dir::make_temp_dir("kestrike-tools-measure-", &parent)
         .expect("the scratch directory is made")
 }
