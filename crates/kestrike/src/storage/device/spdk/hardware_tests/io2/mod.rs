@@ -18,6 +18,6 @@ mod pass_tests;
 pub(super) mod relay;
 mod relay_tests;
 pub(super) mod stand;
-mod stand_tests;
+pub(super) mod stand_tests;
 pub(super) mod tenure;
 pub(super) mod tenure_tests;
