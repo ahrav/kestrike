@@ -40,6 +40,37 @@ pub(crate) struct Terms {
     /// With `first_in` set, a buffered read leaves its span's stamp unchanged.
     pub first_in: bool,
     pub linger_us: f64,
+    pub early_us: f64,
+    pub flush: FlushCost,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum FlushCost {
+    Drain,
+    Sets,
+}
+
+pub(crate) const FLUSH_SET: [(f64, f64); 5] = [
+    (1.0, 8_263.0),
+    (4.0, 9_347.0),
+    (8.0, 14_015.0),
+    (32.0, 17_040.0),
+    (83.0, 22_260.0),
+];
+
+pub(crate) fn flush_set_us(bytes: u64) -> f64 {
+    let mib = bytes as f64 / 1_048_576.0;
+    if bytes == 0 {
+        return 0.0;
+    }
+    let (mut below, mut above) = (FLUSH_SET[0], FLUSH_SET[FLUSH_SET.len() - 1]);
+    for pair in FLUSH_SET.windows(2) {
+        if pair[0].0 <= mib && mib <= pair[1].0 {
+            (below, above) = (pair[0], pair[1]);
+        }
+    }
+    let share = ((mib - below.0) / (above.0 - below.0)).clamp(0.0, 1.0);
+    below.1 + share * (above.1 - below.1)
 }
 
 /// [`SPAN`] covers the first 64 GiB of the device.
@@ -72,6 +103,16 @@ impl Terms {
             least_on: 0.0,
             first_in: false,
             linger_us: 0.0,
+            early_us: 0.0,
+            flush: FlushCost::Drain,
+        }
+    }
+
+    pub(crate) const fn write_cached() -> Self {
+        Self {
+            strict: true,
+            early_us: 200.0,
+            ..Self::fitted()
         }
     }
 
@@ -164,6 +205,9 @@ pub(crate) struct Arm {
     last_us: f64,
     read_last: bool,
     buffer: Buffer,
+    held_us: f64,
+    rested: bool,
+    pub unflushed: u64,
     pub answered: u64,
     pub most_bytes: u64,
 }
@@ -178,6 +222,9 @@ impl Arm {
             last_us: 0.0,
             read_last: false,
             buffer: Buffer::default(),
+            held_us: 0.0,
+            rested: false,
+            unflushed: 0,
             answered: 0,
             most_bytes: 0,
         }
@@ -223,9 +270,28 @@ impl Arm {
         at_us.max(self.free_us + self.stays())
     }
 
+    pub(crate) fn follows(&self, at_us: f64, command: Command) -> bool {
+        let in_time = at_us <= self.free_us || self.rested || !self.terms.strict;
+        self.head == Some(command.start) && in_time
+    }
+
+    pub(crate) fn flush(&mut self, at_us: f64) -> f64 {
+        let drained = at_us.max(self.free_us).max(self.held_us);
+        let covered = std::mem::take(&mut self.unflushed);
+        self.held_us = match self.terms.flush {
+            FlushCost::Drain => drained,
+            FlushCost::Sets => {
+                self.rested |= covered > 0;
+                drained + flush_set_us(covered)
+            }
+        };
+        self.held_us
+    }
+
     /// `positioning` returns the seek time plus rotational wait for `start`, measured from `at_us`. A request at the last command's end incurs zero positioning time; with `strict` set this holds for `at_us` at or before that command's end. A request covered by read-on incurs only the remaining read-on wait.
     pub(crate) fn positioning(&self, at_us: f64, start: u64) -> f64 {
-        if self.head == Some(start) && (!self.terms.strict || at_us <= self.free_us) {
+        let in_time = !self.terms.strict || at_us <= self.free_us || self.rested;
+        if self.head == Some(start) && in_time {
             return 0.0;
         }
         if let Some(wait) = self.through(at_us, start) {
@@ -256,7 +322,7 @@ impl Arm {
             self.answered += 1;
             return (self.last_us, false);
         }
-        let mut begin = at_us.max(self.free_us);
+        let mut begin = at_us.max(self.free_us).max(self.held_us);
         let positioned =
             self.head != Some(command.start) && self.through(begin, command.start).is_none();
         if positioned {
@@ -279,10 +345,15 @@ impl Arm {
         self.last_us = self.free_us;
         self.head = Some(command.end());
         self.read_last = !command.write;
+        self.rested = false;
         if terms.segments > 0 {
             self.keep(command.start, command.end());
         }
-        (self.free_us, positioned)
+        if !command.write {
+            return (self.free_us, positioned);
+        }
+        self.unflushed += u64::from(command.bytes);
+        ((self.free_us - terms.early_us).max(at_us), positioned)
     }
 
     fn keep(&mut self, from: u64, to: u64) {
@@ -483,7 +554,7 @@ pub(crate) fn run(
             if sent.arrive_us > now {
                 break;
             }
-            let positioning = match arm.holds(sent.command) {
+            let positioning = match arm.holds(sent.command) || arm.follows(now, sent.command) {
                 true => 0.0,
                 false => arm.positioning(arm.leaves(leave), sent.command.start),
             };

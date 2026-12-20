@@ -7,7 +7,7 @@ use super::owner_tests::Scratch;
 use super::shape::Record;
 use super::sim::Sim;
 use crate::storage::device::sim::{Captured, SimControl};
-use crate::storage::outside_arm::{Arm, Command, Flight, Terms};
+use crate::storage::outside_arm::{Arm, Command, Flight, FlushCost, Terms};
 use crate::storage::outside_tape::{Tape, Volume, play_ahead};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::seeded::SplitMix64;
@@ -23,6 +23,24 @@ struct Sent {
     arrive_us: f64,
     token: CommandToken,
     command: Command,
+}
+
+thread_local! {
+    static FLUSHES: std::cell::Cell<Option<Flushes>> = const { std::cell::Cell::new(None) };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Flushes {
+    None,
+    Held,
+    Every(f64),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Flushed {
+    began_us: f64,
+    ended_us: f64,
+    bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -75,12 +93,34 @@ struct Armed<'c, O> {
     /// `due` reports the storage's next wakeup time in microseconds. A value greater than `now` bounds the next time `play` passes to `reach`.
     due: Option<Box<dyn Fn() -> Option<f64> + 'c>>,
     apart: (u64, u64),
+    flushes: Flushes,
+    uncovered: Vec<CommandToken>,
+    covered: Vec<CommandToken>,
+    flushing: Option<f64>,
+    flush_due: f64,
+    flushed: Vec<Flushed>,
 }
 
 impl<O: Ops> Armed<'_, O> {
     fn new(ops: O, control: &SimControl, terms: Terms, stretch: f64) -> Armed<'_, O> {
         control.clear_capture();
+        let asked = std::env::var("OUTSIDE_ARMED_FLUSHES").unwrap_or_default();
+        let flushes = FLUSHES.get().unwrap_or(match asked.as_str() {
+            "" | "none" => Flushes::None,
+            "held" => Flushes::Held,
+            period => Flushes::Every(period.parse().expect("a flush period in microseconds")),
+        });
+        let now = control.now() as f64;
         Armed {
+            flushes,
+            uncovered: Vec::new(),
+            covered: Vec::new(),
+            flushing: None,
+            flush_due: match flushes {
+                Flushes::Every(period) => now + period,
+                _ => f64::INFINITY,
+            },
+            flushed: Vec::new(),
             ops,
             control,
             terms,
@@ -163,6 +203,7 @@ impl<O: Ops> Armed<'_, O> {
             }
             let (positioning, begin) = match self.arm.through(now, sent.command.start) {
                 Some(wait) => (wait, now),
+                None if self.arm.follows(now, sent.command) => (0.0, now),
                 None => (self.arm.positioning(leave, sent.command.start), leave),
             };
             if positioning < least {
@@ -178,9 +219,57 @@ impl<O: Ops> Armed<'_, O> {
     }
 
     fn next(&self) -> Option<f64> {
-        match &self.serving {
+        let disk = match &self.serving {
             Some((done, _, _)) => Some(*done),
             None => self.sent.first().map(|sent| sent.arrive_us),
+        };
+        let flush = match self.flushes {
+            Flushes::Every(_) if disk.is_some() || self.arm.unflushed > 0 => Some(self.flush_due),
+            _ => self.flushing,
+        };
+        match (disk, flush) {
+            (Some(disk), Some(flush)) => Some(disk.min(flush)),
+            (disk, flush) => disk.or(flush),
+        }
+    }
+
+    fn flush(&mut self) {
+        let bytes = self.arm.unflushed;
+        let began_us = self.now;
+        let ended_us = self.arm.flush(began_us + self.terms.behind_us);
+        self.flushed.push(Flushed {
+            began_us,
+            ended_us,
+            bytes,
+        });
+        self.flushing = Some(ended_us);
+    }
+
+    fn flushes(&mut self) {
+        if matches!(self.flushing, Some(end) if end <= self.now) {
+            self.flushing = None;
+            for token in self.covered.drain(..) {
+                self.control.release(token);
+            }
+        }
+        match self.flushes {
+            Flushes::None => {}
+            Flushes::Held => {
+                let served = self.serving.iter().map(|(_, sent, _)| sent);
+                let stands = served.chain(&self.sent).any(|sent| sent.command.write);
+                if self.flushing.is_none() && !self.uncovered.is_empty() && !stands {
+                    self.covered.append(&mut self.uncovered);
+                    self.flush();
+                }
+            }
+            Flushes::Every(period) => {
+                if self.flush_due <= self.now && self.arm.unflushed > 0 {
+                    self.flush();
+                }
+                while self.flush_due <= self.now {
+                    self.flush_due += period;
+                }
+            }
         }
     }
 
@@ -191,7 +280,10 @@ impl<O: Ops> Armed<'_, O> {
         self.control.advance_to(clock);
         if matches!(self.serving, Some((done, _, _)) if done <= self.now) {
             let (done_us, sent, positioned) = self.serving.take().expect("a service");
-            self.control.release(sent.token);
+            match self.flushes == Flushes::Held && sent.command.write {
+                true => self.uncovered.push(sent.token),
+                false => self.control.release(sent.token),
+            }
             self.served.push(Served {
                 command: sent.command,
                 positioned,
@@ -199,6 +291,7 @@ impl<O: Ops> Armed<'_, O> {
                 done_us,
             });
         }
+        self.flushes();
     }
 
     fn delivered(&self) -> usize {
@@ -563,6 +656,11 @@ fn asked_terms() -> Terms {
         strict: setting("OUTSIDE_ARMED_STRICT", fitted.strict),
         behind_us: setting("OUTSIDE_ARMED_BEHIND", fitted.behind_us),
         held: setting("OUTSIDE_ARMED_HELD", fitted.held),
+        early_us: setting("OUTSIDE_ARMED_EARLY", fitted.early_us),
+        flush: match setting("OUTSIDE_ARMED_FLUSH_SETS", 0u8) {
+            0 => FlushCost::Drain,
+            _ => FlushCost::Sets,
+        },
         ..fitted
     }
 }

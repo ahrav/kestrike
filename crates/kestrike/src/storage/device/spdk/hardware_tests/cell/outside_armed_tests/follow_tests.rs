@@ -23,6 +23,9 @@ struct Load {
     most_writes: usize,
     fill_mean_us: f64,
     fill_p99_us: f64,
+    flushes: usize,
+    flush_us: f64,
+    durable_most_us: f64,
 }
 
 fn classes_of(name: &str) -> Vec<Class> {
@@ -183,6 +186,39 @@ fn load(flight: usize, fills: u64, classes: &[Class], record: Option<&str>, term
         head = served.command.start + u64::from(served.command.bytes);
         line.write_us += served.moved_us + transfer;
     }
+    let flushed = (armed.flushed.iter().copied()).filter(|flush| flush.began_us >= base);
+    let flushed: Vec<Flushed> = flushed.collect();
+    if !flushed.is_empty() {
+        let mut durable = Vec::new();
+        for end in &played.ends {
+            let at = flushed.partition_point(|flush| flush.began_us < end.end_us);
+            match (end.outcome, flushed.get(at), armed.flushes) {
+                (Outcome::Acked, Some(flush), Flushes::Every(_)) => {
+                    durable.push(flush.ended_us - end.start_us);
+                }
+                (Outcome::Acked, _, Flushes::Held) => durable.push(end.end_us - end.start_us),
+                _ => {}
+            }
+        }
+        let count = flushed.len() as f64;
+        line.flushes = flushed.len();
+        line.flush_us = flushed
+            .iter()
+            .map(|flush| flush.ended_us - flush.began_us)
+            .sum();
+        line.durable_most_us = durable.iter().copied().fold(0.0, f64::max);
+        println!(
+            "FOLLOW flushed flushes={count} a_second={:.1} mean_mb={:.3} most_mb={:.3} flush_ms={:.2} fills_a_flush={:.2} durable={} durable_mean_ms={:.2} durable_p99_ms={:.2}",
+            count / (line.span_us / 1e6),
+            mean(flushed.iter().map(|flush| flush.bytes as f64)) / 1e6,
+            flushed.iter().map(|flush| flush.bytes).max().unwrap_or(0) as f64 / 1e6,
+            mean(flushed.iter().map(|flush| flush.ended_us - flush.began_us)) / 1e3,
+            line.acked as f64 / count,
+            durable.len(),
+            mean(durable.iter().copied()) / 1e3,
+            quantile(&mut durable, 0.99) / 1e3,
+        );
+    }
     drop(armed);
     BUDGET.with(|budget| budget.set(None));
     GUARD.with(|guard| guard.set(None));
@@ -314,6 +350,88 @@ fn strict() -> Terms {
         strict: true,
         ..Terms::fitted()
     }
+}
+
+fn flushed_load(flushes: Flushes, flight: usize, fills: u64, terms: Terms) -> Load {
+    let record = record_of(262_144, 8, 0);
+    FLUSHES.set(Some(flushes));
+    let line = load(flight, fills, &classes_of("extent"), Some(&record), terms);
+    FLUSHES.set(None);
+    assert_eq!((line.acked, line.commands), (fills, fills), "{line:?}");
+    line
+}
+
+#[test]
+fn writes_held_for_a_flush_go_out_in_rounds_of_the_fills_in_flight_and_each_round_waits() {
+    let early = Terms::write_cached();
+    let turn = early.turn_us;
+    let free = flushed_load(Flushes::None, 4, 48, early);
+    assert!(free.moves <= 2 && free.flushes == 0, "{free:?}");
+    let held = flushed_load(Flushes::Held, 4, 48, early);
+    assert_eq!(held.flushes, 12, "{held:?}");
+    assert!(
+        held.span_us > free.span_us + 12.0 * 0.4 * turn,
+        "{held:?} against {free:?}"
+    );
+    let sets = Terms {
+        flush: FlushCost::Sets,
+        ..early
+    };
+    let curve = flushed_load(Flushes::Held, 4, 48, sets);
+    assert_eq!(curve.flushes, 12, "{curve:?}");
+    let each = crate::storage::outside_arm::flush_set_us(4 * EXTENT);
+    assert!(
+        (curve.flush_us - 12.0 * each).abs() < 12.0 * 250.0,
+        "{curve:?}"
+    );
+    let beyond = curve.span_us - free.span_us;
+    assert!(
+        (beyond - curve.flush_us).abs() < 0.05 * curve.flush_us,
+        "{curve:?} against {free:?}"
+    );
+    let lone = flushed_load(Flushes::None, 1, 48, early);
+    let alone = flushed_load(Flushes::Held, 1, 48, early);
+    assert_eq!((alone.flushes, alone.moves), (48, 48), "{alone:?}");
+    let waited = alone.span_us - lone.span_us;
+    assert!(
+        (waited - 48.0 * turn).abs() < 0.05 * 48.0 * turn,
+        "{alone:?} against {lone:?}"
+    );
+}
+
+#[test]
+fn a_flush_at_an_interval_leaves_the_load_where_it_drains_and_holds_the_disk_under_the_sets_curve()
+{
+    let early = Terms::write_cached();
+    let period = 25_000.0;
+    let free = flushed_load(Flushes::None, 4, 240, early);
+    let drained = flushed_load(Flushes::Every(period), 4, 240, early);
+    assert!(drained.flushes >= 8, "{drained:?}");
+    assert!(
+        (drained.span_us - free.span_us).abs() < 1.0,
+        "{drained:?} against {free:?}"
+    );
+    assert!(
+        drained.flush_us < drained.flushes as f64 * 2_000.0,
+        "{drained:?}"
+    );
+    assert!(drained.durable_most_us > period, "{drained:?}");
+    let sets = Terms {
+        flush: FlushCost::Sets,
+        ..early
+    };
+    let curve = flushed_load(Flushes::Every(period), 4, 240, sets);
+    let least = crate::storage::outside_arm::FLUSH_SET[0].1;
+    assert!(curve.flushes >= 8, "{curve:?}");
+    assert!(curve.flush_us >= curve.flushes as f64 * least, "{curve:?}");
+    assert!(
+        curve.span_us > free.span_us + (curve.flushes - 1) as f64 * least,
+        "{curve:?} against {free:?}"
+    );
+    assert!(
+        curve.span_us < free.span_us + curve.flush_us,
+        "{curve:?} against {free:?}"
+    );
 }
 
 #[test]
