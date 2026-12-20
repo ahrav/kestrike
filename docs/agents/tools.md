@@ -309,9 +309,11 @@ row to [Rules held twice](#rules-held-twice).
    that several cases share is a case of its own, which the others reach as `crate::<helper>`.
    A case takes the directory for its scratch files from `scratch_root` of
    `crates/kestrike-tools/tests/scratch_support.rs` and makes a directory of its own there; a case of
-   that file fails where another file outside `crates/kestrike-tools/tests/measure/` names
-   `CARGO_TARGET_TMPDIR` in a string. The cases of that directory read the variable themselves, so in
-   a first run under a umask of 002 they pass only once another case has called `scratch_root`.
+   that file fails where another file names `CARGO_TARGET_TMPDIR` in a string. The first call of
+   `scratch_root` in a process judges the root's lineage, and every call panics where the judgment
+   refused it; a fixture that starts a child under a root, that one or one of its own, passes the
+   root to `judged` of the same file ahead of its first directory and makes it under the resolved
+   root that call returns.
    Every case is a module of the one test executable `tools`, built from
    `crates/kestrike-tools/tests/tools.rs`, so a test `<rest>` of a case has the id `<case>::<rest>`, and
    one process runs every case: the tests of all cases run as threads of one libtest process, so a setting

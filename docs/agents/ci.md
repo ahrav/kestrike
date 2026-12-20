@@ -3519,9 +3519,16 @@ other change; the kernel also clears the set-group-ID bit of a directory
 whose group a run without `CAP_FSETID` is not in. The run's user loses no access, and
 another user of a group that shares the holding directory can then create no
 entry in those two directories. Every directory above the two keeps its
-mode: where the group or other users can write one that is not sticky, the
-scratch check of this section and the cases' own guards still refuse a
-scratch directory below it, and the cases that make one there fail. A target
+mode, and the same first call judges each of them and then the two: where
+another account than the run's user and root owns a directory from `/` down
+to the root, or its group or other users can write one, sticky or not,
+`scratch_root` panics in every case that takes the root, ahead of the
+clearing where that directory stands above the two. A case that takes the
+scratch root therefore runs only under a target directory whose every
+ancestor belongs to the run's user or to root and takes the writes of
+neither its group nor other users; the scratch check of this section, which
+judges the tool's own scratch directory, still refuses such a mode only
+without the sticky bit. A target
 directory with further new directories above it needs those cleared once by
 hand. The lanes have one: `scripts/rust-lane.sh` puts each target directory
 in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build,
