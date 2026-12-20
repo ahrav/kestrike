@@ -1390,6 +1390,10 @@ pub struct SlotReader {
     bytes: usize,
     runs: Vec<(u64, u64)>,
     blocks: Vec<(DeviceRange, u64)>,
+    /// `singles` holds one-unit reads queued by [`split`](Self::split). Each suffix read carries its block's LSN.
+    singles: std::collections::VecDeque<(DeviceRange, Option<u64>)>,
+    /// `split` holds the outstanding reads issued from `singles`.
+    split: Vec<DeviceRange>,
 }
 
 impl SlotReader {
@@ -1544,6 +1548,8 @@ impl SlotReader {
             bytes,
             runs,
             blocks: Vec::new(),
+            singles: std::collections::VecDeque::new(),
+            split: Vec::new(),
         })
     }
 
@@ -1566,6 +1572,19 @@ impl SlotReader {
         let exhausted = self.next >= self.end && self.runs.is_empty();
         if self.decode.done() {
             return None;
+        }
+        if let Some(&(range, lsn)) = self.singles.front() {
+            if full {
+                return None;
+            }
+            self.singles.pop_front();
+            self.issued += 1;
+            self.split.push(range);
+            match lsn {
+                Some(lsn) => self.blocks.push((range, lsn)),
+                None => self.flight.push(range),
+            }
+            return Some(range);
         }
         if self.decode.pending_reread().is_some() {
             return self.reread(held);
@@ -1642,6 +1661,7 @@ impl SlotReader {
         let count = range.byte_len() / IO_UNIT as u32;
         if let Some(at) = self.blocks.iter().position(|(issued, _)| *issued == range) {
             let (_, lsn) = self.blocks.swap_remove(at);
+            self.split.retain(|issued| *issued != range);
             self.decode.blocks(lsn, u64::from(count), bytes);
             return None;
         }
@@ -1651,6 +1671,7 @@ impl SlotReader {
             panic!("{range:?} is none of the outstanding reads starting at {outstanding:?}");
         };
         self.flight.swap_remove(flight);
+        self.split.retain(|issued| *issued != range);
         let first = ((at - self.start) / IO_UNIT as u64) as u32;
         Some(self.decode.window(first, count, bytes))
     }
@@ -1674,6 +1695,54 @@ impl SlotReader {
     #[must_use]
     pub fn failed(&mut self, range: DeviceRange) -> Option<Work> {
         self.completed(range, Vec::new())
+    }
+
+    /// `split` replaces the outstanding read of `range` with one queued read for each of its units, which
+    /// [`next_read`](Self::next_read) issues ahead of every other read, and returns `true`. For a one-unit read,
+    /// `split` preserves the reader state and returns `false`.
+    pub fn split(&mut self, range: DeviceRange) -> bool {
+        let unit = IO_UNIT as u64;
+        let count = u64::from(range.byte_len()) / unit;
+        if count <= 1 {
+            return false;
+        }
+        let lsn = match self.blocks.iter().position(|(issued, _)| *issued == range) {
+            Some(at) => Some(self.blocks.swap_remove(at).1),
+            None => {
+                let Some(at) = self.flight.iter().position(|&read| read == range) else {
+                    return false;
+                };
+                self.flight.swap_remove(at);
+                let first = ((range.start() - self.start) / unit) as u32;
+                self.decode.split_units(first, count as u32);
+                None
+            }
+        };
+        self.split.retain(|issued| *issued != range);
+        self.issued -= 1;
+        for at in 0..count {
+            let single = DeviceRange::new(range.start() + at * unit, unit as u32)
+                .expect("a unit of a read in range is in range");
+            self.singles.push_back((single, lsn.map(|lsn| lsn + at)));
+        }
+        true
+    }
+
+    /// Whether the outstanding read of `range` is a one-unit read that [`split`](Self::split) queued.
+    pub fn split_issue(&self, range: DeviceRange) -> bool {
+        self.split.contains(&range)
+    }
+
+    /// `exhausted` calls [`failed`](Self::failed) for `range` and returns its result. For an outstanding one-unit
+    /// suffix read, `exhausted` first marks the block's LSN unreadable.
+    #[must_use]
+    pub fn exhausted(&mut self, range: DeviceRange) -> Option<Work> {
+        let one = u64::from(range.byte_len()) == IO_UNIT as u64;
+        let block = self.blocks.iter().find(|(issued, _)| *issued == range);
+        if let (Some(&(_, lsn)), true) = (block, one) {
+            self.decode.unreadable(lsn);
+        }
+        self.failed(range)
     }
 
     /// The decode, whose jobs the caller runs on the recovery helpers.

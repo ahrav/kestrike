@@ -34,7 +34,7 @@ fn land(decode: &mut SlotDecode, first: usize, units: &[Unit]) {
     settle(decode, Some(job));
 }
 
-fn chunk_torn(unit: &Unit) -> Unit {
+pub(super) fn chunk_torn(unit: &Unit) -> Unit {
     let mut torn = unit.clone();
     torn[UNIT_LEN - 1] ^= 1;
     torn
@@ -127,7 +127,7 @@ fn one_read_that_fails_two_units_is_requested_whole_and_each_unit_is_judged_on_t
     assert_eq!(whole(load), GuardedLoad::Warm(canonical(entries)));
 }
 
-fn removals(count: usize) -> (Vec<super::CaptureEntry>, Vec<Unit>, Vec<Unit>) {
+pub(super) fn removals(count: usize) -> (Vec<super::CaptureEntry>, Vec<Unit>, Vec<Unit>) {
     let entries = entries(100);
     let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
     let blocks = (0..count).map(|at| {
@@ -143,7 +143,7 @@ fn removals(count: usize) -> (Vec<super::CaptureEntry>, Vec<Unit>, Vec<Unit>) {
     (entries, units, blocks)
 }
 
-fn suffix_decode(units: &[Unit], (certified, end): (u64, u64)) -> SlotDecode {
+pub(super) fn suffix_decode(units: &[Unit], (certified, end): (u64, u64)) -> SlotDecode {
     let prefix = Layout {
         units: FIRST_SLOT_UNIT + end,
         ..no_suffix()
@@ -159,7 +159,7 @@ fn suffix_decode(units: &[Unit], (certified, end): (u64, u64)) -> SlotDecode {
     decode
 }
 
-fn feed(decode: &mut SlotDecode, lsn: u64, block: &[u8]) {
+pub(super) fn feed(decode: &mut SlotDecode, lsn: u64, block: &[u8]) {
     decode.blocks(lsn, 1, block.to_vec());
     settle(decode, None);
 }

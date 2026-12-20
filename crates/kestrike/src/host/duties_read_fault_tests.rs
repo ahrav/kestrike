@@ -1218,3 +1218,6 @@ fn bytes_changed_at_rest_are_read_twice_and_one_changed_block_or_data_unit_still
 
 #[path = "duties_read_span_tests.rs"]
 mod span;
+
+#[path = "duties_unreadable_tail_tests.rs"]
+mod unreadable_tail;

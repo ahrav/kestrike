@@ -395,6 +395,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
     load.suffix.tails = vec![hole; 4];
     load.suffix.dropped = vec![identity; 5];
     load.suffix.unread = vec![0; 6];
+    load.suffix.tail_unreadable = vec![0; 19];
     (load.suffix.missed, load.suffix.overlong) = (7, 8);
     (load.slot_superseded, load.slot_withheld) = (9, 10);
     (load.reread_units, load.reread_tails) = (17, 18);
@@ -436,6 +437,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
                 suffix_dropped: 5,
                 suffix_unread: 6,
                 suffix_missed: 7,
+                suffix_tail_unreadable: 19,
                 suffix_overlong: 8,
                 reread_units: 17,
                 reread_tails: 18,

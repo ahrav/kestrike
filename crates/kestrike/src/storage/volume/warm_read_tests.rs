@@ -5815,7 +5815,7 @@ fn a_suffix_past_its_region_records_saved_and_counts_each_failed_or_short_block_
     let saved = Some(LoadCause::Saved);
     let cases = [
         (blocks + 1, vec![], (1, 0, 1), saved),
-        (blocks + 1, vec![(at(1), failed)], (2, 1, 1), saved),
+        (blocks + 1, vec![(at(0), failed)], (2, 1, 1), saved),
         (blocks + 1, vec![(at(1), short)], (2, 1, 1), saved),
         (
             blocks + 1,
@@ -5823,7 +5823,7 @@ fn a_suffix_past_its_region_records_saved_and_counts_each_failed_or_short_block_
             (3, 2, 1),
             saved,
         ),
-        (blocks, vec![(at(1), failed)], (1, 1, 0), None),
+        (blocks, vec![(at(0), failed)], (1, 1, 0), None),
     ];
     let before = store.borrow().clone();
     for (case, (end, faults, counts, cause)) in cases.into_iter().enumerate() {

@@ -295,6 +295,13 @@ pub(super) struct Read {
     source: WarmSource,
 }
 
+/// `Landed` represents the terminal outcome of a slot or suffix read.
+pub(super) enum Landed<'b> {
+    Read(&'b [u8]),
+    Failed,
+    Exhausted,
+}
+
 /// The certified ends a warm load raises for the predecessor suffixes of `ancestry` from `cut`, as
 /// `(session, certified)`: the blocks below each end were read whole and replayed, so the end is the lowest of the
 /// suffix's first hole, its first unread LSN and its recorded end; a suffix certified to that end already is left out.
@@ -1466,7 +1473,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let unit = range.start() / IO_UNIT as u64;
             // The loop borrows the cells, so the read writes the staged command into its cell in place and counts it in
             // `staged`, as `Metadata::stage` does.
-            *cell = Some(Command::unit(Target::Slot, unit, range, buffer));
+            let mut command = Command::unit(Target::Slot, unit, range, buffer);
+            command.failures = u32::from(reading.reader.split_issue(range));
+            *cell = Some(command);
             self.metadata.staged += 1;
         }
         if !reading.reader.done() {
@@ -1489,16 +1498,32 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub(super) fn slot_read(
         &mut self,
         range: super::super::device::DeviceRange,
-        bytes: Option<&[u8]>,
+        landed: Landed<'_>,
     ) {
         // The cancel released the read's charge, so a terminal after it copies and replays nothing.
         let helpers = (self.metadata.helpers.as_mut()).filter(|helpers| helpers.accepting());
         let (Some(reading), Some(helpers)) = (self.metadata.reading.as_mut(), helpers) else {
             return;
         };
-        let work = match bytes {
-            Some(bytes) => reading.reader.completed_copy(range, bytes),
-            None => reading.reader.failed(range),
+        let work = match landed {
+            Landed::Read(bytes) => reading.reader.completed_copy(range, bytes),
+            Landed::Failed => reading.reader.failed(range),
+            Landed::Exhausted => reading.reader.exhausted(range),
+        };
+        match work {
+            Some(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),
+            None => helpers.unreserve(reading.window),
+        }
+    }
+
+    pub(super) fn slot_split(&mut self, range: super::super::device::DeviceRange) {
+        let helpers = (self.metadata.helpers.as_mut()).filter(|helpers| helpers.accepting());
+        let (Some(reading), Some(helpers)) = (self.metadata.reading.as_mut(), helpers) else {
+            return;
+        };
+        let work = match reading.reader.split(range) {
+            true => None,
+            false => reading.reader.failed(range),
         };
         match work {
             Some(work) => _ = helpers.dispatch(reading.window, Job::Slot(work)),

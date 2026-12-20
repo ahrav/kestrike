@@ -884,6 +884,10 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("stored_generation_tests.rs"),
     ),
     (
+        "recovery::unreadable_tail_tests",
+        include_str!("unreadable_tail_tests.rs"),
+    ),
+    (
         "record::header_tests",
         include_str!("../record/header_tests.rs"),
     ),

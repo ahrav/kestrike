@@ -93,6 +93,7 @@ pub struct WarmReport {
     pub suffix_unread: u64,
     /// `suffix_missed` counts suffix blocks whose decode returned `BlockHole::Unread`.
     pub suffix_missed: u64,
+    pub suffix_tail_unreadable: u64,
     /// `suffix_overlong` counts the suffixes recorded longer than their region.
     pub suffix_overlong: u64,
     pub reread_units: u32,
@@ -185,6 +186,7 @@ struct WarmRecord {
     suffix_tails: u32,
     suffix_dropped: u64,
     suffix_unread: u64,
+    suffix_tail_unreadable: u64,
     reread_units: u32,
     reread_tails: u32,
     read_retries: u32,
@@ -260,6 +262,7 @@ impl Recorder {
         warm.suffix_tails = load.suffix.tails.len() as u32;
         warm.suffix_dropped = load.suffix.dropped.len() as u64;
         warm.suffix_unread = load.suffix.unread.len() as u64;
+        warm.suffix_tail_unreadable = load.suffix.tail_unreadable.len() as u64;
         warm.reread_units = load.reread_units;
         warm.reread_tails = load.reread_tails;
         warm.slot_superseded = load.slot_superseded;
@@ -339,6 +342,7 @@ impl Recorder {
                 suffix_dropped: warm.suffix_dropped,
                 suffix_unread: warm.suffix_unread,
                 suffix_missed,
+                suffix_tail_unreadable: warm.suffix_tail_unreadable,
                 suffix_overlong,
                 reread_units: warm.reread_units,
                 reread_tails: warm.reread_tails,

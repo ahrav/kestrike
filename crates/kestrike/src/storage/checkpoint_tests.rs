@@ -1600,6 +1600,53 @@ fn a_failed_read_loses_only_its_units_and_a_failed_check_outranks_it() {
     }
 }
 
+#[test]
+fn a_split_read_is_issued_one_unit_a_read_and_only_the_unit_whose_read_fails_is_unread() {
+    let (entries, layout, ck, encoded) = two_windows();
+    let bytes = prefix(&layout, 0, &encoded);
+    let mut reader = two_window_reader(&layout, ck, entries.len());
+    let (first, second) = (reader.next_read().unwrap(), reader.next_read().unwrap());
+    let units = u64::from(first.byte_len()) / IO_UNIT as u64;
+    assert!(units > 1 && !reader.split_issue(first));
+    assert!(reader.split(first), "a read of {units} units splits");
+    let bad = first.start() + 5 * IO_UNIT as u64;
+    let mut singles = Vec::new();
+    while singles.len() < units as usize {
+        let mut issued = Vec::new();
+        while let Some(range) = reader.next_read() {
+            issued.push(range);
+        }
+        assert!(
+            !issued.is_empty() && issued.len() < READ_DEPTH,
+            "the one-unit reads stay within the reader's depth beside the second read"
+        );
+        for range in issued {
+            assert_eq!(u64::from(range.byte_len()), IO_UNIT as u64);
+            assert!(reader.split_issue(range), "{range:?}");
+            assert!(!reader.split(range), "a one-unit read stays whole");
+            let at = range.start() as usize;
+            match range.start() == bad {
+                true => reader.fail_read(range),
+                false => reader.complete(range, &bytes[at..at + IO_UNIT]),
+            }
+            assert!(!reader.split_issue(range), "{range:?}");
+            singles.push(range.start());
+        }
+    }
+    let starts: Vec<u64> = (0..units)
+        .map(|at| first.start() + at * IO_UNIT as u64)
+        .collect();
+    assert_eq!(singles, starts, "one read a unit, in unit order");
+    let at = second.start() as usize;
+    reader.complete(second, &bytes[at..at + second.byte_len() as usize]);
+    let (damage, load) = damaged(reader.load());
+    assert_eq!(
+        (&damage.failed[..], &damage.unread[..]),
+        (&[][..], &[5][..])
+    );
+    assert_eq!(load, GuardedLoad::Warm(outside(&entries, 5)));
+}
+
 /// An entry whose rows straddle a failed read has a row on an unread unit, so it is lost with that read, as
 /// unreadable damage; the whole entries after it load.
 #[test]

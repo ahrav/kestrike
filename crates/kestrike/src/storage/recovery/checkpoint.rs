@@ -62,7 +62,7 @@ use super::super::record::{
 };
 use super::capture::CaptureEntry;
 use super::delta::{Block, BlockHole, Identity, identity_of, open};
-use super::delta_replay::{Fate, Hole, Patch, Seek, SuffixReport, lsns, patch};
+use super::delta_replay::{Fate, Fetch, Hole, Patch, Seek, SuffixReport, lsns, patch};
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, direct, entry_in_bounds, extent_range,
     fingerprint, key_high, last_fits, shared_key,
@@ -1587,6 +1587,7 @@ pub struct ReplayJob {
     tails: Option<Vec<Hole>>,
     first: Vec<(u64, Option<BlockHole>)>,
     withheld: Vec<u64>,
+    unreadable: Vec<u64>,
 }
 
 /// The maximum number of second-read rounds one replay requests.
@@ -1702,9 +1703,14 @@ impl ReplayJob {
             (&self.prefix, &context.limits),
             self.cut,
             &self.ancestry,
-            |lsn, unit| {
-                let bytes = self.unit(lsn).filter(|_| !self.withheld.contains(&lsn));
-                bytes.inspect(|bytes| unit.copy_from_slice(bytes)).is_some()
+            |lsn, unit| match self.unit(lsn) {
+                _ if self.withheld.contains(&lsn) => Fetch::Unread,
+                Some(bytes) => {
+                    unit.copy_from_slice(bytes);
+                    Fetch::Read
+                }
+                None if self.unreadable.contains(&lsn) => Fetch::Unreadable,
+                None => Fetch::Unread,
             },
         );
         let (live, mut report, patch) = replayed.unwrap_or_else(|_| {
@@ -2062,6 +2068,7 @@ impl SlotDecode {
                 tails: None,
                 first: Vec::new(),
                 withheld: Vec::new(),
+                unreadable: Vec::new(),
             })),
             left: lsns.try_fold(0, |sum: u64, lsns| {
                 sum.checked_add(lsns.end.saturating_sub(lsns.start))
@@ -2184,6 +2191,26 @@ impl SlotDecode {
         }
         self.left = self.left.saturating_sub(count);
         self.reads += 1;
+    }
+
+    pub(in crate::storage) fn unreadable(&mut self, lsn: u64) {
+        if let Some(replay) = &mut self.replay
+            && replay.unit(lsn).is_none()
+        {
+            replay.unreadable.push(lsn);
+        }
+    }
+
+    /// When `confirming` contains `first`, `split_units` groups the window's failures by unit over
+    /// `first..first.saturating_add(count)`, including empty entries for units with zero failures.
+    pub(in crate::storage) fn split_units(&mut self, first: u32, count: u32) {
+        let Some(failures) = self.confirming.remove(&first) else {
+            return;
+        };
+        for unit in first..first.saturating_add(count) {
+            let own = failures.iter().filter(|held| held.0 == unit).copied();
+            self.confirming.insert(unit, own.collect());
+        }
     }
 
     /// The next job, none once a helper failed a job ([`fail`](Self::fail)) or the decode failed as
