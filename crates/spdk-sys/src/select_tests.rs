@@ -750,13 +750,19 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
 /// script with no other input changed, and the lines hold the record's digest, which is no patch
 /// set of this tree. The library of that build holds the record's digest as `INSTALL_PATCHES`:
 /// the case of the constant passes inside it, where the install's digest and the commit's
-/// differ. A build script that handed the commit's digest in either place, read the record under
-/// the install's library directory or its include root, kept no digest or named no rerun input
-/// for the record, and a library that read the commit's digest as the install's, fail here.
+/// differ. The record replaced by one of another digest, and then removed, each rerun the script
+/// the same way: the lines hold the new digest and then no value. With the archives moved under
+/// another name than `lib` and the metadata's library directory renamed with them, the record
+/// under the unchanged prefix gives no value: it is no record of the linked archives. A build
+/// script that handed the commit's digest in either place, read the record under the install's
+/// library directory or its include root, read it whatever library directory the archives link
+/// from, kept no digest or named no rerun input for the record, and a library that read the
+/// commit's digest as the install's, fail here.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_record() {
     const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const REPLACED: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
     const CONSTANT: &str =
         "the_library_s_install_patches_is_the_digest_the_build_handed_it_or_none";
     assert_ne!(APPLIED, crate::COMMIT_PATCHES);
@@ -778,6 +784,25 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
     handed("directory", APPLIED);
     let constant = warm.cargo(&["test", CONSTANT, "--lib"], "directory", None);
     assert!(constant.passed, "{CONSTANT}:\n{}", constant.stderr);
+    std::fs::write(&record, std::format!("Patches: {REPLACED}\n")).unwrap();
+    handed("directory", REPLACED);
+    std::fs::remove_file(&record).unwrap();
+    handed("directory", "");
+    // The archives under another name than `lib`, the metadata's library directory renamed with them and
+    // the prefix as it was: the record stands under the prefix and is no record of the linked archives.
+    std::fs::write(&record, std::format!("Patches: {APPLIED}\n")).unwrap();
+    let copy = warm.lib.parent().unwrap().to_str().unwrap();
+    std::fs::rename(&warm.lib, warm.lib.with_file_name("archives")).unwrap();
+    for entry in std::fs::read_dir(&warm.modules).unwrap() {
+        let file = entry.unwrap().path();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let text = text.replace("prefix}/lib\n", "prefix}/archives\n").replace(
+            &std::format!("{copy}/lib "),
+            &std::format!("{copy}/archives "),
+        );
+        std::fs::write(&file, text).unwrap();
+    }
+    handed("archives", "");
 }
 
 /// The library's `INSTALL_PATCHES` is what the build script handed this build: the digest, or

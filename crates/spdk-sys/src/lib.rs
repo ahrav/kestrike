@@ -211,8 +211,9 @@ pub const PINS: &str = env!("SPDK_SYS_PINS");
 /// of the patches it applied, 64 lowercase hexadecimal digits. `None` where
 /// the install gave none: an install without the record, which no controlled
 /// build made, the manual build above among them whatever patches it holds;
-/// a record without the one line of that form; an install whose library
-/// directory is another than its prefix and `/lib`; and a bindings-only
+/// a record without the one line of that form; an install whose printed
+/// prefix is empty or relative, or whose library directory is another than
+/// that prefix and `/lib`; and a bindings-only
 /// build, which reads no install. The build took the value as
 /// the record states it and compared it with nothing.
 pub const INSTALL_PATCHES: Option<&str> = {

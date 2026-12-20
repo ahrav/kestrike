@@ -863,7 +863,8 @@ mod on_files {
     /// one text in capitals in both members, which are equal and no digest, and a text with a control byte
     /// and a line feed, which the sentence names escaped, so a header's text writes no line of its own on
     /// standard error. A pair whose two files each state one patch set, and two between them, is refused
-    /// with both paths and both digests. The usage states the members and the refusals.
+    /// with both paths and both digests, whichever of the two files states the other patch set. The usage
+    /// states the members and the refusals.
     #[test]
     fn lines_refuses_a_file_whose_writer_linked_another_patch_set_than_its_commit_s() {
         let (scratch, paths) = planted("raw-pair-patches");
@@ -977,21 +978,27 @@ mod on_files {
                 assert!(absent(&record), "no record for a refused file");
             }
         }
-        // Each file states one patch set, and the pair two.
-        let mut pair = paths.clone();
-        pair[2] = scratch.0.join("other-patches.samples");
+        // Each file states one patch set, and the pair two, whichever file states the other one.
         let digest = &other[1..65];
-        fs::write(&pair[2], samples(Which::Wire, 3).replace(PATCHES, digest)).unwrap();
-        let (status, out, err) = recorded_run(&pair, &record);
-        assert_eq!((status, out.as_str()), (1, ""));
-        assert_eq!(
-            err,
-            format!(
-                "measure-raw-pair: {:?} states the patch set {PATCHES} and {:?} the patch set {digest}\n",
-                pair[1], pair[2]
-            )
-        );
-        assert!(absent(&record), "no record for a refused pair");
+        for (at, which) in [(1, Which::Volume), (2, Which::Wire)] {
+            let mut pair = paths.clone();
+            pair[at] = scratch.0.join(format!("other-patches-{at}.samples"));
+            fs::write(&pair[at], samples(which, 3).replace(PATCHES, digest)).unwrap();
+            let (volume, wire) = match at {
+                1 => (digest, PATCHES),
+                _ => (PATCHES, digest),
+            };
+            let (status, out, err) = recorded_run(&pair, &record);
+            assert_eq!((status, out.as_str()), (1, ""));
+            assert_eq!(
+                err,
+                format!(
+                    "measure-raw-pair: {:?} states the patch set {volume} and {:?} the patch set {wire}\n",
+                    pair[1], pair[2]
+                )
+            );
+            assert!(absent(&record), "no record for a refused pair");
+        }
         let usage = usage();
         let members = "ahead of those two its facts state install_patches, the SHA-256 on the Patches line of \
                        the build record of the native install that the file's writer linked, or null where \
