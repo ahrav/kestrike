@@ -890,10 +890,11 @@ pub(super) fn filling_with<C: Call>(
         let awaited =
             given.instant.is_some_and(Instant::held) || asking.load(Ordering::Acquire) != 0;
         if let (0, Ok(()), Some(watcher), true) = (standing, &behind, &watcher, awaited) {
-            let limit_us = window(clock, base.limit_s).unwrap_or(0);
             // From here a take is the fill's to grant: an ask that it found standing ahead of a reading inside
-            // the limit.
+            // the limit. The word leaves its open state ahead of the reading that sets that limit, so the
+            // watcher takes by itself at no time behind the limit's start.
             word.wait();
+            let limit_us = window(clock, base.limit_s).unwrap_or(0);
             while !watcher.is_finished() {
                 let asked = word.asked();
                 if !inside(clock(), limit_us) {

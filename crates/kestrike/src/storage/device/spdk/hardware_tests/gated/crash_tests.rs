@@ -10080,6 +10080,10 @@ enum Stands {
     AcrossTheLimit,
     /// At a reading that the case holds until the watcher stands at its take and that reads inside the limit.
     InTime,
+    /// At the reading that sets the limit, which the case holds behind its sample until the watcher stands at
+    /// its take, and until a watcher that could take by itself would have relayed. The reading behind it
+    /// passes the limit.
+    AtTheLimitsStart,
 }
 
 /// The relay is bound by the limit of the fill's wait for it. The fill sends every act and waits for the
@@ -10089,7 +10093,11 @@ enum Stands {
 /// keep the record off the output, so that row holds neither rule alone; and with the fill's thread held
 /// across the limit while the watcher stands at its take, since the watcher asks in the wait and the fill
 /// grants only an ask that it found standing ahead of a reading inside the limit. Where the reading stands
-/// inside the limit, the fill grants the ask at a later reading and both lines stand, exit 0.
+/// inside the limit, the fill grants the ask at a later reading and both lines stand, exit 0. In the last row
+/// the record first stands inside the reading that sets the limit, behind that reading's sample of the clock,
+/// and the next reading passes the limit: the word left its open state ahead of that reading, so the watcher
+/// asks and takes nothing by itself, no reading inside the limit follows its ask, and the fill exits 1 with no
+/// line.
 #[test]
 fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_is_not_relayed_and_one_inside_it_is()
  {
@@ -10098,6 +10106,7 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
         Stands::BehindTheWait,
         Stands::AcrossTheLimit,
         Stands::InTime,
+        Stands::AtTheLimitsStart,
     ] {
         let (held, unheld) = (
             Given {
@@ -10146,6 +10155,18 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
                 let mut readings = 0;
                 let mut clock = || {
                     readings += 1;
+                    if stands == Stands::AtTheLimitsStart {
+                        // The reading that sets the limit samples the clock and is then held; each reading
+                        // behind it passes the limit.
+                        if readings > 1 {
+                            return Some(u64::MAX);
+                        }
+                        let sampled = clock_us();
+                        state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+                        until(&at_take, SPAN);
+                        until(&seen, HELD_BACK);
+                        return sampled;
+                    }
                     if readings != 2 {
                         return clock_us();
                     }
@@ -10161,6 +10182,7 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
                             until(&at_take, SPAN);
                             clock_us()
                         }
+                        Stands::AtTheLimitsStart => unreachable!("that row's readings end above"),
                     }
                 };
                 WATCHER_HOOK.with(|hook| *hook.borrow_mut() = Some(Box::new(taking)));
@@ -10200,6 +10222,13 @@ fn a_record_that_first_stands_behind_the_limit_of_the_fill_s_wait_for_the_relay_
                 (1, ""),
                 "a record first read while the fill's thread stood across the limit: the watcher's ask is \
                  granted by no reading inside the limit, so the fill exits 1 and relays no line"
+            ),
+            Stands::AtTheLimitsStart => assert_eq!(
+                (exit, out.as_str()),
+                (1, ""),
+                "a record first read while the fill's thread stood inside the reading that sets the limit, \
+                 with the next reading past it: the word was the fill's to grant ahead of that reading, so \
+                 the watcher took nothing by itself, and the fill exits 1 and relays no line"
             ),
             Stands::InTime => {
                 assert_eq!(
