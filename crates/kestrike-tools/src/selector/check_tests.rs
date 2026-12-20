@@ -6802,6 +6802,63 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
     assert_eq!(found, expected);
 }
 
+/// A documentation case is no test of a test executable: rustdoc builds it from the library's
+/// sources and a Cargo command that holds `--doc` runs such cases alone. The lane script's reader
+/// so returns no path at two places, and errs toward reading the path at their edges. One is a
+/// filter behind the word `--doc`, with plain words alone between the word and the path. The word
+/// in the line's comment, behind the path, inside a longer option, inside quotes or behind a word
+/// `--` leaves the path read, and so does a `;`, a brace or a quote between the word and the
+/// path, as a path behind `--lib` is read. The other is an entry of the lane's list of such
+/// cases: a quoted word that holds a Rust source file's path, a space, a hyphen, a space, the
+/// path, a colon and a count. The entry with no count, with no file's path ahead of the hyphen or
+/// outside quotes is read. The reading is one for both trees, so a path of `storage` at either
+/// place is unread as well.
+#[test]
+fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_runs() {
+    let step = "step extra deadline 1m cargo test -p kestrike";
+    let entry = "crates/kestrike/src/host/serve.rs -";
+    let rows = [
+        (format!("{step} --doc -- a_filter {HOSTED}\n"), false),
+        (format!("{step} --lib -- {HOSTED} # --doc x\n"), true),
+        (format!("{step} -- {HOSTED} --doc x\n"), true),
+        (
+            format!("{step} --document-private-items -- {HOSTED}\n"),
+            true,
+        ),
+        (format!("{step} --lib -- \"a --doc b {HOSTED}\"\n"), true),
+        (
+            format!("{step} --doc -- a_filter; {step} --lib -- {HOSTED}\n"),
+            true,
+        ),
+        (format!("{step} --lib -- {HOSTED}\n"), true),
+        (
+            format!("LABEL=${{LABEL:- --doc }} {step} --lib -- {HOSTED}\n"),
+            true,
+        ),
+        (format!("{step} --lib -- -- --doc {HOSTED}\n"), true),
+        (format!("{step} --lib -- tag\\ --doc {HOSTED}\n"), true),
+        (format!(" --doc b\" {HOSTED}\n"), true),
+        (format!("EXTRA_CASES=(\"{entry} {HOSTED}:1\")\n"), false),
+        (format!("cases=('x.rs - {HOSTED}')\n"), true),
+        (
+            format!("EXTRA_CASES=(\"a case of the lab - {HOSTED}:1\")\n"),
+            true,
+        ),
+        (format!("{step} --lib -- {entry} {HOSTED}:1\n"), true),
+    ];
+    let (found, expected) = lane_lines(rows);
+    assert_eq!(found, expected);
+    for line in [
+        format!("{step} --doc -- {MOVED}\n"),
+        format!("EXTRA_CASES=(\"crates/kestrike/src/storage/hit.rs - {MOVED}:1\")\n"),
+    ] {
+        let scratch = Top::new();
+        with_storage(&scratch);
+        append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
+        assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0], "{line}");
+    }
+}
+
 /// `lane_lines` appends each row's line to the lane script of a scratch top of its own and
 /// returns what [`super::host_cited`] gives there beside what the row expects: the placement of
 /// `HOSTED` where the row says the line's name is read, and no problem where it says the name is

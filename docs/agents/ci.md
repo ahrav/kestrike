@@ -162,7 +162,9 @@ Pull requests and pushes to `main` run, in dependency order:
    hardware profile or the inventory places in the library's target is
    refused; a path of `host` at any depth, a filter among them, on a line
    of `scripts/rust-lane.sh` outside the line's comment or in a string of
-   the keyops driver counts as one a lane places there.
+   the keyops driver counts as one a lane places there; on such a line of
+   the script a documentation case's filter behind `--doc` and a counted
+   entry of the lane's list of documentation cases are read as none.
    `crates/kestrike/src/lib.rs` states how, and the case
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
    of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of

@@ -87,7 +87,9 @@ block device.
   `failover_unit` by the one `unit_test!` of its `mod.rs`, with no module
   that defines its own, refuses a name of `storage` that `storage_unit`
   builds and each path of `host` in a line of the lane script outside its
-  comment and in a string of the keyops driver, and requires in
+  comment (a documentation case's filter behind `--doc` and a counted entry of
+  the lane's list of documentation cases are read as none) and in a string of
+  the keyops driver, and requires in
   the inventory's entries of `storage_unit`, `failover_unit` and `net_unit`
   each test of that target a `workspace` record cites; the pre-push hook
   starts it for a change at or under

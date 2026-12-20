@@ -3844,7 +3844,7 @@ fn continuing() -> String {
 /// directly under `storage`, is captured by neither alternative and reaches no rule.
 /// The library's target builds no test of `host`, so a path of `host` is captured at every depth:
 /// the root filter `host::`, a module, a module filter that ends in `::`, a test directly under
-/// `host` and every longer name.
+/// `host` and every longer name. [`script_names`] leaves out a path that [`documented`] holds.
 static PLACED_TEST: LazyLock<Regex> = LazyLock::new(|| {
     let word = continuing();
     let segment = format!("(?:r#)?[{word}]+");
@@ -3852,6 +3852,42 @@ static PLACED_TEST: LazyLock<Regex> = LazyLock::new(|| {
         r"(?:^|[^:{word}])(storage::{segment}(?:::{segment})+|host::(?:{segment}(?:::{segment})*(?:::)?)?)"
     ))
 });
+
+/// `DOC_WORD` matches a word `--doc` or `--` in the code of a lane script's line, at the line's
+/// start or behind a blank, and ahead of a blank.
+static DOC_WORD: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?:^|[ \t])--(?:doc)?[ \t]"));
+
+/// `DOC_NAME` matches the code ahead of a path where it ends in the head of rustdoc's name of a
+/// documentation case: a file's path that ends in an identifier's character and `.rs`, then ` - `.
+static DOC_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    let word = continuing();
+    compiled(&format!(r"[{word}]\.rs - $"))
+});
+
+/// `documented` is true where `path`, a path of [`PLACED_TEST`] in `code`, the code of a lane
+/// script's line, names a documentation case, which rustdoc builds from the library's sources and
+/// no test executable holds. It is true at two places and at no other. One is a filter of a Cargo
+/// command that runs such cases alone: the first word of [`DOC_WORD`] ahead of the path is `--doc`
+/// outside quotes, and plain words alone stand between it and the path, each character a blank,
+/// a letter, a digit or one of `_:-.=/+,@`. The other is an entry of the lane's list of such
+/// cases: inside quotes, [`DOC_NAME`] ahead of the path and a colon, a count in digits and the
+/// closing quote behind it. Both places err toward reading the path: a line that is refused
+/// wrongly is seen by its author, and one that passes wrongly by nobody.
+fn documented(code: &str, path: &regex::Match<'_>) -> bool {
+    let (ahead, behind) = (&code[..path.start()], &code[path.end()..]);
+    let plain = |character: char| character.is_alphanumeric() || " \t_:-.=/+,@".contains(character);
+    let filter = DOC_WORD.find(ahead).is_some_and(|word| {
+        word.as_str().trim() == "--doc"
+            && shell_scan(&ahead[..word.start()]).1.is_none()
+            && ahead[word.end()..].chars().all(plain)
+    });
+    let counted = |quote: char| {
+        let count = behind.strip_prefix(':').unwrap_or_default();
+        let closing = count.trim_start_matches(|digit: char| digit.is_ascii_digit());
+        closing.len() < count.len() && closing.starts_with(quote)
+    };
+    filter || (DOC_NAME.is_match(ahead) && shell_scan(ahead).1.is_some_and(counted))
+}
 
 /// `TEST_PATHS` lists the attribute paths that make a `fn` of the cache crate a test: the crate's
 /// own `test` attribute, which its sources name bare, and the built-in one by its two full paths.
@@ -3991,6 +4027,11 @@ fn kept_test(top: &Path, file: &str, prefix: &str, name: &str) -> Result<bool, E
 /// the reader keeps both. It judges each line alone: it follows no quote that an earlier line
 /// opened, no here-document and no backslash escape inside the quotes of `$'`.
 fn shell_code(line: &str) -> &str {
+    &line[..shell_scan(line).0]
+}
+
+/// `shell_scan` returns the length of [`shell_code`] of `line` and the quote that stands open there.
+fn shell_scan(line: &str) -> (usize, Option<char>) {
     let (mut quote, mut escaped, mut word_start) = (None, false, true);
     let (mut dollar, mut expansions) = (false, 0_usize);
     for (at, character) in line.char_indices() {
@@ -4005,7 +4046,7 @@ fn shell_code(line: &str) -> &str {
             (_, '{') if dollar || expansions > 0 => expansions += 1,
             (_, '}') if expansions > 0 => expansions -= 1,
             (None, '\'' | '"') => quote = Some(character),
-            (None, '#') if word_start && expansions == 0 => return &line[..at],
+            (None, '#') if word_start && expansions == 0 => return (at, None),
             _ => {}
         }
         dollar = character == '$' && quote != Some('\'');
@@ -4013,14 +4054,17 @@ fn shell_code(line: &str) -> &str {
             && !escaped
             && matches!(character, ' ' | '\t' | ';' | '&' | '|' | '<' | '>');
     }
-    line
+    (line.len(), quote)
 }
 
 /// `script_names` returns each path that [`PLACED_TEST`] captures in the lane script, outside the
-/// comment of each line by [`shell_code`], and in the string literals of the keyops driver. It
-/// reads the lane script through [`read`] and ends a line at a line feed alone, as Bash does: a
-/// carriage return is a character of its line, so it closes no quote and a `#` behind it starts
-/// no comment.
+/// comment of each line by [`shell_code`], and in the string literals of the keyops driver. Of
+/// the lane script it returns no path that [`documented`] holds to a documentation case: a filter
+/// behind the word `--doc`, and the path of a counted entry of the lane's list of such cases. The
+/// reader follows no expansion, so a path that a later line cuts out of an entry's text is not
+/// read. It reads the lane script through [`read`] and ends a line at a line feed alone, as Bash
+/// does: a carriage return is a character of its line, so it closes no quote and a `#` behind it
+/// starts no comment.
 fn script_names(top: &Path) -> Result<Vec<Text>, Error> {
     let found = |text: &str| -> Vec<Text> {
         PLACED_TEST
@@ -4030,7 +4074,14 @@ fn script_names(top: &Path) -> Result<Vec<Text>, Error> {
     };
     let mut names = Vec::new();
     for line in read(&top.join(LANE_SCRIPT))?.split('\n') {
-        names.extend(found(shell_code(line)));
+        let code = shell_code(line);
+        names.extend(
+            PLACED_TEST
+                .captures_iter(code)
+                .filter_map(|found| found.get(1))
+                .filter(|path| !documented(code, path))
+                .map(|path| Text::from(path.as_str())),
+        );
     }
     let path = top.join(KEYOPS_DRIVER);
     let driver = rust_source(&path)?;
@@ -4122,7 +4173,7 @@ struct Placed {
 /// inventory's `miri` entry with its controls and of `miri_sweep`,
 /// the cases of the hardware profiles, the callers of the barrier scan's record, the tests of the
 /// orderings record and the names of `storage` and of `host` in the lane script and the keyops
-/// driver.
+/// driver, less the paths of the lane script that [`documented`] holds to a documentation case.
 fn library_placed(loaded: &Loaded) -> Result<Placed, Error> {
     let inventory = &loaded.committed;
     let mut named = library_named(loaded);
