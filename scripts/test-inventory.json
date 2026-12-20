@@ -2191,6 +2191,21 @@
             "failover::zone_loop::tests::spend::create_replacement_refuses_a_settled_volume_of_a_layout_the_provider_refuses"
           ]
         },
+        "inspect_cli": {
+          "modules": [
+            "clock_probe"
+          ],
+          "tests": [
+            "clock_probe::absent_files_end_1_with_read_1_unreadable_and_the_cause_missing",
+            "clock_probe::a_whole_segment_with_an_equal_marker_written_before_the_start_ends_1_at_the_reader_s_floor",
+            "clock_probe::a_marker_that_differs_prints_read_2_mismatch",
+            "clock_probe::one_changed_byte_of_the_segment_s_body_ends_1_with_the_reader_s_cause",
+            "clock_probe::a_missing_word_ends_2_with_the_word_s_usage_and_no_report",
+            "clock_probe::a_reader_that_refuses_its_construction_ends_2",
+            "clock_probe::clock_probe_behind_another_argument_is_the_image_scan_s_unknown_argument",
+            "clock_probe::no_run_changes_the_directory_s_listing_or_a_file_s_bytes"
+          ]
+        },
         "kestrike": {
           "catalog": "workspace",
           "modules": [

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 37 |
+| Revision | 38 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate or a production gate of a sealed kind (step 9), that ships or enables an owner process or its supervisor under a gate an earlier change opened, that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened, that ships or enables a production build that seals a host report under a gate an earlier change opened, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such owner process, supervisor, service, transport, report-sealing build or caller ships, or is wired or enabled. Behind step 13's signature, a change of an input that step 12's retake rule names ships once step 12 is taken again and step 13 is signed again, or no owner process starts, restarts or takes over a shard warm on a host it bears on. On an open gate, whether or not such a change is proposed, step 11's per-release entry passes for a release and its send, its `Resume` or its move of a host outside the gate goes on at the step of RB-wave or RB-rollback that asked for the entry; or the entry records why it failed and RB-wave or RB-rollback withholds the send, the `Resume` or the move at that step. |
 | Applies to / excludes | A change that gives one of `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process or its supervisor, or lets the reconciler service actuate, alone or with the others; a change that ships or enables an owner process or its supervisor under a gate an earlier change opened; a change that wires or enables the reconciler service, a caller of `ZoneLoop::open_deploy` or a request transport under a gate an earlier change opened; a change that ships or enables a production build that seals a host report under a gate an earlier change opened; a change that opens a production gate of a sealed kind (step 9); and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. Behind step 13's signature it applies also to a change of an input that step 12's retake rule names, on a host that runs an owner process or on which a supervisor can start one; such a change enters at step 12 where no clause ahead of this sentence admits it, and a change that one of them admits runs from step 1. The ungated pairing writes are the four that take no gate and take a volume and a shard from their caller as separate inputs: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). On an open gate it applies also to a release sent through [RB-wave](RB-wave.md) step 2 or [RB-rollback](RB-rollback.md) step 2, to an installed release ahead of its `Resume` (RB-wave step 6, RB-rollback step 3) and to one ahead of a move of a host outside the gate (RB-wave step 3, RB-rollback step 3), whether or not such a change is proposed: that release takes step 11's per-release entry alone. Excludes the readiness gates of `verification/readiness/failover.json`, which `bash scripts/tool.sh readiness judge` judges through `judge` of `crates/kestrike-tools/src/readiness/receipt.rs`. Excludes also a constructor of `HostGate` or `StandbyGate` that compiles only under the lab cfg `kestrike_lab`, which is no production constructor, and a binary whose default build holds its refusal alone, which is no shipped owner process or supervisor. The exclusion of a build made with the lab cfg holds under three conditions. A setter of the cfg built it: on this tree that is the lab step of the `workspace` lane alone, and a lab run of the hardware sweep becomes a setter when a role's lab build names the owner binary's package with a target directory of its own. Every artifact of the build stays on the test host that built it and runs there alone. None is shipped, released or enabled as a production artifact. A build made with the lab cfg that does not meet all three, or is not known to meet them, is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives none of the three for a lab build. The change that makes such a constructor, or such a binary's serving path, compile in a default build gives a gate a production constructor or ships an owner process: this procedure applies to it, and step 13 decides it. |
@@ -902,11 +902,21 @@ default build opens the gate, and step 13 decides it.
      and the reading is no wider than the contract's maximum uncertainty; a synchronized system clock or a
      running daemon alone is not that check.
 
-  No production command makes the three reads, and none prints a reading of the shipped reader with its bounds
-  (the soak's receipt prints the reader's trust, `clock_trust`, and no bounds): the probe's command of each read
-  reads `TBD - BLOCKS EXECUTION` (for read 3 it would construct a reader by `SegmentV2::open` and take its
-  `read`), so each read reads blocked and not passed until a probe exists, and where the owner reader's own fresh
-  trusted reading behind its construction cannot be observed, read 3 reads blocked and not passed. Read 3 passes
+  The probe's command of each read is the word `clock-probe` of the image inspector, `kestrike-inspect clock-probe`,
+  which makes the three reads in one run on one host and prints its own reader's reading with its bounds. Its
+  words are `--segment` and `--marker`, the two paths, which default to `DEFAULT_SEGMENT` and `DEFAULT_MARKER`;
+  `--scale` (`utc-smeared` or `utc-stepped`), `--read-attempts` and `--bracket-limit-ns`, the scale, the read
+  attempts and the suspend-bracket limit the owner passes to `SegmentV2::open`; `--max-uncertainty-ns`, the maximum
+  uncertainty of the owner's clock contract; and `--wait-ms`, the bound the Timeout names; the last five have no
+  default. The word runs as the user the owner's process runs under, with read access to the segment and the
+  marker device alone: it constructs its own reader by `SegmentV2::open`, takes its `read` and writes no file. It
+  prints `read=1` with `readable` or `unreadable`; `read=2` with `equal`, `mismatch`, `unreadable` for a device
+  that gives no marker, or `unjudged` for a marker with no snapshot to compare it with; and `read=3` with the
+  reading's `trust`, its `cause`, its `earliest` and `latest` bounds, its `width` (`inside`, `wider` or
+  `unjudged`), the count of its readings and the time it waited. It exits 0 where reads 1 and 2 pass and read 3 is
+  a trusted reading inside the width, 1 for every other reading, and 2 for a command line it refuses or a reader
+  that refuses its construction. Where the owner reader's own fresh trusted reading behind its construction cannot
+  be observed, read 3 reads blocked and not passed. Read 3 passes
   on a trusted verdict of the probe reader whose reading is no wider than the contract's maximum uncertainty,
   inside the wait the Timeout names, and where the owner reader's own reading is observed; a wait that ends with
   no such verdict fails the read. Where the probe's paths, settings or access cannot be shown to match the
@@ -1051,10 +1061,11 @@ default build opens the gate, and step 13 decides it.
   suspend-bracket limit its owner processes pass to their readers, or the record holds that decision for the
   suspend premise; a pass of the three reads is a necessary condition of a trusted reading and no more.
 - **Timeout:** read 3 waits for a trusted verdict of the probe reader whose reading is no wider than the
-  contract's maximum uncertainty, up to a bound the change names, counted from the probe's start across every
-  attempt: `TBD - BLOCKS EXECUTION`; a trusted reading that is wider does not end the wait, and a wait that
-  reaches the bound with no such verdict fails the read. The owner reader's own observation stands outside this
-  wait and is held to the same width. On an AArch64 host the probe takes one reading and waits for none: at this
+  contract's maximum uncertainty, up to a bound the change names, which the probe takes as `--wait-ms` and counts
+  from its start across every attempt; a change that names no bound leaves read 3 blocked; a trusted reading that
+  is wider does not end the wait, and a wait that reaches the bound with no such verdict fails the read. The owner
+  reader's own observation stands outside this wait and is held to the same width. On an AArch64 host the probe
+  takes one reading and waits for none: at this
   revision no verdict of the reader reads trusted there, so read 3 fails at that reading. Where the probe's
   reader cannot open the segment or the marker device at its construction, it takes one reading and waits for
   none as well: that input stays absent for the reader's life, so read 3 fails at that reading.
