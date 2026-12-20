@@ -62,14 +62,19 @@
   `crates/kestrike-reconciler/src/run.rs`). Such a tick reads no source, so every `complete` flag reads false
   and `sources-unread` and `instances-unread` fire with no provider fault. Step 2 does not apply: go to step 3's
   repair of the directory file. A document shows this of the running unit only where the unit's process
-  published it. Read the start of that process ahead of the document,
-  `systemctl show -p ExecMainStartTimestamp kestrike-reconciler`, which prints in whole seconds: the document
+  published it. In steps 1 and 2 take `ActiveState`, `InvocationID` and `ExecMainStartTimestamp` together in
+  one `systemctl show` reply at each boundary; count no document or comparison on an incomplete reading, a
+  non-active unit or a changed ID, and apply the start-time, publication and clock checks only for the same
+  identified active invocation. The reply is that of
+  `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp kestrike-reconciler`; it identifies
+  the unit at its read and no longer, and a reply that lacks one of the three values is a reading that
+  failed. This step's boundaries are ahead of the document's read and behind it. Read the start of that
+  process ahead of the document, in the first reply; it prints in whole seconds: the document
   counts as that process's only where its `observed_at_us`, the tick's start on the wall clock
   ([the reconciler guide](../../agents/reconciler.md#status-output)), falls at or behind the end of the second
   that the start prints, so that a document dated inside the start's second does not count. Read the start
-  again behind the document. Ahead of the document's read also record the unit's `InvocationID`
-  (`systemctl show -p InvocationID kestrike-reconciler`), and behind the document read it again with the
-  unit's state (`systemctl is-active kestrike-reconciler`). The document counts only while the unit reads
+  again behind the document. The first reply holds the `InvocationID` to record, and the second the
+  `InvocationID` and the state to hold it to. The document counts only while the unit reads
   `active` and its `InvocationID` equals the one recorded ahead of the document. An `InvocationID` that
   differs reads as a restart; a unit in any other state than `active` is stopping, stopped or waiting for its
   restart, and a stopped unit keeps the `InvocationID` and the start of its last run. In both cases no
@@ -79,9 +84,15 @@
   wall clock between the times cannot be ruled out, since each of these times is that clock's, no document
   counts: escalate to `{escalation_owner}` with the journal and both readings, and this Deviation's first
   case and the journal's lines of the running process stand. Take this branch on no document that does not
-  count: an older one is an earlier run's, so read the unit's next document in its place, and where the unit
-  publishes none that counts inside this step's timeout, this Deviation's first case and the journal's lines
-  of the running process stand. The unit runs and prints a line every tick, `status.json` is
+  count: an older one is an earlier run's, so read the unit's next document in its place, inside this step's
+  timeout. Even if no document arrived or counted, take the closing unit reading at the two-tick deadline:
+  use the journal of the original invocation as a running-unit fallback only if that invocation is still
+  active; otherwise classify the unit anew by step 1's Action, taking a stopped unit by its exit status to
+  step 3, and escalate without repair if its state cannot be established. The closing reading is one more
+  reply of the same command. The fallback is this Deviation's first case with the journal's lines of the
+  running process; the escalation goes to `{escalation_owner}` with the journal and the replies; and the
+  reading classifies: it gives no leave to restart a unit under the hold of step 3. The unit runs and prints
+  a line every tick, `status.json` is
   fresh and `complete.instances` and `complete.volumes` read true, and `status-absent` still fires: the sealed
   status does not reach the evaluator, and step 2 does not apply. Read the journal for the tick's seal error (a
   tick whose seal fails names it on standard error and leaves no `status.sealed`; a clock that stepped back
@@ -91,9 +102,9 @@
   with the journal.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the unit status and journal; for the directory branch, the two readings of the start, the
-  `InvocationID` at each reading and the state at the second, each as read, and the document the branch was
-  taken on, or that no document counted.
+- **Evidence:** the unit status and journal; for the directory branch, the reply of `systemctl show` at each
+  boundary (`ActiveState`, `InvocationID` and `ExecMainStartTimestamp`) and the closing reading where one was
+  taken, each as read, and the document the branch was taken on, or that no document counted.
 
 ### Step 2: Confirm static behavior during a control-plane outage
 
@@ -132,7 +143,15 @@
   alone ([reading the reconciler status](README.md#reading-the-reconciler-status)), and the command reads the
   directory file and the status key file as `{reconciler_user}`, neither of which it prints. It needs the sudo
   rule the Required access row names for it; where that rule is not at hand, leave the run out, and the step's
-  other reads stand without it. The command builds the volume listing with the service's constructor, from
+  other reads stand without it. Before every `verdict` run, including the first and the one permitted retry,
+  capture standard error separately from standard output in a fresh file readable only by the operator or omit
+  that run if private capture is unavailable; for a configuration refusal, an unclassified diagnostic or an
+  abnormal termination, record the status and, for standard error, only a fixed input-free label (or
+  "diagnostic withheld") and its disposition, and send the whole stream, unread beyond classification, only to
+  `{escalation_security}` by a protected channel or withhold it if none is available. The capture is the
+  operator's own shell's and changes no `sudo` rule: make the file first (`mktemp` gives its owner alone
+  access) and name it behind `2>` at the end of the command line, so that no run's standard error reaches the
+  terminal. The command builds the volume listing with the service's constructor, from
   `{config}` as the file stands at the run: at most `pages` pages of each describe action and the listing's one
   deadline for both. It calls the listing once and prints the result on standard output, the first line and
   the volume lines this step reads (`fn report` in `crates/kestrike-reconciler/src/verdict.rs`; `fn verdict`
@@ -222,18 +241,18 @@
   escalated as above without that wait. Whether `{config}` changed after the unit's start is read behind the
   run, from three readings: `sudo stat -c '%F %z' -- {config}` and `sudo stat -L -c '%z' -- {config}`, the
   last change of the name and of the file it resolves to (its content, owner or mode), of which the later
-  counts, and `systemctl show -p ExecMainStartTimestamp kestrike-reconciler`, the start of the unit's process,
-  which loads `{config}` once, at that start. Take the start once ahead of the document read before the run
-  and once behind the last document this comparison uses, with the first reading the unit's `InvocationID`
-  (`systemctl show -p InvocationID kestrike-reconciler`) and with the second the `InvocationID` again and
-  the unit's state (`systemctl is-active kestrike-reconciler`). The run can have read another configuration than
+  counts, and the start of the unit's process, which loads `{config}` once, at that start. Take the start
+  once ahead of the document read before the run and once behind the last document this comparison uses,
+  each time together with the unit's state and `InvocationID` in one reply, as step 1's rule for both steps
+  has it: `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp kestrike-reconciler`. The
+  run can have read another configuration than
   the unit's, or the documents can be of two runs of the unit, in each of six cases: the later change is at
   or after the start, which prints in whole seconds, so that a change inside the start's second counts as
   after it; the two readings of the start differ; a reading fails; a step of the wall clock between the
   times cannot be ruled out, since each of these times is that clock's; a document this comparison uses
-  is older than the start; or at the second reading the unit does not read `active`, or its `InvocationID`
-  differs from the first reading's. Two equal readings of the start, with one `InvocationID` and the state
-  `active` at the second reading, show that one invocation of the unit ran from the first reading to the
+  is older than the start; or at either reading the unit does not read `active`, or its `InvocationID` at the
+  second differs from the first reading's. Two equal readings of the start, with one `InvocationID` and the
+  state `active` at both readings, show that one invocation of the unit ran from the first reading to the
   second,
   and not that the running process published the first document: a document counts as that process's only
   where its `observed_at_us`, the tick's start on the wall clock
@@ -250,21 +269,23 @@
   leave the unit running.
   The command keeps its exit status where standard error refuses its line (`fn report` of
   `crates/kestrike-reconciler/src/cli.rs`), so an exit 2 or 1 whose standard error is empty, cut short or
-  none of the lines this step names shows no file, no clock and no `sudo`. For an exit 1: keep the status and
-  what both
-  streams printed, and run the command once more with standard error on the terminal, since the command only
-  reads; where that run prints no such line either, escalate to `{escalation_owner}` with both runs. An exit 2
-  of that kind may be a refused `{config}`, and the rule on a refused `{config}` holds its standard error:
-  read no more of either run's standard error than a line's opening words; make the further run with standard
-  error captured whole in a new file that only the operator's account can read, and not on the terminal; send
-  both runs' standard error as that rule has it, whole and unread to `{escalation_security}` alone by a
-  protected channel, or withhold it where none is at hand; `{escalation_owner}` gets the status of each run
-  and, where a run shows them, the opening words, and the record holds the status, standard output and where
-  each stream went. Where the further run's captured line opens with words of another line this step names
-  and with none of the three configuration phrases (`configuration file:`, `configuration field`,
-  `zone configuration refused:`), that run is classified by itself: read that line whole and take its own
-  branch, with its reports, its reads of metadata and its parties, and keep under the rule on a refused
-  `{config}` the first run's stream alone.
+  none of the lines this step names shows no file, no clock and no `sudo`: it is an unclassified diagnostic,
+  and the rule ahead of every run holds its standard error, for an exit 1 as for an exit 2, which may be a
+  refused `{config}`. Read no more of it than its classification takes, keep the status and standard output,
+  and run the command once more, captured as every run is and never on the terminal, since the command only
+  reads. Classify the further run by its own status and by the file and the failed check its line names,
+  where the label stands as the program prints it, directly behind `kestrike-reconciler:` and the path of
+  `{config}`, and not as words found elsewhere in the line: a run so classified takes its own branch, with
+  every report, read of metadata and party that branch owes. A `directory file: the path is not absolute` or
+  `status key file: the path is not absolute` line is no failed check of a key file: it names a value of
+  `{config}` and asks no `stat`, as below. A further run that is a refused `{config}` or may be
+  one, is cut short, is none of the lines this step names or ends with a status other than 0, 5, 2 and 1
+  stays under the rule and is passed on as no diagnostic of a key file. Where both runs classify nothing,
+  escalate to `{escalation_owner}` with the status of each run, standard output and where each stream went,
+  and send both runs' standard error whole and unread to `{escalation_security}` alone by a protected
+  channel, or withhold it where none is at hand. The further run never releases the first run's stream:
+  that run stays under the rule, and `{escalation_owner}` gets its status, standard output and where its
+  stream went. No third run is made, and no run of `verdict` gives leave for a repair.
   A failed clock goes to `{escalation_owner}` with the line. A `sudo` that refuses the command or cannot start
   it started no run: its line is `sudo`'s own, where what the command prints on standard error opens with
   `kestrike-reconciler:`. Record it as no run of `verdict` and leave the run out, as the Action says of a
@@ -272,8 +293,10 @@
   is none that `verdict` returns (the exit codes of `crates/kestrike-reconciler/src/cli.rs`): the process
   ended another way, such as a panic, a signal or a start that failed ahead of the command's first statement.
   Read no line of such a run as a first line or a verdict; keep the
-  status and what both streams printed, change nothing, leave the unit running and escalate to
-  `{escalation_owner}`. An exit 2 goes by the file and the check its line names, in every case and whatever
+  status and standard output, hold its standard error under the rule ahead of every run as an abnormal
+  termination's, change nothing, leave the unit running and escalate to
+  `{escalation_owner}` with the status, standard output and where standard error went. An exit 2 goes by the
+  file and the check its line names, in every case and whatever
   the unit shows of its directory file, and the run's refusal alone authorizes none of step 3's repairs. A
   run checks `{config}`, then the directory file, then the zone's values, then the status key file, then
   that the zone's name extends the region's name, and names the first check that fails and no other
@@ -331,9 +354,8 @@
   does not show, as for a `Permission denied` or the line on a key file's owner and permissions, the line
   goes to `{escalation_owner}`, `{escalation_security}` and `{key_custodian}`.
 - **Retry or reconcile:** one further run of `verdict` for a run that exits 2 or 1 with no line this step
-  names, with standard error on the terminal for an exit 1 and captured whole in a new file that only the
-  operator's account can read for an exit 2, a further run that a named line classifies taking that line's
-  branch, as the Deviation has it, and no run behind that one; none for
+  names, captured as every run is and never with standard error on the terminal, a further run that
+  classifies itself taking its own branch, as the Deviation has it, and no run behind that one; none for
   every other branch.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the documents, the status lines and the CLI call's error; the number of volumes and of
@@ -341,16 +363,14 @@
   was not read; for a describe call that failed with an access denial, the action, the error whole and, where
   the error names one, the principal; for a run of
   `verdict`, the document read before it, its exit status, its duration where taken, and its first line or,
-  where it printed none, what it printed on standard error (one line, or for a refused command line that line
-  and the usage; for a refused `{config}`, or an exit 2 that may be one, the exit status and the line's
-  opening words and no other part of standard error, with where the stream went or that it was withheld),
-  with the readings of the change times of `{config}`, of the start of the unit's process, of its
-  `InvocationID` at each reading and of its state at the second,
-  each as read; for a run that ends with a status other than 0, 5, 2 and 1, or with an exit 1 and no
-  line this step names, the status and what both streams printed, with no line read as a first line or a
-  verdict; for an exit 2 and no line this step names, the status of each run, standard output, the opening
-  words where a run shows them and where each stream went, with no other part of standard error, a further
-  run that a named line classifies being recorded as that line's branch records it; for a
+  where it printed none, what it printed on standard error where that line is one this step names and no
+  refusal of `{config}` (one line, or for a refused command line that line and the usage); for a
+  configuration refusal, an unclassified diagnostic or an abnormal termination, the status, standard output
+  with no line of it read as a first line or a verdict, and for standard error only its fixed label, or
+  "diagnostic withheld", and its disposition, a further run that classifies itself being recorded as its own
+  branch records it; with these, the readings of the change times of `{config}` and the reply of
+  `systemctl show` at each boundary (`ActiveState`, `InvocationID` and `ExecMainStartTimestamp`),
+  each as read; for a
   `sudo` that started no run, its line; for a run that exits 2 over `{config}`, the directory file or the
   status key file,
   the path read, which for those two files is the value of `directory` or of `status_key` in `{config}`,
