@@ -2189,6 +2189,69 @@ fn a_quiet_miss_ends_missing_polled_at_its_reply_and_expired_polled_next_at_its_
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
+/// One cancel through the polling turn. Two gets of two keys stand with the driver, undecided under an owner that takes no turn, and the caller cancels one of them. The turn behind the cancel hands it to the driver for the request whose key it carries and for no other: the engine counts one cancelled get, the cancelled ticket reads `Gone`, and its entry is free once the driver's request retired, while the other get stays pending. Once the owner takes its turns again that get reads its own answer, `Missing`, and no result is counted late. A turn that drops the cancel leaves the cancelled get's entry occupied and the engine's count as it was. A turn that cancels another operation than the named one ends the kept get: the cancelled get is the one in the higher entry, so the first operation such a turn holds is the kept one.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_cancel_reaches_the_driver_for_its_own_request_and_for_no_other() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    // The turns behind the session's first answer retire it, so every entry is free.
+    gate.passed(8);
+    let _shut = gate.stall();
+    // The owner takes no turn, so nothing but the cancel ends a get from here on.
+    gate.silent.store(true, Ordering::SeqCst);
+    let cancelled = || {
+        let fetch = handle.counters().fetch.expect("a turn left its report");
+        fetch.outcomes.cancelled
+    };
+    let before = cancelled();
+    let (first, second) = (get(&handle, [0x71; 32]), get(&handle, [0x72; 32]));
+    let (kept, given_up) = if first.entry < second.entry {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    // The turn behind the submits starts both gets with the driver, and the next sends them.
+    gate.step();
+    gate.step();
+    assert_eq!(handle.counters().entries_in_use, 2);
+    assert!(handle.cancel(given_up), "this call cancelled the get");
+    assert!(matches!(handle.take(given_up), Taken::Gone));
+    let mut turns = 0;
+    while handle.counters().entries_in_use > 1 {
+        assert!(
+            turns < 16,
+            "the cancelled get ends with the driver and its entry is free once its request retired"
+        );
+        gate.step();
+        turns += 1;
+    }
+    assert_eq!(cancelled(), before + 1, "the engine cancelled one get");
+    assert!(
+        matches!(handle.take(kept), Taken::Pending),
+        "the get that was not cancelled stands"
+    );
+    gate.silent.store(false, Ordering::SeqCst);
+    gate.open();
+    let answered = done(handle.wait(kept));
+    assert_eq!(
+        (answered.outcome(), answered.endpoint()),
+        (Outcome::Missing, Some(0)),
+        "the kept get reads its owner's answer"
+    );
+    drop(answered);
+    // The turns behind the answer retire the kept get and read what the owner still sends for the cancelled one.
+    gate.passed(8);
+    let counters = handle.counters();
+    assert_eq!((counters.entries_in_use, counters.late_results), (0, 0));
+    assert_eq!(cancelled(), before + 1, "and no other");
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
 /// The guide's example of versions behind an invalidate, and the two histories a service's own grouping rests on, as records of the present behaviour: an acknowledged invalidate of 5 to 5 fences version 0 and version 5 of its key, so a put at 0 and a put of the old read at 5 each end `Failed` with the contended status, a put at 6 ends `Published`, and a get behind it reads the object at 6; and two gets of one key ahead of any fill each get a ticket and each end `Missing`.
 #[cfg_attr(
     miri,
