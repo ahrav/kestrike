@@ -132,7 +132,7 @@
   log of the actions in flight, holds no row of a handoff that an earlier gate completed or abandoned, so no
   such id is sent to it. A copy of this handoff under an id the gate holds for it reads `Admitted` with the held
   action and a detail that marks a receipt (`Detail::Receipt` in the same file): that copy admitted nothing, and
-  the action is the one an earlier command under that id admitted, with that admission's time and target;
+  the action carries its stored admission time and target;
   an `Admitted` handoff with no such mark is an admission of the deciding tick. The lookup runs
   ahead of the receipts' bound, so at `MAX_HOSTS` rows a copy under a held id still answers so. On a rebuilt gate
   a copy under the id of a row the rebuild restored answers from that row, whose time is the one the
@@ -157,7 +157,7 @@
   of that report that shows either, the exit by its host, shard, id and status, or, where that entry shows no
   exit in progress, the roll by its host and shard, each with whether the gate read the report fresh or stale;
   or the unreleased action by its id and the host it holds, the owner host or the target. Wait for the move, the
-  exit, the roll or the release that the detail names to end and send again.
+  exit or roll the detail names to end, or for the named action's release, and send again.
   `Refused` with `spacing`: the gate admitted another action on the owner host, released or not, less than
   `{wave_spacing_us}` ago; wait out the rest and send again. The admission checks read the whole owner host: a
   ready standby for every shard it owns, and a serving owner with no roll due or active for every shard it stands
@@ -242,7 +242,7 @@
   counted from the read of the `spacing` decision then applies.
 - **Rollback or roll-forward:** before the withdrawal the owner resumes in place.
 - **Evidence:** for each submission, in this order: the request id, the shard and the `(g, E)` it names, and the
-  time; the enqueue result against that id; the deciding tick, the time its outcome names, and the decision with its detail, if any, and beside a receipt the returned action's admission time; and, if admitted, the returned action's target
+  time; the enqueue result against that id; if you read this submission's decision, the deciding tick, its outcome time, and the decision with its detail, if any, and beside a receipt the returned action's admission time; and, if admitted, the returned action's target
   with its actual `state` in `{directory_file}`, read before the lock is released (`active` on the expected path). The gate
   takes the target from the record's standby at admission, which can differ from step 1's when the loop designated
   another standby at the same `(g, E)`; steps 3 and 4 compare against that target. A handoff that must reach the
