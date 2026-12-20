@@ -26,9 +26,9 @@
 //! records' format and the watermark's change independently.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read};
-use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -45,6 +45,7 @@ use crate::net::ownership::{Shard, ShardGeneration};
 pub enum Regression {
     /// The record's version or value fell below or reused its mark, the record of a held mark is absent, or a
     /// create or exact-version write of the record committed at a version other than the one it names.
+    /// [`Watermark::observe`] returns this variant for a page value with a nonzero second word.
     Value(Key),
     /// At the adopted checkpoint's generation, `Checkpoint` flags an older checkpoint or a different checkpoint with
     /// the adopted checkpoint's `(session, capture)`. It flags an unnamed record at that generation if the cut is
@@ -198,6 +199,9 @@ impl Watermark {
         let Some(entry) = Entry::of(key) else {
             return Ok(false);
         };
+        if matches!(entry, Entry::Page(..)) && at.1.1 != 0 {
+            return Err(Regression::Value(key));
+        }
         self.check(key, at)?;
         let (version, value) = at;
         let held = self.marks.get(&entry);
@@ -396,11 +400,13 @@ impl Watermark {
     ///
     /// - [`CodecError::Checksum`] for a header or slot whose digest does not match its bytes and index, a torn,
     ///   zeroed or moved slot included. The header's digest is checked before any header field is read.
-    /// - `Length` for input shorter than the header, or other than the header's slot count of whole slots.
+    /// - `Length` for input shorter than the header, a header that declares fewer than `MIN_SLOTS` slots, or input
+    ///   whose byte count after the header differs from the declared slot count times `SLOT`.
     /// - `Magic` or `Version` for a header of another magic or format version.
     /// - `Flag` for nonzero header padding, a mark after a free slot, a free slot with nonzero bytes, a kind or flag
     ///   byte outside its values, a shard entry with a nonzero page, or nonzero bytes of an absent part.
-    /// - `Field` for a zero shard or version, an adopted checkpoint at generation zero, or two slots of one key.
+    /// - `Field` for a zero shard or version, a page's value whose second word is nonzero, an adopted checkpoint at
+    ///   generation zero, or two slots of one key.
     pub fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
         Self::decode_slots(bytes).map(|(mark, _, _)| mark)
     }
@@ -419,7 +425,7 @@ impl Watermark {
             return Err(CodecError::Flag);
         }
         let (slots, rest) = slots.as_chunks::<SLOT>();
-        if slots.len() != count || !rest.is_empty() {
+        if count < MIN_SLOTS || slots.len() != count || !rest.is_empty() {
             return Err(CodecError::Length);
         }
         let mut mark = Self::default();
@@ -450,6 +456,7 @@ fn slot(index: usize, entry: Entry, mark: &Mark) -> [u8; SLOT] {
         Entry::Shard(shard) => (0, shard, 0),
         Entry::Page(shard, page) => (1, shard, page),
     };
+    debug_assert!(kind == 0 || mark.value.1 == 0, "a page mark's second word");
     let mut out = Vec::with_capacity(ENTRY);
     out.push(kind);
     out.extend(shard.get().to_be_bytes());
@@ -506,6 +513,9 @@ fn read_slot(index: usize, bytes: &[u8; SLOT]) -> Result<Option<(Entry, Mark)>, 
     };
     let version = Version::new(r.u64()?).ok_or(CodecError::Field)?;
     let value = (r.u64()?, r.u32()?);
+    if matches!(entry, Entry::Page(..)) && value.1 != 0 {
+        return Err(CodecError::Field);
+    }
     let (named, generation) = (r.checkpoint()?, r.u32()?);
     let adopted = match (named, ShardGeneration::new(generation.into())) {
         (Some(ck), Some(generation)) => Some((generation, ck)),
@@ -537,6 +547,7 @@ fn read_slot(index: usize, bytes: &[u8; SLOT]) -> Result<Option<(Entry, Mark)>, 
 /// returns `InvalidData`.
 pub struct FileLog {
     path: PathBuf,
+    name: std::ffi::OsString,
     table: Option<Table>,
 }
 
@@ -550,6 +561,65 @@ struct Table {
 }
 
 impl FileLog {
+    /// `directory` must be the directory that holds the log's file. The caller must exclude all log writers during
+    /// the call. The sweep removes a staged watermark containing a mark only if the log in `directory` passes the
+    /// same checks as [`load`](WatermarkLog::load) and a sync of the log's file through the descriptor that read it
+    /// succeeds before the sweep unlinks the stage. Otherwise, the sweep retains the staged watermark. The sync
+    /// flushes the log's dirty pages.
+    #[must_use]
+    pub fn swept(&self, directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
+        use std::os::unix::ffi::OsStrExt;
+        let names = |stem: &[u8]| stem == self.name.as_bytes();
+        let whole = |_: &[u8], file: &File| -> io::Result<bool> {
+            let bytes = crate::bind::Mappings::read_opened(file, LOAD_LIMIT, |_| true)?;
+            match Watermark::decode(&bytes) {
+                Ok(staged) if staged == Watermark::default() => Ok(true),
+                Ok(_) => self.loads_in(directory).map(|()| true),
+                Err(_) => Ok(false),
+            }
+        };
+        let family = crate::bind::Family {
+            names: &names,
+            bound: LOAD_LIMIT,
+            whole: &whole,
+        };
+        crate::bind::sweep_at(directory, &[family])
+    }
+
+    fn loads_in(&self, directory: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
+        let refused = |error: io::Error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "it holds marks and the log {:?} beside it does not load: {error}",
+                    self.name
+                ),
+            )
+        };
+        let owner = std::fs::metadata("/proc/self")?.uid();
+        let held = crate::bind::HeldDirectory::duplicate(directory)?;
+        let file = held.regular(&self.name, false).map_err(refused)?;
+        let bytes =
+            crate::bind::Mappings::read_opened(&file, LOAD_LIMIT, |meta| private(meta, owner))
+                .map_err(refused)?;
+        Watermark::decode(&bytes)
+            .map(drop)
+            .map_err(|_| refused(io::ErrorKind::InvalidData.into()))?;
+        let unsynced = |error: io::Error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "it holds marks and the sync of the log {:?} beside it failed: {error}",
+                    self.name
+                ),
+            )
+        };
+        crate::bind::record_step::step(crate::bind::record_step::RecordStep::FileSync, || {
+            file.sync_all()
+        })
+        .map_err(unsynced)
+    }
+
     /// A log at `path`.
     ///
     /// # Errors
@@ -564,6 +634,7 @@ impl FileLog {
     pub fn new(path: PathBuf) -> io::Result<Self> {
         let (_, name) = crate::bind::HeldDirectory::split(&path)?;
         crate::bind::check_record_name(name)?;
+        let name = name.to_owned();
         let bytes = path.as_os_str().len();
         if bytes >= libc::PATH_MAX as usize {
             return Err(io::Error::new(
@@ -574,7 +645,11 @@ impl FileLog {
                 ),
             ));
         }
-        Ok(Self { path, table: None })
+        Ok(Self {
+            path,
+            name,
+            table: None,
+        })
     }
 
     /// Writes `mark`'s mark of each of `entries` into the entry's slot, and a new entry's mark into the next free
@@ -681,11 +756,7 @@ impl WatermarkLog for FileLog {
     fn reload(&mut self) -> io::Result<Watermark> {
         self.table = None;
         let owner = std::fs::metadata("/proc/self")?.uid();
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&self.path)?;
+        let file = crate::bind::HeldDirectory::regular_at(&self.path, true)?;
         let meta = file.metadata()?;
         if !meta.is_file() || !private(&meta, owner) || meta.len() > LOAD_LIMIT {
             return Err(io::ErrorKind::InvalidData.into());

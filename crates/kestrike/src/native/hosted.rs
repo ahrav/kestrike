@@ -87,8 +87,8 @@
 //!   records of one start hold its `run`, a value no other start has. A
 //!   record is written through the crate's record writer: staged, synced
 //!   and renamed, so the state directory holds `ready`, `end`, their
-//!   staging names `ready.tmp` and `end.tmp`, and the lock's `bind.lock`. A
-//!   reader takes only a record the writer can have made: a regular file
+//!   staging names `ready.tmp` and `end.tmp`, and the lock's `bind.lock`.
+//!   A reader takes only a record the writer can have made: a regular file
 //!   that root or the step's user owns and no other user can write,
 //!   each key once, each count as the writer spells it, each pair ended
 //!   by the writer's line feed, the last among them, and a verdict
@@ -254,6 +254,31 @@ const END: &str = "end";
 const FORMAT: &str = "1";
 /// The bytes a record holds at most.
 const RECORD_BYTES: u64 = 1 << 16;
+const RECORDS: [crate::bind::Family<'static>; 2] = [
+    crate::bind::Family {
+        names: &|name| name == READY.as_bytes(),
+        bound: RECORD_BYTES,
+        whole: &|_, file| {
+            Ok(staged_pairs(file)?.is_some_and(|(pairs, last)| served(&pairs, &last).is_some()))
+        },
+    },
+    crate::bind::Family {
+        names: &|name| name == END.as_bytes(),
+        bound: RECORD_BYTES,
+        whole: &|_, file| {
+            Ok(staged_pairs(file)?.is_some_and(|(pairs, last)| End::of(&pairs, &last).is_some()))
+        },
+    },
+];
+
+fn staged_pairs(
+    file: &std::fs::File,
+) -> std::io::Result<Option<(BTreeMap<String, String>, String)>> {
+    let bytes = Mappings::read_opened(file, RECORD_BYTES, |_| true)?;
+    Ok(String::from_utf8(bytes)
+        .ok()
+        .and_then(|text| Record::pairs(&text)))
+}
 /// How long a served start waits between two reads of the stop request.
 const TURN: Duration = Duration::from_millis(50);
 /// How long the ready datagram waits on a notify socket that takes none,
@@ -740,7 +765,10 @@ impl Record {
         let name = OsStr::new(name);
         let admitted = |entry: &std::fs::Metadata| owned(entry, trusted);
         let bytes = Mappings::read_bytes_in(state, name, RECORD_BYTES, admitted).ok()?;
-        let text = String::from_utf8(bytes).ok()?;
+        Self::pairs(&String::from_utf8(bytes).ok()?)
+    }
+
+    fn pairs(text: &str) -> Option<(BTreeMap<String, String>, String)> {
         let mut pairs = BTreeMap::new();
         let mut last = None;
         // RECORDS: the writer ends each pair, the last among them, with one line feed, and the lines are taken as it wrote them.
@@ -772,6 +800,10 @@ fn owned(entry: &std::fs::Metadata, trusted: Trusted) -> bool {
 /// holds a run, name no start.
 pub(crate) fn served_run(state: &HeldDirectory, trusted: Trusted) -> Option<String> {
     let (pairs, last) = Record::read(state, READY, trusted)?;
+    served(&pairs, &last)
+}
+
+fn served(pairs: &BTreeMap<String, String>, last: &str) -> Option<String> {
     let text = |key: &str| pairs.get(key).map(String::as_str);
     let served = text("word")? == Kind::Serve.word();
     let run = text("run").filter(|run| !run.is_empty())?;
@@ -951,6 +983,10 @@ impl End {
     /// verdict, that names no run or that holds no page size or no backing.
     fn read(state: &HeldDirectory, trusted: Trusted) -> Option<Self> {
         let (pairs, last) = Record::read(state, END, trusted)?;
+        Self::of(&pairs, &last)
+    }
+
+    fn of(pairs: &BTreeMap<String, String>, last: &str) -> Option<Self> {
         let text = |key: &str| pairs.get(key).map(String::as_str);
         let asked = |key: &str| match text(key)? {
             "unasked" => Some(None),
@@ -1604,6 +1640,11 @@ pub(crate) fn admitted_on(
         Err(error) => return Err(format!("the state directory: {error}")),
     };
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
+    let kept = crate::bind::sweep(state, &RECORDS);
+    if !kept.is_empty() {
+        let kept = crate::bind::KeptStaging::joined(&kept);
+        return Err(format!("the state directory: {kept}"));
+    }
     // The end record goes first: a removal cut short between the two leaves a ready record alone, which no step reads as a start that ended.
     for name in [END, READY] {
         Mappings::remove_in(state, OsStr::new(name))
