@@ -70,8 +70,6 @@ pub(crate) use cell::owner::cpus_of;
 pub use cell::subcommands::main as measure;
 
 #[cfg(test)]
-use std::io::Write;
-#[cfg(test)]
 use std::path::Path;
 #[cfg(test)]
 use std::sync::Arc;
@@ -147,6 +145,30 @@ pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
 /// until the measurement adopts another.
 #[cfg(test)]
 const LINE: Duration = Duration::from_secs(2);
+
+#[cfg(test)]
+thread_local! {
+    /// Whether standard error did not take a diagnostic of a stop on this thread: behind such a line
+    /// [`diagnose`] writes none.
+    static UNTAKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Writes one diagnostic of a stop to standard error through the soak's bounded line writer. Standard error
+/// takes the line within [`LINE`], or the line is dropped, whether standard error refused it or took nothing
+/// within the bound: between the dispatch of a stop's commands and its proof an unwind would end the process,
+/// and a write with no bound would hold it, with the commands outstanding. Behind the first line that
+/// standard error did not take, the calling thread writes no further diagnostic, so a standard error that
+/// takes nothing costs a stop one bound. The stop routine, the outstanding-stop witness and the stop print
+/// through this one writer. With a standard error that takes every line, each line ends whole on that stream
+/// ahead of the next, in the order of the calls.
+#[cfg(test)]
+fn diagnose(line: std::fmt::Arguments<'_>) {
+    use std::os::fd::AsFd;
+    if !UNTAKEN.get() {
+        let taken = crate::soak::complain_within(std::io::stderr().as_fd(), line, LINE);
+        UNTAKEN.set(taken.is_err());
+    }
+}
 /// The smallest FIS test timeout whose half still holds an EBS read at normal latency.
 #[cfg(test)]
 const MIN_FIS_TIMEOUT_US: u64 = 200_000;
@@ -1048,7 +1070,9 @@ fn dispatch_writes<'a, D: Disk>(
 /// device holds every accepted command without a staged terminal. Credits
 /// the witness only when that count is nonzero and the pick delivered
 /// nothing; a submit alone proves host custody, since the doorbell rings
-/// only in a poll.
+/// only in a poll. Its line goes through [`diagnose`]: the commands are
+/// dispatched, and an unwind on a line that standard error refuses would
+/// end the process with them outstanding.
 #[cfg(test)]
 fn witness<'a, N: Native>(
     table: &mut SpdkTable<'a, '_, N>,
@@ -1058,9 +1082,9 @@ fn witness<'a, N: Native>(
     let super::DriverWitness {
         accepted, staged, ..
     } = table.driver_witness();
-    eprintln!(
+    diagnose(format_args!(
         "outstanding before stop: accepted {accepted}, staged {staged}, delivered {delivered}"
-    );
+    ));
     if delivered == 0 && accepted > staged {
         Ok(accepted - staged)
     } else {
@@ -1079,9 +1103,14 @@ fn witness<'a, N: Native>(
 /// buffer in storage custody; the proof then ends every outstanding command
 /// as `Quiesced`. The first call only starts the disable; each later call
 /// reads the registers once, so each later call's report is a fresh read.
-/// Each diagnostic is one write that standard error may refuse, and a
-/// refusal is dropped: an unwind between the disable's start and its proof
-/// would end the process with writes outstanding. The two census checks
+/// Each diagnostic goes through [`diagnose`]: standard error takes it
+/// within two seconds or it is dropped, and behind the first line that
+/// standard error did not take the stop writes none. Two of the stop's
+/// four diagnostic sites stand ahead of its proof: the first stop call's
+/// line, written once, and the registers' line, written in each turn of
+/// the wait that reads a report. That wait runs under the caller's
+/// patience, ten seconds in the restart form's stop and in the standing
+/// stop cases. The two census checks
 /// ahead of the proof still unwind: a census that differs is the driver's
 /// defect and not an output's.
 #[cfg(test)]
@@ -1094,7 +1123,7 @@ fn stop_outstanding<'a, N: Native>(
     let mut reports = Vec::new();
     let leased = table.driver_witness().leased;
     let mut progress = table.quiesce(out);
-    let _ = writeln!(std::io::stderr(), "first stop call: {progress:?}");
+    diagnose(format_args!("first stop call: {progress:?}"));
     let first_outstanding = match progress {
         QuiesceProgress::Draining { outstanding } if outstanding > 0 => outstanding,
         _ => return Err(StopFailure::NotDraining(progress)),
@@ -1102,13 +1131,10 @@ fn stop_outstanding<'a, N: Native>(
     loop {
         let report = table.driver_witness().stop;
         if let Some(report) = report {
-            let _ = writeln!(
-                std::io::stderr(),
+            diagnose(format_args!(
                 "registers: CC {:#010x} CSTS {:#010x} proven {}",
-                report.cc,
-                report.csts,
-                report.proven
-            );
+                report.cc, report.csts, report.proven
+            ));
             reports.push(report);
         }
         match progress {
@@ -1138,10 +1164,9 @@ fn stop_outstanding<'a, N: Native>(
         _ => 0,
     };
     while let QuiesceProgress::Delivering { remaining } = progress {
-        let _ = writeln!(
-            std::io::stderr(),
+        diagnose(format_args!(
             "delivering after the proof: {remaining} remaining"
-        );
+        ));
         progress = table.quiesce(out);
     }
     assert_eq!(progress, QuiesceProgress::Quiesced(Quiesced::DeviceStopped));
@@ -1155,8 +1180,8 @@ fn stop_outstanding<'a, N: Native>(
 
 #[cfg(test)]
 impl Stopped {
-    /// Sorts the terminals in `out` by how they ended. Its one diagnostic is a write that standard error may
-    /// refuse, and a refusal is dropped: an unwind behind the proof would lose the stop's terminals.
+    /// Sorts the terminals in `out` by how they ended. Its one diagnostic goes through [`diagnose`]: an unwind
+    /// behind the proof would lose the stop's terminals.
     fn sorted(
         reports: Vec<StopReport>,
         first_outstanding: u32,
@@ -1186,13 +1211,10 @@ impl Stopped {
                 other => stopped.completed.push(other.token()),
             }
         }
-        let _ = writeln!(
-            std::io::stderr(),
+        diagnose(format_args!(
             "returns after stop: completed {:?}, quiesced reads {:?}, writes of unknown outcome {:?}",
-            stopped.completed,
-            stopped.quiesced_reads,
-            stopped.unknown_writes
-        );
+            stopped.completed, stopped.quiesced_reads, stopped.unknown_writes
+        ));
         stopped
     }
 }
@@ -1266,7 +1288,11 @@ fn the_spdk_driver_stops_with_dispatched_reads_and_writes_outstanding() {
 
 /// Stops the controller with `reads` reads and `writes` writes outstanding,
 /// recording each command's evidence before the stop and checking that the
-/// proof ends exactly those commands, once each.
+/// proof ends exactly those commands, once each. Each line it prints behind
+/// the dispatch goes through [`diagnose`], the line that opens
+/// `evidence before stop: ` among them, on standard error as before: a
+/// print that unwound between the dispatch and the proven stop would end
+/// the process with the commands outstanding.
 #[cfg(test)]
 fn stop_with(reads: u64, writes: u64) {
     let (lock, env) = bound();
@@ -1285,7 +1311,7 @@ fn stop_with(reads: u64, writes: u64) {
         let evidence = table
             .evidence(*token)
             .expect("evidence for a dispatched command");
-        eprintln!("evidence before stop: {token:?} {evidence:?}");
+        diagnose(format_args!("evidence before stop: {token:?} {evidence:?}"));
         let (operation, kind) = if (i as u64) < reads {
             (Operation::Read, PoolKind::ReadResponse)
         } else {
@@ -1298,21 +1324,24 @@ fn stop_with(reads: u64, writes: u64) {
     }
     witness(&mut table, &mut out).expect("an outstanding witness");
     assert!(table.driver_witness().leased, "the driver holds its lease");
-    eprintln!("census before stop: {:?}", census(&table, &arena));
+    diagnose(format_args!(
+        "census before stop: {:?}",
+        census(&table, &arena)
+    ));
     let start_at = Instant::now();
     let stopped = match stop_outstanding(&mut table, &arena, &mut out, || {
         start_at.elapsed() < PATIENCE
     }) {
         Ok(stopped) => stopped,
         Err(failure) => {
-            eprintln!("failed stop, memory retained: {failure:?}");
+            diagnose(format_args!("failed stop, memory retained: {failure:?}"));
             panic!("the stop stayed unproven");
         }
     };
     check_stopped(&stopped, &tokens);
     assert!(tokens.iter().all(|token| table.evidence(*token).is_none()));
     drop(out);
-    eprintln!("final census: {:?}", census(&table, &arena));
+    diagnose(format_args!("final census: {:?}", census(&table, &arena)));
     assert_eq!(census(&table, &arena), (0, 0, 0));
     let Ok(disk) = table.release_idle() else {
         panic!("a quiesced table holds no pending or abandoned record");
