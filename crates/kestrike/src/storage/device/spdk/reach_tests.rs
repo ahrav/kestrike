@@ -396,7 +396,7 @@ fn each_shared_entry_over_a_mapping_at_a_reserved_namespace_id_refuses_behind_it
 #[test]
 fn an_attached_nvme_or_hdd_hands_the_volume_the_block_write_verdict_of_its_record_s_s2_slot() {
     for (row, kind) in LOCAL {
-        let bdf = format!("0000:5d:18.{row}");
+        let bdf = format!("0000:5d:13.{row}");
         let setup = recorded_attach(row, Live::Recorded, &bdf);
         let _assumed = assume_supplies(kind);
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
