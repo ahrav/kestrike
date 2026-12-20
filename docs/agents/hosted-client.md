@@ -697,7 +697,7 @@ On the native transport, the base flow in each direction runs from the sender's 
 
 ### A recovery of the client's own port
 
-The client's own port recovers in place on the polling thread, at the end of a turn's poll, and no further turn runs until the recovery returns. A caller's deadline does not move for it, so a waiting get can spend the rest of its wait without another receive. A get the engine admits in the turn in which the port came back carries that turn's time, which was read ahead of the recovery, so its first retry can be due ahead of its first send, and the frame that then leaves is counted as a resend. `dataplane.recovery` sets the watchdog's deadline for asking for containment, not the time by which the thread polls again.
+The client's own port recovers in place on the polling thread, at the end of a turn's poll, and no further turn runs until the recovery returns. A caller's deadline does not move for it, so a waiting get can spend the rest of its wait without another receive. An answer the client took in the turn whose poll then recovers the port reaches its waiter only behind the recovery's pause, since a turn publishes what it decided once its poll has returned: a put whose result, or a get whose hit, arrived ahead of its deadline reads `Expired` through `wait` where that deadline falls inside the pause. A get the engine admits in the turn in which the port came back carries that turn's time, which was read ahead of the recovery, so its first retry can be due ahead of its first send, and the frame that then leaves is counted as a resend. `dataplane.recovery` sets the watchdog's deadline for asking for containment, not the time by which the thread polls again.
 
 ## Counters
 
