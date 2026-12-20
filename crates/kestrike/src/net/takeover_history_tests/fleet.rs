@@ -14,7 +14,8 @@
 //! `settle` (`Fleet::rise`). Each host holds one supervisor core a volume (`supervised`): every incarnation of an owner process takes
 //! its start from that core, and each status the fleet builds for the process carries the run the start gave. A
 //! standby's takeover in a host scenario (`hosts`) runs
-//! one `host::stand_by` view period (`owners::stand_by`) through a fencer over the standby's device double, and its
+//! one view period of the standby branch of `begin` (`owners::stand_by`, `host::incarnation::standby`), whose
+//! `host::stand_by` takes over through a fencer over the standby's device double, and its
 //! tenure starts through the same production bring-up (`Fleet::rise`). The `actors` module holds the owner turn and
 //! the reconciler tick.
 //!
@@ -2939,7 +2940,8 @@ struct Cell {
     /// `host::recover::standing` built from that period's role read. A named standby's wait and an unnamed host's
     /// wait of one cell each keep their own.
     published: std::cell::RefCell<Vec<(Host, crate::host::link::Status)>>,
-    /// Whether the last `owners::stand_by` period of the cell published a status to its period's status cell.
+    /// Whether the last view period of a wait of the cell (`owners::stand_by`, `owners::unnamed`) published a
+    /// status to its period's status cell.
     period_published: std::cell::Cell<bool>,
     /// What the cell's supervisors and the incarnations of its owner processes did, in order
     /// ([`supervised::Supervised`]).
