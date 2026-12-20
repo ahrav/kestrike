@@ -219,7 +219,10 @@ fn another_writer_s_entry_of_each_kind_made_at_the_receipt_s_name_while_the_open
             fs::FileType::is_dir,
         ),
     ];
-    let expected = plants.map(|(kind, ..)| (kind, true, (1, Some(0)), true, true, 1));
+    let expected = plants.map(|(kind, ..)| {
+        let target = (kind == "a symbolic link to an absent name").then(|| "absent".into());
+        (kind, true, (1, Some(0)), true, true, target, 1)
+    });
     let mut seen = Vec::new();
     for (kind, plant, is) in plants {
         let state = state("receipt-kinds");
@@ -233,18 +236,27 @@ fn another_writer_s_entry_of_each_kind_made_at_the_receipt_s_name_while_the_open
         let (refused, stages) = staging(|| open(&receipt, &state).err());
         let hook = BEHIND_OPEN.take();
         let stands = fs::symlink_metadata(&receipt).map(|named| named.file_type());
+        let target: Option<std::path::PathBuf> = fs::read_link(&receipt).ok();
         let entries = records(&state);
         fs::remove_dir_all(&state).unwrap();
         let unpublished = refused == Some(cannot(&receipt));
         let is_kind = stands.is_ok_and(|named| is(&named));
         let unnamed = (stages, staged.get());
-        seen.push((kind, hook.is_none(), unnamed, unpublished, is_kind, entries));
+        seen.push((
+            kind,
+            hook.is_none(),
+            unnamed,
+            unpublished,
+            is_kind,
+            target,
+            entries,
+        ));
     }
     assert_eq!(
         seen, expected,
         "(the kind, its plant ran while the open validated, (the files the open staged, the state directory's \
-         entries while the staged file was open), the open refused its create, the entry stands, the entries of \
-         the state directory)"
+         entries while the staged file was open), the open refused its create, the entry stands, the target the \
+         name reads as a link, the entries of the state directory)"
     );
 }
 
@@ -3366,8 +3378,7 @@ fn a_new_receipt_in_a_directory_at_another_spelling_of_the_store_s_name_is_refus
     let (refused, stages) = staging(|| open(&spelled.join("fresh"), &state).err());
     let entries = fs::read_dir(&spelled).unwrap().count();
     let kept = fs::read(spelled.join("shard-0")).unwrap();
-    fs::remove_file(spelled.join("shard-0")).unwrap();
-    fs::remove_dir(&spelled).unwrap();
+    fs::remove_dir_all(&spelled).unwrap();
     remove(&state);
     assert_eq!(
         apart,
