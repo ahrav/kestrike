@@ -56,6 +56,7 @@ use super::row_copy::{Scratch, git, git_path, mutated, temporary, tethered};
 use super::row_quint::Quint;
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
 use super::row_workspace::{STARTUP_FILES, Workspace};
+use super::saved::open_evidence;
 use super::unheld::LANE_SCRIPT;
 use super::values::{members, said};
 use crate::args::Values;
@@ -206,6 +207,8 @@ pub(super) trait Arm {
 
     /// `bound` refuses the stored lane run at `evidence` where the run states no revision of
     /// its own, so that no receipt names the judged commit for a run that nothing holds to it.
+    /// The command calls it behind the structural check of the evidence, so the tree it reads
+    /// holds directories and regular files alone, within that check's count of entries.
     /// The default refuses none: it stands for a lane whose judge holds a run of every ending
     /// to the judged revision.
     fn bound(&self, _evidence: &Path) -> Result<(), Fault> {
@@ -699,7 +702,8 @@ pub(super) fn verdict(
 
 /// `live` judges the row on one lane run, through the read-only path of `credit` with the
 /// receipt the lane's receipt step saved in the run's evidence: the stored run whose evidence
-/// `stored` names, where the arm binds it to a commit by [`Arm::bound`], or a run of the lane's
+/// `stored` names, where the arm binds it to a commit by [`Arm::bound`] behind the
+/// structural check of the evidence by [`open_evidence`], or a run of the lane's
 /// own recipe in a clean scratch copy of the judged
 /// commit, which is removed behind the judgment. A recipe that a signal interrupted is an
 /// incomplete run. `mutated` says that the run is one under `--mutant`, as [`verdict`] reads
@@ -720,6 +724,11 @@ fn live(
         verdict(run, arm, &lane, assumed, mutated)
     };
     if let Some(evidence) = stored {
+        // The arm reads the stored evidence by the names of its entries. The structural check
+        // that `credit` makes of the evidence stands ahead of that reading as well: a tree
+        // that holds a link or a special file, or more entries than the check walks, is
+        // refused before the arm lists a directory of it or looks an entry up.
+        open_evidence(evidence, false)?;
         arm.bound(evidence)?;
         return judged_from(evidence);
     }

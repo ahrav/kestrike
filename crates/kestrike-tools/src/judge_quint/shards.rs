@@ -25,6 +25,11 @@ use crate::text::Text;
 /// The tools a provenance line names, in the line's order.
 const TOOLS: [&str; 4] = ["java", "node", "apalache", "quint"];
 
+/// The most entries of a join's `shards` that [`mixed`] lists. A join holds one entry for each
+/// of its two shards, and a directory of more than eight times as many is none whose results
+/// the walk reads through.
+const WALKED: usize = 16;
+
 fn status(error: crate::ownership::PathError) -> Error {
     Error::Os(error.into_error())
 }
@@ -88,8 +93,9 @@ pub(super) type Selection<'s> =
 ///
 /// It returns the first of these, in order:
 ///
-/// 1. The incomplete refusal `Quint needs precisely this attempt's shard artifacts: <names>`
-///    where `evidence/shards` is a link or its entry names differ from the two names
+/// 1. The tool failure `Quint's shards directory is a symbolic link` where `evidence/shards` is
+///    a link, with nothing listed behind it; the incomplete refusal `Quint needs precisely this
+///    attempt's shard artifacts: <names>` where its entry names differ from the two names
 ///    [`shard_name`] gives for `run`; [`Error::Os`] for a listing that fails.
 /// 2. The refusal `cases` holds in place of the runner's cases, then an error of
 ///    [`declared_cases`].
@@ -106,8 +112,8 @@ pub(super) type Selection<'s> =
 /// A refusal of this list that is no tool failure, an incomplete one or a mismatch, stands only
 /// where each `results.json` in an entry of `evidence/shards` states `revision`, and under a
 /// shard's name the join's run, by [`mixed`]:
-/// its error takes the refusal's place. So a join that lacks a shard, one whose first shard
-/// ends the judgment and one whose `shards` is a link end as a run of mixed commits where a
+/// its error takes the refusal's place. So a join that lacks a shard and one whose first shard
+/// ends the judgment end as a run of mixed commits where a
 /// shard's results state another revision, as a shard that [`judge_cases`] reads does.
 #[allow(clippy::too_many_arguments)]
 pub fn judge_shards(
@@ -147,14 +153,19 @@ pub fn judge_shards(
 /// and, under a host run, to the window of its start. So a shard that the judgment did not
 /// reach, and one that ended it, supply no results of another attempt to an ending that
 /// earns a receipt. An entry under another name is no shard of this run by its name, and its
-/// results are held to the revision alone. It follows a link at `shards` and at an
-/// entry, as [`standing`] follows one to a run's directory, so it reads each file that a lookup
-/// of `shards/<entry>/results.json` finds. `reads` gains each file read, under
-/// `shards/<entry>/`.
+/// results are held to the revision alone. The walk passes through no link: [`shards_judged`]
+/// has refused a `shards` that is one, and an entry that is a link is a tool failure with
+/// nothing read behind it. It lists at most [`WALKED`] entries, and it reads no results that
+/// the judgment read, which [`judge_cases`] has held and `reads` names: so it reads at most
+/// that many files, each within the bound of [`read_json`]. `reads` gains each file read,
+/// under `shards/<entry>/`.
 ///
 /// # Errors
 ///
-/// The tool failure of [`held`] for the first entry whose results state another revision, or
+/// The tool failure `Quint's shards directory holds more than <WALKED> entries`; the tool
+/// failure `Quint's shards directory holds <entry>, a symbolic link`, the entry as
+/// [`Text::repr`] writes it; the tool failure of [`held`] for the first entry whose results
+/// state another revision, or
 /// under a shard's name another run, attempt or start;
 /// an error of [`standing`] for results that cannot be read as a JSON object, a link at
 /// `results.json` among them; and [`Error::Os`] for a `shards` that cannot be listed, but for
@@ -171,15 +182,31 @@ fn mixed(
         Ok(entries) => {
             for entry in entries {
                 names.insert(entry.map_err(Error::Os)?.file_name());
+                if names.len() > WALKED {
+                    return Err(tool_failure(format!(
+                        "Quint's shards directory holds more than {WALKED} entries"
+                    )));
+                }
             }
         }
         Err(error) if ignored(&error) => {}
         Err(error) => return Err(Error::Os(error)),
     }
     for name in names {
+        let below = Path::new("shards").join(&name);
+        if reads.digest(&below.join("results.json")).is_some() {
+            continue;
+        }
+        let raw = shards.join(&name);
+        if is_link(&raw).map_err(status)? {
+            return Err(tool_failure(format!(
+                "Quint's shards directory holds {}, a symbolic link",
+                Text::from_os(&name).repr()
+            )));
+        }
         let mut read = Reads::new();
-        let results = standing(&shards.join(&name), &mut read);
-        reads.absorb(&Path::new("shards").join(&name), &read);
+        let results = standing(&raw, &mut read);
+        reads.absorb(&below, &read);
         let Some(results) = results? else {
             continue;
         };
@@ -240,18 +267,23 @@ fn shards_judged(
     select: Selection<'_>,
 ) -> Result<Object, Error> {
     let shards = evidence.join("shards");
+    if is_link(&shards).map_err(status)? {
+        return Err(tool_failure(
+            "Quint's shards directory is a symbolic link".to_owned(),
+        ));
+    }
     let names: Vec<String> = SHARDS.iter().map(|index| shard_name(*index, run)).collect();
-    let found: Option<BTreeSet<OsString>> = if is_link(&shards).map_err(status)? {
-        None
-    } else {
-        let mut found = BTreeSet::new();
-        for entry in fs::read_dir(&shards).map_err(Error::Os)? {
-            found.insert(entry.map_err(Error::Os)?.file_name());
+    let mut found = BTreeSet::new();
+    for entry in fs::read_dir(&shards).map_err(Error::Os)? {
+        found.insert(entry.map_err(Error::Os)?.file_name());
+        // A listing of more entries than the join has shards differs from their names
+        // whatever follows, so the set holds one entry more than they at the most.
+        if found.len() > names.len() {
+            break;
         }
-        Some(found)
-    };
+    }
     let wanted: BTreeSet<OsString> = names.iter().map(OsString::from).collect();
-    if found != Some(wanted) {
+    if found != wanted {
         let listed = Value::Array(
             names
                 .iter()

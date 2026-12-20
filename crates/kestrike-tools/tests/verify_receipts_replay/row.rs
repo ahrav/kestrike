@@ -1019,7 +1019,9 @@ pub(super) struct Case {
     /// replace ref, `assume-unchanged` marks the statement file in the index,
     /// `quint-results` writes a `results.json` into the evidence, as a runner of the Quint
     /// lane leaves one at its end, and `quint-stopped` the exit of such a runner that a
-    /// deadline stopped, with no results. Two write a
+    /// deadline stopped, with no results. `quint-linked-shards` puts a link at the evidence's
+    /// `shards`, behind the lane's receipt step, to a directory outside the evidence that
+    /// holds one shard's directory with no results. Two write a
     /// Cargo configuration file that names a lock file: `home-lock` the one of the caller's
     /// Cargo home, and `ancestor-lock` one in a directory above the temporary directory. Four
     /// write one whose `env` table holds an entry: `home-env-lock` the Cargo home's, with the
@@ -1662,6 +1664,14 @@ pub(super) fn ran(case: &Case) -> Ran {
             fs::create_dir(&inside).expect("the temporary directory is made");
             let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
             fs::set_permissions(&inside, private).expect("it is made private");
+        }
+        // A link at the stored run's `shards` to a directory outside the evidence, which holds
+        // one shard's directory with no results: made behind the lane's receipt step, which
+        // takes no evidence that holds a link.
+        "quint-linked-shards" => {
+            let behind = work.join("behind");
+            fs::create_dir_all(behind.join("first")).expect("the shard behind the link is made");
+            std::os::unix::fs::symlink(&behind, work.join("e/shards")).expect("the link is made");
         }
         _ => {}
     }
@@ -2910,7 +2920,8 @@ const SCRATCH: &[Case] = &[
 /// records of the catalog, which the built tool lists its runner's cases over. The table's
 /// fixture holds no run of the Quint lane, which the lane's own judge credits only with a
 /// result of every case of the runner, so each row ends at exit 2: ahead of the lane's
-/// judgment, where the arm refuses the row or a stored run that states no revision, or where
+/// judgment, where the arm refuses the row or a stored run that states no revision, where the
+/// stored evidence holds a link, or where
 /// the judged commit does not hold the lane's declaration as a regular file, or by
 /// that judgment of a stored run of another lane, which holds a `results.json` and no more
 /// of a Quint lane's run. The outcomes of a row over
@@ -2962,6 +2973,10 @@ const QUINT: &[Case] = &[
         shows: "one full commit, under --mutant: the plan stands, and the run that states no revision is refused as the live run is; exit 2 and no receipt",
         row: MODEL_ROW, standin: "quint-stopped",
         said: "the stored lane run states no revision: it holds no results.json there", ..UNJUDGED },
+    Case { name: "a stored run of the Quint lane whose shards is a link",
+        shows: "the Quint arm reads a stored run behind the structural check of its evidence: a link at shards leads to a directory outside the evidence, where an arm that lists through the link finds a shard with no results and refuses the run by that shard's name; the evidence is refused as a tree that holds a link, ahead of the arm's reading and with nothing listed behind the link; exit 2",
+        row: MODEL_ROW, standin: "quint-linked-shards",
+        said: "holds 'shards', a symbolic link or special file", ..REFUSED },
     Case { name: "a declaration of the Quint lane that the judged commit lacks and the checkout holds",
         shows: "one full commit: every declared input of a row is a regular file of the judged commit, the file of pins and blocked cases that the arm declares among them; the comparison of the checkout passes over a file that the commit does not name, so a copy that the checkout holds and the judged commit lacks would supply the pins to the admission, to the lane's judge and to the credit; exit 2 ahead of the checkout's read, and no receipt",
         row: MODEL_ROW, standin: "untracked-pins",

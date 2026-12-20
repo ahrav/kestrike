@@ -143,16 +143,12 @@ fn a_credited_join_binds_both_shards_in_index_order_with_each_files_digest() {
 #[test]
 fn a_directory_of_shards_off_the_two_names_is_incomplete_ahead_of_the_registry() {
     type Change = fn(&Join);
-    let changes: [Change; 4] = [
+    let changes: [Change; 3] = [
         |join| fs::remove_dir_all(join.shard(1)).expect("the shard is removed"),
         |join| fs::create_dir(join.evidence().join("shards/extra")).expect("a third entry"),
         |join| {
             let other = join.evidence().join("shards/quint-shard-1-42-2");
             fs::rename(join.shard(1), other).expect("the shard is renamed");
-        },
-        |join| {
-            let shards = join.evidence().join("shards");
-            linked(&shards, &join.built.scratch.0.join("kept"));
         },
     ];
     for change in changes {
@@ -185,15 +181,14 @@ type Mixed = fn(&Join) -> PathBuf;
 /// made at. Each row first ends as its refusal, with every result at the judged revision, and
 /// then, with the results of one shard at another revision, as the tool failure of mixed
 /// commits: a join that lacks a shard's directory, by the results of the shard it holds; a
-/// shard under another attempt's name; a third directory with results; a `shards` that is a
-/// link; and a join of the two names whose first shard ends the judgment, interrupted or by a
+/// shard under another attempt's name; a third directory with results; and a join of the two names whose first shard ends the judgment, interrupted or by a
 /// case it refused, by the results of the second shard, which the judgment did not reach. The
 /// comparison's read stands among the join's reads.
 #[test]
 fn a_join_is_held_to_the_judged_revision_by_each_result_under_its_shards() {
     let interrupted = "the run was interrupted (exit 124)";
     let refused = "the runner exited 1: it refused made-b by its outcome: its outcome";
-    let rows: [(&str, Mixed, (Code, &str, &str)); 6] = [
+    let rows: [(&str, Mixed, (Code, &str, &str)); 5] = [
         (
             "a join that lacks shard 1's directory",
             |join| {
@@ -217,15 +212,6 @@ fn a_join_is_held_to_the_judged_revision_by_each_result_under_its_shards() {
                 let extra = join.evidence().join("shards/extra");
                 copied(&join.shard(1), &extra);
                 extra
-            },
-            (Code::Incomplete, PRECISELY, "exhausted"),
-        ),
-        (
-            "a shards that is a link",
-            |join| {
-                let shards = join.evidence().join("shards");
-                linked(&shards, &join.built.scratch.0.join("kept"));
-                join.shard(1)
             },
             (Code::Incomplete, PRECISELY, "exhausted"),
         ),
@@ -279,6 +265,97 @@ fn a_join_is_held_to_the_judged_revision_by_each_result_under_its_shards() {
         "results that are no JSON: {reason}"
     );
     assert!(reason.contains("results.json"), "{reason}");
+}
+
+/// A join's `shards` that is a link, and an entry of it that is one, end the join as a tool
+/// failure with nothing listed or read behind the link: the judge refuses a symbolic link, as
+/// the guide to a join's replay says of it. Each row's link leads to a shard's files with
+/// results at another revision than the judged one, so a judgment that follows the link ends
+/// as the tool failure of mixed commits, in other words, and one that passes over it ends as
+/// the row would without the link: incomplete for a `shards` that is a link and for a third
+/// entry, and for a join whose first shard was interrupted and whose second is a link as
+/// that interrupted run. No read of a file behind the link stands among the join's reads.
+///
+/// The walk that holds a join's other results to the judged revision lists sixteen entries at
+/// the most: a join of its two shards and fourteen directories more ends as incomplete, by the
+/// names, and with a fifteenth as a tool failure, so the walk's reads have a bound.
+#[test]
+fn a_link_at_a_join_s_shards_or_at_an_entry_is_a_tool_failure_with_nothing_read_behind_it() {
+    let kept = |join: &Join| join.built.scratch.0.join("kept");
+    let earlier = |results: &Path| {
+        rewritten(results, |results| {
+            results.insert("revision", Value::String(EARLIER.into()));
+        });
+    };
+    type Linked<'a> = &'a dyn Fn(&Join) -> Vec<String>;
+    let rows: [(&str, Linked<'_>, &str); 3] = [
+        (
+            "a shards that is a link",
+            &|join| {
+                earlier(&join.shard(1).join("results.json"));
+                linked(&join.evidence().join("shards"), &kept(join));
+                SHARDS.map(|shard| format!("shards/{shard}")).to_vec()
+            },
+            "Quint's shards directory is a symbolic link",
+        ),
+        (
+            "a third entry that is a link to a shard's files",
+            &|join| {
+                copied(&join.shard(1), &kept(join));
+                earlier(&kept(join).join("results.json"));
+                symlink(kept(join), join.evidence().join("shards/extra")).expect("the link");
+                vec!["shards/extra".to_owned()]
+            },
+            "Quint's shards directory holds 'extra', a symbolic link",
+        ),
+        (
+            "the first shard interrupted, and the second a link to its files",
+            &|join| {
+                fs::write(join.shard(0).join("quint.exit"), "124\n").expect("the exit is written");
+                earlier(&join.shard(1).join("results.json"));
+                linked(&join.shard(1), &kept(join));
+                vec![format!("shards/{}", SHARDS[1])]
+            },
+            "Quint's shards directory holds 'quint-shard-1-42-3', a symbolic link",
+        ),
+    ];
+    for (shows, link, sentence) in rows {
+        let join = Join::new();
+        let behind = link(&join);
+        let (found, manifest, reads) = join.judged(None);
+        let ended = (Code::ToolFailure, sentence, "tool failure");
+        assert_eq!(refusal(&found), ended, "{shows}");
+        assert!(manifest.is_empty(), "{shows}: {manifest:?}");
+        for directory in &behind {
+            for input in INPUTS {
+                let read = Path::new(directory).join(input);
+                assert!(reads.digest(&read).is_none(), "{shows}: {read:?} was read");
+            }
+        }
+    }
+    for (entries, stands) in [
+        (14, (Code::Incomplete, PRECISELY, "exhausted")),
+        (
+            15,
+            (
+                Code::ToolFailure,
+                "Quint's shards directory holds more than 16 entries",
+                "tool failure",
+            ),
+        ),
+    ] {
+        let join = Join::new();
+        for entry in 0..entries {
+            let extra = join.evidence().join(format!("shards/extra-{entry}"));
+            fs::create_dir(extra).expect("a further entry");
+        }
+        let (found, _, _) = join.judged(None);
+        assert_eq!(
+            refusal(&found),
+            stands,
+            "{entries} entries beside the shards"
+        );
+    }
 }
 
 /// A join that its first shard ends, by a case it refused or as an interrupted run, is held to
