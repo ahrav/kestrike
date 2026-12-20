@@ -203,7 +203,11 @@
   step reads whole:
   `grep -E '^kestrike-reconciler: ({config}: (directory file|status key file): |the boot clock: )' <the capture>`
   prints such a line, and a refused command line shows as a stream whose second line opens the usage
-  (`grep -q '^usage: kestrike-reconciler ' <the capture>`), which is then read whole. A stream that none of
+  (`grep -q '^usage: kestrike-reconciler ' <the capture>`), which is then read whole. Behind an exit 1, a
+  stream that is not empty and of which no line opens with the program's name (`test -s <the capture>` exits
+  0 and `grep -q '^kestrike-reconciler: ' <the capture>` exits 1) is `sudo`'s own and is read whole, as the
+  Deviation has it for a `sudo` that started no run. A
+  stream that none of
   these reads classifies is an unclassified diagnostic and is not printed. The command builds the volume
   listing with the service's constructor, from
   `{config}` as the file stands at the run: at most `pages` pages of each describe action and the listing's one
@@ -579,8 +583,9 @@
       was the one that `directory` of `{config}` named at that start (`fn load` in
       `crates/kestrike-reconciler/src/config.rs`). No reading taken behind that start shows that `{config}`
       still stands as the start parsed it: an old change time proves no such thing (step 2's Action). So
-      establish the target by a load that is observed: one run of `verdict`, made and captured as step 2's
-      Action has it, between that Action's two readings of `{config}`. Go on only where the run exits 2 with
+      establish the target by a load that is observed: one run of `verdict`, by the command and with the
+      capture of step 2's Action and with no baseline document, between that Action's two readings of
+      `{config}`. Go on only where the run exits 2 with
       the failed start's line, word for word, the two readings are equal, and `directory` of `{config}`, read
       under that Action's rule, is `{directory_file}`, character for character. Where the line is not at
       hand, the path or the value is another than `{directory_file}`, the run cannot be made or prints
