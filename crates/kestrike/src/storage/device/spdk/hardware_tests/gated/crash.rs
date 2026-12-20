@@ -664,7 +664,8 @@ pub(super) fn filling_with<C: Call>(
             (0, Some(Instant::Streaming)) => streamed(exercise, given, &noted, pause),
             _ => Ok(()),
         };
-        let awaited = relay.is_some_and(Instant::held) || asking.load(Ordering::Acquire) != 0;
+        let awaited =
+            given.instant.is_some_and(Instant::held) || asking.load(Ordering::Acquire) != 0;
         if let (0, Ok(()), Some(watcher), true) = (standing, &behind, &watcher, awaited) {
             let limit_us = window(clock, base.limit_s).unwrap_or(0);
             while !watcher.is_finished() && inside(clock(), limit_us) {
