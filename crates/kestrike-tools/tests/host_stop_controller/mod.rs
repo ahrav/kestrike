@@ -11,6 +11,7 @@ mod abort_marks;
 mod abort_path;
 mod after_stop;
 mod before_stop;
+mod bound_floors;
 mod command_line;
 mod kept_defects;
 mod late_reads;
