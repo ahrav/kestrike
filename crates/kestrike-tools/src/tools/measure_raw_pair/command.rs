@@ -90,7 +90,9 @@ otherwise and the count read. A throughput line is the smaller of the volume's a
 body bytes a second at depth concurrency, with low and high the least and greatest of ten equal parts: the
 file whose part counts fewer bytes gives all three figures, and the volume's where both count the same. A
 rate and its ten parts are taken over a rate part's first saturation_s, the span in which the raw cases
-hold the part at its depth: a row that ends at or behind that span's end counts for no rate. The bound on a
+start the part's rows: the volume's case and the wire's in a part of fills hold the part at its depth there,
+and a part of hits of the wire has at most its depth in flight, and the depth again on the first turn on
+which no receipt waits. A row that ends at or behind that span's end counts for no rate. The bound on a
 throughput line holds by record size for each raw rate part a throughput row reads, the volume's and the
 wire's at depth concurrency: where a record size of positive weight has no row that started inside that
 span, or more than one in a thousand of the rows of one record size that started inside it ended otherwise,

@@ -79,8 +79,10 @@
 //!   that begins inside that span and reads such an end only behind the part's last start. A volume's rate part
 //!   whose last row starts at or behind that span's end holds exactly its depth of rows that end there: the raw
 //!   volume case's turn that starts a row leaves the depth in flight ahead of its one pick of completions, as
-//!   [`Drain`] states it. Apart from that the reader holds the depth from above alone: that a part kept its
-//!   depth of rows in flight over `saturation_s` is its raw case's rule.
+//!   [`Drain`] states it. Apart from that the reader holds the depth from above alone: how a part kept its rows
+//!   in flight over `saturation_s` is its raw case's rule, the depth throughout on the volume and in the wire's
+//!   parts of fills, and in a part of hits of the wire at most the depth, with the depth again on the first
+//!   turn on which no receipt waits.
 //! - Parts follow each other in time, the rows of a part stand in the order they started, and each row satisfies
 //!   `begin_us <= intended_us <= start_us <= end_us <= part.end_us`.
 //! - A row ends at most [`SPAN_MAX_US`] behind its start, the longest row a raw case's stamp holds. A row of the
