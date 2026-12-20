@@ -324,7 +324,10 @@ mod clock_probe {
     }
 
     impl Drop for Fixture {
+        /// A case that failed while its directory took no entry leaves it so; removing the entries needs the
+        /// owner's write access to the directory.
         fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
             let _ = fs::remove_dir_all(&self.0);
         }
     }
