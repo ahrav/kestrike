@@ -121,10 +121,11 @@ fn procfs_user(entry: &str) -> io::Result<u32> {
 
 fn filesystem_user() -> io::Result<u32> {
     #[cfg(test)]
-    if let Some((scripted, user)) = PROCFS_USER.get()
-        && scripted == "/proc/thread-self"
+    if PROCFS_USER
+        .get()
+        .is_some_and(|(scripted, _)| scripted == "/proc/thread-self")
     {
-        return Ok(user);
+        return procfs_user("/proc/thread-self");
     }
     let status = fs::read_to_string("/proc/thread-self/status")?;
     filesystem_uid(&status).ok_or_else(|| {
