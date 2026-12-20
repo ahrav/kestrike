@@ -8,7 +8,9 @@
 //! bare name, as a relative path of one such component, reads as a command word, so a runbook writes such a
 //! path with `./`.
 //! A program is a binary root of a crate under `crates/`: `src/bin/NAME.rs`, `src/bin/NAME/main.rs`, or
-//! `src/main.rs` under each name its manifest builds it by. The words a program's source lists are the texts
+//! `src/main.rs` under each name its manifest builds it by. The rule reads a manifest as Cargo reads one of
+//! edition 2018 or later, where a `[[bin]]` table turns no discovery of the roots under `src/` off: the
+//! checkout case refuses, by its path, a manifest under `crates/` that names an earlier edition or none. The words a program's source lists are the texts
 //! of the arms on `Some(..)` of that root file, the form in which a program matches on its first argument: a
 //! match arm whose pattern is `Some` of one text or of several joined by `|`, bound to a name or not, in any
 //! match of the file, one nested in an arm's body among them. A
@@ -108,6 +110,36 @@ fn main_names(manifest: &str) -> Vec<String> {
         names.extend(name);
     }
     names
+}
+
+/// The edition that the package of `manifest` names by a text of its own, or none: a manifest that takes its
+/// edition from the workspace names none here.
+fn edition(manifest: &str) -> Option<String> {
+    let document = DeTable::parse(manifest).expect("the manifest parses");
+    let DeValue::Table(package) = document.get_ref().get("package")?.get_ref() else {
+        return None;
+    };
+    match package.get("edition")?.get_ref() {
+        DeValue::String(text) => Some(text.to_string()),
+        _ => None,
+    }
+}
+
+/// Why the rule does not read `manifest`, or none where it does: [`main_names`] and the roots under `src/bin/`
+/// are read as Cargo reads a manifest of edition 2018 or later. Under edition 2015, which is also the edition
+/// of a manifest that names none, a `[[bin]]` table turns the discovery of those roots off.
+fn unread_edition(manifest: &str) -> Option<String> {
+    let named = edition(manifest);
+    let year = named.as_deref().and_then(|text| text.parse::<u32>().ok());
+    match (named, year) {
+        (_, Some(year)) if year >= 2018 => None,
+        (Some(named), _) => Some(format!(
+            "names edition {named:?}, and the rule reads a manifest of edition 2018 or later"
+        )),
+        (None, _) => Some(
+            "names no edition, and the rule reads a manifest of edition 2018 or later".to_owned(),
+        ),
+    }
 }
 
 /// A program of the tree: the path from the top of the source that lists its command words, the form of
@@ -246,11 +278,17 @@ fn listed_in(source: &str, function: &str) -> syn::Result<BTreeSet<String>> {
     Ok(texts.words)
 }
 
-/// The programs of the tree under `top`, by name.
+/// The programs of the tree under `top`, by name. A manifest of a crate under `crates/` that
+/// [`unread_edition`] refuses fails the caller by its path.
 fn programs(top: &Path) -> BTreeMap<String, Program> {
     let mut roots = BTreeMap::new();
     for krate in entries(&top.join("crates")) {
         let dir = format!("crates/{krate}");
+        if let Ok(manifest) = fs::read_to_string(top.join(&dir).join("Cargo.toml"))
+            && let Some(refusal) = unread_edition(&manifest)
+        {
+            panic!("{dir}/Cargo.toml {refusal}");
+        }
         for entry in entries(&top.join(&dir).join("src/bin")) {
             let nested = format!("{dir}/src/bin/{entry}/main.rs");
             if let Some(name) = entry.strip_suffix(".rs") {
@@ -395,7 +433,9 @@ fn fixture_programs(words: &[&str]) -> BTreeMap<String, Program> {
 /// Every command a committed failover runbook names is a word its program's source lists. The premises
 /// show that the reader finds the tree's programs, that it reads the two runbooks that name the clock
 /// probe, and that a runbook names a command of each program [`ELSEWHERE`] places, so a pass does not
-/// stand on no command read and no entry of that list goes unread.
+/// stand on no command read and no entry of that list goes unread. The rule assumes edition 2018 or later:
+/// [`programs`] fails the case, with the manifest named, on a manifest under `crates/` that names an earlier
+/// edition or none.
 #[test]
 fn every_command_word_of_a_failover_runbook_stands_in_its_program_s_source() {
     let top = top();
@@ -571,7 +611,8 @@ const SOURCE: &str = r#"fn main() {
 /// expression, a comment and a macro's tokens list none, and a text that is no Rust source file is the
 /// parser's error. A crate's `src/main.rs` is built under the name of a `[[bin]]` table that names that path, or
 /// that bears the package's name and no path, and under the package's name unless the package turns its
-/// automatic binaries off or a `[[bin]]` table takes that name or that path.
+/// automatic binaries off or a `[[bin]]` table takes that name or that path. Each manifest names the edition
+/// of the tree's crates, under which that rule is Cargo's.
 #[test]
 fn a_source_lists_its_arms_and_a_manifest_names_its_main() {
     let expected: BTreeSet<String> = [
@@ -590,24 +631,59 @@ fn a_source_lists_its_arms_and_a_manifest_names_its_main() {
     assert!(listed("fn main( {").is_err());
     for (manifest, names) in [
         (
-            "[package]\nname = \"source-anchors\"\n",
+            "[package]\nname = \"source-anchors\"\nedition = \"2024\"\n",
             &["source-anchors"][..],
         ),
         (
-            "[package]\nname = \"campaign-supervisor\"\n\n[[bin]] # the launcher\nname = \"campaign\" # its name\npath = 'src/main.rs'\n",
+            "[package]\nname = \"campaign-supervisor\"\nedition = \"2024\"\n\n[[bin]] # the launcher\nname = \"campaign\" # its name\npath = 'src/main.rs'\n",
             &["campaign"][..],
         ),
         (
-            "[package]\nname = \"kestrike\"\n\n[[bin]]\nname = \"kestrike-measure\"\npath = \"src/bin/kestrike-measure.rs\"\n",
+            "[package]\nname = \"kestrike\"\nedition = \"2024\"\n\n[[bin]]\nname = \"kestrike-measure\"\npath = \"src/bin/kestrike-measure.rs\"\n",
             &["kestrike"][..],
         ),
         (
-            "[package]\nname = \"tools\"\n\n[[bin]]\nname = \"other\"\n\n[[bin]]\nname = \"tools\"\n",
+            "[package]\nname = \"tools\"\nedition = \"2024\"\n\n[[bin]]\nname = \"other\"\n\n[[bin]]\nname = \"tools\"\n",
             &["tools"][..],
         ),
-        ("[package]\nname = \"library\"\nautobins = false\n", &[][..]),
+        (
+            "[package]\nname = \"library\"\nedition = \"2024\"\nautobins = false\n",
+            &[][..],
+        ),
     ] {
+        assert_eq!(unread_edition(manifest), None, "{manifest}");
         assert_eq!(main_names(manifest), names, "{manifest}");
+    }
+}
+
+/// Control: the rule reads a manifest that names edition 2018 or a later one, and refuses, with the edition it
+/// read, one that names edition 2015, one that names none, one that takes its edition from the workspace and
+/// one whose edition is no year. A `[[bin]]` table of a manifest of edition 2015 turns the discovery of the
+/// roots under `src/` off, so the names [`main_names`] gives for it are not Cargo's.
+#[test]
+fn a_manifest_with_an_edition_before_2018_or_none_is_refused() {
+    let manifest = |edition: &str| format!("[package]\nname = \"tools\"\n{edition}");
+    for edition in ["2018", "2021", "2024"] {
+        let named = manifest(&format!("edition = \"{edition}\"\n"));
+        assert_eq!(unread_edition(&named), None, "{named}");
+    }
+    let later = "and the rule reads a manifest of edition 2018 or later";
+    for (edition, refusal) in [
+        ("edition = \"2015\"\n", "names edition \"2015\""),
+        ("", "names no edition"),
+        ("edition.workspace = true\n", "names no edition"),
+        ("edition = \"next\"\n", "names edition \"next\""),
+        (
+            "\n[[bin]]\nname = \"other\"\nedition = \"2024\"\n",
+            "names no edition",
+        ),
+    ] {
+        let named = manifest(edition);
+        assert_eq!(
+            unread_edition(&named),
+            Some(format!("{refusal}, {later}")),
+            "{named}"
+        );
     }
 }
 
