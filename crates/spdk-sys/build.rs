@@ -119,7 +119,10 @@ fn main() {
     println!("cargo::rerun-if-env-changed=SPDK_PKG_CONFIG_PATH");
     println!("cargo::rerun-if-env-changed=SPDK_SYS_BINDINGS_ONLY");
     println!("cargo::rerun-if-env-changed=SPDK_SYS_ARCHIVES");
-    for path in ["build.rs", "native", "regenerate.sh", GENERATED] {
+    // `native` holds the patch directory, which is named as an input of its own beside it: Cargo reads
+    // the time of a directory it may search and not list and of nothing under it, and a patch
+    // rewritten in place under such a `native` reruns the script by the patch directory's own line.
+    for path in ["build.rs", "native", PATCHES, "regenerate.sh", GENERATED] {
         println!("cargo::rerun-if-changed={path}");
     }
     println!(

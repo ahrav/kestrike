@@ -1056,7 +1056,9 @@ fn the_build_and_the_tool_s_word_give_one_digest_for_the_commit_s_patch_set() {
 /// holds a selected name that is no UTF-8 or holds a carriage return, and a FIFO or a directory
 /// under a selected name: a writer waits at the FIFO to hand a reader bytes, which a build or a
 /// word that read it would take for a patch. A refused build ends at status 1 with the path and
-/// the cause on standard error and hands cargo no digest. A build that dropped the sort or
+/// the cause on standard error and hands cargo no digest. Every run of the build names
+/// `native/patches` to cargo as a rerun input of its own beside `native`. A build that dropped
+/// the sort or
 /// either filter, wrote a name unescaped, passed over a name the word refuses, read an entry
 /// that is no regular file, or refused a directory with no patch in it, fails here.
 #[test]
@@ -1068,10 +1070,20 @@ fn the_build_takes_the_commit_s_patch_set_by_the_tool_s_rule_on_every_name() {
     let patches = native.join("patches");
     std::fs::create_dir(&native).unwrap();
     let script = build_script();
-    // The build's status, the digest it hands cargo and the end of its standard error.
+    // The build's status, the digest it hands cargo and the end of its standard error. Every run
+    // names the patch directory to cargo as a rerun input of its own, beside `native`.
     let built = || {
         let run = bindings_only_run(&script, NATIVE, &tree.0);
         let lines = String::from_utf8(run.stdout).unwrap();
+        let named = |path: &str| {
+            let line = std::format!("cargo::rerun-if-changed={path}");
+            lines.lines().filter(|held| **held == line).count()
+        };
+        assert_eq!(
+            (named("native"), named("native/patches")),
+            (1, 1),
+            "{lines}"
+        );
         let digest = lines.lines().find_map(|line| line.strip_prefix(LINE));
         let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
         (run.status.code(), digest.map(String::from), stderr)
