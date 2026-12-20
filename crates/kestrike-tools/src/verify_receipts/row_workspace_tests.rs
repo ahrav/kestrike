@@ -5,6 +5,7 @@
 //! count of Cargo's jobs and the workflow's own pins.
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use super::super::admit::WORKFLOW;
@@ -12,9 +13,9 @@ use super::super::row_copy::Scratch;
 use super::super::row_copy_tests::Temporary;
 use super::super::unheld::LANE_SCRIPT;
 use super::{
-    Attempt, Ended, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, Rerun, STREAM_LIMIT, THREADS,
-    borne, built, child, children, failed, halt, held, inherited, pinned, settled, stored,
-    unrerunnable, worded,
+    Attempt, Ended, HOMES, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, REQUIRE_BODY, Rerun,
+    STREAM_LIMIT, THREADS, borne, built, child, children, failed, halt, held, inherited, pinned,
+    settled, stored, unrerunnable, worded,
 };
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
@@ -265,6 +266,75 @@ fn a_rerun_builds_under_the_judged_workflow_s_stable_and_the_lane_s_profile() {
     assert!(reason.contains("states no STABLE, "), "{reason}");
 }
 
+/// The variable that each rerun holds bears the name that the kernel crate's mount fixture
+/// reads. The fixture fails a case that did not run its body under the variable that its own
+/// `REQUIRE_BODY` names, in `crates/kestrike/src/bind/fixture.rs`; a rerun that set another
+/// name would pass such a case and report a surviving mutant that no check met. The case
+/// reads the fixture's name from the one line of that source that declares the constant, and
+/// holds the arm's [`REQUIRE_BODY`] to it: it fails where the two names differ, and where the
+/// source declares the constant in no such line or in more than one.
+#[test]
+fn a_rerun_holds_the_variable_that_the_mount_fixture_reads() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let fixture = top.join("crates/kestrike/src/bind/fixture.rs");
+    let fixture = fs::read_to_string(fixture).expect("the mount fixture's source reads");
+    let declared: Vec<&str> = fixture
+        .lines()
+        .filter_map(|line| line.split_once("const REQUIRE_BODY: &str = \""))
+        .filter_map(|(_, rest)| rest.strip_suffix("\";"))
+        .collect();
+    assert_eq!(declared, [REQUIRE_BODY], "the names the fixture declares");
+}
+
+/// No variable of the caller's sets a value of a Cargo profile in a child of the arm. What a
+/// child inherits holds no name that opens with `CARGO_PROFILE_`: of the dev profile, of the
+/// test profile, whose values Cargo takes over the dev profile's for a test build, or of
+/// another. The lane's steps start from that, and a rerun's build setup then sets the lane's
+/// three values, so those three are the family that a rerun's children hold. A caller's
+/// `CARGO_PROFILE_TEST_DEBUG_ASSERTIONS=false`, under which a mutated copy would be built
+/// without the assertions the lane builds with, so reaches no build of the arm. A name that
+/// only resembles the family, and Cargo's other variables, stay the caller's.
+#[test]
+fn no_child_holds_a_profile_variable_of_the_caller_s() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let workflow = fs::read_to_string(top.join(WORKFLOW)).expect("the hosted workflow reads");
+    let conflicting = [
+        ("CARGO_PROFILE_DEV_OPT_LEVEL", "3"),
+        ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
+        ("CARGO_PROFILE_TEST_OPT_LEVEL", "3"),
+        ("CARGO_PROFILE_TEST_DEBUG_ASSERTIONS", "false"),
+        ("CARGO_PROFILE_TEST_OVERFLOW_CHECKS", "false"),
+        ("CARGO_PROFILE_RELEASE_LTO", "fat"),
+    ];
+    let others = [
+        ("CARGO_PROFILES", "no name of the family"),
+        ("CARGO_TERM_COLOR", "never"),
+        ("PATH", "/usr/bin"),
+    ];
+    let named = conflicting.iter().chain(&others);
+    let caller: environ::Environ = named
+        .map(|(name, value)| (name.into(), value.into()))
+        .collect();
+    let family = |environ: &environ::Environ| {
+        let held = environ.iter().filter_map(|(name, value)| {
+            let name = name
+                .to_str()
+                .filter(|name| name.starts_with("CARGO_PROFILE_"))?;
+            Some((name.to_owned(), value.to_str()?.to_owned()))
+        });
+        held.collect::<Vec<_>>()
+    };
+    let mut held = inherited(&caller).expect("no home is relative");
+    let handed = family(&held);
+    assert!(handed.is_empty(), "the lane's steps start with {handed:?}");
+    for (name, value) in others {
+        assert_eq!(environ::get(&held, name), Some(&value.into()), "{name}");
+    }
+    built(&mut held, &workflow).expect("the checkout's workflow states STABLE");
+    let lane = PROFILE.map(|(name, value)| (name.to_owned(), value.to_owned()));
+    assert_eq!(family(&held), lane, "what a rerun's children hold");
+}
+
 /// A pin that the workflow states bare, in a form that YAML reads as a number, is refused by
 /// the pin's name in words that ask for quotes, and the recipe's environment takes no pin of
 /// that workflow: the hosted workflow reads a bare `25.10` as a number, so a lane under the
@@ -404,6 +474,86 @@ fn no_child_inherits_the_path_of_a_lock_file_outside_its_copy() {
         let (held, own) = held.expect("the copy is made and closed");
         assert!(own.ends_with("tree/Cargo.lock"), "{own:?}");
         assert_eq!(held, Some(own.into()), "the caller holds {caller:?}");
+    }
+}
+
+/// The command's own two children, the reading of the package's targets and the reproducer,
+/// run under a home directory of their copy's own. What they hold names as `HOME` the
+/// directory `home` beside their copy's worktree, which the command made for the caller
+/// alone, whatever home the caller holds: a test that writes below its home writes beside the
+/// copy, and the directory goes with the copy. The caller's installs of the toolchain manager
+/// and of Cargo stay the ones the children read. A home of either that the caller names stays
+/// as named, a relative one joined behind the caller's directory; one that the caller does
+/// not name, or names empty, is `.rustup` or `.cargo` below the caller's own home, where both
+/// look for it under the caller's `HOME`, and that relative path for a caller with no home.
+/// The path of the copy's lock file stays bound. The caller's home of the case is a path
+/// that names no directory, so no home of a user is read or written.
+#[test]
+fn the_command_s_own_children_hold_a_home_of_their_copy_and_the_caller_s_installs() {
+    let repository = repository("row-home", &[("Cargo.lock", b"version = 4\n")]);
+    let top = repository.0.as_path();
+    let head = commit(top, "a commit");
+    let beside = std::env::current_exe().expect("the test executable's path");
+    let beside = beside.parent().expect("the executable's directory");
+    let scratch = Temporary(make_temp_dir("row-home-tmp-", beside).expect("a directory"));
+    if !foreign_toolchain_paths(&scratch.0)
+        .expect("the directory's owners read")
+        .is_empty()
+    {
+        return;
+    }
+    let workflow = "env:\n  STABLE: \"1.99.0\"\n\njobs:\n  workspace:\n";
+    let here = std::env::current_dir().expect("the working directory reads");
+    let caller = "/caller/home";
+    let joined = here.join("toolchains/rustup").into_os_string();
+    for (home, named, read) in [
+        (
+            Some(caller),
+            [None, None],
+            ["/caller/home/.rustup".into(), "/caller/home/.cargo".into()],
+        ),
+        (
+            Some(caller),
+            [Some("/caller/rustup"), Some("")],
+            ["/caller/rustup".into(), "/caller/home/.cargo".into()],
+        ),
+        (
+            Some(caller),
+            [Some("toolchains/rustup"), Some("/caller/cargo")],
+            [joined, "/caller/cargo".into()],
+        ),
+        (None, [None, None], [".rustup".into(), ".cargo".into()]),
+    ] {
+        let mut environ = tracked_tree::environ();
+        environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+        let names = ["HOME"].into_iter().chain(HOMES.map(|(name, _)| name));
+        for (name, value) in names.zip([home].into_iter().chain(named)) {
+            match value {
+                Some(value) => environ::set(&mut environ, name, value.into()),
+                None => environ::remove(&mut environ, name),
+            }
+        }
+        let held = Scratch::within(top, &environ, &head, |copy| {
+            let children = children(&environ, workflow, copy)?;
+            let held = |name: &str| environ::get(&children, name).cloned();
+            let own = copy.beside("home");
+            let made = fs::symlink_metadata(&own).ok();
+            let made = made.map(|made| (made.is_dir(), made.mode() & 0o777));
+            let homes = HOMES.map(|(name, _)| held(name).unwrap_or_default());
+            let lock = (held(LOCKFILE_PATH), copy.tree().join("Cargo.lock"));
+            Ok((held("HOME"), own, made, homes, lock))
+        });
+        let (held, own, made, homes, lock) = held.expect("the copy is made and closed");
+        let caller = (home, named);
+        assert_eq!(
+            held,
+            Some(own.clone().into()),
+            "the caller holds {caller:?}"
+        );
+        assert_eq!(made, Some((true, 0o700)), "the caller holds {caller:?}");
+        assert!(!own.exists(), "the home goes with the copy");
+        assert_eq!(homes, read, "the caller holds {caller:?}");
+        assert_eq!(lock.0, Some(lock.1.into()), "the caller holds {caller:?}");
     }
 }
 

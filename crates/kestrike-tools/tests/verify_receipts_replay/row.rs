@@ -12,13 +12,15 @@
 //! to the copy's own, and writes the recorded evidence. A stand-in Cargo on the search path
 //! answers the reproducer, and the test executable it names passes or fails each test by the
 //! text the mutant's target holds in the copy, so a mutant run is a function of the one line
-//! the command changed.
+//! the command changed. The cases of [`super::row_selection`] run on this fixture with a
+//! workspace of three packages in the checkout and the host's Cargo in the stand-in's place.
 //!
 //! A row of the Quint lane builds its checkout over the checkout's own Quint models, the lane's
 //! expected outcomes and three records of the catalog as well, so the built tool lists its
 //! runner's cases as the tree declares them and a row's control is a case of the tree.
 //!
-//! Every case holds the run to its one write: the checkout's files, its index and the evidence
+//! Every case holds the run to its one write: the checkout's files, its index, the evidence
+//! and the caller's home directory
 //! stand as they stood, the temporary directory holds no scratch copy, the repository lists
 //! its one worktree, and the receipts' directory holds the one receipt or nothing, or, where
 //! the run refuses that directory, the file that stood there. The
@@ -37,7 +39,7 @@ use kestrike_tools::python::hexdigest;
 use super::json::{self, Object, Value};
 use super::pointer::{QUINT_JOB, REAL};
 use super::runner::{Seam, beneath, document, git, plant, planted, snapshot};
-use super::{CREDIT, CommandLine};
+use super::{CREDIT, CommandLine, row_selection};
 use crate::pre_push_checks::push::BINARY;
 use crate::stand_in::executable;
 
@@ -77,19 +79,27 @@ const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\
 /// start-up file of a shell, [`STARTUP`], under both names by which a shell is given one;
 /// under `lock-path` the path of a lock file outside every scratch copy; under
 /// `build-directory` a build directory of Cargo's outside every scratch copy; under
-/// `caller-build` a toolchain that the workflow does not state and a level of the dev profile
-/// that the lane does not build at; under `caller-terminal` the settings of Cargo's terminal
+/// `caller-build` a toolchain that the workflow does not state, a level of the dev profile
+/// that the lane does not build at, and settings of the test profile, whose values Cargo takes
+/// over the dev profile's for a test build, that turn the optimizer up and the debug
+/// assertions and the overflow checks off; under `caller-terminal` the settings of Cargo's terminal
 /// under which Cargo colors its lines, prints no header and no test name, and prints each
 /// header as a command line; under `git-dir` the Git directory of another repository, a valid
 /// one with a commit of its own, and under `git-stores` that repository's directory as the
 /// common directory and its object store; under `tmp-in-evidence` a temporary directory that
 /// stands inside the stored evidence directory, which the fixture makes there; under
+/// `open-above-tmp` and `sticky-above-tmp` a temporary directory of the caller's alone in a
+/// directory `open` of the work directory that every user can write, with no sticky bit and
+/// with one; under `library-tmp-in-evidence` and `library-tmp-in-git` a temporary directory
+/// inside the stored evidence directory and inside the repository's Git directory, in an
+/// environment that the command is given through the library, in this process, whose own
+/// temporary directory is another; under
 /// `git-trace` and `git-events` a trace variable of Git's that names a file in the receipts'
 /// directory, and under `git-trace-stderr` one that sends the trace to standard error; under
 /// `xdg-trace` a directory of configuration files, below which the fixture writes a Git
 /// configuration that names a file of the receipts' directory as the target of the event
 /// trace.
-const CALLER: [(&str, &str, &str); 20] = [
+const CALLER: [(&str, &str, &str); 27] = [
     ("caller-pins", "STABLE", "0.0.0"),
     ("caller-pins", "SPDK_VERSION", "0.0.0"),
     ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
@@ -103,6 +113,17 @@ const CALLER: [(&str, &str, &str); 20] = [
     ("build-directory", "CARGO_BUILD_BUILD_DIR", "{work}/build"),
     ("caller-build", "RUSTUP_TOOLCHAIN", "0.0.0"),
     ("caller-build", "CARGO_PROFILE_DEV_OPT_LEVEL", "3"),
+    ("caller-build", "CARGO_PROFILE_TEST_OPT_LEVEL", "3"),
+    (
+        "caller-build",
+        "CARGO_PROFILE_TEST_DEBUG_ASSERTIONS",
+        "false",
+    ),
+    (
+        "caller-build",
+        "CARGO_PROFILE_TEST_OVERFLOW_CHECKS",
+        "false",
+    ),
     ("caller-terminal", "CARGO_TERM_COLOR", "always"),
     ("caller-terminal", "CARGO_TERM_QUIET", "true"),
     ("caller-terminal", "CARGO_TERM_VERBOSE", "true"),
@@ -114,6 +135,10 @@ const CALLER: [(&str, &str, &str); 20] = [
         "{work}/other/.git/objects",
     ),
     ("tmp-in-evidence", "TMPDIR", "{work}/e/tmp"),
+    ("open-above-tmp", "TMPDIR", "{work}/open/tmp"),
+    ("sticky-above-tmp", "TMPDIR", "{work}/open/tmp"),
+    ("library-tmp-in-evidence", "TMPDIR", "{work}/e/tmp"),
+    ("library-tmp-in-git", "TMPDIR", "{git}/tmp"),
     ("git-trace", "GIT_TRACE", "{out}/trace.txt"),
     ("git-events", "GIT_TRACE2_EVENT", "{out}/events.json"),
     ("git-trace-stderr", "GIT_TRACE", "true"),
@@ -312,8 +337,9 @@ fn model_row(id: &str, record: &str, model: &str, mutant: [&str; 2], expect: &st
 /// replacement character and one that opens with a slash; one whose mutant expects the id of a test that the stand-in harness
 /// runs beside the selected one; one that selects a test of the package's binary; one that
 /// selects, in the package's integration test, a test that its library alone holds; one
-/// that names that integration test with a `-` where its name holds a `_`; and one that
-/// selects the integration test's own test in it. Behind
+/// that names that integration test with a `-` where its name holds a `_`; one that
+/// selects the integration test's own test in it; and the two of [`row_selection`], whose
+/// mutant's target is the step's source, under a project file of their own. Behind
 /// them stand the rows of the Quint lane, each with its own mutant.
 fn ledger(mutant: [&str; 2]) -> String {
     let record = |id: &str, record: &str| format!("--row {id} --job workspace --record {record}");
@@ -369,6 +395,20 @@ fn ledger(mutant: [&str; 2]) -> String {
             .replace("--target lib", "--target replay-it"),
         plain(OF_MEMBER, tests(OF_MEMBER, "--test it::binds"))
             .replace("--target lib", "--target replay_it"),
+        plain(
+            row_selection::EXACT,
+            format!(
+                "--project {} {}",
+                row_selection::PROJECT.0,
+                tests(row_selection::EXACT, "--test unit::one")
+            ),
+        )
+        .replace(TARGET, row_selection::STEP),
+        plain(
+            row_selection::RECORD,
+            project(row_selection::RECORD, row_selection::PROJECT.0),
+        )
+        .replace(TARGET, row_selection::STEP),
         model_row(
             MODEL_ROW,
             BINDER,
@@ -422,10 +462,14 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// settings in the plain form under which the lane's listing and run read as the hosted
 /// job's, where another value leaves a file that names the setting and the value; a lane that holds one of the five variables by which a caller points Git at another repository, or the path of a lock file or a build directory of
 /// Cargo's in its environment leaves
-/// a file in the receipts' directory that says so; with `ROW_STANDIN=interrupt` it sends
+/// a file in the receipts' directory that says so; a lane that is handed a value of a Cargo
+/// profile leaves a file there that names the variable, and it then exports the three values
+/// of the dev profile in the words of the lane's script and leaves a file where its
+/// environment holds another value of a profile than those three; with `ROW_STANDIN=interrupt` it sends
 /// SIGTERM to the command that started the lane's step, the parent of the `timeout` that runs
 /// this script, and waits to be stopped, and with `ROW_STANDIN=edit-interrupt` it first adds a
-/// line to the lane's script of the copy it runs in; with `ROW_STANDIN=kill-lane` it writes
+/// line to the lane's script of the copy it runs in, and with `ROW_STANDIN=move-head-interrupt`
+/// it first adds an empty commit to the checkout that the command judges; with `ROW_STANDIN=kill-lane` it writes
 /// the evidence and then ends its own shell with SIGKILL, a signal that the command neither
 /// sent nor recorded; with `ROW_STANDIN=link-tmp` it writes the evidence and puts a link to
 /// another directory in the place of its temporary directory, and the lane's next step then
@@ -466,6 +510,12 @@ case "${1-}:${ROW_STANDIN-}" in
     read -r _ _ _ judge _ < "/proc/$PPID/stat"
     kill -TERM "$judge"
     sleep 600 ;;
+  workspace:move-head-interrupt)
+    git -C "${PWD%/tmp/verify-receipts-row-*/tree}/checkout" -c user.name=lane -c user.email=lane@example.invalid \
+      commit -q --allow-empty -m "a commit behind the run's start" || exit 1
+    read -r _ _ _ judge _ < "/proc/$PPID/stat"
+    kill -TERM "$judge"
+    sleep 600 ;;
   workspace:*)
     [ "$HOME" = "${PWD%/tree}/home" ] && [ "$EVIDENCE" = "${PWD%/tree}/evidence" ] || exit 1
     [ "$TMPDIR" = "${PWD%/tree}/tmp" ] && [ -d "$TMPDIR" ] || exit 1
@@ -497,6 +547,13 @@ case "${1-}:${ROW_STANDIN-}" in
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-held-the-path-of-a-lock-file"
     [ -z "${CARGO_BUILD_BUILD_DIR-}" ] \
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-held-a-build-directory-of-the-caller"
+    for held in $(env | sed -n 's/^\(CARGO_PROFILE_[A-Z0-9_]*\)=.*/\1/p'); do
+      : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-was-handed-$held"
+    done
+    export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
+    export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG
+    [ "$(env | grep '^CARGO_PROFILE_' | sort | tr '\n' ' ')" = "CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=line-tables-only CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_DEV_OPT_LEVEL=1 " ] \
+      || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-built-under-another-profile-than-its-own"
     [ -z "$(git status --porcelain)" ] || exit 1
     [ ! -L scripts/part.sh ] || . scripts/part.sh || exit 1
     mkdir -p "$EVIDENCE" && cp fixture/e/* "$EVIDENCE"/
@@ -537,7 +594,11 @@ esac
 /// alone, where the lane's recipe makes its home; with `ROW_STANDIN=interrupt-closing` it
 /// sends the SIGTERM at the second reading of the index's marks, which is the closing
 /// comparison's: the first leaves a directory in the temporary directory, and the second
-/// takes it away.
+/// takes it away. At that second reading `ROW_STANDIN=cut-closing` sends the SIGTERM to the
+/// command and then to the stand-in itself, which so ends as a Git that the same signal
+/// reached, with no entry read, and `ROW_STANDIN=fail-closing` sends none and ends at exit 1.
+/// `ROW_STANDIN=cut-listing` does what `cut-closing` does at the second listing of the
+/// entries that Git does not track, which is the closing one.
 const GIT: &str = r#"#!/bin/sh
 git=$(PATH=/usr/bin:/bin command -v git)
 [ -z "${BASH_ENV-}${ENV-}" ] || : > "${0%/work/bin/git}/out/git-held-a-start-up-file"
@@ -558,6 +619,10 @@ case "${ROW_STANDIN-}: $* " in
     exit 0 ;;
   interrupt-closing:*" ls-files -v "*)
     mkdir "$TMPDIR/closing" 2> /dev/null || { rmdir "$TMPDIR/closing"; kill -TERM "$PPID"; } ;;
+  cut-closing:*" ls-files -v "* | cut-listing:*" ls-files --others "*)
+    mkdir "$TMPDIR/closing" 2> /dev/null || { rmdir "$TMPDIR/closing"; kill -TERM "$PPID"; kill -TERM "$$"; } ;;
+  fail-closing:*" ls-files -v "*)
+    mkdir "$TMPDIR/closing" 2> /dev/null || { rmdir "$TMPDIR/closing"; exit 1; } ;;
 esac
 exec "$git" "$@"
 "#;
@@ -568,7 +633,8 @@ exec "$git" "$@"
 /// other, and a
 /// build that requires the directory of its artifacts and the directory of its intermediate
 /// units beside that tree, under both of Cargo's names, and the lane's build: the toolchain
-/// that the fixture's workflow states as `STABLE` and the lane's level of the dev profile; it
+/// that the fixture's workflow states as `STABLE` and the lane's three values of the dev
+/// profile; it
 /// fails where the target's line
 /// holds the step 7, and else puts the stand-in test executable there; with
 /// `ROW_STANDIN=trace` a build leaves a file in the receipts' directory, so a case that holds
@@ -588,10 +654,20 @@ exec "$git" "$@"
 /// package builds its own under no feature. Under `spoil-target` the listing that the command
 /// asks with no dependencies adds a line to the target of the fixture's mutant, in the copy
 /// it runs in; the reproducer's own listing adds none.
+/// A build is asked over the workspace's packages, with `--workspace` and no `-p`, and fails
+/// otherwise. It names two test executables of the target's kind and name, each by the
+/// identity of its package as the metadata states it: first that of a sibling package
+/// `replay-guest`, a program that fails every call, and then the package's own, so a rerun
+/// that took a test executable by its place, or by its target alone, ends with no verdict.
+/// Under `twice-built` the build names the package's own test executable twice, and under
+/// `unnamed-package` the metadata states no identity of the package.
 /// Started in a scratch copy
 /// with the name of a shell's start-up file in its environment, or with one of the five
 /// variables by which a caller points Git at another repository, it leaves a file in the
-/// receipts' directory that says so. Its reading of the configuration in effect, which the
+/// receipts' directory that says so. Started there with a value of a Cargo profile other than
+/// the lane's three of the dev profile, it leaves a file that names the variable and the
+/// value: the lane's recipe hands its reading of the configuration none, and the command's
+/// own two children hold the lane's three alone. Its reading of the configuration in effect, which the
 /// lane's recipe asks ahead of its steps as `-Zunstable-options config get --format json`,
 /// prints the table of the files Cargo reads for the working directory, the
 /// `.cargo/config.toml` of that directory and of each one above it and the `config.toml` of
@@ -606,8 +682,16 @@ exec "$git" "$@"
 /// scratch copy is one of the two children
 /// that the command starts itself, the reading of the package's targets and the reproducer
 /// with its build, and requires the path of the copy's own lock file under Cargo's name for
-/// it: a file in the receipts' directory says which of the two a call held otherwise. So it does where
-/// `ROW_STANDIN=linked-lock`, under which no Cargo may start. A word that opens with `+`, by
+/// it: a file in the receipts' directory says which of the two a call held otherwise. Such a
+/// call also requires, as its home directory, the directory `home` beside its copy's
+/// worktree, open to its owner alone: a file in the receipts' directory names the call that
+/// held another. With `ROW_STANDIN=caller-homes` it looks the caller's installs up as the
+/// toolchain manager and Cargo do, in the home that each is given by its own name and else
+/// below the home directory, and a file names the call that found none. So it does where
+/// `ROW_STANDIN=linked-lock`, under which no Cargo may start. With
+/// `ROW_STANDIN=metadata-edit` its first reading of the packages in a scratch copy adds a line to
+/// the copy's file at the mutant's target, as a child that changes the tree it reads does. A
+/// word that opens with `+`, by
 /// which a caller names a toolchain, is stepped past.
 const CARGO: &str = r#"#!/bin/sh
 case "$1" in +*) shift ;; esac
@@ -617,13 +701,27 @@ case "$PWD" in
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-a-start-up-file"
     [ -z "${GIT_DIR-}${GIT_WORK_TREE-}${GIT_INDEX_FILE-}${GIT_COMMON_DIR-}${GIT_OBJECT_DIRECTORY-}" ] \
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-a-repository-variable-of-git"
+    for held in $(env | sed -n 's/^\(CARGO_PROFILE_[A-Z0-9_]*=[^ ]*\)$/\1/p'); do
+      case "$held" in
+        CARGO_PROFILE_DEV_OPT_LEVEL=1 | CARGO_PROFILE_DEV_DEBUG=line-tables-only) ;;
+        CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=line-tables-only) ;;
+        *) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-${held%%=*}-as-${held#*=}" ;;
+      esac
+    done
     case "$1" in
       -Zunstable-options)
         [ -z "${CARGO_RESOLVER_LOCKFILE_PATH-}" ] \
           || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-the-path-of-a-lock-file" ;;
       *)
         [ "${CARGO_RESOLVER_LOCKFILE_PATH-}" = "$PWD/Cargo.lock" ] \
-          || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-no-lock-file-of-its-copy" ;;
+          || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-held-no-lock-file-of-its-copy"
+        [ "${HOME-}" = "${PWD%/tree}/home" ] && [ "$(stat -c %a "$HOME" 2> /dev/null)" = 700 ] \
+          || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-$1-held-no-home-of-its-copy"
+        if [ "${ROW_STANDIN-}" = caller-homes ]; then
+          [ -d "${RUSTUP_HOME:-${HOME-}/.rustup}/toolchains/${RUSTUP_TOOLCHAIN-}" ] \
+            && [ -d "${CARGO_HOME:-${HOME-}/.cargo}/registry" ] \
+            || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-$1-found-no-install-of-the-caller"
+        fi ;;
     esac
     [ "${ROW_STANDIN-}" != linked-lock ] \
       || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/cargo-ran-over-a-linked-lock-file" ;;
@@ -652,6 +750,11 @@ case "$1" in
     esac ;;
   metadata)
     [ "${RUSTUP_TOOLCHAIN-}" = 1.99.0 ] || exit 9
+    case "${ROW_STANDIN-}:$PWD" in
+      metadata-edit:*/tmp/verify-receipts-row-*/tree)
+        grep -q 'a line that the reading of the targets left' crates/replay/src/lib.rs \
+          || printf '// a line that the reading of the targets left\n' >> crates/replay/src/lib.rs ;;
+    esac
     case "${ROW_STANDIN-}: $* " in
       spoil-target:*" --no-deps "*) echo '// A line of the listing.' >> crates/replay/src/lib.rs ;;
     esac
@@ -670,13 +773,19 @@ case "$1" in
         member="$guest, "'{"kind": ["test"], "name": "guest_it"}' ;;
       *) targets="$library, "'{"kind": ["bin"], "name": "replay-tool"}, {"kind": ["test"], "name": "replay_it"}' ;;
     esac
-    [ -z "$member" ] || member=$(printf ', {"name": "replay-guest", "version": "0.0.0", "manifest_path": "%s/crates/replay-guest/Cargo.toml", "source": null, "targets": [%s]}' "$PWD" "$member")
-    printf '{"packages": [{"name": "replay", "version": "0.0.0", "manifest_path": "%s/crates/replay/Cargo.toml", "source": null, "targets": [%s]}%s]}\n' "$PWD" "$targets" "$member" ;;
+    [ -z "$member" ] || member=$(printf ', {"name": "replay-guest", "version": "0.0.0", "id": "path+file://%s/crates/replay-guest#0.0.0", "manifest_path": "%s/crates/replay-guest/Cargo.toml", "source": null, "targets": [%s]}' "$PWD" "$PWD" "$member")
+    id=$(printf '"id": "path+file://%s/crates/replay#0.0.0", ' "$PWD")
+    [ "${ROW_STANDIN-}" != unnamed-package ] || id=
+    printf '{"packages": [{"name": "replay", "version": "0.0.0", %s"manifest_path": "%s/crates/replay/Cargo.toml", "source": null, "targets": [%s]}%s]}\n' "$id" "$PWD" "$targets" "$member" ;;
   test)
     [ "${ROW_STANDIN-}" != trace ] || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/a-rerun-built"
+    case " $* " in *" --workspace "*) ;; *) exit 9 ;; esac
+    case " $* " in *" -p "*) exit 9 ;; esac
     [ "${CARGO_TARGET_DIR-}" = "${PWD%/tree}/target" ] || exit 9
     [ "${CARGO_BUILD_BUILD_DIR-}" = "${PWD%/tree}/target" ] || exit 9
     [ "${RUSTUP_TOOLCHAIN-}" = 1.99.0 ] && [ "${CARGO_PROFILE_DEV_OPT_LEVEL-}" = 1 ] || exit 9
+    [ "${CARGO_PROFILE_DEV_DEBUG-}" = line-tables-only ] || exit 9
+    [ "${CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG-}" = line-tables-only ] || exit 9
     if grep -q 'fetch_add(7, Ordering::Relaxed)' crates/replay/src/lib.rs; then
       echo 'error: could not compile `replay` (lib test)' >&2
       exit 101
@@ -693,7 +802,12 @@ case "$1" in
     esac
     executable="$CARGO_TARGET_DIR/debug/deps/$(printf %s "$built" | tr - _)-0a1b2c3d4e5f6a7b"
     cp "${0%/*}/replay-tests" "$executable"
-    printf '{"reason": "compiler-artifact", "target": {"kind": ["%s"], "name": "%s"}, "profile": {"test": true}, "executable": "%s"}\n' "$kind" "$built" "$executable" ;;
+    guest="$CARGO_TARGET_DIR/debug/deps/replay_guest-0a1b2c3d4e5f6a7b"
+    printf '#!/bin/sh\nexit 9\n' > "$guest" && chmod +x "$guest"
+    printf '{"reason": "compiler-artifact", "package_id": "path+file://%s/crates/replay-guest#0.0.0", "target": {"kind": ["%s"], "name": "%s"}, "profile": {"test": true}, "executable": "%s"}\n' "$PWD" "$kind" "$built" "$guest"
+    own=$(printf '{"reason": "compiler-artifact", "package_id": "path+file://%s/crates/replay#0.0.0", "target": {"kind": ["%s"], "name": "%s"}, "profile": {"test": true}, "executable": "%s"}' "$PWD" "$kind" "$built" "$executable")
+    printf '%s\n' "$own"
+    [ "${ROW_STANDIN-}" != twice-built ] || printf '%s\n' "$own" ;;
 esac
 "#;
 
@@ -737,7 +851,14 @@ esac
 /// under no header. At 28 the first unit's test is the one test the output reports, in a
 /// harness that captures no output: it fails with the row's text on the standard error. At 29
 /// the first unit's test fails with the row's text beside the time it took, a figure that
-/// differs from one run to the next: the clock's nanoseconds.
+/// differs from one run to the next: the clock's nanoseconds. At 30 each test leaves a file
+/// below its home directory, as a test that keeps its state there does, and the first unit's
+/// test then fails with the row's text. At 31 the second unit's test, which a selection of
+/// both reruns first, puts a link to the caller's home directory in the place of its own home
+/// directory, and the first unit's test, where it starts, leaves a file below its home
+/// directory; both pass. At 32 the first unit's test is a case whose body does not run on
+/// the host: it passes, and it fails, with a text of its own, where its environment holds
+/// `KESTRIKE_REQUIRE_BODY`, under which a case that did not run its body fails.
 const TESTS: &str = r#"#!/bin/sh
 for id; do :; done
 if [ "$1" = --list ]; then
@@ -819,18 +940,25 @@ case "$step:$id" in
     printf 'failures:\n    %s\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
     exit 101 ;;
   29:unit::one) failed "the counter moved by 2 after $(date +%s%N) ns" ;;
+  30:*)
+    mkdir -p "$HOME/.tmp/replay-tests" && : > "$HOME/.tmp/replay-tests/$id" || exit 9
+    [ "$id" != unit::one ] || failed "the counter moved by 2, the statement has 1" ;;
+  31:unit::two)
+    rmdir "$HOME" && ln -s "${PWD%/tmp/verify-receipts-row-*/tree/crates/replay}/home" "$HOME" || exit 9 ;;
+  31:unit::one) : > "$HOME/a-file-of-a-later-rerun" || exit 9 ;;
+  32:unit::one) [ -z "${KESTRIKE_REQUIRE_BODY-}" ] || failed "$id did not run its body" ;;
 esac
 printf '\nrunning 1 test\ntest %s ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s\n\n' "$id"
 "#;
 
-fn member<'a>(value: &'a Value, name: &str) -> &'a Value {
+pub(super) fn member<'a>(value: &'a Value, name: &str) -> &'a Value {
     match value {
         Value::Object(members) => members.get(name).unwrap_or(&Value::Null),
         _ => &Value::Null,
     }
 }
 
-fn text(value: &Value) -> String {
+pub(super) fn text(value: &Value) -> String {
     match value {
         Value::String(text) => text.to_str().unwrap_or_default().to_owned(),
         other => json::line(other),
@@ -862,27 +990,27 @@ fn edited(root: &Path, edits: &[Edit]) {
 
 /// One row of the table.
 #[derive(Clone, Copy)]
-struct Case {
-    name: &'static str,
+pub(super) struct Case {
+    pub(super) name: &'static str,
     /// The need the case shows or the falsifier it refutes.
-    shows: &'static str,
+    pub(super) shows: &'static str,
     /// Changes of the checkout ahead of its one commit.
-    committed: &'static [Edit],
+    pub(super) committed: &'static [Edit],
     /// A change of a tracked file that the working tree holds behind the commit.
-    change: &'static [Edit],
+    pub(super) change: &'static [Edit],
     /// Changes of the lane's evidence ahead of the lane's receipt step.
-    evidence: &'static [Edit],
+    pub(super) evidence: &'static [Edit],
     /// Whether the fixture judges the selection again behind those changes, as the lane judges
     /// the suite's output: its report then states what the changed output holds.
-    judged: bool,
+    pub(super) judged: bool,
     /// The revision the lane's receipt step is given, and `None` for the checkout's head.
-    revision: Option<&'static str>,
+    pub(super) revision: Option<&'static str>,
     /// Whether `EVIDENCE` names the evidence directory; without it the command runs the lane.
-    stored: bool,
+    pub(super) stored: bool,
     /// The variable `ROW_STANDIN` of the run, which the stand-ins of the lane and of Git read,
     /// where not empty; `empty-evidence` sets no such variable and an empty `EVIDENCE`. Eight
     /// values change the fixture ahead of the run: `shared-tmp` lets every user write the
-    /// temporary directory, `shared-receipts` the receipts' directory, `shared-link` lets
+    /// temporary directory, and `sticky-tmp` does so with the sticky bit set, `shared-receipts` the receipts' directory, `shared-link` lets
     /// every user write the receipts' directory and puts there a link to a directory of the
     /// caller's alone that holds a file of the receipt's name, `move-receipts` makes the
     /// directory `scripts` in the receipts' directory, a name the checkout holds a directory
@@ -903,8 +1031,13 @@ struct Case {
     /// gives an `env` that is no table. Five change
     /// the judged commit, by [`built`]: `untracked-catalog`, `untracked-pins`, `linked-lane`,
     /// `linked-lock` and `linked-pins`; `submodule` adds a submodule's entry to it. Under
-    /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. A value that
-    /// [`CALLER`] lists adds its variables to the run's environment.
+    /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. Under
+    /// `caller-homes` the caller's home directory holds the caller's installs of the
+    /// toolchain manager and of Cargo. Under `metadata-edit` the stand-in Cargo changes the
+    /// mutant's target in the copy whose packages it lists. A value that
+    /// [`CALLER`] lists adds its variables to the run's environment. Under a value that
+    /// [`row_selection::shared`] takes, the checkout holds the workspace of
+    /// [`row_selection::workspace`] and the run starts the host's Cargo and compiler.
     ///
     /// Further values change the judged commit, by [`built`]: `untracked-census` leaves the
     /// census's declaration in the checkout as a file that no commit holds, and `no-manifest`
@@ -922,36 +1055,36 @@ struct Case {
     /// directory as the target of Git's event trace. Under `xdg-trace` the configuration that
     /// names that target stands below the directory that the caller's `XDG_CONFIG_HOME`
     /// names, where a Git child reads it under any home directory.
-    standin: &'static str,
+    pub(super) standin: &'static str,
     /// The row the command names.
-    row: &'static str,
+    pub(super) row: &'static str,
     /// The words behind `row` where they are not the row's own judge, with `{judge}` for it.
-    words: &'static [&'static str],
+    pub(super) words: &'static [&'static str],
     /// The old and the new text of each row's mutant, and whether the run is asked for it.
-    mutant: [&'static str; 2],
-    mutated: bool,
+    pub(super) mutant: [&'static str; 2],
+    pub(super) mutated: bool,
     /// The receipt's place: `{out}`, `{top}`, `{git}` and `{work}` name the receipts'
     /// directory, the checkout, its repository's Git directory and the directory that holds
     /// the evidence directory `e`.
-    receipt: &'static str,
-    exit: u8,
+    pub(super) receipt: &'static str,
+    pub(super) exit: u8,
     /// A part of the detail line, of the detail line with what the run says beside it, the
     /// two parted by `: ` as on standard error, or of the crash where the run refuses its
     /// request; `{head}` names the checkout's head.
-    said: &'static str,
+    pub(super) said: &'static str,
     /// The outcome of the receipt the run leaves, and empty for a run that leaves none.
-    leaves: &'static str,
+    pub(super) leaves: &'static str,
 }
 
 /// What a run of the tool left: its exit status, its report, its standard error, the checkout's
 /// head, and the text of the receipt where one stands at the case's place.
 #[derive(Debug)]
-struct Ran {
-    code: u8,
-    stdout: String,
-    stderr: String,
-    head: String,
-    receipt: Option<String>,
+pub(super) struct Ran {
+    pub(super) code: u8,
+    pub(super) stdout: String,
+    pub(super) stderr: String,
+    pub(super) head: String,
+    pub(super) receipt: Option<String>,
 }
 
 fn tool(top: &Path, words: &[&str]) -> std::process::Output {
@@ -1096,6 +1229,9 @@ fn built(
             "[env]\nCARGO_RESOLVER_LOCKFILE_PATH = \"\"\n",
         );
     }
+    if let Some(shared) = row_selection::shared(case.standin) {
+        row_selection::workspace(top, shared);
+    }
     if MODELLED.contains(&case.row) {
         modelled(top);
     } else if case.standin == "untracked-pins" {
@@ -1232,13 +1368,32 @@ fn masked(
     )
 }
 
+/// `served` runs the verifier's command in this process, through the library's `serve`, with
+/// `environ` as the command's environment, the last variable of a name as a child's
+/// environment takes it. The process's own temporary directory is then the test's, and none
+/// that `environ` names.
+fn served(
+    top: &Path,
+    args: &[OsString],
+    environ: &[(OsString, OsString)],
+) -> (u8, Vec<u8>, Vec<u8>) {
+    let mut given = kestrike_tools::environ::Environ::new();
+    for (name, value) in environ {
+        let name = name.to_str().expect("a variable's name is UTF-8");
+        kestrike_tools::environ::set(&mut given, name, value.clone());
+    }
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let code = kestrike_tools::verify_receipts::serve(top, args, &given, &mut stdout, &mut stderr);
+    (code, stdout, stderr)
+}
+
 /// `ran` builds the case's checkout and the lane run's evidence, and runs `row` on them with
 /// the stand-ins of Git, of Cargo and of the compiler first on the search path, a home
 /// directory and a temporary directory of the case's own, a step summary named in the work
 /// directory, which no run writes, and a workflow run's id that names a place in the receipts'
 /// directory, where no rerun may make its run directory, and the variables that [`CALLER`]
 /// lists for the case's stand-in value.
-fn ran(case: &Case) -> Ran {
+pub(super) fn ran(case: &Case) -> Ran {
     let (scratch, _removed) = CommandLine.scratch();
     let [top, work, out, tmp, home] =
         ["checkout", "work", "out", "tmp", "home"].map(|name| scratch.join(name));
@@ -1284,6 +1439,29 @@ fn ran(case: &Case) -> Ran {
             fs::set_permissions(directory, shared).expect("the directory is shared");
         }
     }
+    // A temporary directory that every user can write and in which an entry is renamed by its
+    // owner alone, as in a plain `/tmp`; and a directory `open` of the work directory that
+    // every user can write, without that bit and with it, which holds a temporary directory
+    // of the caller's alone.
+    let moded = |directory: &Path, mode: u32| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        fs::set_permissions(directory, mode).expect("a directory's mode is set");
+    };
+    if case.standin == "sticky-tmp" {
+        moded(&tmp, 0o1777);
+    }
+    for (standin, mode) in [("open-above-tmp", 0o777), ("sticky-above-tmp", 0o1777)] {
+        if case.standin == standin {
+            // Mode 0700 keeps `work` private under every umask, so the run's check of the
+            // directories above `TMPDIR` reaches `open`.
+            moded(&work, 0o700);
+            let open = work.join("open");
+            for (directory, mode) in [(open.clone(), mode), (open.join("tmp"), 0o700)] {
+                fs::create_dir(&directory).expect("a directory is made");
+                moded(&directory, mode);
+            }
+        }
+    }
     if case.standin == "shared-link" {
         let behind = work.join("behind");
         fs::create_dir(&behind).expect("the caller's own directory is made");
@@ -1327,6 +1505,14 @@ fn ran(case: &Case) -> Ran {
         git(&other, &["init", "-q", "-b", "main", "--template="]).expect("it is a repository");
         let told = "another repository's commit";
         git(&other, &["commit", "-q", "--allow-empty", "-m", told]).expect("it holds a commit");
+    }
+    // The caller's installs below the caller's home directory, where the toolchain manager
+    // and Cargo look for them under a caller who names no home of theirs: the directory of the
+    // toolchain that the fixture's workflow states, and Cargo's registry.
+    if case.standin == "caller-homes" {
+        for install in [".rustup/toolchains/1.99.0", ".cargo/registry"] {
+            fs::create_dir_all(home.join(install)).expect("the caller's install is made");
+        }
     }
     if case.standin == "replace" {
         let blob = |path: &str| {
@@ -1457,22 +1643,33 @@ fn ran(case: &Case) -> Ran {
         }
         // A temporary directory of the caller's alone inside the stored evidence directory,
         // made behind the lane's receipt step: the comparison of the evidence behind the run
-        // shows what a run left in it.
-        "tmp-in-evidence" => {
-            let inside = work.join("e/tmp");
+        // shows what a run left in it. One inside the repository's Git directory is read
+        // behind the run by itself.
+        "tmp-in-evidence" | "library-tmp-in-evidence" | "library-tmp-in-git" => {
+            let inside = match case.standin {
+                "library-tmp-in-git" => git_directory.join("tmp"),
+                _ => work.join("e/tmp"),
+            };
             fs::create_dir(&inside).expect("the temporary directory is made");
             let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
             fs::set_permissions(&inside, private).expect("it is made private");
         }
         _ => {}
     }
+    // Under a value of `row_selection` the host's Cargo and its compiler stand in the places
+    // of their stand-ins, and the run holds the homes that such a Cargo reads.
+    let hosted = row_selection::shared(case.standin).is_some();
     for (name, text) in [
         ("bin/git", GIT),
         ("bin/cargo", CARGO),
         ("bin/replay-tests", TESTS),
         ("bin/rustc", "#!/bin/sh\necho 'rustc 1.99.0 (stand-in)'\n"),
     ] {
-        executable(&beneath(&work, name, true), text);
+        let place = beneath(&work, name, true);
+        match hosted && ["bin/cargo", "bin/rustc"].contains(&name) {
+            true => row_selection::linked(&place),
+            false => executable(&place, text),
+        }
     }
     let placed = |text: &str| {
         text.replace("{out}", &path(&out))
@@ -1517,6 +1714,10 @@ fn ran(case: &Case) -> Ran {
     if case.stored {
         environ.push(("EVIDENCE".into(), directory.clone().into()));
     }
+    if hosted {
+        let host = row_selection::host().into_iter();
+        environ.extend(host.map(|(name, value)| (name.into(), value.into())));
+    }
     let held = CALLER
         .iter()
         .filter(|(standin, ..)| *standin == case.standin);
@@ -1533,8 +1734,14 @@ fn ran(case: &Case) -> Ran {
     let before = stands();
     let (code, stdout, stderr) = match case.standin {
         "group-mask" => masked(&top, &args, &environ),
+        "library-tmp-in-evidence" | "library-tmp-in-git" => served(&top, &args, &environ),
         _ => CommandLine.run(&top, &args, &environ),
     };
+    if case.standin == "library-tmp-in-git" {
+        let held = fs::read_dir(git_directory.join("tmp")).expect("the directory lists");
+        let held = held.count();
+        assert_eq!(held, 0, "{}: the run left an entry there", case.name);
+    }
     // The lane of `move-receipts-inside` moved the receipts' directory into a new directory of
     // the checkout and left a link to it at its old name. Both are taken back ahead of the
     // comparisons, which then read the directory that the run checked at its start: a receipt
@@ -1693,7 +1900,7 @@ fn difference(case: &Case, run: &Ran) -> Option<String> {
 /// The credited run of the fixture's first row on the stored lane run, which each row of the
 /// table starts from.
 #[rustfmt::skip]
-const GOOD: Case = Case {
+pub(super) const GOOD: Case = Case {
     name: "", shows: "", committed: &[], change: &[], evidence: &[], judged: false, revision: None, stored: true,
     standin: "", row: ONE, words: &[], mutant: [OLD, NEW], mutated: false, receipt: RECEIPT, exit: 0, said: "",
     leaves: "credited",
@@ -1705,7 +1912,7 @@ const REFUSED: Case = Case {
     ..GOOD
 };
 /// A mutant run whose row's own check rejects the mutant, and one that leaves no receipt.
-const REJECTED: Case = Case {
+pub(super) const REJECTED: Case = Case {
     mutated: true,
     exit: 1,
     leaves: "mismatch",
@@ -1941,9 +2148,50 @@ const CASES: &[Case] = &[
         shows: "an interrupted run: the closing comparison reads the checkout's every entry, and a signal recorded during it is read behind it, ahead of the detail and the receipt: the run ends as incomplete and not as the verdict it interrupted; exit 3",
         row: UNITS, standin: "interrupt-closing", exit: 3,
         said: "replay lib: workspace interrupted: signal 15 ahead of the verdict", leaves: "incomplete", ..GOOD },
+    Case { name: "a signal that also ends the Git child of the closing comparison",
+        shows: "an interrupted run: a signal that reaches the command and the Git child of its closing comparison, as a terminal's interrupt reaches both, ends that child with no entry read, so no comparison holds the checkout to the judged commit: the run ends as incomplete, with the comparison's failure beside the signal, and not as a tool failure; exit 3 and no receipt, which would name a commit that no comparison held. The row above is the signal that reaches the command alone, and the row below the same failed read with no signal",
+        row: UNITS, standin: "cut-closing", exit: 3,
+        said: "replay lib: workspace interrupted: signal 15 ahead of the verdict, and the closing comparison of the checkout did not pass: git --work-tree=. ls-files -v failed", leaves: "", ..GOOD },
+    Case { name: "a closing comparison whose Git child fails with no signal recorded",
+        shows: "a tool failure stays one: the Git child of the closing comparison ends unsuccessfully and the command recorded no signal, so the run ends as the comparison's own refusal; exit 2 and no receipt",
+        row: UNITS, standin: "fail-closing", said: "git --work-tree=. ls-files -v failed", ..REFUSED },
+    Case { name: "a signal that also ends the Git child of the closing listing of untracked sources",
+        shows: "an interrupted run: the closing comparison ends with a listing of the entries that Git does not track among a package's sources, and a signal that ends that listing's Git child ends the run as it ends one inside the comparison of the commit's entries; exit 3 and no receipt",
+        row: UNITS, standin: "cut-listing", exit: 3,
+        said: "replay lib: workspace interrupted: signal 15 ahead of the verdict, and the closing comparison of the checkout did not pass: git lists no whole set of the entries it does not track under crates: git ls-files failed", leaves: "", ..GOOD },
+    Case { name: "a stored record's run under a signal inside the closing comparison of the checkout",
+        shows: "an interrupted run: a run on a stored lane run that judges a record makes no scratch copy and holds the command's handlers all the same, so a signal inside its closing comparison is recorded and read behind it, as in a run of exact tests; exit 3 with an incomplete report and receipt, where a command with no handler would end by the signal and leave no report",
+        standin: "interrupt-closing", exit: 3,
+        said: "unit-one: workspace interrupted: signal 15 ahead of the verdict", leaves: "incomplete", ..GOOD },
+    Case { name: "a stored record's run under a signal that also ends the Git child of the closing comparison",
+        shows: "an interrupted run: the same run under the signal that reaches the command and the Git child of its closing comparison; exit 3 and no receipt, as in a run of exact tests",
+        standin: "cut-closing", exit: 3,
+        said: "unit-one: workspace interrupted: signal 15 ahead of the verdict, and the closing comparison of the checkout did not pass: git --work-tree=. ls-files -v failed", leaves: "", ..GOOD },
+    Case { name: "a stored record's run under a signal that also ends the Git child of the closing listing of untracked sources",
+        shows: "an interrupted run: the same run under the signal that ends the Git child of the closing listing; exit 3 and no receipt, as in a run of exact tests",
+        standin: "cut-listing", exit: 3,
+        said: "unit-one: workspace interrupted: signal 15 ahead of the verdict, and the closing comparison of the checkout did not pass: git lists no whole set of the entries it does not track under crates: git ls-files failed", leaves: "", ..GOOD },
     Case { name: "a temporary directory inside the stored evidence directory",
         shows: "the receipt is the one write: a file written into the stored evidence: the admission's census makes its directory under the process's temporary directory and writes two files there on every run, so a temporary directory inside the tree, its Git directories or the stored evidence is refused ahead of the census; exit 2 with no receipt and nothing made there. Every stored row of the table is the control with a temporary directory outside",
         standin: "tmp-in-evidence", said: "stands inside", ..REFUSED },
+    Case { name: "a library caller whose environment names a temporary directory inside the stored evidence",
+        shows: "the receipt is the one write: a file of the run's own inside the stored evidence: the tool's executable takes the command's environment from its process, and a caller of the library gives the command an environment of its own, whose TMPDIR a scratch copy stands under while the admission's census stages under the process's; the command resolves both ahead of the census and refuses two that differ, so that one check holds every file of the run's own; exit 2 with no receipt and nothing made in the evidence",
+        standin: "library-tmp-in-evidence", said: "the command's environment names the temporary directory", ..REFUSED },
+    Case { name: "a library caller whose environment names a temporary directory inside the Git directory",
+        shows: "the receipt is the one write: the same for a temporary directory inside the repository's Git directory, which the making of a scratch copy does not refuse by itself; exit 2 with no receipt and nothing made there",
+        standin: "library-tmp-in-git", said: "the command's environment names the temporary directory", ..REFUSED },
+    Case { name: "a stored record's run under a temporary directory that every user can write",
+        shows: "the receipt is the one write: files of the run's own under a name that another user can replace: the admission's census makes its directory under the temporary directory on every run, a run on a stored lane run that judges a record and makes no scratch copy among them; a temporary directory that its group or others can write, with no sticky bit, is refused ahead of the census; exit 2 with no receipt",
+        standin: "shared-tmp", said: "is writable by its group or by other users and has no sticky bit", ..REFUSED },
+    Case { name: "a stored record's run under a temporary directory in a directory that every user can write",
+        shows: "the receipt is the one write: the same for a temporary directory of the caller's alone whose parent every user can write, with no sticky bit: the directory's own mode protects the files in it and not its name, which a writer of the parent can give to another directory; exit 2 with no receipt",
+        standin: "open-above-tmp", said: "/work/open, which is writable by its group or by other users and has no sticky bit", ..REFUSED },
+    Case { name: "a stored record's run under a temporary directory in a sticky directory that every user can write",
+        shows: "the twin of the row above: in a directory with the sticky bit an entry is renamed by its owner alone, so a temporary directory of the caller's there keeps its name, as one under a plain /tmp does; exit 0 as before",
+        standin: "sticky-above-tmp", said: CREDITED, ..GOOD },
+    Case { name: "a stored record's run under a sticky temporary directory that every user can write",
+        shows: "the twin of the rows above: a temporary directory with the sticky bit keeps the name of the census's own directory in it, so a run that makes no scratch copy is judged as before; exit 0. A run that makes a scratch copy there is refused by the copy's stronger rule, in the table's last row",
+        standin: "sticky-tmp", said: CREDITED, ..GOOD },
     Case { name: "a caller whose Git appends its trace to a file",
         shows: "the receipt is the one write: a file that the command did not ask for: each Git child of a run would append its trace to the file that the caller's GIT_TRACE names, ahead of and behind the reading of the receipt's place; exit 2 ahead of any Git call, with nothing written and the earlier receipt as it stood",
         standin: "git-trace", said: "GIT_TRACE names a file", ..REFUSED },
@@ -2228,8 +2476,8 @@ const CASES: &[Case] = &[
         committed: APART_TARGETS, evidence: APART_RAN, judged: true, row: OF_MEMBER, standin: "second-member-apart",
         said: "replay replay_it: workspace credited at {head}; it::binds ... ok", ..GOOD },
     Case { name: "exact tests of a stored lane run under a temporary directory that another user can write",
-        shows: "the selection: a run of exact tests reads the judged commit's targets from Cargo in a scratch copy, from a stored lane run as from a clean tree, and holds that copy's directory to the caller alone; exit 2, with no fall back to the inventory's names",
-        row: UNITS, standin: "shared-tmp", said: "no scratch copy: another user owns or can write", ..REFUSED },
+        shows: "the selection: a run of exact tests reads the judged commit's targets from Cargo in a scratch copy, from a stored lane run as from a clean tree, and holds that copy's directory to the caller alone; exit 2, with no fall back to the inventory's names. The directory holds the sticky bit, under which the rule of every run's temporary directory admits it and the copy's own rule does not",
+        row: UNITS, standin: "sticky-tmp", said: "no scratch copy: another user owns or can write", ..REFUSED },
 ];
 
 /// The table of the runs in a scratch copy: the lane's own recipe from a clean tree, and the
@@ -2292,7 +2540,7 @@ const SCRATCH: &[Case] = &[
         stored: false, standin: "interrupt-copy", exit: 3,
         said: "unit-one: workspace interrupted: signal 15 stopped the lane's run", leaves: "incomplete", ..GOOD },
     Case { name: "a mutant the row's own check rejects, by a record",
-        shows: "the mutant: one line in a scratch copy, the record's tests rerun through the reproducer; the inventory lists the record's test under the executable replay, which Cargo's metadata of the judged commit gives as the package's library, and the test is rerun from the library; exit 1",
+        shows: "the mutant: one line in a scratch copy, the record's tests rerun through the reproducer; the inventory lists the record's test under the executable replay, which Cargo's metadata of the judged commit gives as the package's library, and the test is rerun from the library; the home directory of that reading, which the command moves aside in the copy ahead of the rerun, is gone with the copy, and the temporary directory holds no entry behind the run; exit 1",
         said: REJECTION, ..REJECTED },
     Case { name: "a record's test under an integration test of the package's name, beside a library of another name",
         shows: "the rejection is the row's own check's: a surviving mutant from another target's test: the inventory lists the record's test under the executable replay, which is the package's integration test, its library being replay_core; the library holds a test of that id which passes under the mutant, and a rerun that took the package's name for its library would report a surviving mutant at exit 0; the target is read of Cargo's metadata of the judged commit, the rerun is built from the integration test, and the record's own target rejects the mutant; exit 1",
@@ -2452,6 +2700,10 @@ const SCRATCH: &[Case] = &[
     Case { name: "a checkout whose head moves during the lane's run",
         shows: "one full commit: the checkout's head is held to the judged commit behind the run as ahead of it; exit 2",
         stored: false, standin: "move-head", said: "HEAD names another commit than at the run's start", ..REFUSED },
+    Case { name: "a checkout whose head moves during a lane's run that a signal interrupts",
+        shows: "one full commit: an interrupted run whose closing comparison finds the checkout at another commit is no run that names the judged commit: it ends as incomplete, with what the comparison found beside the signal, and leaves no receipt, where a comparison that passed leaves an incomplete one; exit 3. The row above is the same finding with no signal; exit 2",
+        stored: false, standin: "move-head-interrupt", exit: 3,
+        said: "unit-one: workspace interrupted: signal 15 ahead of the verdict, and the closing comparison of the checkout did not pass: HEAD names another commit than at the run's start", leaves: "", ..GOOD },
     Case { name: "a scratch copy whose head moves during the lane's run",
         shows: "one full commit: the copy's head is held to the judged commit behind the lane's steps, with its files as they stood; exit 2",
         stored: false, standin: "move-copy-head", said: "the scratch copy's HEAD names", ..REFUSED },
@@ -2463,8 +2715,11 @@ const SCRATCH: &[Case] = &[
         shows: "one full commit: the copy's head is held to the judged commit behind a rerun, with its files as the mutant left them; exit 2",
         mutant: [OLD, "fetch_add(12, Ordering::Relaxed)"], said: "the scratch copy's HEAD names", ..UNJUDGED },
     Case { name: "a temporary directory that another user can write",
-        shows: "the receipt is the one write: a scratch copy under a directory another user can write, where a build reads that user's Cargo configuration and the removal goes by a name that user can replace; exit 2 ahead of the copy",
-        stored: false, standin: "shared-tmp", said: "no scratch copy: another user owns or can write", ..REFUSED },
+        shows: "the receipt is the one write: a scratch copy under a directory another user can write, where a build reads that user's Cargo configuration; exit 2 ahead of the copy. The directory holds the sticky bit, under which the rule of every run's temporary directory admits it and the copy's own rule does not",
+        stored: false, standin: "sticky-tmp", said: "no scratch copy: another user owns or can write", ..REFUSED },
+    Case { name: "a clean-tree run under a temporary directory that every user can write, with no sticky bit",
+        shows: "the receipt is the one write: a run from a clean tree is held to the rule of every run's temporary directory ahead of its census, as a run on a stored lane run is; exit 2 ahead of the census and of any copy",
+        stored: false, standin: "shared-tmp", said: "is writable by its group or by other users and has no sticky bit", ..REFUSED },
     Case { name: "a signal while the lane's copy is removed, with no mutant asked",
         shows: "an interrupted run: a signal recorded by the end of the judgment ends the run as incomplete, not as the verdict it interrupted; exit 3",
         stored: false, standin: "interrupt-removal", exit: 3,
@@ -2534,12 +2789,31 @@ const SCRATCH: &[Case] = &[
         shows: "the receipt is the one write: a receipt written where a changed path leads: the lane, which runs the judged commit's code, moves a directory above the receipt aside and leaves a link to the checkout in its place; the receipt's directory is held from the place's check to the write, so no file enters the checkout, the checked directory holds no receipt, and the run ends at exit 2 by the place that moved",
         stored: false, standin: "move-receipts", receipt: "{out}/scripts/r.json",
         said: "moved during the run", ..REFUSED },
-    Case { name: "a caller whose environment names another toolchain and another level of the dev profile",
-        shows: "the mutant: a rerun builds under the lane's compiler and profile, the stable toolchain that the judged commit's workflow states and the lane's level of the dev profile, whatever the caller's environment holds under those names, so the row's negative control is built as the lane builds",
+    Case { name: "a caller whose environment names another toolchain and other values of the dev and the test profile",
+        shows: "the mutant: a rerun builds under the lane's compiler and profile, the stable toolchain that the judged commit's workflow states and the lane's three values of the dev profile, whatever the caller's environment holds under those names, and under no other variable of a Cargo profile: a caller's value of the test profile, which turns the debug assertions of a test build off, reaches no build, so the row's negative control is built as the lane builds",
         standin: "caller-build", said: REJECTION, ..REJECTED },
+    Case { name: "such a caller with no stored lane run",
+        shows: "the lane's own recipe: the lane's steps are handed no variable of a Cargo profile, so the lane builds under the three values that its script exports and under no value of the caller's, and the rerun behind the lane's run builds as the rerun on a stored run does",
+        stored: false, standin: "caller-build", said: REJECTION, ..REJECTED },
     Case { name: "exact tests of a caller whose environment names another toolchain",
         shows: "the selection: the reading of the package's targets asks Cargo under the stable toolchain that the judged commit's workflow states, as a rerun builds under it, whatever the caller's environment holds under that name: the stand-in Cargo lists the package's targets under that toolchain alone, and exits 9 under another or under none",
         row: UNITS, standin: "caller-build", said: REJECTION, ..REJECTED },
+    Case { name: "tests that keep their state below their home directory",
+        shows: "the receipt is the one write: a file written into the caller's home directory: the reading of the package's targets and each rerun run under a home directory of their copy's own, made beside the copy's worktree for the caller alone, so a selected test that writes below its home writes beside the copy, what it wrote goes with the copy, and the caller's home stands as it stood; the homes of the toolchain manager and of Cargo stay the caller's, below the caller's home directory, where the stand-in Cargo of both children finds the caller's installs",
+        row: UNITS, standin: "caller-homes", mutant: [OLD, "fetch_add(30, Ordering::Relaxed)"],
+        said: REJECTION, ..REJECTED },
+    Case { name: "a test that leaves a link to the caller's home in the place of its own home directory",
+        shows: "the receipt is the one write: a file written into the caller's home directory through a link that an earlier rerun left: the reruns of one copy share the home directory beside the copy, and the command holds that entry, ahead of each rerun, to a directory of the caller's alone, as it holds the copy's temporary directory ahead of each child; the later test, which writes below its home, is not started, and the run ends at exit 2 with no receipt and the caller's home as it stood",
+        row: UNITS, mutant: [OLD, "fetch_add(31, Ordering::Relaxed)"],
+        said: "the entry home of the scratch copy is no directory of the caller's alone", ..UNJUDGED },
+    Case { name: "a selected test whose body does not run on the host",
+        shows: "the rejection is the row's own check's: a surviving mutant from a case that did not run: each rerun holds KESTRIKE_REQUIRE_BODY, under which a case whose body cannot run on the host fails, as the lane's own rerun of its mount cases holds it; the stand-in test passes without that variable and fails with it, with a text that is not the row's, so the run ends at exit 2 with no receipt, where it would report a surviving mutant at exit 0",
+        mutant: [OLD, "fetch_add(32, Ordering::Relaxed)"],
+        said: "unit::one failed without the row's expected text in its stored output", ..UNJUDGED },
+    Case { name: "a reading of the package's targets that changes the mutant's target in the copy",
+        shows: "the mutant: one line and no other: the mutant's own copy is held to the judged commit behind the reading of the package's targets, ahead of the mutant's line; the stand-in Cargo adds a line to the target as it lists the packages, and the run ends at exit 2 with no receipt, where a rerun would give a verdict on a text that is not the commit's with the row's one line changed",
+        standin: "metadata-edit",
+        said: "the scratch copy differs from the judged commit at crates/replay/src/lib.rs behind the reading of the record's targets, ahead of the mutant's line", ..UNJUDGED },
     Case { name: "a failure of another test of the target's own harness, beside the selected test that passed",
         shows: "the rejection is the row's own check's: a rejection from another test's failure: the reproducer's exit states a failed attempt by its summary's count, whichever test failed, and the other test's line holds the row's text; the attempt's outcomes name the other test alone as failed; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(13, Ordering::Relaxed)"],
@@ -2604,6 +2878,12 @@ const SCRATCH: &[Case] = &[
         shows: "equal keys: a rejection's detail is the test's id and the row's expected text, which two runs of the row hold alike; the line that holds the text, with a time that the test measured, stands in the report beside it and in no key",
         mutant: [OLD, "fetch_add(29, Ordering::Relaxed)"],
         said: "unit::one FAILED: the counter moved by 2: the counter moved by 2 after ", ..REJECTED },
+    Case { name: "a build of the workspace's packages that names the package's test executable twice",
+        shows: "the rejection is the row's own check's: a rejection from a test executable that is not the one of the row's package and target: the rerun takes the executable that the build names for the package's identity and the target, and a build that names two of them leaves no verdict on either; exit 2 with no receipt",
+        standin: "twice-built", said: "the build named 2 executables for lib", ..UNJUDGED },
+    Case { name: "a package whose identity Cargo's metadata does not state",
+        shows: "the rejection is the row's own check's: a rejection from a test executable taken by its place among those a build of the workspace's packages names: with no identity of the row's package, none of them is shown to be the package's own; exit 2 with no receipt",
+        standin: "unnamed-package", said: "cargo metadata states no id of the package 'replay'", ..UNJUDGED },
 ];
 
 /// The rows of the Quint lane at the command line, each over the checkout's own models and
@@ -2624,9 +2904,9 @@ const QUINT: &[Case] = &[
         shows: "the Quint arm: it runs no recipe of its lane in a clean copy, so a row of the lane is judged from a stored lane run's evidence alone; exit 2, with no scratch copy made",
         row: MODEL_ROW, stored: false,
         said: "the arm of the job quint runs no recipe of its lane: name the evidence directory of a stored lane run with EVIDENCE", ..REFUSED },
-    Case { name: "a row of the Quint lane with no stored lane run, under a temporary directory that every user can write",
-        shows: "the Quint arm: it refuses a row with no stored lane run ahead of the scratch copy, so the refusal names EVIDENCE under a temporary directory in which the command makes no copy; exit 2",
-        row: MODEL_ROW, stored: false, standin: "shared-tmp",
+    Case { name: "a row of the Quint lane with no stored lane run, under a sticky temporary directory that every user can write",
+        shows: "the Quint arm: it refuses a row with no stored lane run ahead of the scratch copy, so the refusal names EVIDENCE under a temporary directory in which the command makes no copy: one with the sticky bit, which the run's own check of its temporary directory passes and the copy's stronger rule refuses; exit 2",
+        row: MODEL_ROW, stored: false, standin: "sticky-tmp",
         said: "the arm of the job quint runs no recipe of its lane: name the evidence directory of a stored lane run with EVIDENCE", ..REFUSED },
     Case { name: "the control selected, with no stored lane run",
         shows: "the Quint arm's mutant: the one control of the record that declares the row's replacement in the model at the mutant's path is the row's mutant, so the plan stands and the run ends at the next refusal, the recipe's; exit 2",
