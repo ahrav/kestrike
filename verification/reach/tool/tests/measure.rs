@@ -3658,19 +3658,24 @@ fn a_startup_file_s_attributes_on_stop_report_and_answer_leave_the_script_s_trap
 }
 
 /// The `DEBUG` trap closes the status descriptor ahead of the first status read of the
-/// `REACH_START`th start, so that read fails.
-const SHUT: &str = "reach_moves=0\n\
-    trap 'if [[ $BASH_COMMAND == \"exec {stop}>&\\\"\"* ]]; then reach_moves=$((reach_moves + 1)); fi\n\
-    if [[ $reach_moves == \"$REACH_START\" && ! -e $REACH_FIXTURE/shut && \
-    $BASH_COMMAND == \"IFS= builtin read -r -u\"*\" status\" ]]; then\n  \
-    : > \"$REACH_FIXTURE/shut\"\n  exec {report}<&-\nfi' DEBUG";
+/// `REACH_START`th start, so that read fails, and runs `lines` behind the close.
+fn shut(lines: &str) -> String {
+    format!(
+        "reach_moves=0\n\
+         trap 'if [[ $BASH_COMMAND == \"exec {{stop}}>&\\\"\"* ]]; then \
+         reach_moves=$((reach_moves + 1)); fi\n\
+         if [[ $reach_moves == \"$REACH_START\" && ! -e $REACH_FIXTURE/shut && \
+         $BASH_COMMAND == \"IFS= builtin read -r -u\"*\" status 2> /dev/null\" ]]; then\n  \
+         : > \"$REACH_FIXTURE/shut\"\n  exec {{report}}<&-\n  {lines}\nfi' DEBUG"
+    )
+}
 
 #[test]
 fn a_status_read_that_fails_leaves_no_answer_of_an_earlier_start() {
     let mut wrong = Vec::new();
     for (at, (word, _, next)) in HOLDS.into_iter().enumerate() {
         let mut host = Host::new(&format!("shut-{word}"));
-        let mut command = host.measure_behind(SHUT);
+        let mut command = host.measure_behind(&shut(":"));
         command.env("REACH_START", (at + 1).to_string());
         let (code, _, stderr) = within(&mut host, &mut command, 120);
         let mut fail = |what: String| wrong.push(format!("{word}: {what}: {stderr}"));
@@ -3685,6 +3690,43 @@ fn a_status_read_that_fails_leaves_no_answer_of_an_earlier_start() {
         }
         if host.root.join(next).exists() {
             fail(format!("{next} stands"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Bash writes its own error line for a `read` from a closed descriptor. SIGPIPE and SIGXFSZ
+/// keep their inherited actions until the status read has ended, so each status read sends that
+/// line to the null device and the script exits with 125 where standard error refuses writes.
+#[test]
+fn a_status_read_that_fails_over_a_refusing_standard_error_leaves_the_script_s_125() {
+    let probe = "(trap \"\" PIPE XFSZ; builtin echo probe >&2 2> /dev/null) || \
+                 : > \"$REACH_FIXTURE/refused\"";
+    let mut wrong = Vec::new();
+    for (sink, lines) in REFUSING {
+        for (at, (word, _, next)) in HOLDS.into_iter().enumerate() {
+            let mut host = Host::new(&format!("shut-{sink}-{word}"));
+            let mut command = host.measure_behind(&shut(&format!("{lines}\n  {probe}")));
+            command.env("REACH_START", (at + 1).to_string());
+            command.env("REACH_SIGNALS", "--default-signal=PIPE,XFSZ");
+            let (code, _, stderr) = within(&mut host, &mut command, 120);
+            let mut fail = |what: String| wrong.push(format!("{sink} {word}: {what}: {stderr}"));
+            if !host.root.join("shut").exists() {
+                fail("premise: the status descriptor stayed open".to_owned());
+            }
+            if !host.root.join("refused").exists() {
+                fail("premise: the script's standard error took a write".to_owned());
+            }
+            if code != Some(125) {
+                fail(format!("exit {code:?}, not 125"));
+            }
+            if host.root.join(next).exists() {
+                fail(format!("{next} stands"));
+            }
+            let left = host.temporary();
+            if !left.is_empty() {
+                fail(format!("the script's files stand: {left:?}"));
+            }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

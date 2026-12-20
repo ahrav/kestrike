@@ -3079,7 +3079,8 @@ ahead of that test, is a name reference: a name reference under `lines`, `campai
 would then name another path, and one under `TMOUT` would make another variable's value, as the 5
 of `width`, the time limit of each `read`. A read-only `TMOUT` ends the script with 1 at that
 assignment, with Bash's own line. The script sends Bash's own error line
-of that `unset`, and of a failed open of the answer file, to the null device, and sets SIGPIPE and
+of that `unset`, of a failed status read and of a failed open of the answer file to the null
+device, and sets SIGPIPE and
 SIGXFSZ to ignored ahead of the refusal's line, so a standard error that refuses writes leaves the
 2 and the 125. Ahead of each start's status read the
 script clears `status` and `line`, so a read that fails leaves no answer of an earlier start and the

@@ -197,7 +197,10 @@ coproc holder {
   exec {stop}> /dev/null {report}< /dev/null
 status=
 line=
-while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
+# PIPE and XFSZ keep their inherited actions until a status read has ended,
+# so `2> /dev/null` sends Bash's own error line of a failed read to the null
+# device.
+while IFS= builtin read -r -u "$report" status 2> /dev/null && [[ -z $status ]]; do :; done
 # With PIPE and XFSZ ignored, a write of the missing-status line to a pipe
 # whose read ends are closed, or to a file at its size limit, returns an
 # error; `|| :` lets the script continue.
@@ -325,7 +328,7 @@ coproc holder {
   exec {stop}> /dev/null {report}< /dev/null
 status=
 line=
-while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
+while IFS= builtin read -r -u "$report" status 2> /dev/null && [[ -z $status ]]; do :; done
 [[ -n $status ]] || trap "" PIPE XFSZ
 [[ -n $status ]] || builtin printf '%s\n' "measure.sh: reach-measure hold gave no status" >&2 2> /dev/null || :
 [[ $status == 0 ]] || trap "" HUP INT TERM
@@ -347,7 +350,7 @@ coproc holder {
   exec {stop}> /dev/null {report}< /dev/null
 status=
 line=
-while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
+while IFS= builtin read -r -u "$report" status 2> /dev/null && [[ -z $status ]]; do :; done
 [[ -n $status ]] || trap "" PIPE XFSZ
 [[ -n $status ]] || builtin printf '%s\n' "measure.sh: reach-measure hold gave no status" >&2 2> /dev/null || :
 [[ $status == 0 ]] || trap "" HUP INT TERM
