@@ -263,8 +263,11 @@ impl<O: Ops> Armed<'_, O> {
                 }
             }
             Flushes::Every(period) => {
-                if self.flush_due <= self.now && self.arm.unflushed > 0 {
-                    self.flush();
+                if self.flush_due <= self.now {
+                    if self.arm.unflushed > 0 {
+                        self.flush();
+                    }
+                    assert_eq!(self.arm.unflushed, 0, "bytes stand behind a due flush");
                 }
                 while self.flush_due <= self.now {
                     self.flush_due += period;
