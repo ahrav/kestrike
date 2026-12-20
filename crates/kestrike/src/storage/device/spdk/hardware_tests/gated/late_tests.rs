@@ -39,7 +39,7 @@ use super::owner::{BOUNDS, Direct, Inside, SERVICING, Tenured};
 use super::owner_tests::{Doubled, PATTERN, Run, copied, device, rig, shape, tenured_by};
 use super::sizing;
 use crate::bind::authority_tests::owner_setup;
-use crate::net::Outcome as Fetched;
+use crate::net::{Outcome as Fetched, UploadOutcome};
 use crate::storage::device::loss_pairing::{Subject, reports, unlatched};
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::gate_fixture::{self, Control, Reserving};
@@ -3119,7 +3119,11 @@ fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_w
             Some(_) => (keeping(&counts), 0),
         };
         let delay = Delay::of(LATENCY);
-        PLANT.with(|plant| plant.borrow_mut().wait_us = wait_us);
+        let log = Rc::new(RefCell::new(Vec::new()));
+        PLANT.with(|plant| {
+            let mut plant = plant.borrow_mut();
+            (plant.wait_us, plant.seen) = (wait_us, Some(Rc::clone(&log)));
+        });
         let start = Started {
             ordinal: 1,
             given: &given,
@@ -3202,20 +3206,42 @@ fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_w
             }
             Some(_) => {
                 assert_eq!(
-                    (got, put),
-                    (Ok(Replied::Error), Ok(Replied::Refused)),
-                    "past the wire's wait a get is answered with an error, and the fill behind it as refused, \
-                     which is the owner's answer that the upload did not publish"
+                    got,
+                    Ok(Replied::Error),
+                    "past the wire's wait a get is answered with an error"
+                );
+                // The wire counts its wait from its turn's reading of the clock, which can lie ahead of this
+                // case's own reading by a part of a turn, so an act that ended at the wait can read a little
+                // short of it here.
+                let waited = Duration::from_micros(wait_us.unwrap_or_default());
+                let at_wait = |span: Duration| span >= waited - waited / 10;
+                // The fill behind the get is answered with no acknowledgment, in one of two ways that the
+                // wire's log tells apart. Most runs the owner answers that the upload did not publish, ahead
+                // of any wait. In a rare run no reply settles the upload inside the wire's wait, and the wire
+                // answers an outcome it does not know with its error. A failed connection is neither.
+                let ended = log.borrow().last().copied();
+                let unpublished = match (&put, ended) {
+                    (Ok(Replied::Refused), Some(Wired::Uploaded(UploadOutcome::Failed(_)))) => true,
+                    (Ok(Replied::Error), Some(Wired::Uploaded(UploadOutcome::Unknown))) => {
+                        at_wait(fill_span)
+                    }
+                    _ => false,
+                };
+                assert!(
+                    unpublished,
+                    "the fill behind it is answered with no acknowledgment: as refused, which is the owner's \
+                     answer that the upload did not publish, or with the wire's error at the end of its wait \
+                     for an upload whose outcome it does not know: {put:?} {ended:?} {fill_span:?}"
                 );
                 let slack = wait + Duration::from_secs(2);
                 assert!(
                     get_span < slack && fill_span < slack,
                     "the answer comes at the wait's end: {get_span:?} {fill_span:?}"
                 );
-                let waited = Duration::from_micros(wait_us.unwrap_or_default());
                 assert!(
-                    get_span >= waited,
-                    "the get ends at the wire's wait and not ahead of it: {get_span:?}"
+                    at_wait(get_span),
+                    "the get ends at the wire's wait and not ahead of it, less the tenth of the wait that this \
+                     case's reading of the clock may lie behind the wire's: {get_span:?}"
                 );
                 assert_eq!(
                     record.acked, rows,
