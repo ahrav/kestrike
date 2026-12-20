@@ -19,7 +19,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{MetadataExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -29,10 +29,14 @@ use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{Object, Value};
 use kestrike_tools::process::Interrupt;
 
+use super::roots::CAPTURED;
 use super::support::{
-    Outcome, PLACE, Tree, document, items_of, object, replayed, string, text_of, unruled,
+    Outcome, PLACE, Tree, created, document, items_of, object, regular, replayed, string, text_of,
+    unruled,
 };
+use crate::pre_push_checks::push::fresh;
 use crate::restart::{Start as Token, started_again};
+use crate::scratch_support::scratch_root;
 
 const FILE: &str = "harness_stopper_recorded.json";
 
@@ -134,17 +138,31 @@ fn process(root: &Path, row: &Object) -> Outcome {
         ran.status,
         String::from_utf8_lossy(&ran.stderr)
     );
-    let left = |name: &str| fs::read(place.join(name)).expect("the row's process left its result");
-    let exit = String::from_utf8(left("exit")).expect("the exit is text");
-    Outcome {
-        stdout: left("stdout"),
-        stderr: left("stderr"),
-        exit: exit.parse().expect("the exit is a number"),
-    }
+    left(place).unwrap_or_else(|fault| panic!("the row's process left no {fault}"))
+}
+
+/// # Errors
+///
+/// `left` returns the name of the first file whose read fails, with the read's error. If all
+/// three reads succeed but `exit` fails to parse as a decimal `u8`, `left` reports `exit` and
+/// its text.
+fn left(place: &Path) -> Result<Outcome, String> {
+    let read = |name: &str| {
+        let bytes = regular(&place.join(name), CAPTURED);
+        bytes.map_err(|error| format!("{name}: {error}"))
+    };
+    let exit = String::from_utf8_lossy(&read("exit")?).into_owned();
+    let code = exit.parse::<u8>();
+    Ok(Outcome {
+        stdout: read("stdout")?,
+        stderr: read("stderr")?,
+        exit: code.map_err(|_| format!("exit: {exit:?} is no exit code"))?,
+    })
 }
 
 /// In the started process, `one` binds the calling thread to the first processor of its affinity
 /// set when the row holds `cpu`, makes the row's calls and writes their result into `place`.
+/// An entry that already stands at `stdout`, `stderr` or `exit` fails the write.
 fn one(place: &Path) {
     let top = PathBuf::from(fs::read_to_string(place.join("top")).expect("the top reads"));
     let id = fs::read_to_string(place.join("row")).expect("the row's id reads");
@@ -167,9 +185,10 @@ fn one(place: &Path) {
         }
     }
     let outcome = called(&top, row);
-    fs::write(place.join("stdout"), outcome.stdout).expect("standard output is written");
-    fs::write(place.join("stderr"), outcome.stderr).expect("standard error is written");
-    fs::write(place.join("exit"), outcome.exit.to_string()).expect("the exit is written");
+    let exit = outcome.exit.to_string();
+    created(&place.join("stdout"), &outcome.stdout).expect("standard output is written");
+    created(&place.join("stderr"), &outcome.stderr).expect("standard error is written");
+    created(&place.join("exit"), exit.as_bytes()).expect("the exit is written");
 }
 
 /// `ran` makes the row's calls and adds a line to standard error for each capture file whose
@@ -204,4 +223,75 @@ fn the_stopper_gives_each_recorded_call() {
         assert_eq!(text_of(row, "tool"), "chaos/harness/run_scenario.py");
     }
     assert_eq!(replayed(&document, &ran, &unruled), rows);
+}
+
+#[test]
+fn a_link_a_flood_or_no_exit_code_in_the_token_s_directory_is_refused_under_its_file_s_name() {
+    let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+    let place = fresh(&parent, "chaos-recorded-stopper-");
+    let cap = usize::try_from(CAPTURED).expect("the cap fits");
+    let flood = vec![b'0'; cap + 1];
+    let directory = |name: &str, files: &[(&str, &[u8])]| {
+        let at = place.join(name);
+        fs::create_dir(&at).expect("a directory of the case is made");
+        for (file, data) in files {
+            created(&at.join(file), data).expect("a file of the case is made");
+        }
+        at
+    };
+    let whole: [(&str, &[u8]); 3] = [
+        ("exit", b"7"),
+        ("stdout", b"out"),
+        ("stderr", &flood[..cap]),
+    ];
+    let linked: [(&str, &[u8]); 3] = [("exit", b"7"), ("held", b"held"), ("stderr", b"")];
+    let flooded: [(&str, &[u8]); 3] = [("exit", b"7"), ("stdout", b""), ("stderr", &flood)];
+    let absent: [(&str, &[u8]); 2] = [("stdout", b""), ("stderr", b"")];
+    let coded: [(&str, &[u8]); 3] = [("exit", b"256"), ("stdout", b""), ("stderr", b"")];
+    let places = [
+        directory("whole", &whole),
+        directory("linked", &linked),
+        directory("flooded", &flooded),
+        directory("absent", &absent),
+        directory("coded", &coded),
+    ];
+    symlink("held", places[1].join("stdout")).expect("the link is made");
+    let gave = places
+        .map(|at| left(&at).map(|outcome| (outcome.exit, outcome.stdout, outcome.stderr.len())));
+    fs::remove_dir_all(&place).expect("the scratch directory is removed");
+    let looped = std::io::Error::from_raw_os_error(libc::ELOOP);
+    let missing = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let owed = [
+        Ok((7, b"out".to_vec(), cap)),
+        Err(format!("stdout: {looped}")),
+        Err(format!("stderr: the file holds more than {CAPTURED} bytes")),
+        Err(format!("exit: {missing}")),
+        Err("exit: \"256\" is no exit code".to_owned()),
+    ];
+    assert_eq!(gave, owed);
+}
+
+#[test]
+fn the_row_s_process_writes_no_result_through_a_link_in_the_token_s_directory() {
+    let (document, _) = document(FILE);
+    let id = "an-empty-vector-behind-its-two-capture-files";
+    let row = document.rows().find(|row| text_of(row, "id") == id);
+    let tree = Tree::build(&document, row.expect("the row stands in the document"));
+    let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+    let place = fresh(&parent, "chaos-recorded-stopper-");
+    let top = tree.root.as_os_str().as_encoded_bytes();
+    for (name, data) in [("top", top), ("row", id.as_bytes()), ("held", b"kept")] {
+        created(&place.join(name), data).expect("a file of the case is made");
+    }
+    symlink("held", place.join("stdout")).expect("the link is made");
+    let ended = std::panic::catch_unwind(|| one(&place));
+    let target = fs::read(place.join("held")).map_err(|error| error.kind());
+    fs::remove_dir_all(&place).expect("the scratch directory is removed");
+    let fault = ended.expect_err("the write at the link ends the row's process");
+    let said = fault
+        .downcast_ref::<String>()
+        .expect("the fault holds its words");
+    assert!(said.starts_with("standard output is written: "), "{said}");
+    assert!(said.contains("AlreadyExists"), "{said}");
+    assert_eq!(target, Ok(b"kept".to_vec()));
 }

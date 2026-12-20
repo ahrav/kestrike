@@ -67,8 +67,8 @@ use super::command::{ENVIRONMENT, TOOLS, displaced, judges_named, launcher, name
 use super::judges::now;
 use super::roots::{CAPTURED, Capture, read};
 use super::support::{
-    Document, Outcome, Part, Snapshot, Tree, array, document, items_of, object, snapshot, string,
-    text_of, with_exit, with_text,
+    Document, Outcome, Part, Snapshot, Tree, array, capped, created, document, items_of, object,
+    regular, snapshot, string, text_of, with_exit, with_text,
 };
 use crate::chaos_receipt_replay::defaulted;
 use crate::pre_push_checks::push::{fresh, signal};
@@ -186,34 +186,6 @@ struct Owed<'a> {
 fn value_at<'a>(gave: &'a str, lead: &str, end: &str) -> Option<&'a str> {
     gave.lines()
         .find_map(|line| line.strip_prefix(lead)?.strip_suffix(end))
-}
-
-/// `regular` opens `path` once and returns an error if its final component is a symbolic link.
-/// The nonblocking open lets `regular` reject a FIFO even before a writer connects. It reads
-/// regular files of at most `bound` bytes and returns an error for a longer file and for every
-/// other file type.
-fn regular(path: &Path, bound: u64) -> std::io::Result<Vec<u8>> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::other("the entry is no regular file"));
-    }
-    capped(file, bound)
-}
-
-/// `capped` uses the first byte beyond `bound` to detect oversized input.
-fn capped(reader: impl std::io::Read, bound: u64) -> std::io::Result<Vec<u8>> {
-    let mut data = Vec::new();
-    reader
-        .take(bound.saturating_add(1))
-        .read_to_end(&mut data)?;
-    if data.len() as u64 > bound {
-        let error = format!("the file holds more than {bound} bytes");
-        return Err(std::io::Error::other(error));
-    }
-    Ok(data)
 }
 
 impl Owed<'_> {
@@ -867,14 +839,7 @@ fn one(place: &Path) {
         &mut out,
         &mut err,
     );
-    exit_written(place, exit).expect("the exit code is written");
-}
-
-/// An entry that already stands at `exit`, a symbolic link included, makes `exit_written` fail
-/// with `AlreadyExists` and leaves that entry and any file it links to unchanged.
-fn exit_written(place: &Path, exit: u8) -> std::io::Result<()> {
-    let mut file = File::create_new(place.join("exit"))?;
-    std::io::Write::write_all(&mut file, exit.to_string().as_bytes())
+    created(&place.join("exit"), exit.to_string().as_bytes()).expect("the exit code is written");
 }
 
 /// For `Arm::Tool`, `left` reports the failure to remove the group, which a child group or a
@@ -1502,12 +1467,12 @@ fn the_exit_code_goes_into_a_new_file_and_never_through_a_link() {
     std::os::unix::fs::symlink("made", dangling.join("exit")).expect("the link is made");
     let kind = |result: std::io::Result<()>| result.map_err(|error| error.kind());
     let refused = [
-        kind(exit_written(&linked, 7)),
-        kind(exit_written(&dangling, 7)),
+        kind(created(&linked.join("exit"), b"7")),
+        kind(created(&dangling.join("exit"), b"7")),
     ];
     let target = fs::read(linked.join("held")).map_err(|error| error.kind());
     let made = fs::symlink_metadata(dangling.join("made")).map_err(|error| error.kind());
-    let written = kind(exit_written(&plain, 7));
+    let written = kind(created(&plain.join("exit"), b"7"));
     let exit = fs::read(plain.join("exit")).map_err(|error| error.kind());
     fs::remove_dir_all(&place).expect("the scratch directory is removed");
     let exists = Err(std::io::ErrorKind::AlreadyExists);

@@ -38,7 +38,8 @@ use crate::scratch_support::scratch_root;
 mod inputs;
 
 use super::contract_host::installed;
-use super::support::{COMMIT, PYTHON, top};
+use super::roots::CAPTURED;
+use super::support::{COMMIT, PYTHON, created, regular, top};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RECORDED: &str = include_str!("contract_freeze_rows.json");
@@ -458,11 +459,21 @@ fn threaded(row: &Object, scratch: &Tree, commit: Option<&str>) -> Gave {
     fs::write(place.join("stack"), stack).expect("the stack's size");
     let child = command.spawn().expect("the test executable starts again");
     let (_, _, status) = finished(child, text(member(row, "id")));
-    let read = |stream: &str| fs::read(place.join(stream)).unwrap_or_default();
-    let exit = String::from_utf8(read("exit")).ok();
-    let exit = exit.and_then(|exit| exit.parse::<i32>().ok());
+    let (stdout, stderr, exit) = left(place);
     let ended = status == Some(0) && token.taken();
-    (read("stdout"), read("stderr"), exit.filter(|_| ended))
+    (stdout, stderr, exit.filter(|_| ended))
+}
+
+/// `left` returns an exit status only when all three reads succeed and `exit` parses as a
+/// decimal `i32`. `left` returns an empty stream for each failed `stdout` or `stderr` read.
+fn left(place: &Path) -> Gave {
+    let read = |name: &str| regular(&place.join(name), CAPTURED).ok();
+    let (exit, stdout, stderr) = (read("exit"), read("stdout"), read("stderr"));
+    let exit = exit
+        .filter(|_| stdout.is_some() && stderr.is_some())
+        .and_then(|exit| String::from_utf8(exit).ok())
+        .and_then(|exit| exit.parse::<i32>().ok());
+    (stdout.unwrap_or_default(), stderr.unwrap_or_default(), exit)
 }
 
 /// `one` is the started process's part of [`threaded`]: it runs the validator's library entry on
@@ -489,9 +500,9 @@ fn one(place: &Path) {
     };
     let handle = thread.spawn(entry).expect("the thread starts");
     let (stdout, stderr, exit) = handle.join().expect("the entry returns");
-    fs::write(place.join("stdout"), stdout).expect("standard output is kept");
-    fs::write(place.join("stderr"), stderr).expect("standard error is kept");
-    fs::write(place.join("exit"), exit.to_string()).expect("the exit status is kept");
+    created(&place.join("stdout"), &stdout).expect("standard output is kept");
+    created(&place.join("stderr"), &stderr).expect("standard error is kept");
+    created(&place.join("exit"), exit.to_string().as_bytes()).expect("the exit status is kept");
 }
 
 /// `replayed` builds each row's tree, runs the row through `run` and gives one line for each row
@@ -740,4 +751,71 @@ fn a_working_directory_outside_the_tree_is_refused() {
     assert_eq!(tree.cwd(&row("")), tree.path());
     assert_eq!(tree.cwd(&row(".")), tree.path());
     assert_eq!(tree.cwd(&row("tree/two")), tree.path().join("tree/two"));
+}
+
+#[test]
+fn a_link_or_a_flood_at_a_file_of_the_token_s_directory_gives_no_exit_status() {
+    let scratch = Tree::made("chaos-contract-freeze-left");
+    let cap = usize::try_from(CAPTURED).expect("the cap fits");
+    let flood = vec![b'0'; cap + 1];
+    let directory = |name: &str, files: &[(&str, &[u8])]| {
+        let at = scratch.path().join(name);
+        fs::create_dir(&at).expect("a directory of the case is made");
+        for (file, data) in files {
+            created(&at.join(file), data).expect("a file of the case is made");
+        }
+        at
+    };
+    let whole: [(&str, &[u8]); 3] = [
+        ("exit", b"2"),
+        ("stdout", b"out"),
+        ("stderr", &flood[..cap]),
+    ];
+    let flooded: [(&str, &[u8]); 3] = [("exit", b"2"), ("stdout", &flood), ("stderr", b"err")];
+    let linked: [(&str, &[u8]); 3] = [("exit", b"2"), ("stdout", b"out"), ("held", b"held")];
+    let absent: [(&str, &[u8]); 2] = [("stdout", b"out"), ("stderr", b"err")];
+    let fed: [(&str, &[u8]); 3] = [("exit", b"2\n"), ("stdout", b"out"), ("stderr", b"err")];
+    let places = [
+        directory("whole", &whole),
+        directory("flooded", &flooded),
+        directory("linked", &linked),
+        directory("absent", &absent),
+        directory("fed", &fed),
+    ];
+    symlink("held", places[2].join("stderr")).expect("the link is made");
+    let gave = places.map(|at| {
+        let (stdout, stderr, exit) = left(&at);
+        let lead = String::from_utf8_lossy(&stdout[..stdout.len().min(3)]).into_owned();
+        (lead, stdout.len(), stderr.len(), exit)
+    });
+    let owed = [
+        ("out", 3, cap, Some(2)),
+        ("", 0, 3, None),
+        ("out", 3, 0, None),
+        ("out", 3, 3, None),
+        ("out", 3, 3, None),
+    ];
+    assert_eq!(
+        gave,
+        owed.map(|(lead, out, err, exit)| (lead.to_owned(), out, err, exit))
+    );
+}
+
+#[test]
+fn the_started_process_keeps_no_result_through_a_link_in_the_token_s_directory() {
+    let scratch = Tree::made("chaos-contract-freeze-one");
+    let place = scratch.path();
+    for (name, data) in [("args", &b""[..]), ("stack", b"1048576"), ("held", b"kept")] {
+        created(&place.join(name), data).expect("a file of the case is made");
+    }
+    symlink("held", place.join("stdout")).expect("the link is made");
+    let ended = std::panic::catch_unwind(|| one(place));
+    let target = fs::read(place.join("held")).map_err(|error| error.kind());
+    let fault = ended.expect_err("the write at the link ends the started process");
+    let said = fault
+        .downcast_ref::<String>()
+        .expect("the fault holds its words");
+    assert!(said.starts_with("standard output is kept: "), "{said}");
+    assert!(said.contains("AlreadyExists"), "{said}");
+    assert_eq!(target, Ok(b"kept".to_vec()));
 }

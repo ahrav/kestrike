@@ -13,9 +13,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::os::unix::ffi::OsStringExt as _;
-use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _, symlink};
+use std::os::unix::fs::{
+    FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _, symlink,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
@@ -1217,4 +1219,38 @@ pub fn replayed(
         faults.join("\n")
     );
     executed
+}
+
+/// `regular` opens `path` once and returns an error if its final component is a symbolic link.
+/// The nonblocking open lets `regular` reject a FIFO even before a writer connects. It reads
+/// regular files of at most `bound` bytes and returns an error for a longer file and for every
+/// other file type.
+pub fn regular(path: &Path, bound: u64) -> io::Result<Vec<u8>> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("the entry is no regular file"));
+    }
+    capped(file, bound)
+}
+
+/// `capped` uses the first byte beyond `bound` to detect oversized input.
+pub fn capped(reader: impl io::Read, bound: u64) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    reader
+        .take(bound.saturating_add(1))
+        .read_to_end(&mut data)?;
+    if data.len() as u64 > bound {
+        let error = format!("the file holds more than {bound} bytes");
+        return Err(io::Error::other(error));
+    }
+    Ok(data)
+}
+
+/// An entry that already stands at `path`, a symbolic link included, makes `created` fail with
+/// `AlreadyExists` and leaves that entry and any file it links to unchanged.
+pub fn created(path: &Path, data: &[u8]) -> io::Result<()> {
+    fs::File::create_new(path)?.write_all(data)
 }
