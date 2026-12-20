@@ -5095,7 +5095,7 @@ fn a_held_load_entry_is_one_closed_shape_the_codec_carries() {
 }
 
 /// A retention account that names no damage and `omitted` omitted entries.
-pub(crate) fn account(omitted: u64) -> Retention {
+pub(crate) fn undamaged(omitted: u64) -> Retention {
     Retention {
         first_damage: None,
         installed: 0,
@@ -5122,12 +5122,24 @@ pub(crate) fn held_unrefused(at: &VolumeEntry, ending: Metadata) -> VolumeEntry 
         phase: Some(Phase::Held),
         ended: Some(Ended::Held),
         metadata: Some(ending),
-        retention: Some(account(0)),
+        retention: Some(undamaged(0)),
         recovery: at.recovery,
         served: Some(0),
         ..VolumeEntry::unobserved(at.volume, at.shard)
     };
     assert!(held.held_unrefused_load(), "{held:?}");
+    held
+}
+
+/// The final entry of a bring-up held on a warm load refused `unreadable`, for the volume, shard, tenure and
+/// recovery part of `at`: [`held_unrefused`]'s entry with the label `unloadable` and the refusal.
+pub(crate) fn held_unloadable(at: &VolumeEntry) -> VolumeEntry {
+    let held = VolumeEntry {
+        metadata: Some(Metadata::Unloadable),
+        load_refusal: Some(LoadRefusal::Unreadable),
+        ..held_unrefused(at, Metadata::Collided)
+    };
+    assert!(held.held_load() && !held.held_unrefused_load(), "{held:?}");
     held
 }
 
@@ -5143,7 +5155,7 @@ fn a_held_load_entry_of_a_collided_or_metadata_failed_load_carries_its_account_a
     let unloadable = crate::host::agent::tests::held_load_final(&wrote, run)
         .entry
         .expect("the held load's entry");
-    let account = account(2);
+    let account = undamaged(2);
     for accounted in [None, Some(account)] {
         let refused = VolumeEntry {
             retention: accounted,

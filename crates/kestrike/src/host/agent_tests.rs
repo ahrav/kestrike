@@ -5389,7 +5389,7 @@ pub(crate) fn collided_load_final(record: &ShardRecord, run: Run) -> Status {
         metadata: crate::failover::report::Metadata::Collided,
         refusal: None,
         cause: None,
-        retention: Some(crate::failover::report::tests::account(0)),
+        retention: Some(crate::failover::report::tests::undamaged(0)),
         served: 0,
     };
     load_final(record, run, load)
@@ -5466,67 +5466,62 @@ fn held_load_status_builds_a_collided_or_metadata_failed_load_s_final_status_beh
 /// agent holds the incarnation's `Starting` status, received at time 0, and takes the final status one report
 /// period later: the status latches and every report seals its entry, the volume's row stays the `Starting` one,
 /// and the host turns unhealthy when that row is one restart grace old, as it does for the same incarnation with no
-/// final status. An unloadable hold's final status takes the row and the host reads unhealthy at once. An agent
-/// that holds no status of the role, as one that restarted, keeps the role's unreported run open behind the final
-/// status: no row, and unhealthy one grace behind the run's start, as with no status.
+/// final status. An unloadable hold's final status takes the row and the host reads unhealthy at once.
 #[test]
 fn a_collided_load_s_final_status_latches_and_leaves_its_volume_s_row_and_the_health_bit() {
     let records = [record(1, OWN, Some(11))];
     let (shard, volume) = (records[0].shard, records[0].active);
     let starting = Status::idle(shard, volume, run(7), Phase::Starting);
-    let onset = |kept: &[Status], last: Option<Status>| {
-        let mut agent = synced(&records, kept);
+    let onset = |last: Option<Status>| {
+        let mut agent = synced(&records, &[starting]);
         let statuses: Vec<Status> = last.into_iter().collect();
         let entries = sealed_entries(&mut agent, REPORT_US, &statuses, None);
         let row = row_of(&agent, volume);
         let at = [REPORT_US, RESTART_GRACE_US, RESTART_GRACE_US + 1];
         (entries, row, at.map(|now| agent.healthy(now)))
     };
-    let silent = onset(&[starting], None);
+    let silent = onset(None);
     assert_eq!(
         silent,
         (vec![], Some((run(7), Phase::Starting)), [true, true, false]),
         "no final status: silence one grace behind the Starting status"
     );
     let collided = collided_load_final(&records[0], run(7));
-    let (entries, row, healthy) = onset(&[starting], Some(collided));
+    let (entries, row, healthy) = onset(Some(collided));
     assert_eq!(entries, [collided.entry.unwrap()]);
     assert!(entries[0].held_unrefused_load());
     assert_eq!((row, healthy), (silent.1, silent.2));
     let unloadable = held_load_final(&records[0], run(7));
-    let (entries, row, healthy) = onset(&[starting], Some(unloadable));
+    let (entries, row, healthy) = onset(Some(unloadable));
     assert_eq!(entries, [unloadable.entry.unwrap()]);
     assert_eq!(
         (row, healthy),
         (Some((run(7), Phase::Held)), [false, false, false]),
         "an unloadable hold's final status takes the row"
     );
-    let unreported = onset(&[], None);
-    assert_eq!(
-        unreported,
-        (vec![], None, [true, true, false]),
-        "no status of the role: its unreported run"
-    );
-    let (entries, row, healthy) = onset(&[], Some(collided));
-    assert_eq!(entries, [collided.entry.unwrap()]);
-    assert_eq!((row, healthy), (unreported.1, unreported.2));
 }
 
 /// The final status of a hold on a collided load takes the status cell from a status of its incarnation that the
-/// agent had yet to take, and the health bit then turns at another instant than for the same hold with no final
+/// agent had yet to take, and the health bit can then turn at another instant than for the same hold with no final
 /// status. The agent syncs and keeps `kept` at time 0 and takes one status at `T`, one report period later: the
 /// untaken status itself, as with no final status, or the final status that replaced it. `G` is the restart grace.
 /// HOST-HEALTH reads a row silent once its receipt is more than `G` old, unless it reads `Parked` or `Closing`,
 /// reads a non-serving row that carries the exit label `held` as held at once, and reads a role with no status
-/// once its unreported run is more than `G` old. The untaken status takes the row at `T`; the final status takes
-/// none, so the row the agent kept at 0 stands:
+/// silent once its unreported run is more than `G` old. The untaken status takes the row at `T` and seals no
+/// entry. The final status latches, so the turn seals its entry alone, and it takes no row, so the row the agent
+/// kept at 0 stands:
 ///
 /// - a predecessor's `Starting` row: unhealthy from `G + 1`, where the lost `Starting` gives `T + G + 1`;
 /// - the incarnation's own `Starting` row behind a lost `Standby`: `G + 1` against `T + G + 1`;
 /// - a predecessor's `Starting` row behind a lost `Starting` that carries the exit label `held`: `G + 1`, later
 ///   than the `T` at which that label reads held;
 /// - a predecessor's `Closing` row: at none of the instants, where the lost `Starting` gives `T + G + 1`;
-/// - no row: the unreported run from 0 gives `G + 1`, where the lost `Starting` gives `T + G + 1`.
+/// - no row: the unreported run from 0 gives `G + 1`, where the lost `Starting` gives `T + G + 1`;
+/// - a predecessor's `Starting` row that carries the exit label `held`: unhealthy at every instant, where the lost
+///   `Starting` takes the row at `T` and gives `T + G + 1`.
+///
+/// The final status counts in INCARNATION-ORDER: a predecessor's status that arrives behind it is dropped, so the
+/// latch and the row stand.
 #[test]
 fn a_collided_load_s_final_status_that_replaced_an_untaken_status_leaves_the_row_the_agent_kept() {
     let records = [record(1, OWN, Some(11))];
@@ -5535,39 +5530,41 @@ fn a_collided_load_s_final_status_that_replaced_an_untaken_status_leaves_the_row
     let at = [t, g, g + 1, t + g, t + g + 1];
     let read = |kept: &[Status], taken: Status| {
         let mut agent = synced(&records, kept);
-        sealed_entries(&mut agent, t, &[taken], None);
-        (row_of(&agent, volume), at.map(|now| agent.healthy(now)))
+        let entries = sealed_entries(&mut agent, t, &[taken], None);
+        let row = row_of(&agent, volume);
+        (entries, row, at.map(|now| agent.healthy(now)))
     };
     let healthy_until = |onset: Option<u64>| at.map(|now| onset.is_none_or(|onset| now < onset));
-    let status = |pid: u32, phase: Phase| Status::idle(shard, volume, run(pid), phase);
-    let starting = status(7, Phase::Starting);
-    let labelled = Status {
+    let idle = |pid: u32, phase: Phase| Status::idle(shard, volume, run(pid), phase);
+    let starting = idle(7, Phase::Starting);
+    let labelled = |status: Status| Status {
         ended: Some(Ended::Held),
-        ..starting
+        ..status
     };
     let collided = collided_load_final(&records[0], run(7));
+    let latched = vec![collided.entry.unwrap()];
     let rows = [
         (
             "a predecessor's Starting row",
-            vec![status(6, Phase::Starting)],
+            vec![idle(6, Phase::Starting)],
             (starting, Some(t + g + 1)),
             (Some((run(6), Phase::Starting)), Some(g + 1)),
         ),
         (
             "the incarnation's Starting row behind a lost Standby",
             vec![starting],
-            (status(7, Phase::Standby), Some(t + g + 1)),
+            (idle(7, Phase::Standby), Some(t + g + 1)),
             (Some((run(7), Phase::Starting)), Some(g + 1)),
         ),
         (
             "a lost Starting that carries the exit label held",
-            vec![status(6, Phase::Starting)],
-            (labelled, Some(t)),
+            vec![idle(6, Phase::Starting)],
+            (labelled(starting), Some(t)),
             (Some((run(6), Phase::Starting)), Some(g + 1)),
         ),
         (
             "a predecessor's Closing row",
-            vec![status(6, Phase::Closing)],
+            vec![idle(6, Phase::Closing)],
             (starting, Some(t + g + 1)),
             (Some((run(6), Phase::Closing)), None),
         ),
@@ -5577,11 +5574,18 @@ fn a_collided_load_s_final_status_that_replaced_an_untaken_status_leaves_the_row
             (starting, Some(t + g + 1)),
             (None, Some(g + 1)),
         ),
+        (
+            "a predecessor's Starting row that carries the exit label held",
+            vec![labelled(idle(6, Phase::Starting))],
+            (starting, Some(t + g + 1)),
+            (Some((run(6), Phase::Starting)), Some(0)),
+        ),
     ];
     for (name, kept, (untaken, unreplaced), (row, replaced)) in rows {
         assert_eq!(
             read(&kept, untaken),
             (
+                vec![],
                 Some((untaken.run(), untaken.phase)),
                 healthy_until(unreplaced)
             ),
@@ -5589,10 +5593,15 @@ fn a_collided_load_s_final_status_that_replaced_an_untaken_status_leaves_the_row
         );
         assert_eq!(
             read(&kept, collided),
-            (row, healthy_until(replaced)),
+            (latched.clone(), row, healthy_until(replaced)),
             "{name}: the final status"
         );
     }
+    let mut agent = synced(&records, &[idle(6, Phase::Starting)]);
+    sealed_entries(&mut agent, t, &[collided], None);
+    let late = sealed_entries(&mut agent, 2 * t, &[idle(6, Phase::Closing)], None);
+    assert_eq!(late, latched, "a predecessor's late status");
+    assert_eq!(row_of(&agent, volume), Some((run(6), Phase::Starting)));
 }
 
 /// The latch of a hold on a collided load keeps no row. Behind the `Starting` status and the final status, a lagging

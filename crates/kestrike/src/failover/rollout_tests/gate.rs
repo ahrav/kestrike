@@ -1619,9 +1619,8 @@ fn a_restart_of_the_owner_of_an_omitted_shard_is_refused_inventory() {
 /// with no refusal lets the gate admit the restart, as a report with no entry of the shard does.
 #[test]
 fn a_held_load_s_entry_with_no_refusal_names_no_pair_under_an_omitted_shard() {
-    use crate::failover::report::tests::held_unrefused;
-    use crate::failover::report::{Metadata, VolumeEntry};
-    use crate::storage::LoadRefusal;
+    use crate::failover::report::Metadata;
+    use crate::failover::report::tests::{held_unloadable, held_unrefused};
     let restarted = |change: &dyn Fn(&mut World)| {
         let mut world = solo();
         world.put(shard_record(6, 1, None));
@@ -1636,13 +1635,7 @@ fn a_held_load_s_entry_with_no_refusal_names_no_pair_under_an_omitted_shard() {
     assert_eq!(restarted(&|_| {}), held, "a serving entry");
     let unloadable = |world: &mut World| {
         let serving = *world.entry(6);
-        let entry = VolumeEntry {
-            metadata: Some(Metadata::Unloadable),
-            load_refusal: Some(LoadRefusal::Unreadable),
-            ..held_unrefused(&serving, Metadata::Collided)
-        };
-        assert!(entry.held_load() && !entry.held_unrefused_load());
-        *world.entry(6) = entry;
+        *world.entry(6) = held_unloadable(&serving);
     };
     assert_eq!(restarted(&unloadable), held, "an unloadable hold's entry");
     let absent = restarted(&|world| world.unreported.push(shard(6)));

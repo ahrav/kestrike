@@ -1547,7 +1547,7 @@ fn a_device_hold_on_both_sides_of_a_takeover_plans_no_standby() {
 #[test]
 fn a_held_load_s_entry_with_no_refusal_is_no_device_hold_and_leaves_its_owner_unresolved() {
     use crate::failover::report::Metadata;
-    use crate::failover::report::tests::held_unrefused;
+    use crate::failover::report::tests::{held_unloadable, held_unrefused};
     use crate::failover::zone_loop::plan::owner_hold;
     let enrolling = ShardState::Enrolling {
         need: Need::Standby,
@@ -1586,31 +1586,22 @@ fn a_held_load_s_entry_with_no_refusal_is_no_device_hold_and_leaves_its_owner_un
         *owned = held_unrefused(owned, ending);
         assert!(guarded(&unresolved.plan()), "{ending:?}");
     }
-    let unloadable = |entry: &mut VolumeEntry| {
-        *entry = VolumeEntry {
-            metadata: Some(Metadata::Unloadable),
-            load_refusal: Some(crate::storage::LoadRefusal::Unreadable),
-            ..held_unrefused(entry, Metadata::Collided)
-        };
-        assert!(entry.held_load());
-    };
     let mut owner = Scene::standby_needs(1);
-    owner.shards[0].entries = vec![owner_entry(1, unloadable)];
+    owner.shards[0].entries = vec![owner_entry(1, |entry| *entry = held_unloadable(entry))];
     let hold = Some(Blocker::DeviceFailureHold);
     assert_eq!(state_of(&owner.plan(), 1), (enrolling, hold));
     assert_eq!(owner_hold(&owner.shards[0]), hold);
     let mut predecessor = guard_scene(true, true);
     let former = &mut predecessor.reports.get_mut(&12).unwrap().entries[0];
     former.tenure = Some((record().generation, ActivatedEpoch::new(2).unwrap()));
-    unloadable(former);
+    *former = held_unloadable(former);
     assert!(guarded(&predecessor.plan()), "an unloadable hold");
 }
 
 /// A host whose last accepted report holds the final entry of a hold on a collided or metadata-failed load, for the
 /// shard's active volume, is barred from neither a standby's place nor a replacement, as a host with no such entry
 /// is not. Host 12 is the candidate the plan reserves for shard 1, and the owner takes the replacement of its own
-/// shard. A device hold in that host's report bars it from each: the reservation and the
-/// replacement go to another host.
+/// shard. A device hold in that host's report bars it from each.
 #[test]
 fn a_host_that_reports_a_held_load_s_entry_with_no_refusal_is_barred_from_no_place() {
     use crate::failover::report::Metadata;
