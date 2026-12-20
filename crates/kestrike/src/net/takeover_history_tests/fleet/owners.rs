@@ -411,7 +411,15 @@ where
         Begun::Tenure { tenure, role } => {
             (Incarnation::Tenure(tenure, control, now), Some(role), named)
         }
-        Begun::Waits(role) => (Incarnation::Waits(role), Some(role), None),
+        Begun::Waits(role) => {
+            // `begin` returns that a role waits for the unnamed role alone: a standby role's wait runs inside it.
+            assert_eq!(
+                role,
+                Role::Unnamed,
+                "a standby role returned as a role that waits"
+            );
+            (Incarnation::Waits(role), Some(role), None)
+        }
         Begun::Ended(ended) => {
             let host::incarnation::Unbegun {
                 exit,
@@ -432,6 +440,11 @@ where
                     exit,
                     Exit::Stopped,
                     "a standby's incarnation ends at the cut of its first view period"
+                );
+                let unconnected = matches!(device, host::fencer::Release::Unconnected);
+                assert!(
+                    unconnected && cut.load(std::sync::atomic::Ordering::Acquire),
+                    "the cut ran in the branch's view period, and the branch connected no device"
                 );
                 return (Incarnation::Waits(role), Some(role), None);
             }
@@ -530,7 +543,10 @@ enum Entry<'p> {
         acked: Option<&'p Acked>,
     },
     /// `host::stand_by` itself, the wait `begin` leaves to the caller of a role that waits, for the period of
-    /// an attached host that the volume record does not enroll: the period holds no witness.
+    /// an attached host that the volume record does not enroll: the period holds no witness. The fleet takes
+    /// this entry by the missing pair, whatever the shard record names: a host it names standby with no
+    /// enrolled pair enrolls here too, where its production process would enroll through the branch, which
+    /// a seam case of the host test modules holds and no fleet run does.
     Arm,
 }
 

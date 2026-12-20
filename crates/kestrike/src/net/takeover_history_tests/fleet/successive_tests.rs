@@ -215,8 +215,17 @@ pub(super) fn isolated_on(root: u64) {
     let deposed = &report.degraded.successive.deposed;
     let shards: Vec<u32> = deposed.iter().map(|of| of.shard).collect();
     assert_eq!(shards, [1, 2, 3]);
-    // s0's deposed tenure held its INVALIDATE first, and its coverage write met the successor's fence; s1's and s2's
+    // s0's deposed tenure held its INVALIDATE first: its duties read the shard record, which names its successor,
+    // and its authority withdrew on the recorded holder, with no request on a coverage page. s1's and s2's
     // offered their FILL first, whose device command met Reservation Conflict.
+    let first = &deposed[0];
+    let shard = Shard::new(first.shard).expect("a shard number");
+    assert_eq!(
+        (first.withdrawal, first.sent_on(Key::Page(shard, 0))),
+        (Some(Cause::RecordedHolder), (0, 0)),
+        "{first:?}"
+    );
+    assert_eq!(first.sent_on(Key::Shard(shard)), (1, 0), "{first:?}");
     for (at, of) in deposed.iter().enumerate() {
         assert_eq!(
             (of.published, of.acknowledged, of.changed()),
