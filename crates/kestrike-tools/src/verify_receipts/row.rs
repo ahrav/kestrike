@@ -84,6 +84,15 @@ const TRACE: &[u8] = b"GIT_TRACE";
 /// The section of the declared test inventory that lists each package's test targets by the
 /// names under which a lane of Cargo's test targets reports them.
 const ORDINARY: &str = "ordinary";
+/// [`STATED`] must match `held` by position so [`stated`] reports the correct missing names.
+const STATED: [&str; 5] = [
+    "statement.path",
+    "mutant.path",
+    "mutant.old",
+    "mutant.new",
+    "mutant.expect",
+];
+const STATED_FORM: &str = "a row holds statement.path and mutant.path, each a path below the top, and the texts mutant.old, mutant.new and mutant.expect";
 
 /// The one-line change of a row: `old` stands once in the file at `path`, `new` takes its place
 /// in a scratch copy, and `expect` is the text the row's own check prints when the change
@@ -640,8 +649,8 @@ pub(super) fn unexpected(expect: &str) -> Option<&'static str> {
 /// # Errors
 ///
 /// The ledger holds no such row; the row's judge is none of [`JUDGE_FORM`] or differs from
-/// `asked`; the row lacks a statement path below the top or a mutant of such a path, an old,
-/// a new and an expected text that [`unexpected`] takes; the mutant's old or new text holds a
+/// `asked`; the refusal lists each missing member of [`STATED`] in declaration order;
+/// [`unexpected`] refuses its `mutant.expect`; the mutant's old or new text holds a
 /// line feed, where a mutant is one line; its assumptions are no list of texts; it assumes a
 /// record by an id that is none of the form of [`valued`], which a detail would hold as other
 /// than one entry or as an absolute path; or it assumes
@@ -669,12 +678,26 @@ fn stated<'a>(
         _ => None,
     };
     let path = |holder: &str| member(holder, "path").filter(|path| plain(path));
-    let texts_of = ["old", "new", "expect"].map(|name| member("mutant", name));
-    let (Some(statement), Some(path), [Some(old), Some(new), Some(expect)]) =
-        (path("statement"), path("mutant"), texts_of)
+    let held = [
+        path("statement"),
+        path("mutant"),
+        member("mutant", "old"),
+        member("mutant", "new"),
+        member("mutant", "expect"),
+    ];
+    let [
+        Some(statement),
+        Some(path),
+        Some(old),
+        Some(new),
+        Some(expect),
+    ] = held
     else {
+        let lacked = STATED.iter().zip(&held).filter(|(_, held)| held.is_none());
+        let lacked: Vec<&str> = lacked.map(|(name, _)| *name).collect();
         return Err(refusal(format!(
-            "the row {id} holds no statement path below the top with a mutant of such a path, an old, a new and an expected text"
+            "the row {id} lacks {}: {STATED_FORM}",
+            lacked.join(", ")
         )));
     };
     if let Some(why) = unexpected(expect) {
@@ -862,11 +885,17 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
             "the judge selects exact tests, which the arm of the job {job} does not judge"
         )));
     }
-    let filed = |path: &str| {
-        let unfiled = || refusal(format!("{path} is no regular file of the judged commit"));
+    let filed = |path: &str, shown: &str| {
+        let unfiled = || refusal(format!("{shown} is no regular file of the judged commit"));
         side.file(path)?.ok_or_else(unfiled)
     };
-    let (statement_bytes, target) = (filed(statement)?, filed(mutant.path)?);
+    let (statement_bytes, target) = (
+        filed(statement, &format!("the row's statement.path {statement}"))?,
+        filed(
+            mutant.path,
+            &format!("the row's mutant.path {}", mutant.path),
+        )?,
+    );
     let inputs = [
         (statement, hexdigest(&statement_bytes)),
         (mutant.path, hexdigest(&target)),
@@ -881,7 +910,7 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     // copy of such a file that no commit holds would supply what the row is judged by.
     let six = [INVENTORY, REGISTRY, CATALOG, WORKFLOW, LANE_SCRIPT, LOCK];
     for declared in six.into_iter().chain(arm.declared()) {
-        filed(declared)?;
+        filed(declared, declared)?;
     }
     // The admission's census makes a directory of its own under the process's temporary
     // directory and writes two files there, on every run, a stored one among them. The

@@ -1,12 +1,14 @@
 //! The row command's unit cases: the inventory's hold on the name under which a lane's run
 //! reports the target a judge names, the refusal of a commit that lists an entry the
-//! comparison does not read, the arms' list and the files each arm declares.
+//! comparison does not read, the arms' list, the files each arm declares and the members a
+//! refusal names for a row that lacks them.
 
 use std::fs;
 
 use super::super::checker::{Checker, QUINT};
 use super::super::pointer::WORKSPACE;
-use super::{ARMS, commit, reported};
+use super::super::pointer_links::judge_of;
+use super::{ARMS, STATED_FORM, commit, reported, stated};
 use crate::json::{self, Value};
 use crate::measurement_frame::tracked_tree::{self, environ, git, repository};
 
@@ -167,4 +169,68 @@ fn a_commit_that_lists_a_submodule_s_entry_is_refused_as_not_compared() {
         judged(),
         Err("the commit lists \"sub\", which is a submodule's entry, whose files no comparison reads: the command has not compared the entry with the checkout, so the checkout's files are not known to be the commit's".to_owned())
     );
+}
+
+/// A row that lacks a member the command reads is refused with the name of each member it
+/// lacks, so one start shows all of them: a member that is absent, one under another name, one
+/// that is no text, and a path that is none below the top. A row that holds all five is read.
+#[test]
+fn a_row_is_refused_with_the_name_of_each_member_it_lacks() {
+    let judge = "scripts/tool.sh verify-receipts row --ledger l.json --row r --job workspace --record unit-one";
+    let asked = judge_of(judge).expect("a judge of the form");
+    let row = |members: &str| {
+        let doc = format!(r#"{{"rows": [{{"id": "r", "judge": "{judge}"{members}}}]}}"#);
+        json::parse(&doc).expect("the ledger is JSON")
+    };
+    let mutant = r#""mutant": {"path": "t.rs", "old": "a", "new": "b", "expect": "c"}"#;
+    let whole = format!(r#", "statement": {{"path": "s.md"}}, {mutant}"#);
+    let all = "statement.path, mutant.path, mutant.old, mutant.new, mutant.expect";
+    for (members, lacked) in [
+        (String::new(), all),
+        (
+            r#", "statement": {"path": "s.md"}"#.to_owned(),
+            "mutant.path, mutant.old, mutant.new, mutant.expect",
+        ),
+        (
+            format!(r#", "statement": "s.md", {mutant}"#),
+            "statement.path",
+        ),
+        (
+            format!(r#", "statement": {{"path": "/s.md"}}, {mutant}"#),
+            "statement.path",
+        ),
+        (
+            whole.replace(r#""expect""#, r#""expected""#),
+            "mutant.expect",
+        ),
+        (whole.replace(r#""c""#, "7"), "mutant.expect"),
+        (
+            whole.replace(r#""old": "a", "new": "b""#, r#""old": 1"#),
+            "mutant.old, mutant.new",
+        ),
+    ] {
+        let doc = row(&members);
+        let Err(refused) = stated(&doc, &asked) else {
+            panic!("a row that lacks {lacked} was read");
+        };
+        assert_eq!(
+            refused.reason().to_string(),
+            format!("the row r lacks {lacked}: {STATED_FORM}")
+        );
+    }
+    let doc = row(&whole);
+    let Ok((statement, mutant, assumed)) = stated(&doc, &asked) else {
+        panic!("a row that holds the five members was refused");
+    };
+    assert_eq!(
+        (
+            statement,
+            mutant.path,
+            mutant.old,
+            mutant.new,
+            mutant.expect
+        ),
+        ("s.md", "t.rs", "a", "b", "c")
+    );
+    assert!(assumed.is_empty(), "{assumed:?}");
 }
