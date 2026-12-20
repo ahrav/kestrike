@@ -35,6 +35,41 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }
 
+// A `unit_test!` that hands its tests to this macro gives them to the library's test target, as the one above
+// does, and each case runs alone: a case, a function of no argument and no return value, runs in a fresh child
+// of the test executable where that executable runs a selection of cases, as `bind::fixture::alone` states. A
+// case written as ignored keeps the process it is started in: a recipe starts it by its exact name, and a
+// command entry writes its lines to its own process's streams and ends with its own exit status. A case written
+// to panic keeps its process as well: libtest judges the panic of the function it calls.
+#[cfg(test)]
+macro_rules! library_alone_unit_test {
+    (@attributes [$($seen:tt)*] #[ignore $($reason:tt)*] $($rest:tt)*) => {
+        $crate::library_unit_test! { $($seen)* #[ignore $($reason)*] $($rest)* }
+    };
+    (@attributes [$($seen:tt)*] #[should_panic $($expected:tt)*] $($rest:tt)*) => {
+        $crate::library_unit_test! { $($seen)* #[should_panic $($expected)*] $($rest)* }
+    };
+    (@attributes [$($seen:tt)*] #[$($attribute:tt)*] $($rest:tt)*) => {
+        $crate::library_alone_unit_test! { @attributes [$($seen)* #[$($attribute)*]] $($rest)* }
+    };
+    (@attributes [$($seen:tt)*] fn $name:ident() $body:block) => {
+        $crate::library_unit_test! {
+            $($seen)*
+            fn $name() {
+                if !$crate::bind::fixture::alone(::core::module_path!(), ::core::stringify!($name)) {
+                    return;
+                }
+                $body
+            }
+        }
+    };
+    ($($test:tt)*) => {
+        $crate::library_alone_unit_test! { @attributes [] $($test)* }
+    };
+}
+#[cfg(test)]
+pub(crate) use library_alone_unit_test;
+
 pub mod storage;
 
 pub mod failover;

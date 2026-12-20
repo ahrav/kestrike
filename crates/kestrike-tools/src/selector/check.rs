@@ -1426,7 +1426,8 @@ const OTHER_ATTRIBUTE: &str = " stands under an attribute other than #[cfg(test)
 const OTHER_MODULE: &str = " stands outside the file's top level and its top-level modules under #[cfg(test)] or #[cfg(all(test, loom))]";
 const RAW: &str = " is written r#unit_test";
 const SEVERAL: &str = " is one of several in its file";
-const ELSEWHERE: &str = " hands its tests to another macro than library_unit_test!";
+const ELSEWHERE: &str =
+    " hands its tests to another macro than library_unit_test! and library_alone_unit_test!";
 const OTHER_PLACE: &str = " stands in another module than the one whose tests it keeps";
 const BEHIND: &str = " stands behind a module or a test of its module";
 const BEHIND_TEST: &str = " stands behind a test of its module";
@@ -2235,7 +2236,11 @@ fn keeper_refusals(item: &UnitTest, placed: bool, counted: Build) -> Vec<&'stati
         Err(words) => return vec![words],
     };
     [
-        (item.rules != handing("library_unit_test"), ELSEWHERE),
+        (
+            item.rules != handing("library_unit_test")
+                && item.rules != handing("library_alone_unit_test"),
+            ELSEWHERE,
+        ),
         (!placed, OTHER_PLACE),
         (item.after_module || item.after_test, BEHIND),
         (item.module.is_some() && build != counted, OTHER_BUILD),

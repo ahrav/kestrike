@@ -42,10 +42,14 @@
 //! volume's second 64 KiB. Its schedule runs by default over the scripted
 //! driver, with its failed-stop and early-drain controls.
 
-// The modules declared below take this macro, so their tests build in the library's target.
+// The modules declared below take this macro, so their tests build in the library's target and each case runs
+// alone in a fresh child of the test executable where that executable runs a selection of cases. A case of
+// these modules holds the spawn guard through its body, or through the run of a child it starts, and under that
+// guard the cases of one process run one at a time. A child holds one case, so its guard waits on no other, and
+// the selection's process holds its own guard for each child's start alone.
 #[cfg(test)]
 macro_rules! unit_test {
-    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+    ($($test:tt)*) => { $crate::library_alone_unit_test! { $($test)* } };
 }
 
 #[cfg(test)]

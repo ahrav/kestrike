@@ -1019,7 +1019,7 @@ fn a_module_of_storage_that_loses_its_unit_test_or_hands_it_elsewhere_is_a_probl
     );
     assert_eq!(
         found[1],
-        "the unit_test! of crates/kestrike/src/storage/gate.rs hands its tests to another macro than library_unit_test!"
+        "the unit_test! of crates/kestrike/src/storage/gate.rs hands its tests to another macro than library_unit_test! and library_alone_unit_test!"
     );
     let scratch = Top::new();
     let storage = with_storage(&scratch);
@@ -4509,6 +4509,18 @@ fn a_comment_inside_a_keeper_s_unit_test_is_no_fault_and_another_macro_is_one() 
         "macro_rules! unit_test {\n    // A line.\n    ( $( $test:tt )* ) => {\n        $crate::library_unit_test! { $($test)* } /* A note. */\n    };\n}\n",
     );
     assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0]);
+    // The library's target keeps the tests of a keeper that hands them to the root macro of cases that run alone.
+    let scratch = Top::new();
+    let storage = with_storage(&scratch);
+    replace_in(
+        &storage.join("lookup_tests.rs"),
+        KEEPER,
+        &KEEPER.replace(
+            "$crate::library_unit_test!",
+            "$crate::library_alone_unit_test!",
+        ),
+    );
+    assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0]);
     let scratch = Top::new();
     let storage = with_storage(&scratch);
     replace_in(
@@ -4522,7 +4534,7 @@ fn a_comment_inside_a_keeper_s_unit_test_is_no_fault_and_another_macro_is_one() 
     assert_eq!(
         rule(&scratch, super::storage_unit_cited),
         [keeper_problem(
-            " hands its tests to another macro than library_unit_test!"
+            " hands its tests to another macro than library_unit_test! and library_alone_unit_test!"
         )]
     );
 }

@@ -350,6 +350,58 @@ pub(crate) fn output_quiet(command: &mut Command) -> io::Result<Output> {
     child?.wait_with_output()
 }
 
+/// Whether the body of the case `name` of module `module` runs in this
+/// call, for a case that returns at once where it does not: a case whose
+/// body holds the spawn guard, which stands between it and every other case
+/// of its process. `module` is the case's `module_path!()`.
+///
+/// `alone` returns `true`, and the body runs where it is called, in two
+/// places. One is a thread that libtest did not name for this case: a call
+/// of the function by another case. The other is a process whose command
+/// line holds `--exact`: it runs the cases it names, so it is this case's
+/// own child, a child that a case started for a case, or a run of the case
+/// by name. In every other process, which runs a selection of cases,
+/// `alone` starts the test executable on this case alone, through
+/// [`output_quiet`], waits for it to end and returns `false` once its one
+/// test has passed. The child holds one case, so the guard its body takes
+/// waits on no other case, and the guard of this process is held for the
+/// child's start alone. A child that never ends holds its case as a body
+/// that never returns does.
+///
+/// # Panics
+///
+/// If the child fails to start, or ends otherwise than with exit status 0
+/// behind libtest's summary of one passed test.
+#[cfg(test)]
+pub(crate) fn alone(module: &str, name: &str) -> bool {
+    let caller = std::thread::current();
+    let Some(id) = caller.name().filter(|id| {
+        let path = id
+            .strip_suffix(name)
+            .and_then(|path| path.strip_suffix("::"));
+        path.is_some() && path == module.split_once("::").map(|(_, below)| below)
+    }) else {
+        return true;
+    };
+    if std::env::args_os().any(|word| word == "--exact") {
+        return true;
+    }
+    let executable = std::env::current_exe().unwrap_or_else(|error| panic!("{id} alone: {error}"));
+    let mut child = Command::new(executable);
+    child.args(["--exact", id, "--test-threads=1", "--nocapture"]);
+    let output =
+        output_quiet(&mut child).unwrap_or_else(|error| panic!("start {id} alone: {error}"));
+    let printed = String::from_utf8_lossy(&output.stdout);
+    let passed = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;";
+    assert!(
+        output.status.success() && printed.contains(passed),
+        "{id} alone in a fresh child: {:?}\nstdout:\n{printed}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 /// Runs `command` to its end with the standard streams it names, this
 /// process's own where it names none, and returns its exit status. The child
 /// starts through [`spawn_quiet`], as [`output_quiet`]'s does. The guard
