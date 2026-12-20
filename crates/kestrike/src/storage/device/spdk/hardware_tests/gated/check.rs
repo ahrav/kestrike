@@ -5,11 +5,15 @@
 //!
 //! - ONE-RESULT: The case prints at most one `RESULT` line, the cell's object with its six members. A status
 //!   other than 0 of the cell's check passes through with no line. Under an instant, `ok` is true only where
-//!   the cell's `ok` is true and [`reading::Report::fact`] passes the reading of the start the cell judged.
+//!   the cell's `ok` is true and [`reading::Report::verdict`] passes the reading of the start the cell
+//!   judged: every fact of the reading passes, the unit the cycle's hold left reads as that hold
+//!   requires, and no completed write under a landed hold stayed unjudged. A cycle that held no unit
+//!   reads `check:held-unit`.
 //! - ONE-DIRECTORY: Under an instant the case opens the state directory once, ahead of the cell's check, as
 //!   the cell's check admits its own, and keeps that descriptor to the end of its judgment. It reads the last
-//!   start, the cell's check report, the reading's report, the writes record and the start and tenure records
-//!   through that descriptor alone, whatever the configured path names later. It judges a reading only where
+//!   start, the cell's check report, the reading's report, the writes record, the trip record and the start
+//!   and tenure records through that descriptor alone, whatever the configured path names later. It judges
+//!   a reading only where
 //!   the cell's own invocation was seen, by the seams the command hands it, to judge that directory and that
 //!   start ([`Witness`]), and where [`tied`] ties both to the report the cell's check left; every other
 //!   reading reads `check:reading`.
@@ -296,11 +300,17 @@ impl Read {
 /// `read` reads the reading for the start the cell's check judged: the start of `held`, in the directory
 /// `held` keeps, once [`tied`] ties both to the cell's check by its printed `result`. It reads the report
 /// with the reads the reading kept behind its line, and replays the writes
-/// record beside the report. The verdict is the comparison of that replay's plan with the kept reads, the
-/// one the reading ran on them, and the report's line is held to it ([`reading::Report::judged`]): a line
+/// record beside the report. The verdict is the report's own over that replay and the trip record of the
+/// held directory ([`reading::Report::verdict`]): the comparison of the replay's plan with the kept reads,
+/// the one the reading ran on them, with the report's line held to it, and behind it the fact of the unit
+/// the cycle's hold left. A line
 /// that states a whole reading over reads that show a piece of no admitted image reads
 /// `check:completed-write`, and a report that keeps fewer reads than the replay's plan has pieces reads
-/// `check:reading`. The record counts as one that does not
+/// `check:reading`. A failure of the completed writes reads `check:held-unit` only where it is the held
+/// unit's alone: the unit does not read as its hold requires, and the comparison passes once each piece of
+/// the unit is taken as that hold requires. Where those facts pass, a landed hold with a piece over a
+/// completed write of another length than that piece reads `check:completed-length`: the check judges
+/// no such write. The record counts as one that does not
 /// replay where the check does not admit it as the cycle's second start does, or where the report is not of
 /// it: a record whose header states another instant than `instant`, the one the check's words name, or whose
 /// writer left no start record or no tenure record, or another start record than the one the header states
@@ -337,7 +347,7 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
             && report.started == *launch
     });
     let fact = match &replayed {
-        Some(replay) => report.judged(by, replay),
+        Some(replay) => report.verdict(by, &dir, replay),
         None => report.fact(by, None),
     };
     Read::Stands {
