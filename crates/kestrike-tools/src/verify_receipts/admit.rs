@@ -267,10 +267,13 @@ impl Lookups for Sources<'_> {
 ///
 /// # Errors
 ///
-/// `quint_gates` returns the fault of [`crate::judge_quint::blocked_cases`]: a `Crash` fault for
-/// a `blocked` mapping that names an undeclared case or an empty gate, and, where `blocked`
-/// holds a name, a `KeyError` fault for a declaration without `tests` and a `TypeError` fault
-/// for `tests` that list no names; and an `AttributeError` fault for a declaration that is no
+/// `quint_gates` returns the fault of [`crate::judge_quint::blocked_cases`]. It is a `Crash`
+/// fault for a `blocked` member that is no object, for a mapping that names a case the
+/// declaration's `tests` do not hold, which is every case where `tests` hold none, and for a
+/// gate that is not a nonempty text. `tests` are read only where `blocked` holds a name:
+/// there it is a `KeyError` fault for a declaration without `tests`, and a `TypeError` fault
+/// for `tests` that are neither a list nor an object and for a list that holds a value that
+/// is no name. `quint_gates` returns an `AttributeError` fault for a declaration that is no
 /// object.
 pub(crate) fn quint_gates(declared: &Value) -> Result<Object, Fault> {
     crate::judge_quint::blocked_cases(members(declared)?).map_err(|error| {
@@ -289,8 +292,10 @@ pub(crate) fn quint_gates(declared: &Value) -> Result<Object, Fault> {
 /// # Errors
 ///
 /// `quint_blocks` returns the crash of an unreadable declaration and the fault of
-/// [`quint_gates`]. It returns
-/// a `KeyError` fault for a catalog or a record that lacks a member it reads.
+/// [`quint_gates`]. It returns a `KeyError` fault for a catalog, a record or a control of a
+/// Quint record that lacks a member it reads, and a `TypeError` fault for one that is no
+/// object, and for `records`, or the `tests` or `controls` of a Quint record, that are
+/// neither a list, an empty object nor the empty text.
 pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault> {
     let declared = read_json(&path(top, QUINT))?;
     let blocked = quint_gates(&declared)?;
@@ -322,8 +327,21 @@ pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault>
     Ok(result)
 }
 
-/// `quint_shards_uploaded` returns whether the workflow's `evidence-quint` upload lists a path
-/// that holds `/shards`.
+/// `quint_shards_uploaded` returns whether the workflow's `evidence-quint` upload lists the
+/// directory of the join's raw shard runs: a line whose text behind its leading `${{ ... }}`
+/// expression is the name `shards` behind one separator or more, once the blanks and the
+/// separators behind the name are dropped. The upload action drops those from a listed line
+/// and reads a run of separators as one, and [`behind_expression`] gives where the expression
+/// ends. Every other line answers false: a file below the directory, a name that only opens
+/// or only ends with `shards`, the name behind no separator, a directory `shards` under
+/// another parent written behind the expression, a glob, and a line on which no expression
+/// ends.
+///
+/// The answer is of the list's text and not of the artifact. It reads the leading run of lines
+/// that open with `${{` and no line behind the first that opens otherwise, a blank or a
+/// comment among them, it expands no glob, and it leaves unread which directory the leading
+/// expression names. False therefore means that those lines name no such directory, and an
+/// upload whose list a glob or a later line completes can still carry the shard runs.
 ///
 /// # Errors
 ///
@@ -337,22 +355,58 @@ fn quint_shards_uploaded(top: &Path) -> Result<bool, Fault> {
             "the committed workflow holds no evidence-quint upload step of the shape this checkout reads",
         )
     })?;
-    Ok(found[1].contains("/shards"))
+    Ok(found[1].lines().any(|listed| {
+        let path = listed.trim_end().trim_end_matches('/');
+        behind_expression(path).is_some_and(|behind| {
+            behind.starts_with('/') && behind.trim_start_matches('/') == "shards"
+        })
+    }))
+}
+
+/// `behind_expression` is the text of the listed line `listed` behind its leading expression,
+/// and `None` for a line on which no expression ends. The expression ends at the line's first
+/// `}}` outside a single-quoted string, as the workflow runner ends one: each quote opens or
+/// closes a string, so the doubled quote that stands for a quote inside a string closes it
+/// and opens it again. Each line is read alone, so the line that opens an expression which
+/// runs on to a further line holds no end.
+fn behind_expression(listed: &str) -> Option<&str> {
+    let mut quoted = false;
+    let mut ahead = ' ';
+    for (at, here) in listed.char_indices() {
+        if here == '\'' {
+            quoted = !quoted;
+        } else if !quoted && here == '}' && ahead == '}' {
+            return Some(&listed[at + 1..]);
+        }
+        ahead = here;
+    }
+    None
 }
 
 /// `saved_join_only` returns, sorted, the ids of the shape-valid Quint records that no external
-/// gate withholds while the workflow's `evidence-quint` upload lists no path containing
-/// `/shards`, and no id once it lists one.
+/// gate withholds while [`quint_shards_uploaded`] answers false for the workflow's
+/// `evidence-quint` upload, and no id once it answers true. Under either answer it holds the
+/// `blocked` mapping of the Quint declaration to [`quint_gates`]: through [`quint_blocks`]
+/// where the upload answers false, and over a declaration the checkout holds where it answers
+/// true, so a checkout with no declaration names no id under an upload that lists the
+/// directory.
 ///
 /// # Errors
 ///
-/// `saved_join_only` propagates the faults of [`quint_shards_uploaded`] and [`quint_blocks`].
+/// `saved_join_only` propagates the fault of [`quint_shards_uploaded`]. Where the upload
+/// answers true, it returns the fault of the declaration's status, the crash of a declaration
+/// that stands and cannot be read, and the fault of [`quint_gates`]. Where the upload answers
+/// false, it propagates the faults of [`records_of`] and [`quint_blocks`].
 pub(super) fn saved_join_only(
     top: &Path,
     catalog: &Value,
     fuzz: &[Text],
 ) -> Result<Vec<Text>, Fault> {
     if quint_shards_uploaded(top)? {
+        let declared = path(top, QUINT);
+        if crate::ownership::status(&declared)?.is_some() {
+            quint_gates(&read_json(&declared)?)?;
+        }
         return Ok(Vec::new());
     }
     let records: Vec<Value> = records_of(catalog)?
