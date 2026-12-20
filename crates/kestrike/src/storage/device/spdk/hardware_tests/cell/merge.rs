@@ -36,9 +36,10 @@ use crate::storage::{EngineBudget, IO_UNIT, MAX_CPUS, MAX_READ_AHEAD};
 pub(crate) const USAGE: &str = "\
 merge: the samples of N measure units of one run, merged into one samples file and one record of the run.
 A unit is one measure command of the N, each on a device, a state directory and an owner CPU of its own and
-stepped by its starter through KESTRIKE_CELL_STEP. Run the ignored case behind the units, as the user that owns
-the run's directory:
+stepped by its starter through KESTRIKE_CELL_STEP. Run the command behind the units, as the user that owns
+the run's directory, as the ignored case or as the measure binary's subcommand:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::merge::merge --nocapture
+  <binary> merge
 Required variables:
   KESTRIKE_CELL_STATE          the run's directory, an absolute path whose last name is no symbolic link, with
                                or without a trailing / or /.: mode 0700, owned by the command's user,

@@ -631,6 +631,15 @@ fn held<'s, D: super::super::super::device::Disk>(
             table.free_slots + reporting >= share,
             "tick {at}: the reservation share's {share} slots stay free: {table:?}"
         );
+        let claimed = volume.metadata.commands.iter().flatten().count() as u32;
+        if claimed > 0 {
+            let unclaimed = volume.storage.metadata_commands.saturating_sub(claimed);
+            assert_eq!(
+                volume.write_room(),
+                volume.write_share() + unclaimed,
+                "tick {at}: {claimed} claimed cells lend no read slot"
+            );
+        }
         let submitted = slot_submitted(control);
         for (index, &(token, _)) in submitted.iter().enumerate().skip(seen) {
             control.hold(token);
@@ -645,6 +654,13 @@ fn held<'s, D: super::super::super::device::Disk>(
         held = held.max(control.outstanding());
     }
     assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+    let lends = super::super::super::device::ReadShare::Lent;
+    assert_eq!(volume.read_share, lends, "premise");
+    assert_eq!(
+        volume.write_room(),
+        volume.write_share() + volume.storage.metadata_commands + volume.read_commands - 1,
+        "behind the open the idle read share lends every slot but one"
+    );
     let mut reads = prefix_reads(control);
     reads.sort_unstable();
     let report = volume.recovery_report();

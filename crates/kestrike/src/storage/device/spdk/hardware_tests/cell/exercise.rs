@@ -19,7 +19,7 @@ use crate::storage::warm_cycle::{Patience, Rig};
 
 pub(crate) const USAGE: &str = "\
 owner, start, fill, stop, check: one exercise cycle on a bound EBS volume.
-The owner runs from the kestrike test build; no shipped binary serves here. Two compositions of the owner
+The owner runs from the kestrike test build or the measure binary; no shipped binary serves here. Two compositions of the owner
 stand, each reached by its own cases: the fixture owner of the cases cell::commands::owner and start, which
 runs under a fixture authority with harness-saved coverage and whose open records name fixture and harness,
 and the cache's own owner of the cases gated::commands::owner and start, which run the cache's recover,
@@ -41,6 +41,9 @@ open carries a null fallback.
 Run each ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::commands::<case> --nocapture
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::gated::commands::<case> --nocapture
+  <binary> <case>
+where <binary> is the measure binary, whose subcommands owner, start, fill, stop and check run the cases of
+cell::commands.
 start runs the case owner as the transient unit <run>-<cycle>-<ordinal> and prints OPEN; fill writes the
 pattern and the ledger; stop ends the unit, releases the device and prints RELEASE; check reads every key,
 holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
