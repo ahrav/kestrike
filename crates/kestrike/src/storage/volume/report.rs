@@ -100,7 +100,11 @@ pub struct WarmReport {
     pub slot_withheld: u64,
     /// Entries the conversion omitted: a portable pair whose deadline lies at or below the earliest bound of the load's
     /// reading, less one second on a stepped scale, a covered `(key, version)`, or a version-0 entry whose key the
-    /// coverage touches. Every other unrestorable entry refuses the attempt.
+    /// coverage touches. Every other unrestorable entry refuses the attempt. Neither this count nor
+    /// `slot_superseded` bounds the units the load hands the tenure's suffix log for its unit bound
+    /// (`SuffixLog::omits`): that sum holds the units of these entries and of the entries the load found superseded,
+    /// the slot's and the suffix's, so it can be positive where both counts read 0, and no field of this report
+    /// holds it.
     pub omitted: u64,
     /// Entries installed at the commit. An entry whose pair the load's reading or sample alone judges expired counts
     /// here: it installs as a member that reads expired and holds its units.
