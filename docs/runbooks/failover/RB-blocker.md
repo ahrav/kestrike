@@ -40,8 +40,12 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
 - A **stop** (`next = stop`) carries no recovery hint: `Records`, `Deposed`, `Fresh`, `SuffixOnly` and the
   host-local refusals but `Retained`.
 
-A takeover refusal never reads `next = hold`: after its compare-and-swap it reruns as a restart
-(`next = restart`), and before it (`takeover::Next::Stop`) it records no recovery status.
+A takeover refusal never reads `next = hold`: it reads `next = restart` if its check is `Check::Restart` or the
+refusal carries a recovery target. Otherwise (`takeover::Next::Stop`), the standby wait records the `takeover`
+attempt it started as `refused`, with its check and `next = stop`, and waits again. The standby status leaves
+recovery unavailable. The attempt counts toward `entries.recovery.attempts` if a later host report includes a
+tenure's owner entry or a final held entry (a held restart's diagnostic entry or the entry from a held load's final
+status), in either case built from the same process's recovery status for this volume.
 
 ### Step 1: Find the blocked shard
 
@@ -559,7 +563,9 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   `registrant-foreign` pages on the entry itself.
 - **Target proof:** the shard row and the owner entry.
 - **Action:** watch the owner entry's `entries.recovery.attempts` and `entries.recovery.kind` across reports, and
-  the shard record's `(g, owner, E)` across reads. For the withdrawn tenure also read `entries.flip`,
+  the shard record's `(g, owner, E)` across reads. If this process kept the volume's recovery status from its
+  standby wait, the count for this writer boot includes the takeovers that wait started, up to the count's maximum.
+  A stopped takeover did not advance `E`. For the withdrawn tenure also read `entries.flip`,
   `entries.hold` and `entries.ended` of its entry on each report.
 - **Expected invariant:** either `E` rises with each rerun of the lineage arm, or the shard record moves to its
   standby (a takeover) or to a fresh host. The withdrawn tenure comes to the first of these by a rerun: the
@@ -1271,8 +1277,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   in `failover/poll.rs` runs for that step), and the check requests the flip (`fn disposition` in
   `failover/restart.rs`): the process parks with `Exit::Retire`, its entry reads `entries.recovery.check` `volume`
   with `next` `flip`, and step 3's row for `next` `flip` opens [RB-retirement](RB-retirement.md). A takeover
-  refuses the same check at its step 1, before its compare-and-swap, with no flip request and no recovery status
-  (`takeover::Next::Stop` in `failover/takeover.rs`), so a standby raises no request for it. The layout before the
+  that refuses this layout at its step 1 stops before its compare-and-swap with no flip request (`takeover::Next::Stop`
+  in `failover/takeover.rs`). The wait records the `takeover` attempt it started as `refused`, with check `volume`
+  and `next = stop`. Its standby status leaves recovery unavailable. The layout before the
   root area started its slots at unit 1, so a record of that layout can hold a prefix of `1 + K*S` units.
 - The report carries the label and neither the slot nor the version. An entry that reads `entries.phase` held
   classes the shard `blocked`, which `shard-blocked` counts (`entry_class` in `report/status/build.rs`). No alarm
@@ -2049,10 +2056,15 @@ safety ("No timing carries safety", `failover/restart.rs`).
 
 ## A stopped takeover
 
-`takeover::Next::Stop` ends an attempt that committed nothing and issued no device command; the host returns to
-its standby wait and records no recovery status (`host/recover.rs`). No row fires. The detector nominates the
+`takeover::Next::Stop` ends an attempt that committed nothing and issued no device command; the standby wait counts
+the `takeover` attempt at its start, records `refused` with its check and `next = stop`, and waits again
+(`host/recover.rs`). In the status the wait publishes, recovery is unavailable. If a later host report includes a
+tenure or final held entry built from the same process's recovery status for this volume, it shows the cumulative
+count, not a history of stops. No row fires. The detector nominates the
 standby again while the owner stays failed. No decision names an operator exit for a stopped takeover: any
-operator step reads `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` when the stops repeat.
+operator step reads `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with the shard's `target`
+from step 1 and, if available, the standby host's `detector.nominations` from successive reports of one writer
+boot. That count is for nominations across the host's shards, not for stopped takeovers of this shard.
 
 ## A host that serves below the record's tenure
 
@@ -2189,8 +2201,11 @@ standby that suspects itself reads `SelfSuspect` ahead of this blocker
 - **Precondition:** step Q1, with the blocker standing past its timeout.
 - **Target proof:** the zone's hosts and their partitions.
 - **Action:** `TBD - BLOCKS EXECUTION`. The remedy is open because the loop plans no step for this blocker: no
-  command of this procedure moves the shard or gives the standby a prober. The probers return when hosts of at
-  least two partitions other than the owner's read other than lost again. This tree has no procedure that returns
+  command of this procedure moves the shard or gives the standby a prober. For the same lost owner and named
+  standby, the premise clears when possible probers again span at least two distinct partitions outside the owner's
+  partition. The loop excludes the owner and the standby; outside the owner's partition, possible probers are hosts
+  that do not read lost, and retired hosts not shown down by the evidence apart from retirement. This tree has no
+  procedure that returns
   one lost host: [RB-host-replacement](RB-host-replacement.md) retires a host and needs a handoff and a capacity
   proof, and [RB-zone-return](RB-zone-return.md) returns hosts that stopped together. Where every remaining host
   stands in one partition, every lost owner whose standby draws its probers there reads `QuorumUnreachable` until
