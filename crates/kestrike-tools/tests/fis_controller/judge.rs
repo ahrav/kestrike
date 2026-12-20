@@ -8,12 +8,12 @@ use kestrike_tools::host_stop::{Delivered, Record};
 use kestrike_tools::json::{self, Object, Text, Value};
 use kestrike_tools::python::hexdigest;
 
-use crate::fis_support::{Scratch, member, member_mut, value};
+use crate::fis_support::{Folder, member, member_mut, value};
 
 const IDENTITY: &str = r#"{"profile": "fis-read", "role": "owner", "episode": "e1", "revision": "abc", "mappings": null}"#;
 
 struct Bench {
-    scratch: Scratch,
+    scratch: Folder,
     root: PathBuf,
     manifest: PathBuf,
     identity: Value,
@@ -50,7 +50,7 @@ impl Bench {
     /// `new` lays `<scratch>/root` with the inventory and catalog fixtures and the registry of
     /// [`Bench::rows`], and writes `<scratch>/manifest.json` with empty `profiles` and `platforms`.
     fn new(label: &str, rows: &[Value]) -> Self {
-        let scratch = Scratch::new(label);
+        let scratch = Folder::new(label);
         let root = scratch.path().join("root");
         for directory in ["scripts", "verification"] {
             fs::create_dir_all(root.join(directory)).expect("the scratch directory is made");

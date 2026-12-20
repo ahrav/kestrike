@@ -1973,3 +1973,79 @@ fn a_window_behind_a_recorded_drop_is_refused() {
     world.events.push(Event::Activate { tenure, cut });
     let _ = windowed(&world, &[1, 2], &(before + 2..before + 3));
 }
+
+/// The cycles' judgment refuses a world in which a row other than a missed or refused read names an object the
+/// world does not list, as the whole-history judgment does: no key group's window holds such a row. The world
+/// lists object 1. The history publishes object 200 and the seeded cut captures it ahead of the activation; the
+/// one tenure restores and serves object 1, and no drop row follows. [`preserved`] fails the whole history, whose
+/// retained set holds the entry of object 200 that the tenure never restored, and passes the one group's window
+/// with its one member served. The refusal names the publication and the capture.
+#[test]
+fn a_cycle_judgment_of_a_world_whose_cut_captured_an_unlisted_object_is_refused() {
+    use crate::net::takeover_history_tests::{
+        Answer, CUT, account, content, first, refusal, violated,
+    };
+    let mut world = World::new(1, false);
+    let (n, label) = (200, first(200));
+    let tenure = None;
+    world.events.push(Event::Publish { n, label, tenure });
+    let (row, payload) = world.units(1);
+    world.events.push(Event::Captured {
+        n,
+        label,
+        units: (row + 64, payload + 64),
+        cut: CUT,
+    });
+    let tenure = Tenure { g: 3, a: 10 };
+    let activation = world.events.len();
+    let cut = Some(CUT);
+    world.events.push(Event::Activate { tenure, cut });
+    world.events.push(Event::Restore {
+        n: 1,
+        label: first(1),
+        tenure,
+        cut: CUT,
+    });
+    world.events.push(Event::Read {
+        n: 1,
+        tenure,
+        high_water: Some(tenure),
+        accepted: true,
+        answer: Answer::Hit(first(1), content(1, first(1))),
+    });
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    let whole = violated(preserved(&world.history(None)));
+    assert_eq!(whole, (Obligation::Restart, lost));
+    let window = activation..world.events.len();
+    let listed = account(preserved(&windowed(&world, &[1], &window)));
+    assert_eq!((listed.members, listed.served), (1, 1));
+    let refused = refusal(|| {
+        let _ = judged(&world);
+    });
+    assert_eq!(
+        refused,
+        "the history names objects the world does not list, which no key group holds: a publication of object \
+         200, a capture of object 200"
+    );
+}
+
+/// The cycles' judgment reads its key groups from [`World::key_groups`], so it judges a world that lists no
+/// object in the one group of no key. The world's seeded cut is recorded and captured nothing, and one tenure
+/// activates it. The tenure's window is judged and returns the activation's account, of no member; a judgment
+/// over no group would return no account, which a run reads as an activation that named no cut.
+#[test]
+fn a_cycle_judgment_of_a_world_of_no_object_judges_one_key_group_of_no_key() {
+    let mut world = World::new(1, false);
+    world.objects.clear();
+    world.events.retain(|event| event.object().is_none());
+    let tenure = Tenure { g: 3, a: 10 };
+    let cut = Some(crate::net::takeover_history_tests::CUT);
+    world.events.push(Event::Activate { tenure, cut });
+    let judgment = judged(&world);
+    let accounts = judgment.accounts.iter();
+    let accounts: Vec<(Tenure, u32)> = accounts.map(|a| (a.tenure, a.members)).collect();
+    assert_eq!(accounts, [(tenure, 0)]);
+    let failed = (judgment.other, judgment.retained, judgment.uncaptured);
+    assert_eq!(failed, (None, None, None));
+    assert!(!judgment.inconclusive && !judgment.unjudged);
+}
