@@ -176,6 +176,11 @@ pub(super) mod tap;
 mod tests;
 mod writer;
 
+/// The bound of one line that a case hands an output: two seconds, a working value until the measurement
+/// adopts another. An output that neither takes a line nor refuses it within the bound counts as one that
+/// refused.
+pub(super) const LINE_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The other keys' form's writer.
 #[test]
 #[ignore = "needs a cell: root, a bound Multi-Attach io2 volume shared with the issuer's host, a region no other use touches, and KESTRIKE_MAPPINGS and the KESTRIKE_FENCE_* variables of the module documentation"]

@@ -141,10 +141,6 @@ const TICK: TickConfig = TickConfig {
     validate_bytes: 1 << 20,
 };
 pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
-/// The bound of one line of a fence premise's side and of a stop's diagnostics: two seconds, a working value
-/// until the measurement adopts another.
-#[cfg(test)]
-const LINE: Duration = Duration::from_secs(2);
 
 #[cfg(test)]
 thread_local! {
@@ -154,7 +150,8 @@ thread_local! {
 }
 
 /// Writes one diagnostic of a stop to standard error through the soak's bounded line writer. Standard error
-/// takes the line within [`LINE`], or the line is dropped, whether standard error refused it or took nothing
+/// takes the line within [`fence_premise::LINE_BOUND`], the bound of a side's line, or the line is dropped,
+/// whether standard error refused it or took nothing
 /// within the bound: between the dispatch of a stop's commands and its proof an unwind would end the process,
 /// and a write with no bound would hold it, with the commands outstanding. Behind the first line that
 /// standard error did not take, the calling thread writes no further diagnostic, so a standard error that
@@ -165,7 +162,8 @@ thread_local! {
 fn diagnose(line: std::fmt::Arguments<'_>) {
     use std::os::fd::AsFd;
     if !UNTAKEN.get() {
-        let taken = crate::soak::complain_within(std::io::stderr().as_fd(), line, LINE);
+        let within = fence_premise::LINE_BOUND;
+        let taken = crate::soak::complain_within(std::io::stderr().as_fd(), line, within);
         UNTAKEN.set(taken.is_err());
     }
 }

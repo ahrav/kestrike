@@ -48,8 +48,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::super::LINE;
 use super::super::cell::tools::hex;
+use super::LINE_BOUND;
 use super::reading::{Trial, Word};
 use super::scan::{Images, Scans};
 use super::stamp::Form;
@@ -129,7 +129,7 @@ struct Ahead<'a> {
 
 /// The output of a side on the bound volume: a duplicate of this process's descriptor 1, which the side's record
 /// holds and writes a line at a time. Each line goes to the descriptor through the soak's bounded line writer,
-/// within [`LINE`]: a write returns the kernel's error, and a descriptor that neither takes a line nor refuses
+/// within [`LINE_BOUND`]: a write returns the kernel's error, and a descriptor that neither takes a line nor refuses
 /// it within the bound returns a timeout, so each is a refusal the record latches. A write with no bound to a
 /// descriptor whose reader stopped reading would hold the thread that owns the controller from its stop.
 /// Standard output's own handle returns success for a descriptor that is not open for writing, and a line said
@@ -141,7 +141,7 @@ impl Write for Output {
     fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
         let text = String::from_utf8_lossy(line);
         let text = text.strip_suffix('\n').unwrap_or(&text);
-        crate::soak::complain_within(self.0.as_fd(), text, LINE)?;
+        crate::soak::complain_within(self.0.as_fd(), text, LINE_BOUND)?;
         Ok(line.len())
     }
 
