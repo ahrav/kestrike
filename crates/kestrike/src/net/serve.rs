@@ -10,7 +10,7 @@
 //! - A DATA fragment's body crc is the crc32c of exactly the payload bytes it carries, derived at staging from the verified checksums of the record windows its chunks span and the bytes of the partial windows at its ends ([`Chunk::crc`]); the chunk's checksums stay in the core's table for the chunk's row while the chunk is retained.
 //! - A chunk stays retained until the receipt base passes its last fragment, or its request ends, and every device reference to its buffer returned; [`ServeCore::reap`] drops such chunks, visiting only requests whose holding bit is set, with no further ACK. A request holds at most [`BUFFERS_PER_READ`] distinct backing buffers, plus one for each read command beyond the first the core lets a request hold outstanding or granted, across retained chunks, chunks a device still reads, and its outstanding or granted read commands; the next command is granted only within that bound, wherever the client's cumulative grant stands, so a read keeps its buffers full while its client drains them, and each released chunk frees the buffer of one more command.
 //! - A fragment's first send needs the client's cumulative grant to exceed its index; a retransmission needs no grant. Every datagram takes one pacing token from its peer and its wire bytes from the core's egress [`Shaper`] at staging, whose rate the caller's [`control`](ServeCore::control) steps settle just below the share of the host's bandwidth allowance whose bursts the allowance queues; a frame stages only when both admit it. The request the shaper refused keeps its turn, and the next data round visits it once the bucket holds its frame's bytes. A data round that stages nothing because the shaper refused it after its poll's replies runs before the replies of every following poll until a data round stages a frame or ends with no request waiting, and over those polls replies spend only the bytes above the refused frame's need, so the frame's credit accumulates however small the refill between polls and however many replies arrive; then the next poll's replies spend first again.
-//! - Each poll stages one batch, and the caller reports its sent prefix. A data round visits the ready requests in table-slot order from its cursor and sends up to [`DATA_BURST`] frames of each visited request before it moves on. Visits throttled by the shaper or partly covered by the sent prefix keep their sent-frame count across polls, so the per-visit limit holds across polls. A visit the pacer stops before it stages a frame leaves the cursor where the visit found it. Unsent frames regain their pre-staging state, pacing tokens and shaper bytes. Reply and data rounds resume at their earliest unsent frames, and a round the shaper throttles resumes at the throttled source. A COMPLETE in the sent prefix ends its request.
+//! - Each poll stages one batch, and the caller reports its sent prefix. A data round visits the ready requests in table-slot order from its cursor and sends up to [`DATA_BURST`] frames of each visited request before it moves on. A ready request with at most [`DATA_BURST`] frames left to send, all of which one visit can stage, is visited ahead of a longer request the cursor stands at, and a visit ahead leaves the cursor where it stands. At most [`AHEAD_RUN`] visits that stage a frame run ahead between two that stage one in the cursor's order, so the request at the cursor waits for at most that many visits ahead of it. Visits throttled by the shaper or partly covered by the sent prefix keep their sent-frame count across polls, so the per-visit limit holds across polls. A visit the pacer stops before it stages a frame leaves the cursor where the visit found it. Unsent frames regain their pre-staging state, pacing tokens and shaper bytes. Reply and data rounds resume at their earliest unsent frames, and a round the shaper throttles resumes at the throttled source. A COMPLETE in the sent prefix ends its request.
 //! - An ACK that names another manifest, lowers the base or the grant, acknowledges an unsent fragment, or grants more than the window above its base changes nothing.
 //! - An ACK's receipt mask names the fragments the client holds above its base; the fragments below the highest held one that the mask leaves out are holes, and the core queues them for resending ahead of new fragments, at most once per guard interval per request, so one lost fragment costs about a round trip instead of a retry interval; the guard is [`HOLE_GUARD_US`] before a request's first round and before the first round after its receipt base advances, and doubles with each further round while the base stands, up to [`HOLE_GUARD_DOUBLINGS`] times, so a request whose holes lie on a flow that delivers nothing resends into that flow at lengthening intervals; a hole round never names an unsent fragment, and a mask that does is stale. Retries restart from the receipt base after a wait without progress that starts at `retry_us` and doubles with each retry since the request's last progress, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, at most `attempts` times, and clear the queued holes; the deadline and attempt exhaustion end the request with one ERROR. A duplicate GET with the same fingerprint and session tightens the deadline and requeues the unacknowledged work of the live request and its one read, or replays the cached terminal; a duplicate from the same session with another fingerprint is refused `ConflictingRequest`, and one from another session is refused `SessionMismatch` while the request is live and dropped with no reply once it ended.
 //! - A logical end stops every send except a queued ERROR at once and drops every retained chunk no device reads. The request keeps its table slot and peer share, draining, until three conditions hold together: its ERROR, if any, was sent or cleared by a matching CANCEL or the session's retirement; every device reference to its chunks returned; and the caller's drain predicate proves its read drained.
@@ -49,6 +49,12 @@ pub const HOLE_GUARD_DOUBLINGS: u8 = 8;
 pub const DATA_BURST: usize = 8;
 
 const _: () = assert!(DATA_BURST <= u8::MAX as usize);
+
+/// The visits that stage a frame a data round makes ahead of the cursor's order between two that stage one in that order. A ready request with at most [`DATA_BURST`] frames left to send, all of which one visit can stage, is visited ahead of a longer one the cursor stands at; after this many such visits the cursor's request takes its turn, so a longer request waits for a bounded count of shorter ones however many arrive.
+pub const AHEAD_RUN: u8 = 7;
+
+/// Ready requests one visit's choice reads from the cursor on, the cursor's own included, so the choice reads a bounded count of records however many requests are ready.
+const AHEAD_SCAN: usize = 32;
 
 /// Timing and limits of the owner's transfers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -429,6 +435,25 @@ impl<C> Serve<C> {
         self.progress_us
             .saturating_add(retry_wait(retry_us, self.attempts))
     }
+
+    /// The frames the request has left to send while the client loses none: its pending ERROR alone; otherwise START and COMPLETE while due, each queued hole, and every fragment from the retransmission round's position, or from the first sends' when no round is under way, to the manifest's end. An ended request and one whose manifest is not bound have none.
+    fn left(&self) -> u32 {
+        if self.error_due.is_some() {
+            return 1;
+        }
+        let Some(manifest) = self.manifest.filter(|_| !self.ended) else {
+            return 0;
+        };
+        let from = if self.resend < self.next {
+            self.resend.max(self.base)
+        } else {
+            self.next
+        };
+        u32::from(self.start_due)
+            + u32::from(self.complete_due)
+            + self.holes.count_ones()
+            + manifest.count().saturating_sub(from)
+    }
 }
 
 /// Counters over the core's life.
@@ -496,6 +521,17 @@ struct Staged {
     bytes: u64,
     /// The visit's frames ahead of this one: those the visit sent in earlier polls plus those staged before it in this poll. Replies use zero.
     burst: u8,
+    /// How the frame's visit stood in its round's order. Replies use the default and settling reads none of it for them.
+    turn: Turn,
+}
+
+/// How a data-round visit stood in its round's order when it began.
+#[derive(Debug, Clone, Copy, Default)]
+struct Turn {
+    /// The visit ran ahead of the cursor's order, so settling one of its frames unsent leaves the cursor where it stands.
+    ahead: bool,
+    /// The core's count of visits ahead that settling this frame unsent restores: the count before the visit for the visit's first frame, and the count with the visit for a later one.
+    run: u8,
 }
 
 /// Where a staged frame came from and what its staging changed: a reply left its peer's ring, a START, COMPLETE or ERROR cleared its request's due flag, and a DATA fragment advanced its request's send position.
@@ -532,7 +568,7 @@ pub struct ServeCore {
     pacers: Box<[Pacer]>,
     /// The core's request-frame egress, shaped to the learned allowance share.
     shaper: Shaper,
-    /// The byte cost of the cursor request's frame the shaper refused last. A bucket below it ends the data round at once, and the refused request keeps its turn. Zero admits a visit. `mark`, `unmark` and ending a request clear it, because the request's next frame may change.
+    /// The byte cost of the frame the shaper refused last, the next frame of the visit `open_burst` names. A bucket below it ends the data round at once, and the refused request keeps its turn. Zero admits a visit. `mark`, `unmark` and ending a request clear it, because the request's next frame may change.
     egress_need: u64,
     /// Whether the next poll stages replies before requests; see [`poll`](Self::poll). While requests stage first, replies leave `egress_need` bytes in the bucket for the waiting request.
     replies_first: bool,
@@ -548,10 +584,12 @@ pub struct ServeCore {
     reply_busy: Box<[u64]>,
     /// The first peer the next reply round visits.
     reply_cursor: u16,
-    /// The first request slot the next data round visits.
+    /// The slot the data round's cursor order continues from: a visit in that order goes to the first ready request from here on.
     cursor: u32,
     /// The slot whose visit the next data round continues, and the frames that visit already sent.
     open_burst: Option<(u32, u8)>,
+    /// Visits that staged a frame ahead of the cursor's order since the last visit in that order staged one, at most [`AHEAD_RUN`].
+    ahead: u8,
     /// At most every unended request's due time, so a tick before it returns at once.
     tick_due_us: u64,
     /// One bit per table slot, set for every request that may have a frame to send; a data round visits only set slots and clears a bit whose request has none.
@@ -689,6 +727,7 @@ impl ServeCore {
             reply_cursor: 0,
             cursor: 0,
             open_burst: None,
+            ahead: 0,
             tick_due_us: u64::MAX,
             ready: vec![0; words].into_boxed_slice(),
             ready_count: 0,
@@ -766,6 +805,38 @@ impl ServeCore {
     #[inline]
     fn next_ready(&self, from: u32) -> Option<u32> {
         next_set_wrapping(&self.ready, from)
+    }
+
+    #[inline]
+    fn is_ready(&self, slot: u32) -> bool {
+        let slot = slot as usize;
+        self.ready
+            .get(slot / 64)
+            .is_some_and(|word| word & (1 << (slot % 64)) != 0)
+    }
+
+    /// The request a new visit serves when the cursor's order names `turn`: the first ready request from `turn` on, in slot order, with at most [`DATA_BURST`] frames left to send, while fewer than [`AHEAD_RUN`] visits ran ahead of the cursor's order since the last visit in it; otherwise `turn`. It reads at most [`AHEAD_SCAN`] ready requests' records.
+    fn choose<C, F>(&self, requests: &Requests<C, F>, turn: u32) -> u32 {
+        if self.ahead >= AHEAD_RUN {
+            return turn;
+        }
+        let slots = requests.table().slots();
+        let mut slot = turn;
+        for _ in 0..AHEAD_SCAN {
+            let left = requests
+                .table()
+                .live_id(slot)
+                .and_then(|id| requests.serve(id))
+                .map(Serve::left);
+            if left.is_some_and(|left| left as usize <= DATA_BURST) {
+                return slot;
+            }
+            match self.next_ready(if slot + 1 == slots { 0 } else { slot + 1 }) {
+                Some(next) if next != turn => slot = next,
+                _ => break,
+            }
+        }
+        turn
     }
 
     /// Queues `reply` on its peer's ring and returns whether the ring took it; a full ring, or a peer outside the core, drops it and counts the drop.
@@ -873,6 +944,7 @@ impl ServeCore {
             source: Source::Reply(at as u32),
             bytes,
             burst: 0,
+            turn: Turn::default(),
         });
         Step::Sent
     }
@@ -1874,7 +1946,7 @@ impl ServeCore {
         }
     }
 
-    /// The shaper ends the round before any visit while its bucket holds fewer bytes than it last refused the cursor's request. With no request marked ready, the round stages nothing and preserves the cursor and `open_burst`.
+    /// The shaper ends the round before any visit while its bucket holds fewer bytes than the frame it refused last. With no request marked ready, the round stages nothing and preserves the cursor and `open_burst`.
     /// Returns whether the shaper ended the round before it staged a frame.
     #[inline(always)]
     fn stage_requests<C: Chunk, F>(
@@ -1893,7 +1965,7 @@ impl ServeCore {
         self.visit_ready(requests, now_us, budget)
     }
 
-    /// Each visit stages up to [`DATA_BURST`] frames for a ready request, starting at the cursor. The round ends when `budget` frames are staged, when every ready request has staged its last frame or waits on its peer's pacer for this round, or when the shaper throttles a frame. Throttling saves the visit's staged-frame count in `open_burst` and positions the next poll at the throttled slot. The round's first visit continues `open_burst` if the visit reaches that burst's slot.
+    /// Each visit stages up to [`DATA_BURST`] frames for a ready request: the cursor's own, or the one [`choose`](Self::choose) names ahead of it. The round ends when `budget` frames are staged, when every ready request has staged its last frame or waits on its peer's pacer for this round, or when the shaper throttles a frame. Throttling saves the visit's slot and staged-frame count in `open_burst`, and a throttled visit in the cursor's order also leaves the cursor at its slot. The round's first visit continues `open_burst` while that burst's request is still ready.
     /// Returns whether the shaper ended the round before it staged a frame.
     fn visit_ready<C: Chunk, F>(
         &mut self,
@@ -1908,22 +1980,45 @@ impl ServeCore {
         let slots = requests.table().slots();
         let mut open = self.open_burst.take();
         'round: while self.staged.len() < budget && self.ready_count > 0 {
-            let Some(slot) = self.next_ready(self.cursor) else {
+            let Some(turn) = self.next_ready(self.cursor) else {
                 break;
             };
-            let resumed = match open.take() {
-                Some((at, sent)) if at == slot => sent,
-                _ => 0,
+            let (slot, resumed) = match open.take() {
+                // The visit a round left open continues first, wherever the cursor stands.
+                Some((at, sent)) if self.is_ready(at) => (at, sent),
+                _ => (self.choose(requests, turn), 0),
+            };
+            // A visit ahead of the cursor's order leaves the cursor at the request whose turn it is.
+            let ahead = slot != turn;
+            // The count before this visit, and the count once the visit staged a frame; the poll that began a visit counted it.
+            let before = self.ahead;
+            let counted = if resumed > 0 {
+                before
+            } else if ahead {
+                (before + 1).min(AHEAD_RUN)
+            } else {
+                0
             };
             let found = self.cursor;
-            self.cursor = if slot + 1 == slots { 0 } else { slot + 1 };
+            if !ahead {
+                self.cursor = if slot + 1 == slots { 0 } else { slot + 1 };
+            }
             let mut burst = resumed;
             while usize::from(burst) < DATA_BURST && self.staged.len() < budget {
-                match self.stage_one(requests, slot, burst, now_us) {
-                    Step::Sent => burst += 1,
+                let stood = Turn {
+                    ahead,
+                    run: if burst == 0 { before } else { counted },
+                };
+                match self.stage_one(requests, slot, burst, stood, now_us) {
+                    Step::Sent => {
+                        burst += 1;
+                        self.ahead = counted;
+                    }
                     Step::Throttled => {
                         // Throttling preserves the request's turn and accumulated burst count across polls.
-                        self.cursor = slot;
+                        if !ahead {
+                            self.cursor = slot;
+                        }
                         self.open_burst = Some((slot, burst));
                         throttled = true;
                         break 'round;
@@ -1960,7 +2055,7 @@ impl ServeCore {
     }
 
     /// Ends the requests whose COMPLETE is among the first `taken` staged frames and counts their terminals and hole resends; every later frame goes back to where it was staged from, its pacing token and shaper bytes refunded, so the next poll offers it again.
-    /// Restoring unaccepted frames newest first restores each request's state before its earliest unaccepted frame. This order leaves `reply_cursor` and `cursor` at the earliest unaccepted reply and request sources, where the next poll starts.
+    /// Restoring unaccepted frames newest first restores each request's state before its earliest unaccepted frame. This order leaves `reply_cursor` at the earliest unaccepted reply source, `open_burst` at the earliest unaccepted request frame, whose visit the next poll continues first, `cursor` at the earliest unaccepted frame of a visit in the cursor's order, and `ahead` at the count the earliest unaccepted request frame carries: the count before its visit for the visit's first frame, and the count with its visit for a later one.
     fn settle<C: Chunk, F>(&mut self, requests: &mut Requests<C, F>, taken: usize, now_us: u64) {
         let staged = std::mem::take(&mut self.staged);
         for frame in &staged[..taken] {
@@ -2006,7 +2101,10 @@ impl ServeCore {
                 | Source::Error(id, _)
                 | Source::Data { id, .. } => {
                     let slot = u32::from(id.slot());
-                    self.cursor = slot;
+                    if !frame.turn.ahead {
+                        self.cursor = slot;
+                    }
+                    self.ahead = frame.turn.run;
                     self.open_burst = Some((slot, frame.burst));
                     // The round may have cleared the request's ready bit once it had staged every frame it had; the frame it gets back sets it again.
                     self.mark(id);
@@ -2119,6 +2217,7 @@ impl ServeCore {
         requests: &mut Requests<C, F>,
         slot: u32,
         burst: u8,
+        turn: Turn,
         now_us: u64,
     ) -> Step {
         #[cfg(test)]
@@ -2222,6 +2321,7 @@ impl ServeCore {
             source,
             bytes,
             burst,
+            turn,
         });
         Step::Sent
     }
@@ -2292,6 +2392,7 @@ impl Clone for ServeCore {
             reply_cursor,
             cursor,
             open_burst,
+            ahead,
             tick_due_us,
             ready,
             ready_count,
@@ -2329,6 +2430,7 @@ impl Clone for ServeCore {
             reply_cursor: *reply_cursor,
             cursor: *cursor,
             open_burst: *open_burst,
+            ahead: *ahead,
             tick_due_us: *tick_due_us,
             ready: ready.clone(),
             ready_count: *ready_count,
@@ -2370,6 +2472,7 @@ impl std::fmt::Debug for ServeCore {
             reply_cursor,
             cursor,
             open_burst,
+            ahead,
             tick_due_us,
             ready,
             ready_count,
@@ -2404,6 +2507,7 @@ impl std::fmt::Debug for ServeCore {
             .field("reply_cursor", reply_cursor)
             .field("cursor", cursor)
             .field("open_burst", open_burst)
+            .field("ahead", ahead)
             .field("tick_due_us", tick_due_us)
             .field("ready", ready)
             .field("ready_count", ready_count)
