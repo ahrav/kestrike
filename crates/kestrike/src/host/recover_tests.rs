@@ -2321,8 +2321,10 @@ fn a_role_that_runs_no_sequence_leaves_the_recovery_status_as_it_found_it() {
 /// control, `next` `stop`; one whose coverage fencing refuses behind its acknowledged bump reads the clean twin's,
 /// `next` `restart`. Each row fires once on the entry the report contract carries for its state, built here from
 /// those values, since no production code seals that entry: the request's park publishes its label with no entry,
-/// and a refusal that reruns publishes nothing behind `Starting`. A refusal that stands for one report fewer than
-/// the second row's window raises nothing.
+/// and a refusal that reruns publishes nothing behind `Starting`. The successor of the parked incarnation
+/// carries the label `retire` on its own entry, and once it acquires its tenure it requests nothing, so the first
+/// row stays silent on it. A refusal that stands for one report fewer than the second row's window raises
+/// nothing.
 #[test]
 fn a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_refused_rows() {
     use crate::failover::report::alarm_tests::{controls, fired_on_entries, window_of};
@@ -2379,8 +2381,14 @@ fn a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_ref
     };
     let parked = entry(retire, Phase::Parked, &request);
     assert_eq!(fired_on_entries("retirement-parked-fresh", &[parked]), 1);
-    assert_eq!(fired_on_entries("fresh-refused", &[parked]), 0);
+    let successor = entry(acquired, Phase::Serving, &request);
+    assert_eq!(
+        fired_on_entries("retirement-parked-fresh", &[successor]),
+        0,
+        "a successor that acquired its tenure behind the label"
+    );
     let window = window_of("fresh-refused");
+    assert_eq!(fired_on_entries("fresh-refused", &vec![parked; window]), 0);
     let reruns = vec![entry(stopped, Phase::Starting, &rerun); window];
     assert_eq!(fired_on_entries("fresh-refused", &reruns), 1);
     assert_eq!(

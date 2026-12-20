@@ -18,10 +18,10 @@
 //! evaluates those that meet it as any other record. A held record leaves its series unchanged. A record outside the
 //! row's `where` filter ends the run. The evaluator caps severity at `ticket` for rows with an assumed number. A
 //! counter forms deltas within the reset identity its contract names, as `rise` states. A `flat` row reads a
-//! counter the other way: its run counts the consecutive records of one reset identity that show no rise, and the
-//! first record of an identity is the run's baseline, which counts nothing. The evaluator measures `us`
-//! windows and absence using input timestamps from its receive clock. Absence checks cover previously seen series,
-//! so an external evaluator needs the list of expected writers and zones.
+//! counter of the report contract the other way: its run counts the consecutive records of one reset identity that
+//! show no rise, and the first record of an identity is the run's baseline, which counts nothing. The evaluator
+//! measures `us` windows and absence using input timestamps from its receive clock. Absence checks cover previously
+//! seen series, so an external evaluator needs the list of expected writers and zones.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::LazyLock;
@@ -58,7 +58,7 @@ const ROW_KEYS: [&str; 15] = [
 ];
 const BASES: [&str; 3] = ["assumed", "owner", "derived"];
 /// The conditions a run counts: the row fires when one holds on its window of consecutive records. `flat` holds
-/// on a record of a counter that shows no rise within its reset identity.
+/// on a record of a report counter that shows no rise within its reset identity.
 const RUNS: [&str; 5] = ["in", "positive", "full", "ratio", "flat"];
 /// The zone flags that read false when a tick's source answered only in part. Among records matching a guard filter
 /// on one of them, the evaluator holds those that fail the row's condition; a guard filter on another field holds
@@ -450,6 +450,15 @@ fn validate_row(
         ),
         _ => {}
     }
+    // The `flat` arm keeps a report counter's high-water within one reset identity. A status count restarts
+    // from zero where it falls or its tick does, which that arm does not read.
+    if op == Some("flat") && row["source"] != "report" {
+        refuse(
+            out,
+            id,
+            "flat reads a counter of the report contract".into(),
+        );
+    }
     validate_filters(row, contract, signal, id, out);
     let mut numbers = validate_condition(row, contract, signal, id, out);
     numbers.extend(validate_window(row, op, signal, id, out));
@@ -698,9 +707,7 @@ fn validate_window(
 }
 
 /// Refuses a missing policy other than `breach` or `quiet`, or one its operator does not take: `absent` breaches on
-/// a missing record and takes no filters, and `above` and `delta` read a missing value as quiet. `delta` takes no
-/// `where` filter, and neither `delta` nor `flat` takes a completeness guard: a counter's reading is one record's,
-/// whatever the tick's sources read.
+/// a missing record and takes no filters, and `above` and `delta` read a missing value as quiet.
 fn validate_missing(row: &Value, op: Option<&str>, id: &str, out: &mut Vec<Refusal>) {
     let missing = row["missing"].as_str();
     if !matches!(missing, Some("breach" | "quiet")) {
@@ -725,10 +732,8 @@ fn validate_missing(row: &Value, op: Option<&str>, id: &str, out: &mut Vec<Refus
         refuse(out, id, "delta takes no where filter".into());
     }
     let partial = |filter: &Value| COMPLETENESS.iter().any(|flag| filter["field"] == *flag);
-    if let Some(op @ ("delta" | "flat")) = op
-        && filters(&row["guard"]).iter().any(partial)
-    {
-        refuse(out, id, format!("{op} takes no completeness guard"));
+    if op == Some("delta") && filters(&row["guard"]).iter().any(partial) {
+        refuse(out, id, "delta takes no completeness guard".into());
     }
 }
 
@@ -800,7 +805,7 @@ pub(crate) struct Fired {
 
 /// How the evaluator reads a counter: within one reset identity, as the reference does, or across identities, a
 /// planted defect. The defect computes a `delta` row's rise as the plain difference of successive readings and
-/// counts a `flat` row's record against the last reading whatever its identity.
+/// counts a `flat` row's record against its run's highest reading whatever its identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Deltas {
     ResetAware,
@@ -1046,7 +1051,7 @@ impl<'r> Rule<'r> {
         }
     }
 
-    /// Whether the condition is a run over consecutive records: `in`, `positive`, `full` or `ratio`.
+    /// Whether the condition is a run over consecutive records: `in`, `positive`, `full`, `ratio` or `flat`.
     fn is_run(&self) -> bool {
         RUNS.contains(&self.op)
     }
@@ -1137,27 +1142,25 @@ impl<'r> Rule<'r> {
     /// identity whose reading shows no rise over the run's highest, and the row fires when the run first reaches
     /// its window of reports. The first reading of an identity is the run's baseline and counts nothing, so the
     /// records of a window span that many report periods. A reading above the run's highest ends the run and is
-    /// the baseline of the next one, as the first reading of another identity is. A record whose count or identity
-    /// is unavailable follows `missing`: under `breach` it counts as a record with no rise, and under `quiet` it
-    /// ends the run, so the next reading is a baseline.
+    /// the baseline of the next one, as the first reading of another identity is. A reading below the run's
+    /// highest, which a late report of an earlier boot gives, is a record with no rise and lowers no baseline. A
+    /// record whose count or identity is unavailable follows `missing`: under `breach` it counts as a record with
+    /// no rise, and under `quiet` it ends the run, so the next reading is a baseline.
     fn flat(&self, state: &mut Series, record: &Value, scope: &Value, deltas: Deltas) -> bool {
         let reading = field(record, scope, self.signal).and_then(Value::as_u64);
         let identity = identity(record, scope, self.source, self.signal);
         let (Some(reading), Some(identity)) = (reading, identity) else {
             return self.run(state, self.breach);
         };
-        let joins = |held: &String| *held == identity || deltas == Deltas::ResetBlind;
-        match state.flat.take() {
-            Some((held, highest)) if joins(&held) && reading <= highest => {
-                state.flat = Some((identity, highest));
-                self.run(state, true)
-            }
-            _ => {
-                state.end_run();
-                state.flat = Some((identity, reading));
-                false
-            }
+        let continues = state.flat.as_ref().is_some_and(|(held, highest)| {
+            (*held == identity || deltas == Deltas::ResetBlind) && reading <= *highest
+        });
+        if continues {
+            return self.run(state, true);
         }
+        state.end_run();
+        state.flat = Some((identity, reading));
+        false
     }
 
     /// Drops the rises of a `us` window older than the window at `at_us`, and clears the latch when the rises left
@@ -1296,7 +1299,7 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
             }
             let state = series.entry(key.clone()).or_default();
             let starts = match rule.op {
-                "delta" | "flat" if partial => continue,
+                "delta" if partial => continue,
                 "delta" => rule.delta(state, record, scope, at_us, deltas),
                 "flat" => rule.flat(state, record, scope, deltas),
                 "above" => {
@@ -1352,11 +1355,43 @@ pub(crate) fn row(catalog: &Value, id: &str) -> Value {
     rows.iter().find(|row| row["id"] == id).unwrap().clone()
 }
 
+/// The consecutive records on which a row with a window of reports first fires: its window, and one more under
+/// `flat`, whose first record is a baseline.
+pub(crate) fn records_to_fire(row: &Value) -> Option<u64> {
+    let baseline = u64::from(row["condition"]["op"] == "flat");
+    (row["window"]["reports"].as_u64()).map(|window| window + baseline)
+}
+
 /// The firings of `row` over the sealed `steps`, every record of which the readers accept.
 fn fired(row: &Value, steps: &[controls::Step]) -> Vec<Fired> {
     let (inputs, refused) = controls::sealed(steps);
     assert_eq!(refused, [], "{}: every record is accepted", row["id"]);
     evaluate(row, &inputs, Deltas::ResetAware)
+}
+
+/// The receive time of each firing of `row` over the sealed `steps`, and of each sealed record, every one of
+/// which the readers accept.
+fn firings(row: &Value, steps: &[controls::Step]) -> (Vec<u64>, Vec<u64>) {
+    let (inputs, refused) = controls::sealed(steps);
+    assert_eq!(refused, [], "{}: every record is accepted", row["id"]);
+    let on = evaluate(row, &inputs, Deltas::ResetAware);
+    let on = on.iter().map(|fired| fired.at_us).collect();
+    (on, inputs.iter().map(at).collect())
+}
+
+/// Each report row of `catalog` that fires over `steps`, with its count of firings, in catalog order.
+fn report_rows_fired(catalog: &Value, steps: &[controls::Step]) -> Vec<(String, usize)> {
+    let rows = catalog["rows"].as_array().unwrap();
+    (rows.iter())
+        .filter(|row| row["source"] == "report")
+        .map(|row| {
+            (
+                row["id"].as_str().unwrap().to_owned(),
+                fired(row, steps).len(),
+            )
+        })
+        .filter(|(_, count)| *count > 0)
+        .collect()
 }
 
 /// Each shipped report row that fires over `entry` sealed by host 1 in one report more than the longest report
@@ -1378,17 +1413,7 @@ fn report_rows_firing(
             entries: vec![entry],
         })
         .collect();
-    let mut firing = Vec::new();
-    for row in rows {
-        if row["source"] != "report" {
-            continue;
-        }
-        let fired = fired(row, &steps);
-        if !fired.is_empty() {
-            firing.push((row["id"].as_str().unwrap().to_owned(), fired.len()));
-        }
-    }
-    (firing, steps)
+    (report_rows_fired(&catalog, &steps), steps)
 }
 
 /// The held restart's diagnostic entry, at the tenure `(g, 2E)` of the record its restart read and with every count
@@ -1758,7 +1783,7 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
     ),
     ("report", "entries.recovery.store", &[]),
     ("report", "entries.recovery.outcome", &["completed"]),
-    ("report", "entries.recovery.next", &["flip", "restart"]),
+    ("report", "entries.recovery.next", &["restart"]),
     ("report", "entries.load_refusal", &[]),
     ("report", "entries.load_cause", &["saved", "limit"]),
     ("report", "entries.retention.first_damage", &[]),
@@ -1914,6 +1939,11 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
             "restart".into(),
         ),
         ("retirement-parked-fresh", "entries.flip", true.into()),
+        (
+            "retirement-parked-fresh",
+            "entries.recovery.next",
+            Value::Null,
+        ),
         ("fresh-refused", "entries.recovery.kind", "restart".into()),
         ("fresh-refused", "entries.recovery.next", "restart".into()),
         ("owner-stalled", "entries.role", "standby".into()),
@@ -2028,12 +2058,12 @@ fn each_alarm_fires_on_its_control_and_stays_silent_on_its_clean_twin() {
             "{id} stays silent on its clean twin"
         );
         let run = RUNS.contains(&row["condition"]["op"].as_str().unwrap_or_default());
-        if let Some(n) = row["window"]["reports"].as_u64().filter(|&n| run && n >= 2) {
+        if let Some(n) = records_to_fire(row).filter(|&n| run && n >= 2) {
             let short = &inputs[..n as usize - 1];
             assert_eq!(
                 evaluate(row, short, Deltas::ResetAware),
                 [],
-                "{id}: a run one short of its window"
+                "{id}: a run one record short of its firing"
             );
         }
         if row["condition"]["op"] == "ratio" {
@@ -3808,16 +3838,11 @@ fn an_incomplete_tick_fires_on_a_proven_count_and_holds_the_rest() {
         part.flags.store = store;
         controls::Step::Status(vec![part])
     };
-    let times = |row: &Value, steps: &[controls::Step]| {
-        let (inputs, _) = controls::sealed(steps);
-        let on: Vec<u64> = fired(row, steps).iter().map(|f| f.at_us).collect();
-        (on, inputs.iter().map(at).collect::<Vec<u64>>())
-    };
-    let (on, at) = times(&held, &[status(1, true), status(1, false), status(1, true)]);
+    let (on, at) = firings(&held, &[status(1, true), status(1, false), status(1, true)]);
     assert_eq!(on, [at[0]]);
-    let (on, at) = times(&held, &[status(0, true), status(1, false), status(0, true)]);
+    let (on, at) = firings(&held, &[status(0, true), status(1, false), status(0, true)]);
     assert_eq!(on, [at[1]]);
-    let (on, at) = times(
+    let (on, at) = firings(
         &held,
         &[status(1, false), status(1, false), status(1, false)],
     );

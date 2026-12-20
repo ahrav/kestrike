@@ -1120,9 +1120,9 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         }),
         ("retirement_parked_fresh", |row, f| {
             // Both histories read the label of a request to retire on a parked entry of a fresh acquisition. The
-            // control's acquisition refused, so it served nothing and its entry holds no serving state and no flag.
-            // The clean twin's acquired its tenure, and its serving authority requested the flip, which
-            // `retirement-requested` reads.
+            // control's acquisition refused with a request for the flip, so it served nothing and its entry holds no
+            // serving state and no flag. The clean twin's acquired its tenure, and its serving authority requested
+            // the flip, which `retirement-requested` reads.
             entries(span(row), |_, e| {
                 e.recovery = retirement_parked_fresh().pick(f);
                 (e.phase, e.ended) = (Some(Phase::Parked), Some(Ended::Retire));
@@ -1144,11 +1144,11 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("owner_stalled", |row, f| {
             // A baseline report and the row's window of reports behind it. The control's count never rises; the
             // clean twin's rises on the report that would fill the window.
-            let window = row["window"]["reports"].as_u64().unwrap();
+            let records = super::records_to_fire(row).unwrap();
             let counts = owner_stalled().pick(f);
-            entries(window + 1, |at, e| {
+            entries(records, |at, e| {
                 e.phase = Some(Phase::Serving);
-                e.served = Some(counts[usize::from(at == window)]);
+                e.served = Some(counts[usize::from(at + 1 == records)]);
             })
         }),
         ("owner_ended_fault", |row, f| {

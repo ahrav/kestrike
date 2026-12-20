@@ -805,6 +805,7 @@
             "failover::report::alarm_tests::emitters::the_store_client_alarm_gives_the_watermark_rows",
             "failover::report::alarm_tests::flat::a_change_of_tenure_starts_a_new_series",
             "failover::report::alarm_tests::flat::a_flat_count_fires_at_its_window_and_not_one_report_before",
+            "failover::report::alarm_tests::flat::a_reading_below_the_run_s_highest_is_no_rise_and_lowers_no_baseline",
             "failover::report::alarm_tests::flat::a_record_outside_the_filter_ends_the_run",
             "failover::report::alarm_tests::flat::a_rise_inside_the_window_ends_the_run",
             "failover::report::alarm_tests::flat::an_unavailable_count_follows_the_missing_policy",
