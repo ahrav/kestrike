@@ -3988,20 +3988,20 @@ fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_secon
 #[test]
 fn a_reset_over_a_store_with_no_shard_record_refuses_a_plan_that_removes_a_first_page_the_create_refuses()
  {
-    let rejected = ("soak store: Refused(Rejected)", false);
+    let unsent = ("soak store: Refused(Unsent)", false);
     let page = "its first coverage page \"page-1-0\"";
     let malformed = |state: &Path, store: &Path| {
         fs::write(state.join("authority"), b"a local record").unwrap();
         plant_first_page(store, &[0xff; 64], 0o600);
         store.join("page-1-0")
     };
-    plan_refused("reset-plan-malformed", malformed, page, rejected);
+    plan_refused("reset-plan-malformed", malformed, page, unsent);
     let closed = |state: &Path, store: &Path| {
         fs::write(state.join("authority"), b"a local record").unwrap();
         plant_first_page(store, &empty_first_page(), 0o400);
         store.join("page-1-0")
     };
-    plan_refused("reset-plan-mode", closed, page, rejected);
+    plan_refused("reset-plan-mode", closed, page, unsent);
 }
 
 /// The control: a complete empty first page of the owner's mode 0600 beside an unmarked watermark and no
