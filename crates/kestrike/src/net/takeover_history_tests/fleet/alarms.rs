@@ -346,13 +346,8 @@ const ZONE_LOST: &[&str] = &[
 /// `failover::zone_loop::plan`), and s2 has no live owner until H4 returns and H5 takes it over (`shard-silent`).
 ///
 /// A restart whose bump's reply is unknown holds, and its host's reports carry the held entry with that store outcome
-/// (`unknown-recovery-write`). A lost volume reads lost on the zone's status (`volume-lost`), and its owner's
-/// restart over the lost device holds at a device check, which the held entry carries (`hold-device`); the flip to the
-/// replacement waits for the lost volume's detach to settle, and the shard has no live owner for longer than six
-/// statuses (`shard-silent`); a loss while
-/// another volume of the zone reads impaired holds the replacement until the operator releases it
-/// (`replacement-held`), with the shard blocked meanwhile and without a live owner (`shard-blocked`,
-/// `shard-silent`). A report that reaches the zone loop with its tag altered counts as a refused tag on the zone's
+/// (`unknown-recovery-write`).
+/// A report that reaches the zone loop with its tag altered counts as a refused tag on the zone's
 /// status (`report-forged`). A volume listed attached to an instance no host runs makes its owner read its listing
 /// foreign (`enumeration-foreign`) and withdraw with a flip request, and the shard blocked on it.
 ///
@@ -414,21 +409,27 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         ImpairedBrief => &["shard-blocked"],
         Stall | SharedStall => &["hold-device", "shard-silent"],
         LostAlone => &["hold-device", "shard-silent", "volume-lost"],
-        Correlated => &[
+        Correlated | CorrelatedLate => &[
             "hold-device",
             "replacement-held",
             "shard-blocked",
             "shard-silent",
             "volume-lost",
         ],
-        CorrelatedLate => &[
-            "hold-device",
-            "replacement-held",
-            "shard-blocked",
-            "volume-lost",
-        ],
         Replace(cell) if cell.boundary == Boundary::Flip && cell.ending != Ending::Lost => {
             &["hold-device", "volume-lost", "volume-unnamed"]
+        }
+        Replace(cell)
+            if cell.ending != Ending::Lost
+                && matches!(
+                    cell.boundary,
+                    Boundary::Replacement
+                        | Boundary::CreateCreated
+                        | Boundary::RecordAttach
+                        | Boundary::AddSpare
+                ) =>
+        {
+            &["hold-device", "volume-lost"]
         }
         Replace(_) => &["hold-device", "shard-silent", "volume-lost"],
         Wave { .. } | WaveCase(WaveCase::Apart | WaveCase::Unenrolled | WaveCase::Retried) => {

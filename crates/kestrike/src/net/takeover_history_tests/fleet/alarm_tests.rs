@@ -7,7 +7,7 @@ use super::super::cycles::Verdict;
 use super::alarms::{self, AlarmLog, Expected, Source};
 use super::hosts::{self, Scenario};
 use super::*;
-use crate::failover::report::alarm_tests::catalog;
+use crate::failover::report::alarm_tests::{Input, catalog};
 use std::collections::BTreeSet;
 
 /// The shipped catalog with row `id` removed.
@@ -812,6 +812,166 @@ fn the_correlated_loss_fires_replacement_held_and_its_control_fails_it() {
         listed,
         "missing [\"replacement-held\", \"volume-lost\"] extra []"
     );
+}
+
+#[test]
+fn the_late_correlated_loss_fires_shard_silent_and_its_control_fails_it() {
+    let rule = "the fired alarm rows differ from the scenario's expected set";
+    assert_eq!(alarms::ALARM_SET, rule);
+    let config = Config::correlated_late(1);
+    fires_its_set_with(config, "shard-silent");
+    let report = run_shared(&config).expect("a run that ends");
+    let shipped = catalog();
+    let narrower = Expected::Rows(&[
+        "hold-device",
+        "replacement-held",
+        "shard-blocked",
+        "volume-lost",
+    ]);
+    let judged = alarms::judged(&report.alarm_log, &shipped, narrower, true);
+    let at = "missing [] extra [\"shard-silent\"]".to_owned();
+    assert_eq!(judged, Verdict::Fail(rule, at));
+    let (inputs, refused) = alarms::inputs(&report.alarm_log);
+    assert_eq!(refused, 0, "a reader refused a sealed record");
+    let s3 = report.shards[hosts::FAULTED].placement.shard.get();
+    let statuses = statuses_behind_warm_up(&inputs, s3);
+    let run = silent_run(&statuses);
+    assert!(
+        run.start > 0 && statuses[run.start - 1].row_class == Some("cold"),
+        "the run follows a cold status of s3: {statuses:?}"
+    );
+    assert_eq!(
+        statuses.get(run.end).map(|status| status.row_class),
+        Some(None),
+        "the status behind the run holds no row of s3"
+    );
+    assert!(
+        (statuses[run.clone()].iter()).all(|status| status.silent_shards == 1),
+        "s3 is the one silent shard on each status of the run: {statuses:?}"
+    );
+    let window = silent_window(&shipped);
+    assert!(
+        run.len() >= window,
+        "the run of {} statuses fills the row's window of {window}",
+        run.len()
+    );
+    let fired = alarms::fired(&shipped, &inputs);
+    let fired = fired.iter().filter(|fired| fired.row == "shard-silent");
+    let fired: Vec<u64> = fired.map(|fired| fired.at_us).collect();
+    assert_eq!(
+        fired,
+        [statuses[run.start + window - 1].at_us],
+        "the row fires once, on the status that fills its window"
+    );
+}
+
+#[test]
+fn each_replace_cell_fires_shard_silent_exactly_where_s0_reads_silent_for_the_rows_window() {
+    let rule = "the fired alarm rows differ from the scenario's expected set";
+    assert_eq!(alarms::ALARM_SET, rule);
+    let shipped = catalog();
+    let window = silent_window(&shipped);
+    let (mut short, mut filled) = (0, 0);
+    for cell in super::volumes::ReplaceCell::all() {
+        let name = cell.name();
+        let config = Config::replace(1, cell);
+        let report = run_shared(&config).expect("a run that ends");
+        assert_eq!(
+            report.alarms(),
+            Verdict::Pass,
+            "{name}: {}",
+            report.summary()
+        );
+        let Expected::Rows(stated) = alarms::expected(&config) else {
+            panic!("{name} states its set");
+        };
+        let (inputs, refused) = alarms::inputs(&report.alarm_log);
+        assert_eq!(refused, 0, "{name}: a reader refused a sealed record");
+        let s0 = report.shards[0].placement.shard.get();
+        let run = silent_run(&statuses_behind_warm_up(&inputs, s0));
+        assert_eq!(
+            stated.contains(&"shard-silent"),
+            run.len() >= window,
+            "{name}: {} statuses in a row read s0 silent, of a window of {window}",
+            run.len()
+        );
+        if run.len() >= window {
+            filled += 1;
+        } else if !run.is_empty() {
+            let wider = Expected::Rows(&["hold-device", "shard-silent", "volume-lost"]);
+            let judged = alarms::judged(&report.alarm_log, &shipped, wider, true);
+            let at = "missing [\"shard-silent\"] extra []".to_owned();
+            assert_eq!(judged, Verdict::Fail(rule, at), "{name}");
+            short += 1;
+        }
+    }
+    assert!(
+        short > 0 && filled > 0,
+        "{short} cells read s0 silent short of the window and {filled} for it"
+    );
+}
+
+#[derive(Debug)]
+struct Status<'a> {
+    at_us: u64,
+    row_class: Option<&'a str>,
+    silent_shards: u64,
+}
+
+fn statuses_behind_warm_up(inputs: &[Input], shard: u32) -> Vec<Status<'_>> {
+    let mut statuses = Vec::new();
+    for input in inputs {
+        let Input::Record {
+            at_us,
+            source,
+            view,
+        } = input
+        else {
+            continue;
+        };
+        if *source != "status" {
+            continue;
+        }
+        let zones = view["zones"].as_array().expect("a status's zone parts");
+        let [zone] = zones.as_slice() else {
+            panic!("a one-zone run seals {} parts in a status", zones.len());
+        };
+        let warm_up = zone["flags"]["warm-up"].as_bool();
+        if warm_up.expect("the warm-up flag") {
+            continue;
+        }
+        let rows = zone["rows"].as_array().expect("a part's rows");
+        let row = rows.iter().find(|row| row["shard"] == shard);
+        let silent_shards = zone["classes"]["silent"].as_u64();
+        statuses.push(Status {
+            at_us: *at_us,
+            row_class: row.map(|row| row["class"].as_str().expect("a row's class")),
+            silent_shards: silent_shards.expect("the silent count"),
+        });
+    }
+    statuses
+}
+
+fn silent_run(statuses: &[Status<'_>]) -> std::ops::Range<usize> {
+    let silent = |status: &Status<'_>| status.row_class == Some("silent");
+    let Some(first) = statuses.iter().position(silent) else {
+        return 0..0;
+    };
+    let count = statuses.iter().filter(|status| silent(status)).count();
+    let run = first..first + count;
+    assert!(
+        statuses[run.clone()].iter().all(silent),
+        "the statuses whose row of the shard reads silent behind warm-up form one run: {statuses:?}"
+    );
+    run
+}
+
+fn silent_window(catalog: &serde_json::Value) -> usize {
+    let rows = catalog["rows"].as_array().expect("the catalog's rows");
+    let row = rows.iter().find(|row| row["id"] == "shard-silent");
+    let window = row.and_then(|row| row["window"]["reports"].as_u64());
+    let window = window.expect("the row's window of statuses");
+    usize::try_from(window).expect("a window that fits usize")
 }
 
 /// The forged-report scenario fires its stated set, `report-forged`: H2's first report after the boot reaches the
