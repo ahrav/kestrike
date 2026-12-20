@@ -28,9 +28,9 @@ use super::super::cell::units::{Live, Units, stated_over};
 use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
-    Handed, Interrupted, Lacking, Noted, Reused, STOOD, Signals, Stream, Timing, checking, filled,
-    filling, filling_with, kill_run, kill_words, misses, owing, reported, reusing, ruled, settled,
-    streamed, unreached,
+    Handed, Interrupted, JUDGED, Lacking, Noted, Reused, STOOD, Signals, Stream, Timing, checking,
+    filled, filling, filling_with, kill_run, kill_words, misses, owing, reported, reusing, ruled,
+    settled, streamed, unreached,
 };
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
 use super::owner::{SERVICING, Tenured};
@@ -2160,6 +2160,373 @@ fn a_check_whose_judged_start_is_unknown_publishes_no_report() {
         (stood, published),
         (None, None),
         "no entry under the report's name between the two judgments, and none behind the command"
+    );
+}
+
+/// Whether a holder has the ledger's lock in `dir`: a second descriptor of the ledger's file is refused it.
+fn ledger_locked(dir: &Path) -> bool {
+    let ledger = std::fs::File::open(dir.join(LEDGER)).unwrap();
+    matches!(ledger.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+}
+
+/// What a case reads of one gated check and its one publication.
+#[derive(Debug)]
+struct Way {
+    exit: i32,
+    out: String,
+    /// For each rename that installs the report, whether the ledger's lock is held as that rename begins.
+    locked: Vec<bool>,
+    /// The entry under the report's name at the first call behind each such rename: the report as it becomes
+    /// visible.
+    visible: Vec<Option<String>>,
+    /// The entry under the report's name behind the command.
+    left: Option<String>,
+    /// Whether the ledger's lock is free as the command returns.
+    free: bool,
+}
+
+/// `way` runs `check`, one of the forms in which a case runs the gated check, over the state directory `dir`
+/// and reads what [`Way`] names around the publication of the report of start `ordinal`. A rename installs the
+/// report where the report's staging file stands as the rename begins; `renaming` runs as such a rename
+/// begins, ahead of the read of the ledger's lock.
+fn way(
+    dir: &Path,
+    ordinal: u64,
+    mut renaming: impl FnMut() + 'static,
+    check: impl FnOnce() -> (i32, String),
+) -> Way {
+    use super::super::cell::binding::{RecordStep, SCRIPT, Script};
+    let name = record_name("check", ordinal);
+    let (at, staging) = (dir.join(&name), dir.join(format!("{name}.tmp")));
+    let seen = Rc::new(RefCell::new((Vec::new(), Vec::new())));
+    let (noted, held) = (Rc::clone(&seen), dir.to_owned());
+    let mut renamed = false;
+    let observe = move |step: RecordStep| {
+        if renamed {
+            let entry = std::fs::read(&at).ok();
+            let entry = entry.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+            noted.borrow_mut().1.push(entry);
+        }
+        renamed = step == RecordStep::Rename && staging.exists();
+        if renamed {
+            renaming();
+            noted.borrow_mut().0.push(ledger_locked(&held));
+        }
+    };
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe: Box::new(observe),
+    }));
+    let (exit, out) = check();
+    drop(SCRIPT.take());
+    let (locked, visible) = seen.take();
+    Way {
+        exit,
+        out,
+        locked,
+        visible,
+        left: standing_under(dir, ordinal),
+        free: !ledger_locked(dir),
+    }
+}
+
+/// Where a case's second check stands as the first one's rename begins: with a staging file of its own that
+/// holds no byte yet, or ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Second {
+    Staged,
+    Ended,
+}
+
+/// Two checks of one state directory never publish at one time. The first check holds the ledger's lock from
+/// its standing check's read of the ledger to its one publication. A second check that starts between the
+/// first one's check of its staging file and its rename, on a thread of its own, is refused by its standing
+/// check with exit 2 and no line: it creates no staging file, so the rename installs the file the first check
+/// wrote, and the entry under the report's name holds that check's whole report from the instant it becomes
+/// visible. Behind the first check's end the lock is free, and the same second check runs whole and leaves its
+/// own whole report. With a publication outside the lock the second check would unlink the first one's staging
+/// file and create its own, and the first one's rename would install that file with no byte in it.
+#[test]
+fn a_check_that_starts_inside_another_one_s_publication_is_refused_by_the_ledger_s_lock_and_each_report_under_the_name_is_whole()
+ {
+    use super::super::cell::binding::{RecordStep, SCRIPT, Script};
+    use std::sync::mpsc;
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, (filled, overlapped, behind), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+            let filled = fill(exercise, &given);
+            let (go, gone) = mpsc::channel::<()>();
+            let (tell, told) = mpsc::channel::<Second>();
+            let (resume, resumed) = mpsc::channel::<()>();
+            let overlapped = std::thread::scope(|threads| {
+                let staged = tell.clone();
+                let second = threads.spawn(move || {
+                    // The second check starts at the first one's word. Where it comes to write its own staging
+                    // file it says so and waits there, so that the first one's rename would meet that file.
+                    gone.recv_timeout(SPAN).ok()?;
+                    let mut resumed = Some(resumed);
+                    let observe = move |step: RecordStep| {
+                        if step == RecordStep::Write
+                            && let Some(resumed) = resumed.take()
+                        {
+                            let _ = staged.send(Second::Staged);
+                            let _ = resumed.recv_timeout(SPAN);
+                        }
+                    };
+                    SCRIPT.set(Some(Script {
+                        outcomes: Vec::new(),
+                        reached: Vec::new(),
+                        observe: Box::new(observe),
+                    }));
+                    let checked = check(exercise);
+                    let script = SCRIPT.take().expect("the second check's script");
+                    let created = |(step, _): &(RecordStep, _)| *step == RecordStep::Create;
+                    let staged = script.reached.iter().any(created);
+                    let _ = tell.send(Second::Ended);
+                    Some((checked, staged))
+                });
+                let met = Rc::new(RefCell::new(None));
+                let noted = Rc::clone(&met);
+                // As the first check's rename begins, the second check starts, and the rename waits until that
+                // check stands with a staging file of its own or has ended.
+                let renaming = move || {
+                    go.send(()).unwrap();
+                    *noted.borrow_mut() = told.recv_timeout(SPAN).ok();
+                };
+                let first = way(dir, 1, renaming, || check(exercise));
+                let _ = resume.send(());
+                let second = second.join().unwrap();
+                (first, met.take(), second)
+            });
+            let behind = way(dir, 1, || (), || check(exercise));
+            (filled, overlapped, behind)
+        });
+    assert_eq!(
+        (first.open, &first.stopped, filled),
+        (Opened::Cold, &Stopped::Clean, (0, String::new())),
+        "{first:?}"
+    );
+    let (first, met, second) = overlapped;
+    assert_eq!(
+        met,
+        Some(Second::Ended),
+        "the second check, started as the first one's rename began, ended ahead of that rename and never \
+         stood with a staging file of its own"
+    );
+    assert_eq!(
+        second,
+        Some(((2, String::new()), false)),
+        "the second check is refused under the first one's hold of the ledger: exit 2, no line, and no \
+         staging file created"
+    );
+    for (which, way) in [
+        ("the first check", &first),
+        ("the second, run again", &behind),
+    ] {
+        let result = tagged(&way.out, "RESULT").expect("a RESULT line");
+        assert_eq!(
+            (way.exit, result["ok"].as_bool()),
+            (0, Some(true)),
+            "{which}: {way:?}"
+        );
+        let built = commands::check_report(exercise, 1, &result, 0);
+        assert_eq!(
+            (&way.locked, &way.visible, &way.left, way.free),
+            (&vec![true], &vec![Some(built.clone())], &Some(built), true),
+            "{which} renames its report under the ledger's lock, the entry holds its whole report from the \
+             instant it becomes visible, and the lock is free behind the command"
+        );
+    }
+}
+
+/// The one publication of a check runs under the ledger's lock on every way out that publishes, and the lock
+/// is let go behind it on every way out. For each of the seven ways: as the rename that installs the report
+/// begins, a second descriptor of the ledger is refused its lock; the entry under the report's name holds, at
+/// the first call behind that rename, the whole report that stands there behind the command; as the command
+/// returns the lock is free; and a standing check that follows on the same thread takes the lock at once and
+/// exits as it does with no check ahead of it. The two ways that publish nothing rename no report.
+#[test]
+fn each_way_out_of_a_check_publishes_under_the_ledger_s_lock_and_lets_it_go_behind_the_publication()
+{
+    let given = Given::default();
+    let plain = |exercise: &Exercise, ordinal: u64| {
+        let dir = exercise.base.state.as_path();
+        way(dir, ordinal, || (), || check(exercise))
+    };
+    // Behind a start with no interruption: the pass-through, and a standing exit above 0 behind the owner's end.
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, (filled, passed), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+            let filled = fill(exercise, &given);
+            (filled, (plain(exercise, 1), standing_exit(exercise)))
+        });
+    assert_eq!(
+        (first.open, &first.stopped, filled),
+        (Opened::Cold, &Stopped::Clean, (0, String::new())),
+        "{first:?}"
+    );
+    cycle.ended(1);
+    let ended = (plain(exercise, 1), standing_exit(exercise));
+    // Behind a kill: the four ways that publish a report of the crash's judgment, and the way that cannot tell
+    // the judged start.
+    let killed = Cycle::new();
+    let (exercise, acts) = (&killed.exercise, &killed.acts);
+    let (base, dir) = (killed.base(), killed.dir());
+    let (reuse, later_start) = (record_name("reuse", 2), record_name("start", 3));
+    let [judged, kept, withheld, voided, unknown] = behind_a_kill(&killed, || {
+        let judged = (plain(exercise, 2), standing_exit(exercise));
+        state::publish(dir, &reuse, b"{}\n").unwrap();
+        let reading = || check_reading((exercise, acts), Standing::Other, || ());
+        let kept = way(dir, 2, || (), reading);
+        std::fs::remove_file(dir.join(&reuse)).unwrap();
+        let kept = (kept, standing_exit(exercise));
+        let counted = line(&reuse_record(1, 1));
+        state::publish(dir, &reuse, counted.as_bytes()).unwrap();
+        let withheld = plain(exercise, 2);
+        std::fs::remove_file(dir.join(&reuse)).unwrap();
+        let withheld = (withheld, standing_exit(exercise));
+        let behind = || {
+            check_behind(exercise, || {
+                let start = start_record(base, 3, FIRST_BOOT, (1_000_000, None, None), true);
+                state::publish(dir, &later_start, start.as_bytes()).unwrap();
+            })
+        };
+        let voided = way(dir, 2, || (), behind);
+        std::fs::remove_file(dir.join(&later_start)).unwrap();
+        let voided = (voided, standing_exit(exercise));
+        let session = second_session(dir);
+        let planted = RefCell::new(Vec::new());
+        let behind = || {
+            check_behind(exercise, || {
+                *planted.borrow_mut() = later(exercise, (3, session), false);
+            })
+        };
+        let unknown = way(dir, 2, || (), behind);
+        for name in planted.borrow().iter() {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        let unknown = (unknown, standing_exit(exercise));
+        [judged, kept, withheld, voided, unknown]
+    });
+    // Each way with the exit of its check, whether it publishes a report, and the exit of the standing check
+    // that follows it.
+    let ways = [
+        ("a standing exit above 0", ended, (1, false, 1)),
+        ("the pass-through", passed, (0, true, 0)),
+        ("a cycle the crash's rules judge", judged, (0, true, 0)),
+        (
+            "a standing failure kept ahead of a refusal",
+            kept,
+            (0, true, 0),
+        ),
+        ("a cycle the crash's rules withhold", withheld, (1, true, 0)),
+        (
+            "a cycle refused ahead of the crash's rules",
+            voided,
+            (1, true, 0),
+        ),
+        ("a judged start that is unknown", unknown, (1, false, 0)),
+    ];
+    for (which, (way, followed), (exit, publishes, standing)) in ways {
+        assert_eq!(way.exit, exit, "{which}: {way:?}");
+        let renamed = if publishes { vec![true] } else { Vec::new() };
+        assert_eq!(
+            way.locked, renamed,
+            "{which}: the ledger's lock is held as the rename that installs the report begins: {way:?}"
+        );
+        let whole = if publishes {
+            vec![way.left.clone()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            (&way.visible, publishes && way.left.is_none()),
+            (&whole, false),
+            "{which}: the entry holds the whole report from the instant it becomes visible: {way:?}"
+        );
+        assert!(
+            way.free,
+            "{which}: the ledger's lock is free as the command returns"
+        );
+        assert_eq!(
+            followed, standing,
+            "{which}: a standing check that follows on the same thread takes the ledger's lock at once"
+        );
+    }
+}
+
+/// The crash's rules judge the ledger that the standing check read under the ledger's lock, with the row of
+/// each refill that its owner acknowledged, and read the ledger's file no second time. In the first cycle the
+/// standing check stands behind a cold open, meets a miss of a filled key and refills it, which appends a row;
+/// in the second it stands behind a warm open and sends no refill. In each the ledger that the rules are
+/// handed is, row for row, the ledger that the file holds behind the command.
+#[test]
+fn the_crash_s_rules_judge_the_ledger_the_standing_check_read_with_the_row_of_each_refill_it_acknowledged()
+ {
+    let given = Given::default();
+    // The rows of the file ahead of a check that misses the first filled key, the ledger its rules are handed,
+    // its exit, and the rows of the file behind it.
+    let judging = |exercise: &Exercise, ordinal: u64| {
+        let rows = || {
+            let held = Book::open(&exercise.base.state, &exercise.header()).unwrap();
+            held.expect("the cycle's ledger").0
+        };
+        let before = rows();
+        let (key, _) = filled(&before)[0];
+        let judged = Rc::new(RefCell::new(None));
+        let noted = Rc::clone(&judged);
+        JUDGED.set(Some(Box::new(move |ledger: &Ledger| {
+            *noted.borrow_mut() = Some(ledger.clone());
+        })));
+        let (exit, ..) = check_with(exercise, Some(key), ordinal);
+        (before, judged.take(), exit, rows())
+    };
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, (filled, cold), _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+        (fill(exercise, &given), judging(exercise, 1))
+    });
+    assert_eq!(
+        (first.open, &first.stopped, filled),
+        (Opened::Cold, &Stopped::Clean, (0, String::new())),
+        "{first:?}"
+    );
+    let (before, judged, exit, after) = cold;
+    assert_eq!(exit, 0, "premise: the standing check behind the cold open");
+    assert!(
+        after.lines.len() > before.lines.len() && after.lines.starts_with(&before.lines),
+        "premise: the standing check appended the row of a refill: {after:?}"
+    );
+    assert_eq!(
+        judged,
+        Some(after),
+        "the rules judge the standing check's read with the rows of its own refills"
+    );
+    let killed = Cycle::new();
+    let exercise = &killed.exercise;
+    let (before, judged, exit, after) = behind_a_kill(&killed, || judging(exercise, 2));
+    assert_eq!(
+        (exit, &after),
+        (0, &before),
+        "premise: the standing check behind the warm open sends no refill"
+    );
+    assert_eq!(
+        judged,
+        Some(after),
+        "the rules judge the standing check's read where it refilled no key"
     );
 }
 
@@ -8357,12 +8724,10 @@ fn a_check_whose_rewrite_of_the_report_fails_behind_its_rename_exits_1_with_no_r
         let standing = RefCell::new(None);
         let checked = check_behind(exercise, || {
             *standing.borrow_mut() = state::read(dir, &name).unwrap();
-            // The script passes the first `DirectorySync` so `EIO` targets the sync after the report rename.
+            // The judgment makes no directory sync ahead of its publication, so `EIO` targets the sync after the
+            // report rename.
             SCRIPT.set(Some(Script {
-                outcomes: vec![
-                    (RecordStep::DirectorySync, Scripted::Pass),
-                    (RecordStep::DirectorySync, failure),
-                ],
+                outcomes: vec![(RecordStep::DirectorySync, failure)],
                 reached: Vec::new(),
                 observe: Box::new(|_| {}),
             }));
