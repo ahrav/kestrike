@@ -413,7 +413,23 @@ fn a_refused_report_comes_back_whole_and_its_terminal_publishes_under_its_right_
 /// A REFUSED REPORT COMES BACK WHOLE, over two entries whose live keys the polling side transposed: each terminal reported under the other request's key is refused for the buffer it carries and comes back with that buffer, and reported under its own key each ends its own request, both entries retire, and both are lent again with the buffers they were started with.
 #[test]
 fn two_terminals_under_each_other_s_live_keys_come_back_and_each_entry_serves_again() {
-    let lock = lock(2);
+    transposed_terminals_come_back(LIMITS);
+}
+
+/// The same over entries of one byte, the least room a start's table has, with the byte in the body's limit and in the metadata's: two buffers of one byte stand at two places, so each terminal reported under the other request's live key is refused and handed back whole, as at sixteen bytes.
+#[test]
+fn at_one_byte_of_room_two_terminals_under_each_other_s_live_keys_come_back() {
+    for (metadata_cap, body_cap) in [(0, 1), (1, 0)] {
+        transposed_terminals_come_back(Limits {
+            metadata_cap,
+            body_cap,
+        });
+    }
+}
+
+/// Two requests of a table of `limits` driven in one turn, their terminals reported under each other's live keys and then under their own.
+fn transposed_terminals_come_back(limits: Limits) {
+    let lock: Lock = Arc::new(Shared::new(Table::new(2, limits), Monotonic::start()));
     let tickets = [5, 6].map(|marker| get(&lock, marker, FAR_US).unwrap());
     let mut work = Vec::new();
     let (now_us, _) = lock.drain(&mut work);
@@ -836,6 +852,38 @@ impl Timer for Signalled {
     }
 }
 
+/// The polling thread's idle makes no timed wait where its time is not ahead of the clock. At the clock's own reading, which an idle sleep of zero asks for, and at a time behind it, the call returns without parking, over a timer whose wait fails the case. A time ahead of the clock still parks: over a clock that reads zero and a wait that returns at a signal alone, an idle to the clock's reading parks nothing and an idle one microsecond ahead parks until the close signals it.
+#[test]
+fn an_idle_whose_time_is_not_ahead_of_the_clock_returns_without_a_wait() {
+    let lock = Shared::new(Table::new(1, LIMITS), NoPark(Monotonic::start()));
+    lock.idle(lock.now_us());
+    lock.idle(0);
+    let hand = Arc::new(Hand::default());
+    let table = Table::new(1, LIMITS);
+    let lock = Arc::new(Shared::new(table, Signalled(Arc::clone(&hand))));
+    lock.idle(0);
+    let parked = || hand.parked.load(Ordering::SeqCst);
+    assert_eq!(parked(), 0, "a time at the clock's reading parks nothing");
+    let polling = {
+        let lock = Arc::clone(&lock);
+        thread::spawn(move || lock.idle(1))
+    };
+    let began = Instant::now();
+    while parked() == 0 {
+        assert!(began.elapsed() < PROMPT, "a time ahead of the clock parks");
+        thread::yield_now();
+    }
+    lock.close();
+    // The wait returns at a signal alone, so an idle the close did not signal stays parked for good: the join stands behind a bound on the thread's end, and a missed wake fails the case in place of hanging it.
+    let closed = Instant::now();
+    while !polling.is_finished() {
+        assert!(closed.elapsed() < PROMPT, "the close wakes the parked idle");
+        thread::yield_now();
+    }
+    polling.join().expect("the woken idle returned");
+    assert_eq!(parked(), 1);
+}
+
 /// The waiters of one case's ticket, three of them, and what each read once it returned: its request's outcome, or `None` for `Gone`.
 const WAITERS: usize = 3;
 type Parked = (mpsc::Receiver<Option<Outcome>>, Vec<JoinHandle<()>>);
@@ -956,6 +1004,45 @@ fn a_stop_wakes_the_parked_waiters_of_a_request_it_ends() {
     lock.stop();
     let read = woken(parked, "the stop woke the waiters");
     assert_eq!(read, (WAITERS - 1, vec![Outcome::Stopped]));
+}
+
+/// A SIGNAL GOES WHERE A THREAD IS PARKED, the marks' side, over a clock the case moves by hand. With nobody parked the lock marks no polling thread and counts no waiter. Three waiters parked on one ticket are counted three, and behind the take that wakes them the count is zero again. A polling thread parked in its idle is marked, and behind the close that wakes it the mark is down. A wait or an idle that parked unmarked would be signalled by no later call, which the lock's model shows in two controls.
+#[test]
+fn the_lock_counts_its_parked_waiters_and_marks_its_parked_polling_thread_until_each_wakes() {
+    let (lock, hand, ticket) = signalled();
+    assert_eq!(lock.sleepers(ticket.entry), (false, 0), "nobody is parked");
+    let parked = parked_waiters(&lock, &hand, ticket);
+    assert_eq!(lock.sleepers(ticket.entry), (false, WAITERS as u32));
+    hand.now_us.store(DUE_US, Ordering::SeqCst);
+    let expired = done(lock.take(ticket));
+    let read = woken(parked, "the take woke every waiter it counted");
+    assert_eq!(read, (WAITERS, vec![]), "each waiter reads gone");
+    assert_eq!(
+        lock.sleepers(ticket.entry),
+        (false, 0),
+        "each left the count"
+    );
+    lock.release(expired);
+    let began = hand.parked.load(Ordering::SeqCst);
+    let polling = {
+        let lock = Arc::clone(&lock);
+        thread::spawn(move || lock.idle(DUE_US + 1))
+    };
+    let clock = Instant::now();
+    while hand.parked.load(Ordering::SeqCst) == began {
+        assert!(clock.elapsed() < PROMPT, "the idle reaches its wait");
+        thread::yield_now();
+    }
+    assert_eq!(lock.sleepers(ticket.entry), (true, 0), "the idle is marked");
+    lock.close();
+    // The idle's wait returns at a signal alone, so the join stands behind a bound on the thread's end: a close that signalled nothing fails the case in place of hanging it.
+    let closed = Instant::now();
+    while !polling.is_finished() {
+        assert!(closed.elapsed() < PROMPT, "the close wakes the marked idle");
+        thread::yield_now();
+    }
+    polling.join().expect("the woken idle returned");
+    assert_eq!(lock.sleepers(ticket.entry), (false, 0), "the mark is down");
 }
 
 /// How long a probe waits for the table's lock where its case expects the lock held: behind this bound the probe reads the lock as held.

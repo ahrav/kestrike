@@ -1,10 +1,18 @@
 //! The configuration's checks: a value the scripted stages start from passes them, each bound is refused by its field's name ahead of any other step, and a refused row that is let through reaches the engine's own refusal.
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
 
 use super::super::bringup_tests;
+use super::super::burst::Burst;
+use super::super::dataplane::SOURCE_PORTS;
+use super::super::ena::EnaPort;
+use super::super::env::EnvError;
+use super::super::env::init_tests::scripted;
+use super::super::wire::{Station, Wire, WireError};
 use super::config::{
-    Charged, Config, ConfigError, Dataplane, PrincipalKey, RESERVE_UNJUDGED, Valid,
+    Charged, Config, ConfigError, Dataplane, PrincipalKey, RESERVE_UNJUDGED, Slot, Valid,
 };
 use super::lock::{Monotonic, Shared, WAITER_BYTES};
 use crate::net::driver::INVALIDATED_INBOX;
@@ -71,21 +79,39 @@ pub(super) fn config() -> Config {
         key: PrincipalKey::from_bytes([0x5A; 32]),
         key_epoch: 1,
         clients: vec![client()],
+        // The one slot of the one endpoint, declared under the shard every owner of the fixtures announces.
+        slots: vec![Slot {
+            shard: crate::storage::store_tests::shard().get(),
+            endpoints: vec![0],
+        }],
         entries: 4,
         metadata_cap: 64,
         body_cap: 16_384,
         idle_sleep_us: 5_000,
+        // The session policy the driver's build admits for [`client`]: four opening times, and the larger retry interval of its fetch and its upload.
+        backoff_ceiling_us: 4 * open_us(&client()),
+        silence_floor_us: retry_us(&client()),
     }
 }
 
-/// One bound of the configuration: a change that breaks it, and the field its refusal names.
-struct Row {
-    bound: &'static str,
-    field: &'static str,
-    change: fn(&mut Config),
+/// The opening time of `client`, in microseconds: its bootstrap resends and one more, each one retry time apart. The cases' own count of the time a fixture's backoff ceiling stands at or below; the configuration's checks ask the session policy's bound and form no such product.
+pub(super) fn open_us(client: &ClientConfig) -> u64 {
+    (u64::from(client.bootstrap_attempts) + 1) * client.bootstrap_retry_us
 }
 
-const ROWS: &[Row] = &[
+/// The larger retry interval of `client`'s fetch and upload, in microseconds: the cases' own read of the value a fixture's silence floor stands at or below.
+pub(super) fn retry_us(client: &ClientConfig) -> u64 {
+    client.fetch.retry_us.max(client.upload.retry_us)
+}
+
+/// One bound of the configuration: a change that breaks it, and the field its refusal names.
+pub(super) struct Row {
+    pub(super) bound: &'static str,
+    pub(super) field: &'static str,
+    pub(super) change: fn(&mut Config),
+}
+
+pub(super) const ROWS: &[Row] = &[
     Row {
         bound: "a node mask of no node",
         field: "dataplane.nodes",
@@ -100,6 +126,36 @@ const ROWS: &[Row] = &[
         bound: "a teardown deadline of no time",
         field: "dataplane.teardown",
         change: |config| config.dataplane.teardown = std::time::Duration::ZERO,
+    },
+    Row {
+        bound: "a base port whose last source port is past the port numbers",
+        field: "dataplane.port",
+        change: |config| config.dataplane.port = PAST_LAST_PORT,
+    },
+    Row {
+        bound: "a peer's base port whose last source port is past the port numbers",
+        field: "dataplane.peers",
+        change: |config| config.dataplane.peers[0].1 = PAST_LAST_PORT,
+    },
+    Row {
+        bound: "a hugepage directory that is not UTF-8",
+        field: "dataplane.hugepage_dir",
+        change: |config| config.dataplane.hugepage_dir = not_utf8(),
+    },
+    Row {
+        bound: "a hugepage directory with a NUL byte inside",
+        field: "dataplane.hugepage_dir",
+        change: |config| config.dataplane.hugepage_dir = PathBuf::from(NUL_INSIDE),
+    },
+    Row {
+        bound: "a relative hugepage directory",
+        field: "dataplane.hugepage_dir",
+        change: |config| config.dataplane.hugepage_dir = PathBuf::from(RELATIVE),
+    },
+    Row {
+        bound: "a batch whose retained state the burst cannot size",
+        field: "dataplane.batch",
+        change: |config| config.dataplane.batch = usize::MAX,
     },
     Row {
         bound: "no pool",
@@ -124,6 +180,16 @@ const ROWS: &[Row] = &[
         bound: "read-response buffers shorter than one fragment",
         field: "dataplane.pools",
         change: |config| resize(config, PoolKind::ReadResponse, FRAGMENT_LEN / 2),
+    },
+    Row {
+        bound: "receive buffers whose room passes an mbuf's",
+        field: "dataplane.pools",
+        change: |config| resize(config, PoolKind::PacketReceive, 128 << 10),
+    },
+    Row {
+        bound: "header buffers whose room passes an mbuf's",
+        field: "dataplane.pools",
+        change: |config| resize(config, PoolKind::PacketHeader, 128 << 10),
     },
     Row {
         bound: "a relative mappings path",
@@ -207,6 +273,34 @@ const ROWS: &[Row] = &[
         change: |config| config.clients[0].bootstrap_attempts = CONFIRM_REPEATS,
     },
     Row {
+        bound: "a bootstrap retry of no time, so an opening of no length",
+        field: "clients.bootstrap_retry_us",
+        change: |config| config.clients[0].bootstrap_retry_us = 0,
+    },
+    Row {
+        bound: "an opening time past u64",
+        field: "clients.bootstrap_retry_us",
+        change: |config| {
+            config.clients[0].bootstrap_attempts = u32::MAX;
+            config.clients[0].bootstrap_retry_us = u64::MAX;
+        },
+    },
+    Row {
+        bound: "a backoff ceiling one microsecond below the opening time",
+        field: "backoff_ceiling_us",
+        change: |config| config.backoff_ceiling_us = open_us(&config.clients[0]) - 1,
+    },
+    Row {
+        bound: "a silence floor one microsecond below the larger retry interval",
+        field: "silence_floor_us",
+        change: |config| config.silence_floor_us = retry_us(&config.clients[0]) - 1,
+    },
+    Row {
+        bound: "both byte limits at zero, so entries whose buffers hold no byte",
+        field: "body_cap",
+        change: |config| (config.metadata_cap, config.body_cap) = (0, 0),
+    },
+    Row {
         bound: "fewer entries than request slots",
         field: "entries",
         change: |config| config.entries = config.clients[0].caps.slots - 1,
@@ -230,7 +324,7 @@ const ROWS: &[Row] = &[
 ];
 
 /// The bytes of the completion table's buffers under `config`, by the case's own arithmetic.
-fn entry_bytes(config: &Config) -> usize {
+pub(super) fn entry_bytes(config: &Config) -> usize {
     config.entries as usize * (config.metadata_cap as usize + config.body_cap as usize)
 }
 
@@ -244,6 +338,29 @@ pub(super) fn resize(config: &mut Config, kind: PoolKind, buffer_len: u32) {
     pool.expect("a pool of the kind").buffer_len = buffer_len;
 }
 
+/// The first base port whose last source port is no port number: one above the last base port that holds every source port.
+const PAST_LAST_PORT: u16 = u16::MAX - (SOURCE_PORTS - 1) + 1;
+
+/// An absolute hugepage directory with a NUL byte inside, which no C string holds.
+const NUL_INSIDE: &str = "/dev/huge\0pages";
+/// A hugepage directory that names no root.
+const RELATIVE: &str = "dev/hugepages";
+
+/// An absolute hugepage directory whose bytes are no UTF-8.
+fn not_utf8() -> PathBuf {
+    PathBuf::from(OsString::from_vec(b"/dev/huge\xffpages".to_vec()))
+}
+
+/// A station of the wire at `ip` whose source ports start at `port`, as many as the dataplane sends from.
+fn station(ip: [u8; 4], port: u16) -> Station {
+    Station {
+        mac: [2, 0, 0, 0, 0, ip[3]],
+        ip,
+        port,
+        ports: SOURCE_PORTS,
+    }
+}
+
 /// Gives `config`'s client a batch of `batch` datagrams inside a reserve that holds it and a receive pool that holds the reserve.
 fn roomy(config: &mut Config, batch: u32) {
     let receive = |pool: &&mut PoolSpec| pool.kind == PoolKind::PacketReceive;
@@ -253,7 +370,7 @@ fn roomy(config: &mut Config, batch: u32) {
 }
 
 /// The fixed bytes of the completion table's entries under `config`, a record in the table and a waiter in its lock for each, from the sizes the two modules state.
-fn fixed_bytes(config: &Config) -> usize {
+pub(super) fn fixed_bytes(config: &Config) -> usize {
     config.entries as usize * (RECORD_BYTES + WAITER_BYTES)
 }
 
@@ -790,7 +907,35 @@ fn a_debit_whose_sum_overflows_names_entries_though_its_product_can_be_formed() 
     assert_eq!(budget.used(), 0, "a refused debit leaves the use unchanged");
 }
 
-/// The debit is what the allocator is asked: at the fixture's count, with both caps zero and with the fixture's caps, the bytes the table's build and its lock's request on this thread equal the budget's use behind the checks. Between two counts of entries at both caps zero the two builds' requests differ by the fixed bytes of the entries between them, a record and a waiter for each. The one block a runtime and its handles share for each start is no entry's and is not built here.
+/// The two byte limits are refused at zero together and at no other value: both at zero are refused as the entries' room, naming `body_cap`, and one byte in the body's limit alone or in the metadata's alone passes. The refusal stands in its place among the checks: both limits zero with fewer entries than request slots read the room's refusal, which comes first, and both zero with a packet buffer whose room the native code refuses read that buffer's refusal, which comes ahead of the room's.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn both_byte_limits_at_zero_are_refused_together_and_one_byte_in_either_passes() {
+    let limited = |caps: (u32, u32)| {
+        let mut config = config();
+        (config.metadata_cap, config.body_cap) = caps;
+        config
+    };
+    let refused = limited((0, 0)).validate().err();
+    assert_eq!(refused, Some(ConfigError::EntryRoom));
+    assert_eq!(ConfigError::EntryRoom.field(), "body_cap");
+    for caps in [(0, 1), (1, 0)] {
+        let taken = limited(caps).validate();
+        assert!(taken.is_ok(), "limits of {caps:?}: {:?}", taken.err());
+    }
+    let mut few = limited((0, 0));
+    few.entries = few.clients[0].caps.slots - 1;
+    assert_eq!(few.validate().err(), Some(ConfigError::EntryRoom));
+    let mut wide = limited((0, 0));
+    resize(&mut wide, PoolKind::PacketHeader, 128 << 10);
+    let header = ConfigError::PacketRoom(PoolKind::PacketHeader);
+    assert_eq!(wide.validate().err(), Some(header));
+}
+
+/// The debit is what the allocator is asked: at the fixture's count, with one byte of room in the body's limit alone and with the fixture's caps, the bytes the table's build and its lock's request on this thread equal the budget's use behind the checks. Between two counts of entries at one byte of room the two builds' requests differ by what the entries between them take: a record, a waiter and a buffer of that room for each. The one block a runtime and its handles share for each start is no entry's and is not built here.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -798,38 +943,55 @@ fn a_debit_whose_sum_overflows_names_entries_though_its_product_can_be_formed() 
 #[test]
 fn the_debit_is_the_bytes_the_table_s_build_and_its_lock_s_ask_the_allocator_for() {
     let fixture = config();
-    for caps in [(0, 0), (fixture.metadata_cap, fixture.body_cap)] {
+    for caps in [(0, 1), (fixture.metadata_cap, fixture.body_cap)] {
         let mut config = config();
         (config.metadata_cap, config.body_cap) = caps;
         let valid = config.validate().expect("the configuration is valid");
         let (requested, charged) = built_bytes(valid);
         assert_eq!(requested, charged.budget.used(), "caps {caps:?}");
     }
-    let requested = |entries: u32| {
+    let sized = |entries: u32| {
         let mut config = config();
-        (config.entries, config.metadata_cap, config.body_cap) = (entries, 0, 0);
-        built_bytes(config.validate().expect("the configuration is valid")).0
+        (config.entries, config.metadata_cap, config.body_cap) = (entries, 0, 1);
+        config
+    };
+    let requested = |entries: u32| {
+        built_bytes(
+            sized(entries)
+                .validate()
+                .expect("the configuration is valid"),
+        )
+        .0
     };
     let (few, many) = (fixture.entries, 2 * fixture.entries + 1);
+    let grown = (many - few) as usize * (RECORD_BYTES + WAITER_BYTES)
+        + (entry_bytes(&sized(many)) - entry_bytes(&sized(few)));
     assert_eq!(
         requested(many) - requested(few),
-        (many - few) as usize * (RECORD_BYTES + WAITER_BYTES),
-        "the builds' requests grow by one record and one waiter an entry"
+        grown,
+        "the builds' requests grow by one record, one waiter and one buffer an entry"
     );
 }
 
-/// The largest count of entries with both caps zero is refused as the budget's shortage, through the checks at the fixture's stated budget: the entries' fixed bytes can be formed, by the case's own checked arithmetic, so the refusal is no overflow and names `dataplane.engine_bytes` with the bytes needed, the limit and `entries` as the part past it. The budget's use reads zero in the refusal, no table is built, and the refused call asks the allocator for the bytes the fixture's own count asks when it is refused, a figure that no count of entries scales.
+/// The largest count of entries at both limits zero is refused for its room, ahead of the debit: the refusal names `body_cap`, and the refused call asks the allocator for the bytes the fixture's own count asks when it is refused. With one byte of room in the body's limit the largest count is refused as the budget's shortage, through the checks at the fixture's stated budget: the entries' bytes can be formed, by the case's own checked arithmetic, so the refusal is no overflow and names `dataplane.engine_bytes` with the bytes needed, the limit and `entries` as the part past it. The budget's use reads zero in the refusal, no table is built, and the refused call asks the allocator for a figure that no count of entries scales.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn the_largest_count_of_entries_with_no_buffer_is_refused_as_the_budget_s_shortage() {
+fn the_largest_count_of_entries_is_refused_for_its_room_at_no_byte_and_as_the_budget_s_shortage_at_one()
+ {
+    let mut roomless = config();
+    (roomless.entries, roomless.metadata_cap, roomless.body_cap) = (u32::MAX, 0, 0);
+    let (refused, heap_of_no_room) = refusal_and_its_heap(roomless);
+    assert_eq!(refused, ConfigError::EntryRoom);
+    assert_eq!(refused.field(), "body_cap");
     let mut largest = config();
-    (largest.entries, largest.metadata_cap, largest.body_cap) = (u32::MAX, 0, 0);
+    (largest.entries, largest.metadata_cap, largest.body_cap) = (u32::MAX, 0, 1);
     let limit = largest.dataplane.engine_bytes;
-    let needed = (largest.entries as usize).checked_mul(RECORD_BYTES + WAITER_BYTES);
-    let needed = needed.expect("the fixed bytes of the largest count can be formed");
+    let fixed = (largest.entries as usize).checked_mul(RECORD_BYTES + WAITER_BYTES);
+    let needed = fixed.and_then(|fixed| fixed.checked_add(entry_bytes(&largest)));
+    let needed = needed.expect("the bytes of the largest count can be formed");
     assert!(needed > limit, "and they pass the fixture's budget");
     let (refused, heap) = refusal_and_its_heap(largest);
     let exceeded = EngineBudgetExceeded {
@@ -844,16 +1006,20 @@ fn the_largest_count_of_entries_with_no_buffer_is_refused_as_the_budget_s_shorta
     assert_eq!(refused, short_of(exceeded));
     assert_eq!(refused.field(), "dataplane.engine_bytes");
     let mut few = config();
-    (few.metadata_cap, few.body_cap) = (0, 0);
-    few.dataplane.engine_bytes = fixed_bytes(&few) - 1;
+    (few.metadata_cap, few.body_cap) = (0, 1);
+    few.dataplane.engine_bytes = fixed_bytes(&few) + entry_bytes(&few) - 1;
     let (_, heap_of_few) = refusal_and_its_heap(few);
     assert_eq!(
         heap, heap_of_few,
         "a refused call asks the allocator for the same bytes at every count of entries"
     );
+    assert_eq!(
+        heap_of_no_room, heap_of_few,
+        "and the refusal of no room asks for no byte more, ahead of the debit"
+    );
 }
 
-/// The entries' fixed bytes at the bound, with both caps zero: a budget of exactly a record and a waiter for each of the fixture's entries passes with its use at its limit, and one byte less is refused by `dataplane.engine_bytes` with the use unchanged. The refused call asks the allocator for no more than the passing one, whose checks build neither the table nor its lock. Behind an earlier charge the bound is what the budget has left.
+/// The entries' bytes at the bound, with one byte of room in the body's limit alone: a budget of exactly a record, a waiter and that buffer for each of the fixture's entries passes with its use at its limit, and one byte less is refused by `dataplane.engine_bytes` with the use unchanged. The refused call asks the allocator for no more than the passing one, whose checks build neither the table nor its lock. The fixed term alone, at a room of zero, is held on the debit called directly, which judges no room: behind an earlier charge the bound is what the budget has left.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -861,31 +1027,31 @@ fn the_largest_count_of_entries_with_no_buffer_is_refused_as_the_budget_s_shorta
 #[test]
 fn the_entries_fixed_bytes_pass_at_the_budget_and_are_refused_one_byte_short_with_nothing_built() {
     let mut config = config();
-    (config.metadata_cap, config.body_cap) = (0, 0);
-    let fixed = fixed_bytes(&config);
+    (config.metadata_cap, config.body_cap) = (0, 1);
+    let debit = fixed_bytes(&config) + entry_bytes(&config);
     let mut exact = config.clone();
-    exact.dataplane.engine_bytes = fixed;
+    exact.dataplane.engine_bytes = debit;
     let before = crate::instrument::allocated_bytes();
     let valid = exact.validate();
     let heap_of_a_pass = crate::instrument::allocated_bytes() - before;
-    let valid = valid.expect("fixed bytes equal to the budget pass");
+    let valid = valid.expect("a debit equal to the budget passes");
     let (requested, charged) = built_bytes(valid);
     assert_eq!(
         (charged.budget.used(), charged.budget.limit()),
-        (fixed, fixed)
+        (debit, debit)
     );
-    assert_eq!(requested, fixed, "the table and its lock");
+    assert_eq!(requested, debit, "the table and its lock");
     let mut short = config.clone();
-    short.dataplane.engine_bytes = fixed - 1;
+    short.dataplane.engine_bytes = debit - 1;
     let (refused, heap) = refusal_and_its_heap(short);
     let short_of = |exceeded| ConfigError::EngineBytes {
         exceeded,
         part: "entries",
     };
     let exceeded = EngineBudgetExceeded {
-        limit: fixed - 1,
+        limit: debit - 1,
         used: 0,
-        requested: fixed,
+        requested: debit,
     };
     assert_eq!(refused, short_of(exceeded));
     assert_eq!(refused.field(), "dataplane.engine_bytes");
@@ -893,6 +1059,9 @@ fn the_entries_fixed_bytes_pass_at_the_budget_and_are_refused_one_byte_short_wit
         heap, heap_of_a_pass,
         "a refused call allocates what the checks of a passing one do, and nothing of the table or its lock"
     );
+    // The fixed term alone: the debit, called directly, charges a room of zero a record and a waiter an entry.
+    (config.metadata_cap, config.body_cap) = (0, 0);
+    let fixed = fixed_bytes(&config);
     let prior = 4_096;
     let mut budget = EngineBudget::new(prior + fixed);
     budget.charge(prior).expect("the earlier charge fits");
@@ -916,4 +1085,129 @@ fn the_entries_fixed_bytes_pass_at_the_budget_and_are_refused_one_byte_short_wit
         prior,
         "a refused debit leaves the use unchanged"
     );
+}
+
+/// What the wire's own construction says of `config`'s base ports: the stage's refusal, asked directly, over stations at the configuration's local port and at each peer's.
+fn wired(config: &Config) -> Result<(), WireError> {
+    let dataplane = &config.dataplane;
+    let peers: Vec<Station> = (dataplane.peers.iter())
+        .map(|&(ip, port)| station(ip.octets(), port))
+        .collect();
+    let local = station([10, 0, 2, 1], dataplane.port);
+    Wire::new(local, &peers, &mut EngineBudget::unlimited()).map(drop)
+}
+
+/// A base port is judged at load as the wire judges it, by the wire's own predicate: the last base port that holds every source port passes the checks and the wire's construction, for this host, for a peer and for both, and one above it is refused by both, at load by the field of the port that is past the range, the local one first.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_base_port_is_refused_one_above_the_last_with_every_source_port_at_load_and_by_the_wire() {
+    let last = u16::MAX - (SOURCE_PORTS - 1);
+    assert_eq!(last, 65_528, "the last base port with every source port");
+    assert_eq!(PAST_LAST_PORT, last + 1);
+    let fixture = config().dataplane;
+    let (local, peer) = (fixture.port, fixture.peers[0].1);
+    let ported = |local: u16, peer: u16| {
+        let mut config = config();
+        (config.dataplane.port, config.dataplane.peers[0].1) = (local, peer);
+        let wire = wired(&config);
+        (config.validate().map(drop), wire)
+    };
+    for admitted in [(last, peer), (local, last), (last, last)] {
+        let (local, peer) = admitted;
+        assert_eq!(ported(local, peer), (Ok(()), Ok(())), "{admitted:?}");
+    }
+    assert_eq!(
+        ported(last + 1, peer),
+        (Err(ConfigError::Port), Err(WireError::Ports))
+    );
+    assert_eq!(
+        ported(local, last + 1),
+        (Err(ConfigError::PeerPort), Err(WireError::Ports))
+    );
+    assert_eq!(
+        ported(last + 1, last + 1),
+        (Err(ConfigError::Port), Err(WireError::Ports)),
+        "the first failing check decides"
+    );
+    assert_eq!(ConfigError::Port.field(), "dataplane.port");
+    assert_eq!(ConfigError::PeerPort.field(), "dataplane.peers");
+}
+
+/// A hugepage directory is judged at load by its form alone. The fixture's absolute UTF-8 directory passes the checks and the environment's initialization over its scripted steps. A directory whose bytes are no UTF-8, or that holds a NUL byte, is refused by the initialization ahead of its first step and at load by its field, through the one function both call. A relative directory is refused at load, and the same directory named from the root passes. Whether a directory exists and is a hugepage mount is the initialization's to find and no part of this case.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_hugepage_directory_s_form_is_refused_at_load_and_its_encoding_by_the_initialization_too() {
+    let loaded = |dir: &Path| {
+        let mut config = config();
+        config.dataplane.hugepage_dir = dir.to_owned();
+        config.validate().map(drop)
+    };
+    let fixture = config().dataplane.hugepage_dir;
+    assert!(fixture.is_absolute() && fixture.to_str().is_some());
+    assert_eq!(loaded(&fixture), Ok(()));
+    let (started, steps) = scripted(&fixture);
+    assert_eq!(started, Ok(()));
+    assert!(steps > 0, "the initialization ran its steps");
+    for dir in [not_utf8(), PathBuf::from(NUL_INSIDE)] {
+        assert!(dir.is_absolute(), "the encoding alone is refused: {dir:?}");
+        assert_eq!(scripted(&dir), (Err(EnvError::Config), 0), "{dir:?}");
+        let refused = loaded(&dir).expect_err("the encoding is refused at load");
+        assert_eq!(refused, ConfigError::HugepageDir, "{dir:?}");
+        assert_eq!(refused.field(), "dataplane.hugepage_dir");
+    }
+    let relative = Path::new(RELATIVE);
+    assert_eq!(loaded(relative), Err(ConfigError::HugepageDir));
+    assert_eq!(
+        loaded(&Path::new("/").join(relative)),
+        Ok(()),
+        "the same directory from the root passes"
+    );
+}
+
+/// The dataplane's batch is refused at load only where the burst cannot form its retained state, by the burst's own charge over the count of read-response buffers its payload descriptors reference, the peers and the batch. The largest batch that charge sizes passes the checks and the next is refused naming `dataplane.batch`. No width is judged: a batch of zero and batches at and above the port's call width pass the load, and stay the burst's and the native validator's to refuse.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_batch_is_refused_at_load_only_where_the_burst_cannot_size_its_retained_state() {
+    let fixture = config().dataplane;
+    let sources = |pool: &&PoolSpec| pool.kind == PoolKind::ReadResponse;
+    let pool = fixture.pools.iter().find(sources);
+    let translations = pool.expect("a read-response pool").count as usize;
+    assert_ne!(
+        translations, fixture.descriptors as usize,
+        "premise: the limit tells the pool's count from the descriptors'"
+    );
+    let peers = fixture.peers.len();
+    let sized = |batch| Burst::<EnaPort<'_>>::charge(translations, peers, batch).is_some();
+    // The state grows with the batch, so a bisection finds the largest batch the burst sizes.
+    let (mut largest, mut past) = (0, usize::MAX);
+    assert!(sized(largest) && !sized(past));
+    while past - largest > 1 {
+        let middle = largest + (past - largest) / 2;
+        if sized(middle) {
+            largest = middle;
+        } else {
+            past = middle;
+        }
+    }
+    let loaded = |batch: usize| {
+        let mut config = config();
+        config.dataplane.batch = batch;
+        config.validate().map(drop)
+    };
+    assert_eq!(loaded(largest), Ok(()));
+    let refused = loaded(past).expect_err("the first batch the burst cannot size");
+    assert_eq!(refused, ConfigError::DataplaneBatch);
+    assert_eq!(refused.field(), "dataplane.batch");
+    for batch in [0, 65_535, 65_536] {
+        assert_eq!(loaded(batch), Ok(()), "a batch of {batch}");
+    }
 }

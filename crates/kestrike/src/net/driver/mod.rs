@@ -52,13 +52,6 @@ pub(in crate::net) mod hub;
 mod operation;
 mod policy;
 mod router;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the table's polling side has no caller in this crate but its cases until the runtime's polling thread calls it"
-    )
-)]
 pub(crate) mod table;
 #[cfg(kani)]
 mod table_kani;
@@ -280,6 +273,16 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             self.operations.remove(id.entry);
         }
         taken
+    }
+
+    /// The time of the turn whose engine call admitted operation `id`, a handle of this driver, for an invalidate the turn in which the transport took its INVALIDATE: `None` while the engine has not admitted the operation, and for a handle that names no operation of the table. A caller that publishes an admission ahead of the terminal reads it here; the terminal carries the same time.
+    pub fn admitted_us(&self, id: OperationId) -> Option<u64> {
+        (self.operations.get(id.entry, id.generation)).and_then(Operation::admitted_us)
+    }
+
+    /// Whether operation `id`, a handle this driver issued, has left the table: its terminal was taken and the engine's request retired, so its entry takes another operation or, at its last count, none. False while the operation is pending, while its terminal stands untaken, and while the engine still retires its request.
+    pub fn retired(&self, id: OperationId) -> bool {
+        self.operations.get(id.entry, id.generation).is_none()
     }
 
     /// One turn at `now_us`, which is at or after the time of every earlier call: makes the hub's one receive and polls each endpoint's client, in endpoint order; gives the session policy what each poll showed of its endpoint, a datagram it accepted, then an activating READY, which starts the endpoint's next session generation, or the engine's state `Failed` or `Opening`, and reads the READY check from the client's observer; steps every operation in entry order (its deadline, a cancel, the engine's progress and outcome, what its ended engine request shows the policy, the retirement of that request); matches the INVALIDATED frames the poll received; ends `Failed`, under CONFIRM UNCHALLENGED of the module's invariants, the invalidates sent before the activating READY the poll took that none of its INVALIDATEDs acknowledged; offers each waiting operation to the engine in submit order, an invalidate only while no sent invalidate of its key and interval is pending, and gives the policy what each refusal shows; where an INVALIDATE stays unsent behind its offer, reads every operation's engine outcome once more, and what an ending decided there shows the policy; and gives the policy the passed time last, so a datagram the poll accepted or a READY it took is weighed ahead of a deadline that came in the same turn. A session the policy opens in a turn has its HELLO offered to the transport in the next turn's poll, where the engine queued one: an opening the session table refuses, at a retired peer or a spent bootstrap sequence, queues no HELLO and leaves the engine's state `Failed`.
