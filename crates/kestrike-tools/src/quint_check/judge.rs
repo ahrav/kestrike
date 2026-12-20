@@ -128,7 +128,7 @@ patterns! {
     NAME = r"\w+";
     HEADER = r"(?m)^State (\d+): ";
     LAST = r"(?s)session_last = (.*?)(?:\n/\\ |\n\n|\z)";
-    BACK = r"Back to state (\d+)";
+    BACK = r"(?m)^Back to state (\d+)";
     PEER = r#"peer \|-> "(\w+)""#;
     ERROR = "(?i)error";
     CORE = r"(?m)^core replay: traces=(\d+) actions=(\d+) agreement=all$";
@@ -138,6 +138,8 @@ patterns! {
     STATES = r"(?m)^(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?$";
     SUMMARY = r"(?m)^[ \t]*[^\s]* states generated";
     DEPTH = r"\A\nThe depth of the complete state graph search is (\d+)\.?(?:\n|\z)";
+    SEARCHED = r"\A\n[ \t]*The depth of the complete state graph search is\b";
+    TRAILER = r"(?m)^(?:Back to state \d|Error:|Finished (?:in|checking) |\d+ states generated, \d+ distinct states found, \d+ states left on queue\.?$)";
     LABEL = r"(?m)^State ([^\s:]+): ";
     HEADING = r"(?m)^[ \t]*State[ \t]+(?:[^\s:]+[ \t]*:.?|:(?:[ \t]|$)|\d+(?:[^\n:]|$))";
 }
@@ -200,21 +202,21 @@ fn stutters(line: &str) -> bool {
     line.trim() == "Stuttering"
 }
 
-/// `blocks` maps each `State <digits>: ` header's number to the text that follows the header, up to the
-/// next header or the end of the log; a repeated number maps to its last text. A header line that
-/// holds only an action label, as `<Initial predicate>`, needs a nonblank line below it, and any other
-/// header, including one with a `<<` tuple, needs nonblank text after `State N: `. The stuttering
-/// header ends the trace and must be numbered one higher than the preceding header.
-///
-/// # Errors
-///
-/// `blocks` returns [`Refused::Mismatch`] for a non-stuttering header with a blank state body, for a
-/// header after the stuttering header, or when the stuttering header's number differs from the
-/// preceding header's number plus one. `blocks` propagates the refusal of [`number`] for a header
-/// number it cannot read.
-fn blocks<'l>(log: &'l str, name: &str) -> Result<BTreeMap<Integer, &'l str>, Refused> {
+enum Ending<'l> {
+    Last,
+    Stuttering,
+    Back(&'l str),
+}
+
+struct Trace<'l> {
+    states: BTreeMap<Integer, &'l str>,
+    ending: Ending<'l>,
+}
+
+fn blocks<'l>(log: &'l str, name: &str, invariant: bool) -> Result<Trace<'l>, Refused> {
     let headers: Vec<_> = HEADER.captures_iter(log).collect();
     let mut states = BTreeMap::new();
+    let mut ending = Ending::Last;
     for (at, header) in headers.iter().enumerate() {
         let next = headers.get(at + 1);
         let start = header.get_match().end();
@@ -222,6 +224,9 @@ fn blocks<'l>(log: &'l str, name: &str) -> Result<BTreeMap<Integer, &'l str>, Re
         let text = &log[start..end];
         let (line, below) = text.split_once('\n').unwrap_or((text, ""));
         if stutters(line) {
+            if invariant {
+                refuse! { Mismatch, name, "the trace of an invariant's violation holds the stuttering marker of state {}", &header[1] }
+            }
             if let Some(next) = next {
                 refuse! { Mismatch, name, "the trace's state {} follows the stuttering marker of state {}", &next[1], &header[1] }
             }
@@ -232,6 +237,7 @@ fn blocks<'l>(log: &'l str, name: &str) -> Result<BTreeMap<Integer, &'l str>, Re
             if wanted != Some(number(&header[1])?) {
                 refuse! { Mismatch, name, "the trace's stuttering marker is numbered {}, not one past the state before it", &header[1] }
             }
+            ending = Ending::Stuttering;
             break;
         }
         let label = line.trim();
@@ -244,18 +250,24 @@ fn blocks<'l>(log: &'l str, name: &str) -> Result<BTreeMap<Integer, &'l str>, Re
             refuse! { Mismatch, name, "the trace's state {} holds no state under its header", &header[1] }
         }
         states.insert(number(&header[1])?, text);
+        let back = if next.is_none() {
+            BACK.captures_at(log, end)
+        } else {
+            None
+        };
+        if let Some(back) = back.filter(|back| back.get_match().start() == end) {
+            ending = Ending::Back(first(back));
+        }
     }
-    Ok(states)
+    Ok(Trace { states, ending })
 }
 
-/// `last_end` returns the byte offset of the first line below `start`'s line that is a whole state-count
-/// summary, or the length of `log` where no such line follows.
 fn last_end(log: &str, start: usize) -> usize {
     let below = log[start..]
         .find('\n')
         .map_or(log.len(), |at| start + at + 1);
-    let summary = STATES.find(&log[below..]);
-    summary.map_or(log.len(), |line| below + line.start())
+    let trailer = TRAILER.find_at(log, below);
+    trailer.map_or(log.len(), |line| line.start())
 }
 
 /// `summary` returns the counts of the search's state-count summary. The summary is the last line of `log`
@@ -340,16 +352,17 @@ fn listed(names: &BTreeSet<&str>) -> String {
 /// `lasso` returns the loop's first state, the one `Back to state` number, and its last, the largest
 /// block number. It requires one peer whose events show the displaced pending handshake in the prefix or
 /// the loop, and a repeated CONFIRM and its mismatch under the foreign pending handshake in the loop.
-fn lasso(log: &str, name: &str) -> Result<Value, Refused> {
-    let back: Vec<_> = BACK.captures_iter(log).map(first).collect();
-    let states = blocks(log, name)?;
-    let (&[back], Some(end)) = (back.as_slice(), states.keys().next_back()) else {
+fn lasso(log: &str, trace: &Trace<'_>) -> Result<Value, Refused> {
+    let one = BACK.find_iter(log).count() == 1;
+    let states = &trace.states;
+    let (Ending::Back(back), true, Some(end)) = (&trace.ending, one, states.keys().next_back())
+    else {
         let refused = "the counterexample is not one lasso";
         return Err(Refused::Mismatch(refused.into()));
     };
     let start = number(back)?;
-    let cycle = events(&states, start.clone(), |at| at <= end)?;
-    let mut reached = events(&states, Integer::from(1u64), |at| at < &start)?;
+    let cycle = events(states, start.clone(), |at| at <= end)?;
+    let mut reached = events(states, Integer::from(1u64), |at| at < &start)?;
     let mismatch = peers(&cycle, &MISMATCH);
     let repeat = peers(&cycle, &[r#"act |-> "retry""#, r#"verdict |-> "confirm""#]);
     reached.extend(&cycle);
@@ -365,29 +378,6 @@ fn lasso(log: &str, name: &str) -> Result<Value, Refused> {
     Ok(Value::Array(pair.into()))
 }
 
-/// `judge` returns the facts of `case`'s run, which `log` and `status` record, as [`Value`] members in
-/// their order: the counts of a replay, the traces, lengths and witnesses of a simulation, and for a TLC
-/// case its state counts, its depth, a violation's trace length and the broken variant's loop. The
-/// counts are those of the log's last line that opens as a state-count summary, read as a whole line: a
-/// line that quotes a summary behind other words is none. The depth is the one the line directly behind
-/// that summary states as a whole line, null where that line states none: a depth sentence behind an
-/// earlier summary, inside another line or with more than a number names no depth of the search. A
-/// passing typecheck returns an empty object. Only the TLC arm reads the case's `expected`; a typecheck,
-/// a replay or a simulation passes on status 0 and its log checks. `session` comes from the load that
-/// lists `case`. `log` ends its lines with a line feed, with a carriage return and a line feed or with a
-/// carriage return alone, in any mix: `judge` reads the three forms alike, each as [`newlines`] gives
-/// it, so every check of a line reads line feeds alone.
-///
-/// # Errors
-///
-/// `judge` first returns [`Refused::Mismatch`] for a status that is no integer, then
-/// [`Refused::Incomplete`] for an integer outside `0..=255` or equal to 124, 130, 137 or 143, then
-/// [`Refused::Value`] for a family the dispatch refuses, all ahead of its checks of `log`. The command's
-/// checks follow. Among them, a TLC log is refused as a mismatch where its last line that opens as a
-/// state-count summary is no whole summary, with no earlier summary read in its place, and a violation's
-/// log is refused as a mismatch where a line opens as a state header in another form than
-/// `State <label>: `, ahead of the count of the trace's states. Only the lasso's walk over the trace's
-/// states returns [`Refused::Key`].
 pub fn judge(
     dispatch: &Dispatch,
     case: &Case,
@@ -615,7 +605,13 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     if counts[0] < counts[1] {
         refuse! { Mismatch, name, "TLC reports {} states generated, below its {} distinct states", counts[0], counts[1] }
     }
-    let depth = DEPTH.captures(&log[states.get_match().end()..]);
+    let behind = &log[states.get_match().end()..];
+    let depth = DEPTH.captures(behind);
+    if depth.is_none() && SEARCHED.is_match(behind) {
+        let line = behind[1..].split('\n').next().unwrap_or_default();
+        let line = python::repr(&Value::String(line.into()));
+        refuse! { Mismatch, name, "the log's depth line is {line}, not one of the form 'The depth of the complete state graph search is <depth>'" }
+    }
     let depth = depth.map(|found| number(&found[1])).transpose()?;
     let shown = depth.as_ref().map(Integer::to_string);
     let shown = shown.unwrap_or_else(|| "None".into());
@@ -631,17 +627,21 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     let counts = Value::Array(counts.into_iter().map(Value::Integer).collect());
     let depth = depth.map_or(Value::Null, Value::Integer);
     let mut facts = members([("states", counts), ("depth", depth)]);
+    let mut trace = None;
     if !ok {
         if let Some(header) = stray_header(log) {
             let header = python::repr(&Value::String(header.into()));
             refuse! { Mismatch, name, "the violation's trace holds the state header {header}, not one of the form 'State <label>: '" }
         }
-        let trace = blocks(log, name)?.len();
-        facts.insert("trace", Value::Integer(Integer::from(trace)));
-        violated(case, log, trace, bound)?;
+        let read = blocks(log, name, invariant)?;
+        let states = read.states.len();
+        facts.insert("trace", Value::Integer(Integer::from(states)));
+        violated(case, log, states, bound)?;
+        trace = Some(read);
     }
     if f.lasso {
-        facts.insert("lasso", lasso(log, name)?);
+        let trace = trace.map_or_else(|| blocks(log, name, invariant), Ok)?;
+        facts.insert("lasso", lasso(log, &trace)?);
     }
     Ok(facts)
 }
