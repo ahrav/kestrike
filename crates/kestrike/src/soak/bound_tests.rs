@@ -399,6 +399,7 @@ fn a_retained_arena_rollback_is_in_the_initiating_error_ahead_of_the_storage_rep
         platform,
         &mut EngineBudget::new(usize::MAX),
         Some(reservation_limits()),
+        &EBS,
     )
     .expect_err("the platform refuses the arena's populate");
     let [(base, len)] = arena_log.mapped()[..] else {
@@ -457,7 +458,7 @@ fn a_body_cap_near_the_address_space_is_a_configuration_error() {
         body_cap: usize::MAX,
         ..SMOKE
     };
-    let error = storage(&config, &SMOKE_BOUND, 0)
+    let error = storage(&config, &SMOKE_BOUND, 0, &EBS)
         .err()
         .expect("the storage refuses the cap");
     assert!(error.contains("body cap"), "{error}");
@@ -476,14 +477,14 @@ fn a_capacity_past_half_the_address_space_is_a_configuration_error() {
         ..SMOKE
     };
     assert_eq!(admit(&config, &bound), Ok(()));
-    let error = storage_config(&config, &bound, crate::storage::test_recovery())
+    let error = storage_config(&config, &bound, crate::storage::test_recovery(), &EBS)
         .expect_err("the storage refuses the capacity");
     assert!(error.contains("past half the address space"), "{error}");
 }
 
 #[test]
 fn the_smoke_soak_s_watermark_is_the_structural_floor_of_one_promise() {
-    let validated = storage_config(&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery())
+    let validated = storage_config(&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
         .expect("the smoke configuration");
     let marks = validated.volume().maintenance.expect("watermarks");
     assert_eq!(validated.largest_geometry().total_units(), 49);
@@ -497,7 +498,7 @@ fn a_capacity_the_volume_can_never_fill_is_a_configuration_error() {
         capacity: usize::MAX / 2,
         ..SMOKE
     };
-    let error = storage(&config, &SMOKE_BOUND, 0)
+    let error = storage(&config, &SMOKE_BOUND, 0, &EBS)
         .err()
         .expect("the storage refuses the capacity");
     assert!(error.contains("capacity"), "{error}");
@@ -628,6 +629,7 @@ fn sim_arena() -> BufferArena<TestPlatform> {
         TestPlatform::heap(4096),
         &mut budget,
         Some(gate_fixture::limits()),
+        &EBS,
     )
     .expect("the soak's arena")
 }
@@ -645,6 +647,7 @@ fn reserved_soak<'s, 'a>(
         disk,
         ScriptedClock::trusted(),
         ServingAuthority::fixture(),
+        EBS.table_depth,
     )
     .map_err(|(error, _)| error)
     .expect("the soak's attach");
@@ -863,7 +866,7 @@ fn one_poll_retires_a_read_on_every_read_operation_of_the_shape() {
 
 #[test]
 fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
-    let validated = storage_config(&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery())
+    let validated = storage_config(&SMOKE, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
         .expect("the smoke configuration");
     let volume = validated.volume();
     assert_eq!(
@@ -899,13 +902,14 @@ fn the_soak_s_attach_inputs_equal_the_ebs_shape_member_by_member() {
     let (storage, arena) = (smoke_storage(), sim_arena());
     let (disk, _control) = sim_device();
     let (disk, _registry) = reserving(disk);
-    assert_eq!(shape_admitted(&storage, &arena, &disk), Ok(()));
+    assert_eq!(shape_admitted(&storage, &arena, &disk, &EBS), Ok(()));
     let volume = attach(
         &storage,
         &arena,
         disk,
         ScriptedClock::trusted(),
         ServingAuthority::fixture(),
+        EBS.table_depth,
     )
     .map_err(|(error, _)| error)
     .expect("the soak's attach over a device that grants the shape");
@@ -1261,6 +1265,7 @@ fn serving_arena() -> BufferArena<TestPlatform> {
         TestPlatform::heap(4096),
         &mut EngineBudget::new(usize::MAX),
         Some(reservation_limits()),
+        &EBS,
     )
     .expect("the soak's arena")
 }
@@ -1270,7 +1275,7 @@ fn smoke_storage() -> Storage<TestPlatform> {
 }
 
 fn soak_storage(config: &SoakConfig, platform: TestPlatform) -> Storage<TestPlatform> {
-    let validated = storage_config(config, &SMOKE_BOUND, crate::storage::test_recovery())
+    let validated = storage_config(config, &SMOKE_BOUND, crate::storage::test_recovery(), &EBS)
         .expect("the soak's storage configuration");
     let storage = storage_indexed(&validated, &SMOKE_BOUND, platform).expect("the soak's storage");
     set_clock(&storage, &[Some(1)]);

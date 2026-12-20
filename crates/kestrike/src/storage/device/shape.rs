@@ -3,6 +3,7 @@
 //!
 //! DEVICE-GRANTS-SHAPE: [`AttachShape::admit`] requires [`CommandTable::check_driver`] to accept a table of
 //! `table_depth` slots over the device, and the device's largest usable transfer to be at least `buffer_bytes`.
+//! [`AttachShape::select`] bounds `buffer_bytes` by its `granted` argument.
 
 use super::super::geometry::EXTENT_CHARGE_LIMIT;
 use super::super::os::Platform;
@@ -49,6 +50,9 @@ pub enum ShapeRefusal {
         held: u32,
         shape: u32,
     },
+    /// [`AttachShape::select`] returns `HeaderFit` when the buffer length it derives from `granted` is less than
+    /// the storage's record chunk length `chunk`.
+    HeaderFit { granted: u32, chunk: u32 },
     /// [`CommandTable::check_driver`] refused a table of the attach's depth over the device.
     Table(TableError),
     /// The device's largest usable transfer (`granted` bytes) falls below the shape's buffer length (`buffer`
@@ -77,7 +81,9 @@ impl AttachShape {
         metadata_commands: 1,
     };
 
-    /// The check uses only the inputs to [`Volume::attach`](crate::storage::Volume::attach).
+    /// [`admit_granted`](Self::admit_granted) checks the shape that [`granted`](Self::granted) returns, so the
+    /// serving gate's refusals come in this order: `Table(Geometry(..))`, [`ShapeRefusal::HeaderFit`], then the
+    /// refusals below.
     ///
     /// # Errors
     ///
@@ -140,5 +146,60 @@ impl AttachShape {
             });
         }
         Ok(())
+    }
+
+    /// `granted` is the device's largest usable transfer and `chunk` the record chunk length, both in bytes.
+    /// `select` returns [`AttachShape::EBS`] when `granted >= Self::EBS.buffer_bytes`, regardless of `chunk`. For a
+    /// smaller grant, `select` uses a buffer of 0 bytes when `granted == 0` and otherwise rounds `granted` down to a
+    /// power of two.
+    ///
+    /// # Errors
+    ///
+    /// [`ShapeRefusal::HeaderFit`]: the largest buffer the arena can use under the grant is too small for the
+    /// record's header chunk.
+    pub const fn select(granted: u32, chunk: u32) -> Result<Self, ShapeRefusal> {
+        if granted >= Self::EBS.buffer_bytes {
+            return Ok(Self::EBS);
+        }
+        let buffer = match granted.checked_ilog2() {
+            Some(log) => 1 << log,
+            None => 0,
+        };
+        if buffer < chunk {
+            return Err(ShapeRefusal::HeaderFit { granted, chunk });
+        }
+        Ok(Self {
+            read_ops: 8,
+            read_commands: 16,
+            read_ahead: 1,
+            buffer_bytes: buffer,
+            table_depth: 24,
+            metadata_commands: 1,
+        })
+    }
+
+    /// # Errors
+    ///
+    /// Invalid geometry yields `Table(Geometry(..))`. With valid geometry, [`select`](Self::select) can return
+    /// [`ShapeRefusal::HeaderFit`].
+    pub fn granted<D: Disk>(disk: &D, chunk: u32) -> Result<Self, ShapeRefusal> {
+        let geometry = (disk.geometry().validate())
+            .map_err(|error| ShapeRefusal::Table(TableError::Geometry(error)))?;
+        Self::select(geometry.max_transfer(), chunk)
+    }
+
+    /// # Errors
+    ///
+    /// A refusal from [`granted`](Self::granted) takes precedence. If selection succeeds, [`admit`](Self::admit)
+    /// determines the refusal.
+    pub fn admit_granted<P: Platform, D: Disk>(
+        storage: &Storage<P>,
+        arena: &BufferArena<P>,
+        disk: &D,
+        depth: u16,
+    ) -> Result<Self, ShapeRefusal> {
+        let shape = Self::granted(disk, storage.record.chunk_len())?;
+        shape.admit(storage, arena, disk, depth)?;
+        Ok(shape)
     }
 }

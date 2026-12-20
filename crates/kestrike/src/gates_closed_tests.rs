@@ -2219,7 +2219,7 @@ fn a_function_under_a_listed_constructors_short_name_is_not_credited_with_its_si
             "            #[cfg(not(test))]\n",
             "            (),\n",
             "            #[cfg(test)]\n",
-            "            Held::Ebs,\n",
+            "            Held::Serving,\n",
             "        )\n",
             "    }\n",
         );
@@ -3403,7 +3403,7 @@ const STANDING: [(&str, &str, &str); 14] = [
             "\n",
             "    #[cfg(test)]\n",
             "    pub fn serving() -> Self {\n",
-            "        Self(Held::Ebs)\n",
+            "        Self(Held::Serving)\n",
             "    }\n",
         ),
     ),
@@ -3579,14 +3579,15 @@ const HOST_LAB: &str = concat!(
     "    /// default build compiles it. The crate's source rule (`gates_closed_tests`) holds the attribute to that one\n",
     "    /// predicate, so a test build without the lab cfg compiles no lab constructor. A build without `test` has\n",
     "    /// the unit as the gate's one value. A test build under the lab cfg gives the gate the value of\n",
-    "    /// `HostGate::serving`, so in every build `HostGate::admit` holds a lab gate to `AttachShape::EBS`.\n",
+    "    /// `HostGate::serving`, so in every build `HostGate::admit` holds a lab gate to the shape the device's grant\n",
+    "    /// selects.\n",
     "    #[cfg(kestrike_lab)]\n",
     "    pub fn lab(_qualification: &LabQualification) -> Self {\n",
     "        Self(\n",
     "            #[cfg(not(test))]\n",
     "            (),\n",
     "            #[cfg(test)]\n",
-    "            Held::Ebs,\n",
+    "            Held::Serving,\n",
     "        )\n",
     "    }\n",
 );
@@ -3598,7 +3599,7 @@ const HOST_VALUE: &str = concat!(
     "\n",
     "#[cfg(test)]\n",
     "enum Held {\n",
-    "    Ebs,\n",
+    "    Serving,\n",
     "    Fixture,\n",
     "}\n",
     "\n",
@@ -3653,7 +3654,7 @@ fn the_host_gate_s_lab_constructor_makes_the_serving_gate_s_value_and_never_the_
     assert_eq!(value_findings(files), [""; 0]);
     let plants = [
         (
-            "            #[cfg(test)]\n            Held::Ebs,\n",
+            "            #[cfg(test)]\n            Held::Serving,\n",
             "            #[cfg(test)]\n            Held::Fixture,\n",
             &[
                 "crates/kestrike/src/host/gate.rs: HostGate::lab stands with another text than the rule holds",
@@ -3661,7 +3662,7 @@ fn the_host_gate_s_lab_constructor_makes_the_serving_gate_s_value_and_never_the_
             ][..],
         ),
         (
-            "        Self(Held::Ebs)\n",
+            "        Self(Held::Serving)\n",
             "        Self(Held::Fixture)\n",
             &[
                 "crates/kestrike/src/host/gate.rs constructs the fixture's value in 2 places, where the rule lists 1",

@@ -897,6 +897,16 @@ impl DeviceClaim {
             })
             .map_err(SpdkAttachError::of_device_lock)
     }
+
+    /// `share` returns another claim on the same device lock.
+    pub fn share(&self) -> Result<Self, SpdkAttachError> {
+        let lock = self.lock.share().map_err(SpdkAttachError::of_device_lock)?;
+        Ok(Self {
+            dir: self.dir.clone(),
+            bdf: self.bdf.clone(),
+            lock,
+        })
+    }
 }
 
 pub(super) fn single_entry(
