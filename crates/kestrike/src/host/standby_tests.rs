@@ -486,6 +486,45 @@ fn a_retry_at_the_mark_whose_step_one_read_fails_retries_at_the_next_role_read()
 }
 
 #[test]
+fn a_standby_the_loop_fenced_no_owner_for_refuses_unfenced_with_no_write_and_no_retry() {
+    use crate::failover::report::{RecoveryCheck, RecoveryOutcome};
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let now = Cell::new(999);
+    let stood = stood(
+        &store,
+        &standby(c_host(), c_record(), &registry, &now),
+        &mut |period, stop| match period {
+            2 => Some(witness),
+            8 => {
+                stop.store(true, Ordering::Release);
+                None
+            }
+            _ => None,
+        },
+        &no_persist,
+    );
+    assert_eq!(stood.exit, Some(Exit::Stopped));
+    assert_eq!(shard_now(&store), shard_record(), "no write");
+    assert!(writes(&stood.calls).is_empty(), "{:?}", stood.calls);
+    assert_eq!(commands(&registry), Vec::<&str>::new(), "no device command");
+    let refused = (stood.recovery.outcome, stood.recovery.check);
+    assert_eq!(
+        refused,
+        (
+            Some(RecoveryOutcome::Refused),
+            Some(RecoveryCheck::Unfenced)
+        )
+    );
+    assert_eq!(
+        stood.recovery.attempts,
+        Some(1),
+        "no retry without the mark"
+    );
+}
+
+#[test]
 fn a_valid_witness_starts_one_takeover_that_ends_in_a_tenure() {
     let store = store(shard_record(), with_c());
     let registry = own_holds();
