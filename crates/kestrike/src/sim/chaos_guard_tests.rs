@@ -1529,6 +1529,37 @@ fn the_measure_table_of_the_scan_is_the_manifest_s_table_and_a_change_of_it_is_r
     assert_ne!(measure_table(&weakened), table);
 }
 
+#[test]
+fn the_feature_measure_is_the_manifest_s_one_feature_and_no_default_or_dependent_enables_it() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let manifest = std::fs::read_to_string(crates.join("kestrike/Cargo.toml")).unwrap();
+    let head = "\n[features]\n";
+    assert_eq!(manifest.matches(head).count(), 1);
+    let table = manifest.split_once(head).expect("the features table").1;
+    let table = table.split_once("\n\n").map_or(table, |(table, _)| table);
+    assert_eq!(
+        table, "measure = [\"dep:serde\", \"dep:serde_json\"]",
+        "a default feature or a second feature that names measure builds the product binaries with it"
+    );
+    let mut dependents = Vec::new();
+    for entry in std::fs::read_dir(&crates).unwrap() {
+        let path = entry.unwrap().path().join("Cargo.toml");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in text.lines() {
+            let named = line.trim_start();
+            if named.starts_with("kestrike =") || named.contains("dependencies.kestrike]") {
+                dependents.push(line.to_owned());
+            }
+        }
+    }
+    assert_eq!(
+        dependents, ["kestrike = { path = \"../kestrike\" }"; 2],
+        "each dependent takes the crate with no feature"
+    );
+}
+
 /// Reversing the scan needle in `tests/soak_cli.rs` yields the catalog's
 /// mark, and the scan's test holds its code once, from the needle's
 /// reversal through the census of the binaries to the loop that refuses

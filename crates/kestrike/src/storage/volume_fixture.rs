@@ -251,7 +251,6 @@ pub(crate) struct OneBlock(std::marker::PhantomData<*const ()>);
 
 #[cfg(test)]
 impl OneBlock {
-    #[cfg(test)]
     pub(crate) fn hold(block_write: BlockWrite) -> Self {
         assert_eq!(ONE_BLOCK.get(), None, "the one-block facts are held once");
         ONE_BLOCK.set(Some(block_write));
@@ -286,7 +285,6 @@ impl Unit {
     /// # Panics
     ///
     /// When `bytes` is outside that range, or when the thread already holds a guard, whatever its unit.
-    #[cfg(test)]
     pub(crate) fn hold(bytes: u32) -> Self {
         assert!(bytes.is_multiple_of(4096) && (4096..=BUFFER).contains(&bytes));
         assert_eq!(UNIT.get(), None, "the device unit is held once");
@@ -709,9 +707,7 @@ fn root_layout(unit: u32) -> super::recovery::Layout {
 /// when it wrote the whole block from the block's start, or `None`.
 #[cfg(test)]
 fn root_writes(attempts: &[super::device::sim::Attempt], unit: u32) -> Vec<Option<u64>> {
-    use super::recovery::Slot;
-    #[cfg(test)]
-    use super::recovery::decode;
+    use super::recovery::{Slot, decode};
     let len = u64::from(unit);
     let mut writes = Vec::new();
     for attempt in attempts {
@@ -769,9 +765,7 @@ pub(crate) fn decoded_roots(
     store: &Media,
     layout: super::recovery::Layout,
 ) -> [Option<(super::recovery::FormatId, super::recovery::Root)>; 2] {
-    use super::recovery::Slot;
-    #[cfg(test)]
-    use super::recovery::decode_written as decode;
+    use super::recovery::{Slot, decode_written as decode};
     let unit = layout.unit;
     let media = store.borrow();
     [Slot::A, Slot::B].map(|slot| {
@@ -789,9 +783,7 @@ pub(crate) fn decoded_roots(
 /// Slots A and B then hold the same root in separate 4096-byte blocks, with complementary format IDs.
 #[cfg(test)]
 pub(crate) fn place_second_format(store: &Media) {
-    use super::recovery::{FormatId, Slot};
-    #[cfg(test)]
-    use super::recovery::{Layout, encode};
+    use super::recovery::{FormatId, Layout, Slot, encode};
     let recorded = store.borrow()[IO_UNIT + 16..IO_UNIT + 24].try_into();
     let layout = Layout {
         unit: IO_UNIT as u32,
@@ -851,7 +843,6 @@ pub(crate) enum RootProbe {
 
 #[cfg(test)]
 impl RootProbe {
-    #[cfg(test)]
     fn of(probed: &super::recovery::Probed) -> Self {
         match probed {
             Some(Ok(_)) => Self::Root,
@@ -869,7 +860,6 @@ pub(crate) fn forwarded_root<P: super::os::Platform, D: super::device::Disk>(
     volume: &Volume<'_, '_, P, D>,
     slot: super::recovery::Slot,
 ) -> Option<RootProbe> {
-    #[cfg(test)]
     use super::volume::Forwarded;
     match volume.forwarded(slot) {
         Forwarded::Once(probed) => Some(RootProbe::of(probed)),
@@ -886,7 +876,6 @@ struct Armed(Option<BootstrapPlant>);
 
 #[cfg(test)]
 impl Armed {
-    #[cfg(test)]
     fn arm(plant: BootstrapPlant) -> Self {
         Self(super::volume::PLANT.replace(Some(plant)))
     }
@@ -894,7 +883,6 @@ impl Armed {
 
 #[cfg(test)]
 impl Drop for Armed {
-    #[cfg(test)]
     fn drop(&mut self) {
         super::volume::PLANT.set(self.0);
     }
@@ -1315,7 +1303,6 @@ pub(crate) struct Device<'s, 'a> {
 
 #[cfg(test)]
 impl<'s, 'a> Device<'s, 'a> {
-    #[cfg(test)]
     pub(crate) fn new(
         storage: &'s Storage<TestPlatform>,
         arena: &'a BufferArena<TestPlatform>,
@@ -1326,7 +1313,6 @@ impl<'s, 'a> Device<'s, 'a> {
 
     /// [`new`](Self::new) under the fixture authority carrying `layout`, which the attach binds: the layout the
     /// case's set stages its checkpoint units under and its suffix log opens over.
-    #[cfg(test)]
     pub(crate) fn laid_out(
         storage: &'s Storage<TestPlatform>,
         arena: &'a BufferArena<TestPlatform>,
@@ -1361,7 +1347,6 @@ impl<'s, 'a> Device<'s, 'a> {
     /// commands move bytes in `media`, which other incarnations share: the
     /// first incarnation formats the media and each later one RESETs it
     /// under the thread's next, higher, fixture session.
-    #[cfg(test)]
     pub(crate) fn over(
         storage: &'s Storage<TestPlatform>,
         arena: &'a BufferArena<TestPlatform>,
@@ -1372,7 +1357,6 @@ impl<'s, 'a> Device<'s, 'a> {
     }
 
     /// `storage`'s volume, bootstrapped, reading `clock`.
-    #[cfg(test)]
     pub(crate) fn clocked(
         storage: &'s Storage<TestPlatform>,
         arena: &'a BufferArena<TestPlatform>,
@@ -1385,7 +1369,6 @@ impl<'s, 'a> Device<'s, 'a> {
     }
 
     /// Loses the volume through a storage poll whose driver call unwinds. The poll gets output room and the device is not advanced.
-    #[cfg(test)]
     pub(crate) fn lose(&mut self) {
         self.control
             .unwind_next(Some(super::device::sim::Unwind::Pick));
@@ -1398,26 +1381,22 @@ impl<'s, 'a> Device<'s, 'a> {
     }
 
     /// Streams `payload` into `fill` and drives every write to its terminal.
-    #[cfg(test)]
     pub(crate) fn fill(&mut self, fill: &mut WritableFill<'s, 'a, TestPlatform>, payload: &[u8]) {
         receive_all(fill, &mut self.volume, &self.control, payload, 4096);
         settle(&mut self.volume, &self.control);
     }
 
     /// [`tick_journal`] over this device.
-    #[cfg(test)]
     pub(crate) fn tick_journal(&mut self, rounds: usize) -> bool {
         tick_journal(&mut self.volume, &self.control, rounds)
     }
 
     /// Ticks until every staged metadata command settled.
-    #[cfg(test)]
     pub(crate) fn persist_journal(&mut self) {
         persist_journal(&mut self.volume, &self.control);
     }
 
     /// The payload `lease`'s object reads back as, after its read completed.
-    #[cfg(test)]
     pub(crate) fn read(&mut self, lease: &ExtentLease<'s, TestPlatform>) -> Vec<u8> {
         let delivered = read_back(&mut self.volume, &self.control, lease);
         assert_eq!(delivered.status, ReadStatus::Complete);

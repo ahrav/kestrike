@@ -12,7 +12,7 @@ mod trace;
 
 use super::NAME;
 
-const CASE: &str = "storage::device::spdk::hardware_tests::cell::measure::measure";
+const MEASURE: &str = "measure";
 type Fault = Box<dyn std::error::Error>;
 
 struct Run {
