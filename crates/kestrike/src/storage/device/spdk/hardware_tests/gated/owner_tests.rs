@@ -951,15 +951,17 @@ fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_
     assert_eq!(connect.matches("rig.borrow_mut()").count(), 1, "{connect}");
     assert_eq!(connect.matches("Relayed::over(").count(), 1, "{connect}");
     // The tenure's one fencer is the incarnation's: the gated owner hands its connect to the incarnation's device
-    // and builds no fencer of its own, and `begin` builds the reserving fencer over that device's connect.
+    // and builds no fencer of its own. The incarnation's file builds a fencer at two places, the sequence's in
+    // `begin` and a standby's in the branch `begin` dispatches to, each in this one form over that device's
+    // connect: the count of the whole statement is the count of `Fencer::new(` there.
     let handed_on = "device:Device{connect,arena,clock:&turns,},";
     let whole = tokens(owner).concat();
     assert_eq!(whole.matches(handed_on).count(), 1);
     assert_eq!(whole.matches("Fencer::new(").count(), 0);
     let incarnation = tokens(include_str!("../../../../../host/incarnation.rs")).concat();
     let fenced = "letfencer=Fencer::new(gate,connect,inputs.limits(),arena,steps);";
-    assert_eq!(incarnation.matches(fenced).count(), 1);
-    assert_eq!(incarnation.matches("Fencer::new(").count(), 1);
+    assert_eq!(incarnation.matches(fenced).count(), 2);
+    assert_eq!(incarnation.matches("Fencer::new(").count(), 2);
 
     assert!(calls("match rig.borrow_mut().driver() {", "driver"));
     assert!(calls("CellRig::driver(rig)", "driver"));
