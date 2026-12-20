@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 71 |
+| Revision | 72 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -1649,7 +1649,12 @@ an idle diagnosis opens no second ticket: step T1 keeps the first one open and r
   ends (step H1's Deviation). List the other shards that host owns whose records name
   a standby on another host, since the host-wide health bit moves them too. Abort when that list holds more than
   `{stall_stop_max}` shards or a shard whose standby is not live by the same reads or lacks the same quorum and
-  clock proof.
+  clock proof. Repeat step T1's two reads right before the stop, for the same shard and the same tenure: the
+  client-side read of the reads for the shard that are outstanding and unanswered, and the owner-side read of the
+  process's `pending`, `io` and `completions`. Make no stop where no read for the shard is outstanding and
+  unanswered, or where the owner-side read shows no work outstanding with no progress: an owner that went idle,
+  or that answers, behind step T1 is not stalled. Where one of the two reads cannot be made, escalate to
+  `{escalation_owner}` and make no stop.
 - **Action:** stop the owner process: `TBD - BLOCKS EXECUTION` (no owner process or supervisor ships on this
   tree; see [RB-activation](RB-activation.md)). A stop request ends the serving loop `Exit::Stopped` after the
   turn's last status publication (`serve` in `host/serve.rs`; the publication is `host/duties_status.rs`), and the
@@ -1672,7 +1677,8 @@ an idle diagnosis opens no second ticket: step T1 keeps the first one open and r
 - **Rollback or roll-forward:** none. A committed takeover names the standby owner at `E + 1` with no standby
   (`taken_over` in `failover/flip.rs`), and restarting the stopped process returns none of it. Roll forward: the
   host's next incarnation reads its role from the records; a host the record no longer names owner takes no tenure.
-- **Evidence:** the approver, the list of affected shards, the record before and after.
+- **Evidence:** the approver, the list of affected shards, the record before and after, and the two reads of
+  step T1 repeated right before the stop, the client-side read and the owner-side read, each with its time.
 
 ## A single-reach device that is not the recorded one
 
