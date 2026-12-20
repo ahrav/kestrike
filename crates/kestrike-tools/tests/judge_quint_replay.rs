@@ -45,7 +45,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::ops::Range;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
@@ -980,11 +980,19 @@ impl Fixture {
     }
 }
 
-/// `below` joins the document's path `relative` to `scratch`.
+/// `below` requires each existing intermediate entry of a row's path below `scratch` to be a
+/// directory.
+///
+/// `symlink_metadata` reports each intermediate entry's own file type, so `below` rejects every
+/// intermediate link, whatever its target. The last component may be any kind of entry,
+/// including a symlink. The walk stops at the first missing intermediate entry. The check runs
+/// by name; the caller must keep each checked parent in place until it uses the returned path.
 ///
 /// # Panics
 ///
-/// `below` panics for a path with a component other than a name, which would leave `scratch`.
+/// `below` panics where `relative` holds a component other than [`Component::Normal`], where an
+/// existing intermediate entry has a file type other than directory, and where reading an
+/// entry's metadata fails with an error other than `NotFound`.
 fn below(scratch: &Path, relative: &str) -> PathBuf {
     let path = Path::new(relative);
     assert!(
@@ -992,6 +1000,22 @@ fn below(scratch: &Path, relative: &str) -> PathBuf {
             .all(|part| matches!(part, Component::Normal(_))),
         "{relative} leaves the row's directory"
     );
+    let parts: Vec<Component> = path.components().collect();
+    let mut at = scratch.to_owned();
+    for part in &parts[..parts.len().saturating_sub(1)] {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Ok(kind) => assert!(
+                kind.file_type().is_dir(),
+                "{relative} passes through {}, which is no directory",
+                at.strip_prefix(scratch)
+                    .expect("a path below the scratch")
+                    .display()
+            ),
+            Err(error) if error.kind() == ErrorKind::NotFound => break,
+            Err(error) => panic!("{}: {error}", at.display()),
+        }
+    }
     scratch.join(path)
 }
 
@@ -3308,6 +3332,80 @@ fn a_case_input_name_that_is_no_file_name_makes_no_directory_and_no_file() {
     assert_eq!(said, Some("invalid case input name"));
     assert!(!path.join(&case.name).exists());
     assert!(!path.join("escaped").exists());
+}
+
+fn row_entry(kind: &str, path: &str, more: Vec<(&str, Value)>) -> Value {
+    let mut entry = Object::new();
+    entry.insert("kind", Value::String(kind.into()));
+    entry.insert("path", Value::String(path.into()));
+    for (name, value) in more {
+        entry.insert(name, value);
+    }
+    Value::Object(entry)
+}
+
+/// A terminal symlink may point outside the row directory. Entry paths of each kind and a
+/// digest-token path that traverse the symlink trigger a panic, and the link's target remains
+/// unchanged.
+#[test]
+fn an_entry_below_a_link_of_the_row_fails_and_leaves_the_link_s_target_as_it_was() {
+    let document = recorded();
+    let fixture = &document.fixture;
+    let made = Scratch::within(scratch_root(), "judge-quint-below");
+    let row = made.0.join("row");
+    let outside = made.0.join("outside");
+    make(&row);
+    make(&outside);
+    put(&outside.join("known"), "a file outside the row\n");
+    let target = || Value::String(outside.to_str().expect("a UTF-8 path").into());
+    materialized(
+        &row,
+        &[
+            row_entry("link", "escape", vec![("target", target())]),
+            row_entry("directory", "nested", Vec::new()),
+            row_entry("link", "nested/leaf", vec![("target", target())]),
+        ],
+        fixture,
+    );
+    for link in ["escape", "nested/leaf"] {
+        let read = fs::read_link(row.join(link)).expect("the link reads");
+        assert_eq!(read, outside, "{link}");
+    }
+    let before = snapshot(&outside);
+    let no_shard = || Value::Integer(99u64.into());
+    let text = |text: &str| Value::String(text.into());
+    let below_the_link = [
+        row_entry("directory", "escape/made", Vec::new()),
+        row_entry("file", "escape/made", vec![("text", text("planted\n"))]),
+        row_entry("link", "escape/made", vec![("target", text("anywhere"))]),
+        row_entry(
+            "results",
+            "escape/made",
+            vec![
+                ("output", text("output")),
+                ("select", no_shard()),
+                ("head", text("\"over\": 1")),
+            ],
+        ),
+        row_entry("cases", "escape/made", vec![("select", no_shard())]),
+    ];
+    let refused = |relative: &str, body: &dyn Fn()| {
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+        let panicked = ended.expect_err("a path below the row's link fails");
+        assert_eq!(
+            panicked.downcast_ref::<String>().map(String::as_str),
+            Some(format!("{relative} passes through escape, which is no directory").as_str())
+        );
+        assert_eq!(snapshot(&outside), before, "{relative}");
+    };
+    for entry in &below_the_link {
+        refused("escape/made", &|| {
+            materialized(&row, std::slice::from_ref(entry), fixture);
+        });
+    }
+    refused("escape/known", &|| {
+        expanded("<sha256:escape/known>", &row, fixture);
+    });
 }
 
 #[test]
