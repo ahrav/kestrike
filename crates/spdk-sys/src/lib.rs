@@ -201,6 +201,31 @@ pub use bindings::*;
 /// bindings-only build names the record it read in their place.
 pub const PINS: &str = env!("SPDK_SYS_PINS");
 
+/// The patch set of the install this build linked: the digest on the
+/// `Patches` line of the install's build record, `share/spdk-sys/build.txt`
+/// under its prefix, which `native/install.sh build` writes with the digest
+/// of the patches it applied, 64 lowercase hexadecimal digits. `None` where
+/// the install gave none: an install without the record, which no controlled
+/// build made, a record without the one line of that form, and a
+/// bindings-only build, which reads no install. The build took the value as
+/// the record states it and compared it with nothing.
+pub const INSTALL_PATCHES: Option<&str> = {
+    let stated = env!("SPDK_SYS_INSTALL_PATCHES");
+    if stated.is_empty() {
+        None
+    } else {
+        Some(stated)
+    }
+};
+
+/// The patch set of the commit this build was made from: the digest the
+/// build took of `native/patches` by the rule that gives an install's
+/// `Patches` line, the one `native-install patches` prints for the crate's
+/// `native` directory, 64 lowercase hexadecimal digits. An executable that
+/// linked an install of its commit's patch set holds this value in
+/// [`INSTALL_PATCHES`] as well.
+pub const COMMIT_PATCHES: &str = env!("SPDK_SYS_COMMIT_PATCHES");
+
 #[cfg(test)]
 extern crate std;
 

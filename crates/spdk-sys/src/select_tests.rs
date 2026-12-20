@@ -6,8 +6,8 @@ use std::string::{String, ToString};
 use std::vec::Vec;
 
 use crate::select::{
-    INCLUDE_ROOT, Install, bindings_only, digest_words, flags_line, include_root, matching,
-    normalized, prefixes, recorded, recorded_sanitizer, sanitizer,
+    INCLUDE_ROOT, Install, bindings_only, digest_words, flags_line, include_root, install_patches,
+    matching, normalized, prefixes, recorded, recorded_sanitizer, sanitizer,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -615,6 +615,124 @@ fn the_tools_guide_names_the_case_that_gives_the_prefix_rule_s_rows_to_both_hold
         named,
         [case, case],
         "the case named by the row of rules held twice and by the list of `digest-prefixes` cases"
+    );
+}
+
+/// An install gives the digest of its patch set on the one `Patches` line of its build record,
+/// `share/spdk-sys/build.txt` under the prefix its metadata prints, and [`install_patches`]
+/// reads no other place: a record as the controlled build writes it gives the line's digest and
+/// none of the digests of its other lines, with its lines ended by line feeds or by carriage
+/// returns and line feeds, and under a prefix printed with its line feed, with two or with none.
+/// An install gives no digest where it holds no record, where the record holds no such line, the
+/// line twice, or the words behind other text of a line, where the line's value is no 64
+/// lowercase hexadecimal digits, and where the printed prefix is no UTF-8 or names another
+/// directory.
+#[test]
+fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone() {
+    const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const INPUTS: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let tree = Tree::new("install-patches");
+    let prefix = tree.0.to_str().unwrap();
+    let printed = std::format!("{prefix}\n");
+    assert_eq!(
+        install_patches(printed.as_bytes()),
+        None,
+        "an install with no build record"
+    );
+    let record = tree.0.join("share/spdk-sys/build.txt");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    let written = |patches: &str| {
+        std::format!(
+            "Source: SPDK a DPDK b\n{patches}Build inputs: {INPUTS}\nCompilers: GCC: (GNU) 11\n\
+             Configure: {INPUTS}\nArchive: {INPUTS}  libspdk_nvme.a\n"
+        )
+    };
+    let line = std::format!("Patches: {APPLIED}\n");
+    let stated = |text: &str, printed: &[u8]| {
+        std::fs::write(&record, text).unwrap();
+        install_patches(printed)
+    };
+    let applied = Some(APPLIED.to_string());
+    let texts = [written(&line), written(&line).replace('\n', "\r\n")];
+    for text in &texts {
+        for printed in [
+            printed.clone(),
+            std::format!("{prefix}\n\n"),
+            prefix.to_string(),
+        ] {
+            let row = std::format!("{text:?} under {printed:?}");
+            assert_eq!(stated(text, printed.as_bytes()), applied, "{row}");
+        }
+    }
+    let none = [
+        written(""),
+        written(&std::format!("{line}{line}")),
+        written(&std::format!("Old {line}")),
+        written(&std::format!(" {line}")),
+        written(&std::format!("Patches: {}\n", APPLIED.to_uppercase())),
+        written(&std::format!("Patches: {}\n", &APPLIED[1..])),
+        written(&std::format!("Patches: {APPLIED} \n")),
+        written("Patches: unrecorded\n"),
+        written("Patches: \n"),
+        String::new(),
+    ];
+    for text in &none {
+        assert_eq!(stated(text, printed.as_bytes()), None, "{text:?}");
+    }
+    let held = written(&line);
+    for printed in [
+        std::format!("{prefix}/share\n").into_bytes(),
+        std::format!("{prefix} \n").into_bytes(),
+        [prefix.as_bytes(), b"\xff\n"].concat(),
+    ] {
+        let shown = printed.escape_ascii();
+        assert_eq!(stated(&held, &printed), None, "{shown}");
+    }
+}
+
+/// The library's `INSTALL_PATCHES` is the digest the linked install gives: what
+/// [`install_patches`] reads under the prefix that the install's libdpdk metadata prints, asked
+/// as the build script asks it, a digest or none. A build script that read the record under the
+/// install's library directory or its include root, or kept no digest, fails here on an install
+/// that holds a build record.
+#[test]
+fn the_library_holds_the_patch_set_the_linked_install_gives() {
+    let modules = std::env::var_os("SPDK_PKG_CONFIG_PATH")
+        .unwrap_or_else(|| OsString::from("/usr/local/lib/pkgconfig"));
+    let printed = Command::new("pkg-config")
+        .args(["--variable=prefix", "libdpdk"])
+        .env("PKG_CONFIG_PATH", &modules)
+        .env("PKG_CONFIG_LIBDIR", &modules)
+        .output()
+        .unwrap();
+    assert!(printed.status.success(), "pkg-config names the prefix");
+    let given = install_patches(&printed.stdout);
+    assert_eq!(crate::INSTALL_PATCHES, given.as_deref());
+}
+
+/// The digest of the commit's patch set has two holders: the build script, which takes it of
+/// `native/patches` and hands it to the library as `COMMIT_PATCHES`, and the word `patches` of
+/// the tool `native-install`, by which `native/install.sh build` writes an install's `Patches`
+/// line. The word, started through the checkout's launcher for the crate's `native` directory
+/// as the script starts it, prints the library's digest and a line feed, so a change of one
+/// holder's rule that gives the tree's patches another digest fails here.
+#[test]
+fn the_build_and_the_tool_s_word_give_one_digest_for_the_commit_s_patch_set() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = Command::new("bash")
+        .arg(manifest.join("../../scripts/tool.sh"))
+        .args(["native-install", "patches"])
+        .arg(manifest.join("native"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "native-install patches: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        std::format!("{}\n", crate::COMMIT_PATCHES)
     );
 }
 

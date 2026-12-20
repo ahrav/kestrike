@@ -16,6 +16,16 @@
 //! The build checks the installed NVMe and environment archives for
 //! patch-specific symbols.
 //!
+//! The build hands the crate two digests of a patch set, which the library
+//! holds as `INSTALL_PATCHES` and `COMMIT_PATCHES`. The install's is the
+//! `Patches` line of the build record `native/install.sh build` wrote into
+//! the install, `share/spdk-sys/build.txt` under its prefix, and an install
+//! that gives none is no failure of the build. The commit's is taken of
+//! `native/patches` by the rule that gives that line. The build compares the
+//! two with nothing and refuses no install for them. It reads the record
+//! once: the controlled build that writes a record installs the archives
+//! anew, and the build reruns for a changed archive.
+//!
 //! Each supported install has a record in `src/generated/installs`, named
 //! `<target triple>-<core>`, or `<target triple>-<core>-asan` for an install
 //! built with `--enable-asan`, where the core is the one the install's
@@ -43,7 +53,8 @@
 //! With `SPDK_SYS_BINDINGS_ONLY` naming an install record of a target other
 //! than the build host, the build does none of this: it emits that record's
 //! generated output, `cfg(spdk_sys_asan)` where the record states the
-//! sanitizer, and a library that does not exist.
+//! sanitizer, the commit's patch set with no install's, and a library that
+//! does not exist.
 
 use std::env;
 use std::fmt::Write as _;
@@ -57,6 +68,11 @@ use std::process::{Child, Command, Stdio};
 mod metadata;
 #[path = "native/select.rs"]
 mod select;
+// `hex` takes the digests of the commit's patch set. The build reads no digest's form, so
+// `is_hex` is dead code here.
+#[expect(dead_code)]
+#[path = "../kestrike-tools/src/measure/sha256.rs"]
+mod sha256;
 
 const DEFAULT_PKG_CONFIG_PATH: &str = "/usr/local/lib/pkgconfig";
 const PREREQUISITE: &str = "spdk-sys needs the SPDK v25.05.1 install with its bundled DPDK 25.03.0 \
@@ -64,6 +80,8 @@ const PREREQUISITE: &str = "spdk-sys needs the SPDK v25.05.1 install with its bu
      (see crates/spdk-sys/src/lib.rs)";
 /// The install records and generated outputs, relative to the crate.
 const GENERATED: &str = "src/generated";
+/// The commit's patch set, relative to the crate.
+const PATCHES: &str = "native/patches";
 /// The linker searches `OUT_DIR/archives` for the plan's checked archives.
 const COPIES: &str = "archives";
 const STAGED: &str = "archives.staged";
@@ -80,6 +98,10 @@ fn main() {
     for path in ["build.rs", "native", "regenerate.sh", GENERATED] {
         println!("cargo::rerun-if-changed={path}");
     }
+    println!(
+        "cargo::rustc-env=SPDK_SYS_COMMIT_PATCHES={}",
+        commit_patches()
+    );
     let target = env::var("TARGET").unwrap_or_default();
     if let Ok(name) = env::var("SPDK_SYS_BINDINGS_ONLY") {
         return bindings_only(&name, &target);
@@ -128,6 +150,10 @@ fn main() {
     println!(
         "cargo::rustc-env=SPDK_SYS_INSTALL={}",
         Path::new(&manifest_dir).join(&install.record).display()
+    );
+    println!(
+        "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={}",
+        select::install_patches(&prefix).unwrap_or_default()
     );
     let version = Path::new(&includedir).join("spdk/version.h");
     let declared = fs::read_to_string(&version)
@@ -217,6 +243,39 @@ fn copy_file(archive: &str) -> String {
     format!("lib{}.a", metadata::checked_name(archive))
 }
 
+/// The digest of the commit's patch set, by the rule of the word `patches` of the tool
+/// `native-install`, which gives an install's `Patches` line: the SHA-256 of one line for each
+/// file of [`PATCHES`] whose name ends in `.patch` and opens with no dot, in the byte order of
+/// the names. A line is the SHA-256 of the file, two spaces, `patches/` with the name, and a
+/// line feed. The word refuses a name that is no UTF-8 or holds a carriage return and writes a
+/// name with a backslash or a line feed in another form. This rule passes over the first and
+/// writes each other name as it stands, so the two give one digest for a directory of names
+/// without those bytes, as `native/patches` is.
+fn commit_patches() -> String {
+    let unread = |path: &Path, error: io::Error| -> ! {
+        fail(&format!("reading {}: {error}", path.display()))
+    };
+    let directory = Path::new(PATCHES);
+    let listed = fs::read_dir(directory).and_then(|entries| {
+        let names = entries.map(|entry| entry.map(|entry| entry.file_name()));
+        names.collect::<io::Result<Vec<_>>>()
+    });
+    let mut names: Vec<String> = listed
+        .unwrap_or_else(|error| unread(directory, error))
+        .into_iter()
+        .filter_map(|name| name.into_string().ok())
+        .filter(|name| !name.starts_with('.') && name.ends_with(".patch"))
+        .collect();
+    names.sort_unstable();
+    let mut lines = String::new();
+    for name in &names {
+        let file = directory.join(name);
+        let patch = fs::read(&file).unwrap_or_else(|error| unread(&file, error));
+        let _ = writeln!(lines, "{}  patches/{name}", sha256::hex(&patch));
+    }
+    sha256::hex(lines.as_bytes())
+}
+
 fn staged_archives(libdir: &Path, plan: &metadata::LinkPlan, out: &Path) -> PathBuf {
     let staged = out.join(STAGED);
     match fs::remove_dir_all(&staged) {
@@ -279,6 +338,7 @@ fn bindings_only(name: &str, target: &str) {
     emit_sanitizer(target, select::recorded_sanitizer(install));
     println!("cargo::rustc-env=SPDK_SYS_GENERATED={}", output.display());
     println!("cargo::rustc-env=SPDK_SYS_INSTALL={}", record.display());
+    println!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=");
     println!("cargo::rustc-env=SPDK_SYS_PINS=bindings of {name}, no install read.");
     println!("cargo::rustc-env=SPDK_SYS_RUSTC={rustc}");
     println!("cargo::rustc-link-lib=static=spdk_sys_bindings_only");

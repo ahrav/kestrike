@@ -33,6 +33,9 @@ const LINEAGE: [&str; 2] = ["Source: ", "Patches: "];
 /// `build.txt` holds these lines, and [`lineage`] refuses a record that
 /// holds one.
 const MEASUREMENT: [&str; 4] = ["Build inputs: ", "Compilers: ", "Configure: ", "Archive: "];
+/// The build record of an install, under the install's prefix: the receipt
+/// that `native/install.sh build` writes, and no other writer.
+const BUILD_RECORD: &str = "/share/spdk-sys/build.txt";
 
 /// The controlled native build's record of an install's source and patch
 /// set: `values[i]` is the value of the `LINEAGE[i]` line.
@@ -92,6 +95,26 @@ pub fn lineage(text: &str) -> Result<Option<Lineage>, String> {
 
 fn lines(text: &str) -> impl Iterator<Item = &str> {
     text.split(['\n', '\r'])
+}
+
+/// The digest of the patch set that the controlled build of an install
+/// applied: the value of the one line of the install's [`BUILD_RECORD`] that
+/// opens with `Patches: `, 64 lowercase hexadecimal digits. `printed` is what
+/// `pkg-config` printed for the `prefix` variable of the install's libdpdk
+/// metadata, and the prefix is that text without its final line feeds, as
+/// [`digest_words`] reads it. `None` is an install that gives no digest: one
+/// without the record, which no controlled build made, a record that is not
+/// read, one that holds no such line or several, a line of another value,
+/// and a prefix that is no UTF-8.
+pub fn install_patches(printed: &[u8]) -> Option<String> {
+    let prefix = std::str::from_utf8(printed).ok()?.trim_end_matches('\n');
+    let record = fs::read_to_string(std::format!("{prefix}{BUILD_RECORD}")).ok()?;
+    let mut stated = lines(&record).filter_map(|line| line.strip_prefix(LINEAGE[1]));
+    let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    let digest = stated
+        .next()
+        .filter(|value| value.len() == 64 && value.bytes().all(digit))?;
+    stated.next().is_none().then(|| digest.to_string())
 }
 
 /// The target line an install record holds for an install of `target`
