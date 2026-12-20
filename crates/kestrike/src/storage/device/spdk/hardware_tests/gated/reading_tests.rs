@@ -9917,7 +9917,8 @@ fn a_hold_behind_a_completed_write_that_its_state_names_ahead_of_it_is_no_histor
 /// over a unit that a write ahead of the fill settled. A record of a hold that states no regions does
 /// not replay, and neither does one whose line of them stands behind another line, names another
 /// instant than its header, states an edge that is no unit's first byte or states the payload's edge
-/// below the delta region's. The delta region's first byte is read from the record: a unit behind a
+/// below the delta region's. Neither does one whose line of them states the delta region below the
+/// first checkpoint slot, holds a fourth member or names no state. The delta region's first byte is read from the record: a unit behind a
 /// payload write that one record's regions place in the delta region and another's in the checkpoint
 /// slots refuses a later held suffix block under the first alone.
 #[test]
@@ -10139,6 +10140,32 @@ fn the_replay_holds_a_hold_to_the_first_write_its_state_names_under_the_record_s
         off.contains("line 2") && off.contains("is no line of the record"),
         "{off}"
     );
+    // The line's other refusals of form, each of a line that is whole but for the one thing.
+    let stating = |line: &Value| {
+        let text = String::from_utf8(record(&lines)).unwrap();
+        let (head, rest) = text.split_once('\n').unwrap();
+        why(format!("{head}\n{line}\n{rest}").into_bytes())
+    };
+    let (mut fourth, mut nameless) = (armed(regions), armed(regions));
+    fourth["armed"]["more"] = json!(0);
+    nameless["armed"]["instant"] = json!("no-state");
+    let below = (FIRST_SLOT_UNIT - 1) * UNIT;
+    let formless = [
+        (
+            "a payload's edge off a unit",
+            why(record_under((regions.0, regions.1 + 1), &lines)),
+        ),
+        (
+            "a delta region below the first checkpoint slot",
+            why(record_under((below, regions.1), &lines)),
+        ),
+        ("a fourth member", stating(&fourth)),
+        ("an instant of no name", stating(&nameless)),
+    ];
+    for (what, refused) in formless {
+        let no_line = refused.contains("is no line of the record");
+        assert!(refused.contains("line 2") && no_line, "{what}: {refused}");
+    }
     // Two edges of units' first bytes, the payload's below the delta region's: regions of no layout.
     let inverted = why(record_under((regions.1, regions.0), &lines));
     assert!(
