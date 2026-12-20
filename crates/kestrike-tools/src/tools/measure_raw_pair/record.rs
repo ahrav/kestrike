@@ -22,6 +22,12 @@
 //! at it. The two parts at depth 1 hold the member as the two at depth `concurrency` do, though no line reads
 //! theirs, and no part of the volume holds it.
 //!
+//! The record names the arm of the volume's run. Each header stands as written, so the volume's `facts` hold
+//! `held_read_offset_bytes` where the run held a read and `reads_only` where it wrote nothing. The open part
+//! of a volume whose run held a read also holds, under `held_read`, the held reads by outcome, which are no
+//! rows and count for no figure. A volume whose run wrote nothing holds its three parts, and its open part's
+//! write holds no row. The default run's record holds neither member and five parts a file.
+//!
 //! The record holds the terms of the lines and not the lines. A throughput line's value is the smaller of the
 //! two files' rates at depth `concurrency`; the counts by record size that the bound on a throughput line reads,
 //! of the rows a rate part started inside its span, stand in no member, and a line that a bound withholds is
@@ -164,6 +170,12 @@ fn file(raw: &Raw, workload: &Workload) -> String {
         if at == 0 {
             write!(text, ",\"lag_us\":{}", part.start_lag_us())
                 .expect("a string takes every write");
+            // The held read of a volume's run that held one, counted apart from the part's rows.
+            if let Some(held) = raw.held_read() {
+                let (ok, failed) = (held.ok, held.failed);
+                write!(text, ",\"held_read\":{{\"ok\":{ok},\"error\":{failed}}}")
+                    .expect("a string takes every write");
+            }
         } else if which == Which::Wire {
             let share = lost_share(part, saturation_us(workload));
             write!(text, ",\"lost_share\":{share}").expect("a string takes every write");

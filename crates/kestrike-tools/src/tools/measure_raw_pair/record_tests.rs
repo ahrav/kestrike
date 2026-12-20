@@ -9,7 +9,7 @@ use crate::tools::measure_raw_pair::derive::tests::{
     lossy, lost, nearest, waited,
 };
 use crate::tools::measure_raw_pair::raw::tests::{
-    drained, read, read_for, samples, samples_at, taped, workload, workload_at,
+    armed, drained, read, read_for, samples, samples_at, taped, workload, workload_at,
 };
 use crate::tools::measure_raw_pair::raw::{Raw, Which};
 
@@ -487,4 +487,43 @@ fn the_record_ends_where_the_files_stand_out_of_their_places() {
     assert!(ends(&volume, &volume), "the volume's file twice");
     assert!(ends(&wire, &wire), "the wire's file twice");
     assert!(!ends(&volume, &wire), "the pair in its places");
+}
+
+/// The record names the arm of the volume's run. For a run that held a read it is the default run's record
+/// with two additions: the held read's byte in the volume's header, which stands as written, and the held
+/// reads by outcome in the volume's open part, behind its `lag_us`. For a run that wrote nothing the volume
+/// holds its header's `reads_only`, its three parts, the default run's figures of the reads and no row of a
+/// write. The default run's record names neither.
+#[test]
+fn the_record_names_the_arm_of_the_volume_s_run() {
+    let (default, wire) = fixture();
+    let plain = text(&workload(), &default, &wire);
+    assert!(!plain.contains("held_read") && !plain.contains("reads_only"));
+    let holding = read(Which::Volume, &armed(Some((7, 2)), false)).unwrap();
+    let large = "\"large_commands\":1,";
+    let named = plain
+        .replacen(
+            large,
+            &format!("{large}\"held_read_offset_bytes\":1073741824,"),
+            1,
+        )
+        .replacen(
+            "\"lag_us\":2,",
+            "\"lag_us\":2,\"held_read\":{\"ok\":7,\"error\":2},",
+            1,
+        );
+    assert_eq!(text(&workload(), &holding, &wire), named);
+    let reads = read(Which::Volume, &armed(None, true)).unwrap();
+    let record = text(&workload(), &reads, &wire);
+    assert!(record.contains(&format!("{large}\"reads_only\":true,\"plan_sha256\"")));
+    let ((volume, _), (whole, _)) = (recorded(&reads, &wire), recorded(&default, &wire));
+    assert_eq!(
+        parts(&volume)[1..],
+        parts(&whole)[1..3],
+        "the two read parts"
+    );
+    let reads_of = |file: &Value| member(member(&parts(file)[0], "ops"), "read").clone();
+    assert_eq!(reads_of(&volume), reads_of(&whole));
+    let none = held([Some(0), Some(0), None, None, None, None]);
+    assert_eq!(figures(&volume, 0, "write", "error"), none);
 }

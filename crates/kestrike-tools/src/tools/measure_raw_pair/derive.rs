@@ -62,6 +62,12 @@
 //! bound by record size, where the lost exchanges of the wire's part `hit` or `fill` held more of its slot
 //! time than the bound allows, or where either file's part at depth `concurrency` holds no
 //! counting row that ends inside the span.
+//!
+//! The lines are derived from a volume's file of either arm of the raw volume case as from the default run's:
+//! the held reads of a run that held one are no rows and count for no line. The file of a run that wrote
+//! nothing holds no write: `fill-latency-p99` has no counting row of the volume and `fill-throughput` no part,
+//! so neither has a line, each with its note. The record names the arm of the volume's run, and a line carries
+//! no mark of it: the first note, on standard error, names the arm of such a file.
 
 use super::raw::{LOST_US, Part, Raw, Sample, Which, saturation_us};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
@@ -320,6 +326,18 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
     let large = large(workload);
     let every = |_: &Sample| true;
     let (mut lines, mut notes) = (Vec::new(), Vec::new());
+    // No line carries a mark of the arm of the volume's run, so the first note names it.
+    let held = volume
+        .held_read()
+        .map(|_| "held one read through its open part");
+    let arm = [held, volume.reads_only().then_some("wrote nothing")];
+    let arm: Vec<&str> = arm.into_iter().flatten().collect();
+    if !arm.is_empty() {
+        let did = arm.join(" and ");
+        notes.push(format!(
+            "volume: the file's run {did}, an arm of the raw volume case"
+        ));
+    }
     let [p50, p90, p99, large_p99, fill_p99, hit_rate, fill_rate] = ROWS;
     let medians = |above: bool| -> Vec<Option<u64>> {
         let sorted = by_class(wire.open(), above, bodies.len());
@@ -400,10 +418,17 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
     latency(&[(fill_p99, P99)], true, &every, &fills);
     let window_us = saturation_us(workload);
     for (name, above) in [(hit_rate, false), (fill_rate, true)] {
+        // The volume's file of a run that wrote nothing holds no write part; a wire's file holds each part.
+        let (Some(device), Some(transport)) = (volume.rate_part(above), wire.rate_part(above))
+        else {
+            notes.push(format!(
+                "{name}: no line: the volume's file is of a run that wrote nothing and holds no write part"
+            ));
+            continue;
+        };
         // The bound by record size, of the volume's part and of the wire's: a part that does not hold it gives
         // the row no line, whichever file's rate is the smaller.
-        let broken = |raw: &Raw| {
-            let part = raw.rate(above);
+        let broken = |(raw, part): (&Raw, &Part)| {
             let counts = started(part, bodies.len(), window_us);
             let by_size = |(body, [ended, started], _): &(u64, [usize; 2], u64)| {
                 format!("{body} bytes: {ended} of {started}")
@@ -421,18 +446,18 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
                 )
             })
         };
-        let mut causes: Vec<String> = [volume, wire].into_iter().filter_map(broken).collect();
+        let files = [(volume, device), (wire, transport)];
+        let mut causes: Vec<String> = files.into_iter().filter_map(broken).collect();
         // The second bound, of the wire's part alone: the slot time its lost exchanges held against the
         // share of the part's slot time a line allows. Both products stand in 128 bits: a part holds at
         // most `bounds::COUNT_MAX` lost rows of `LOST_US` each, and its depth is at most 1,024.
-        let part = wire.rate(above);
-        let (lost, slots) = lost_slots(part, window_us);
+        let (lost, slots) = lost_slots(transport, window_us);
         let (share, of) = LOST_SLOT_SHARE;
         if lost * of > slots * share {
             causes.push(format!(
                 "the lost exchanges of the wire's part {} held {lost} microseconds of its slot time inside \
                  its saturation_s, above the {} allowed of {slots}",
-                part.name(),
+                transport.name(),
                 slots * share / of
             ));
         }
@@ -440,7 +465,7 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
             notes.push(format!("{name}: no line: {}", causes.join("; ")));
             continue;
         }
-        match slower(volume.rate(above), wire.rate(above), bodies, window_us) {
+        match slower(device, transport, bodies, window_us) {
             Some([value, low, high]) => {
                 lines.push(Line::clamped(name, Unit::Count, value, low, high));
             }

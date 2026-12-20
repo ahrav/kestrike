@@ -1,8 +1,9 @@
-//! [`Opened::open`] reads a raw samples file's header and [`Opened::read`] its five parts, and each refuses the
+//! [`Opened::open`] reads a raw samples file's header and [`Opened::read`] its parts, and each refuses the
 //! file at the first line that differs from the workload, from the tape of its seed or from the file's form.
 //!
 //! Line 1 is `{"raw":WHICH,"kind":K,"seed":S,"workload_sha256":H,"built_from":C,"facts":{...}}`. Five parts follow
-//! in the order of [`Which::parts`], each opened by `{"part":NAME,"depth":D,"begin_us":N}` and closed by
+//! in the order of [`Which::parts`], or the first three of them in the one file the arms below name, each opened
+//! by `{"part":NAME,"depth":D,"begin_us":N}` and closed by
 //! `{"part":NAME,"end_us":N}` around its rows `[intended_us,start_us,end_us,op,class,outcome]`. Every line holds
 //! at most [`LINE_MAX_BYTES`] bytes ahead of its line feed, and a part at most `bounds::COUNT_MAX` rows. A rate
 //! part holds fewer rows than [`storage`] gives for its raw case: a raw case ends a rate part that filled the
@@ -32,6 +33,19 @@
 //!   a plan whose objects in flight take more commands than the granted queue holds. That the span fits the
 //!   device and that the granted queue holds the objects stays the case's rule: the header names neither the
 //!   device's bytes nor the queue that the driver granted.
+//! - A volume's header states its run's arm between `large_commands` and the two digests, as the raw volume
+//!   case writes it, and a header that states neither member is the default run's. `"held_read_offset_bytes"`
+//!   is the byte at the end of the workload's span: the run held one read of one block there in flight
+//!   through its open part. Its file holds one line behind the open part's closing line,
+//!   `{"held_read":{"ok":N,"error":N}}`, the held reads by outcome, one or more: they are counted apart from
+//!   the rows and are held to no row's rule, and the open part's rows are held to the whole queue, of which
+//!   the held read took one entry: that the longest object left the read an entry stays the case's rule.
+//!   `"reads_only":true`, behind the held read's member where both
+//!   stand, is a run that wrote nothing: its file holds the parts `open`, `read-1` and `read` alone, and its
+//!   `open` holds the open section's rows of a key of the population, the reads, each with its tape row's
+//!   offset and class. The reader holds a file to the arm its header states and to no other: a line of a held
+//!   read's counts, a missing write part or an open part of the reads alone is refused under a header that
+//!   does not state it.
 //! - `open` has depth 0 and holds the open section's first `rate * steady_s` rows: row `i` is intended at the
 //!   part's begin plus the tape's offset and carries the tape row's class, with the operation its tape key
 //!   gives it: a read or a hit for a key of the population, a write or a fill for a key above it. On the wire at
@@ -270,13 +284,24 @@ impl Part {
     }
 }
 
-/// An accepted file: its header as written and its five parts in the file's order, the order of
-/// [`Which::parts`]. [`Opened::read`] alone builds one, so each part is the one its place names.
+/// The held read of a volume's run that held one: the held reads that completed with success and those that
+/// completed with another status, as the line behind the file's open part counts them, apart from the rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldRead {
+    pub ok: u64,
+    pub failed: u64,
+}
+
+/// An accepted file: its header as written and its parts in the file's order, the order of [`Which::parts`]:
+/// the five of them, or the first three in a volume's file of a run that wrote nothing, with the counts of
+/// the held read where the volume's run held one. [`Opened::read`] alone builds one, so each part is the one
+/// its place names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Raw {
     which: Which,
     header: String,
-    parts: [Part; 5],
+    parts: Vec<Part>,
+    held_read: Option<HeldRead>,
 }
 
 impl Raw {
@@ -289,8 +314,8 @@ impl Raw {
         &self.header
     }
 
-    /// The five parts in the file's order.
-    pub fn parts(&self) -> &[Part; 5] {
+    /// The parts in the file's order.
+    pub fn parts(&self) -> &[Part] {
         &self.parts
     }
 
@@ -300,9 +325,21 @@ impl Raw {
     }
 
     /// The rate part at depth `concurrency` of one operation: of the write or the fill where `above` is set, of
-    /// the read or the hit where it is not. Both run over keys of the population.
-    pub fn rate(&self, above: bool) -> &Part {
-        &self.parts[if above { 4 } else { 2 }]
+    /// the read or the hit where it is not. Both run over keys of the population. `None` for the write of a
+    /// file that [`reads_only`](Self::reads_only), which holds no write part.
+    pub fn rate_part(&self, above: bool) -> Option<&Part> {
+        self.parts.get(if above { 4 } else { 2 })
+    }
+
+    /// Whether the file is a volume's of a run that wrote nothing: it holds the open part and the two read
+    /// parts alone.
+    pub fn reads_only(&self) -> bool {
+        self.parts.len() == 3
+    }
+
+    /// The counts of the held read, where the file is a volume's of a run that held one.
+    pub fn held_read(&self) -> Option<HeldRead> {
+        self.held_read
     }
 }
 
@@ -398,14 +435,28 @@ fn totals(workload: &Workload) -> Option<Vec<u64>> {
         .collect()
 }
 
+/// What a volume's header states of its run beside the default run, whose header states neither: the raw
+/// volume case's two arms. A wire's header states neither.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Arm {
+    /// The run held one read of one block in flight through its open part, at the end of the workload's span.
+    held_read: bool,
+    /// The run wrote nothing: its open part holds the open section's reads alone, and the file no write part.
+    reads_only: bool,
+}
+
 /// Checks a header's `facts` against the ceiling run's derivation for `workload`, and the digest of the plan the
 /// case ran by against the plan the tool prints for `workload`. Returns their last member, the digest of the
-/// tape the case read, and each class's commands at the volume's stated block and transfer, which is empty
-/// for the wire.
-fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(String, Vec<u64>), String> {
+/// tape the case read, each class's commands at the volume's stated block and transfer, which is empty
+/// for the wire, and the arm the facts of a volume state.
+fn facts(
+    which: Which,
+    facts: &Value,
+    workload: &Workload,
+) -> Result<(String, Vec<u64>, Arm), String> {
     let unrounded = "belongs to a workload with an object too long to round";
     let totals = totals(workload).ok_or(unrounded)?;
-    let (planned, taped, commands) = match which {
+    let (planned, taped, commands, arm) = match which {
         Which::Volume => {
             if workload.raw_flush() {
                 let flushed = "belongs to a workload that asks for a flush, which the raw volume case refuses";
@@ -417,17 +468,25 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(String, Ve
                     "belongs to a workload with a span of {span} GiB, more than the {SPAN_GIB_MAX} GiB the raw volume case prefills"
                 ));
             }
-            let other = "holds other facts than the volume's three and the digests of its plan and its tape";
-            let keys = [
-                "sector_bytes",
-                "transfer_bytes",
-                "large_commands",
-                "plan_sha256",
-                "tape_sha256",
-            ];
-            let [sector, transfer, commands, planned, taped] = members(facts, keys).ok_or(other)?;
+            let other = "holds other facts than the volume's three, those of its arm and the digests of its plan and its tape";
+            // The members in the case's order: the three of every run, the held read's byte and `reads_only`
+            // where the run's arm states them, and the two digests.
+            let Value::Object(stated) = facts else {
+                return Err(other.to_owned());
+            };
+            let mut stated = stated.iter().peekable();
+            let mut member = |key: &str| {
+                let named = stated.next_if(|(name, _)| name == key);
+                named.map(|(_, value)| value)
+            };
+            let three = ["sector_bytes", "transfer_bytes", "large_commands"].map(&mut member);
+            let armed = (member("held_read_offset_bytes"), member("reads_only"));
+            let digests = (member("plan_sha256"), member("tape_sha256"));
+            let (Some(planned), Some(taped), None) = (digests.0, digests.1, stated.next()) else {
+                return Err(other.to_owned());
+            };
             let [Some(sector), Some(transfer), Some(commands)] =
-                [sector, transfer, commands].map(integer)
+                three.map(|member| member.and_then(integer))
             else {
                 return Err(other.to_owned());
             };
@@ -464,7 +523,32 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(String, Ve
                     "states {commands} commands for the longest object, and the derivation gives {derived}"
                 ));
             }
-            (planned, taped, cuts)
+            // The held read's block starts at the end of the span, as the case states it: `span` GiB, 95 at
+            // the most here.
+            let end = span << 30;
+            let held_read = match armed.0.map(integer) {
+                None => false,
+                Some(Some(stated)) if stated == end => true,
+                Some(Some(stated)) => {
+                    return Err(format!(
+                        "states a held read at byte {stated}, and the raw volume case holds the block at the end of the span, byte {end}"
+                    ));
+                }
+                Some(None) => return Err(other.to_owned()),
+            };
+            let reads_only = match armed.1 {
+                None => false,
+                Some(Value::Bool(true)) => true,
+                Some(_) => {
+                    let unset = "states reads_only as another value than true, which the raw volume case states of a run that wrote nothing and of no other";
+                    return Err(unset.to_owned());
+                }
+            };
+            let arm = Arm {
+                held_read,
+                reads_only,
+            };
+            (planned, taped, cuts, arm)
         }
         Which::Wire => {
             let other = "holds other facts than the wire's datagram counts and the digests of its plan and its tape";
@@ -490,7 +574,7 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(String, Ve
                     "states the DATA datagrams {stated:?}, and the derivation gives {derived:?}"
                 ));
             }
-            (planned, taped, Vec::new())
+            (planned, taped, Vec::new(), Arm::default())
         }
     };
     let printed = sha256::hex(plan::text(workload).as_bytes());
@@ -503,16 +587,17 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(String, Ve
     }
     let taped = word(taped).filter(|stated| sha256::is_hex(stated));
     let taped = taped.ok_or("names no tape digest of 64 lowercase hexadecimal digits")?;
-    Ok((taped.to_owned(), commands))
+    Ok((taped.to_owned(), commands, arm))
 }
 
-/// What an accepted header gives its parts: its seed, its commit, the digest of the tape its case read and each
-/// class's commands on the volume, as [`facts`] returns them.
+/// What an accepted header gives its parts: its seed, its commit, the digest of the tape its case read, each
+/// class's commands on the volume and the arm of the volume's run, as [`facts`] returns them.
 struct Head {
     seed: u64,
     commit: String,
     tape_sha256: String,
     commands: Vec<u64>,
+    arm: Arm,
 }
 
 /// Checks a header line against `workload` and returns what it gives the parts.
@@ -542,19 +627,20 @@ fn head(which: Which, header: &Value, workload: &Workload) -> Result<Head, Strin
     let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
     let commit = word(built).filter(|text| text.len() == 40 && text.bytes().all(digit));
     let commit = commit.ok_or("names no commit of 40 lowercase hexadecimal digits")?;
-    let (tape_sha256, commands) = facts(which, stated, workload)?;
+    let (tape_sha256, commands, arm) = facts(which, stated, workload)?;
     Ok(Head {
         seed,
         commit: commit.to_owned(),
         tape_sha256,
         commands,
+        arm,
     })
 }
 
 /// A file whose header is read and accepted, with what the header and its workload hold the parts to: the
 /// workload's digest and the header's seed, which name the tape, the digest of the tape the case read, each
-/// class's commands on the volume at the header's block and transfer, which is empty for the wire, and the
-/// workload's `concurrency` and `saturation_s`.
+/// class's commands on the volume at the header's block and transfer, which is empty for the wire, the arm
+/// of a volume's run, and the workload's `concurrency` and `saturation_s`.
 pub struct Opened<R> {
     which: Which,
     lines: Lines<R>,
@@ -564,6 +650,7 @@ pub struct Opened<R> {
     commit: String,
     tape_sha256: String,
     commands: Vec<u64>,
+    arm: Arm,
     concurrency: u64,
     saturation_us: u64,
 }
@@ -593,6 +680,7 @@ impl<R: BufRead> Opened<R> {
             commit: head.commit,
             tape_sha256: head.tape_sha256,
             commands: head.commands,
+            arm: head.arm,
             concurrency: workload.concurrency(),
             saturation_us: saturation_us(workload),
         })
@@ -607,8 +695,10 @@ impl<R: BufRead> Opened<R> {
         &self.commit
     }
 
-    /// Reads the five parts against `schedule`, which is [`Schedule::of`] the workload the file was opened for
-    /// and the header's seed. Two files of one workload and seed share one schedule.
+    /// Reads the file's parts against `schedule`, which is [`Schedule::of`] the workload the file was opened for
+    /// and the header's seed: the five parts, or the open part and the two read parts of a volume's file whose
+    /// header states a run that wrote nothing, with the line of a held read's counts behind the open part where
+    /// the header states one. Two files of one workload and seed share one schedule.
     ///
     /// # Errors
     ///
@@ -632,26 +722,68 @@ impl<R: BufRead> Opened<R> {
         }
         let [open, single_below, below, single_above, above] = self.which.parts();
         let depth = self.concurrency;
-        let mut after_us = 0;
-        let mut part = |name: &'static str, follows: Follows, depth: u64| {
-            let part = self.part(name, (follows, depth), after_us, (schedule, cap))?;
-            after_us = part.end_us;
-            Ok(part)
-        };
-        let parts = [
-            part(open, Follows::Open, 0)?,
-            part(single_below, Follows::Saturation, 1)?,
-            part(below, Follows::Saturation, depth)?,
-            part(single_above, Follows::Load, 1)?,
-            part(above, Follows::Load, depth)?,
+        let rates = [
+            (single_below, Follows::Saturation, 1),
+            (below, Follows::Saturation, depth),
+            (single_above, Follows::Load, 1),
+            (above, Follows::Load, depth),
         ];
+        // A file of a run that wrote nothing holds neither write part.
+        let rates = &rates[..if self.arm.reads_only { 2 } else { 4 }];
+        let first = self.part(open, (Follows::Open, 0), 0, (schedule, cap))?;
+        let held_read = match self.arm.held_read {
+            true => Some(self.held_line()?),
+            false => None,
+        };
+        let mut parts = Vec::with_capacity(1 + rates.len());
+        parts.push(first);
+        for &(name, follows, depth) in rates {
+            let after_us = parts.last().map_or(0, |part| part.end_us);
+            parts.push(self.part(name, (follows, depth), after_us, (schedule, cap))?);
+        }
         match self.lines.advance()? {
             true => Err(self.lines.refused("stands behind the last part")),
             false => Ok(Raw {
                 which: self.which,
                 header: self.header,
                 parts,
+                held_read,
             }),
+        }
+    }
+
+    /// Reads the line of a held read's counts, `{"held_read":{"ok":N,"error":N}}`, which the raw volume case
+    /// writes behind the open part's closing line in a run that held a read. The case submits the read ahead of
+    /// the part's begin and picks its last completion behind the part's end, so the line counts one held read
+    /// or more.
+    ///
+    /// # Errors
+    ///
+    /// A file that ends there, a line of another form and a line that counts no held read.
+    fn held_line(&mut self) -> Result<HeldRead, Refused> {
+        let value = self.lines.value()?;
+        let counts = value
+            .as_ref()
+            .and_then(|value| members(value, ["held_read"]));
+        let counts = counts.and_then(|[counts]| members(counts, ["ok", "error"]));
+        match counts.map(|counts| counts.map(integer)) {
+            Some([Some(0), Some(0)]) => Err(self.lines.refused(
+                "counts no held read, and the raw volume case counts one or more in a run that held a read",
+            )),
+            Some([Some(ok), Some(failed)]) => Ok(HeldRead { ok, failed }),
+            _ => Err(self.lines.refused(
+                "is no line of a held read's counts, which stands behind the open part of a run that held a read",
+            )),
+        }
+    }
+
+    /// The rows the file's open part holds: those of the open section's steady span, and of them the reads
+    /// alone, the rows of a key of the population, in a file of a run that wrote nothing.
+    fn open_rows(&self, schedule: &Schedule) -> usize {
+        let open = schedule.open();
+        match self.arm.reads_only {
+            true => open.iter().filter(|entry| !entry.above).count(),
+            false => open.len(),
         }
     }
 
@@ -669,8 +801,13 @@ impl<R: BufRead> Opened<R> {
         let held = (follows, schedule);
         let (samples, end_us, lag_us) = self.rows(name, (begin_us, depth), held, cap)?;
         let fault = match follows {
-            Follows::Open if samples.len() != schedule.open().len() => {
-                Some("holds another count of rows than the open section's steady span")
+            Follows::Open if samples.len() != self.open_rows(schedule) => {
+                Some(match self.arm.reads_only {
+                    true => {
+                        "holds another count of rows than the reads of the open section's steady span"
+                    }
+                    false => "holds another count of rows than the open section's steady span",
+                })
             }
             Follows::Open => None,
             _ if end_us - begin_us < self.saturation_us => Some("spans less than saturation_s"),
@@ -744,8 +881,13 @@ impl<R: BufRead> Opened<R> {
             started_late: false,
         };
         // The rows the file's raw case stored of one part, for this workload and tape, and `cap` at the most.
-        let (saturation_s, open) = (self.saturation_us / 1_000_000, schedule.open().len());
+        let (saturation_s, open) = (self.saturation_us / 1_000_000, self.open_rows(schedule));
         let most = storage(self.which, saturation_s, open as u64, self.concurrency).min(cap);
+        // The open part of a run that wrote nothing holds the open section's reads alone: `at` is the place
+        // of the next row in the schedule, which passes each row of a key above the population there. In
+        // every other part it is the count of the rows read.
+        let reads_alone = self.arm.reads_only && follows == Follows::Open;
+        let mut at = 0;
         loop {
             let value = self.lines.value()?;
             let value = value
@@ -757,7 +899,11 @@ impl<R: BufRead> Opened<R> {
                 drained.map_err(|reason| self.lines.refused(reason))?;
                 return Ok((samples, closed, lag_us));
             };
-            let expected = expected(schedule, follows, samples.len());
+            while reads_alone && schedule.open().get(at).is_some_and(|entry| entry.above) {
+                at += 1;
+            }
+            let expected = expected(schedule, follows, at);
+            at += 1;
             let read = sample(self.which, row, begin_us, expected);
             let (sample, start_us) = read.map_err(|reason| self.lines.refused(reason))?;
             // The open part holds the cap's rows at the most. A rate part holds fewer rows than the storage a
@@ -812,7 +958,7 @@ impl<R: BufRead> Opened<R> {
             // at the row. The open part holds the schedule's count of rows, and their room is taken once, behind
             // the part's first row: a file whose open part holds no row reserves nothing. A rate part's room
             // grows with its rows, each of them below the bound above.
-            let rows = schedule.open().len();
+            let rows = open;
             let room = match follows {
                 Follows::Open if samples.is_empty() => samples.try_reserve_exact(rows),
                 _ => samples.try_reserve(1),
