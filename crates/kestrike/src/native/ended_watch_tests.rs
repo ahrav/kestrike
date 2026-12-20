@@ -147,6 +147,44 @@ fn an_expired_watch_on_the_monotonic_clock_refuses_every_later_arm() {
     );
 }
 
+/// A recovery deadline of zero reads as passed when the first episode arms the watch: the supervisor is asked to
+/// contain once, the disarm reports the expiry and every later arm is refused, as under a deadline of one
+/// millisecond that passes in real time.
+#[test]
+fn a_watch_with_a_deadline_of_zero_expires_at_its_first_episode() {
+    let containment = Arc::new(Containment::default());
+    let mut watch = RecoveryWatch::new(
+        Duration::ZERO,
+        Arc::clone(&containment) as Arc<dyn Supervisor>,
+    );
+    let armed = watch.arm();
+    containment.wait_requested();
+    let expired_after = watch.expired();
+    let disarm = watch.disarm();
+    let later = later_episodes(&mut watch);
+    drop(watch);
+    let seen = Seen {
+        armed,
+        expired_before: None,
+        expired_after,
+        disarm,
+        later,
+        contained: containment.count(),
+    };
+    assert_eq!(
+        seen,
+        Seen {
+            armed: true,
+            expired_before: None,
+            expired_after: true,
+            disarm: true,
+            later: vec![REFUSED; LATER_ARMS],
+            contained: 1,
+        },
+        "a deadline of zero expires the first episode and the supervisor was asked once"
+    );
+}
+
 /// The refusal belongs to the expiry and to nothing earlier. Two episodes
 /// arm and disarm before the deadline: each arm is accepted, the watch is
 /// not expired and nothing is contained. The third episode's deadline

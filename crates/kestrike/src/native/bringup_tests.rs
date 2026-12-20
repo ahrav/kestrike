@@ -194,6 +194,8 @@ pub(super) struct Script {
     kept: RefCell<Option<String>>,
     /// The scripted clock of the teardown watchdog under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`] and [`Plant::Late`].
     deadline: RefCell<Option<watchdog_tests::Scripted>>,
+    /// When a case supplies a configuration, the teardown watchdog's deadline matches that configuration's `teardown`.
+    teardown: Cell<Option<Duration>>,
 }
 
 impl Script {
@@ -738,7 +740,8 @@ impl Stages<TestPlatform> for Scripted {
                 Ok(watchdog)
             }
             _ => {
-                assert_eq!(deadline, config().teardown, "the teardown's deadline");
+                let configured = self.script.teardown.get().unwrap_or(config().teardown);
+                assert_eq!(deadline, configured, "the teardown's deadline");
                 Watchdog::arm(deadline, supervisor)
             }
         }
@@ -2627,4 +2630,52 @@ fn the_stages_charge_the_caller_s_budget_to_its_limit() {
     assert_eq!(downs(&log), down);
     assert_eq!(process.unmaps(), 1);
     assert_eq!(process.supervisor.requests(), 0);
+}
+
+/// A teardown deadline of zero reads as passed at the watchdog's first check, so the release of a start that served
+/// runs its six stages ahead of the undo, is held at the undo with the watchdog as its cause, asks the supervisor
+/// to contain once and leaves the arena mapped. The deadline of [`config`] releases every stage and unmaps the arena.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_teardown_deadline_of_zero_holds_the_release_at_the_undo_and_asks_for_containment() {
+    let rows = [(Duration::ZERO, 1, 0, 1), (config().teardown, 0, 1, 0)];
+    for (teardown, contained, unmaps, mapped) in rows {
+        let mut process = Process::new();
+        process.script.teardown.set(Some(teardown));
+        let configured = DataplaneConfig {
+            teardown,
+            ..config()
+        };
+        let (ended, _) = process.start(None, None, &configured, |dataplane, _| {
+            (Returned::Transport(dataplane.transport), ())
+        });
+        ended.body.expect("the start reached its body");
+        let undo = DOWN
+            .iter()
+            .position(|(down, _)| *down == ReleaseStage::Undo)
+            .unwrap();
+        let ran: Vec<_> = DOWN[..undo].iter().map(|(down, _)| *down).collect();
+        let held = Err(Held {
+            stage: ReleaseStage::Undo,
+            cause: Cause::Registration(RegistrationError {
+                step: RegistrationStep::Watchdog,
+                code: None,
+                page: None,
+                retained: true,
+            }),
+            ran,
+        });
+        let whole = Ok(super::ReleaseReport {
+            stages: DOWN.map(|(down, _)| down).to_vec(),
+        });
+        let expected = if teardown.is_zero() { held } else { whole };
+        assert_eq!(ended.release, expected, "{teardown:?}");
+        assert_eq!(process.stages.armed, 1, "{teardown:?}: one watchdog");
+        assert_eq!(process.supervisor.requests(), contained, "{teardown:?}");
+        assert_eq!(process.unmaps(), unmaps, "{teardown:?}");
+        assert_eq!(process.mapped(), mapped, "{teardown:?}");
+    }
 }
