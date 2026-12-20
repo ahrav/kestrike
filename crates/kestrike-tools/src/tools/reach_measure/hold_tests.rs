@@ -65,40 +65,35 @@ fn an_empty_pass_is_taken_only_from_a_procfs_that_lists_every_process() {
         assert_eq!(read.is_ok(), *accepted, "{lines:?}: {read:?}");
     }
     assert!(whole(&scratch.0.join("absent")).is_err(), "an absent table");
+}
+
+/// Each refused table holds `entry`, a table that the premise accepts, ahead of its one line that
+/// is no UTF-8, so a reader that skips that line accepts the table.
+#[test]
+fn a_mount_table_line_that_is_no_utf_8_is_judged_and_not_skipped() {
+    let scratch = Scratch::new("reach-hold-raw");
     let raw = |name: &str, bytes: &[u8]| {
         let table = scratch.0.join(name);
         std::fs::write(&table, bytes).expect("the table is written");
         whole(&table)
     };
-    let entry = proc("rw,hidepid=noaccess") + "\n";
-    let elsewhere = [
-        b"27 25 0:26 / /mnt/\xff rw - tmpfs tmpfs rw\n",
-        entry.as_bytes(),
-    ]
-    .concat();
+    let entry = &b"26 25 0:25 / /proc rw,nosuid - proc proc rw,hidepid=noaccess\n"[..];
+    let read = raw("mountinfo-raw-entry", entry);
+    assert!(read.is_ok(), "premise: the procfs alone: {read:?}");
+    let elsewhere = [b"27 25 0:26 / /mnt/\xff rw - tmpfs tmpfs rw\n", entry].concat();
     let read = raw("mountinfo-raw-elsewhere", &elsewhere);
     assert!(
         read.is_ok(),
         "a mount point elsewhere that is no UTF-8: {read:?}"
     );
-    let option = [proc("rw,hidepid=").as_bytes(), b"\xff\n"].concat();
-    let read = raw("mountinfo-raw-option", &option);
-    assert!(
-        read.is_err(),
-        "a `hidepid` value that is no UTF-8: {read:?}"
-    );
-    let point = [
-        entry.as_bytes(),
-        b"27 25 0:26 / /proc\xff rw - tmpfs tmpfs rw\n",
-    ]
-    .concat();
+    let point = [entry, b"27 25 0:26 / /proc\xff rw - tmpfs tmpfs rw\n"].concat();
     let read = raw("mountinfo-raw-point", &point);
     assert!(
         read.is_ok(),
         "a later mount point of `/proc` and a byte that is no UTF-8: {read:?}"
     );
     let long = [
-        entry.as_bytes(),
+        entry,
         b"27 25 0:26 / /mnt/",
         &[0xff; 600_000][..],
         b" rw - tmpfs tmpfs rw\n",
@@ -106,6 +101,38 @@ fn an_empty_pass_is_taken_only_from_a_procfs_that_lists_every_process() {
     .concat();
     let read = raw("mountinfo-raw-long", &long);
     assert!(read.is_ok(), "a table inside its bound in bytes: {read:?}");
+    let read = raw(
+        "mountinfo-raw-option",
+        b"26 25 0:25 / /proc rw,nosuid - proc proc rw,hidepid=\xff\n",
+    );
+    assert!(
+        read.is_err(),
+        "a `hidepid` value that is no UTF-8: {read:?}"
+    );
+    let refused: [(&str, &[u8]); 3] = [
+        (
+            "a later procfs at `/proc` whose `hidepid` value is no UTF-8",
+            b"27 26 0:26 / /proc rw - proc proc rw,hidepid=\xff\n",
+        ),
+        (
+            "a later mount at `/proc` of another type whose source is no UTF-8",
+            b"27 26 0:26 / /proc rw - tmpfs \xff rw\n",
+        ),
+        (
+            "a malformed entry elsewhere that is no UTF-8",
+            b"27 25 0:26 / /mnt/\xff rw\n",
+        ),
+    ];
+    let accepted: Vec<&str> = refused
+        .iter()
+        .enumerate()
+        .filter(|(at, (_, line))| {
+            let name = format!("mountinfo-raw-refused-{at}");
+            raw(&name, &[entry, line].concat()).is_ok()
+        })
+        .map(|(_, (what, _))| *what)
+        .collect();
+    assert!(accepted.is_empty(), "accepted: {accepted:?}");
 }
 
 /// `sized` returns a table of `length` bytes that ends on a whole entry: a procfs at `/proc` and
