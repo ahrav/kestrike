@@ -1,11 +1,11 @@
 //! The diff step's body on real git. A scratch history holds the commit the base branch held at a pull
 //! request's last event, a commit that branch took in behind it and four heads above the event's
 //! commit: one that merged the landed commit, one that merged nothing, one that moves a gitlink under
-//! a `.gitmodules` that hides it, and one that adds a file at a path the stat shortens. Each case runs
-//! the committed body of the step `Diff of the reviewed commits` in a checkout of one head, one commit
-//! deep as `actions/checkout` leaves it, with a stand-in for the code host that asks git in the
-//! scratch history. The child carries the event's base commit and the base ref's name, as an event
-//! does, so a body that reads either gets the event's value.
+//! a `.gitmodules` that hides it, and one that adds a file at a path the stat shortens. Each arm and
+//! each case runs the committed body of the step `Diff of the reviewed commits` in a checkout of one
+//! head, one commit deep as `actions/checkout` leaves it, with a stand-in for the code host that asks
+//! git in the scratch history. The child carries the event's base commit and the base ref's name, as
+//! an event does, so a body that reads either gets the event's value.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -280,13 +280,13 @@ fn written(repository: &Repository, directory: &Path, args: &[&str]) -> String {
 /// the one with the event's base commit, and the stat and the patch are the ones git gives from it.
 /// Each arm first holds the files that the stat and the patch name, then the stat and the patch byte
 /// for byte to git's own diff in the history from the arm's merge base, so a patch of headers alone
-/// is refused, and then each id file to its id and one line feed.
+/// is refused, and then each id file to its id and one line feed. The last arm is [`moved_gitlink`].
 #[test]
 fn the_diff_holds_the_heads_own_change_whatever_commit_the_event_names_as_its_base() {
     own_change_under(scratch_root());
 }
 
-/// `own_change_under` runs both arms of the case on real git with the history and each checkout
+/// `own_change_under` runs the arms of the case on real git with the history and each checkout
 /// under `root`, and returns the directories it made there: the one that holds the history's
 /// repository and the scratch directory of each arm.
 pub fn own_change_under(root: &Path) -> Vec<PathBuf> {
@@ -336,45 +336,45 @@ pub fn own_change_under(root: &Path) -> Vec<PathBuf> {
             "the tip of the base branch and the merge base, for {arm}"
         );
     }
+    made.push(moved_gitlink(root, &history));
     made
 }
 
-/// The head's `.gitmodules` sets `ignore = all` for the gitlink's path and the head moves the
-/// gitlink, so a diff that follows the head's settings holds `.gitmodules` alone. The stat, the
-/// patch and the list each name the gitlink beside it, and the patch holds the commit the gitlink
-/// left and the commit it moved to. The case states the names itself: git's diff of the two commits
-/// in the history's work tree, which stands on the base branch, reads no `.gitmodules` of the head.
-/// Its last run is that diff in the head's checkout with no option for submodules, which leaves the
-/// gitlink out: the head's setting hides the gitlink there, so the step's files hold it by the
-/// step's own option.
-#[test]
-fn a_moved_gitlink_stands_in_the_stat_the_patch_and_the_list_whatever_the_heads_settings_say() {
-    let root = scratch_root();
-    let history = history(root);
-    let review = reviewed(root, &history, &history.linked);
+/// The arm of the head that moves a gitlink. The head's `.gitmodules` sets `ignore = all` for the
+/// gitlink's path, so a diff that follows the head's settings holds `.gitmodules` alone. The stat,
+/// the patch and the list each name the gitlink beside it, and the patch holds the commit the
+/// gitlink left and the commit it moved to. The arm states the names itself: git's diff of the two
+/// commits in the history's work tree, which stands on the base branch, reads no `.gitmodules` of
+/// the head. Its last run is that diff in the head's checkout with no option for submodules, which
+/// leaves the gitlink out: the head's setting hides the gitlink there, so the step's files hold it
+/// by the step's own option. `moved_gitlink` returns the arm's scratch directory.
+fn moved_gitlink(root: &Path, history: &History) -> PathBuf {
+    let arm = "the head that moves a gitlink";
+    let review = reviewed(root, history, &history.linked);
     let changed = || vec![".gitmodules".to_owned(), MODULE.to_owned()];
     assert_eq!(
         review.files(),
         [changed(), changed()],
-        "the files of the stat and of the patch for the head that moves a gitlink"
+        "the files of the stat and of the patch for {arm}"
     );
     assert_eq!(
         review.held("pr.files"),
         format!(".gitmodules\n{MODULE}\n"),
-        "the list of the changed files for the head that moves a gitlink"
+        "the list of the changed files for {arm}"
     );
     let moved = format!("-Subproject commit {OLD_LINK}\n+Subproject commit {NEW_LINK}\n");
     let patch = review.held("pr.diff");
     assert!(
         patch.contains(&moved),
-        "the patch names the commit the gitlink left and the commit it moved to: {patch}"
+        "the patch for {arm} names the commit the gitlink left and the commit it moved to: {patch}"
     );
     let unset = ["diff", "--name-only", &history.event_base, &history.linked];
     assert_eq!(
         written(&history.repository, &review.checkout(), &unset),
         ".gitmodules\n",
-        "git's diff in the head's checkout with no option for submodules leaves the gitlink out"
+        "git's diff in the checkout of {arm}, with no option for submodules, leaves the gitlink out"
     );
+    review.0.path().to_path_buf()
 }
 
 /// git shortens a path in the stat to the columns it gives a name, so the stat names no file whole

@@ -1039,7 +1039,7 @@ fn left(body: &str) -> End {
 /// so the first row's expectations fail on a body that swallows the status of the read.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_failed_read_of_the_tip_a_failed_compare_fetch_or_lookup_ends_the_diff_step() {
+fn a_failed_read_of_the_tip_a_failed_compare_or_a_failed_fetch_ends_the_diff_step() {
     use children::{BASE_TIP, MERGE_BASE};
     let body = diff_body(&Workflow::read());
     let [tip, compare] = diff_requests();
