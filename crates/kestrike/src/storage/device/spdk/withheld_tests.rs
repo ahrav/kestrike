@@ -465,6 +465,44 @@ fn a_fresh_install_ahead_of_the_persisted_record_refuses_at_the_admission_and_se
     );
 }
 
+/// A metadata provider that unwinds inside the fresh install's admission: the install contains the unwind and
+/// ends refused with the admission's refusal of a metadata service that does not answer, with the driver handed
+/// back, no identifier sent, no authority and the medium withheld. The teardown then runs as behind every
+/// refusal: the stop gives its proof, the registration takes it and is undone, which retires the controller's
+/// lease, and the controller detaches. An unwind that passed through the install would drop the driver with its
+/// controller attached and its lease counted, where no stop can take a proof.
+#[test]
+fn a_fresh_install_whose_metadata_provider_unwinds_hands_the_driver_back_for_its_stop() {
+    struct Unwinding;
+    impl crate::bind::Metadata for Unwinding {
+        fn get(&self, path: &str) -> std::io::Result<String> {
+            panic!("the metadata provider unwinds at {path}")
+        }
+    }
+    let rig = rig("0000:b7:1f.0");
+    let own = rig.local().pair();
+    let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+    let pending = rig.checked(&mut registration);
+    assert_eq!(registration.devices(), 1, "premise: one controller lease");
+    let refused = pending
+        .install_fresh(&Unwinding, &registration)
+        .expect_err("the provider unwound");
+    assert!(!calls().contains(&Call::SetFeature));
+    assert!(attached().contains("0000:b7:1f.0"), "the driver is held");
+    let error = install_refusal(handed_back(refused, registration, own, &rig.arena));
+    assert_eq!(
+        error,
+        SpdkAttachError::Authority(AdmissionError::Instance),
+        "the refusal of a metadata service that does not answer"
+    );
+    assert!(
+        !attached().contains("0000:b7:1f.0"),
+        "the proven stop detached the controller"
+    );
+    let Rig { arena, .. } = rig;
+    assert!(arena.release().is_ok(), "the lease is retired");
+}
+
 /// The changed binding: a mappings file rewritten behind the attach, to another device entry or as another boot's,
 /// refuses the install ahead of every command. The rows of another entry pass the admission, which holds the
 /// volume alone, and the install's own read of the file, and refuse where the install holds the entry it read

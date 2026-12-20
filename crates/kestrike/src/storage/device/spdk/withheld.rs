@@ -204,6 +204,9 @@ impl<'l, N: Native> Pending<'l, N> {
     ///
     /// As [`install_restart`](Self::install_restart), with the refusals of `OwnerLock::prepare_authority` as the
     /// admission's. An absent local record refuses there: the install draws no record and guesses no pair.
+    /// An unwind of the caller's `metadata` inside the admission ends the install refused as well, with the
+    /// admission's refusal of a metadata service that does not answer (`Authority(AdmissionError::Instance)`) and
+    /// the driver handed back; the provider's message has gone to standard error by the panic hook.
     pub fn install_fresh(
         self,
         metadata: &dyn Metadata,
@@ -217,6 +220,11 @@ impl<'l, N: Native> Pending<'l, N> {
 
     /// The one install: forms the authority through `admitted`, the standing admission of the caller's path, and
     /// gives it to the driver's install. A refused admission hands the driver back as every refusal does.
+    ///
+    /// The admission runs the caller's code. An unwind out of it is contained here and ends the install as the
+    /// admission's refusal `Authority(AdmissionError::Instance)`: the driver is this call's alone by then, so an
+    /// unwind that passed through would drop it with its controller attached, its device lock held and its lease
+    /// counted, and no stop could take its proof.
     fn install(
         self,
         registration: &ArenaRegistration<'_>,
@@ -229,7 +237,12 @@ impl<'l, N: Native> Pending<'l, N> {
             entry,
             config,
         } = self;
-        let authority = match admitted() {
+        let unwound = |_| {
+            let unanswered = crate::failover::admission::AdmissionError::Instance;
+            Err(SpdkAttachError::Authority(unanswered))
+        };
+        let admitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(admitted));
+        let authority = match admitted.unwrap_or_else(unwound) {
             Ok(authority) => authority,
             Err(refused) => {
                 let unready = Unready::Install(refused);
