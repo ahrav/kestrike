@@ -127,13 +127,9 @@ impl RecoveryWatch {
     }
 
     /// `disarm` ends the episode's deadline and returns whether the episode
-    /// expired. It calls [`Rearmable::due`] before [`Rearmable::disarm`] to
-    /// detect an expiry between the last step's check and the final clock check.
+    /// expired.
     pub(crate) fn disarm(&mut self) -> bool {
-        self.watchdog.as_mut().is_some_and(|watchdog| {
-            watchdog.due();
-            watchdog.disarm()
-        })
+        self.watchdog.as_mut().is_some_and(Rearmable::disarm)
     }
 
     /// Whether the supervisor verified the containment it was asked for.

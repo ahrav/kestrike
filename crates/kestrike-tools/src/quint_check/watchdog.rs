@@ -24,7 +24,7 @@ const WITNESSES: [&str; 13] = [
 #[rustfmt::skip]
 const RUNS: [forms::Run; 2] = [
     (RECIPES[0], "st.expired and st.contained == 1 and witnessRefused and st.waits == 4"),
-    (RECIPES[1], "not(st.expired) and st.contained == 0 and witnessIdle and st.arms == 2"),
+    (RECIPES[1], "st.expired and st.contained == 1 and st.latched and witnessEnded and st.arms == 2"),
 ];
 
 /// Each mutant's first field is the invariant that rejects it.

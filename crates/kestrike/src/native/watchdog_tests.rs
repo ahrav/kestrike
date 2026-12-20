@@ -631,6 +631,36 @@ fn a_disarm_before_the_deadline_returns_the_worker_to_idle_for_the_next_rearm() 
     assert_eq!(observer.entries(), 0);
 }
 
+#[test]
+fn a_disarm_reads_a_deadline_reached_since_the_last_due_check_and_contains_once() {
+    let short = DEADLINE - Duration::from_nanos(1);
+    for (reading, expired) in [(short, false), (DEADLINE, true)] {
+        let (mut watchdog, script, observer) = idle();
+        script.until_waiting(1);
+        assert!(watchdog.rearm(), "{reading:?}");
+        assert_eq!(script.until_waiting(2)[1], DEADLINE, "{reading:?}");
+        assert!(!watchdog.due(), "{reading:?}: the check finds time left");
+        script.cross(&watchdog.shared(), reading);
+        assert!(!watchdog.expired(), "{reading:?}: the expiry flag is clear");
+        assert_eq!(watchdog.disarm(), expired, "{reading:?}");
+        assert_eq!(watchdog.expired(), expired, "{reading:?}");
+        assert_eq!(observer.entries(), usize::from(expired), "{reading:?}");
+        assert_eq!(
+            *observer.expired_at_entry.lock().unwrap(),
+            vec![true; usize::from(expired)],
+            "{reading:?}: the expiry is published at containment entry"
+        );
+        assert_eq!(watchdog.rearm(), !expired, "{reading:?}: the next arm");
+        drop(watchdog);
+        assert_eq!(observer.entries(), usize::from(expired), "{reading:?}");
+        assert_eq!(
+            *script.waits.lock().unwrap(),
+            [Duration::MAX, DEADLINE],
+            "{reading:?}: the worker timed the one deadline and read no later clock"
+        );
+    }
+}
+
 /// The production timer: a short deadline expires and contains within the
 /// bound, and a long one disarms within the bound.
 #[test]

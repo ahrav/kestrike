@@ -5053,7 +5053,11 @@ the recovery stages and the buffers a stall saw held, are outside the model.
 The finite instance has one worker, a deadline of 2 ticks and clock advances
 of 0 to 3 ticks. `rearm` is the owner's arm: an expired worker refuses it,
 and otherwise it stamps the clock's reading and wakes the worker. `disarm`
-clears the stamp and reports whether the worker expired; it wakes nothing.
+reads the clock in its own step, as `Rearmable::disarm` does under the lock
+it clears the stamp with: a running deadline that passed on the clock
+expires there, the worker asks to contain before the disarm returns, and the
+disarm reports the expiry. A disarm inside the deadline clears the stamp,
+reports the worker running and wakes nothing.
 `pass` advances the clock in silence. `wake` advances the clock and wakes the
 worker, which then waits without bound while idle, waits for the rest of a
 running deadline, or, once the deadline has passed on the clock, marks the
@@ -5069,16 +5073,18 @@ Abstractions:
   deadline, which `wake` covers.
 - `rearm` is enabled only while no deadline runs or the worker expired, the
   order the recovery watch keeps and a debug build asserts.
-- The drop of the watchdog, a worker thread that cannot start, a containment
-  that unwinds and the join of an expired worker are omitted.
-- `Rearmable::due`, the owner's reading of the clock under the lock, is
-  omitted. The recovery watch runs it before and after each stage of an
-  episode and ahead of `disarm`. The model's `disarm` is `Rearmable::disarm`
-  by itself, which clears the stamp and reports the latched flag.
+- The drop of the watchdog, a worker thread that cannot start and a
+  containment that unwinds are omitted. The join of an expired worker is the
+  containment a latching `disarm` counts in its own step.
+- `Rearmable::due`, the owner's reading of the clock under the lock between
+  two stages, has no action. At or past the deadline it latches the expiry
+  as the model's `disarm` does and leaves the stamp in place, and the
+  production worker then contains on the latched flag. The replay's second
+  driver runs `due` ahead of every `disarm` and requires the model's states.
 - `waits` and `wait` are the count of waits the worker entered and the
   timeout of the last, which the scripted timer records. `armedAt`, `arms`,
-  `idleContained`, `early` and `rearmedExpired` are history the invariants
-  and witnesses read; production keeps none of them.
+  `idleContained`, `early`, `rearmedExpired` and `latched` are history the
+  invariants and witnesses read; production keeps none of them.
 
 | Property | Guarantee |
 |---|---|
@@ -5097,13 +5103,16 @@ reachability witnesses, each checked as the inverted invariant
 refused arm, a disarm before and after the expiry, a silent advance, a wake
 that leaves the worker idle, waiting, contained or already ended) and four
 further states: a wait shorter than the deadline, a second honored arm, a
-disarm that arrives with the clock past the deadline and still finds the
-worker running, and an idle wake with the clock past the deadline. Two
+disarm that reaches the lock ahead of the worker with the clock past the
+deadline and reports the expiry by its own reading, and an idle wake with
+the clock past the deadline. Two
 directed runs are checked with `BOUND` set to the recipe's length, each with
 its reachability case: `watchdog-run-idle-then-full-deadline` (an idle wake
 past the deadline, an arm, a partial wait, the expiry, the disarm that
-reports it and the refused arm) and `watchdog-run-disarm-then-rearm` (two
-episodes that disarm in time, the second with the clock past its deadline).
+reports it and the refused arm) and `watchdog-run-disarm-then-rearm` (an
+episode that disarms in time, then a second whose disarm arrives with the
+clock past its deadline, latches the expiry with one containment and leaves
+the worker ended at the next wake).
 Five mutations each break the property that names the case: a worker that
 keeps running after its expiry (`ContainsAtMostOnce`), an idle worker that
 times the clock (`IdleNeverContains`), an arm that stamps reading zero
@@ -5136,7 +5145,10 @@ expiry flag, the containment count, the count of waits the worker entered
 and the timeout of the last with the model's state, so a trace with a
 changed `dt` on a `pass` or `wake`, or a changed clock reading in any state,
 fails at the changed state. Together the traces reach `init`, every choice
-of `step` and every outcome of every action.
+of `step` and every outcome of every action. A second driver replays every
+trace with `Rearmable::due` ahead of each `disarm` and requires the same
+states, so a deadline that `due` latches ends as the model's `disarm` ends
+it.
 
 The replay reads no production stamp: it checks `armed` through the
 timeouts and the expiry the stamp leads to. A wake of an ended worker is
