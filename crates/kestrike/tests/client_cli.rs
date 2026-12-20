@@ -810,8 +810,13 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         fs::remove_file(&record).unwrap();
         let stood = plant();
         let left = |what: &str| assert_eq!(files(&state), stood, "{step}: {what}");
+        // The refusal of a directory names the entry that fails the rule and what the entry reads: here that it does not stand.
         let absent = dir.join("absent/mappings");
-        refused(step, &state, &absent, "the mappings' directory: ");
+        let unmade = format!(
+            "the mappings' directory: {:?} is to stand on a local file system type, owned and writable by root and this user alone: it reads No such file or directory",
+            dir.join("absent")
+        );
+        refused(step, &state, &absent, &unmade);
         left("an absent mappings' directory");
         let no_state = dir.join("no-state");
         let mappings = bound.join("mappings");
@@ -820,7 +825,12 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         // Either directory where another user can write it.
         mode(&other, 0o770);
         let shared = other.join("mappings");
-        refused(step, &state, &shared, "the mappings' directory: ");
+        // The refusal holds the owner and the mode the directory reads, by which its reader tells the mode from the owner.
+        let own = user();
+        let widened = format!(
+            "the mappings' directory: {other:?} is to stand on a local file system type, owned and writable by root and this user alone: it reads owner {own} and mode 770\n"
+        );
+        refused(step, &state, &shared, &widened);
         assert_eq!(
             entries(&other),
             Vec::<String>::new(),
@@ -829,7 +839,10 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         left("a mappings' directory another user can write");
         mode(&other, 0o700);
         mode(&state, 0o707);
-        refused(step, &state, &mappings, "--state: ");
+        let open = format!(
+            "--state: {state:?} is to stand on a local file system type, owned and writable by root and this user alone: it reads owner {own} and mode 707\n"
+        );
+        refused(step, &state, &mappings, &open);
         mode(&state, 0o700);
         left("a state directory another user can write");
         // Another holder, here this process, has the lock of the mappings' directory.

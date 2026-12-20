@@ -41,7 +41,10 @@
 //! `mappings` entry. Only root and the process's user may own or be able to
 //! write `<dir>`, `<bind dir>` and every directory above them: each step
 //! refuses a directory another user could change, and a start refuses a
-//! mappings file that another user owns or can write. An owner that reads
+//! mappings file that another user owns or can write. Each of those
+//! directories stands on a local file system type, the rule `kestrike-bind`
+//! holds its own directory to, and the refusal of a directory names the
+//! entry that fails with the owner and the mode it reads. An owner that reads
 //! as the kernel's overflow user ID (`/proc/sys/kernel/overflowuid`), the
 //! ID every user unmapped in the process's user namespace shows, counts as
 //! another user for a directory, a record and the mappings file alike,

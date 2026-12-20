@@ -1533,10 +1533,13 @@ fn in_proc(mounts: &[PathBuf], path: &Path) -> bool {
 }
 
 /// Refuses `directory` unless only owners `trusted` admits own and can
-/// write it and every directory above it, and unless its path reads no
-/// entry of a proc file system of `host`'s mount table: such an entry, as
-/// `/proc/self/cwd`, names another directory to each process that reads
-/// it. Returns the admitted directory's canonical path.
+/// write it and every directory above it, each on a local file system
+/// type, and unless its path reads no entry of a proc file system of
+/// `host`'s mount table: such an entry, as `/proc/self/cwd`, names another
+/// directory to each process that reads it. Returns the admitted
+/// directory's canonical path. The refusal of the rule of owner, mode and
+/// file system type names the entry that fails it with the owner and the
+/// mode the entry reads, or the error of reading it.
 fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result<PathBuf, String> {
     let mounts = host.proc_mounts();
     let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
@@ -1547,7 +1550,14 @@ fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result<PathBuf, S
                 "{entry:?} is an entry of a proc file system, which names another directory to another process"
             );
         }
-        format!("{entry:?} is to stand, owned and writable by root and this user alone")
+        // The rule judged the entry it opened. This read is for the refusal's line alone, so its reader sees which part of the rule the entry fails: an entry replaced between the two reads shows as the later one.
+        let reads = match std::fs::symlink_metadata(&entry) {
+            Ok(found) => format!("owner {} and mode {:o}", found.uid(), found.mode() & 0o7777),
+            Err(error) => error.to_string(),
+        };
+        format!(
+            "{entry:?} is to stand on a local file system type, owned and writable by root and this user alone: it reads {reads}"
+        )
     })
 }
 
