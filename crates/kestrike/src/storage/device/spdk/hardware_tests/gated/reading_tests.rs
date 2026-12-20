@@ -9900,7 +9900,9 @@ fn a_hold_behind_a_completed_write_that_its_state_names_ahead_of_it_is_no_histor
 /// over a unit that a write ahead of the fill settled. A record of a hold that states no regions does
 /// not replay, and neither does one whose line of them stands behind another line, names another
 /// instant than its header, states an edge that is no unit's first byte or states the payload's edge
-/// below the delta region's.
+/// below the delta region's. The delta region's first byte is read from the record: a unit behind a
+/// payload write that one record's regions place in the delta region and another's in the checkpoint
+/// slots refuses a later held suffix block under the first alone.
 #[test]
 fn the_replay_holds_a_hold_to_the_first_write_its_state_names_under_the_record_s_regions() {
     use crate::failover::records::ACTIVATION_UNIT;
@@ -10126,6 +10128,16 @@ fn the_replay_holds_a_hold_to_the_first_write_its_state_names_under_the_record_s
         inverted.contains("line 2") && inverted.contains("is no line of the record"),
         "{inverted}"
     );
+    // The delta region is the record's own. A unit at 22 behind a payload write is a suffix block's
+    // where the record states the delta region from unit 21, and the hold of a later block is none.
+    // Where the record states it from unit 25, that unit is a checkpoint slot's, and the held block
+    // behind it is the first its state names.
+    let (suffix, block) = (Instant::SuffixWrite, (26 * UNIT, one));
+    let below = held(suffix, &[done(0, 40), done(1, 22)].concat(), block);
+    let from = |delta: u64| refusal(suffix, record_under((delta * UNIT, regions.1), &below));
+    let named = from(21).unwrap_or_default();
+    assert!(named.contains(not_first), "from unit 21: {named}");
+    assert_eq!(from(25), None, "the delta region from unit 25");
 }
 
 /// How the publish of a case's trip record ends.
