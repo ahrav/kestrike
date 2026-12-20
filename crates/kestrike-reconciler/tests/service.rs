@@ -1261,10 +1261,14 @@ mod verdicts {
         std::process::exit(i32::from(code));
     }
 
+    /// One entry of the scratch directory: its name, its device, inode and mode, its modification time and its
+    /// bytes.
+    type Entry = (String, [u64; 3], SystemTime, Vec<u8>);
+
     /// What the scratch directory holds: each entry's name, device, inode, mode, modification time and bytes,
     /// and the directory's own modification time. Every entry is a regular file.
-    fn held(scratch: &Scratch) -> (Vec<(String, [u64; 3], SystemTime, Vec<u8>)>, SystemTime) {
-        let mut files: Vec<_> = fs::read_dir(scratch.path())
+    fn held(scratch: &Scratch) -> (Vec<Entry>, SystemTime) {
+        let mut files: Vec<Entry> = fs::read_dir(scratch.path())
             .unwrap()
             .map(|entry| {
                 let entry = entry.unwrap();
