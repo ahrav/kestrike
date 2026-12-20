@@ -38,7 +38,10 @@
 //! the bind (`docs/runbooks/failover/RB-bind-volume.md`) has the read
 //! that shows no other process has the lock file open. `<bind dir>` is the directory
 //! `kestrike-bind` wrote for the client's ENI, and the mappings file is its
-//! `mappings` entry. Only root and the process's user may own or be able to
+//! `mappings` entry: a client's inventory, which records that ENI and no
+//! storage controller. A start refuses mappings that record a controller,
+//! as the inventory of an owner's bind does, and mappings that record no
+//! ENI, with exit 1 and ahead of its first count. Only root and the process's user may own or be able to
 //! write `<dir>`, `<bind dir>` and every directory above them: each step
 //! refuses a directory another user could change, and a start refuses a
 //! mappings file that another user owns or can write. An owner that reads

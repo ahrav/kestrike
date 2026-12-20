@@ -2225,6 +2225,59 @@ fn the_mappings_file_s_rule_judges_the_file_whose_bytes_a_start_decodes() {
     assert_eq!(given, stood, "the start decodes the file the rule judged");
 }
 
+/// A client's inventory records its network interface and no storage
+/// controller, and a start holds the mappings it decoded to that rule. An
+/// owner's inventory, a controller beside the interface, is refused by the
+/// controller's line, and a controller's alone by that line and the
+/// interface's. A file that records neither device is no mappings to the
+/// reader, whose own line refuses it ahead of the rule. Each refused start
+/// gives its locks back, so with a wait of no time the client's own
+/// inventory, written at the same entry, is admitted behind them in the
+/// same directories, and is the inventory the start is given.
+///
+/// The case rejects a rule that stands in the linked start alone, one that
+/// reads the controller alone, and one that refuses every inventory.
+#[test]
+fn a_start_refuses_an_inventory_that_is_not_a_client_s_and_admits_the_client_s_behind_it() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let client = Client::new("serve", false);
+    let entry = client.bound.join("mappings");
+    let admit = || super::hosted::admitted(&client.start, Duration::ZERO);
+    let controller = "the inventory records a storage controller, so it is an owner's: a client binds its network interface alone";
+    let interface = "the inventory records no network interface";
+    let alone = Mappings {
+        eni: None,
+        ..mappings(true)
+    };
+    let rows = [
+        (
+            "a controller beside the interface",
+            mappings(true),
+            format!("the mappings: {controller}"),
+        ),
+        (
+            "a controller alone",
+            alone,
+            format!("the mappings: {controller}; {interface}"),
+        ),
+    ];
+    for (what, inventory, line) in rows {
+        inventory.write(&entry).unwrap();
+        assert_eq!(admit().map(drop), Err(line), "{what}");
+    }
+    mappings(false).write(&entry).unwrap();
+    let text = std::fs::read_to_string(&entry).unwrap();
+    let kept = text.lines().filter(|line| !line.starts_with("eni."));
+    let neither: String = kept.map(|line| format!("{line}\n")).collect();
+    std::fs::write(&entry, neither).unwrap();
+    let read = "the mappings: Format(\"device\")".to_owned();
+    assert_eq!(admit().map(drop), Err(read), "neither device");
+    mappings(false).write(&entry).unwrap();
+    let (_locks, given, _) = admit().expect("the client's inventory, behind the refused starts");
+    assert_eq!(given, mappings(false), "the start is given its inventory");
+}
+
 /// What a case's stream took: the bytes of each write, with whether the
 /// start's end record stood where the write was made.
 type Taken = Arc<Mutex<Vec<(Vec<u8>, bool)>>>;

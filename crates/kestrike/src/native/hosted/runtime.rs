@@ -44,7 +44,7 @@ use super::config::{Charged, Config, ConfigError};
 use super::handle::LeftBehind;
 use super::handle::{Handle, Shell};
 use super::lock::Report;
-use super::trust::{outside_proc, owned, private, trust};
+use super::trust::{client_inventory, outside_proc, owned, private, trust};
 use crate::bind::{Host, MAPPINGS_NAME, Mappings, OwnerLock};
 use crate::net::driver::table::{Started, Work};
 use crate::net::driver::{self, Driver, DriverConfig, DriverError, DriverMemory, OperationId};
@@ -95,7 +95,7 @@ pub enum Failure {
 /// Why a start gave no runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartError {
-    /// The configuration was refused ahead of any native step: by its own checks, by the rule of owner its mappings and their directories are held to, by the lock or the read of its mappings, or because the mappings record another host's or another boot's devices. The start may be corrected and tried again in this process.
+    /// The configuration was refused ahead of any native step: by its own checks, by the rule of owner its mappings and their directories are held to, by the lock or the read of its mappings, because the mappings are no client's inventory, which record a storage controller or no network interface, or because they record another host's or another boot's devices. The start may be corrected and tried again in this process.
     Config(ConfigError),
     /// The process already started a runtime, running or stopped, or a start is under way; the call took no native step. The configuration's checks run first, so a second start whose configuration is refused reads `Config`.
     Started,
@@ -329,11 +329,11 @@ pub(crate) trait Observer {
 /// The observer of a start nobody watches.
 impl Observer for () {}
 
-/// The rig of the public start over `stages`: the lock of the mappings' directory and the mappings read under it, no observer, and the port's own transport lent to the driver. The mappings' directory, every directory above it and the file itself are held to the client program's rule of owner, [`trust`], ahead of the lock and on the descriptor that is decoded. The start holds its reservation of the process's one environment by then, so a second start is answered ahead of the lock, which its own earlier start may hold. [`start`] takes these steps over the process's native stages, and the cases take the same steps over the scripted ones.
+/// The rig of the public start over `stages`: the lock of the mappings' directory and the mappings read under it, no observer, and the port's own transport lent to the driver. The mappings' directory, every directory above it and the file itself are held to the client program's rule of owner, [`trust`], ahead of the lock and on the descriptor that is decoded, and the inventory decoded to a client's, [`client_inventory`], ahead of the rig's return and so of every stage. The start holds its reservation of the process's one environment by then, so a second start is answered ahead of the lock, which its own earlier start may hold. [`start`] takes these steps over the process's native stages, and the cases take the same steps over the scripted ones.
 ///
 /// # Errors
 ///
-/// `Config`, naming `mappings`, where the rule of owner refuses the directory, a directory above it or the file, where the path reads an entry of a proc file system, or where the lock of the mappings' directory cannot be taken or the file cannot be read under it.
+/// `Config`, naming `mappings`, where the rule of owner refuses the directory, a directory above it or the file, where the path reads an entry of a proc file system, where the lock of the mappings' directory cannot be taken or the file cannot be read under it, or where the mappings are no client's inventory: they record a storage controller, as an owner's do, or no network interface. The lock is given back as this returns.
 pub(crate) fn public<S, P>(
     config: &Config,
     stages: S,
@@ -366,6 +366,9 @@ where
     }
     let mappings =
         mappings.map_err(|error| refused(format!("{:?}: {error:?}", config.mappings)))?;
+    // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the rig's return and so of every stage.
+    client_inventory(&mappings)
+        .map_err(|cause| refused(format!("{:?}: {cause}", config.mappings)))?;
     Ok(Rig {
         stages,
         platform,

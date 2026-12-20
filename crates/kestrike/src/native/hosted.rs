@@ -123,7 +123,10 @@
 //!   as the writer ends it: each reads as no
 //!   record. No step judges the stages' times, which are for the record's
 //!   reader. The mappings file is held to the same rule of owner and
-//!   mode, on the descriptor its bytes are read from. The program holds both
+//!   mode, on the descriptor its bytes are read from, and the inventory
+//!   it decodes to is held to a client's: it records the client's network
+//!   interface and no storage controller, so a start refuses an owner's
+//!   inventory ahead of its first count. The program holds both
 //!   locks itself, to its process's exit, and gives its start's runtime the
 //!   mappings it read under them and no lock. The names of the bring-up's stages and release
 //!   stages are part of the format: `failed`, `held` and the `us.` keys
@@ -264,7 +267,7 @@ pub use runtime::{
     Failure, OUTSTANDING_PERIOD_US, Runtime, Stage, StageRefusal, StartError, StopReport, start,
 };
 use runtime::{Observer, Rig, Wire};
-use trust::{outside_proc, owned, private, trust};
+use trust::{client_inventory, outside_proc, owned, private, trust};
 
 /// The usage line of every refused command line.
 pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
@@ -1741,13 +1744,17 @@ fn stoppable() -> std::io::Result<()> {
 /// What stands ahead of a start over the process's native stages: the two
 /// directories admitted as private, the mappings file's entry held to the
 /// proc rule, their locks, RECORDS under the locks,
-/// the mappings and the start's identity. The state directory's lock is
+/// the mappings, held to the rule of owner and to a client's inventory,
+/// and the start's identity. The state directory's lock is
 /// waited for up to `wait`.
 ///
 /// # Errors
 ///
-/// Why the start cannot run, as a line for the error stream. The locks the
-/// refused start took are given back as this returns, ahead of that line.
+/// Why the start cannot run, as a line for the error stream: among them
+/// the line of mappings that are no client's inventory, which record a
+/// storage controller, as an owner's do, or no network interface. The
+/// locks the refused start took are given back as this returns, ahead of
+/// that line.
 pub(crate) fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings, String), String> {
     admitted_on(&Host::system(), words, wait)
 }
@@ -1814,6 +1821,8 @@ pub(crate) fn admitted_on(
         );
     }
     let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
+    // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the guard, the first count and every stage.
+    client_inventory(&mappings).map_err(|refused| format!("the mappings: {refused}"))?;
     let run = std::fs::read_to_string(RUN);
     let run = run.map_err(|error| format!("the start's identity: {error}"))?;
     if run.trim().is_empty() {
