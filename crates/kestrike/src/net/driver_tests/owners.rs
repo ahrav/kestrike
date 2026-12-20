@@ -66,6 +66,8 @@ struct Cell<'m> {
     keys: BTreeSet<[u8; 32]>,
     /// Each PUT BEGIN toward the owner, by its key and its request field.
     begins: BTreeSet<([u8; 32], u64)>,
+    /// Each INVALIDATE toward the owner, by its key and its request field.
+    invalidates: BTreeSet<([u8; 32], u64)>,
 }
 
 /// One driver beside its endpoints.
@@ -143,6 +145,7 @@ fn owners(
             silent: false,
             keys: BTreeSet::new(),
             begins: BTreeSet::new(),
+            invalidates: BTreeSet::new(),
         });
     }
     let (stray, _far, stranger) = network(64, 8384, seed.rotate_left(40), Default::default());
@@ -312,6 +315,9 @@ impl Owners<'_> {
                 }
                 if header.kind == Kind::PutBegin {
                     cell.begins.insert((header.key, header.request));
+                }
+                if header.kind == Kind::Invalidate {
+                    cell.invalidates.insert((header.key, header.request));
                 }
             }
             let Some(owner) = cell.owner.as_mut() else {
@@ -928,6 +934,116 @@ fn a_sent_invalidate_stays_pending_across_another_endpoints_activating_ready() {
         assert_eq!(
             (ended.outcome, ended.endpoint),
             (Outcome::Acknowledged, Some(1))
+        );
+    });
+}
+
+/// The invalidate behind a takeover. Slot 0 lists two endpoints. The owner at `former` serves, stops taking turns, and is sent an invalidate it never answers, which stays pending toward a deadline 400 ms ahead. The slot's other endpoint then starts under a higher tenure of the slot's shard and its READY raises the shared route, so the route has moved from the former owner to it. A second invalidate of the first one's key and interval is submitted there with a deadline 20 ms ahead: it ends `Acknowledged` by the endpoint that holds the route, while the first is still pending, and each invalidate left under one request field toward its own endpoint alone. The first ends `Expired` at its own deadline, by no endpoint. With the former owner listed first the walk passes it on the refusal of its client, which sends nothing; listed second it is not reached. A turn that held the second behind the first whatever endpoint the route stands at would offer it to no one until the first's deadline, and it would end `Expired` unsent.
+fn the_invalidate_behind_a_takeover(former: usize) {
+    let standby = 1 - former;
+    owners(0x1A7F, &a_pair_and_one()[..1], 2, 2, |mut scene| {
+        scene.launch(former, (SHARDS[0], 1, 0));
+        scene.until(400, "the owner serves", |scene| scene.serves(former));
+        scene.cells[former].silent = true;
+        let asked = Request::Invalidate { low: 1, high: 1 };
+        let deadline_us = scene.now() + 400_000;
+        let first = scene.submit(key(100), asked, &[], 400_000);
+        scene.round();
+        assert_eq!(
+            scene.cells[former].invalidates.len(),
+            1,
+            "the first invalidate was not sent to the owner"
+        );
+        scene.launch(standby, (SHARDS[0], 2, 0));
+        scene.until(2_000, "the standby's READY", |scene| scene.serves(standby));
+        assert!(
+            matches!(scene.driver.take(first), Taken::Pending),
+            "the first invalidate ended ahead of the second's submit"
+        );
+        let second = scene.submit(key(100), asked, &[], 20_000);
+        let ended = scene.end(second, 210);
+        assert_eq!(
+            (ended.outcome, ended.endpoint),
+            (Outcome::Acknowledged, Some(standby as u32)),
+            "the invalidate behind the takeover, with the former owner at endpoint {former}"
+        );
+        assert!(
+            matches!(scene.driver.take(first), Taken::Pending),
+            "the first invalidate ended with the second"
+        );
+        let sent = |endpoint: usize| scene.cells[endpoint].invalidates.len();
+        assert_eq!(
+            (sent(former), sent(standby)),
+            (1, 1),
+            "an invalidate left toward another endpoint than its own, or twice"
+        );
+        let ended = scene.end(first, 4_000);
+        assert_eq!(
+            (ended.outcome, ended.endpoint, ended.decided_us),
+            (Outcome::Expired, None, deadline_us),
+            "the invalidate pending at the former owner"
+        );
+    });
+}
+
+#[test]
+fn an_invalidate_behind_one_pending_at_the_former_owner_goes_to_the_endpoint_that_holds_the_route()
+{
+    for former in [0, 1] {
+        the_invalidate_behind_a_takeover(former);
+    }
+}
+
+/// An invalidate waits behind a sent one of its key and interval until an endpoint of its slot holds the slot's route, and no sooner. Slot 0 lists its owner at endpoint 0 and, at endpoint 1, an owner that announces shard 11 and so holds a route of that shard and its slot's fault. The owner is sent an invalidate it never answers, and the route of the slot's shard is then raised above the owner's tenure, as the READY of a successor the slot does not list would raise it: endpoint 0 no longer holds the slot's route and no endpoint of the slot does. A second invalidate of that key and interval is offered to no one while the first is pending, so the owner's policy record reads up through that wait; the turn of the first one's deadline offers it, and it ends `OwnerUnavailable` there. A deferral that ended where the first one's endpoint lost the route, or at a route of another shard held in the slot, would refuse the second in the turn behind its submit.
+#[test]
+fn an_invalidate_waits_behind_a_sent_one_while_no_endpoint_of_its_slot_holds_the_route() {
+    use crate::failover::route::HighWater;
+    use crate::net::ownership::{ActivatedEpoch, Tenure};
+    owners(0x1A80, &a_pair_and_one()[..1], 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.launch(1, (11, 1, 0));
+        scene.until(4_000, "both READYs", |scene| {
+            scene.serves(0) && scene.rows()[1].fault == Some(shard(11))
+        });
+        scene.cells[0].silent = true;
+        let asked = Request::Invalidate { low: 1, high: 1 };
+        let deadline_us = scene.now() + 3_000;
+        let first = scene.submit(key(100), asked, &[], 3_000);
+        scene.round();
+        assert_eq!(
+            scene.cells[0].invalidates.len(),
+            1,
+            "the first invalidate was not sent to the owner"
+        );
+        let Some(HighWater::Bound(tenure)) = scene.routes.route(shard(SHARDS[0])) else {
+            panic!("slot 0's route is bound");
+        };
+        let above = Tenure {
+            epoch: ActivatedEpoch::new(tenure.epoch.get() + 2).expect("an even epoch"),
+            ..tenure
+        };
+        let raised = scene.routes.admit(shard(SHARDS[0]), above, || None);
+        assert!(raised, "a response at a higher tenure raises the route");
+        let second = scene.submit(key(100), asked, &[], 40_000);
+        while scene.now() < deadline_us {
+            scene.round();
+            assert!(
+                matches!(scene.driver.take(second), Taken::Pending)
+                    && scene.driver.record_of(0).up(),
+                "the second invalidate was offered while the first was pending and no endpoint of the slot held the route"
+            );
+        }
+        let refused = scene.end(second, 1);
+        assert_eq!(
+            (refused.outcome, refused.endpoint, refused.decided_us),
+            (Outcome::OwnerUnavailable, None, deadline_us),
+            "the turn of the first one's deadline offers the second"
+        );
+        assert_eq!(scene.end(first, 1).outcome, Outcome::Expired);
+        assert_eq!(
+            scene.cells[0].invalidates.len() + scene.cells[1].invalidates.len(),
+            1,
+            "the second invalidate was sent"
         );
     });
 }

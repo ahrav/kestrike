@@ -10,6 +10,9 @@
 //!
 //! The READY check rests on the engine client's own merge: an activating READY has reached the shared shard routes under the shard it named before this module reads it, and a route keeps its place for the table's life. The driver's build therefore refuses a route table of fewer routes than slots plus endpoints, which holds a route for every declared shard while each endpoint announces at most one other shard over the table's life.
 
+use std::sync::Arc;
+
+use crate::net::client::route::ShardRoutes;
 use crate::net::client::{Client, SessionObserved};
 use crate::net::datagram::Datagrams;
 use crate::net::ownership::Shard;
@@ -52,11 +55,13 @@ pub(super) struct Peer {
 pub(super) struct Router {
     slots: Box<[(Shard, Box<[u32]>)]>,
     peers: Box<[Peer]>,
+    /// The shard routes every endpoint's client shares, which the router reads and never changes.
+    routes: Arc<ShardRoutes>,
 }
 
 impl Router {
-    /// The router of `slots`, which the driver's build checked, over endpoints whose policy bounds are `bounds` in endpoint order.
-    pub(super) fn new(slots: &[Slot<'_>], bounds: Vec<Bounds>) -> Self {
+    /// The router of `slots`, which the driver's build checked, over endpoints whose policy bounds are `bounds` in endpoint order and whose clients share `routes`.
+    pub(super) fn new(slots: &[Slot<'_>], bounds: Vec<Bounds>, routes: Arc<ShardRoutes>) -> Self {
         let mut peers: Box<[Peer]> = (bounds.into_iter())
             .map(|bounds| Peer {
                 slot: 0,
@@ -77,7 +82,11 @@ impl Router {
         let slots = (slots.iter())
             .map(|slot| (slot.shard, slot.endpoints.into()))
             .collect();
-        Self { slots, peers }
+        Self {
+            slots,
+            peers,
+            routes,
+        }
     }
 
     pub(super) fn slots(&self) -> u32 {
@@ -138,6 +147,25 @@ impl Router {
     /// Whether `endpoint` holds its slot's fault, so that an offer passes it over.
     pub(super) fn faulted(&self, endpoint: usize) -> bool {
         self.peers[endpoint].fault.is_some()
+    }
+
+    /// Whether `endpoint` holds its slot's route, with `seen` as its client's observer reads its session: the session is active, its READY named the slot's declared shard, and the shard route is bound to its tenure. The route's half is what the endpoint's client asks ahead of every admission, read here through the observer and the shared table with no engine call. An endpoint whose session names another shard holds a route of that shard at most, never its slot's.
+    fn holds(&self, endpoint: usize, seen: SessionObserved) -> bool {
+        let declared = self.slots[self.peers[endpoint].slot as usize].0;
+        (seen.active).is_some_and(|active| {
+            active.shard == declared && self.routes.binds(active.shard, active.tenure)
+        })
+    }
+
+    /// Whether the slot's route has moved from `endpoint` to another endpoint of its slot: `endpoint` does not hold it and another does. A route bound to one tenure is bound to none below it again, so until `endpoint`'s next activating READY its client refuses every request of the slot with nothing sent, and the route admits no reply to what its session sent before.
+    pub(super) fn moved_from<'m, D: Datagrams<'m>>(
+        &self,
+        clients: &[Client<'m, D>],
+        endpoint: usize,
+    ) -> bool {
+        let holds = |at: usize| self.holds(at, clients[at].observe());
+        let (_, listed) = &self.slots[self.peers[endpoint].slot as usize];
+        !holds(endpoint) && listed.iter().any(|&other| holds(other as usize))
     }
 
     /// The bytes a router of `slots` slots over `endpoints` endpoints holds on the heap.

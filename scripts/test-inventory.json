@@ -2447,6 +2447,8 @@
             "net::driver_tests::owners::an_endpoint_whose_ready_names_another_shard_holds_its_slots_fault_and_every_declared_slot_serves",
             "net::driver_tests::owners::an_endpoints_admission_follows_each_activating_ready_in_both_directions",
             "net::driver_tests::owners::an_endpoints_silence_is_judged_by_its_own_datagrams_while_another_endpoints_arrive",
+            "net::driver_tests::owners::an_invalidate_behind_one_pending_at_the_former_owner_goes_to_the_endpoint_that_holds_the_route",
+            "net::driver_tests::owners::an_invalidate_waits_behind_a_sent_one_while_no_endpoint_of_its_slot_holds_the_route",
             "net::driver_tests::owners::both_owners_hold_a_session_and_each_keys_requests_reach_its_slots_owner",
             "net::driver_tests::owners::negative_control_a_build_that_sums_no_boxes_takes_clients_whose_boxes_together_pass_the_cap",
             "net::driver_tests::owners::negative_control_a_hub_that_keeps_an_unpolled_clients_leases_holds_one_behind_its_turn",
