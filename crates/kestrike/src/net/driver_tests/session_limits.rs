@@ -1,4 +1,4 @@
-//! The cases that pin what the session policy leaves as it stands: two of the limits its module states, that the abandonment leaves a CONFIRM without its READY and that a put its session ended shows no lost session, and the rule that a request counts only under the generation of its admission. Each group is a pin beside a control of its own scene, over the simulated link.
+//! The cases that pin what the session policy leaves as it stands: the limit of the abandonment that its module states, that it leaves a CONFIRM without its READY, the module's statement that a put its session ended shows no lost session, and the rule that a request counts only under the generation of its admission. Each group is a pin beside a control of its own scene, over the simulated link.
 //!
 //! - The abandonment. The turn that abandons an opening polls first, and the abandonment leaves without its READY every CONFIRM of the opening whose READY that poll has not read. Two cases let such a CONFIRM through to the owner, one that the abandoning turn's own poll sends and one that the turn ahead of it sends: the owner activates the CONFIRM's session, which ends the one that served, the client refuses the READY and keeps the earlier session through one backoff, and the opening behind that backoff brings both ends to one session, which serves. The control holds the CHALLENGE past the abandoning turn, so no CONFIRM leaves and both ends keep the session that served.
 //! - The put's twin. The engine's outcome of a put names no decider, so a put its session ended shows the policy no lost session, and behind a datagram the client accepted since the put's admission it shows no silence either. Over both endings of a standing session, a spent send sequence and a withdrawn route, the record stays up while nothing more is submitted, and the next request's refusal opens: at once behind a refusal for no session, one opening time later behind a refusal as unrouted. The control is the get of the same scene, whose ending shows the lost session and opens in its own turn. The put with no datagram accepted since its admission stands in [`a_put_its_session_ends_inside_a_turns_offers_sets_the_silence_deadline_in_that_turn`](super::sessions) for the spent sequence and in the endings table's row of a put under a withdrawn route.
@@ -41,7 +41,7 @@ fn ends(scene: &Scene<'_, '_>) -> (Option<u64>, Option<u64>) {
     (scene.driver.client().session_epoch(), owner_epoch(scene))
 }
 
-/// An opening beside a session that serves, abandoned at twice the opening time, whose last HELLO the owner answers two rounds ahead of the abandoning turn with a CHALLENGE that the driver's poll reads in the turn `read` names. Under the session a get's silence opens against a peer that declines every CONFIRM, and the owner takes no turn from three rounds behind its third CHALLENGE on, so the opening's fourth HELLO waits at its address, as in the session cases' abandonment. From the owner's next turn on the link lets every CONFIRM through, holds the CHALLENGE to the round `read` names and delivers each READY one round late, past the poll of the turn behind its CONFIRM's.
+/// An opening beside a session that serves, abandoned at twice the opening time, whose last HELLO the owner answers two rounds ahead of the abandoning turn with a CHALLENGE that the driver's poll reads in the turn `read` names. Under the session a get's silence opens against a peer that declines every CONFIRM, and the owner takes three more turns behind its third CHALLENGE and none from there until it answers the opening's fourth HELLO, which waits at its address, as in the session cases' abandonment. That answer comes two rounds ahead of the abandoning turn, and from it on the link lets every CONFIRM through, holds the CHALLENGE to the round `read` names and delivers each READY one round late, past the poll of the turn behind its CONFIRM's.
 ///
 /// Where the CHALLENGE is read in the abandoning turn or ahead of it, that turn's poll sends the CONFIRM and the owner activates its session in the same round, which ends the one that served. The abandonment leaves the READY unread on the link: the client refuses it as naming no handshake and holds its first session, with the engine's state `Failed`, through the one opening time the record backs off, while the owner holds the later one. Where the CHALLENGE is read behind the abandoning turn the client refuses it, no CONFIRM leaves, and both ends hold the first session through that backoff. In each case the turn at the next-open time opens with one HELLO, and that opening brings both ends to one further session, under which a get returns the stored bytes.
 fn an_abandoned_opening_whose_last_challenge_is_read(read: Read) {
@@ -118,17 +118,22 @@ fn an_abandoned_opening_whose_last_challenge_is_read(read: Read) {
             (sent, !sent),
             "the owner holds a session behind the first where a CONFIRM of the abandoned opening left, and else the first: {owner:?} beside {first:?}"
         );
+        let flying = newest_toward_driver(&scene);
         if sent {
             assert_eq!(
-                newest_toward_driver(&scene),
+                flying,
                 owner.map(|epoch| (Kind::Ready, epoch)),
                 "premise: the READY of the owner's session is in flight behind the abandoning turn's poll"
             );
+        } else {
+            assert_eq!(
+                flying.map(|(kind, _)| kind),
+                Some(Kind::Challenge),
+                "premise: the CHALLENGE is in flight behind the abandoning turn's poll"
+            );
         }
-        let before = (
-            arrivals(&scene),
-            scene.driver.client().session_report().mismatched,
-        );
+        let before = arrivals(&scene);
+        let mismatches = scene.driver.client().session_report().mismatched;
         scene.round();
         scene.round();
         assert_eq!(
@@ -137,11 +142,11 @@ fn an_abandoned_opening_whose_last_challenge_is_read(read: Read) {
             "the client took a reply to a frame of the abandoned opening"
         );
         let since = arrivals(&scene);
-        let mismatched = scene.driver.client().session_report().mismatched - before.1;
+        let mismatched = scene.driver.client().session_report().mismatched - mismatches;
         assert_eq!(
-            (since.0 - before.0.0, since.1 - before.0.1, mismatched),
+            (since.0 - before.0, since.1 - before.1, mismatched),
             (1, 1, u64::from(sent)),
-            "the one reply the link held reaches the client behind the abandoning turn, and its session table refuses it: a READY as naming no handshake"
+            "the one reply the link held reaches the client behind the abandoning turn, and its session table refuses it: the READY as naming no handshake, the CHALLENGE as echoing no frame the client holds"
         );
         while scene.now() < next_open_us {
             scene.round();
@@ -218,6 +223,7 @@ fn a_request_its_session_ends_behind_an_accepted_datagram(
     scene_built(0x7B1, slot_zero, &[(key(1), 0, &stored)], 0, |mut scene| {
         scene.open(1);
         let name = if put { 2 } else { 1 };
+        let admitted_us = scene.now();
         let flying = scene.submit(key(name), asked, &sent, 400_000);
         // This round's turn admits the request, behind its poll.
         scene.round();
@@ -235,6 +241,11 @@ fn a_request_its_session_ends_behind_an_accepted_datagram(
             Ended::WithdrawnRoute => scene.withdraw_route(),
         }
         let ended = scene.end(flying, 3);
+        assert_eq!(
+            ended.admitted_us,
+            Some(admitted_us),
+            "premise: the turn behind the submit admitted the request"
+        );
         behind(scene, ended);
     });
 }
@@ -249,12 +260,12 @@ fn a_put_its_session_ended_behind_an_accepted_datagram_shows_nothing_and_the_nex
                 (Outcome::Unknown, None),
                 "premise: its session ended the put under {ending:?}"
             );
-            let shown = format!(
+            let claim = format!(
                 "a put its session ended behind an accepted datagram showed the policy an ending under {ending:?}"
             );
             let up = Standing::Up { silence_us: None };
-            assert_eq!(scene.driver.record().standing, up, "{shown}");
-            nothing_opens(&mut scene, &shown);
+            assert_eq!(scene.driver.record().standing, up, "{claim}");
+            nothing_opens(&mut scene, &claim);
             let (next, bytes) = put_of(20_000, 6);
             let refused = scene.submit(key(3), next, &bytes, 40_000);
             let refusal = scene.end(refused, 1);
