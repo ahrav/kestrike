@@ -346,10 +346,18 @@ const ZONE_LOST: &[&str] = &[
 /// `failover::zone_loop::plan`), and s2 has no live owner until H4 returns and H5 takes it over (`shard-silent`).
 ///
 /// A restart whose bump's reply is unknown holds, and its host's reports carry the held entry with that store outcome
-/// (`unknown-recovery-write`).
-/// A report that reaches the zone loop with its tag altered counts as a refused tag on the zone's
-/// status (`report-forged`). A volume listed attached to an instance no host runs makes its owner read its listing
-/// foreign (`enumeration-foreign`) and withdraw with a flip request, and the shard blocked on it.
+/// (`unknown-recovery-write`). A lost volume reads lost on the zone's status (`volume-lost`), and its owner's
+/// restart over the lost device holds at a device check, which the held entry carries (`hold-device`). The lost
+/// volume's shard reads `Cold` while its replacement is pending or held, and `Silent` behind the flip to the
+/// replacement until its owner's cold start reports. The flip waits for the lost volume's detach to settle, and the
+/// length of that silent run follows where the flip's round lands in the hosts' report period: a scenario's set
+/// holds `shard-silent` where the run reaches the row's window of six statuses, and lacks it where the run ends
+/// under the window, as it does by one status where a replacement cell's crash follows the landed last write of
+/// its step. A loss while another volume of the zone reads impaired holds the replacement until the operator
+/// releases it (`replacement-held`), with the shard blocked meanwhile (`shard-blocked`). A report that reaches the
+/// zone loop with its tag altered counts as a refused tag on the zone's status (`report-forged`). A volume listed
+/// attached to an instance no host runs makes its owner read its listing foreign (`enumeration-foreign`) and
+/// withdraw with a flip request, and the shard blocked on it.
 ///
 /// The attach-closed layout's three lost hosts and the zone scenarios' lost zone raise the zone host hold, which
 /// stands while their shards' fresh-host needs wait (`fresh-held-zone-host`).
@@ -409,38 +417,32 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         ImpairedBrief => &["shard-blocked"],
         Stall | SharedStall => &["hold-device", "shard-silent"],
         LostAlone => &["hold-device", "shard-silent", "volume-lost"],
-        Correlated | CorrelatedLate => &[
+        Correlated => &[
             "hold-device",
             "replacement-held",
             "shard-blocked",
             "shard-silent",
             "volume-lost",
         ],
-        Replace(cell) => match (cell.boundary, cell.ending) {
-            (Boundary::Flip, Ending::Acknowledged | Ending::Committed) => {
-                &["hold-device", "volume-lost", "volume-unnamed"]
+        CorrelatedLate => &[
+            "hold-device",
+            "replacement-held",
+            "shard-blocked",
+            "shard-silent",
+            "volume-lost",
+        ],
+        Replace(cell) if cell.ending == Ending::Lost => {
+            &["hold-device", "shard-silent", "volume-lost"]
+        }
+        Replace(cell) => match cell.boundary {
+            Boundary::CreateOpen | Boundary::CreateIssued => {
+                &["hold-device", "shard-silent", "volume-lost"]
             }
-            (
-                Boundary::Replacement
-                | Boundary::CreateCreated
-                | Boundary::RecordAttach
-                | Boundary::AddSpare,
-                Ending::Acknowledged | Ending::Committed,
-            ) => &["hold-device", "volume-lost"],
-            (
-                Boundary::CreateOpen | Boundary::CreateIssued,
-                Ending::Acknowledged | Ending::Committed,
-            )
-            | (
-                Boundary::Replacement
-                | Boundary::CreateOpen
-                | Boundary::CreateIssued
-                | Boundary::CreateCreated
-                | Boundary::RecordAttach
-                | Boundary::AddSpare
-                | Boundary::Flip,
-                Ending::Lost,
-            ) => &["hold-device", "shard-silent", "volume-lost"],
+            Boundary::Replacement
+            | Boundary::CreateCreated
+            | Boundary::RecordAttach
+            | Boundary::AddSpare => &["hold-device", "volume-lost"],
+            Boundary::Flip => &["hold-device", "volume-lost", "volume-unnamed"],
         },
         Wave { .. } | WaveCase(WaveCase::Apart | WaveCase::Unenrolled | WaveCase::Retried) => {
             &["producer-missing", "shard-silent"]
@@ -474,6 +476,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         | EarlierFormat { .. }
         | StandbyAcrossFlip
         | SupervisedKill
+        | ImpairedReread
         | ColdFallback { .. } => {
             return Expected::NotJudged;
         }
