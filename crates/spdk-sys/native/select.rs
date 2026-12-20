@@ -48,7 +48,9 @@ const LIB: &str = "/lib";
 const RECORD_BYTES_MAX: usize = 1 << 20;
 /// Linux's `O_NONBLOCK` on x86-64 and AArch64, the architectures the crate's
 /// install records name: the standard library holds no constant for it, and
-/// the crate has no dependency that does.
+/// the crate has no dependency that does. A host other than Linux, where
+/// the flag has another value, opens without it.
+#[cfg(target_os = "linux")]
 const O_NONBLOCK: i32 = 0o4000;
 
 /// The controlled native build's record of an install's source and patch
@@ -143,7 +145,8 @@ pub fn record_file(directory: &str) -> String {
 /// of another type. The path's type is read first, so a FIFO that stands
 /// there is never opened; [`opened`] then opens the path and reads the type
 /// again of the opened file, which the caller reads from: an entry exchanged
-/// for another behind the first read is neither waited on nor read unchecked.
+/// for another behind the first read is not read unchecked, and on Linux a
+/// FIFO so exchanged is not waited on.
 ///
 /// # Errors
 ///
@@ -156,19 +159,30 @@ pub fn regular(path: &Path) -> io::Result<Option<fs::File>> {
     opened(path)
 }
 
-/// Opens `path` for reading with no wait, as a FIFO's open would wait for a
-/// writer, and hands the opened file on only where that file itself is a
-/// regular file: `None` for a directory, a FIFO or a device that the path
-/// names at the open, whatever it named before.
+/// Opens `path` for reading and hands the opened file on only where that
+/// file itself is a regular file: `None` for a directory, a FIFO or a
+/// device that the path names at the open, whatever it named before. On
+/// Linux the open does not wait at a FIFO, where a plain open would wait for
+/// a writer; on every other host, the build script's among them, the open
+/// is a plain one behind the same two checks of the type, and a FIFO
+/// exchanged in behind the path's check is waited on there.
+///
+/// Two limits stand on Linux as well. A device exchanged in behind the
+/// path's check reaches its driver's open ahead of the check of the opened
+/// file. A regular file under another process's write lease is not opened,
+/// which is an error here: it gives no digest of an install's record and
+/// fails the build where the file is a patch.
 ///
 /// # Errors
 ///
 /// The system's error for a path that is not opened or an opened file whose
 /// type is not read.
 pub fn opened(path: &Path) -> io::Result<Option<fs::File>> {
-    use std::os::unix::fs::OpenOptionsExt as _;
     let mut options = fs::File::options();
-    let opened = options.read(true).custom_flags(O_NONBLOCK).open(path)?;
+    options.read(true);
+    #[cfg(target_os = "linux")]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, O_NONBLOCK);
+    let opened = options.open(path)?;
     Ok(opened.metadata()?.is_file().then_some(opened))
 }
 
