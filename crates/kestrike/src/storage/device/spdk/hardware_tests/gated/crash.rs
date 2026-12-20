@@ -1499,11 +1499,9 @@ fn recordless(start: u64, instant: Instant) -> String {
     format!("start {start} was armed with {word} and its owner left no record")
 }
 
-/// `unrecorded` names why the owner's record of a cycle behind `late` carries no judgment, where it carries
-/// none: the interrupted start's owner left no record, [`late::unstated`] names a reason, or the record is at
-/// odds with the start's open record or with itself, since it states another session than the open record's
-/// or more acts owed than acknowledged. The last two name a disagreement and an impossible count; a record
-/// that agrees with itself is read as the owner's. It returns `None` for a start that was armed with another
+/// For an interrupted start armed with `late`, `unrecorded` reports the reason for a missing cycle judgment:
+/// either that start's owner left no
+/// record or [`late::unstated`] supplies the reason. It returns `None` for a start that was armed with another
 /// instant or with none: for such a cycle [`ruled`] asks [`unreached`] for the instant's precondition among its
 /// rules on the records, and holds the two counts of missed fills and the judgments apart from it.
 fn unrecorded(interrupted: &Interrupted) -> Option<String> {
@@ -1514,21 +1512,7 @@ fn unrecorded(interrupted: &Interrupted) -> Option<String> {
     let Some(record) = &interrupted.record else {
         return Some(recordless(start, Instant::Late));
     };
-    if let Some(why) = late::unstated(start, record, interrupted.settled.as_ref()) {
-        return Some(why);
-    }
-    if Some(record.session) != interrupted.session {
-        return Some(format!(
-            "the record of start {start} states session {}, and its open record states {:?}",
-            record.session, interrupted.session
-        ));
-    }
-    (record.owed > record.acked).then(|| {
-        format!(
-            "the record of start {start} counts {} acts owed of {} acknowledged",
-            record.owed, record.acked
-        )
-    })
+    late::unstated(start, record, interrupted.settled.as_ref())
 }
 
 /// `written` holds a reuse record's counts to those a `reuse` writes. [`tried`] counts a key as read ahead of its

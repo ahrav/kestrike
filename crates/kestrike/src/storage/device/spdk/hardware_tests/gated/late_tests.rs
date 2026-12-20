@@ -2254,6 +2254,14 @@ fn settle_in_either_form_refuses_a_record_of_another_session_and_one_with_more_a
                 "{form:?}, another session {foreign}, overdrawn {overdrawn}: {}",
                 waited.out
             );
+            let read = Record::read(dir, base, 1);
+            let refused = "counts more owed acts than acknowledged ones";
+            assert_eq!(
+                read.as_ref().is_err_and(|why| why.contains(refused)),
+                overdrawn,
+                "the read of the owner's record refuses the overdrawn one alone, {form:?}, another session \
+                 {foreign}: {read:?}"
+            );
         }
     }
 }
@@ -3221,13 +3229,6 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
     // reads the record, and behind a hit with other bytes, which the reuse record or the standing verdict
     // names, and a standing failure of rule 2, which stand first behind every instant.
     let uncounted = Some(asked_record(Some(2), 0, None));
-    // The two records that are at odds with the open record or with themselves also count no late terminal, so
-    // each of their rows carries an unmet event beside the owed fill that missed, and the record's rule cuts
-    // ahead of both.
-    let mut foreign = asked_record(Some(2), 0, Some(counted_late(0, 0, false)));
-    foreign.session += 1;
-    let mut overdrawn = asked_record(Some(2), 0, Some(counted_late(0, 0, false)));
-    overdrawn.owed = overdrawn.acked + 1;
     let unrecorded = [
         (interrupted(None, settled), 0, "left no record"),
         (
@@ -3246,12 +3247,6 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
             "states the form settled over a record that names 2 commands outstanding",
         ),
         (interrupted(uncounted, settled), 0, "kept no counts"),
-        (
-            interrupted(Some(foreign), settled),
-            0,
-            "and its open record states",
-        ),
-        (interrupted(Some(overdrawn), settled), 0, "acts owed of"),
         (
             interrupted(whole(), settled),
             1,
@@ -5498,7 +5493,7 @@ fn second_tenure_of_the_marks_case(
         let ok = read.1.as_ref().and_then(|result| result["ok"].as_bool());
         (read.0, ok)
     };
-    let (second, (digests, earlier, (marks, foreign), scans, shapes, ends)) =
+    let (second, (digests, earlier, (marks, foreign, refused), scans, shapes, ends)) =
         tenure(cycle, (&mut rig, kept), next, delay, |_| {
             let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             let quiet = waited(|waiting, out| quieting(base, own_euid(), waiting, out));
@@ -5565,6 +5560,18 @@ fn second_tenure_of_the_marks_case(
                 }
                 read(check(exercise))
             });
+            // Even with a matching settle digest, the reader rejects the interrupted start's owner record if
+            // `owed` exceeds `acked` or `session` differs from the open record's `session`.
+            put(0, &texts[0]);
+            let mut overdrawn = record.clone();
+            overdrawn.owed = overdrawn.acked + 1;
+            let mut estranged = record.clone();
+            estranged.session += 1;
+            let refused = [overdrawn, estranged].map(|owner| {
+                put(1, &line(&owner));
+                put(2, &stated(&owner));
+                read(check(exercise))
+            });
             // An armed record of another instant beside a settle record alone.
             put(
                 0,
@@ -5603,7 +5610,7 @@ fn second_tenure_of_the_marks_case(
             (
                 (whole, swapped, same),
                 earlier,
-                (marks, foreign),
+                (marks, foreign, refused),
                 scans,
                 (shapes, owed),
                 ends,
@@ -5678,6 +5685,20 @@ fn second_tenure_of_the_marks_case(
             "was armed with streaming, and its owner kept the counts of late"
         ),
         "an armed record of another instant beside the counts of late: {conflicting:?}"
+    );
+    let [overdrawn, estranged] = refused;
+    assert!(
+        no_result(&overdrawn, "counts more owed acts than acknowledged ones"),
+        "the read of an owner's record that counts more acts owed than acknowledged refuses it, and the \
+         cycle is no result: {overdrawn:?}"
+    );
+    assert!(
+        no_result(
+            &estranged,
+            "names another session than the open of its start"
+        ),
+        "the read of the interrupted start refuses an owner's record of another session than its open \
+         record's, and the cycle is no result: {estranged:?}"
     );
     let ((hit, scan, bare, [recorded_hit, refuted], (estranged, untouched), unconnected), refusal) =
         scans;

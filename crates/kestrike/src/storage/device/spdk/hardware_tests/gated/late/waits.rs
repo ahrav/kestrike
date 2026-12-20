@@ -143,26 +143,20 @@ fn opened_under(dir: &std::path::Path, base: &Base, last: u64) -> Result<u64, St
     opened.ok_or_else(|| format!("the open record of start {last} names no session"))
 }
 
-/// The reason `settle` takes no record of start `last`'s owner, where it takes none: the owner kept no counts
-/// of `late`, the record names a range, which the watch of a start that was armed with `late` never writes
-/// ([`ranged_unheld`], by which `check` refuses the record as well), or the record is at odds with itself,
-/// since it counts more acts owed than acknowledged. `check`
+/// `settle` requires the owner of start `last` to report `late` counts. A ranged record requires a hold. A
+/// start armed with `late` conflicts with that hold in both `settle` and `check` (see [`ranged_unheld`]).
+/// `check`
 /// names a cycle over either record no result, so `settle` states no form over one. A record of another
 /// session than the open record's is refused where it is asked for, by [`answer`]. An unlisted rise is read by
 /// no rule of `check`, and `settle` takes a record that states one.
+/// [`Record::read`] rejects a record that counts more acts owed than acknowledged.
 fn disagreeing(last: u64, record: &Record) -> Option<String> {
     if record.late.is_none() {
         return Some(format!("the owner of start {last} kept no counts"));
     }
-    if ranged_unheld(record, Some(Instant::Late)) {
-        return Some(format!(
-            "the record of start {last} names a range, and a start that was armed with late arms no hold"
-        ));
-    }
-    (record.owed > record.acked).then(|| {
+    ranged_unheld(record, Some(Instant::Late)).then(|| {
         format!(
-            "the record of start {last} counts {} acts owed of {} acknowledged",
-            record.owed, record.acked
+            "the record of start {last} names a range, and a start that was armed with late arms no hold"
         )
     })
 }
@@ -187,8 +181,7 @@ fn disagreeing(last: u64, record: &Record) -> Option<String> {
 /// clock is unreadable, where the last start's open record names no session, where the ask cannot be placed or
 /// the owner states no record that can be read inside the command's limit, where a record answers the ask under
 /// another session than the open record's, where the record it took holds no counts of `late`, names a range
-/// or is at odds
-/// with itself ([`disagreeing`]),
+/// or both ([`disagreeing`]),
 /// and where the settle record or the line cannot be written. In the form `settled` alone it also exits 1 where
 /// the wall clock is unreadable, where that clock reads short of the delay's end, or first reads it, with the
 /// cell's clock at or past the command's limit,
