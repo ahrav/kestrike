@@ -3324,6 +3324,82 @@ fn a_new_receipt_whose_publish_fails_for_another_reason_than_a_taken_name_names_
 }
 
 #[test]
+fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_behind_it() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if !unlink_binds() {
+        return;
+    }
+    type Behind = fn(&Path);
+    let rows: [(&str, Behind); 4] = [
+        ("the name links the staged file", |_| {}),
+        ("another writer's file took the name", |at| {
+            let written = at.with_extension("written");
+            fs::write(&written, b"another writer's file").unwrap();
+            fs::rename(&written, at).unwrap();
+        }),
+        ("the name is gone", |at| fs::remove_file(at).unwrap()),
+        ("the name cannot be read", |at| {
+            fs::set_permissions(at.parent().unwrap(), fs::Permissions::from_mode(0o000)).unwrap();
+        }),
+    ];
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (row, behind) in rows {
+        let state = state("receipt-link-outcome");
+        let outside = state.with_extension("receipts");
+        fs::create_dir(&outside).unwrap();
+        let receipt = outside.join("fresh");
+        let writable = Writable(outside.clone());
+        let linked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (into, at) = (linked.clone(), receipt.clone());
+        BEHIND_LINK.set(Some(Box::new(move |made| {
+            into.set(Some(made.is_ok()));
+            made?;
+            behind(&at);
+            Err(io::Error::from_raw_os_error(libc::EIO))
+        })));
+        let opened = open(&receipt, &state);
+        drop(writable);
+        let named = opened.as_ref().ok().map(|file| {
+            let own = file.metadata().unwrap();
+            fs::symlink_metadata(&receipt)
+                .is_ok_and(|named| (named.dev(), named.ino()) == (own.dev(), own.ino()))
+        });
+        let left = (read(&receipt), fs::read_dir(&outside).unwrap().count());
+        fs::remove_dir_all(&outside).unwrap();
+        remove(&state);
+        seen.push((row, linked.get(), opened.err(), named, left));
+        let failed = format!(
+            "receipt: publishing {}: {}",
+            receipt.display(),
+            io::Error::from_raw_os_error(libc::EIO)
+        );
+        let (refusal, named, left) = match row {
+            "the name links the staged file" => (None, Some(true), (Ok(Vec::new()), 1)),
+            "another writer's file took the name" => {
+                let kept = Ok(b"another writer's file".to_vec());
+                (Some(failed), None, (kept, 1))
+            }
+            "the name is gone" => {
+                let gone = Err(std::io::ErrorKind::NotFound);
+                (Some(failed), None, (gone, 0))
+            }
+            _ => {
+                let denied = io::Error::from_raw_os_error(libc::EACCES);
+                let may_stand = format!("{failed}, and the receipt may stand: {denied}");
+                (Some(may_stand), None, (Ok(Vec::new()), 1))
+            }
+        };
+        expected.push((row, Some(true), refusal, named, left));
+    }
+    assert_eq!(
+        seen, expected,
+        "(what stands behind the link, premise: the link was made ahead of its error, the open's refusal, the \
+         name links the returned file, the name's bytes and the directory's entries)"
+    );
+}
+
+#[test]
 fn a_receipt_path_at_or_past_the_path_limit_is_refused_and_one_byte_under_it_opens() {
     use std::os::unix::fs::MetadataExt;
     let state = state("receipt-path-limit");

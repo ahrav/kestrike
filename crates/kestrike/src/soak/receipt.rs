@@ -135,10 +135,27 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
             }
             if staged {
                 entry.still_parent()?;
-                entry.publish(&file).map_err(|error| match error.kind() {
-                    io::ErrorKind::AlreadyExists => cannot(),
-                    _ => format!("receipt: publishing {}: {error}", path.display()),
-                })?;
+                if let Err(error) = entry.publish(&file) {
+                    let failed = || match error.kind() {
+                        io::ErrorKind::AlreadyExists => cannot(),
+                        _ => format!("receipt: publishing {}: {error}", path.display()),
+                    };
+                    // A link can install its entry and still return an error. `file` stays open through this
+                    // read, so its device and inode identify the staged file alone.
+                    match entry.directory.links(entry.name, &file) {
+                        Ok(true) => {}
+                        Ok(false) => return Err(failed()),
+                        Err(look) if look.kind() == io::ErrorKind::NotFound => {
+                            return Err(failed());
+                        }
+                        Err(look) => {
+                            return Err(format!(
+                                "receipt: publishing {}: {error}, and the receipt may stand: {look}",
+                                path.display()
+                            ));
+                        }
+                    }
+                }
             } else if own.is_file()
                 && let Some(record) = resolved(path, &own, state, store, scanned.as_ref())?
             {
@@ -241,10 +258,17 @@ impl<'p> Entry<'p> {
                 libc::AT_SYMLINK_FOLLOW,
             )
         };
-        if linked != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        let made = if linked == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        };
+        #[cfg(test)]
+        let made = match BEHIND_LINK.take() {
+            Some(change) => change(made),
+            None => made,
+        };
+        made
     }
 }
 
@@ -679,6 +703,7 @@ fn listed_record(name: &[u8]) -> bool {
 thread_local! {
     static STAGE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static BEHIND_STAGED_REFUSAL: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static BEHIND_LINK: std::cell::Cell<Option<Linked>> = const { std::cell::Cell::new(None) };
     static BEHIND_PARENT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_OPEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_FIXED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
@@ -688,6 +713,9 @@ thread_local! {
     static BEHIND_ALIAS: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_STILL_STORE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
+
+#[cfg(test)]
+type Linked = Box<dyn FnOnce(io::Result<()>) -> io::Result<()>>;
 
 #[cfg(test)]
 #[path = "receipt_tests.rs"]
