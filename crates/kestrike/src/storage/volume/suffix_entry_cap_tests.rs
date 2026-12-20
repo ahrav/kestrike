@@ -3606,18 +3606,19 @@ fn a_fill_at_the_slot_count_is_refused_under_a_reserve_that_leaves_a_unit_capaci
     );
 }
 
-/// A tenure whose load restores no entry refuses, ahead of its acknowledgement, a fill that would take a later
-/// load of its record past the unit capacity by the entries its conversion omitted: the install of a load that
-/// installs nothing still requires the tenure's suffix and hands its log the omitted units (REFUSE-BEFORE-ACK of
-/// `storage::recovery::suffix`).
+/// A tenure whose load restores no entry is charged the units its conversion omitted as every tenure that inherits
+/// is: the install of a load that installs nothing still requires the tenure's suffix and hands its log the
+/// omitted units, and the unit bound refuses a recorded fill past the capacity ahead of its acknowledgement
+/// (REFUSE-BEFORE-ACK of `storage::recovery::suffix`).
 ///
 /// The first tenure publishes a checkpoint of the wide fill alone, on the pool under a reserve of 48, so a unit
 /// capacity of 17. The second loads under a coverage that holds the wide key: its conversion omits the one entry
 /// of the record, its load installs none, and its warm state holds that entry's 16 units for its log. A fill of
-/// two units would have a later load count 2 + 16 units against the capacity of 17, so the tenure refuses it
-/// `History`: nothing is recorded or published, and the fill's claims return. A load that went from its hold to
-/// its publication with no install would leave the log unrequired and handed no unit, and the tenure would
-/// acknowledge the fill with no record. The third tenure omits the entry again, installs none and loads warm.
+/// two units would leave two units in the membership, and the bound charges the omitted entry's 16 beside them, 18
+/// against the capacity of 17, so the tenure refuses it `History`: nothing is recorded or published, and the
+/// fill's claims return. A load that went from its hold to its publication with no install would hand its log no
+/// unit and leave it unrequired, and the tenure, whose suffix is open by then, would acknowledge the fill. The
+/// third tenure omits the entry again, installs none and loads warm.
 #[test]
 fn a_successor_whose_load_restores_no_entry_refuses_a_fill_past_the_unit_capacity() {
     let first = First {
