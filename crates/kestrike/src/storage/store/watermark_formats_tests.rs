@@ -969,7 +969,8 @@ fn a_crash_or_a_failure_inside_the_reload_s_record_leaves_a_whole_file_that_load
 
 /// A refusal of the reload's record over its own staging entry is told from a refusal of the log. With the
 /// staging entry replaced or removed behind the staging file's write, the record makes no rename: the reload
-/// returns an error of kind `Other` that keeps the writer's cause, the format 3 file stands, and the next reload
+/// returns an error of kind `Other` that keeps the writer's cause, or, where the writer attached none, the
+/// operating system's error of the refused call as its cause; the format 3 file stands, and the next reload
 /// returns the marks. A file that takes the staging name between the writer's look at it and the rename is
 /// installed by the rename; the writer's look behind the rename finds it, and the reload returns `NotFound`, as
 /// it does where its own look at the path finds another file.
@@ -990,20 +991,26 @@ fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusa
         Ok(true)
     );
     let theirs = theirs.encode().unwrap();
-    // Each case: the record's step at which the staging entry changes, the reload's error with its cause, and
-    // the file the path names behind the reload.
+    // Each case: the record's step at which the staging entry changes, the reload's error with the writer's
+    // cause and the errno of an operating system's error that stands as its cause, and the file the path names
+    // behind the reload.
     let cases = [
         (
             "replaced",
             RecordStep::FileSync,
-            (Other, Some(Unconfirmed::Staging)),
+            (Other, Some(Unconfirmed::Staging), None),
             V3,
         ),
-        ("removed", RecordStep::FileSync, (Other, None), V3),
+        (
+            "removed",
+            RecordStep::FileSync,
+            (Other, None, Some(libc::ENOENT)),
+            V3,
+        ),
         (
             "swapped",
             RecordStep::Rename,
-            (NotFound, Some(Unconfirmed::Installed)),
+            (NotFound, Some(Unconfirmed::Installed), None),
             &theirs[..],
         ),
     ];
@@ -1026,9 +1033,12 @@ fn a_refusal_of_the_reload_s_record_over_its_staging_entry_is_told_from_a_refusa
         }));
         let failed = FileLog::new(path.clone()).unwrap().reload();
         SCRIPT.set(None);
-        let failed = failed
-            .map(|_| ())
-            .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
+        let failed = failed.map(|_| ()).map_err(|error| {
+            let cause = error.get_ref();
+            let system = cause.and_then(|cause| cause.downcast_ref::<std::io::Error>());
+            let errno = system.and_then(std::io::Error::raw_os_error);
+            (error.kind(), Unconfirmed::of(&error), errno)
+        });
         assert_eq!(failed, Err(error), "{case}");
         assert!(std::fs::read(&path).unwrap() == named, "{case}: the path");
         // The writer unlinks a staging entry that is its own file alone.
