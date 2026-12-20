@@ -741,7 +741,9 @@ fn a_provision_under_another_directory_s_lock_writes_nothing() {
 }
 
 /// ONE-WRITER: each file is staged under its name with the staging suffix, a regular file closed to group and
-/// others and empty ahead of its first byte, the key file first, then the host key, then the assignment. A
+/// others: each `.tmp` name appears after the write step, and at the rename it identifies a regular file with
+/// mode `0o600` and the complete destination contents, the key file first, then the host key, then the
+/// assignment. A
 /// stale staging file that a cut write left, open to others and with bytes, is unlinked and never written
 /// through: the staging file is a new one.
 #[test]
@@ -753,13 +755,16 @@ fn each_file_is_staged_closed_and_empty_ahead_of_its_first_byte_the_key_file_fir
         rig.files
             .file("principals.1.tmp", b"a cut write's bytes", 0o644),
     );
+    let named = Rc::new(RefCell::new(Vec::new()));
     let staged = Rc::new(RefCell::new(Vec::new()));
     let dirs = [rig.files.path(""), rig.state.path("")];
-    let seen = Rc::clone(&staged);
+    let (seen_named, seen_staged) = (Rc::clone(&named), Rc::clone(&staged));
     let observe = move |at| {
-        if at != RecordStep::Write {
-            return;
-        }
+        let seen = match at {
+            RecordStep::Write => &seen_named,
+            RecordStep::Rename => &seen_staged,
+            _ => return,
+        };
         for (name, mode, bytes) in dirs.iter().flat_map(|dir| listed(dir)) {
             if name.to_str().is_some_and(|name| name.ends_with(".tmp")) {
                 seen.borrow_mut().push((name, mode, bytes));
@@ -768,11 +773,20 @@ fn each_file_is_staged_closed_and_empty_ahead_of_its_first_byte_the_key_file_fir
     };
     let (wrote, _) = scripted_run(&[], observe, || provision.written(&lock, HOST, draws()));
     assert_eq!(wrote, Ok([true; 3]));
+    assert_eq!(
+        *named.borrow(),
+        Vec::new(),
+        "the file under write has no name"
+    );
     let regular = libc::S_IFREG | 0o600;
-    let expected: Vec<(OsString, u32, Vec<u8>)> =
-        ["principals.1.tmp", "host.key.tmp", "assignment.tmp"]
-            .map(|name| (OsString::from(name), regular, Vec::new()))
-            .into();
+    let places = [
+        ("principals.1.tmp", rig.files.path("principals.1")),
+        ("host.key.tmp", rig.state.path("host.key")),
+        ("assignment.tmp", rig.state.path("assignment")),
+    ];
+    let expected: Vec<(OsString, u32, Vec<u8>)> = places
+        .map(|(name, place)| (OsString::from(name), regular, fs::read(place).unwrap()))
+        .into();
     assert_eq!(*staged.borrow(), expected);
 }
 
