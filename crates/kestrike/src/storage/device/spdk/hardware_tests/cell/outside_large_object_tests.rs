@@ -82,6 +82,9 @@ thread_local! {
     /// While `STOP` holds `true`, a replay ends with a clean stop and a warm open of its device and leaves what it read there in `REOPENED`.
     static STOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static REOPENED: RefCell<Option<Reopened>> = const { RefCell::new(None) };
+    /// `BY_SIZE` stores the size setting and the seed the replay uses to initialize `SplitMix64`.
+    static BY_SIZE: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 50)) };
+    static TURNED: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
 }
 
 /// A replay's end by a clean stop and a warm open: the order at the stream's end, the order [`outside_order::reopen`] made of it with every part, the order the warm open left, whether the open was warm, and the keys of the stream that hit behind it.
@@ -2515,6 +2518,9 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
         .filter(|&limit| limit > 0)
         .map(Memory::new);
     let mut served = Served::default();
+    let (by_size, seed) = BY_SIZE.with(std::cell::Cell::get);
+    let mut chance = SplitMix64::new(seed);
+    let mut turned = (0u64, 0u64);
     println!(
         "RS {name} pool payload_bytes={payload} slots={} prefix_units={} fit_keys={fit} queue_bytes={} list_keys={} memory_units={} composed={}",
         shape.keys + 1,
@@ -2775,6 +2781,17 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
                             tally.dropped += 1;
                         }
                         (None, None) => leave.push(key),
+                    }
+                    if by_size > 0 && front.is_none() && leave.last() == Some(&key) {
+                        let odds = (by_size as f64 / (units * unit) as f64).min(1.0);
+                        let draw = (chance.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+                        if draw >= odds {
+                            leave.pop();
+                            turned = (turned.0 + 1, turned.1 + units);
+                            if let Some(list) = listed.as_mut() {
+                                list.list(key);
+                            }
+                        }
                     }
                 }
                 other => panic!("get {key}: {other:?}"),
@@ -3079,6 +3096,13 @@ fn stored(name: &str, replay: &Replay, requests: &[(u64, u16)], law: &Law) -> [T
     }
     crate::storage::outside_order::set(0, 20);
     ENTRIES.with(|entries| entries.set(None));
+    TURNED.with(|held| held.set(turned));
+    if by_size > 0 {
+        println!(
+            "RS {name} by_size bytes={by_size} turned_away={} turned_away_units={}",
+            turned.0, turned.1,
+        );
+    }
     crate::storage::extent::SPAN_FIT.with(|setting| setting.set(0));
     crate::storage::extent::SPAN_FUND.with(|setting| setting.set(false));
     TURN_EXTENTS.with(|setting| setting.set(0));
@@ -3158,6 +3182,12 @@ fn outside_probe_replays_a_recorded_stream() {
     });
     REOPEN_EVERY.with(|every| every.set(setting("OUTSIDE_RS_REOPEN_EVERY", 0)));
     STOP.with(|stop| stop.set(setting("OUTSIDE_RS_STOP", false)));
+    BY_SIZE.with(|by_size| {
+        by_size.set((
+            setting("OUTSIDE_RS_BYSIZE", 0),
+            setting("OUTSIDE_RS_SEED", 50),
+        ));
+    });
     replayed(&Replay {
         path: path.into(),
         skip: setting("OUTSIDE_RS_SKIP", 0),
@@ -3915,6 +3945,41 @@ fn served(mib: u64, memory: u64, composed: bool, requests: &[(u64, u16)]) -> ([T
     MEMORY.with(|limit| limit.set(0));
     COMPOSED.with(|setting| setting.set(false));
     (tallies, SERVED.with(std::cell::Cell::get))
+}
+
+#[test]
+fn outside_probe_a_coin_by_size_fills_small_keys_and_turns_large_keys_away() {
+    let mut requests = Vec::new();
+    for _ in 0..3 {
+        for key in 0..1200u64 {
+            requests.push((key + 1, if key % 2 == 0 { 0u16 } else { 59 }));
+        }
+    }
+    let law = Law {
+        keys: 1200,
+        key_units: 600 * 61,
+        ..Law::default()
+    };
+    let run = |c: u64| {
+        BY_SIZE.with(|held| held.set((c, 50)));
+        let tallies = stored("by-size", &plain(256), &requests, &law);
+        BY_SIZE.with(|held| held.set((0, 50)));
+        (tallies, TURNED.with(std::cell::Cell::get))
+    };
+    let ([first, later], turned) = run(0);
+    assert_eq!(
+        (first.fills + later.fills, first.hits + later.hits, turned),
+        (1200, 2400, (0, 0)),
+        "{first:?} {later:?}"
+    );
+    let ([first, later], turned) = run(8192);
+    let (fills, hits) = (first.fills + later.fills, first.hits + later.hits);
+    let large = first.large.0 + later.large.0;
+    assert_eq!(fills + turned.0, 3600 - hits, "{first:?} {later:?}");
+    assert_eq!(fills - large, 600, "{fills} fills, {large} large");
+    assert!((25..=100).contains(&large), "{large} large fills");
+    assert_eq!(turned.1, 60 * turned.0, "{turned:?}");
+    assert!(turned.0 >= 1500, "{turned:?}");
 }
 
 /// For each class of one extent, on an empty pool, a fill writes and a hit reads one command for each buffer its units span: 16,384-byte buffers under the cell's composition and 262,144-byte buffers under the shape record. The bytes a hit reads end inside the last unit its class charges.
