@@ -2912,7 +2912,9 @@ and each wait is a `ppoll` that admits them and watches the stop end at once. Th
 group takes no such wait, so ahead of its first answer the tool takes one pending signal of the
 three off its queue without waiting (`sigtimedwait` with a zero timeout) and reads it as a stop:
 a signal that reached the tool during the drain gets 125 or 128 plus its number, where the
-command's own status would have stood. A thread of the tool
+command's own status would have stood. The tool asks for those of the three that it did not
+inherit as ignored: a signal that it inherited as ignored stays ignored, as under `nohup`, and
+the command's own status stands. A thread of the tool
 writes a line feed to the status end whenever it finds that end empty, each 0.1 seconds once the
 script has read the first one, so at most one line feed stands unread, each `read` of the script's
 wait ends within 0.1 seconds, and Bash runs there a trap that it queued ahead of that read's

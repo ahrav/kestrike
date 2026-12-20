@@ -956,47 +956,68 @@ fn pauses(pid: u32) -> bool {
 #[test]
 fn a_signal_to_the_tool_during_a_group_s_drain_gets_the_stop_s_code() {
     own_proc();
-    let case = Case::new();
-    let (pid, member) = (case.path("pid"), case.path("member"));
     let lines = "(trap '' HUP INT TERM; exec sh -c 'echo $$ > \"$1\" && exec sleep 4' sh \"$2\") & \
                  echo $$ > \"$1\"; until [ -s \"$2\" ]; do sleep 0.05; done; exit 0";
-    let words = [
-        "--group",
-        "3",
-        "4",
-        "sh",
-        "-c",
-        lines,
-        "sh",
-        text(&pid),
-        text(&member),
+    let rows = [
+        (None, libc::SIGTERM, 143),
+        (Some(libc::SIGHUP), libc::SIGHUP, 0),
     ];
-    let err = File::create(case.path("err")).expect("the log");
-    let mut hold = Hold::started(&case, &words, false, err.into());
-    let (leader, member) = (case.written("pid"), case.written("member"));
-    let tool = hold.tool.id();
-    let draining = within(PROMPT, || state(leader) == Some(b'Z') && pauses(tool));
-    let running = state(member).is_some_and(|state| state != b'Z');
-    hold.signal(libc::SIGTERM);
-    let line = hold.line_within(PROMPT + Duration::from_secs(4));
-    let log = case.logged();
-    assert!(
-        draining,
-        "premise: the leader {leader} ended and the tool pauses between two scans: {log}"
-    );
-    assert!(
-        running,
-        "premise: the member {member} runs at the signal: {log}"
-    );
-    assert_eq!(line.as_deref(), Some("143\n"), "{log}");
-    let gone = state(member).is_none_or(|state| state == b'Z');
-    assert!(
-        gone,
-        "the member {member} outlives the tool's answer: {log}"
-    );
-    hold.stop();
-    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
-    assert_eq!(code, Some(143), "{log}");
+    for (ignored, signal, code) in rows {
+        let case = Case::new();
+        let (pid, member) = (case.path("pid"), case.path("member"));
+        let words = [
+            "--group",
+            "3",
+            "4",
+            "sh",
+            "-c",
+            lines,
+            "sh",
+            text(&pid),
+            text(&member),
+        ];
+        let err = File::create(case.path("err")).expect("the log");
+        let mut hold = Hold::started_with(&case, &words, false, err.into(), |command| {
+            // SAFETY: Between `fork` and `exec`, the hook uses async-signal-safe `libc::signal`
+            // and captures `errno` with `io::Error::last_os_error()` on `SIG_ERR`.
+            unsafe {
+                command.pre_exec(move || match ignored {
+                    Some(signal) if libc::signal(signal, libc::SIG_IGN) == libc::SIG_ERR => {
+                        Err(io::Error::last_os_error())
+                    }
+                    _ => Ok(()),
+                });
+            }
+        });
+        let (leader, member) = (case.written("pid"), case.written("member"));
+        let tool = hold.tool.id();
+        let draining = within(PROMPT, || state(leader) == Some(b'Z') && pauses(tool));
+        let running = state(member).is_some_and(|state| state != b'Z');
+        hold.signal(signal);
+        let line = hold.line_within(PROMPT + Duration::from_secs(4));
+        let log = case.logged();
+        assert!(
+            draining,
+            "premise: the leader {leader} ended and the tool pauses between two scans: {log}"
+        );
+        assert!(
+            running,
+            "premise: the member {member} runs at the signal: {log}"
+        );
+        assert_eq!(
+            line,
+            Some(format!("{code}\n")),
+            "the signal {signal} with {ignored:?} ignored: {log}"
+        );
+        let gone = state(member).is_none_or(|state| state == b'Z');
+        assert!(
+            gone,
+            "the member {member} outlives the tool's answer: {log}"
+        );
+        hold.stop();
+        let exit = hold.exit_within(PROMPT).and_then(|status| status.code());
+        assert_eq!(exit, Some(code), "{log}");
+    }
 }
 
 fn children(pid: u32) -> Vec<u32> {

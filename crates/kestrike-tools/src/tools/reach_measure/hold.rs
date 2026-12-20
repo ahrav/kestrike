@@ -1080,18 +1080,22 @@ fn escalated(
     ended_by(pid, killed + REAP)
 }
 
+fn ignored(signal: libc::c_int) -> io::Result<bool> {
+    let mut current = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: With a null new action, `sigaction` writes the current disposition into
+    // `current`, storage for one `sigaction` that outlives the call.
+    if unsafe { libc::sigaction(signal, std::ptr::null(), current.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let read = current.as_ptr();
+    // SAFETY: `sigaction` returned 0 and wrote the handler, an integer, into `current`.
+    let handler = unsafe { (&raw const (*read).sa_sigaction).read() };
+    Ok(handler == libc::SIG_IGN)
+}
+
 fn chosen() -> io::Result<libc::c_int> {
     for signal in STOPS {
-        let mut current = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
-        // SAFETY: With a null new action, `sigaction` writes the current disposition into
-        // `current`, storage for one `sigaction` that outlives the call.
-        if unsafe { libc::sigaction(signal, std::ptr::null(), current.as_mut_ptr()) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let read = current.as_ptr();
-        // SAFETY: `sigaction` returned 0 and wrote the handler, an integer, into `current`.
-        let handler = unsafe { (&raw const (*read).sa_sigaction).read() };
-        if handler != libc::SIG_IGN {
+        if !ignored(signal)? {
             return Ok(signal);
         }
     }
@@ -1378,7 +1382,13 @@ fn answered(stop: RawFd, status: Arc<File>, code: u8, signal: libc::c_int) -> u8
 /// the process's, without waiting, and returns its number. It returns `None` where none is
 /// pending and where the call fails.
 fn pending() -> Option<libc::c_int> {
-    let handled = process::handled_set();
+    let mut handled = process::handled_set();
+    for signal in process::SIGNALS {
+        if !matches!(ignored(signal), Ok(false)) {
+            // SAFETY: `handled` is an initialized set and `signal` a valid signal number.
+            unsafe { libc::sigdelset(&mut handled, signal) };
+        }
+    }
     let now = timespec(Duration::ZERO);
     // SAFETY: `sigtimedwait` reads the initialized set `handled` and the timeout `now`, which
     // both outlive the call, and the null pointer asks for no `siginfo_t`.
