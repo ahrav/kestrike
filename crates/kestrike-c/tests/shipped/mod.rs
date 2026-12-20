@@ -47,7 +47,8 @@ pub fn library() -> &'static Path {
 /// checkout builds into a directory of its own where several share one
 /// target directory: a shared library's file name carries no hash, and two
 /// checkouts in one directory would each read the library the other built
-/// last.
+/// last. A checkout that is removed leaves its directory, a release build
+/// of the crate's dependencies, until the target directory is cleaned.
 fn target() -> PathBuf {
     let mut checkout = DefaultHasher::new();
     env!("CARGO_MANIFEST_DIR").hash(&mut checkout);
