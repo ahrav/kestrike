@@ -1470,8 +1470,8 @@ fn put(
     completion
 }
 
-/// A get of `key` waited for to its completion, with its instants in order. The submit is tried again while the table is full, within the case's time bound: a table that frees no entry fails the case there.
-fn fetched(handle: &Handle, key: [u8; 32]) -> Completion {
+/// A get of `key` waited for to its completion, with the instant its submit was entered at and its deadline. The submit is tried again while the table is full, within the case's time bound: a table that frees no entry fails the case there.
+fn waited(handle: &Handle, key: [u8; 32]) -> (Completion, u64, u64) {
     let deadline_us = handle.now_us() + FAR_US;
     let began = Instant::now();
     let submitted = loop {
@@ -1483,8 +1483,23 @@ fn fetched(handle: &Handle, key: [u8; 32]) -> Completion {
         thread::yield_now();
     };
     let completion = done(handle.wait(submitted.ticket));
-    in_order(&completion, submitted.attempted_us, deadline_us);
+    (completion, submitted.attempted_us, deadline_us)
+}
+
+/// [`waited`] with the completion's instants in order.
+fn fetched(handle: &Handle, key: [u8; 32]) -> Completion {
+    let (completion, attempted_us, deadline_us) = waited(handle, key);
+    in_order(&completion, attempted_us, deadline_us);
     completion
+}
+
+/// Waits until the link's session serves: the start awaited no session, so this waits, by gets of a key nothing holds that `read` waits for, until the owner answers one.
+fn session_opens(handle: &Handle, read: impl Fn(&Handle, [u8; 32]) -> Completion) {
+    let began = Instant::now();
+    while read(handle, [0xEE; 32]).outcome() == Outcome::OwnerUnavailable {
+        assert!(began.elapsed() < PROMPT, "the session opens");
+        thread::sleep(Duration::from_micros(200));
+    }
 }
 
 /// A runtime over the simulated link whose session serves: the start awaited no session, so the case waits here, by gets of a key nothing holds, until the owner answers one.
@@ -1500,11 +1515,7 @@ fn link_up_over(
     custody: Custody,
 ) -> Runtime {
     let runtime = link_start(config, plant, gate, custody).expect("the link starts");
-    let (handle, began) = (runtime.handle(), Instant::now());
-    while fetched(&handle, [0xEE; 32]).outcome() == Outcome::OwnerUnavailable {
-        assert!(began.elapsed() < PROMPT, "the session opens");
-        thread::sleep(Duration::from_micros(200));
-    }
+    session_opens(&runtime.handle(), fetched);
     runtime
 }
 
@@ -2109,16 +2120,20 @@ fn negative_control_a_body_that_keeps_its_driver_leaves_a_data_lease_behind_its_
     stopped_get(&history, Some(Plant::DriverKept));
 }
 
-/// A miss over the link under `plant`: its completion's instants are judged by [`in_order`].
+/// A miss over the link under `plant`. The gets that wait for the session are read by their outcome alone, so a planted defect that stands from the start decides nothing there; the get of `KEY` is then read as `Missing` with an admission, and only then are its completion's instants judged by [`in_order`].
 fn timed_miss(plant: Option<Plant>) {
     let gate = Arc::default();
-    let runtime = link_up(plant, &gate, Custody::Lent);
-    let missed = fetched(&runtime.handle(), KEY);
+    let started = link_start(link_config(), plant, &gate, Custody::Lent);
+    let runtime = started.expect("the link starts");
+    let handle = runtime.handle();
+    session_opens(&handle, |handle, key| waited(handle, key).0);
+    let (missed, attempted_us, deadline_us) = waited(&handle, KEY);
     assert_eq!(missed.outcome(), Outcome::Missing);
     assert!(
         missed.admitted_us().is_some(),
         "the engine admitted the get"
     );
+    in_order(&missed, attempted_us, deadline_us);
     drop(missed);
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
