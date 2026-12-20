@@ -793,6 +793,8 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
             #[cfg(test)]
             behind(Admission::Made);
             let dir = HeldDir::open(&named).map_err(refused_open)?;
+            #[cfg(test)]
+            behind(Admission::Opened);
             let listed = format!("/proc/thread-self/fd/{}", dir.0.as_raw_fd());
             let mut entries = std::fs::read_dir(listed).map_err(failed)?;
             if entries.next().transpose().map_err(failed)?.is_some() {
@@ -817,6 +819,13 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
         return Err(other_mount());
     }
     let meta = dir.0.metadata().map_err(failed)?;
+    // A directory removed behind its open reads as empty and keeps its owner and mode; its link count is 0.
+    if meta.nlink() == 0 {
+        return Err(format!(
+            "soak store: the directory this run holds at {} was removed",
+            lock.state_dir().join(STORE_DIR).display()
+        ));
+    }
     if meta.uid() != owner || meta.mode() & 0o077 != 0 {
         return Err(shared());
     }
@@ -853,6 +862,8 @@ pub(super) enum Admission {
     State,
     /// `Made` marks the point after `held_dir` creates the store directory and before it opens the directory.
     Made,
+    /// `Opened` marks the point after `held_dir` opens the store name and before it reads the opened directory.
+    Opened,
     Store,
 }
 

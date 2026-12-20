@@ -3356,6 +3356,44 @@ fn a_directory_with_a_record_that_takes_the_created_store_s_name_ahead_of_its_op
     assert_eq!(made, 0, "the directory the call made holds no entry");
 }
 
+#[test]
+fn a_store_directory_removed_behind_its_open_is_refused_by_its_link_count() {
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for held_first in [true, false] {
+        let state = state("hold-removed");
+        let lock = lock(&state);
+        let store = state.join(STORE_DIR);
+        let refused = if held_first {
+            DirBuilder::new().mode(0o700).create(&store).unwrap();
+            let held = Hold::take(&lock);
+            fs::remove_dir(&store).unwrap();
+            held_dir(&lock, held).map(drop)
+        } else {
+            let named = store.clone();
+            behind_step(
+                Admission::Opened,
+                move || fs::remove_dir(&named).unwrap(),
+                || store_dir(&lock).map(drop),
+            )
+        };
+        let gone = fs::symlink_metadata(&store).err().map(|error| error.kind());
+        let removed = format!(
+            "soak store: the directory this run holds at {} was removed",
+            lock.state_dir().join(STORE_DIR).display()
+        );
+        drop(lock);
+        remove(&state);
+        seen.push((held_first, refused, gone));
+        expected.push((held_first, Err(removed), Some(std::io::ErrorKind::NotFound)));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the hold opened the directory, in place of `held_dir` making it; the refusal; the lookup of the store's \
+         name)"
+    );
+}
+
 /// `held_dir` returns the directory the hold opened where another directory stands under the store's name, and
 /// the client's records go to the held directory.
 #[test]
