@@ -68,7 +68,8 @@
 //!   without an authority is the inspection's, whose handle offers the
 //!   acceptance record and the stop alone and is never promoted to a driver
 //!   that serves; the startup canary and the attach that takes
-//!   a pair with no admission stand in the test build alone.
+//!   a pair with no admission compile for tests and under the feature
+//!   `measure`, whose binary reaches both, and in no other build.
 
 #[cfg(test)]
 mod accepted_submit_tests;
