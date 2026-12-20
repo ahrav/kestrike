@@ -845,7 +845,7 @@ fn suffix_case(
 /// spans 40 windows and three suffix levels.
 #[test]
 fn a_slot_and_suffix_load_gets_the_batch_verdict_at_one_four_and_many_helpers() {
-    let mut rng = SplitMix64::new(0x14467);
+    let mut rng = SplitMix64::new(0x1446c);
     let (mut warm, mut superseded, mut withheld) = (0, 0, 0);
     for case in 0..8 {
         let (mut entries, mut limits) = match case {
@@ -898,8 +898,10 @@ fn a_slot_and_suffix_load_gets_the_batch_verdict_at_one_four_and_many_helpers() 
             let mut helpers = Helpers::start(slot_limits(threads), 1).unwrap();
             WAIT.with(|cell| cell.set(true));
             let reader = suffix_reader(&layout, (ck, &ancestry), limits, routing(shards));
+            let mut picks =
+                SplitMix64::new(case as u64 * 64 + u64::from(threads) * 17 + shards as u64);
             let slot = slot_load(&mut helpers, reader, &bytes, |len| {
-                rng.next_u64() as usize % len
+                picks.next_u64() as usize % len
             })
             .expect("no helper failed");
             let what = format!("case {case}: {threads} helpers, {shards} shards");

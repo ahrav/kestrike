@@ -95,6 +95,9 @@ pub struct WarmReport {
     pub suffix_missed: u64,
     /// `suffix_overlong` counts the suffixes recorded longer than their region.
     pub suffix_overlong: u64,
+    pub reread_units: u32,
+    pub reread_tails: u32,
+    pub read_retries: u32,
     /// The slot's entries a suffix entry superseded, and those withheld for a session the reader does not admit.
     pub slot_superseded: u64,
     pub slot_withheld: u64,
@@ -182,6 +185,9 @@ struct WarmRecord {
     suffix_tails: u32,
     suffix_dropped: u64,
     suffix_unread: u64,
+    reread_units: u32,
+    reread_tails: u32,
+    read_retries: u32,
     slot_superseded: u64,
     slot_withheld: u64,
     omitted: u64,
@@ -254,6 +260,8 @@ impl Recorder {
         warm.suffix_tails = load.suffix.tails.len() as u32;
         warm.suffix_dropped = load.suffix.dropped.len() as u64;
         warm.suffix_unread = load.suffix.unread.len() as u64;
+        warm.reread_units = load.reread_units;
+        warm.reread_tails = load.reread_tails;
         warm.slot_superseded = load.slot_superseded;
         warm.slot_withheld = load.slot_withheld;
         self.report.suffix_missed = load.suffix.missed;
@@ -262,6 +270,11 @@ impl Recorder {
 
     pub(super) fn warm_rooted(&mut self, cold: bool) {
         self.report.cold_root = cold;
+    }
+
+    pub(super) fn warm_read_retried(&mut self) {
+        let retries = &mut self.report.warm.read_retries;
+        *retries = retries.saturating_add(1);
     }
 
     pub(super) fn warm_droppable(&self) -> bool {
@@ -327,6 +340,9 @@ impl Recorder {
                 suffix_unread: warm.suffix_unread,
                 suffix_missed,
                 suffix_overlong,
+                reread_units: warm.reread_units,
+                reread_tails: warm.reread_tails,
+                read_retries: warm.read_retries,
                 slot_superseded: warm.slot_superseded,
                 slot_withheld: warm.slot_withheld,
                 omitted: warm.omitted,

@@ -269,6 +269,14 @@ fn recovered_by(case: Case) -> Seen {
                 control.fault(token, fault);
                 faulted = Some(start);
             }
+            if let (Some(Failed::Unit | Failed::Block), Some(start)) = (case.failed, faulted) {
+                let failed = Fault::Status(DeviceStatus::Kernel(-5));
+                for (token, _) in (submitted(&control, Operation::Read).into_iter())
+                    .filter(|(_, at)| *at == start)
+                {
+                    let _ = control.try_fault(token, failed);
+                }
+            }
             tick(&mut volume, &control);
         }
         assert!(

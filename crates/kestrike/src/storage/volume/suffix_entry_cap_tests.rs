@@ -28,7 +28,8 @@
 //!   `WriteRefused::Tenure`, and the successor then attempts the fill.
 //! - In a successor, behind a block its load misread: the first tenure publishes a checkpoint of 40 fills, opens its
 //!   suffix and acknowledges the fill of key 41, whose record lands in the first block of the suffix. The second
-//!   tenure's read of that block gets the simulated device's `Fault::CorruptSuccess`: the command reports success
+//!   tenure's load reads that block twice, and each read gets the simulated device's `Fault::CorruptSuccess`: each
+//!   command reports success
 //!   with other bytes and the media keep the written bytes. Its load takes the block for the unflushed tail, ends
 //!   `Open` with 40 entries and reports no damage. It opens its suffix and attempts the fill of one new key in a
 //!   slot and a unit that key 41 never held. The third tenure's load meets no fault. Key 41 is not judged from the
@@ -729,9 +730,9 @@ struct Warm {
     /// shards when `None`. The field chooses the storage in `warm_tenure` alone: [`warm_tenure_on`] runs its
     /// caller's storage, whatever its pool, under a plan that names none.
     slots: Option<(usize, [usize; 2])>,
-    /// The warm load misreads this many blocks from the first block of the first tenure's suffix: the first read
-    /// command that covers the device unit of each gets the simulator's `Fault::CorruptSuccess`, so the command
-    /// reports success with other bytes and the media keep the written bytes.
+    /// The warm load misreads this many blocks from the first block of the first tenure's suffix.
+    /// `Fault::CorruptSuccess` applies to both reads of the first selected block and the single read of each later
+    /// selected block, so each command reports success with other bytes and the media keep the written bytes.
     misread: u32,
     /// The tenure publishes a checkpoint of its membership and runs one store step of its suffix.
     checkpoint: bool,
@@ -855,7 +856,8 @@ fn warm_tenure_on(
     let buffers = arena_with(4, 9);
     let (mut volume, control) =
         attach_under(storage, &buffers, medium, authority).expect("premise: the warm attach");
-    let mut misread: Vec<u32> = (first_block()..first_block() + plan.misread).collect();
+    let misread: Vec<u32> = (first_block()..first_block() + plan.misread).collect();
+    let mut faulted: Vec<u32> = Vec::new();
     for _ in 0..1024 {
         if !volume.readiness().initializing() {
             break;
@@ -868,18 +870,24 @@ fn warm_tenure_on(
                 let units = u32::from(u16::from_be_bytes([bytes[11], bytes[12]])) / 8;
                 let start = u32::from_be_bytes([0, bytes[13], bytes[14], bytes[15]]);
                 let covered = |unit: &u32| start <= *unit && *unit < start + units;
-                if bytes[10] == 0 && misread.iter().any(covered) {
-                    control.fault(token, Fault::CorruptSuccess);
-                    misread.retain(|unit| !covered(unit));
+                if bytes[10] == 0
+                    && misread.iter().any(covered)
+                    && control.try_fault(token, Fault::CorruptSuccess).is_ok()
+                {
+                    faulted.extend(misread.iter().copied().filter(covered));
                 }
             }
         }
         tick(&mut volume, &control);
     }
+    let issues = |unit: u32| faulted.iter().filter(|held| **held == unit).count();
     assert_eq!(
-        misread,
-        Vec::<u32>::new(),
-        "premise: the warm load read the device units of its faults"
+        misread.iter().map(|unit| issues(*unit)).collect::<Vec<_>>(),
+        (0..plan.misread)
+            .map(|at| 2 - at.min(1) as usize)
+            .collect::<Vec<_>>(),
+        "premise: the warm load read the first misread block twice, each time with the fault, and each later \
+         one once"
     );
     let outcome = volume.metadata_outcome();
     let report = volume.recovery_report().warm;

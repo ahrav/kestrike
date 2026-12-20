@@ -92,6 +92,8 @@ pub mod checkpoint;
 #[cfg(test)]
 pub(crate) mod checkpoint_tests;
 #[cfg(test)]
+mod confirm_read_tests;
+#[cfg(test)]
 mod corruption_tests;
 #[cfg(test)]
 mod damaged_slot_tests;

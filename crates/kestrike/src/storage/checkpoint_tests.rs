@@ -1569,6 +1569,12 @@ fn a_failed_read_loses_only_its_units_and_a_failed_check_outranks_it() {
             reader.fail_read(second);
         }
         reader.complete(first, &bytes[at..at + first.byte_len() as usize]);
+        assert_eq!(
+            reader.next_read(),
+            Some(first),
+            "failed first {failed_first}: the read that held the stale unit is issued once more"
+        );
+        reader.complete(first, &bytes[at..at + first.byte_len() as usize]);
         if !failed_first {
             reader.fail_read(second);
         }
@@ -4284,16 +4290,22 @@ fn a_slot_and_suffix_stream_equals_batch_replay_and_guard() {
         let issued = drive(&mut reader, &bytes, |len| picks.below(len as u64) as usize);
         let delta =
             (layout.units - crate::storage::recovery::delta::blocks(&layout)) * IO_UNIT as u64;
-        let suffix_reads = issued
+        let mut first_issues: Vec<DeviceRange> = Vec::new();
+        for (range, _) in &issued {
+            if !first_issues.contains(range) {
+                first_issues.push(*range);
+            }
+        }
+        let suffix_reads = first_issues
             .iter()
-            .take_while(|(range, _)| range.start() >= delta)
+            .take_while(|range| range.start() >= delta)
             .count();
         assert!(
             issued.iter().all(|(range, _)| in_one_window(*range))
-                && issued[suffix_reads..]
+                && first_issues[suffix_reads..]
                     .iter()
-                    .all(|(range, _)| range.start() < delta),
-            "case {case}: suffix reads lead and every read lies in one window"
+                    .all(|range| range.start() < delta),
+            "case {case}: the first issue of each suffix read leads and every read lies in one window"
         );
         let slot = reader.finish().expect("no helper failed");
         // A torn last unit loses only its own entries; when no entry's rows cross into it, the decoded rows are exactly

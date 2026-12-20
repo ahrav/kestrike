@@ -52,6 +52,7 @@
 //!   then runs [`suffix_step`], the step records the continuation from the cut while the cut lies below the log's
 //!   bound. Each [`open_suffix`] reservation starts at the log's placement and ends at or below
 //!   `min(floor, start) + J`, the capacity the log takes when it opens over that record's floor.
+//! - `RereadFirst`: [`SlotReader`] issues decode-requested rereads ([`Reread`]) before its next new read. A slot reread preserves the held-window count; a suffix reread holds one additional window until completion.
 
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::retire::Target;
@@ -65,8 +66,8 @@ use super::record::Crc32c;
 use super::recovery::CaptureEntry;
 use super::recovery::LoadLimits;
 pub use super::recovery::checkpoint::{
-    Checkpoint, Chunk, Cut, Damage, Done, EncodeRefusal, Loaded, ROW_LEN, SlotDecode, SlotLoad,
-    UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
+    Checkpoint, Chunk, Cut, Damage, Done, EncodeRefusal, Loaded, ROW_LEN, Reread, SlotDecode,
+    SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
 };
 use super::recovery::checkpoint::{Counted, Members, encode_counted};
 use super::recovery::delta::blocks as delta_blocks;
@@ -1563,7 +1564,13 @@ impl SlotReader {
             .unwrap_or_else(|| panic!("{released} windows released of {issued} issued reads"));
         let full = self.flight.len() + self.blocks.len() >= READ_DEPTH || held >= WINDOWS;
         let exhausted = self.next >= self.end && self.runs.is_empty();
-        if full || exhausted || self.decode.done() {
+        if self.decode.done() {
+            return None;
+        }
+        if self.decode.pending_reread().is_some() {
+            return self.reread(held);
+        }
+        if full || exhausted {
             return None;
         }
         self.issued += 1;
@@ -1591,6 +1598,33 @@ impl SlotReader {
         let window_end = (at / self.read_len + 1) * self.read_len;
         let len = window_end.min(self.end) - at;
         DeviceRange::new(at, len as u32).expect("a slot read is in range")
+    }
+
+    fn reread(&mut self, held: usize) -> Option<DeviceRange> {
+        let unit = IO_UNIT as u64;
+        if self.flight.len() + self.blocks.len() >= READ_DEPTH {
+            return None;
+        }
+        match self.decode.pending_reread()? {
+            Reread::Units { first, count } => {
+                let at = self.start + u64::from(first) * unit;
+                let range =
+                    DeviceRange::new(at, count * unit as u32).expect("a slot read is in range");
+                self.decode.take_reread();
+                self.flight.push(range);
+                Some(range)
+            }
+            Reread::Blocks { lsn, count } if held < WINDOWS => {
+                let (first, region) = self.delta;
+                let range = DeviceRange::new(first + lsn % region * unit, (count * unit) as u32)
+                    .expect("a block read is in range");
+                self.decode.take_reread();
+                self.issued += 1;
+                self.blocks.push((range, lsn));
+                Some(range)
+            }
+            Reread::Blocks { .. } => None,
+        }
     }
 
     /// Takes the buffer `bytes` of a completed read of `range`, which [`next_read`](Self::next_read) issued: a suffix

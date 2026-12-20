@@ -895,7 +895,7 @@ fn a_bring_up_driven_turn_by_turn_ends_where_bring_up_ends() {
     for (case, pinned) in [
         (Case::Warm, (15, 0, 1)),
         (Case::Fresh, (8, 3, 1)),
-        (Case::Damaged, (9, 0, 1)),
+        (Case::Damaged, (10, 0, 1)),
         (Case::Unrecorded, (3, 0, 1)),
     ] {
         let (whole, target) = bring_up_case(case, Drive::Whole);
@@ -2136,7 +2136,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
     let mut ticks = turns(&control);
     // The device fails the read of the suffix block once the load submitted it, ahead of the tick that runs it.
     let now_us = || {
-        if block == Block::Unreadable && !faulted.get() {
+        if block == Block::Unreadable {
             for event in &control.capture().events {
                 if let Captured::Submitted {
                     token,
@@ -2147,7 +2147,7 @@ fn held_load(block: Block, taken: bool) -> HeldLoad {
                     && device.start() == block_at
                 {
                     let failed = Fault::Status(DeviceStatus::Kernel(-5));
-                    faulted.set(control.try_fault(token, failed).is_ok());
+                    faulted.set(control.try_fault(token, failed).is_ok() || faulted.get());
                 }
             }
         }

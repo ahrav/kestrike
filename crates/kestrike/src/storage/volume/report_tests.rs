@@ -397,8 +397,10 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
     load.suffix.unread = vec![0; 6];
     (load.suffix.missed, load.suffix.overlong) = (7, 8);
     (load.slot_superseded, load.slot_withheld) = (9, 10);
+    (load.reread_units, load.reread_tails) = (17, 18);
     let mut recorder = Recorder::default();
     recorder.warm_load(&load);
+    recorder.warm_read_retried();
     recorder.warm_converted(11);
     recorder.warm_installed(12);
     recorder.record_peaks((13, 14, 15));
@@ -435,6 +437,9 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
                 suffix_unread: 6,
                 suffix_missed: 7,
                 suffix_overlong: 8,
+                reread_units: 17,
+                reread_tails: 18,
+                read_retries: 1,
                 slot_superseded: 9,
                 slot_withheld: 10,
                 omitted: 11,
