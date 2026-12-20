@@ -244,13 +244,17 @@
   by whatever road the responder reached the step: the start for exit 1 or a stop, each start behind a repair
   and the `Log` start of exit 3 are among them. Where a record of step R1 holds the unit at that read, start
   nothing and repair nothing: a repair that this step made ahead of the read stays as it was made, and no start
-  follows it. That read shows the records of step R1 that it finds for the unit and none that is written
-  later: a record that is written between the read and the start is not seen, and the start then stands behind
-  that record. The run of step R1 that wrote the record reads the unit's state once more behind its stops, and
-  that later read, the last of that run's Action, shows a start only where that run left the unit stopped and
-  the unit reads `active`, `activating` or `reloading` then. A start that lands between the record and that
-  later read and leaves the unit in none of those states at the read, and a start that lands behind the read,
-  are caught by no read of this step ahead of that start and by no read of that run's Action. For every
+  follows it. Where step R1's evidence cannot be read, at the first read or at that read, or its records do not
+  show that none of them holds the unit, the unit is not shown free of the hold: start nothing and repair
+  nothing, record that step R1's disposition of the unit is unknown, and never that none was recorded, with
+  each record of step R1 that was read, and escalate to `{escalation_owner}`. That read shows the records of
+  step R1 that it finds for the unit and none that is written later: a record that is written between the read
+  and the start is not seen, and the start then stands behind that record. The run of step R1 that wrote the
+  record reads the unit's state once more behind its stops, and that later read, the Action's last read of the
+  unit in that run, shows a start only where that run left the unit stopped and the unit reads `active`,
+  `activating`, `reloading` or `deactivating` then. A start that lands between the record and that later read
+  and leaves the unit in none of those states at the read, and a start that lands behind the read, are caught
+  by no read of this step ahead of that start and by no read of that run's Action. For every
   unit not under the hold, by exit status:
   - 1, or a stop: `sudo systemctl start kestrike-reconciler` (the unit restarts by itself after 30 s).
   - 2: the journal's line names the failed check after the path of `{config}`, and its prefix names the file. A
@@ -472,8 +476,8 @@
   outside 2 to 4 or by a signal, whether or not the two match: stop the unit
   (`sudo systemctl stop kestrike-reconciler`) and escalate to `{escalation_owner}`.
 - **Retry or reconcile:** one start per repair, and no start without the Action's read of step R1's evidence
-  immediately ahead of it: where a record of step R1 holds the unit at that read, start nothing and repair
-  nothing.
+  immediately ahead of it: where a record of step R1 holds the unit at that read, or the read does not show
+  that none does, start nothing and repair nothing.
 - **Rollback or roll-forward:** `sudo systemctl stop kestrike-reconciler`; after a repair, also the file as
   found put back (`{config}`), the previous content at a higher version (the directory file) or the owner as
   found (the status key file). A mode that granted the group or others a permission of a key file is never put
@@ -494,7 +498,9 @@
   watermark file, the link count and the listing of the names before, each removed name, both persons, and the
   count after. For each intended start, the time of the Action's read of step R1's evidence immediately ahead
   of it; where that read found the unit held, the record of step R1 that holds it, each repair that this step
-  made ahead of the read and the words that no start followed.
+  made ahead of the read and the words that no start followed; where a read did not show the unit free of the
+  hold, the words that step R1's disposition of the unit is unknown, each record of step R1 that was read and
+  the escalation.
 
 ### Step 4: Reconcile provider operations left unknown
 
