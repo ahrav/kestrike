@@ -48,9 +48,12 @@
 //! relabelled by rank exactly as the model relabels them. The comparison
 //! covers exactly these fields. The model's client also keeps the bootstrap
 //! sequence of its pending handshake's first CONFIRM, which the comparison
-//! leaves out: the session table holds no such field and reads that sequence
-//! as its bootstrap count less the CONFIRM repeats, both of which are
-//! compared, and each READY's verdict is compared with the model's.
+//! leaves out: the session table holds no such field. The comparison holds
+//! the two counts the table reads that sequence from, the bootstrap count as
+//! a rank and the CONFIRM repeats exactly, and each READY's verdict. A rank
+//! does not give a difference, so those do not determine the model's value:
+//! the model's lower bound is exercised where a trace delivers a READY behind
+//! a repeat, which one committed fixture does.
 //!
 //! A divergence names the action index, the field and both values. A driver
 //! panic names its class: code defect, driver defect, unsupported schedule or
@@ -70,10 +73,11 @@
 //! `ready_behind_repeat.itf.json` from `noRekeyAfterRepeat` with
 //! `--step bootstrapThenRekey` at seed `0x13`, 2000 samples of 12 steps. At
 //! that seed the counterexample's re-key follows an activation: client c1
-//! repeats its CONFIRM, reads the READY to the first one behind that repeat
-//! and activates, and the repeat count the re-key finds positive is the
-//! activated handshake's. That fixture is the one replayed trace in which a
-//! client reads a READY behind a repeat of its CONFIRM: the traces generated
+//! repeats its CONFIRM while the first one is on its way to the owner, the
+//! owner activates on the first one, c1 reads the READY to it behind that
+//! repeat and activates, and the repeat count the re-key finds positive is
+//! the activated handshake's. That fixture is the one replayed trace in which
+//! a client reads a READY behind a repeat of its CONFIRM: the traces generated
 //! at the replay's seeds deliver none.
 //!
 //! The generated replay runs 50 traces of `replay.qnt`'s `step` and 10 of
@@ -1241,10 +1245,23 @@ fn the_reopen_window_fixture_replays() {
     assert_eq!(replay(REOPEN_WINDOW), Ok(steps.len()));
 }
 
-/// The READY-behind-repeat fixture replays: client c1 repeats its CONFIRM while the READY to the first one is in flight, and that READY, which echoes a bootstrap sequence below the client's last, activates the session; a re-key ends the trace. Every projected state matches. The session table takes the READY as the model does, so a table that takes only the echo of the last bootstrap frame diverges at the action that delivers it.
+/// The READY-behind-repeat fixture replays: client c1 repeats its CONFIRM while the first one is on its way to the owner, the owner activates on the first one, and the READY to it, which echoes a bootstrap sequence below the client's last, activates the session; a re-key, read with c1's repeat count still positive, ends the trace. Every projected state matches. The session table takes the READY as the model does, so a table that takes only the echo of the last bootstrap frame diverges at the action that delivers it.
 #[test]
 fn the_ready_behind_repeat_fixture_replays() {
     let steps = recorded(READY_BEHIND_REPEAT);
+    let (first, before_last, last) = match steps.as_slice() {
+        [first, .., before_last, last] => (first, before_last, last),
+        _ => panic!("the trace holds three states or more"),
+    };
+    assert_eq!(
+        (
+            first.action.as_str(),
+            last.action.as_str(),
+            before_last.expected.s.clients["c1"].repeats > 0
+        ),
+        ("init", "rekey", true),
+        "the trace runs from its first state to a re-key that finds c1's repeat count positive"
+    );
     let delivers_a_ready =
         |step: &Recorded| step.f.as_ref().is_some_and(|frame| frame.kind == "ready");
     let at = (steps.iter().position(delivers_a_ready)).expect("the trace delivers a READY");

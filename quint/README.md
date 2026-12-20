@@ -37,10 +37,14 @@ checks that sentence: it rests on that reading and on one exhaustive search
 for such a READY at two faults, made once with the handler as it stands,
 which found none. A change that makes the handler refuse a READY the model
 reaches changes the states the searches visit, which the pinned counts of
-distinct states record. A change that leaves it taking every such READY, a
-dropped or widened bound among them, moves no count and shows in no case of
-the lane; the cases of `crates/kestrike/src/net/client_echo_tests.rs` hold
-the bounds for the session table. `witnessReadyBehindRepeat` is the reach of
+distinct states record. A change of behavior that leaves it taking every such
+READY, a dropped or widened bound among them, moves no count and no verdict
+of the lane. One case reads the handler's text and not its behavior:
+`mutant-ready-skips-pending` replaces the handler's two lines as they stand
+and is refused where they are not found exactly once, which is a check of
+the case's setup and no coverage of either bound. The cases of
+`crates/kestrike/src/net/client_echo_tests.rs` hold the bounds for the
+session table. `witnessReadyBehindRepeat` is the reach of
 a READY to a CONFIRM since repeated.
 
 The client's retry repeats the pending CONFIRM at most `REPEATS` times and
@@ -82,11 +86,11 @@ two.
   order and create new ones above every value in use, so the relabelled
   system has the same behaviors and finitely many states. A client's first
   CONFIRM sequence can leave the values in use while its handshake stands
-  pending. It is relabelled to one more than the count of values in use below
-  it, so each value in use stands below it, or at or above it, as before: the
-  one comparison the READY handler makes with it. A value in use above it can
-  take its label, so no handler compares it for equality. No other rank
-  changes.
+  pending. It is relabelled to one more than the count of positive values in
+  use below it, so each positive value in use stands below it, or at or above
+  it, as before: the one comparison the READY handler makes with it. A value
+  in use above it can take its label, so no handler compares it for equality.
+  No other rank changes.
 - A re-key drops every frame in flight, since the new keys refuse frames
   sealed under the old ones.
 - Data frames are checked for the session they name.
@@ -114,7 +118,10 @@ projected owner and client state, the network and each step's verdict with
 the trace's state after every action. The projection leaves out the model
 client's first CONFIRM sequence, which the session table holds as no field:
 it compares both counts the table reads it from, the bootstrap count as a
-rank and the CONFIRM repeats exactly, and each READY's verdict. Five
+rank and the CONFIRM repeats exactly, and each READY's verdict. A rank gives
+no difference, so those do not determine the model's value: the model's
+lower bound is exercised where a trace delivers a READY behind a repeat,
+which one committed fixture does. Five
 committed ITF fixtures, a clean
 activation, the pending displacement, a re-key after a CONFIRM repeat, a
 reopen whose new handshake the owner activates before its READY reaches the

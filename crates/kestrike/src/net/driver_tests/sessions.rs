@@ -1,4 +1,4 @@
-//! The session policy of the request driver: its decision against its table, the two link cases of its bounds, the histories in which the driver serves again after an owner is relaunched in place, the history in which invalidates alone behind such a relaunch open no session, and the cases in which datagrams the driver's client drops keep arriving: behind such a relaunch, where the driver still opens again, under a healthy owner, whose own datagram alone clears a silence deadline, and at an idle driver, which opens nothing; beside them the case of a put that ended unknown behind a datagram the client accepted, which shows no silence. Three further cases pin which request shows silence and which admission counts: a put that ended not started shows none, a put the caller cancelled behind its first frame shows it as any put that ended unknown, and of two gets that end in one turn the earlier admission sets the deadline. Four more pin the limit of a handshake whose replies reach the client later than one bootstrap resend interval: inside the interval the opening brings the session; later than it no session opens while the owner ends the one the client holds, and one get whose wait ends ahead of its reply starts that beside a session that served; and where a resend train ends in a CONFIRM, the READY that answers it opens the session where the client reads it ahead of the next opening's HELLO, and is refused behind that HELLO, which two more cases pin. Two cases pin the limit of a turn's one receive: the owner's datagram inside the batch of the deadline's turn clears the deadline behind dropped datagrams, and behind a full batch of them it stands unread and the driver opens. Three cases run a get that the owner parked behind a fill: a slow fill completes the get and opens nothing, which its control fails under an owner that answers no parked get; an owner that stops answering a get it answered while parked is not shown as silent by that get, while a get admitted behind the stop opens the session; and a wait that ends behind an accepted PARKED answer arms nothing, while a get left unanswered behind it opens at the floor.
+//! The session policy of the request driver: its decision against its table, the two link cases of its bounds, the histories in which the driver serves again after an owner is relaunched in place, the history in which invalidates alone behind such a relaunch open no session, and the cases in which datagrams the driver's client drops keep arriving: behind such a relaunch, where the driver still opens again, under a healthy owner, whose own datagram alone clears a silence deadline, and at an idle driver, which opens nothing; beside them the case of a put that ended unknown behind a datagram the client accepted, which shows no silence. Three further cases pin which request shows silence and which admission counts: a put that ended not started shows none, a put the caller cancelled behind its first frame shows it as any put that ended unknown, and of two gets that end in one turn the earlier admission sets the deadline. Further cases pin what a handshake brings whose replies reach the client later than one bootstrap resend interval: inside the interval the opening brings the session; later than it the session opens behind the spent HELLO train, through the CHALLENGE to the train's last HELLO and a READY to a CONFIRM of the handshake it resumes, also beside a session that served, where one get whose wait ends ahead of its reply starts the opening; a READY read behind the draw that dropped its handshake opens no session, while the owner ends the one the client holds; and where a resend train ends in a CONFIRM, the READY to a CONFIRM of that train opens the session where the client reads it ahead of the next opening's HELLO, and is refused behind that HELLO. Two cases pin the limit of a turn's one receive: the owner's datagram inside the batch of the deadline's turn clears the deadline behind dropped datagrams, and behind a full batch of them it stands unread and the driver opens. Three cases run a get that the owner parked behind a fill: a slow fill completes the get and opens nothing, which its control fails under an owner that answers no parked get; an owner that stops answering a get it answered while parked is not shown as silent by that get, while a get admitted behind the stop opens the session; and a wait that ends behind an accepted PARKED answer arms nothing, while a get left unanswered behind it opens at the floor.
 //!
 //! No case here opens a session of the driver's: the driver's policy makes every opening, the first at its first turn. An owner is relaunched in place by [`Scene::kill`] and [`Scene::launch`]: the standing owner stops, and a new one starts at the same address from a boot nonce of its own, over a storage of its own, holding no session. The cases of a parked get hold a fill open at the owner through the scene's uploader, a second client of the owner on a link of its own, whose one session the fixture opens.
 
@@ -2449,9 +2449,10 @@ fn handshake_replies_later_than_one_resend_interval_open_the_session_behind_the_
         opened, behind_the_train,
         "the HELLO train failed first, and the handshake its last CHALLENGE resumed activated with no HELLO behind the train"
     );
-    assert!(
-        left.stale > 0,
-        "premise: replies reached the client behind its next bootstrap frame: {left:?}"
+    assert_eq!(
+        (left.stale, left.mismatched),
+        (u64::from(SIZES.bootstrap_attempts), 0),
+        "the client refused the CHALLENGE to each HELLO that another HELLO followed, and no READY: {left:?}"
     );
 }
 
@@ -2500,7 +2501,7 @@ fn a_handshake_whose_four_flights_fit_the_opening_time_opens_one_session_at_both
     });
 }
 
-/// The limit of a late READY. A READY activates only while its handshake stands pending, and under turns at each returned time the HELLO behind a CONFIRM's spent repeats drops the handshake `(CONFIRM_REPEATS + 1) × bootstrap_retry_us` behind its first CONFIRM, 15 ms here. A round trip of 16 ms passes that: each READY reaches the client behind that HELLO, names a handshake the client dropped and is refused as a mismatch. No session opens in 20 opening times and the client holds its first session, while the owner, which activates a session on a train's first CONFIRM, has activated more sessions than the client.
+/// The limit of a late READY. A READY activates only while its handshake stands pending, and under turns at each returned time, over a link that takes each frame in the turn that draws it, the HELLO behind a CONFIRM's spent repeats drops the handshake `(CONFIRM_REPEATS + 1) × bootstrap_retry_us` behind its first CONFIRM, 15 ms here. A round trip of 16 ms passes that: each READY reaches the client behind that HELLO, names a handshake the client dropped and is refused as a mismatch. No session opens in 20 opening times and the client holds its first session, while the owner, which activates a session on a train's first CONFIRM, has activated more sessions than the client.
 #[test]
 fn handshake_replies_later_than_the_span_of_a_confirm_and_its_repeats_open_no_session() {
     const LATE: u64 = 80;
@@ -2580,8 +2581,13 @@ fn a_confirm_train_whose_readys_are_held(opening_times: u64) -> Held {
     readys_held(sizes, 0, opening_times * confirm_span_rounds())
 }
 
-/// A scene of `sizes` whose link loses the first `lost` READYs behind the first session, holds every later READY `rounds` rounds and delivers every other datagram as sent. The policy is shown a lost session and opens at once, and the CHALLENGE comes in the next round. Rounds until the client has taken a READY as the second generation or refused each READY of a CONFIRM and its repeats that the link delivers, three less the lost ones, at most `rounds` and one span of a CONFIRM's repeats more, and returns what the scene holds in that round.
+/// A scene of `sizes` whose link loses the first `lost` READYs behind the first session, holds every later READY `rounds` rounds and delivers every other datagram as sent. The policy is shown a lost session and opens at once, and the CHALLENGE comes in the next round. Rounds until the client has taken a READY as the second generation or refused each READY that the link delivers of the train behind the CHALLENGE, a CONFIRM and as many repeats as `sizes` and [`CONFIRM_REPEATS`] allow, at most `rounds` and one span of a CONFIRM's repeats more, and returns what the scene holds in that round. A loss count that leaves no READY of that train is refused.
 fn readys_held(sizes: Sizes, lost: u32, rounds: u64) -> Held {
+    let train = 1 + sizes.bootstrap_attempts.min(CONFIRM_REPEATS);
+    assert!(
+        lost < train,
+        "the link delivers at least one READY of the train's {train}"
+    );
     let refused = |scene: &Scene<'_, '_>| {
         let report = scene.driver.client().session_report();
         report.stale + report.mismatched
@@ -2615,7 +2621,7 @@ fn readys_held(sizes: Sizes, lost: u32, rounds: u64) -> Held {
                 backoff.set(Some(next_open_us));
             }
             scene.driver.session_generation() == 2
-                || refused(scene) - before == u64::from(CONFIRM_REPEATS + 1 - lost)
+                || refused(scene) - before == u64::from(train - lost)
         });
         left = Some(Held {
             late: late(&scene, first_epoch),

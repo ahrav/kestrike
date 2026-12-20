@@ -304,8 +304,11 @@ fn a_ready_to_each_confirm_of_the_pending_handshake_activates_it() {
 /// last repeat then name neither a pending handshake nor an active session: each is a `Mismatch`, is counted
 /// and leaves the client as it was. Behind the CHALLENGE to that HELLO the same READYs name another handshake
 /// than the pending one and are refused alike, also with their echo set to the pending handshake's CONFIRM,
-/// and so is a READY of the pending handshake's CONFIRM under another epoch or another owner boot. The READY
-/// that answers the pending handshake's CONFIRM then activates it.
+/// and so is a READY of the pending handshake's CONFIRM under another epoch, another owner boot or another
+/// client boot, each with the echo of a CONFIRM the client has since repeated. A READY of the pending
+/// handshake that echoes the HELLO behind it, one below its one CONFIRM where that CONFIRM's sequence is
+/// above 2, is stale. The READY that answers the pending handshake's first CONFIRM then activates it behind
+/// the repeat.
 #[test]
 fn a_ready_of_a_dropped_or_another_handshake_is_a_mismatch_whatever_it_echoes() {
     let pair = rings();
@@ -362,6 +365,32 @@ fn a_ready_of_a_dropped_or_another_handshake_is_a_mismatch_whatever_it_echoes() 
             "an earlier opening's handshake that echoes the pending handshake's CONFIRM",
         );
     }
+    let below = Bootstrap {
+        sequence: restart.sequence,
+        ..answer
+    };
+    let before = client_state(&client);
+    let refused = delivered(&pair, &below, |frame| {
+        client
+            .on_ready(frame)
+            .map(|(admitted, replaced, _)| (admitted.epoch, replaced.is_some()))
+    });
+    assert!(
+        restart.sequence > 1 && restart.sequence + 1 == confirm.sequence,
+        "premise: the HELLO behind the pending handshake bears a sequence above 1, one below its CONFIRM's"
+    );
+    assert_eq!(
+        (refused, client_state(&client)),
+        (Err(SessionReject::Stale), (before.0, before.1 + 1)),
+        "a READY of the pending handshake that echoes the HELLO behind it is stale, is counted, and \
+         leaves the client as it was"
+    );
+    let repeated = client.confirm(PEER).unwrap();
+    assert_eq!(
+        repeated.sequence,
+        answer.sequence + 1,
+        "premise: the READY in hand echoes a CONFIRM the client has since repeated"
+    );
     let other_epoch = Bootstrap {
         epoch: answer.epoch + 1,
         ..answer
@@ -380,6 +409,15 @@ fn a_ready_of_a_dropped_or_another_handshake_is_a_mismatch_whatever_it_echoes() 
         &other_boot,
         "the pending handshake's CONFIRM under another owner boot",
     );
+    let other_client = Bootstrap {
+        client_nonce: [0x0D; 16],
+        ..answer
+    };
+    mismatch(
+        &mut client,
+        &other_client,
+        "the pending handshake's CONFIRM under another client boot",
+    );
     let activated = delivered(&pair, &answer, |frame| {
         client
             .on_ready(frame)
@@ -388,7 +426,7 @@ fn a_ready_of_a_dropped_or_another_handshake_is_a_mismatch_whatever_it_echoes() 
     assert_eq!(
         (activated, client.view(PEER).active.map(|(epoch, _)| epoch)),
         (Ok((second.epoch, false)), Some(second.epoch)),
-        "the READY that answers the pending handshake's CONFIRM activates it"
+        "the READY that answers the pending handshake's first CONFIRM activates it behind the repeat"
     );
 }
 
@@ -419,9 +457,10 @@ fn refused_as_a_mismatch(
 
 /// A READY of the pending handshake with other caps is a `Mismatch`, whatever it echoes: the caps are matched
 /// ahead of the echo. The READY names the pending handshake by its epoch and both nonces and carries one slot
-/// fewer than the handshake's caps. With the echo of the handshake's CONFIRM, inside the sequences a READY may
-/// echo, and with the sequence above it, outside them, it is refused as a `Mismatch` and counted as one, and
-/// the stale count does not move. The READY with the handshake's caps then activates it.
+/// fewer than the handshake's caps. With the echo of the handshake's first CONFIRM, which the client has
+/// since repeated, with the echo of that repeat, both inside the sequences a READY may echo, and with the
+/// sequence above them, it is refused as a `Mismatch` and counted as one, and the stale count does not move.
+/// The READY to the first CONFIRM with the handshake's caps then activates it.
 #[test]
 fn a_ready_of_the_pending_handshake_with_other_caps_is_a_mismatch_whatever_it_echoes() {
     let pair = rings();
@@ -433,10 +472,15 @@ fn a_ready_of_the_pending_handshake_with_other_caps_is_a_mismatch_whatever_it_ec
     let answer = delivered(&pair, &confirm, |frame| owner.on_confirm(frame))
         .unwrap()
         .ready;
+    let repeated = client.confirm(PEER).unwrap();
     assert_eq!(
-        (answer.sequence, client.view(PEER).confirm_repeats),
-        (confirm.sequence, 0),
-        "premise: the handshake's one CONFIRM bears the one sequence a READY may echo"
+        (
+            answer.sequence,
+            repeated.sequence,
+            client.view(PEER).confirm_repeats
+        ),
+        (confirm.sequence, confirm.sequence + 1, 1),
+        "premise: the handshake's CONFIRMs bear two sequences, and the READY in hand echoes the earlier one"
     );
     let other_caps = Caps {
         slots: answer.caps.slots - 1,
@@ -445,11 +489,15 @@ fn a_ready_of_the_pending_handshake_with_other_caps_is_a_mismatch_whatever_it_ec
     for (sequence, of) in [
         (
             confirm.sequence,
-            "the pending handshake with other caps and the echo of its CONFIRM",
+            "the pending handshake with other caps and the echo of its first CONFIRM",
         ),
         (
-            confirm.sequence + 1,
-            "the pending handshake with other caps and an echo above its CONFIRM",
+            repeated.sequence,
+            "the pending handshake with other caps and the echo of its last CONFIRM",
+        ),
+        (
+            repeated.sequence + 1,
+            "the pending handshake with other caps and an echo above its CONFIRMs",
         ),
     ] {
         let conflicting = Bootstrap {
@@ -467,7 +515,7 @@ fn a_ready_of_the_pending_handshake_with_other_caps_is_a_mismatch_whatever_it_ec
     assert_eq!(
         (activated, client.view(PEER).active.map(|(epoch, _)| epoch)),
         (Ok((challenge.epoch, false)), Some(challenge.epoch)),
-        "the READY with the handshake's caps activates it"
+        "the READY to the first CONFIRM with the handshake's caps activates it"
     );
 }
 
