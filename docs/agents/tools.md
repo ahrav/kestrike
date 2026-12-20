@@ -270,7 +270,7 @@ other failures, even when standard error is closed or full.
 
 ## Adding a tool
 
-Add each new script, helper or check as a Rust tool of `crates/kestrike-tools` run through `scripts/tool.sh` or as a test of its crate; [What gets committed](../../AGENTS.md#what-gets-committed) gives the rule for Python, and [the no-Python rule](#the-no-python-rule) says what every tree is held to and where.
+Add each new script, helper or check as a Rust tool of `crates/kestrike-tools` run through `scripts/tool.sh` or as a test of its crate; [What gets committed](../../AGENTS.md#what-gets-committed) gives the rule for Python and names its exception, the driver and the check of a performance contract, and [the no-Python rule](#the-no-python-rule) says what every tree is held to and where.
 
 A port adds files. The package's `build.rs` lists `crates/kestrike-tools/src/tools/` and
 `crates/kestrike-tools/tests/` whenever Cargo runs it and declares a module for each tool and case entry,
@@ -592,6 +592,13 @@ the two family CLI recordings, `over.properties` names the models whose property
 `registry_recorded.json` took again. `over.registry` of `judge_quint_replay_recorded.json` names the
 registry that recording laid over the tree beside the paths.
 
+A header that holds a `note` on the loss family beside `over` was taken with that family's files
+laid over the same tree, as the note states them: `quint/loss.qnt` and the traces of
+`crates/kestrike/src/failover/loss_replay_fixtures` as the commit that holds the recording holds
+them, and a copy of the first commit's loss check program with the declarations of
+`crates/kestrike-tools/src/quint_check/loss.rs` entered by hand. The note names the model's blob,
+the copy's blob where a row depends on the copy, and the rows that hold that family's change.
+
 `judge_quint_replay_recorded.json` and `quint_replay_report/watermark_run_recorded.json` hold the
 programs that recorded their rows, and neither program prints `over`. Each of the two headers
 states its invocation over the overlay in `command`, as numbered steps: a checkout of the base that
@@ -601,11 +608,15 @@ that lays `over` into the head the recorder printed, which `over.step` names. Th
 starts on a commit of the overlay tree, where its own check of a clean checkout passes, and the last
 step sets `commit` back to the base. The judge's program starts on the overlay as changes in the
 base's worktree, with its one assertion of a clean worktree replaced by `pass`: the step before it
-checks that `git status` lists the overlay's paths alone, each path's blob and the registry's
-SHA-256. The case
+checks that `git status` lists the overlay's paths, the registry and the loss family's files alone,
+each path's blob and the registry's SHA-256. The loss family's files stand in that tree beside the
+overlay, as the header's `note` states them: `quint/loss.qnt` and its 118 traces as the commit that
+holds the rows holds them, and the loss check program as the base's text with the declarations of
+`crates/kestrike-tools/src/quint_check/loss.rs` entered by hand. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_refused` of
 `tests/judge_quint_replay.rs` builds its `command` from the header's own commit, `over`, registry
-path and registry digest. The case
+path and registry digest, and from `LOSS_MODEL`, `LOSS_CHECK` and `LOSS_TRACES` of its module, which
+name those files with the blob of the model and of the check program. The case
 `a_head_whose_over_or_command_disagrees_with_its_base_or_blobs_is_refused` of
 `tests/quint_replay_report/controls.rs` builds its `command` from the header's own commit and
 `over`, and compares `over.blobs` with the header's own `blobs`, a member the judge's header does
@@ -646,7 +657,10 @@ running job's group and starts no further job. The writer reads the record a las
 that the traces differ and ahead of its first install: a signal recorded by then publishes no trace and
 the writer exits with 128 plus the signal's number, and a run past that read publishes every trace or
 exits 1 by its own error. A start whose child the kernel holds past the SIGKILL is reported ten seconds
-later as a start that stayed out. With `--timeout 0` each job stays in
+later as a start that stayed out. Each start carries a permit that one read takes. The writer reads it
+as it cuts the start: where that read takes the permit, a child that the start forks later ends at its
+permit, ahead of its search, and the writer reports `its permit is taken, so it starts no Quint`.
+With `--timeout 0` each job stays in
 the writer's process group and the writer keeps the signals' dispositions, so the caller that owns the
 deadline stops the jobs with a signal to the writer's group.
 
@@ -726,11 +740,13 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/scan_barriers/command.rs` | `scripts/rust-lane.sh` | The four calls of the lane `barriers` and what it reads of them: `limits` (its lines, into the step summary), `select --cargo-json FILE` (the one line it prints, the executable the lane runs and scans, and a nonzero exit as a failed lane), `identity --cargo-json FILE --target-features LIST --pins FILE --output FILE` (a nonzero exit as a failed lane) and `scan --executable PATH --output FILE --demangler CMD --identity FILE --extents FILE` (the exit, and the report's `credited`, `executable`, `sha256`, `reason`, each entry of `sites` with its `site`, `verdict`, `symbol`, `address`, `size`, `barriers`, `reason` and `calls`, and `identity` with `revision` and `ci`, which the lane's start of `lane-summary barriers` prints from the report: `barriers` of `crates/kestrike-tools/src/tools/lane_summary/scans.rs` reads those members). The cases of `crates/kestrike-tools/src/scan_barriers/command_tests.rs` hold the tool's side of the calls; no test holds the lane's words of them or joins the lane to the built tool. |
 | `crates/kestrike-tools/src/test_run/command.rs` | `crates/kestrike-tools/src/tools/lane_quarantine/rows.rs` | The quarantine lane's reading of a registry row's recipe, which `quarantine` of the lane script starts as `bash scripts/tool.sh lane-quarantine <evidence> <summary>`: the opening words `bash scripts/tool.sh reproduce-test`, optionally behind exactly the lane's three words `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`; the query `--registry-key`, which the lane starts as those three words, `--registry-key` and the recipe's other words, and whose answer it credits only at exit 0 with an empty standard error and one JSON object of the keys `target`, `id` and `reported` followed by a line feed: `target` and `id` compared with the row's, and the `reported` text of the run's exit the opening words of the verdict a reported row needs; and the `artifact: ` line of the run's standard error and the `artifact.json` it names, which the lane reads for the summary's executable line (`recipe` and `key` of the second module, and `Run::row` of `lane.rs` beside it). The cases of `crates/kestrike-tools/tests/rust_lane/quarantine.rs` hold the pair. |
 | `crates/kestrike-tools/src/test_run/run.rs` | `scripts/rust-lane.sh` | The codegen units of a release run's children: `LIBRARY_TEST_UNITS` in both, 16, which the lane exports for its loom lane and `release_units` sets as `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in the environment a release run is made over. The case `the_release_count_is_the_lane_scripts_count` of `crates/kestrike-tools/src/test_run/run_tests.rs` reads the lane script's one line `LIBRARY_TEST_UNITS=<n>` and fails where the two differ. |
+| `crates/kestrike-tools/src/tools/baseline_executor/kind.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe-io2.md` | The constants of the kind `io2` from which the tool `baseline-executor` builds a baseline's executor, `IO2` of the Rust module, where each stands once for the tool: the start commit; the module's directory and the two names of the cell's form, `cell_form.rs` and `cell_form.start.rs`; the file of test modules with the line `mod gated;` and the line `mod io2;` that the overlay adds behind it; the package; the probe's id; the measure case's id; and the openings of the copy's name and of a staged file's name. The recipe names each of them in prose and gives the tool's one command line; the rule file `verification/measurement/targets/value-rules-io2.md` names the start commit; `crates/kestrike/src/storage/device/spdk/hardware_tests.rs` holds the two lines; and the two ids are the paths and names of `fn measure` in `hardware_tests/io2/measure.rs` and of `fn built_at_the_shipped_tick` in `hardware_tests/cell/measure.rs`. `the_constants_of_io2_are_the_names_the_checkout_and_the_kind_s_recipe_state` of `crates/kestrike-tools/src/tools/baseline_executor/tests.rs` reads those files as text. It holds `mod gated;` to one line of the file of test modules with `mod io2;` once, as the first line behind it that is no attribute line, with one line `#[cfg(test)]` between the two at most, the module's directory to that file's path and the added line's name, both forms to files of the directory, each id to its file's path and to one line that declares the function, the package to the manifest's name, the recipe to each constant and to one command line of the tool, and the rule file to the start commit. The case reads this tree's files: it holds the probe's id to this tree's cell, where the tool runs the probe of the start commit's cell, which no case reads, and it holds the recipe to the names alone, so the recipe's sentences on what the tool does are the editor's to keep. An edit of a constant changes the Rust module, the recipe and each file the case names in one change. The tool's source files are inputs of `verification/measurement/targets/workload-io2.json`, so the same change records their rows again. |
 | `crates/kestrike-tools/src/tools/kind_receipt/mod.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding_tests.rs` | The words of the tool `kind-receipt` that the measurement cell's recipe `start-commit-recipe.md` starts through the launcher: `seed <kind> <commit> <lock digest> <listing digest>`, `check <kind>`, `lock <kind>` and `listing <kind>`, which `run` of the Rust module takes, and which `SEEDING`, `HOLD_IN`, `COPIED_IN`, `COMPARE_IN`, `COMPARE`, `HELD_COPY`, `LOCKSUM`, `LISTSUM` and the reader's pinned line of the case file hold the recipe's lines to. The case file runs those lines over a stand-in launcher that records its arguments and writes the kept file for `lock` and `listing`. `each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_words_it_takes` of `crates/kestrike-tools/tests/kind_receipt.rs` runs each distinct line of the recipe on the built tool: the seeding writes the receipt's three lines, each check and each read of a kept file passes them and each refuses a replaced listing. `an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_publishing_block` of that file runs a publishing block's reads of the kind on the built tool with a file of the kind exchanged around a numbered start of the tool, or written in place behind one. |
 | `crates/kestrike-tools/src/tools/lane_read/command.rs` | `scripts/rust-lane.sh` | The words of the tool `lane-read` that the lane script starts and what it reads of each answer: `loom-modules` (one JSON array, into the job's output and the summary), `build-record FILE` and `check-record FILE` (one path, and a nonzero exit as a failed step with the answer's line as its reason), `qualified LANE HARNESS` (lines: the crate, the target, `--ignored` or an empty line, the harness, then the tests), `isa LANE` (the architecture, then the features, split at spaces), `loom-crate MODULE` (one name), `test-executable FILE` (one path, or an empty line as no unique executable), `miri-controls` (a test, a tab and a diagnostic on each line), `verus FILE` (four words), `tlc-urls FILE` (two words), `tlc-digests FILE` (the lines `sha256sum --check` reads), `tlc-prefix FILE`, `quint-apalache FILE` and `quint-prefix FILE` (one name each), `quint-archives FILE` (a file name, a digest and a URL on each line), `fuzz-seconds LANE` (four numbers), `worker-executables FILE` (paths, of which the lane takes the last), `other-features WHOLE PART` (one line of package lines joined by `; `, where a line that is not empty fails the lane with those packages, and a nonzero exit fails the lane with the answer's line as its reason), `unheld FILE` (nothing, and a nonzero exit fails the lane with the answer's line as its reason, the run's exit status behind it), `unheld-kept FILE SHA256` (nothing, and a nonzero exit fails the lane with the lane's own sentence, behind the tool's line on standard error) and `killed NAME FILE` (one line, which stays on the lane's standard output; the Kani batch loop and `kani-compare` start the word behind a wait that returned 137, and a nonzero exit of that start fails the lane through its `ERR` trap). The word `unheld` reads the lane script's own text: the declaration `MOUNT_CASE` as the lines between `MOUNT_CASE=(` and `)`, each two spaces and a case, which `mount_cases` of `crates/kestrike-tools/src/verify_receipts/unheld.rs` parses for the word and for the credit of a workspace receipt alike. The case `tools::lane_read::tests::each_word_the_lane_script_starts_is_one_the_tool_serves` reads the lane script's starts and fails for a word outside the tool's table or a start with another count of operands; no test holds what the lane does with an answer beyond the lane cases that reach the line. |
 | `crates/kestrike-tools/src/tools/lane_read/unheld.rs` | `crates/kestrike/src/bind/fixture.rs` | The line a case that mounts prints once its body ran, `body ran <case>`: `body_ran` of the binder's fixture writes it, and `gap` of the tool's module requires it once for each listed case and counts each line that starts with `body ran `. No test holds the pair: the cases of `crates/kestrike-tools/src/tools/lane_read/unheld_tests.rs` and of `crates/kestrike-tools/tests/mount_cases/` write the line themselves, and the workspace lane's own run of the listed cases outside its hold is the one place where the fixture's line meets the tool. |
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `scripts/rust-lane.sh` | The run of a lane's command under a limit. `deadline` of the lane script starts `bash "$LAUNCHER" lane-supervise` with its own words, `--drain` first where the caller gave it, then the limit and the command, and returns the tool's exit; the lane reads 124 as a command stopped at its limit (`step` writes it to `exit.txt`, and each lane's own failure sentence names the deadline) and 125 as an exit that was not read or a stop or a drain that did not complete, `TIMED_OUT` and `UNREAD` of the Rust module. The limit's forms: `seconds_of` of the lane script admits one to six digits and at most one of `s`, `m` and `h` for `KANI_TOTAL` in the Kani lane, whose batch loop hands `deadline` the count of seconds that `judge-kani record remaining` prints, and `kani-compare` hands `deadline` its `KANI_TOTAL` as written; `limit` of the Rust module admits each of them. The grace of 30 seconds and the reap of 10 seconds, `GRACE` and `REAP` of the Rust module, which the comments of `deadline` and `on_signal` state as the bound of the shell's two waits for the tool, with the 60 seconds of the launch, `LAUNCH`, the probe's two waits of 10 seconds and the two waits of 10 seconds for the end file's create and for its write and close, `STATED`, in the comment of `deadline`. The line `deadline: <command> passed <limit>; stopping it`, which the cases of `crates/kestrike-tools/tests/rust_lane_deadline.rs` and `crates/kestrike-tools/tests/rust_lane_suite.rs` read from a lane's output. The end file: the Kani batch loop and `kani-compare` give `deadline` the words `--end` and the file, behind `--drain` in the batch loop, as `run` of the Rust module reads them; the tool makes the file ahead of the command's start and writes `exit <code>` or `signal <number>` with one line feed behind its reap (`stated` of the Rust module) and closes the file, the create on one thread and the write with the close, or the close alone of a run with no line, on another, each inside a wait of 10 seconds on the monotonic clock that ends in exit 125, and behind a wait that returns 137 the lane starts `lane-read killed` with the batch's or the arm's name and the file, which reads `signal 9` as the command's end, `exit 137` as the command's own exit, an empty or absent file and another line of `exit` or `signal` with a number of 0 to 255 as the supervisor's end, and every other content and a file it could not read as unknown. `Line` of `crates/kestrike-tools/src/tools/lane_supervise/end.rs` holds the line's form for both: `stated` writes the bytes its `text` gives, and the word reads them through its `read`, which accepts those bytes alone. The Kani lane removes `kani.end` and `kani-*.end` with the batch files at its start, and the opening removal of `kani-compare` names `compare-<arm>.end` of both arms. The cases of `crates/kestrike-tools/tests/lane_supervise.rs` hold the tool's side, those of `crates/kestrike-tools/src/tools/lane_read/killed_tests.rs` each reading of the word, and those of `crates/kestrike-tools/tests/rust_lane_checkers/kani.rs` and `kani/batches.rs` the lane's start of the word for two of them. |
 | `crates/kestrike-tools/src/tools/lane_supervise/` | `verification/reach/measure.sh` | The run of each start of `reach-measure` under a bound. Each of the script's two starts is the command of `reach-measure hold` whose words `"$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds"` name `$bash`, the absolute pathname of the first `bash` on `PATH`, and the launcher of `reach-measure` as the command, and the script ends with the answer that `reach-measure hold` writes on its status end: 124 for a start stopped at its bound, 125 for an exit that was not read or a group that was not emptied, `TIMED_OUT` and `UNREAD` of the Rust module, and 128 plus the number of a SIGHUP, SIGINT or SIGTERM, the codes the script's own traps exit with where the tool gives no answer; behind a signal to the script, `reach-measure hold` writes that signal's code where the supervisor's exit is other than 125, and 125 where it is 125. The bound's form: the script admits `TOOL_SECONDS` as digits with no leading zero, each of which `limit` of the Rust module reads as a count of seconds; the tool exits 125 and starts no command for digits past `u64::MAX`, which `limit` refuses, and for a count that the monotonic clock cannot add to its reading with a day to spare. The session of its own that the tool gives its command, which leaves a start with no controlling terminal. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read 124 at the bound, 125 for a bound the tool refuses, the three signal codes and the end of the group's members, and 125 at a signal over a stand-in for the tool and under signals that follow a stand-in's 125; they run in no lane. |
+| `crates/kestrike-tools/src/tools/measure_judge.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize.rs` | Three refusals that `fio-run` makes before it starts fio, which the characterization of the kind `io2` makes ahead of its state directory's creation, since it reads each exit of `fio-run` other than 0 as a writer whose end is not proven and keeps its mark of an unproven stop. A `--fio` whose resolution meets an entry on a mount of type proc of `/proc/self/mountinfo`: `guarded` of the Rust module refuses it by `walked` over the devices of `mount_devices`, and `fio_named` of the second file refuses `KESTRIKE_CELL_FIO` by `through_procfs` over the devices of `procfs_devices`. A mount list that cannot be read: `mounted_procfs` of the Rust module refuses where it cannot open the list, and `fio_listed` of the second file, which `fio_named` hands its read of the list, refuses `KESTRIKE_CELL_FIO` for a read that fails. The Rust module also refuses a list it reads from a file off the procfs at `/proc`, a list of another form than the kernel writes and an entry on a device that no row names, and the second file reads on at all three. A workload whose `rates.miss_share` is 0: `fit` of `crates/kestrike-tools/src/measure/fio.rs`, which `fitted` of the Rust module reaches through `job_file`, refuses a share whose numerator is 0, and `misses_admitted` of the second file refuses a share whose digits are all zeros. No test holds the pair: the cases of `crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize_tests.rs` hold the second file's side alone. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/measure/fio.rs` | The seconds of a workload's timed sections: `timed_s` of `crates/kestrike-tools/src/tools/measure_raw/run.rs` gives three of `durations.steady_s` and two of `durations.saturation_s`, the `runtime=` values of the job file that `jobs` of the measure module prints, each section behind a stonewall. `the_timed_seconds_are_the_runtimes_of_the_job_file` of `crates/kestrike-tools/src/tools/measure_raw/run_tests.rs` sums the `runtime=` lines of `fio::job_file` for the golden workload. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/measure/judge.rs` | The form of a `MEASURE` line: `render` of the judge's `Line` prints `MEASURE {"target": "<kind>.<name>", "value": V, "low": L, "high": H}` with each number as digits alone or as digits, a point and three or six digits. The raw judge prints a latency target as one value of three decimals in all three places and a rate target as whole numbers, and `measured` of `crates/kestrike-tools/src/tools/measure_raw/record.rs` takes a line of exactly that print in the form of its target. `the_judge_s_own_lines_are_taken_for_the_targets_the_run_names` of `crates/kestrike-tools/src/tools/measure_raw/record_tests.rs` reads `crates/kestrike-tools/tests/measure/raw-measures.txt`, the lines the judge's own cases hold its print to. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/process.rs` | The pauses of a poll: `until` of `crates/kestrike-tools/src/tools/measure_raw/bounded.rs` runs its step, then reads its limit and its stop, and pauses from `FIRST_PAUSE` doubling up to `POLL`, as `polled_while` of the process module does; the tool imports both constants. `until` takes its limit as an instant of the monotonic clock, as the process module's private `polled_until` does, where its `polled` takes a duration that it adds to a clock reading of its own. No test holds the pair. |
@@ -738,11 +754,13 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike-tools/src/tools/measure_judge.rs` | The members of a run receipt of form 1: `RECEIPT_KEYS`, `DEVICE_KEYS` and the form number stand in both, and `bound` of `crates/kestrike-tools/src/tools/measure_raw/record.rs` reads a receipt by the rules of the judge's `RunReceipt::read`, which is private to the judge's file. `bound` also forms the six words of fio's command (the program, `--filename=` with the device's word, `--size=` with the span, `--output-format=json`, `--output=` with the samples' name, and the job's name) as `invocation` of the judge's file does, and holds the receipt's `arguments` to them; like the judge's `output_bound`, the tool compares the samples' global file name with the device's word. `stated` of the tool's `record.rs` reads that name and the fio version from one parse of the samples, from their first `{`, where the judge's `fio::global_name` strips the notice lines the workload predicts; samples whose name does not read bind no receipt in the tool. `a_run_over_a_regular_file_leaves_its_files_and_prints_the_judge_s_lines` of `crates/kestrike-tools/tests/measure_raw.rs` runs the tool over the receipt that `measure-judge fio-run` itself published, so a word the two form differently refuses that run. |
 | `crates/kestrike-tools/src/tools/measure_raw/` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/record.rs` | The names under which a measured run leaves its samples and its record in the state directory, `cell-samples` and `cell-record`: `SAMPLES` and `RECORD` of `crates/kestrike-tools/src/tools/measure_raw/state.rs` and of the cell's file. `the_samples_and_record_names_are_the_cell_s_declared_names` of `crates/kestrike-tools/src/tools/measure_raw/state_tests.rs` reads the cell's two declarations as source text, each as a whole line that stands once. The tool's record also holds members under the cell record's names (`form`, `run`, `kind`, `class`, `commit`, `tools_sha256`, `workload_sha256`, `samples_sha256`, `measures` and `exit`), and the tool reads variables under the names `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/inputs.rs` reads (`KESTRIKE_CELL_RUN`, `KESTRIKE_CELL_CLASS`, `KESTRIKE_CELL_COMMIT`, `KESTRIKE_CELL_DEVICE`, `KESTRIKE_CELL_BYTES`, `KESTRIKE_CELL_STATE`, `KESTRIKE_CELL_LIMIT_S`, `KESTRIKE_CELL_WORKLOAD`, `KESTRIKE_CELL_TOOLS` and `KESTRIKE_CELL_TARGETS`). Five forms of `crates/kestrike-tools/src/tools/measure_raw/inputs.rs` copy the cell's rules: the four class words (`CLASSES` in both), the limit's range of 1 to 604800 (`LIMIT_MAX_S` and the cell's `MAX_LIMIT_S`), the run's name of 1 to 64 of `A-Z a-z 0-9 . _ -`, the commit's 40 lowercase hexadecimal digits, and a number of decimal digits with leading zeros taken (`number` and the cell's `Reader::number`). No test holds those member names, variable names or forms to the cell's. |
 | `crates/kestrike-tools/src/tools/native_install/cleared.rs` | `crates/spdk-sys/native/install.sh` | The variables a build records: `KEPT` of the Rust module ends in `CC`, `CFLAGS` and `LDFLAGS`, which the word `cleared` passes to `configure` and `make` with the four before them, and `build` of the script exports those three and writes them into the `env` line of `build-inputs.txt`. `the_build_starts_configure_and_make_under_its_kept_variables_whatever_its_caller_exports` of `crates/spdk-sys/src/select_tests.rs` holds the names the stand-ins start under, the `env` line and the module's seven names. |
+| `crates/kestrike-tools/src/tools/native_install/digest.rs` | `crates/spdk-sys/native/select.rs` | The prefix rule of a header digest: `record_prefix` of the Rust module, which the word `digest-prefixes` answers `crates/spdk-sys/native/install.sh record` by, and `prefixes` of `select.rs`, which the build script of `spdk-sys` takes its digest words from, each take the record's include root as the first word of its target line that starts with `-I` and is not `-Inative`, the line split into words at each ASCII space and at no other byte, and give the record's prefix, that root without its final `/include`, where the install's include root is its prefix and `/include` byte for byte, and no prefix otherwise. `the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule` of `crates/spdk-sys/src/select_tests.rs` gives one table of rows to both, the word started through the checkout's launcher. |
 | `crates/kestrike-tools/src/tools/native_install/prefix.rs` | `crates/spdk-sys/native/install.sh` | The byte list of a PREFIX: `LISTED` of the Rust module, which the word `prefix` holds PREFIX and its resolved path to, and `LISTED` of the script, which `build` holds the word's answer to before it hands a path to `configure`. `the_install_script_holds_the_byte_list_of_the_tool` of `crates/kestrike-tools/tests/native_install.rs` holds the script to one `LISTED` line with the module's bytes. The second line of the word's answer: `judged` of the Rust module prints `directory` or `parent` and the judged directory's device and inode in decimal, and `build` of the script reads that form, requires each component of the path to be a plain name, and compares the numbers with the line the word `identity` of the same module prints for its working directory, for the parent of a last name it made and for PREFIX as configured. `prefix_prints_the_resolved_path_and_the_judged_directory_and_refuses_with_one_line_at_exit_1` and `identity_prints_the_numbers_of_the_entry_its_path_resolves_to_as_prefix_and_stat_print_them` of the same file hold the built binary's numbers to `stat`'s, and the cases of `crates/spdk-sys/src/select_tests.rs` that run `build` through the launcher hold the script's reading of them. |
 | `crates/kestrike-tools/src/tools/native_install/register.rs` | `crates/spdk-sys/native/install.sh` | The text form of an Arm implementer and part: `arm_part` of the Rust module prints the two as `0x41 0xd84`, lower-case hexadecimal fields of two and three digits with one space between, and `build` of the script compares that line as text with its pin `NEOVERSE_V3`. `arm_part_prints_the_pair_that_the_install_script_pins_for_neoverse_v3` of `crates/kestrike-tools/tests/native_install.rs` gives the built binary a Neoverse V3 register and holds the script to one `NEOVERSE_V3` line with the text it prints. |
 | `crates/kestrike-tools/src/tools/native_install/sums.rs` | `crates/spdk-sys/native/install.sh` | The form of an archive's line: `line` of the Rust module writes the SHA-256 as 64 lower-case hexadecimal digits, two spaces and the name, behind a backslash for a name it escapes, and `measure` of the script selects the lines it writes to `native-archives.txt` by `^\\?[0-9a-f]{64}  libspdk_` and `^\\?[0-9a-f]{64}  librte_` and prints each line of the word `archives` behind `Archive: `. `measure_lists_every_archive_once_in_byte_order_with_its_digest` of `crates/kestrike-tools/tests/rust_lane_native.rs` runs the script over the tool and holds both outputs to the archives' own digests. |
 | `crates/kestrike-tools/src/tools/peak_rss.rs` | `scripts/rust-lane.sh` | The start of the tool as Cargo's runner: `runner_variable` of the lane sets `BUILT` to `target/tools/<host>/debug/kestrike-tools` from its `rustc -vV` line, the path the launcher prints for the binary it built (`scripts/tool.sh`, `printf '%s' "$top/target/tools/$host/debug/kestrike-tools"`), and the lane's `RUN` names `$BUILT . peak-rss run`, the tool's `NAME` and its command `run`; the case `peak_rss::tool::the_lane_s_runner_value_names_the_binary_the_launcher_builds` of the tools crate reads both files as text and fails where the two paths part or the value names another tool. The lane's patterns: the three of `UNIT_TEST_PROCESSES` and `cargo`, which `peak_bound` and `compiler_bound` pass to `check`, stand inside NAME's subset, which `peak_rss::tool::each_pattern_the_lane_passes_is_one_the_check_compiles` holds. The lane's host and the launcher's are rustup's toolchain host by two reads, `rustc +$STABLE -vV` and `rustup show`, which agree where the launcher starts. |
 | `crates/kestrike-tools/src/tools/reach_measure/hold.rs` | `verification/reach/measure.sh` | The protocol of `reach-measure hold`: the stop end on descriptor 3 and the status end on descriptor 4, which the script's coprocess gives the tool as `3<&0 4>&1`, each a pipe end of its side, taken once in a process and only where the tool's words are those of its own command line; `--group` for the batch pool alone; the line feeds that the tool writes to an empty status end, each of which ends one `read` of the script's wait; the grant, the script's read of the first line feed, ahead of which a byte on the stop end, its close or a signal ends the tool with no command started; behind the grant a stop at a byte on the stop end or at its close, where a byte `H`, `I` or `T`, which the script's `HUP`, `INT` and `TERM` traps write, names the script's signal; the drain of the group behind the leader's end with `--group`; the answer, one line of decimal digits behind the reap of the tool's child: 125 first, 128 plus the named signal where a stop was asked and the command's status else, with a second answer for a signal named behind a command's own status; the script's wait in `builtin read` for the first line that is not empty, which it passes to `exit` as the tool wrote it where it is other than 0, and `measure.sh: reach-measure hold gave no status` with 125 where the status pipe ends with no such line and no signal came; the tool's exit at the close of the stop end, with 125 where a write of an answer failed. The cases of `crates/kestrike-tools/tests/reach_measure_hold.rs` start the built tool on two pipes of their own and hold the line feeds, the grant, the launch, the named signal, the stop signal and SIGCONT, the SIGKILL 60 seconds behind them, the drain of a group whose member outlives its leader, the two answers and the wait for the close. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read these through each start's outcome, and one of them fails where the script defines a function beside `clean` and `freeze` or times a `read`; they run in no lane. |
+| `crates/kestrike-tools/src/tools/record_places/top.rs` | `crates/kestrike-tools/src/kani/top.rs` | The value of `GIT_CEILING_DIRECTORIES` for a Git child that reads a top, `CEILING` and `ceiling` in both: the directory above the resolved top, then the caller's entries of that variable behind a colon; no value for a top that resolves to the root directory; an error where the top does not resolve and where the path of the directory above it holds a colon. The library builds `kani` on Linux alone and the tool `record-places` on every system, so the tool's module holds the rule for its own Git starts. `the_ceiling_is_the_one_the_pinned_readers_of_the_quint_lane_set` of `crates/kestrike-tools/src/tools/record_places/top_tests.rs`, compiled on Linux alone, compares the two functions' results over one set of tops and environments. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/execute.rs` | `scripts/rust-lane.sh` | The GenMC lane's deadlines: `GENMC_DEADLINE`, the sum of a case's `deadline 5m` for its `cargo check` and `deadline 15m` for its checker, and `GENMC_SETUP`, the lane's `deadline 40m` for the checker's provisioning plus 5 minutes; and `STOP_GRACE`, 45 seconds, which outlasts the stop of a lane's command by the tool `lane-supervise`: the 30 seconds of `GRACE` and the 10 seconds of `REAP` in `crates/kestrike-tools/src/tools/lane_supervise/supervise.rs`, and up to one second for each line the tool writes. A constant assertion beside `STOP_GRACE` fails the build where `STOP_GRACE` is at or below the sum of `GRACE` and `REAP`. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/pins.rs` | `scripts/rust-lane.sh` | The codegen units of the loom tests' release build of the library test target: `LIBRARY_TEST_UNITS` in both, 16, which the lane exports and the tool sets as `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in `lane_env`. `every_tool_that_builds_the_library_test_target_in_release_names_one_unit_count` of `crates/kestrike-tools/tests/rust_lane_loom.rs` reads both and fails where they differ; it also reads `CODEGEN_UNITS` of `crates/kestrike-tools/src/scan_tag_compare/run.rs` and `LIBRARY_TEST_UNITS` of `crates/kestrike-tools/src/test_run/run.rs`, the count of the tool `reproduce-test`. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/run.rs` | `scripts/tool.sh` | The files the launcher builds the tool from, which a run's `HEAD` check holds against `HEAD`: `JUDGING` in the Rust module lists `crates/kestrike-tools`, the root `Cargo.toml`, `.cargo/config.toml`, `scripts/tool.sh`, `.github/workflows/agent-checks.yml`, whose `STABLE` pin the launcher reads, and the root `Cargo.lock`, from which the launcher's `cargo build --locked` resolves the tool's dependencies. |
@@ -1208,6 +1226,11 @@ and through `bash scripts/tool.sh judge-kani` started in a checkout the cases ma
 `crates/kestrike-tools/src/kani/replay_recorded.json`, which a recorder kept outside the tree wrote from
 the starts of the judge's Python file at the commit and blob the document's head names, with the
 recorder's SHA-256 as `recorder`, its method as `method` and each mark of a recorded text under `marks`.
+The judge holds each batch's and each comparison arm's command to `cargo kani -p PACKAGE --lib --exact`
+and its harnesses, so the lane lists and runs the package's library target alone; the recorded rows ran
+the commands without `--lib`. The replay gives each recorded argument file, each refusal that states
+such a command or quotes its first words, and each SHA-256 a blob holds of a changed blob of no mark,
+the word `--lib` behind the package, and a row that reads such a blob takes stated difference 16.
 The made checkout's `scripts/tool.sh` starts the binary that the launcher built on the crate's own
 checkout: the cases start `bash scripts/tool.sh judge-kani -h` there once ahead of the rows, so the
 crate's test run needs the pinned toolchain and writes that checkout's `target/tools`.
@@ -1384,19 +1407,111 @@ a failed write.
 
 `bash scripts/tool.sh tla-check --jar <jar>` runs the finite TLC suite on Linux. The caller supplies
 trusted checkout and evidence paths. `--workers`, `--case`, `--tier` and `--output` select the run.
+The runner reads `--output` and the jar that `--jar` or `TLA_TOOLS_JAR` names in their lexical
+form, with empty and `.` components dropped, so a trailing slash or a `.` component names what the
+other components name. It creates the `--output` directory with
+mode 0700 and, where its parent is missing, makes each missing parent in turn and creates it
+again; each failure names the path whose step failed. With no `--output`, it makes the evidence
+directory under the first parent that takes one, of `TMPDIR`, `TEMP` and `TMP` where set to one
+byte or more, then `/tmp`, `/var/tmp`, `/usr/tmp` and the working directory. It keeps a parent
+spelled `.` as written and reads every other parent by its text: a relative parent is joined to
+the working directory where that directory can be read, empty and `.` components are dropped, and
+each `..` is removed with the component before it, so `absent/../made` names `made`. A parent
+that refuses the directory's creation passes
+the search to the next; a failed draw of random bytes for the name, and a parent where each of
+10,000 drawn names is taken, end the run at that parent. `quint-check` makes its `--output`
+directory, with the default mode, and its evidence directory under these parents through the same
+functions of `crates/kestrike-tools/src/tla_check/command.rs`. A jar whose lookup fails with `ENOENT`,
+`ENOTDIR`, `EBADF` or `ELOOP`, a jar path that holds a NUL byte, and a jar path that names no
+regular file, are a usage error; any other failed lookup of the jar, `EACCES` and `ENAMETOOLONG`
+among them, ends the command with exit 1 and the path's error ahead of the checks that `--workers`
+is positive and that each `--case` is known. The runner resolves the jar's path at selection and
+gives Java the resolved path. Java on Linux splits a class path at each colon, and under the POSIX
+locale it opens each byte above 0x7F of a class path as `?`, so a resolved path that holds a colon
+or a byte outside ASCII is a usage error that names the path, ahead of the same two checks, the
+evidence directory, the jar's digest and every Java start. An ASCII path reaches Java's open
+unchanged under the POSIX and the UTF-8 locale, and the rule reads no locale. `run_case` gives Java
+the jar path its caller names and refuses one that holds a colon or a byte outside ASCII as
+`Invalid`, ahead of the case's directory.
 The runner prints the evidence directory first, retains model and configuration copies and logs,
 and writes `results.json` when it finishes. It exits 0 on success, 1 for a failed run, 2 for a usage error,
 120 if a standard-stream write fails, and 129, 130 or 143 for a recorded SIGHUP,
-SIGINT or SIGTERM, respectively. A recorded signal takes precedence over exit 120.
-An interruption before the summary write leaves no `results.json`. Once the
-entry's stream writer observes a recorded signal, it refuses further writes.
+SIGINT or SIGTERM, respectively. Behind the summary's encode the runner reads the signal record
+ahead of the summary write, and a signal recorded by that read leaves no `results.json`. The
+command reads the record for the last time behind the closing line or the line of its failure,
+and a signal recorded by that read takes precedence over every other exit: the command removes the
+`results.json` its exclusive create made and exits 129, 130 or 143, or exits 1 where the removal
+fails. A `results.json` the run did not create stays. Exits 129, 130 and 143 thus stand beside no
+`results.json` of the run, and a signal recorded behind the last read leaves the exit that read
+found beside the file, exit 0 beside a whole file where every case passed. A SIGKILL, or the loss
+of the host, between the summary write and the exit leaves a whole file beside the kill's exit
+status or beside no recorded exit. Exit 0, and not the file's
+presence, shows an uninterrupted run: the TLC judge refuses a nonzero exit, and evidence with no
+recorded exit, ahead of its read of the summary. Once the entry's stream writer observes a
+recorded signal, it refuses further writes.
+A failure of a step on a Java child, the pipe of its captured output, the reader thread, a read of
+the output or the wait for and the end of the child, names that step ahead of the system's error,
+and output that is not UTF-8 names its source: `java -version output`, `SANY output`, the model a
+mutation edits or the jar's manifest.
 
-SANY and TLC receive the jar path as native filename bytes. The evidence line
-also prints the directory's native bytes; the JSON record escapes undecodable
+The runner library's error, `RunFailure` of `crates/kestrike-tools/src/tla_check/run.rs`, serves two
+callers: `run_case`, which a caller of the library starts for one case, and the command, which
+writes the error of each variant other than `Interrupted` and `Stream` behind `tla-check: ` on
+standard error and exits 1. Its variants:
+
+- `Io`: a system error whose text names its subject, written as the error's own text; class `OSError`.
+- `IoAt`: a system error of an open, read, write, close or start at a path, written `<path>: <error>`;
+  class `OSError`.
+- `Step`: a system error of a step on a Java child (`the pipe of <output>`, `the reader of <output>`,
+  `the read of <output>`, `the wait for <output>`, `the wait for java`, `the end of java`), or of
+  the draw of random bytes for a temporary evidence name (`the draw of a temporary name`), written
+  `<step>: <error>`; class `OSError`.
+- `Case`: a refusal of the case library, with the library's own class.
+- `Decode`: bytes that are not UTF-8, written `<source> is not UTF-8: <decoder error>`; class
+  `UnicodeDecodeError`.
+- `Invalid`: an input or a retained file the runner refuses; class `ValueError`.
+- `Runtime`: a failed `java -version`, a failed SANY step or a TLC log the case's checks refuse; class
+  `RuntimeError`.
+- `Limit`: a byte bound or a deadline that passed; class `Limit`.
+- `Sigchld`: SIGCHLD ignored or set with `SA_NOCLDWAIT` ahead of a Java start; class `Sigchld`.
+- `Interrupted`: a recorded signal, by its number, written `interrupted by signal <number>`; class
+  `Interrupted`. The command exits 128 plus the number. It offers the line
+  `tla-check: interrupted by signal <number>` to standard error, and the entry's stream writer,
+  which refuses each write once a signal is recorded, leaves that line unwritten.
+- `Stream`: a failed write or flush of a standard stream; class `OSError`. The command exits 120
+  and writes no line of the stream's own error; where the write or close of `results.json` also
+  fails, it writes that error behind `tla-check: ` ahead of the exit.
+
+`run`, the command's entry, installs process-wide handlers that record SIGHUP, SIGINT and SIGTERM
+and a SIGXFSZ handler that does nothing, as `process::install_handlers` and
+`stream::catch_file_size_signal` state. It blocks the three signals in the calling thread alone
+while the handlers register, so its caller calls it before it starts another thread. The record
+keeps the first signal after `run` returns, and a later `run` in the same process ends at that
+signal.
+
+`run_case` writes a `RUN  <case>` line (two spaces) ahead of each case's TLC start and a
+`PASS <case> (<seconds>s)` line behind each case that passes. The command writes the `Evidence:`
+line ahead of those lines and `All <count> expected outcomes verified.` behind them, the last only
+where every selected case passed and `results.json` was written and closed. Each progress line is
+flushed when it is written.
+
+SANY and TLC receive the jar path as its bytes, which the jar rule above holds to ASCII. The
+evidence line prints the directory's native bytes; the JSON record escapes undecodable
 bytes. The runner gives `java -version` and its capture one 60-second deadline after
 spawn. The supervisor accepts bytes when a nonblocking probe obtains the result by
 the final probe and both the capture timestamp and the observed exit meet the original
-deadline. It opens a process descriptor after launch
+deadline.
+
+The observation rule holds for every Java child, `java -version`, SANY and TLC alike. Each
+reading is of the monotonic clock. The count starts at the reading the supervisor takes when the
+spawn returns, ahead of the open of the child's process descriptor. The supervisor observes the exit at the reading it
+takes behind the poll that reaps the exit status, and the end of captured output at the reading
+the capture reader takes when its read meets end of file, its byte bound or an error. The child
+ends in time when the exit and, for captured output, its end both stand at readings no later than
+the start plus the deadline; a later reading of either fails the run with the deadline's message,
+so a child that exits late and a child whose output a background process holds open past the
+deadline each fail alone. The supervisor waits between probes no longer than the time the deadline
+leaves, and the deadline's passage ends the count. It opens a process descriptor after launch
 and uses that descriptor to poll, signal and reap the direct child. If the open fails, or the
 kernel refuses the descriptor's signal while the child is unreaped, the supervisor kills and
 reaps the child by its process ID. Behind a signal the kernel takes, the supervisor sends no
@@ -1408,7 +1523,10 @@ wait, polls for the reap by the process ID, and reports the kept error once the 
 and that error joined to the reap's failure or timeout otherwise. Each poll for a reap, the one
 behind a refused signal included, runs for five seconds from its start and then makes one more
 wait, and a reap that wait finds counts. On error, a
-direct-child reap and a bounded worker join can follow the deadline.
+direct-child reap and a bounded worker join can follow the deadline. Behind a failure, the
+supervisor ends the child and then checks for a recorded signal: a recorded signal replaces the
+failure and a failed end of the child, and a failed end of the child replaces the failure, so an
+exit of 129, 130 or 143 alone does not show that the child was reaped.
 
 The runner searches the child's `PATH` for `java`. A candidate that fails with `ENOENT`, `ENOTDIR`,
 `EACCES`, `ESTALE`, `ENODEV` or `ETIMEDOUT` lets the search try the next candidate. Other errors end
@@ -1449,7 +1567,11 @@ models are the files of `tla/`, both under the top.
   the jar's digest and manifest version, each `.tla` and `.cfg` digest, and the compiled `tla_check`
   source digest in `identity.json` and
   `pins.txt` of the evidence directory, which it makes with its parents. `java -version` has 60
-  seconds to end; the jar is read once, up to 256 MiB.
+  seconds to end; the jar is read once, up to 256 MiB. The source digest covers every file the build
+  hashes under `crates/kestrike-tools/src/tla_check`, `command.rs` and `run.rs` among them, the two
+  modules the runner library compiles on Linux alone; the judge compiles on Linux alone as well, and
+  the registry case `the_runner_digest_covers_each_module_the_runner_compiles_on_linux_alone` holds
+  the library's Linux-gated modules to that list.
 - `judge` checks the identity record, the static contract of the registry against the runner's cases and
   the models, the lane's recorded command, its output's first line, its exit and each case's result,
   retained inputs and logs, and writes `report.json`, then `receipt.json`, which binds the report's
@@ -3005,6 +3127,107 @@ so a change of the record's writer provisions the toolchain and writes its recor
 `rust_lane_checkers::genmc::a_cache_keyed_by_the_recipe_and_the_patches_alone_is_provisioned_afresh`
 holds that for an entry keyed without the writer.
 
+## The tool baseline-executor
+
+```sh
+bash scripts/tool.sh baseline-executor KIND TREE INTO
+```
+
+The tool builds the executor that the baseline of a device kind is measured with. KIND is `io2`, the one
+kind the tool holds; TREE is an absolute path that names no entry, where the tool makes the start tree as
+a worktree of the checkout; INTO is an absolute path of a directory, of letters, digits, `/`, `.`, `_` and
+`-` alone, that receives the copy. The kind's recipe,
+`crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe-io2.md`, gives the one
+command line and states each step, each refusal and what the tool leaves to its caller, and it is the
+text an editor of the tool keeps true: a case holds it to the kind's constants alone, as the tool's row
+under [Rules held twice](#rules-held-twice) states.
+
+The tool makes its refusals ahead of any write, adds the start tree at the kind's start commit, writes
+each file that `HEAD` holds under the kind's module into it from its blob, copies the start form over the
+cell's form, adds the module's line to the file of test modules, and holds the tree to four checks: its
+commit, the one changed file with its one added line, its status, and each file of the module as `HEAD`'s
+blob. It then starts `cargo test --locked --release -p <package> --lib --no-run -v` in the start tree with
+`KESTRIKE_MEASURE_INSTALL_RUN=shipped`, reads Cargo's standard error for one compiler line of the
+library's test target that sets the codegen units once, to 1, and for one `Executable` line, stages that
+executable in INTO through `cp`, lists its cases, runs the kind's probe on the staged file, compares the
+staged file's SHA-256 with the executable's and publishes the staged file by a hard link that replaces
+nothing. A pass prints one line on standard output and exits 0: the copy's path, `sha256` and the digest,
+`codegen-units=1`, and the line of `rustc --version`. A refusal is one line `baseline-executor: <words>`
+on standard error and exit 1, behind the last 40 lines of the build's log for a failed build and behind
+the probe's output for a failed probe. A command line of another form, another kind's name among them,
+prints the usage line on standard error and exits 2, and a standard stream that takes no line gives exit
+120. The tool runs on Linux; on another system it exits 2 with
+`baseline-executor: error: the run needs Linux`.
+
+Each child of the tool starts with `PATH` and `HOME` as the caller holds them, `TMPDIR` as the caller
+holds it or `/tmp`, `LANG=C.UTF-8` and `GIT_NO_REPLACE_OBJECTS=1`, and the build's Cargo with the tick's
+variable beside them (`children` and `TICK` of `environment.rs`); no other variable of the caller's
+reaches a child. The test selector's check (`bash scripts/tool.sh select-tests check`) holds the tracked
+files that name the tick's variable to its places: it admits each file of this tool's directory beside the
+seam, the measurement cell's directory, the registry, the lane script's clearing lines and their texts,
+and it reports `environment.rs` of this directory where that file no longer names the variable, since a
+tool that stopped setting it would build a baseline's executor at the test build's tick. The tool finds
+`git`, `cargo`, `rustc` and `cp` on that `PATH`, bounds no child by a time
+limit and gives each Git its directory by `-C`, so the caller's working directory decides nothing. It
+holds no descriptor of the staged file that is open for writing, so its start of that file meets no
+`ETXTBSY` from this process, in a test process of several threads as well.
+
+The cases of `cargo test -p kestrike-tools --lib -- tools::baseline_executor::` run the tool's core,
+`built` of `executor.rs`, which takes a kind's constants as a value, over a scratch checkout of two
+commits with stand-ins for Cargo, the compiler and the built executable on the children's `PATH`: a pass
+with its line, its copy and its start tree, what the build's Cargo is started with, each refusal ahead of
+the first write, the four checks of the overlay, the reader of the compiler's line and the reader of the
+executable's line over tables, each refusal of the build and of the staged file with no staged file left,
+and the publication over a name that stands. The cases need `git`, `cp`, `sh`, `env`, `cat`, `mkdir` and
+`chmod` of the host. The cases of `cargo test -p kestrike-tools --test tools -- baseline_executor::` start
+the built tool for its usage fault and for each refusal that needs neither the start commit nor a build.
+No case starts a real Cargo or builds the start commit: the built tool's one kind names a start commit
+that a scratch checkout does not hold, so the kind's real build is a run on a checkout of the repository,
+as the recipe gives it. No case holds the refusal of a copy that is not the staged file behind its link,
+which needs a second writer of INTO, or the refusal of an INTO that takes no hard link.
+
+## The tool record-places
+
+```sh
+bash scripts/tool.sh record-places pinned
+bash scripts/tool.sh record-places moved
+```
+
+The tool holds the quotations of `docs/durability-guarantees.md` and `docs/storage-assumptions.md` to
+the files they cite. A record names a path in a code span and words of that path in quotation marks,
+and names once the commit its places were read at. `pinned` reads each quotation where the record's
+head says its citation resolves: a quotation of `docs/DECISIONS.md` or of one of the two records in
+the working tree, and each other quotation in the tree of the record's commit, from Git's object
+store with replacement objects and lazy fetches off. `moved` reads every quotation in the working tree
+and reports each one that stands on no line of its path there. A quotation behind its own record's
+path is a fault of both readings. `bash scripts/tool.sh record-places -h` states the
+form of a record, the report's lines, the exit statuses and what a pass leaves unchecked.
+
+The tool holds the two records and one cited file at a time, each of at most 134,217,728 bytes. A
+path of the working tree names no file where a part of it reads `.git`, in either case, once its
+trailing dots and spaces are taken off. A reading holds for a tree that no other process changes
+while it runs.
+
+The case `record_places::the_checkout_s_two_records_pass_pinned` of the test target `tools`, which
+is compiled on Linux alone, starts
+`pinned` on the checkout, so the `workspace` job's suite, whose checkout holds the full history, fails
+a record whose quotation is absent where the record reads it, once that job's workflow is enabled. Until
+then the case runs where an author or a landing check runs that test target. On a host that is not
+Linux the test target holds no such case, and `bash scripts/tool.sh record-places pinned` is the
+author's check there. The case needs the record's commit in
+the checkout's object store and fails in a clone that lacks it. No hook row and no lane starts
+`moved`. A change to a quoted line of `docs/DECISIONS.md` or of the other record fails `pinned`,
+which reads those quotations in the working tree, once the quoted words stand on no line of that
+file. A change to any other quoted line passes every check, and `moved` reports it once the quoted
+words stand on no line of its file.
+
+After a change to a record, run both readings. Where `moved` reports a place, read the place and its
+row, and bring the row to the tree's words. Then name in the record a commit whose tree holds every
+word the record quotes outside `docs/DECISIONS.md` and the two records, and run `pinned`. A commit of
+the change's own branch is such a commit once it holds the cited files' change, and it stays in
+`main`'s history where the change lands as a merge commit, as the decision under "Landing" in
+`docs/DECISIONS.md` has it.
+
 ## The tool cargo-config
 
 ```sh
@@ -3357,6 +3580,7 @@ bash scripts/tool.sh native-install apply ROOT COPY TREE
 bash scripts/tool.sh native-install archives LIBDIR
 bash scripts/tool.sh native-install arm-part FILE
 bash scripts/tool.sh native-install cleared -- COMMAND [ARGUMENT ...]
+bash scripts/tool.sh native-install digest-prefixes INCLUDEDIR PREFIX LINE
 bash scripts/tool.sh native-install identity PATH
 bash scripts/tool.sh native-install patches ROOT
 bash scripts/tool.sh native-install prefix PREFIX
@@ -3372,7 +3596,8 @@ in decimal digits, or a register answer that is neither empty nor one pair as `0
 the build's recipe and its pins, and the tool holds the reads of the build host and the start of
 each program that runs under the fixed list of variables: `build` starts `configure`, `make` and its compiler probe
 through `cleared` and reads the directory it installs into through `identity`, and `record` starts
-`native/header-digest.sh` through `cleared`. `build` and `record` start `scratch` ahead of
+`native/header-digest.sh` through `cleared` and `digest-prefixes` behind its checks of the install's
+flags and target line. `build` and `record` start `scratch` ahead of
 each `mktemp -d`. `build` starts `apply` behind its clone, and `measure`, which `build`, `record`
 and the lanes run, starts `patches` and `archives`, so `measure` needs the launcher as well: the
 tool holds the listing and hashing of the patch set and of an install's archives, and `measure`
@@ -3395,14 +3620,34 @@ and at most one line feed. It prints the implementer (bits 31:24) and the part (
 `0x41 0xd84` and a line feed, two lower-case hexadecimal fields of two and three digits. `build`
 compares that line with its pin `NEOVERSE_V3` and appends `NEOVERSE_V3_PLATFORM` to `DPDKBUILD_FLAGS`
 where the two are equal. Where the open and the lookup of FILE both fail with `ENOENT` or `ENOTDIR`,
-FILE names no entry, as on x86-64: the word prints nothing at exit 0, and `build` passes its make
-variables as pinned. Every other answer exits 1 with one line:
+FILE names no entry, as on x86-64: the word prints nothing at exit 0, and `build` judges no part and
+passes its make variables as pinned. `arm-part` gives every other FILE one of two refusals, each at
+exit 1 with a diagnostic on standard error, and `build` stops before its clone:
 
 - `native-install: reading FILE failed: <error>` for a failed lookup, open or read, among them a link
   whose target is missing, a link loop and a file the user cannot open, and for an entry that is no
   regular file. The open returns at once on a FIFO.
 - ``native-install: FILE reads `<bytes>`, not `0x` followed by 1 to 16 hexadecimal digits`` for a text of
   another form, with the bytes read, 20 at most, escaped.
+
+An Arm host whose sysfs names no `MIDR_EL1` entry, a Neoverse V3 host included, is a limit of `build`:
+`build` appends no platform flag there, and where SPDK builds its bundled DPDK in a native AArch64
+build, the pinned SPDK and DPDK choose the platform. The outcomes below hold at SPDK commit
+`44b23be7c35469bc0aba4b942c08c935125e2315` and DPDK commit `cf36799c473a686fa14fde9af97f917a2125d3d5`;
+a change of `SPDK_COMMIT` or `DPDK_COMMIT` in `crates/spdk-sys/native/install.sh` calls for reading
+the four files this paragraph names again. At those commits SPDK's `dpdkbuild/Makefile`, lines 15
+to 18, passes `-Dplatform=generic` where `uname -m` prints `aarch64` and `uname -p` prints `unknown`. That
+platform's flags name `-march=armv8-a+crc`, a core that no install record of this checkout holds, so
+where that build reaches `record`, `record` exits 1 with
+`install.sh: no install record src/generated/installs/<target>-<core>[-asan]; run regenerate.sh against this install first`
+and the install already under PREFIX. A second `build` into that PREFIX is refused as occupied, and
+one into a PREFIX that is absent or empty stops at the same step. On every other such AArch64 host,
+in a build with no `--cross-prefix`, DPDK's default platform (`meson_options.txt`), `native`, runs
+`config/arm/armv8_machine.py` from `config/arm/meson.build`; that script opens the same sysfs path,
+and `meson setup` stops behind the clone with `Error when getting Arm Implementer ID and part number.`
+Those four lines of the Makefile read no register, so a host whose sysfs names the entry gets
+`-Dplatform=generic` as well where `uname -p` prints `unknown`: a Graviton3 install's flags name
+`-mcpu=neoverse-v1`, the core of its install record, only where `uname -p` prints another word.
 
 `prefix PREFIX` prints two lines at exit 0 and exits 1 with one line for a PREFIX outside the rule
 below. The first line is the resolved path of the directory the build installs into. The second is
@@ -3481,7 +3726,8 @@ numbers `prefix` printed or, for the last name `build` made, with the line the w
 the working directory `build` entered. `record` starts it for PREFIX where `build` calls it.
 
 `scratch` takes no operand. It prints nothing at exit 0 for a directory in which a script may make
-its scratch directory, and exits 1 with one line for every other. It judges the directory
+its scratch directory, and exits 1 with a diagnostic on standard error for every other. It judges
+the directory
 `mktemp -d` uses: the value of `TMPDIR` in the tool's environment where it is set and not empty,
 and `/tmp` otherwise. The rule is the one `pre-push-checks` holds for the parent of its worktrees,
 `scratch_refusal` of `crates/kestrike-tools/src/tools/pre_push_checks/worktree.rs`, whose module
@@ -3503,16 +3749,29 @@ name and bytes to `sha256sum`.
 
 `build` configures, installs, measures and records under PREFIX as spelled where each component of
 the spelling is a plain name, through every link the spelling holds, and under the printed path where
-the spelling holds an empty component (a repeated or a trailing slash), `.` or `..`. The installed `rte_build_config.h` holds the
-prefix `configure` got, and a record's header digest covers that header. An install therefore meets
-a record only where `configure` got the prefix of the record's own install: a build at
-`/opt/spdk-v25.05.1-x86-64-v2` meets the record taken there whether or not `/opt` or that name is a
-link. A build whose `configure` got another path than the record's prefix stops in `record` at the
-header digest with the install already made: the same build under the link's target, and one under
-a spelling with an empty component, `.` or `..` whose printed path is not the record's prefix. Such
-a spelling of a path without links, as `/opt/spdk-v25.05.1-x86-64-v2/`, prints that path and meets
-the record. The prefix is one of
-the header bytes the digest covers; a record also needs every other header byte of its install.
+the spelling holds an empty component (a repeated or a trailing slash), `.` or `..`. The installed
+`rte_build_config.h` holds the prefix `configure` got, and a record's header digest covers that
+header. `record` compares the install's target line with the record's with the include root
+normalized. It then starts the word `digest-prefixes INCLUDEDIR PREFIX LINE` with the `includedir`
+and the `prefix` variable of the install's libdpdk metadata, each as `pkg-config` prints it without
+its final line feeds, and the record's target line. Those two metadata values, and not the path
+`record` is called with, are the install's include root and prefix here. LINE splits into words at
+each ASCII space and at no other byte: a tab or any other white space
+is a byte of its word. The record's include root
+is the first word of LINE that starts with `-I` and is not `-Inative`, without the `-I`, and the
+record's prefix is that root without its final `/include`. Where the record's include root ends in
+`/include` and the install's include root is, byte for byte, the install's prefix and `/include`,
+the word prints `record ` and the record's prefix, empty for a record taken at the root, and
+`record` compares the digest that `native/header-digest.sh --prefixes` takes, with each quoted lead
+of a path at the install's prefix replaced by the same lead at the record's prefix. Otherwise the
+word prints `raw`, and `record` compares the digest of the raw bytes. The word exits 1 for a
+record's prefix that is no line of UTF-8 text, and only where it would print that prefix: it
+prints `raw` ahead of that check. An install at another prefix than the record's
+therefore meets the record where the word prints the record's prefix, its target line and every
+other header byte match, and `record`'s other checks pass; where the word prints `raw`, the prefix
+the headers hold is among the bytes the digest covers. A prefix that leads a path a header holds as
+a fixed literal is the exception that `crates/spdk-sys/src/lib.rs` states under
+"Prerequisite install".
 Where the printed path differs from PREFIX as spelled, `build-inputs.txt` ends with the line
 `prefix PREFIX resolves to PATH`. Neither `build.txt` nor the install record holds such a line, and a
 PREFIX that is its own resolved path, as `/usr/local`, adds no line to any file.
@@ -3713,13 +3972,18 @@ of TREE by their paths from TREE, a file of a submodule among them, and leaves t
 of each submodule as it stands. `apply` prints the digest `patches` prints for the bytes it copied.
 `build` compares that digest with the `Patches` line it measures behind the build.
 
-Each of the three words exits 1 with one line for a directory it cannot list, for a selected name
-that is not UTF-8 or holds a carriage return, and for a selected entry that it cannot open or read or
-that is no regular file by its opened descriptor. `apply` also exits 1 for a COPY it cannot make and
-for a `git apply` that fails, with the command and Git's standard error on its line.
+Each of the three words exits 1 with a diagnostic on standard error for a directory it cannot list,
+for a selected name that is not UTF-8 or holds a carriage return, and for a selected entry that it
+cannot open or read or that is no regular file by its opened descriptor. `apply` also exits 1 for a
+COPY it cannot make and for a `git apply` that fails, with the command and Git's standard error in
+its diagnostic.
 
 The cases of `crates/kestrike-tools/src/tools/native_install/register_tests.rs` and `prefix_tests.rs`
-hold each acceptance and refusal on directories of their own. The rows of a listing that fails give
+hold each acceptance and refusal on directories of their own. The row of a register whose read
+fails behind its open is the exception: it reads `/proc/self/mem`, as does the row of `build` over
+that register in `crates/spdk-sys/src/select_tests.rs`. Each of the two needs a procfs at `/proc`
+whose `self/mem` opens as a regular file and fails a read at its start, fails with that need
+named where the test process finds none, and requires `EIO` of the refusal. The rows of a listing that fails give
 `empty` a failed open and a failed read as values, so they hold under every user; the rows that set a
 directory's mode are skipped with a line where the process lists a mode 0300 directory, as root does,
 and a guard returns each mode to 0700 ahead of the scratch tree's removal. One case gives `resolved_by`
@@ -3729,13 +3993,20 @@ row of the spelling over the path limit and, where the modes bind, the row of a 
 0600 directory fail on Linux where the lookup is taken out of `resolved_by`.
 `crates/kestrike-tools/tests/native_install.rs` starts the built binary and holds the script's pin to
 the line `arm-part` prints and the script's `LISTED` to the tool's, the lines of `archives` and the
-digest of `patches` to the host's `sha256sum`, and `apply` to a Git tree of its own. The cases of
+digest of `patches` to the host's `sha256sum`, `apply` to a Git tree of its own and the answer of
+`digest-prefixes` to one line. The cases of
+`crates/kestrike-tools/src/tools/native_install/digest_tests.rs` hold both answers of
+`digest-prefixes` and its refusal, and
+`the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule` of
+`crates/spdk-sys/src/select_tests.rs` gives one table of rows to the word, started through the
+launcher, and to `prefixes` of `crates/spdk-sys/native/select.rs`. The cases of
 `crates/kestrike-tools/src/tools/native_install/sums_tests.rs` hold the selection, the order, the
 line's form and each refusal; a listing that fails gives `selected` a failed open and a failed read
-as values. Its case of `identity` holds the
+as values. The case of `identity` in `crates/kestrike-tools/tests/native_install.rs`, a file of the
+tools crate's test target `tools`, holds the
 line to the numbers of the second line of `prefix` and to the line `stat -c '%d %i'` prints, and
-its cases of `cleared` hold the variables, the arguments, the working directory, the streams and
-the action of SIGPIPE its command starts with, and the exit codes. Its case of a PREFIX through
+that file's cases of `cleared` hold the variables, the arguments, the working directory, the streams and
+the action of SIGPIPE its command starts with, and the exit codes. That file's case of a PREFIX through
 `/proc/<pid>/root` starts `unshare` for a process with a mount namespace of its own, and its case
 of a procfs under another mount point starts the binary in such a namespace behind
 `mount --rbind /proc`; each is skipped

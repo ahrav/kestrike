@@ -23,6 +23,7 @@ use super::relay::Relayed;
 use crate::bind::authority_tests::owner_setup;
 use crate::failover::records::ROOT_UNITS;
 use crate::storage::device::disk_contract::meets_the_disk_contract;
+use crate::storage::device::loss_pairing::{Subject, reports, unlatched};
 use crate::storage::device::sim::{
     Captured, Fault, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm, Unwind,
 };
@@ -37,7 +38,8 @@ use crate::storage::{
 const UNIT: u64 = IO_UNIT as u64;
 
 /// A directory of the test's own under the temporary base that no user but root and the test's own can rename
-/// an entry of, removed with its entries at the drop.
+/// an entry of, removed with its entries at the drop. This `Scratch` stays apart from the tools crate's checked
+/// helper: that helper is test-build code of the tools crate, and this crate has no dependency edge to it.
 struct Scratch(std::path::PathBuf);
 
 impl Scratch {
@@ -226,6 +228,14 @@ fn the_wrapper_meets_the_disk_contract_bare_and_inside_a_cap() {
         let passed = stated(&lines, "write").len() - stated(&lines, "refused").len();
         assert_eq!(passed, writes, "{lines:?}");
     }
+}
+
+#[test]
+fn the_recording_wrapper_forwards_its_simulated_device_s_loss_and_word() {
+    reports::<HoldAt<SimDisk>>(|| {
+        let Wrapped { held, control, .. } = wrapped(config_for(7));
+        Subject::simulated(held, control)
+    });
 }
 
 type Answers = (
@@ -1010,6 +1020,14 @@ unsafe impl Disk for Unwinding {
     fn quiesce(&mut self) -> QuiesceStatus {
         self.disk.quiesce()
     }
+}
+
+/// `Unwinding` keeps the trait's defaults: `lost` answers false and `loss_word` answers `None`.
+#[test]
+fn the_unwinding_double_keeps_the_default_loss_answers() {
+    let (disk, _control) = attached(config_for(7));
+    let armed = Rc::new(Cell::new(false));
+    unlatched::<Unwinding>(&Unwinding { disk, armed });
 }
 
 /// One script over `disk`, whose inner driver is an [`Unwinding`] that `armed` arms: a write and a read the

@@ -6,7 +6,7 @@ use kestrike_tools::measure::samples::{Op, Outcome, Phase, PhaseName, Row, Sampl
 use kestrike_tools::measure::workload::Workload;
 use kestrike_tools::tools::measure_judge::{Link, Publication};
 
-use super::{BINARY, Scratch, golden, hexdigest, package, read, tool};
+use super::{BINARY, Bench, golden, hexdigest, package, read, tool};
 
 fn read_samples() -> Samples {
     Samples::read(&read(&golden("samples.jsonl"))).expect("the golden samples file reads")
@@ -73,6 +73,41 @@ fn stderr(run: &Output) -> String {
     String::from_utf8_lossy(&run.stderr).into_owned()
 }
 
+/// The `GETS` lines of the golden samples file: its saturation holds one refused get and its
+/// restart one get that ended in error.
+const GOLDEN_GETS: &str = r#"GETS {"phase": "load", "gets": 0, "refused": 0, "error": 0}
+GETS {"phase": "steady", "gets": 6, "refused": 0, "error": 0}
+GETS {"phase": "saturation", "gets": 10, "refused": 1, "error": 0}
+GETS {"phase": "restart", "gets": 9, "refused": 0, "error": 1}
+GETS {"phase": "refill", "gets": 0, "refused": 0, "error": 0}
+"#;
+
+/// The lines of `run`'s standard output that open with `word`, each with its line feed.
+fn opening_with(run: &Output, word: &str) -> String {
+    let text = String::from_utf8(run.stdout.clone()).expect("UTF-8");
+    let lines = text.lines().filter(|line| line.starts_with(word));
+    lines.map(|line| format!("{line}\n")).collect()
+}
+
+/// The `GETS` lines that the rows of `samples` give: for each phase the rows whose op is `get`,
+/// and those of them that ended `refused` and `error`.
+fn counted_gets(samples: &Samples) -> String {
+    let lines = samples.phases().iter().map(|phase| {
+        let gets = phase
+            .rows()
+            .iter()
+            .filter(|row| row.op() == Op::Get)
+            .count();
+        format!(
+            "GETS {{\"phase\": \"{}\", \"gets\": {gets}, \"refused\": {}, \"error\": {}}}\n",
+            phase.name().word(),
+            counted(phase, Op::Get, Outcome::Refused),
+            counted(phase, Op::Get, Outcome::Error)
+        )
+    });
+    lines.collect()
+}
+
 /// `restart_oracle` returns the time from `command_us` to the end of the first hit inside the
 /// restart span on a population key with no acknowledged fill that ended before it, and the
 /// count of fill rows inside the span.
@@ -113,7 +148,7 @@ fn recovered_value(first_hit: u64) -> String {
 
 #[test]
 fn a_fill_of_a_key_ahead_of_its_hit_moves_first_recovered_hit_to_the_next_key() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let golden_samples = String::from_utf8(read(&golden("samples.jsonl"))).expect("UTF-8");
     let first = "[9200050,9950000,9950280,\"get\",4,1048576,\"hit\"]\n";
     assert_eq!(golden_samples.matches(first).count(), 1);
@@ -191,6 +226,230 @@ fn two_runs_on_the_golden_samples_file_print_the_golden_measure_lines() {
 }
 
 #[test]
+fn the_gets_flag_adds_the_five_gets_lines_wherever_it_stands_once_in_a_flags_place() {
+    let measures = String::from_utf8(read(&golden("measures.txt"))).expect("UTF-8");
+    let (workload, golden) = (path("workload.json"), path("samples.jsonl"));
+    let (workload, golden) = (workload.as_str(), golden.as_str());
+    let pairs = ["--workload", workload, "--samples", golden];
+    for at in [0, 2, 4] {
+        let mut args = vec!["samples"];
+        args.extend(&pairs[..at]);
+        args.push("--gets");
+        args.extend(&pairs[at..]);
+        let run = judge(&args);
+        assert_eq!(run.status.code(), Some(0), "{args:?}: {}", stderr(&run));
+        let printed = String::from_utf8(run.stdout.clone()).expect("UTF-8");
+        assert_eq!(printed, format!("{measures}{GOLDEN_GETS}"), "{args:?}");
+    }
+    assert_eq!(counted_gets(&read_samples()), GOLDEN_GETS);
+    let fio = path("fio.json");
+    let refused = [
+        (
+            vec![
+                "samples", "--gets", pairs[0], pairs[1], pairs[2], pairs[3], "--gets",
+            ],
+            "\"--gets\" repeats",
+        ),
+        (
+            vec!["samples", pairs[0], "--gets", pairs[1], pairs[2], pairs[3]],
+            "\"--workload\" takes a value",
+        ),
+        (
+            vec![
+                "samples", pairs[0], pairs[1], pairs[2], pairs[3], "--gets", "1",
+            ],
+            "unknown argument \"1\"",
+        ),
+        (
+            vec!["fio", "--workload", workload, "--output", &fio, "--gets"],
+            "unknown argument \"--gets\"",
+        ),
+    ];
+    for (args, reason) in &refused {
+        let run = judge(args);
+        assert_eq!(run.status.code(), Some(2), "{args:?}");
+        assert!(run.stdout.is_empty(), "{args:?}");
+        assert!(stderr(&run).contains(reason), "{args:?}: {}", stderr(&run));
+    }
+}
+
+/// One get of the golden file's steady that ended `mismatched` refuses the file: exit 1, no line
+/// on standard output, and a refusal that names the phase and the count. The same get written
+/// `error` is judged and counted.
+#[test]
+fn a_samples_file_with_a_mismatched_get_in_steady_is_refused_for_the_mismatch_with_no_line() {
+    let scratch = Bench::new();
+    let golden_samples = String::from_utf8(read(&golden("samples.jsonl"))).expect("UTF-8");
+    let hit = "[7000000,7000004,7000284,\"get\",0,1048576,\"hit\"]\n";
+    assert_eq!(golden_samples.matches(hit).count(), 1);
+    let workload = path("workload.json");
+    let written = |name: &str, word: &str| {
+        let row = hit.replace("\"hit\"", &format!("\"{word}\""));
+        scratch.file(name, golden_samples.replacen(hit, &row, 1).as_bytes())
+    };
+    let file = written("mismatched.jsonl", "mismatched");
+    for flag in [&[][..], &["--gets"]] {
+        let mut args = vec!["samples", "--workload", &workload, "--samples", &file];
+        args.extend(flag);
+        let run = judge(&args);
+        assert_eq!(run.status.code(), Some(1), "{flag:?}: {}", stderr(&run));
+        assert!(run.stdout.is_empty(), "{flag:?}");
+        let text = stderr(&run);
+        assert!(
+            text.contains("1 of the gets of phase steady ended mismatched: "),
+            "{flag:?}: {text}"
+        );
+    }
+    let file = written("error.jsonl", "error");
+    let args = [
+        "samples",
+        "--workload",
+        &workload,
+        "--samples",
+        &file,
+        "--gets",
+    ];
+    let run = judge(&args);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let steady = "GETS {\"phase\": \"steady\", \"gets\": 6, \"refused\": 0, \"error\": 1}\n";
+    assert!(opening_with(&run, "GETS ").contains(steady));
+}
+
+#[test]
+fn refused_and_error_gets_print_the_golden_measure_lines_alone_and_their_counts_under_the_flag() {
+    let scratch = Bench::new();
+    let golden_samples = String::from_utf8(read(&golden("samples.jsonl"))).expect("UTF-8");
+    let steady_end = "{\"phase\":\"steady\",\"end_us\":8000000}\n";
+    let saturation_end = "{\"phase\":\"saturation\",\"end_us\":9100000}\n";
+    let restart_end = "{\"phase\":\"restart\",\"end_us\":12300000}\n";
+    let steady: String = [
+        (7_700_000, "refused"),
+        (7_800_000, "error"),
+        (7_900_000, "error"),
+    ]
+    .iter()
+    .map(|(at, word)| format!("[{at},{at},{},\"get\",4,1048576,\"{word}\"]\n", at + 10))
+    .collect();
+    let saturation: String = ["refused", "refused", "error"]
+        .iter()
+        .map(|word| format!("[9000000,9000000,9000010,\"get\",7,1048576,\"{word}\"]\n"))
+        .collect();
+    let restart: String = ["refused", "error"]
+        .iter()
+        .map(|word| format!("[12250000,12250000,12250010,\"get\",4,1048576,\"{word}\"]\n"))
+        .collect();
+    let mut failed = golden_samples.clone();
+    for (end, rows) in [
+        (steady_end, &steady),
+        (saturation_end, &saturation),
+        (restart_end, &restart),
+    ] {
+        assert_eq!(failed.matches(end).count(), 1, "{end}");
+        failed = failed.replacen(end, &format!("{rows}{end}"), 1);
+    }
+    let read_back = Samples::read(failed.as_bytes()).expect("the file with failed gets reads");
+    let file = scratch.file("failed.jsonl", failed.as_bytes());
+    let workload = path("workload.json");
+    let plain = judge(&["samples", "--workload", &workload, "--samples", &file]);
+    assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
+    assert_eq!(plain.stdout, read(&golden("measures.txt")));
+    let run = judge(&[
+        "samples",
+        "--workload",
+        &workload,
+        "--samples",
+        &file,
+        "--gets",
+    ]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let measures = String::from_utf8(read(&golden("measures.txt"))).expect("UTF-8");
+    assert_eq!(opening_with(&run, "MEASURE "), measures);
+    let gets = GOLDEN_GETS
+        .replace(
+            r#""steady", "gets": 6, "refused": 0, "error": 0}"#,
+            r#""steady", "gets": 9, "refused": 1, "error": 2}"#,
+        )
+        .replace(
+            r#""saturation", "gets": 10, "refused": 1, "error": 0}"#,
+            r#""saturation", "gets": 13, "refused": 3, "error": 1}"#,
+        )
+        .replace(
+            r#""restart", "gets": 9, "refused": 0, "error": 1}"#,
+            r#""restart", "gets": 11, "refused": 1, "error": 2}"#,
+        );
+    assert_eq!(gets.matches(", \"refused\": 1, ").count(), 2, "{gets}");
+    assert_ne!(gets, GOLDEN_GETS);
+    assert_eq!(opening_with(&run, "GETS "), gets);
+    assert_eq!(counted_gets(&read_back), gets);
+    let printed = String::from_utf8(run.stdout.clone()).expect("UTF-8");
+    assert_eq!(printed, format!("{measures}{gets}"));
+}
+
+/// A file whose gets all ended `hit` or `miss` prints 0 for `refused` and `error` in each of its
+/// five lines, behind the `MEASURE` lines of the golden file with its two failed gets written as
+/// hits where each stands outside every measure.
+#[test]
+fn a_samples_file_with_no_refused_or_error_get_prints_counts_of_0() {
+    let scratch = Bench::new();
+    let golden_samples = String::from_utf8(read(&golden("samples.jsonl"))).expect("UTF-8");
+    let refused = "[8350000,8350000,8500000,\"get\",2,1048576,\"refused\"]\n";
+    let error = "[11200050,11200054,11200334,\"get\",4,1048576,\"error\"]\n";
+    let mut clean = golden_samples.clone();
+    for row in [refused, error] {
+        assert_eq!(clean.matches(row).count(), 1, "{row}");
+        clean = clean.replacen(row, "", 1);
+    }
+    let file = scratch.file("clean.jsonl", clean.as_bytes());
+    let run = judge(&[
+        "samples",
+        "--workload",
+        &path("workload.json"),
+        "--samples",
+        &file,
+        "--gets",
+    ]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let gets = opening_with(&run, "GETS ");
+    assert_eq!(gets.lines().count(), 5);
+    for line in gets.lines() {
+        assert!(line.ends_with(", \"refused\": 0, \"error\": 0}"), "{line}");
+    }
+    let expected = GOLDEN_GETS
+        .replace(
+            "\"gets\": 10, \"refused\": 1",
+            "\"gets\": 9, \"refused\": 0",
+        )
+        .replace(
+            "\"gets\": 9, \"refused\": 0, \"error\": 1",
+            "\"gets\": 8, \"refused\": 0, \"error\": 0",
+        );
+    assert_eq!(gets, expected);
+    let measures = String::from_utf8(read(&golden("measures.txt"))).expect("UTF-8");
+    assert_eq!(opening_with(&run, "MEASURE "), measures);
+}
+
+/// The usage text names the `GETS` line, its three counts and the refusal of a mismatched get.
+#[test]
+fn the_usage_text_states_the_gets_line_and_the_refusal_of_a_mismatched_get() {
+    let run = judge(&[]);
+    assert_eq!(run.status.code(), Some(2));
+    let text = stderr(&run);
+    let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+    for stated in [
+        "usage: measure-judge samples --workload FILE --samples FILE [--targets FILE] [--gets]",
+        "With --gets, measure-judge samples prints, behind its MEASURE lines, one line for each of the five phases",
+        r#"GETS {"phase": "PHASE", "gets": N, "refused": N, "error": N}"#,
+        "The five lines are printed with or without --targets",
+        "Without --gets the standard output holds MEASURE lines alone",
+        "A samples file in which a GET ended mismatched is refused with exit 1 and no line, with or without --gets",
+        "there an error GET may be a completed read of other bytes",
+        "makes origin-load a line: it reads 0 where the span holds no fill",
+    ] {
+        assert!(flat.contains(stated), "{stated}: {text}");
+    }
+}
+
+#[test]
 fn the_made_fio_output_gives_the_seven_golden_raw_lines() {
     let (workload, output) = (path("workload.json"), path("fio.json"));
     let run = judge(&["fio", "--workload", &workload, "--output", &output]);
@@ -207,7 +466,7 @@ fn the_made_fio_output_gives_the_seven_golden_raw_lines() {
 
 #[test]
 fn a_flushed_fio_run_of_a_mixed_split_gives_its_seven_raw_lines() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let workload = scratch.file("flush-mixed.json", flushed_mixed_text().as_bytes());
     let output = path("fio-flush-mixed.out");
     let run = judge(&["fio", "--workload", &workload, "--output", &output]);
@@ -250,7 +509,7 @@ fn fio_job_prints_the_golden_job_file_of_the_ebs_workload() {
 
 #[test]
 fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
     let flushed = made.replacen("\"raw_flush\": false", "\"raw_flush\": true", 1);
     assert_ne!(made, flushed);
@@ -318,7 +577,7 @@ fn rated_and_syncing<'a>(sections: &[Section<'a>]) -> Vec<&'a str> {
 
 #[test]
 fn no_job_of_a_flushed_job_file_holds_a_rate_together_with_an_option_that_issues_a_sync_request() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
     let flushed = made.replacen("\"raw_flush\": false", "\"raw_flush\": true", 1);
     assert_ne!(made, flushed);
@@ -386,7 +645,7 @@ fn a_section_that_holds_a_rate_key_and_a_sync_key_is_read_as_rated_and_syncing_b
 
 #[test]
 fn an_fio_output_of_another_workload_files_job_file_is_refused_with_no_line() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
     let other = made.replacen("\"kind\": \"made\"", "\"kind\": \"other\"", 1);
     assert_ne!(made, other);
@@ -421,7 +680,7 @@ fn an_fio_output_of_another_workload_files_job_file_is_refused_with_no_line() {
 
 #[test]
 fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let two = r#"{"kind": "made", "targets": [
         {"id": "made.origin-load"}, {"id": "made.hit-throughput"}
     ]}"#;
@@ -435,15 +694,22 @@ fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
         .collect();
     assert_eq!(targets, ["made.hit-throughput", "made.origin-load"]);
     assert!(stderr(&run).contains("\"made.refill-time\": left out"));
+    let flagged = samples(&["--targets", &two, "--gets"]);
+    assert_eq!(flagged.status.code(), Some(0), "{}", stderr(&flagged));
+    let printed = String::from_utf8(flagged.stdout.clone()).expect("UTF-8");
+    assert_eq!(printed, format!("{lines}{GOLDEN_GETS}"));
     let empty = scratch.file("empty.json", br#"{"kind": "made", "targets": []}"#);
     let run = samples(&["--targets", &empty]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     assert!(run.stdout.is_empty());
+    let flagged = samples(&["--gets", "--targets", &empty]);
+    assert_eq!(flagged.status.code(), Some(0), "{}", stderr(&flagged));
+    assert_eq!(flagged.stdout, GOLDEN_GETS.as_bytes());
 }
 
 #[test]
 fn a_row_under_id_with_ten_members_is_judged_and_the_same_row_holding_target_is_refused() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let keyed = r#"{"kind": "made", "targets": [{
         "id": "made.origin-load", "measure": "origin-load", "unit": "requests",
         "direction": "below", "value": 2, "noise_floor": 0.5, "runs": 5,
@@ -480,7 +746,7 @@ fn a_row_under_id_with_ten_members_is_judged_and_the_same_row_holding_target_is_
 
 #[test]
 fn a_target_the_word_does_not_compute_is_passed_over() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let mixed = r#"{"kind": "made", "targets": [
         {"id": "made.origin-load"}, {"id": "made.raw-read-p50"}
     ]}"#;
@@ -533,7 +799,7 @@ fn fio_job_to_a_pipe_with_no_reader_exits_3() {
 
 #[test]
 fn a_refused_input_exits_1_with_no_line() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let golden_samples = String::from_utf8(read(&golden("samples.jsonl"))).expect("UTF-8");
     let saturation_end = golden_samples
         .lines()
@@ -1185,8 +1451,8 @@ fn samples_to_a_pipe_with_no_reader_exits_3() {
 
 #[test]
 fn a_fifo_at_the_samples_path_is_refused_with_no_open_of_it() {
-    let scratch = Scratch::new();
-    let fifo = super::fifo(&scratch.0, "samples.fifo");
+    let scratch = Bench::new();
+    let fifo = super::fifo(scratch.path(), "samples.fifo");
     let case = "a_fifo_at_the_samples_path_is_refused_with_no_open_of_it";
     let named = fifo.to_str().expect("UTF-8").to_owned();
     let workload = path("workload.json");
@@ -1197,7 +1463,7 @@ fn a_fifo_at_the_samples_path_is_refused_with_no_open_of_it() {
 
 #[test]
 fn the_workload_and_targets_limits_admit_one_mebibyte_and_refuse_one_byte_more() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let padded = |name: &str, text: &[u8], length: usize| {
         let (close, body) = text.trim_ascii_end().split_last().expect("a document");
         assert_eq!(*close, b'}', "{name} ends with its closing brace");
@@ -1236,7 +1502,7 @@ fn the_workload_and_targets_limits_admit_one_mebibyte_and_refuse_one_byte_more()
 
 #[test]
 fn the_samples_limit_refuses_a_byte_past_8_gib_and_leaves_8_gib_to_the_reservation() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let workload = path("workload.json");
     let limit: u64 = 1 << 33;
     let refusal = |samples: &str| {
@@ -1287,12 +1553,12 @@ fn a_file_size_limit_below_a_fixture_fails_its_case_by_name() {
 
 #[test]
 fn a_write_past_a_file_size_limit_ends_the_run_by_the_signal_and_exits_3_where_it_is_ignored() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let (workload, samples) = (path("workload.json"), path("samples.jsonl"));
     let tool = ["measure-judge", "samples", "--workload", &workload];
     let tool = [&tool[..], &["--samples", &samples]].concat();
     super::ends_by_the_signal_and_exits_3_where_it_is_ignored(
-        &scratch.0,
+        scratch.path(),
         &tool,
         "not written whole",
     );
@@ -1300,8 +1566,8 @@ fn a_write_past_a_file_size_limit_ends_the_run_by_the_signal_and_exits_3_where_i
 
 #[test]
 fn a_fifo_at_the_fio_job_workload_path_is_refused_with_no_open_of_it() {
-    let scratch = Scratch::new();
-    let fifo = super::fifo(&scratch.0, "workload.fifo");
+    let scratch = Bench::new();
+    let fifo = super::fifo(scratch.path(), "workload.fifo");
     let case = "a_fifo_at_the_fio_job_workload_path_is_refused_with_no_open_of_it";
     let Some(mut opens) = super::held(case, super::Opens::watch(&fifo)) else {
         return;
@@ -1323,7 +1589,7 @@ fn a_fifo_at_the_fio_job_workload_path_is_refused_with_no_open_of_it() {
 
 #[test]
 fn both_words_refuse_a_workload_whose_class_takes_no_whole_percent() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
     let skewed = made.replacen("\"weights\": [0, 1]", "\"weights\": [1, 200]", 1);
     assert_ne!(made, skewed);
@@ -1348,7 +1614,7 @@ fn both_words_refuse_a_workload_whose_class_takes_no_whole_percent() {
 
 #[test]
 fn a_late_fio_refusal_leaves_standard_output_empty_with_or_without_a_target_filter() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let made = String::from_utf8(read(&golden("fio.json"))).expect("UTF-8");
     let reversed = made.replacen("\"bw_min\" : 633553", "\"bw_min\" : 655361", 1);
     assert_ne!(made, reversed);
@@ -1375,7 +1641,7 @@ fn a_late_fio_refusal_leaves_standard_output_empty_with_or_without_a_target_filt
 fn a_sparse_file_past_its_limit_is_refused_by_its_length_with_no_read_of_it() {
     use std::io::Read;
     let case = "a_sparse_file_past_its_limit_is_refused_by_its_length_with_no_read_of_it";
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let (made, golden_samples) = (path("workload.json"), path("samples.jsonl"));
     let args = |word: &str, file: &str| -> Vec<String> {
         let args: [&str; 5] = match word {
@@ -1545,7 +1811,7 @@ fn fio_shape_gives_the_golden_lines_and_notes_of_the_recorded_output() {
 
 #[test]
 fn fio_shape_refuses_an_output_the_judge_refuses_or_one_past_16_mib_with_exit_1() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let recorded = String::from_utf8(read(&golden("fio-shape.json"))).expect("UTF-8");
     let (head, tail) = recorded
         .rsplit_once("\"groupid\" : 2")
@@ -1590,7 +1856,7 @@ fn fio_shape_refuses_an_output_the_judge_refuses_or_one_past_16_mib_with_exit_1(
 
 #[test]
 fn both_shape_words_refuse_each_malformed_shape_and_devices_file_and_each_unfit_pair_with_exit_1() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
     let shape = String::from_utf8(read(&golden("shape.json"))).expect("UTF-8");
     let flushed = made.replacen("\"raw_flush\": false", "\"raw_flush\": true", 1);
@@ -2105,9 +2371,9 @@ fn each_shape_usage_says_ahead_of_fio_s_command_that_the_run_overwrites_every_na
 
 #[test]
 fn both_shape_words_refuse_a_shape_or_devices_file_past_1_mib_or_absent_with_exit_1() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let large = scratch.sparse("large", (1 << 20) + 1);
-    let absent = format!("{}/absent", scratch.0.display());
+    let absent = format!("{}/absent", scratch.path().display());
     let (workload, shape, devices) = (
         path("workload.json"),
         path("shape.json"),
@@ -2265,7 +2531,7 @@ fn named_output(word: &str) -> String {
     golden_output.replacen(named, &format!("\"filename\" : {}", json_text(word)), 1)
 }
 
-fn raw_targets(scratch: &Scratch) -> String {
+fn raw_targets(scratch: &Bench) -> String {
     let lines = String::from_utf8(read(&golden("raw-measures.txt"))).expect("UTF-8");
     let rows: Vec<String> = lines
         .lines()
@@ -2302,8 +2568,8 @@ fn collected(dir: &Path, fio: &str, device: &str, name: &str) -> Output {
 
 #[test]
 fn an_output_whose_earlier_section_inherited_another_file_meets_no_targets_file() {
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let at = |name: &str| dir.join(name).to_str().expect("UTF-8").to_owned();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
@@ -2402,8 +2668,8 @@ fn an_output_whose_earlier_section_inherited_another_file_meets_no_targets_file(
 
 #[test]
 fn fio_run_refuses_an_executable_text_file_with_no_interpreter_line_and_writes_no_receipt() {
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let device = scratch.sparse("a.img", SPAN);
     let body = STAND_IN
         .strip_prefix("#!/bin/sh\n")
@@ -2440,8 +2706,8 @@ fn fio_run_refuses_an_executable_text_file_with_no_interpreter_line_and_writes_n
 #[test]
 fn a_fio_is_taken_where_it_opens_with_the_elf_magic_or_a_line_that_names_an_interpreter() {
     use kestrike_tools::tools::measure_judge::kernel_form;
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let neither = "the file opens with neither the ELF magic nor \"#!\"";
     let unnamed = "the file's \"#!\" line names no interpreter whole in its first 256 bytes";
     let long = |name: usize, behind: &str| format!("#!/{}{behind}", "a".repeat(name));
@@ -2528,8 +2794,8 @@ fn a_fio_is_taken_where_it_opens_with_the_elf_magic_or_a_line_that_names_an_inte
 #[test]
 fn fio_run_starts_a_fio_that_it_cannot_read_and_no_shell_runs_a_text_file_that_it_cannot_read() {
     use kestrike_tools::tools::measure_judge::kernel_form;
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let device = scratch.sparse("a.img", SPAN);
     let body = STAND_IN
         .strip_prefix("#!/bin/sh\n")
@@ -2582,8 +2848,8 @@ fn fio_run_starts_a_fio_that_it_cannot_read_and_no_shell_runs_a_text_file_that_i
 
 #[test]
 fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     for name in ["failed", "swapped", "relative"] {
@@ -3017,7 +3283,7 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
 
 #[test]
 fn each_receipt_that_does_not_bind_the_output_is_refused_with_or_without_targets() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let (workload, output) = (path("workload.json"), path("fio.json"));
     let bytes = read(&golden("fio.json"));
     let bound = made_receipt(&read(&golden("job.fio")), "/dev/made", &bytes);
@@ -3206,7 +3472,7 @@ fn each_receipt_that_does_not_bind_the_output_is_refused_with_or_without_targets
         "measure-judge: {output:?}: the output has no receipt, so its lines are diagnostic\n"
     );
     assert_eq!(stderr(&run), diagnostic);
-    let absent = scratch.0.join("absent-targets.json");
+    let absent = scratch.path().join("absent-targets.json");
     let absent = absent.to_str().expect("UTF-8");
     let run = judge(&[
         "fio",
@@ -3220,7 +3486,7 @@ fn each_receipt_that_does_not_bind_the_output_is_refused_with_or_without_targets
     assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
     assert!(run.stdout.is_empty());
     assert!(stderr(&run).contains("unbound"), "{}", stderr(&run));
-    let missing = scratch.0.join("missing.json");
+    let missing = scratch.path().join("missing.json");
     let unopened = scratch.file("unopened.json", &bytes);
     let case = "each_receipt_that_does_not_bind_the_output_is_refused_with_or_without_targets";
     let mut opens = super::held(case, super::Opens::watch(Path::new(&unopened)));
@@ -3351,8 +3617,8 @@ impl<'a> RunArgs<'a> {
 
 #[test]
 fn two_collectors_of_one_output_start_one_child() {
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     scratch.file("shared.json.report", named_output(&device).as_bytes());
@@ -3444,7 +3710,7 @@ fn the_system_directory_sync_opens_a_directory_and_passes_its_sync_s_refusal_on(
         native.raw_os_error(),
         "the system directory sync opens the directory, syncs it and returns the sync's error"
     );
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let plain = scratch.file("plain", b"");
     let refused = (Publication::SYSTEM.directory_sync)(Path::new(&plain));
     assert_eq!(
@@ -3452,15 +3718,15 @@ fn the_system_directory_sync_opens_a_directory_and_passes_its_sync_s_refusal_on(
         Err("the path names no directory".to_owned()),
         "a regular file"
     );
-    let synced = (Publication::SYSTEM.directory_sync)(&scratch.0);
+    let synced = (Publication::SYSTEM.directory_sync)(scratch.path());
     assert_eq!(synced.map_err(|error| error.to_string()), Ok(()));
 }
 
 #[test]
 fn an_output_directory_that_takes_no_sync_behind_fio_s_exit_refuses_the_receipt() {
     use std::os::unix::fs::PermissionsExt;
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     let out = dir.join("out");
@@ -3548,9 +3814,9 @@ fn output_synced_ahead(_: &fs::File) -> std::io::Result<()> {
 #[test]
 fn the_settle_syncs_the_output_and_refuses_a_byte_past_the_length_it_read() {
     use kestrike_tools::tools::measure_judge::{fresh, settled};
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let made = |name: &str, bytes: &[u8]| {
-        let path = scratch.0.join(name);
+        let path = scratch.path().join(name);
         let held = fresh(&path, true).expect("the output is made");
         fs::write(&path, bytes).expect("the output takes its bytes by name");
         (path, held)
@@ -3604,9 +3870,9 @@ fn an_exclusive_create_refuses_a_name_taken_behind_both_absence_checks() {
     use kestrike_tools::tools::measure_judge::fresh;
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     for read_right in [false, true] {
-        let name = scratch.0.join(format!("taken-{read_right}"));
+        let name = scratch.path().join(format!("taken-{read_right}"));
         let absent = Some(std::io::ErrorKind::NotFound);
         assert_eq!(lookup_error(&name), absent, "the first collector's check");
         assert_eq!(lookup_error(&name), absent, "the second collector's check");
@@ -3634,8 +3900,8 @@ fn an_exclusive_create_refuses_a_name_taken_behind_both_absence_checks() {
 
 #[test]
 fn a_directory_that_takes_no_sync_refuses_the_run_ahead_of_every_create() {
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     let locked = dir.join("locked");
@@ -3766,7 +4032,7 @@ fn a_directory_that_takes_no_sync_refuses_the_run_ahead_of_every_create() {
 
 #[test]
 fn a_receipt_binds_an_output_behind_the_notice_lines_of_an_unaligned_split() {
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
     let flushed = flushed_mixed_text();
     let workload = scratch.file("flush-mixed.json", flushed.as_bytes());
@@ -3809,8 +4075,8 @@ fn a_receipt_binds_an_output_behind_the_notice_lines_of_an_unaligned_split() {
 
 #[test]
 fn the_receipt_and_output_bounds_take_their_limit_and_refuse_one_byte_more() {
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let (workload, output) = (path("workload.json"), path("fio.json"));
     let job = read(&golden("job.fio"));
     let bound = made_receipt(&job, "/dev/made", &read(&golden("fio.json")));
@@ -3904,8 +4170,8 @@ fn the_receipt_and_output_bounds_take_their_limit_and_refuse_one_byte_more() {
 
 #[test]
 fn fio_reads_no_standard_input_and_writes_its_standard_output_to_the_tool_s_error() {
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     scratch.file("piped.json.report", named_output(&device).as_bytes());
@@ -3936,8 +4202,8 @@ fn fio_reads_no_standard_input_and_writes_its_standard_output_to_the_tool_s_erro
 
 #[test]
 fn relative_names_resolve_from_the_collector_s_working_directory() {
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     scratch.file("rel.json.report", named_output(&device).as_bytes());
@@ -4018,8 +4284,8 @@ fn relative_names_resolve_from_the_collector_s_working_directory() {
 
 #[test]
 fn the_earlier_step_s_refusal_names_a_run_of_two_faults() {
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     let absent_workload = scratch_path(&dir, "no-workload.json");
@@ -4190,10 +4456,12 @@ impl std::io::Read for Counted<'_> {
 fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
     use kestrike_tools::tools::measure_judge::{MOUNTS_MAX_BYTES, mount_devices, read_twice};
     use std::os::unix::fs::MetadataExt;
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let file = scratch.file("ordinary.img", b"");
     let proc = fs::metadata("/proc").expect("/proc reads").dev();
-    let here = fs::metadata(&scratch.0).expect("the scratch reads").dev();
+    let here = fs::metadata(scratch.path())
+        .expect("the scratch reads")
+        .dev();
     assert_ne!(proc, here, "the scratch directory stands off /proc");
     let alone = format!(
         "{}{}",
@@ -4206,7 +4474,7 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
         devices.names(here + 1) && devices.names(proc) && !devices.names(here),
         "the list names the device of each of its rows and no other: {devices:?}"
     );
-    let around = lineage(&scratch.0);
+    let around = lineage(scratch.path());
     let ground = listed(&[proc], &around);
     assert_eq!(through_proc(Path::new(&file), &ground, proc), Ok(false));
     let second = format!("{alone}{}", mount_line(22, here, "/host/proc", "proc"));
@@ -4492,7 +4760,7 @@ fn the_proc_guard_refuses_a_path_on_any_procfs_mount_of_the_mount_list() {
 fn the_host_s_own_mount_list_reads_twice_and_holds_the_procfs_at_proc() {
     use kestrike_tools::tools::measure_judge::{mount_devices, mounted_procfs, read_twice};
     use std::os::unix::fs::MetadataExt;
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let file = scratch.file("ordinary.img", b"");
     let proc = fs::metadata("/proc").expect("/proc reads").dev();
     let opened = || fs::File::open("/proc/self/mountinfo").expect("the list opens");
@@ -4514,7 +4782,9 @@ fn the_host_s_own_mount_list_reads_twice_and_holds_the_procfs_at_proc() {
         Ok(true)
     );
     assert_eq!(through_proc(Path::new(&file), &hosted, proc), Ok(false));
-    let here = fs::metadata(&scratch.0).expect("the scratch reads").dev();
+    let here = fs::metadata(scratch.path())
+        .expect("the scratch reads")
+        .dev();
     let alone = mount_line(21, proc, "/proc", "proc");
     let grown = format!("{alone}{}", mount_line(22, here, "/host/proc", "proc"));
     type Devices = Result<(Vec<u64>, u64), String>;
@@ -4729,8 +4999,8 @@ fn a_kernel_release_before_5_8_or_unread_is_refused_ahead_of_every_create() {
     let unopened = unknown("is unread: a failed open");
     assert_eq!(released(failed, proc), unopened);
 
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let own = own_sigchld();
     let fio = match &own {
         Ok(()) => stand_in(&dir),
@@ -4825,8 +5095,8 @@ fn a_kernel_release_before_5_8_or_unread_is_refused_ahead_of_every_create() {
 fn a_component_on_a_device_the_mount_list_does_not_name_is_refused_ahead_of_every_create() {
     use kestrike_tools::tools::measure_judge::{mount_devices, read_twice};
     use std::os::unix::fs::MetadataExt;
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     let proc = fs::metadata("/proc").expect("/proc reads").dev();
@@ -4897,8 +5167,8 @@ impl Drop for Witness {
 fn the_collector_keeps_the_captures_of_its_lookup_callbacks_until_the_receipt_stands() {
     use kestrike_tools::tools::measure_judge::{collected, descriptor_text, working_directory};
     use std::os::unix::fs::MetadataExt;
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     let proc = fs::metadata("/proc").expect("/proc reads").dev();
@@ -4951,8 +5221,8 @@ fn from_the_working_directory(absolute: &str) -> (std::path::PathBuf, String) {
 fn two_descriptor_texts_of_other_mount_ids_refuse_a_relative_name_ahead_of_every_create() {
     use kestrike_tools::tools::measure_judge::{collected, working_directory};
     use std::os::unix::fs::MetadataExt;
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     let proc = fs::metadata("/proc").expect("/proc reads").dev();
@@ -4994,8 +5264,8 @@ fn two_descriptor_texts_of_other_mount_ids_refuse_a_relative_name_ahead_of_every
 fn a_held_directory_other_than_the_one_its_path_names_refuses_a_relative_name() {
     use kestrike_tools::tools::measure_judge::collected;
     use std::os::unix::fs::MetadataExt;
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     let proc = fs::metadata("/proc").expect("/proc reads").dev();
@@ -5039,8 +5309,8 @@ fn a_held_directory_other_than_the_one_its_path_names_refuses_a_relative_name() 
 fn a_run_of_absolute_names_alone_takes_no_lookup_of_the_working_directory() {
     use kestrike_tools::tools::measure_judge::{collected, descriptor_text, working_directory};
     use std::os::unix::fs::MetadataExt;
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     let proc = fs::metadata("/proc").expect("/proc reads").dev();
@@ -5153,14 +5423,14 @@ fn the_working_directory_is_held_by_two_path_only_directory_descriptors() {
 #[test]
 fn a_working_directory_the_process_searches_and_cannot_read_runs_a_relative_name() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let workload = path("workload.json");
     let closed = dir.join("closed");
     fs::create_dir(&closed).expect("the directory is made");
     let device = closed.join("a.img");
-    Scratch::admitted("closed/a.img", SPAN);
+    Bench::admitted("closed/a.img", SPAN);
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -5239,10 +5509,13 @@ fn swapped_link(from: &Path, to: &Path) -> std::io::Result<()> {
 #[test]
 fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() {
     use kestrike_tools::tools::measure_judge::published;
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let bytes = b"the receipt fio-run wrote\n";
     let stage = |name: &str| {
-        let (path, part) = (scratch.0.join(name), scratch.0.join(format!("{name}.part")));
+        let (path, part) = (
+            scratch.path().join(name),
+            scratch.path().join(format!("{name}.part")),
+        );
         let staged = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -5260,7 +5533,7 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
     assert!(refusal.contains(&kept), "{refusal}");
     assert_eq!(read(&path), FOREIGN);
     assert_eq!(read(&part), FOREIGN);
-    assert_eq!(read(&scratch.0.join("swapped.receipt.aside")), bytes);
+    assert_eq!(read(&scratch.path().join("swapped.receipt.aside")), bytes);
     let (path, part, staged) = stage("linked.receipt");
     let linked = published(&path, &part, staged, bytes, Publication::SYSTEM);
     assert_eq!(linked, Ok(None), "a publication with no kept staging name");
@@ -5307,7 +5580,7 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
     );
     assert!(refusal.contains(&other), "{refusal}");
     assert_eq!(read(&path), FOREIGN);
-    assert_eq!(read(&scratch.0.join("synced.receipt.aside")), bytes);
+    assert_eq!(read(&scratch.path().join("synced.receipt.aside")), bytes);
     let (path, part, staged) = stage("vanished.receipt");
     let refusal = published(&path, &part, staged, bytes, calls(vanishing_link))
         .expect_err("a failed link is refused");
@@ -5361,7 +5634,7 @@ fn a_receipt_name_that_holds_another_file_behind_the_link_is_refused_and_left() 
     );
     assert!(refusal.contains(&kept), "{refusal}");
     assert_eq!(read(&part), FOREIGN);
-    assert_eq!(read(&scratch.0.join("displaced.receipt.aside")), bytes);
+    assert_eq!(read(&scratch.path().join("displaced.receipt.aside")), bytes);
     let unlinked = lookup_error(&path);
     assert_eq!(
         unlinked,
@@ -5378,8 +5651,8 @@ fn displacing_link(from: &Path, _: &Path) -> std::io::Result<()> {
 
 #[test]
 fn a_staged_file_linked_at_the_receipt_s_name_ahead_of_the_publication_is_withdrawn() {
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     let report = named_output(&device);
@@ -5419,8 +5692,8 @@ fn a_staged_file_linked_at_the_receipt_s_name_ahead_of_the_publication_is_withdr
 
 #[test]
 fn a_staged_file_moved_onto_the_receipt_s_name_during_the_run_is_named_as_the_staged_file() {
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     let report = named_output(&device);
@@ -5540,8 +5813,8 @@ fn replacing_sync(dir: &Path) -> std::io::Result<()> {
 /// failure and refusal at the pre-link check.
 #[test]
 fn a_foreign_staging_entry_stands_behind_a_failed_and_a_refused_run() {
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     for name in ["failed", "kept"] {
@@ -5578,10 +5851,10 @@ fn a_foreign_staging_entry_stands_behind_a_failed_and_a_refused_run() {
 
 #[test]
 fn the_artifacts_hold_mode_0644_less_the_bits_the_umask_clears() {
-    let scratch = Scratch::new();
-    let fio = stand_in(&scratch.0);
+    let scratch = Bench::new();
+    let fio = stand_in(scratch.path());
     let device = scratch.sparse("a.img", SPAN);
-    let unset = default_acl(&scratch.0, None);
+    let unset = default_acl(scratch.path(), None);
     assert!(
         unset.is_ok(),
         "the scratch directory holds no default ACL: {unset:?}"
@@ -5639,14 +5912,14 @@ fn default_acl(dir: &Path, acl: Option<&[u8]>) -> std::io::Result<()> {
 }
 
 fn modes_under(
-    scratch: &Scratch,
+    scratch: &Bench,
     fio: &str,
     device: &str,
     umask: &str,
     name: &str,
 ) -> (u32, [u32; 6]) {
     use std::os::unix::fs::PermissionsExt;
-    let dir = scratch.0.clone();
+    let dir = scratch.path().to_path_buf();
     let workload = path("workload.json");
     let mode = |name: &str| {
         let meta = fs::metadata(dir.join(name)).expect("the artifact reads");
@@ -5697,10 +5970,10 @@ fn modes_under(
 
 #[test]
 fn a_default_acl_of_the_directory_sets_the_artifacts_mode_in_the_umask_s_place() {
-    let scratch = Scratch::new();
-    let fio = stand_in(&scratch.0);
+    let scratch = Bench::new();
+    let fio = stand_in(scratch.path());
     let device = scratch.sparse("a.img", SPAN);
-    match default_acl(&scratch.0, Some(&OPEN_ACL)) {
+    match default_acl(scratch.path(), Some(&OPEN_ACL)) {
         Ok(()) => {}
         Err(error) if error.raw_os_error() == Some(libc::ENOTSUP) => {
             println!("skip: this file system takes no default ACL: {error}");
@@ -5709,7 +5982,7 @@ fn a_default_acl_of_the_directory_sets_the_artifacts_mode_in_the_umask_s_place()
         Err(error) => panic!("the default ACL of the scratch directory is not set: {error}"),
     }
     let modes = modes_under(&scratch, &fio, &device, "077", "inherited");
-    let unset = default_acl(&scratch.0, None);
+    let unset = default_acl(scratch.path(), None);
     assert_eq!(
         modes,
         (0o666, [0o644; 6]),
@@ -5727,8 +6000,8 @@ fn a_default_acl_of_the_directory_sets_the_artifacts_mode_in_the_umask_s_place()
 
 #[test]
 fn a_job_an_output_or_an_fio_path_through_proc_is_refused_with_no_file_made() {
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     let workload = path("workload.json");
@@ -5792,8 +6065,8 @@ fn a_job_an_output_or_an_fio_path_through_proc_is_refused_with_no_file_made() {
 #[test]
 fn a_receipt_path_through_proc_is_refused_with_no_file_made() {
     use std::os::unix::fs::symlink;
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     let workload = path("workload.json");
@@ -5853,8 +6126,8 @@ fn a_receipt_path_through_proc_is_refused_with_no_file_made() {
 #[test]
 fn the_proc_guard_follows_forty_symbolic_links_and_refuses_one_more() {
     use std::os::unix::fs::{MetadataExt, symlink};
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     scratch.file("ordinary.img", b"");
     let proc = fs::metadata("/proc").expect("/proc reads").dev();
     let mounts = listed(&[proc], &lineage(&dir));
@@ -5911,8 +6184,8 @@ fn own_sigchld() -> Result<(), String> {
 
 #[test]
 fn a_collector_that_ignores_sigchld_is_refused_ahead_of_every_create() {
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     let workload = path("workload.json");
@@ -6137,13 +6410,13 @@ fn the_sigchld_check_admits_one_clear_mask_line_of_a_status_text_read_whole_from
 fn the_status_name_is_opened_with_no_wait_and_read_as_a_regular_file_alone() {
     use kestrike_tools::tools::measure_judge::exit_readable;
     use std::os::unix::fs::MetadataExt;
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let proc = fs::metadata("/proc").expect("/proc reads").dev();
     let unread = |name: &Path, reason: &str| {
         let name = name.display();
         Err(format!("{name} {reason}, so fio's exit could not be read"))
     };
-    let fifo = super::fifo(&scratch.0, "status.fifo");
+    let fifo = super::fifo(scratch.path(), "status.fifo");
     let (sent, taken) = std::sync::mpsc::channel();
     let named = fifo.clone();
     std::thread::spawn(move || sent.send(exit_readable(&named, proc)));
@@ -6152,11 +6425,11 @@ fn the_status_name_is_opened_with_no_wait_and_read_as_a_regular_file_alone() {
         .expect("the open of a FIFO with no writer returns inside five seconds");
     assert_eq!(opened, unread(&fifo, "is no regular file"), "a FIFO");
     assert_eq!(
-        exit_readable(&scratch.0, proc),
-        unread(&scratch.0, "is no regular file"),
+        exit_readable(scratch.path(), proc),
+        unread(scratch.path(), "is no regular file"),
         "a directory"
     );
-    let absent = scratch.0.join("absent");
+    let absent = scratch.path().join("absent");
     assert_eq!(
         exit_readable(&absent, proc),
         unread(&absent, "is unread: No such file or directory (os error 2)")
@@ -6317,8 +6590,8 @@ fn the_working_directory_and_its_path_are_held_to_one_mount_by_their_mnt_id_line
 
 #[test]
 fn an_absolute_name_takes_no_lookup_of_the_working_directory() {
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
     let workload = path("workload.json");
@@ -6377,8 +6650,8 @@ fn an_absolute_name_takes_no_lookup_of_the_working_directory() {
 fn a_relative_path_is_walked_from_the_directory_the_process_holds() {
     use kestrike_tools::tools::measure_judge::walked;
     use std::os::unix::fs::MetadataExt;
-    let scratch = Scratch::new();
-    let dir = fs::canonicalize(&scratch.0).expect("the scratch resolves");
+    let scratch = Bench::new();
+    let dir = fs::canonicalize(scratch.path()).expect("the scratch resolves");
     let device = fs::metadata("/proc").expect("/proc reads").dev();
     let around = lineage(&dir);
     let proc = listed(&[device], &around);
@@ -6482,8 +6755,8 @@ fn a_relative_path_is_walked_from_the_directory_the_process_holds() {
 #[test]
 fn the_proc_guard_resolves_each_dot_dot_step_and_reads_absence_apart_from_a_failed_lookup() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-    let scratch = Scratch::new();
-    let dir = scratch.0.clone();
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
     let proc = fs::metadata("/proc").expect("/proc reads").dev();
     let mounts = listed(&[proc], &lineage(&dir));
     let sub = dir.join("sub");
@@ -6954,7 +7227,7 @@ fn staged_ahead(_: &fs::File) -> std::io::Result<()> {
 fn a_stage_that_holds_bytes_or_stands_past_offset_0_is_refused_with_both_names_left() {
     use kestrike_tools::tools::measure_judge::published;
     use std::io::{Seek, SeekFrom, Write};
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let gone = Some(std::io::ErrorKind::NotFound);
     let untouched = Publication {
         link: linked_ahead,
@@ -6963,7 +7236,7 @@ fn a_stage_that_holds_bytes_or_stands_past_offset_0_is_refused_with_both_names_l
         staged_sync: staged_ahead,
     };
     for (name, length, offset) in [("prefilled", FOREIGN.len(), 0), ("advanced", 0, 5)] {
-        let dir = scratch.0.join(name);
+        let dir = scratch.path().join(name);
         fs::create_dir(&dir).expect("the directory is made");
         let (path, part) = (dir.join("r.receipt"), dir.join("r.receipt.part"));
         let mut made = fs::OpenOptions::new()
@@ -7007,11 +7280,11 @@ fn a_regular_stage_that_takes_no_seek_reaches_its_write_and_another_unread_offse
     use std::io::{Seek, Write};
     use std::os::unix::fs::OpenOptionsExt;
     const O_PATH: i32 = 0o10000000;
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let gone = Some(std::io::ErrorKind::NotFound);
     let (path, part) = (
-        scratch.0.join("r.receipt"),
-        scratch.0.join("r.receipt.part"),
+        scratch.path().join("r.receipt"),
+        scratch.path().join("r.receipt.part"),
     );
     let empty_regular = |staged: &fs::File| {
         let made = staged.metadata().expect("the handle's attributes read");
@@ -7078,11 +7351,11 @@ fn a_regular_stage_that_takes_no_seek_reaches_its_write_and_another_unread_offse
 fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     use kestrike_tools::tools::measure_judge::published;
     use std::os::unix::fs::PermissionsExt;
-    let scratch = Scratch::new();
+    let scratch = Bench::new();
     let bytes = WROTE;
     let gone = Some(std::io::ErrorKind::NotFound);
     let room = |name: &str| {
-        let dir = scratch.0.join(name);
+        let dir = scratch.path().join(name);
         fs::create_dir(&dir).expect("the directory is made");
         let (path, part) = (dir.join("r.receipt"), dir.join("r.receipt.part"));
         let staged = fs::OpenOptions::new()
@@ -7626,7 +7899,7 @@ fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
         assert_eq!(read(&path), bytes, "the receipt stands");
     }
     for name in made {
-        let made = scratch.0.join(name);
+        let made = scratch.path().join(name);
         match fs::symlink_metadata(&made)
             .expect("the entry reads")
             .is_dir()

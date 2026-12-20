@@ -11,7 +11,6 @@ mod text;
 mod transcription;
 
 use std::fs::{self, DirBuilder};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
@@ -20,9 +19,9 @@ use kestrike_tools::genmc::read_text;
 use kestrike_tools::genmc::transcription::transcription_drift;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::paths::confined;
-use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 
+use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
 
 pub(crate) const DECLARATION: &str = "verification/genmc/expected.json";
@@ -164,38 +163,15 @@ pub(crate) fn transcription_files(declared: &Value) -> Vec<String> {
     files
 }
 
-/// `Scratch::new` creates a directory under the canonical scratch root, which makes the stored path
-/// canonical, and then sets its mode to 0700 with `fchmodat` and `AT_SYMLINK_NOFOLLOW`, restoring owner
-/// bits the umask cleared. `Drop` removes the directory recursively and panics on a failed removal
+/// `Stage::new` takes the path of a directory the checked helper makes under the canonical scratch
+/// root, with mode 0700, and whose path the helper gives up. `Stage` stores the canonical path.
+/// `Drop` removes the directory recursively, the one removal, and panics on a failed removal
 /// unless the thread is already panicking.
-pub(crate) struct Scratch(PathBuf);
+pub(crate) struct Stage(PathBuf);
 
-impl Scratch {
+impl Stage {
     pub(crate) fn new(label: &str) -> Self {
-        let root = scratch_root()
-            .canonicalize()
-            .expect("the scratch root resolves");
-        let path = make_temp_dir(&format!("kestrike-tools-genmc-{label}-"), &root)
-            .expect("the scratch directory is made");
-        let name = std::ffi::CString::new(path.as_os_str().as_bytes())
-            .expect("the scratch path holds no NUL byte");
-        // SAFETY: `name` keeps the NUL-terminated pathname valid until `fchmodat` returns.
-        let changed = unsafe {
-            libc::fchmodat(
-                libc::AT_FDCWD,
-                name.as_ptr(),
-                0o700,
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        };
-        assert_eq!(
-            changed,
-            0,
-            "{}: {}",
-            path.display(),
-            std::io::Error::last_os_error()
-        );
-        Self(path)
+        Self(Scratch::within(scratch_root(), &format!("genmc-{label}")).released())
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -224,7 +200,7 @@ impl Scratch {
     }
 }
 
-impl Drop for Scratch {
+impl Drop for Stage {
     fn drop(&mut self) {
         let removed = fs::remove_dir_all(&self.0);
         if !std::thread::panicking() {
@@ -237,13 +213,13 @@ impl Drop for Scratch {
 /// directory and retains its original bytes for restoration. `Checkout` reads a source only when
 /// [`confined`] places it under the checkout.
 pub(crate) struct Checkout {
-    scratch: Scratch,
+    scratch: Stage,
     files: Vec<(String, Vec<u8>)>,
 }
 
 impl Checkout {
     pub(crate) fn new(label: &str, files: &[String]) -> Self {
-        let scratch = Scratch::new(label);
+        let scratch = Stage::new(label);
         let files: Vec<(String, Vec<u8>)> = files
             .iter()
             .map(|file| {

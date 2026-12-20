@@ -3,8 +3,17 @@
 //!
 //! Its members, in this order: `form` (2, or `"hit-gate"`); `workload_sha256`, the digest of
 //! the workload file the command was given, which a driver's header names and the hit gate's
-//! file does not attest: the hit gate's header holds no kind and no digest, so its lines take
-//! their kind, and its large row its size, from that file; `seed`;
+//! file does not attest: the hit gate's header holds no kind and no workload digest, so its
+//! lines take their kind, and its large row its size, from that file; `samples_sha256`, the
+//! SHA-256 of the samples file's bytes as the command read them, in either form, written alike
+//! with `--samples-sha256` and without it: under that flag the command refuses a file whose
+//! bytes have another SHA-256 ahead of the record and creates none, so the member names the
+//! bytes read and does not say that a stated digest was held to them; for a driver's file `run`,
+//! the header's name of the run, and `members`, the header's members, each as the header states
+//! it, where the hit gate's record holds `samples_sha256` alone of the three: by the digest,
+//! the run and the members a reader joins a record to the one file its counts were taken from
+//! and to the records that the run's own programs keep of it, which the command leaves unread;
+//! `seed`;
 //! `zero_unix_us` (for the hit gate's form its header's `started_unix_ms` times 1,000, written
 //! exactly whatever the header's number: a wall reading of whole milliseconds that the cell
 //! takes as its run starts, just behind the start of its sample clock);
@@ -40,19 +49,31 @@
 //! rows, as `run::in_flight_most` counts it: a request counts from its start through its end
 //! and starts are applied ahead of ends at one stamp, so no run that wrote the file held
 //! more requests at once. `in_flight` and `in_flight_most` are the lower and the upper bound
-//! of the run's own count, which is exact where the two are equal; and, for the hit gate's form, its `slots`
+//! of the run's own count, which is exact where the two are equal; for a driver's file
+//! `in_flight_mean`, for each of its two closed-loop phases the mean count of requests in
+//! flight, the sum of each row's end less its start over the phase's span, as a number of at
+//! most three decimals rounded down, and `null` for a phase that spans no time: the mean a
+//! throughput row is held to, as `rows` states, which stands at or under the run's own count
+//! and so at or under `in_flight_most`; for a driver's file `debug_assertions`, the header's
+//! word on the driver's build, which is `true` for a rehearsal that gives no line; and, for
+//! the hit gate's form, its `slots`
 //! and under `comparison` the sentence on its byte comparison.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::rows::{ROWS, tallies};
-use super::run::{Form, Order, Run, Stage, in_flight, in_flight_most, object};
+use super::run::{
+    Form, Order, Run, Stage, in_flight, in_flight_most, numbered, object, thousandths,
+};
 use crate::hit_gate::{QUANTILES, quantile};
 use crate::measure::samples::Outcome;
 use crate::measure::tape::quoted;
 use crate::measure::workload::Workload;
 
-/// Each outcome with the word a samples row writes for it, in the order of `outcomes`.
+/// Each outcome that a row of a driver's file or of the hit gate's file reads, with the word the
+/// row writes for it, in the order of `outcomes`. Neither file holds a `mismatched` row: a driver
+/// that reads other bytes than a key's content stops with its `failed` line, and the hit gate's
+/// cell gives a GET the stratum `hit` behind its own comparison of the returned bytes.
 const OUTCOMES: [(Outcome, &str); 5] = [
     (Outcome::Hit, "hit"),
     (Outcome::Miss, "miss"),
@@ -83,7 +104,8 @@ fn figures(latencies: impl Iterator<Item = u64>) -> String {
     )
 }
 
-pub(super) fn text(workload: &Workload, run: &Run) -> String {
+/// The record of `run`, the run of a samples file whose bytes have the SHA-256 `samples_sha256`.
+pub(super) fn text(workload: &Workload, run: &Run, samples_sha256: &str) -> String {
     let staged = |stage: Stage| {
         run.requests
             .iter()
@@ -120,14 +142,14 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
     });
     let gets = staged(Stage::Steady).filter(|request| !request.fill);
     let stages: Vec<Stage> = match run.form {
-        Form::Driven => run.spans.iter().map(|(stage, ..)| *stage).collect(),
+        Form::Driven { .. } => run.spans.iter().map(|(stage, ..)| *stage).collect(),
         Form::Gate { .. } => vec![Stage::Steady],
     };
     // A driver's steady loop admits a later call ahead of one it keeps waiting, and every
     // other loop admits in the rows' order.
     let flown = |stage: Stage| {
-        let order = match (run.form, stage) {
-            (Form::Driven, Stage::Steady) => Order::Tape,
+        let order = match (&run.form, stage) {
+            (Form::Driven { .. }, Stage::Steady) => Order::Tape,
             _ => Order::Admission,
         };
         let flights = staged(stage).map(|request| (request.start_us, request.end_us));
@@ -140,24 +162,30 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
         let counts = stages.iter();
         object(counts.map(|stage| (stage.word().to_owned(), count(*stage).to_string())))
     };
-    let rates = run
-        .spans
-        .iter()
-        .filter(|(stage, ..)| *stage != Stage::Steady);
-    let rates = rates.map(|&(stage, begin_us, end_us)| {
+    // The two closed-loop phases of a driver's file, each with its span in microseconds.
+    let closed = || {
+        let closed = run.spans.iter();
+        let closed = closed.filter(|(stage, ..)| *stage != Stage::Steady);
+        closed.map(|&(stage, begin_us, end_us)| (stage, u128::from(end_us - begin_us)))
+    };
+    let or_null = |figure: Option<String>| figure.unwrap_or("null".to_owned());
+    let rates = closed().map(|(stage, span)| {
         let rows = staged(stage).count() as u128 * 1_000_000;
-        let rate = rows.checked_div(u128::from(end_us - begin_us));
-        let rate = rate.map_or("null".to_owned(), |rate| rate.to_string());
-        (stage.word().to_owned(), rate)
+        let rate = rows.checked_div(span).map(|rate| rate.to_string());
+        (stage.word().to_owned(), or_null(rate))
+    });
+    let means = closed().map(|(stage, span)| {
+        let mean = thousandths(run.flown_us(stage), span);
+        (stage.word().to_owned(), or_null(mean))
     });
     let form = match run.form {
-        Form::Driven => "2",
+        Form::Driven { .. } => "2",
         Form::Gate { .. } => "\"hit-gate\"",
     };
     let [hits, large, fills] = tallies(workload, run);
     let tallied = [&hits, &hits, &hits, &large, &fills].into_iter();
     let latency_rows = match run.form {
-        Form::Driven => 5,
+        Form::Driven { .. } => 5,
         Form::Gate { .. } => 4,
     };
     let expected = ROWS
@@ -174,6 +202,13 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
     let mut members = vec![
         ("form".to_owned(), form.to_owned()),
         ("workload_sha256".to_owned(), quoted(workload.sha256())),
+        ("samples_sha256".to_owned(), quoted(samples_sha256)),
+    ];
+    if let Form::Driven { name, .. } = &run.form {
+        members.push(("run".to_owned(), quoted(name)));
+        members.push(("members".to_owned(), numbered(&run.members)));
+    }
+    members.extend([
         ("seed".to_owned(), run.seed.to_string()),
         ("zero_unix_us".to_owned(), run.zero_unix_us.to_string()),
         ("outcomes".to_owned(), object(outcomes)),
@@ -189,9 +224,16 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
         ),
         ("rates".to_owned(), object(rates)),
         ("in_flight".to_owned(), by_stage(&flown)),
-    ];
+    ]);
     match run.form {
-        Form::Driven => members.push(("in_flight_most".to_owned(), by_stage(&most))),
+        Form::Driven {
+            debug_assertions, ..
+        } => {
+            members.push(("in_flight_most".to_owned(), by_stage(&most)));
+            members.push(("in_flight_mean".to_owned(), object(means)));
+            let built = debug_assertions.to_string();
+            members.push(("debug_assertions".to_owned(), built));
+        }
         Form::Gate { slots } => {
             members.push(("slots".to_owned(), slots.to_string()));
             members.push(("comparison".to_owned(), quoted(COMPARISON)));

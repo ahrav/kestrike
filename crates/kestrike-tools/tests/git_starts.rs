@@ -45,8 +45,10 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/guest_binder/check.rs", "version"),
     ("src/plants_due.rs", "git"),
     ("src/plants_due.rs", "named"),
+    // `probe` starts the command of `lane-probe` with the tool's environment, unchanged.
+    ("src/tools/lane_probe/command.rs", "probe"),
+    ("src/tools/suite_with_selection/calls.rs", "cargo"),
     ("src/tools/suite_with_selection/mod.rs", "architecture"),
-    ("src/tools/suite_with_selection/mod.rs", "judged"),
     ("src/verify_receipts/command.rs", "git_revision"),
     // These register `exec_last` last, behind a hook of their own where they have one.
     ("src/bounded_start.rs", "spawned"),
@@ -68,6 +70,7 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/tools/native_install/cleared.rs", "cleared"),
     ("src/tools/pre_push_checks/worktree.rs", "checks_in"),
     ("src/tools/reach_measure/hold.rs", "held"),
+    ("src/tools/suite_with_selection/runner.rs", "entered"),
     ("src/tools/weaken_orderings/execute.rs", "supervised"),
     ("src/tools/weaken_orderings/run.rs", "differs"),
     ("src/tools/weaken_orderings/run.rs", "run"),
@@ -103,6 +106,7 @@ const MAKERS: &[(&str, &str)] = &[
         "src/restart/mod.rs",
         "a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop",
     ),
+    ("src/restart/mod.rs", "quiet"),
     (
         "src/restart/mod.rs",
         "red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its_result_line",

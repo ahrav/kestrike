@@ -675,7 +675,7 @@ impl Tracked for Receipt {
 /// write. Whenever a call returns while the client is not withdrawn, the watermark it checks results against equals
 /// the one its log holds.
 ///
-/// Callers outside the crate flip generations through the gated `Reconciler::flip` and `Reconciler::flip_for`
+/// Callers outside the crate flip generations through the gated `Reconciler::flip_to` and `Reconciler::flip_for`
 /// methods. `Client::flip`, `Client::retire` and `Client::supersede` are crate-private:
 ///
 /// ```compile_fail,E0624
@@ -721,7 +721,7 @@ pub struct Client<S, L> {
     /// The first cause that withdrew the client; the client is admitted exactly while it reads [`Alarm::Clear`].
     alarm: Alarm,
     tally: Tally,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     single_reach_creates: bool,
     /// The decode of the last volume record [`Client::read_volume`] decoded (VOLUME-MEMO).
     volumes: VolumeMemo,
@@ -744,20 +744,20 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             mark,
             alarm: Alarm::Clear,
             tally: Tally::default(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "measure"))]
             single_reach_creates: false,
             volumes: VolumeMemo::default(),
         })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn admit_single_reach_creates(&mut self) {
         self.single_reach_creates = true;
     }
 
     fn creation<R: Tracked>(&self, key: &Key, value: &R) -> Result<Vec<u8>, CodecError> {
         match value.creation(key) {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "measure"))]
             Err(CodecError::Version) if self.single_reach_creates => value.encoded(key),
             created => created,
         }
@@ -1065,7 +1065,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     /// Flips the shard of `read` to its spare: writes [`flipped`]'s record by an exact-version compare-and-swap on
-    /// `read`'s version. The caller must first make the spare, hold and receipt checks that `Reconciler::flip` and
+    /// `read`'s version. The caller must first make the spare, hold and receipt checks that `Reconciler::flip_to` and
     /// `Reconciler::flip_for` make under their gates.
     ///
     /// # Errors
