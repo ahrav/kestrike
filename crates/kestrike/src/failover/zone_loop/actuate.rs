@@ -1932,7 +1932,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.saw(fresh, volume, ids);
         }
         match listed {
-            Err(Unlisted) => return (Verdict::Wait(Reason::Unlisted), None),
+            Err(Unlisted) => {
+                self.unread(volume);
+                return (Verdict::Wait(Reason::Unlisted), None);
+            }
             Ok(ids) if ids.iter().any(|id| id == instance.as_str()) => {
                 return (Verdict::Advance, None);
             }

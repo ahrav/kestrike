@@ -447,6 +447,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 let cleared = self.volumes.observe(Err(Unlisted), tick, now_us);
                 debug_assert!(cleared.is_err());
+                self.unlisted();
                 for run in self.runs.values_mut() {
                     *run = ViewRun::unjudged(tick);
                 }
@@ -502,6 +503,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.uncounted.retain(|volume| unavailable.contains(volume));
         }
         let volumes = volumes.and_then(|listed| usable.map(|()| listed));
+        if volumes.is_err() {
+            self.unlisted();
+        }
         let hosts = self.verdicts(&directory, &unanswered, tick, now_us);
         let census = present(self.reconciler.read_census(zone))
             .map(|held| held.unwrap_or_else(|| Census::empty(zone)));

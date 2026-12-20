@@ -2511,6 +2511,62 @@ fn a_fresh_listing_with_an_unreadable_identifier_and_no_instance_makes_no_detach
     assert!(detaches(&cell).is_empty());
 }
 
+fn ticks(cell: &mut Cell, ticks: usize) -> Vec<(u64, Outcome)> {
+    let mut seen = Vec::new();
+    for _ in 0..ticks {
+        let at = cell.now_us;
+        let (_, outcomes) = cell.tick();
+        seen.extend(outcomes.into_iter().map(|outcome| (at, outcome)));
+    }
+    seen
+}
+
+fn released_behind(unread: impl FnOnce(&mut Cell)) -> (Cell, u64, u64) {
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let lost = cell.shard(1).standby.unwrap();
+    cell.lose(lost.get());
+    run(&mut cell, 300, |cell| !cell.zone.clean.is_empty());
+    let mut seen = ticks(&mut cell, 10);
+    assert!(
+        !cell.zone.clean.is_empty(),
+        "ten clean listings keep the first one"
+    );
+    let snapshot = cell.fixture.world.volumes.clone();
+    unread(&mut cell);
+    let answered = cell.now_us;
+    seen.extend(ticks(&mut cell, 1));
+    let world = &mut cell.fixture.world;
+    (world.faults.volumes, world.faults.sightings) = (false, Vec::new());
+    world.faults.unlisted.clear();
+    world.faults.listings.clear();
+    world.volumes = snapshot;
+    assert!(!gone(&cell, 1, lost));
+    seen.extend(run(&mut cell, 200, |cell| gone(cell, 1, lost)));
+    let released = reclaims_of(&seen, lost).last().unwrap().0;
+    (cell, answered, released)
+}
+
+/// A failed survey listing with no sighting, or the release step's `Unlisted` answer, drops the kept listing. The
+/// release then requires two new clean listings at least `detach_settle_us` apart.
+#[test]
+fn an_unlisted_answer_between_the_two_clean_listings_restarts_the_release_pair() {
+    let settle = config_of(6).detach_settle_us;
+    let survey = |cell: &mut Cell| cell.fixture.world.faults.volumes = true;
+    let own = |cell: &mut Cell| {
+        cell.fixture.world.faults.unlisted.insert(volume(1));
+    };
+    let cases: [(&str, &dyn Fn(&mut Cell)); 2] = [("survey", &survey), ("own", &own)];
+    for (name, unread) in cases {
+        let (cell, answered, released) = released_behind(unread);
+        assert!(
+            released >= answered + 10 * S + settle,
+            "{name}: released {released}, the unread answer at {answered}"
+        );
+        cell.clean();
+    }
+}
+
 #[test]
 fn one_call_per_tick_spaces_two_shards_detaches_and_each_waits_for_the_budget() {
     let config = config_of(8);

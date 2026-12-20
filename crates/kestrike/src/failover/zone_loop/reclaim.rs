@@ -30,9 +30,11 @@
 //! - SIGHTING-RESETS: [`ZoneLoop::forget_sighted`] drops a kept listing at each survey whose listing row of the volume
 //!   shows the entry's instance, and the attach and detach steps drop it when their own listing of the volume shows
 //!   the instance; a release later in that call waits `Moved`, and the next qualifying absence starts the pair
-//!   again. A survey whose volume listing the source refuses applies the sightings of the rows the source read
-//!   ahead of the refusal (`VolumeSource::sighted`, [`ZoneLoop::forget_seen`]); a listing that fails with no
-//!   sighting leaves the kept listing in place.
+//!   again. A refused survey still applies sightings from rows the source read before refusal
+//!   (`VolumeSource::sighted`, [`ZoneLoop::forget_seen`]). A survey with zero complete volume listings drops every
+//!   kept listing ([`ZoneLoop::unlisted`]). When a step reports `Unlisted` for a volume, the step drops that
+//!   volume's kept listings ([`ZoneLoop::unread`]). An unread answer can hold the instance, so an intervening
+//!   sighting or unread answer resets the two-listing count for release.
 //! - ATTACH-OUTSIDE-DESIRED-STATE at the owner's release step: the mark's two listings hold only instances that an
 //!   attach or ended entry of the surveyed volume record binds, as `Reconciler::mark_deposed` asks of them, an
 //!   entry that binds none taking the instance the directory lists for its host. A survey listing or a listing
@@ -244,6 +246,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    /// A step's `Unlisted` result for `volume` discards the kept listings of `volume`'s entries and the first listing
+    /// of each fence of `volume`.
+    pub(super) fn unread(&mut self, volume: VolumeId) {
+        self.clean.retain(|(held, _), _| *held != volume);
+        let fenced = self.fences.values_mut();
+        let fenced = fenced.filter(|fencing| fencing.witness.volume() == volume);
+        fenced.for_each(|fencing| fencing.kept = None);
+    }
+
+    /// A survey with zero complete volume listings discards every kept listing and the first listing of every fence.
+    pub(super) fn unlisted(&mut self) {
+        self.clean.clear();
+        self.fences
+            .values_mut()
+            .for_each(|fencing| fencing.kept = None);
+    }
+
     pub(super) fn saw(
         &mut self,
         fresh: &mut BTreeMap<VolumeId, Vec<String>>,
@@ -414,6 +433,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 continue;
             }
             let Ok(ids) = effects.attachments(&volume) else {
+                self.unread(volume);
                 continue;
             };
             self.saw(&mut tick.fresh, volume, &ids);
@@ -507,7 +527,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let entry = (volume, seq, shard);
         match listed {
-            Err(Unlisted) => return (self.fencing(tick, owner, entry, Reason::Unlisted), None),
+            Err(Unlisted) => {
+                self.unread(volume);
+                return (self.fencing(tick, owner, entry, Reason::Unlisted), None);
+            }
             Ok(ids) if ids.iter().any(|id| id == instance.as_str()) => {}
             Ok(ids) if ids.iter().any(|id| InstanceId::new(id).is_none()) => {
                 return (self.fencing(tick, owner, entry, Reason::Unlisted), None);
@@ -594,7 +617,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !tick.fresh.contains_key(&volume) {
             match effects.attachments(&volume) {
                 Ok(read) => self.saw(&mut tick.fresh, volume, &read),
-                Err(Unlisted) => return (self.fencing(tick, owner, entry, Reason::Unlisted), None),
+                Err(Unlisted) => {
+                    self.unread(volume);
+                    return (self.fencing(tick, owner, entry, Reason::Unlisted), None);
+                }
             }
         }
         let fresh = tick.fresh.get(&volume).into_iter().flatten();
@@ -777,8 +803,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// the fresh listing whose detach is due. A failed fresh read judges the survey's rows and this
     /// call's earlier sightings: an unbound instance alarms `Foreign`, a bound one returns `Listed` with nothing
     /// due, and with neither it takes the `Unlisted` path. After the `Foreign` and `Listed` checks, a missing survey listing or an unreadable identifier also takes that path.
-    /// `Unlisted` preserves `fencing.kept`. A clean listing taken `detach_settle_us` after the last request's return
-    /// becomes the first kept listing, and one taken `detach_settle_us` after that returns `Settled`.
+    /// An `Unlisted` result for `volume` discards that volume's kept entry listings.
     /// When `from_us` is set, the fence is overdue once `ZoneBounds::fence_us`, `FENCE_PERIODS × detach_settle_us`,
     /// has elapsed since `from_us.max(floor)`. From then on, the `Unlisted` path
     /// alarms `Fence` and `Listed` sets `overdue` to `true`.
@@ -820,6 +845,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let fresh = match effects.attachments(&volume) {
             Ok(fresh) => fresh,
             Err(Unlisted) => {
+                fencing.kept = None;
+                self.clean.retain(|(held, _), _| *held != volume);
                 let rows = tick.view.volumes.as_ref().ok().into_iter().flatten();
                 let mut rows = rows.filter(|row| row.volume == volume);
                 let sighted = tick.fresh.get(&volume).into_iter().flatten();
@@ -881,6 +908,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
         }
         if surveyed.is_none() || !ids().all(readable) {
+            fencing.kept = None;
             return stopped(fencing, Reason::Unlisted);
         }
         fencing.reach(reached);
