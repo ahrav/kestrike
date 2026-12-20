@@ -17,8 +17,8 @@
 //!   `earliest` and `latest` bounds in nanoseconds since the Unix epoch on the scale `--scale` names, its `width`
 //!   (`inside` for a trusted reading no wider than `--max-uncertainty-ns`, `wider` for a trusted reading past
 //!   it, `unjudged` for an untrusted reading, whose bounds mean nothing and print as 0), the count of
-//!   `readings` and the milliseconds waited from the word's start on the monotonic clock, rounded up to a whole
-//!   one, so that a time past `--wait-ms` reads above it.
+//!   `readings` and the whole milliseconds waited from the word's start on the monotonic clock, rounded up for a
+//!   run that ended past a `--wait-ms` above zero, so that its time reads above it.
 //!
 //! On x86-64 the word reads again, one pause apart, until a trusted reading inside the width stands or `--wait-ms`
 //! has passed from its start on the monotonic clock; a wider trusted reading does not end the wait. Where
@@ -163,8 +163,8 @@ pub(super) struct Taken {
     pub(super) reading: Reading,
     pub(super) readings: u64,
     pub(super) waited: Duration,
-    /// Whether the reading ended past a bound above zero, which only a first reading the run stands on can: it
-    /// is no verdict inside the wait.
+    /// Whether the run ended past a bound above zero: its first reading ended past it, a later reading did and
+    /// was dropped, or a pause did. Such a run earns no status 0, and its time is printed rounded up.
     pub(super) late: bool,
 }
 
@@ -198,8 +198,9 @@ pub(super) fn wait(words: &Words, opened: bool, arch: &str) -> Wait {
 /// a trusted reading no wider than the given width stands or `elapsed` reaches the bound, and a wider trusted reading
 /// does not end it. Where no wait applies the function takes one reading. Where the bound is above zero, no reading
 /// starts past it, and a reading that ends past it is counted and is no verdict inside the wait, the first included:
-/// behind a pause that overslept the run takes no further reading, a reading that itself outlasts the bound leaves
-/// the run on the reading before it, and a first reading past the bound is returned as late. At a bound of
+/// behind a pause that ends past the bound, as the last pause of a wait on the host's clock does, the run takes no
+/// further reading, a reading that itself outlasts the bound leaves the run on the reading before it, and a first
+/// reading past the bound is the one the run stands on. Each such run is returned as late. At a bound of
 /// zero the one reading stands. `read` takes one reading, `elapsed` gives the time since the run's start and `pause`
 /// waits the time it is given: the function reads no clock and no file of its own.
 pub(super) fn take(
@@ -218,15 +219,18 @@ pub(super) fn take(
     let stands = |reading: &Reading| width(reading, wait.max_uncertainty_ns) == Width::Inside;
     while wait.ordered && wait.opened && !stands(&taken.reading) && taken.waited < wait.bound {
         pause(PAUSE.min(wait.bound - taken.waited));
-        // No reading starts past the bound, as behind a pause that overslept.
+        // No reading starts past the bound. The last pause is cut to the time left, and a pause on the host's
+        // clock ends past the time it is given, so there the run waits out its bound and takes no reading at it.
         taken.waited = elapsed();
         if taken.waited > wait.bound {
+            taken.late = true;
             break;
         }
         let reading = read();
         taken.readings += 1;
         taken.waited = elapsed();
         if taken.waited > wait.bound {
+            taken.late = true;
             break;
         }
         taken.reading = reading;
@@ -264,9 +268,13 @@ pub(super) fn report(
         Width::Wider => "wider",
         Width::Unjudged => "unjudged",
     };
-    // The time is rounded up to whole milliseconds, so that a time past the bound reads above the bound of the
-    // first line.
-    let waited_ms = taken.waited.as_nanos().div_ceil(1_000_000);
+    // The time of a run that ended past its bound is rounded up, so that it reads above the bound of the first
+    // line; every other time is cut to whole milliseconds.
+    let waited_ms = if taken.late {
+        taken.waited.as_nanos().div_ceil(1_000_000)
+    } else {
+        taken.waited.as_millis()
+    };
     let lines = format!(
         "read=1 {read_1}\nread=2 {read_2}\nread=3 trust={trust} cause={cause} earliest={} latest={} width={judged} readings={} waited-ms={waited_ms}\n",
         reading.earliest, reading.latest, taken.readings,
