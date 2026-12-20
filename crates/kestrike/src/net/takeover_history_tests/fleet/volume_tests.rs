@@ -316,8 +316,8 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
     });
     assert_eq!(borrowed, missing(hosts::WARM_AFTER_STALL));
     // With no stalled shard the situations that the guards hold to a stalled shard read missing:
-    // `STALE_NOMINATIONS` of the brief branch, and `CURRENT_TAKEOVER`, `SUPERSEDED_UNSERVED` and `WARM_AFTER_STALL`
-    // of the reread branch.
+    // `WARM_AFTER_STALL` and `STALE_NOMINATIONS` of the brief branch, `CURRENT_TAKEOVER`, `SUPERSEDED_UNSERVED` and
+    // `WARM_AFTER_STALL` of the reread branch, and `RESTART_AFTER_STALL` of the impaired and the shared stall.
     let unstalled = |report: &Report| {
         let mut copy = report.clone();
         copy.volumes.stalled.clear();
@@ -325,10 +325,16 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         hosts::situations(&copy)
     };
     let brief = unstalled(&served);
-    assert!(
-        brief.contains(&(false, hosts::STALE_NOMINATIONS)),
-        "{brief:?}"
-    );
+    for witness in [hosts::WARM_AFTER_STALL, hosts::STALE_NOMINATIONS] {
+        assert!(brief.contains(&(false, witness)), "{witness}: {brief:?}");
+    }
+    for config in [Config::impaired(1), Config::shared_stall(1)] {
+        let restarted = unstalled(&passing(&config));
+        assert!(
+            restarted.contains(&(false, hosts::RESTART_AFTER_STALL)),
+            "{restarted:?}"
+        );
+    }
     let reread = unstalled(&taken);
     for witness in [
         hosts::CURRENT_TAKEOVER,

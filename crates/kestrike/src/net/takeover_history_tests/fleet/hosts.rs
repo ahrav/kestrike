@@ -2920,6 +2920,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         };
         stalled_rows.push(row);
     }
+    // `all` holds over no row: a witness of a stalled shard's recovery asks a stalled row, so a run with no stalled
+    // shard reaches none of them.
+    let stalled = !stalled_rows.is_empty();
     let warm = |row: usize| {
         let recoveries = &report.shards[row].recoveries;
         let swept = |r: &Recovered| {
@@ -3150,7 +3153,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             (blocked(Blocker::VolumeImpaired) >= 1, IMPAIRED),
             (stalled_moves == Some(1), STALLED_TAKEOVER),
             (
-                stalled_rows.iter().all(|&row| succeeded(row)),
+                stalled && stalled_rows.iter().all(|&row| succeeded(row)),
                 RESTART_AFTER_STALL,
             ),
         ],
@@ -3158,7 +3161,10 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
             (blocked(Blocker::VolumeImpaired) >= 1, IMPAIRED),
             (stalled_moves == Some(0), NO_TAKEOVER),
-            (stalled_rows.iter().all(|&row| warm(row)), WARM_AFTER_STALL),
+            (
+                stalled && stalled_rows.iter().all(|&row| warm(row)),
+                WARM_AFTER_STALL,
+            ),
             (
                 // `all` holds over no shard: a run with no stalled shard refused no nomination.
                 !volumes.stalled.is_empty()
@@ -3176,8 +3182,6 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
                 let last = report.shards[row].recoveries.last();
                 succeeded(row) && last.is_some_and(|last| last.after_crash)
             };
-            // `all` holds over no row: a run with no stalled shard reached none of the branch's situations.
-            let stalled = !stalled_rows.is_empty();
             vec![
                 (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
                 (blocked(Blocker::VolumeImpaired) >= 1, IMPAIRED),
@@ -3202,7 +3206,7 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             (stalled_moves == Some(1), STALLED_TAKEOVER),
             (blocked(Blocker::DeviceFailureHold) >= 1, DEVICE_HOLD),
             (
-                stalled_rows.iter().all(|&row| succeeded(row)),
+                stalled && stalled_rows.iter().all(|&row| succeeded(row)),
                 RESTART_AFTER_STALL,
             ),
             (
