@@ -364,12 +364,11 @@ const TOKEN: &str = "LAUNCHER_CASE_TREE";
 /// names and ends with status 0. A sleeper that no case ends runs for a minute.
 const LEAVER: &str = r#"set -m; sleep 60 @REST@ & echo "$!" > "$1""#;
 
-/// What one `waitid` call reads of a child that the calling thread started and that the test process
-/// does not trace. The call neither blocks nor takes the child's status, so a later wait reads what
-/// it would have read without the call.
+/// What one `waitid` call reads of a child that the calling thread started. The call neither blocks
+/// nor takes the child's status, so a later wait reads what it would have read without the call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Leader {
-    /// The child runs.
+    /// The child runs, or stands stopped under a tracer.
     Running,
     /// The child has ended with this `si_code` and `si_status`, and no wait has taken them. Until one
     /// does, the child keeps its number, and so does the group it leads.
@@ -381,15 +380,18 @@ enum Leader {
 
 /// Reads the child `id` as [`Leader`] states. `__WNOTHREAD` holds the read to the children that the
 /// calling thread started, so a number that the kernel has given to a child of another thread reads
-/// [`Leader::Reaped`].
+/// [`Leader::Reaped`]. Only a report of an exit, a kill or a dump reads [`Leader::Unreaped`]: the
+/// report of a stop, which a tracer gets of its child, reads [`Leader::Running`].
 ///
 /// # Panics
 ///
 /// `waitid` fails for another reason than a missing child.
 fn leader(id: u32) -> Leader {
     match report(id, libc::WEXITED | libc::WNOWAIT | libc::__WNOTHREAD) {
-        Ok(None) => Leader::Running,
-        Ok(Some((code, status))) => Leader::Unreaped(code, status),
+        Ok(Some((code @ (libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED), status))) => {
+            Leader::Unreaped(code, status)
+        }
+        Ok(_) => Leader::Running,
         Err(error) if error.raw_os_error() == Some(libc::ECHILD) => Leader::Reaped,
         Err(error) => panic!("the child {id} is read: {error}"),
     }
@@ -667,6 +669,36 @@ fn a_leader_is_read_by_the_thread_that_started_it_alone() {
     assert_eq!(
         (own, other.expect("the other thread reads")),
         (Leader::Running, Leader::Reaped)
+    );
+}
+
+/// A child that the test process traces stops at its exec, and `waitid` reports that stop with the
+/// code `CLD_TRAPPED`. [`leader`] reads such a child as running, and as ended once `SIGKILL` has
+/// ended it.
+#[test]
+fn a_leader_stopped_under_a_tracer_reads_as_running() {
+    let mut command = Command::new("/usr/bin/sleep");
+    command.arg("60").stdin(Stdio::null());
+    // SAFETY: between fork and exec the child calls `try_trace_me` alone, whose calls are
+    // async-signal-safe.
+    unsafe {
+        command.pre_exec(crate::restart::try_trace_me);
+    }
+    let mut child = command.spawn().expect("the traced child starts");
+    let id = child.id();
+    let look = || report(id, libc::WEXITED | libc::WNOWAIT).expect("the child is looked at");
+    let trapped = waited(|| look().is_some_and(|(code, _)| code == libc::CLD_TRAPPED));
+    let stopped = leader(id);
+    child.kill().expect("the traced child is killed");
+    let ended = settled(id);
+    child.wait().expect("the traced child is reaped");
+    assert!(trapped, "the traced child stops at its exec");
+    assert_eq!(
+        (stopped, ended),
+        (
+            Leader::Running,
+            Leader::Unreaped(libc::CLD_KILLED, libc::SIGKILL)
+        )
     );
 }
 
