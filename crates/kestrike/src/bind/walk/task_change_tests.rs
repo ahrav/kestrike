@@ -28,11 +28,13 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CStr, CString};
-use std::io;
+use std::ffi::CStr;
+use std::io::{self, Write};
 use std::sync::Mutex;
+use std::thread;
 
 use super::super::identity::walk_label;
+use super::super::joined_threads::joined;
 use super::super::reading_label_tests::printed;
 use super::{
     Facts, LISTINGS, Listed, Node, Os, Queue, RECORDS, SHARE, Status, TASK_LINKS, Unanswered,
@@ -402,11 +404,11 @@ impl Os for Tasks {
         records: &mut [u8],
         mut visit: impl FnMut(&CStr),
     ) -> io::Result<()> {
-        let names: Vec<String> = {
+        let names: Vec<u32> = {
             let mut state = self.state.lock().unwrap();
             state.read();
             match *table {
-                Opened::Root => state.processes.keys().map(u32::to_string).collect(),
+                Opened::Root => state.processes.keys().copied().collect(),
                 Opened::Task(pid) => {
                     // One `getdents64` call fills `records` with the 32-byte
                     // records of seven-digit names, the first call after
@@ -436,18 +438,23 @@ impl Os for Tasks {
                         *self.resumed.lock().unwrap() += 1;
                         state.read();
                     }
-                    listed.iter().map(u32::to_string).collect()
+                    listed
                 }
                 Opened::Descriptors(..) | Opened::Held(..) => {
                     let (table, _) = state.opened(*table).ok_or_else(gone)?;
-                    (0..state.tables[table].len())
-                        .map(|fd| fd.to_string())
-                        .collect()
+                    (0..state.tables[table].len() as u32).collect()
                 }
             }
         };
+        // A name is the decimal digits of its number, at most ten for a
+        // `u32`, and the NUL behind them, written into one buffer.
+        let mut text = [0u8; 11];
         for name in names {
-            visit(&CString::new(name).unwrap());
+            let mut room = &mut text[..10];
+            write!(room, "{name}").unwrap();
+            let digits = 10 - room.len();
+            text[digits] = 0;
+            visit(CStr::from_bytes_with_nul(&text[..=digits]).unwrap());
         }
         Ok(())
     }
@@ -945,10 +952,12 @@ fn execed_then_started(nodes: u64, exec: u64, start: u64, apart: bool) -> State 
 /// Every walk of [`execed_then_started`] in which both changes applied,
 /// over each pair of reads and each setting of `kcmp` and counted table
 /// sizes: how many there were, and the `(kcmp, counts, exec, start)` of each
-/// that did not report every node the table holds.
+/// that did not report every node the table holds, in the settings' order.
+/// The walks of one setting share nothing with another's, so each setting
+/// behind the first runs on a thread of its own beside the caller's.
 fn execed_then_started_walks(nodes: u64, apart: bool) -> (u32, Vec<(bool, bool, u64, u64)>) {
-    let (mut both, mut missed) = (0, Vec::new());
-    for (kcmp, reports_count) in [(true, false), (true, true), (false, false), (false, true)] {
+    let walks = |(kcmp, reports_count): (bool, bool)| {
+        let (mut both, mut missed) = (0, Vec::new());
         let quiet = execed_then_started(nodes, u64::MAX, u64::MAX, apart);
         let reads = walk(quiet, kcmp, reports_count, false, Some(BEGUN))
             .end
@@ -967,6 +976,20 @@ fn execed_then_started_walks(nodes: u64, apart: bool) -> (u32, Vec<(bool, bool, 
                 }
             }
         }
+        (both, missed)
+    };
+    let [first, later @ ..] = [(true, false), (true, true), (false, false), (false, true)];
+    let mut found = later.map(|_| (0, Vec::new()));
+    let (mut both, mut missed) = thread::scope(|scope| {
+        let mut started = [None, None, None];
+        for ((thread, found), setting) in started.iter_mut().zip(&mut found).zip(later) {
+            *thread = Some(scope.spawn(move || *found = walks(setting)));
+        }
+        joined(&mut started, || walks(first))
+    });
+    for (ran, lost) in found {
+        both += ran;
+        missed.extend(lost);
     }
     (both, missed)
 }
