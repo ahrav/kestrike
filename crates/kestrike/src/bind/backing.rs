@@ -46,7 +46,7 @@ fn table() -> io::Result<String> {
     {
         return table.ok_or_else(|| io::Error::other("the mount table is unreadable"));
     }
-    Host::system().mount_table()
+    Host::system().mount_table_untrimmed()
 }
 
 fn malformed() -> io::Error {
@@ -135,9 +135,9 @@ impl<'d> Seen<'d> {
 /// # Errors
 ///
 /// `backed` propagates errors from `table()`, from `HeldDirectory::open` (except `NotFound`), from [`device`]
-/// and [`root`], and from [`Seen`] for `directory` and for each opened root. `backed` returns `Other` if
-/// `records` fails to parse the table, if two records of the table carry one mount ID, or if `unescaped`
-/// fails to decode a mount point during the scan.
+/// and [`root`], and from [`Seen`] for `directory` and for each opened root. `backed` returns `Other` if the
+/// table is nonempty and lacks a final `\n`, if `records` fails to parse the table, if two records of the
+/// table carry one mount ID, or if `unescaped` fails to decode a mount point during the scan.
 pub(super) fn backed(directory: &HeldDirectory, roots: &[&Path]) -> io::Result<bool> {
     let own = Seen::of(directory)?;
     let mut opened = Vec::with_capacity(roots.len());
@@ -152,6 +152,9 @@ pub(super) fn backed(directory: &HeldDirectory, roots: &[&Path]) -> io::Result<b
         return Ok(false);
     }
     let table = table()?;
+    if !table.is_empty() && !table.ends_with('\n') {
+        return Err(malformed());
+    }
     let table: Option<Vec<Mount<'_>>> = records(&table).collect();
     let table = table.ok_or_else(malformed)?;
     let mut ids: Vec<u64> = table.iter().map(|record| record.id).collect();

@@ -484,6 +484,25 @@ fn both_gates_refuse_a_state_directory_whose_file_system_a_mount_shows_at_or_bel
             Err(malformed),
         ),
         (
+            "a record that does not parse behind a mount below the root that shows the directory",
+            beside(&format!("{}{first} 1 0:1\n", own("0:61", "/kestrike"))),
+            Err(malformed),
+        ),
+        (
+            "a table cut behind the last field of its last record",
+            beside(own("8:1", "/kestrike").trim_end_matches('\n')),
+            Err(malformed),
+        ),
+        (
+            "a device number past 32 bits in the record of a mount below the root",
+            beside(&format!(
+                "{}{}",
+                record_on("0:4294967296", first + 13, "/", &volatile.join("wide")),
+                own("8:1", "/kestrike")
+            )),
+            Err(malformed),
+        ),
+        (
             "mounts at and below the root, in a table with no record of the directory's mount",
             beside(""),
             Err(omitted),
