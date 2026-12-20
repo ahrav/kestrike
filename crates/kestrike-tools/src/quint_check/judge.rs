@@ -656,7 +656,9 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
         trace = Some(read);
     }
     if f.lasso {
-        let trace = trace.map_or_else(|| blocks(log, name, invariant), Ok)?;
+        let Some(trace) = trace.filter(|_| !invariant) else {
+            return Err(Refused::Mismatch(NO_LASSO.into()));
+        };
         facts.insert("lasso", lasso(log, &trace)?);
     }
     Ok(facts)

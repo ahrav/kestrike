@@ -1646,3 +1646,52 @@ fn a_lasso_s_back_edge_follows_the_largest_state_of_a_trace_printed_in_rising_or
         );
     }
 }
+
+#[test]
+fn a_lasso_is_read_for_a_temporal_property_s_violation_alone() {
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let log = text(get(row, "log"));
+    let session = recorded_session();
+    let declared = |invariant: bool, expected: Expected| {
+        let property = Some("held".to_owned());
+        Case::try_from(CaseFields {
+            invariant: property.clone().filter(|_| invariant),
+            temporal: property.filter(|_| !invariant),
+            expected,
+            lasso: true,
+            ..CaseFields::new("stray")
+        })
+        .unwrap()
+    };
+    let judged = |case: &Case, log: &str, status: u64| {
+        let status = Value::Integer(Integer::from(status));
+        let found = verdict(case, log, &status, Ok(false), Ok(None), None, &session);
+        found.map(|facts| facts.get("lasso").cloned())
+    };
+    let looped = [2u64, 3].map(|state| Value::Integer(Integer::from(state)));
+    let temporal = declared(false, Expected::Violation);
+    assert_eq!(
+        judged(&temporal, log, 1),
+        Ok(Some(Value::Array(looped.into())))
+    );
+    let none = Err(Refused::Mismatch(NO_LASSO.into()));
+    let invariant = declared(true, Expected::Violation);
+    assert_eq!(
+        judged(&invariant, &log.replace(TEMPORAL, INVARIANT), 1),
+        none
+    );
+    let (trace, _) = log.split_once(TEMPORAL).unwrap();
+    assert!(trace.ends_with(BACK_EDGE));
+    let rows = rule_rows(&ROWS, "a_lasso_is_one_loop");
+    let passing = rows.iter().find(|row| named(row, "state::lasso-on-a-pass"));
+    let passing = passing.expect("the recorded passing case that declares a lasso");
+    let passed = format!("{trace}{}", text(get(passing, "log")));
+    for invariant in [true, false] {
+        let case = declared(invariant, Expected::Ok);
+        assert_eq!(judged(&case, &passed, 0), none, "{invariant}");
+    }
+    assert_eq!(
+        rejudged(passing, &passed),
+        Err(Refused::Mismatch(NO_LASSO.into()))
+    );
+}
