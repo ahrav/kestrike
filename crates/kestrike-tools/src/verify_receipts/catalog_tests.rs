@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Component, Path};
 
-use super::catalog::{Catalog, workflow_jobs};
+use super::catalog::{Catalog, checker_files, workflow_jobs};
 use super::quint_cases_tests::{case, listing};
 use crate::json::{self, Integer, Text, Value};
 use crate::paths::tests::Scratch;
@@ -743,4 +743,44 @@ fn a_records_object_yields_a_malformed_record_for_each_key() {
         .map(|(_, record, _)| record.as_str())
         .collect();
     assert_eq!(malformed, ["0", "1"]);
+}
+
+/// The files that the judgment opens by their paths in the checkout for a checker job, worked
+/// by hand from the readers: a record's job is held to its checker's declaration, the Kani
+/// judge expands its declaration against the Verus lane's declaration and trust inventory, and
+/// a credited job is asked for its profiles where it is one of the three profiled jobs. So a
+/// catalog with a record of the Quint lane and one of the Kani lane, under a workflow that
+/// credits the jobs `tlc`, `rc11` and `workspace`, names five files in the checkers' order: no
+/// file for `rc11`, which has no profiles and no record, and none for a lane with no checker.
+/// A list of the Quint declaration alone, one without the Kani judge's two further files and
+/// one with a declaration for every credited job each differ from it.
+#[test]
+fn the_judgment_s_checker_files_are_those_of_the_recorded_jobs_and_of_the_credited_profiled_jobs() {
+    let catalog = r#"{"records": [{"id": "a", "job": "quint"}, {"id": "b", "job": "workspace"},
+        {"id": "c", "job": "kani"}, {"id": "d", "job": "quint"}, "no record", {"job": 7}]}"#;
+    let credited = |job: &str| {
+        format!(
+            "  {job}:\n    steps:\n      - if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job {job}\n"
+        )
+    };
+    let workflow = format!(
+        "jobs:\n{}{}{}  genmc:\n    steps:\n      - run: true\n",
+        credited("tlc"),
+        credited("rc11"),
+        credited("workspace")
+    );
+    let jobs = workflow_jobs(&workflow).unwrap();
+    let files = checker_files(&json::parse(catalog).unwrap(), &jobs).unwrap();
+    assert_eq!(
+        files,
+        [
+            "verification/kani/expected.json",
+            "verification/verus/expected.json",
+            "verification/verus/inventory.json",
+            "verification/tlc/expected.json",
+            "verification/quint/expected.json",
+        ]
+    );
+    let none = checker_files(&json::parse(r#"{"records": []}"#).unwrap(), &[]).unwrap();
+    assert!(none.is_empty(), "{none:?}");
 }

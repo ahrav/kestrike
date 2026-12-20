@@ -23,7 +23,7 @@ use crate::genmc::refusal::Error as JudgeError;
 use crate::json::{Object, Text, Value};
 use crate::judge_quint::{CI_RUN, HOST_RUN};
 use crate::text::text;
-use crate::{genmc, judge_tlc, python};
+use crate::{genmc, judge_tlc, kani, python};
 
 /// The tag comparison lanes, one for each architecture. Both share one declaration and one judge.
 pub const TAG_COMPARE: [&str; 2] = ["tag-compare-x86-64", "tag-compare-aarch64"];
@@ -83,6 +83,17 @@ impl Checker {
 
     pub fn profiled(&self) -> bool {
         PROFILED.contains(&self.job)
+    }
+
+    /// `admission_files` names the files that the catalog's judgment reads by their paths in
+    /// the checkout where it reads this checker's declaration: the declaration, and for the
+    /// Kani lane, whose judge expands its declaration against the Verus lane's, that lane's
+    /// declaration and its trust inventory as well.
+    pub(super) fn admission_files(&self) -> Vec<&'static str> {
+        match self.job {
+            "kani" => vec![self.declaration, kani::VERUS, kani::INVENTORY],
+            _ => vec![self.declaration],
+        }
     }
 }
 

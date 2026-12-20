@@ -1030,7 +1030,11 @@ pub(super) struct Case {
     /// with that path under another variable's name. Under `formless-env` the stand-in Cargo
     /// gives an `env` that is no table. Five change
     /// the judged commit, by [`built`]: `untracked-catalog`, `untracked-pins`, `linked-lane`,
-    /// `linked-lock` and `linked-pins`; `submodule` adds a submodule's entry to it. Under
+    /// `linked-lock` and `linked-pins`; `submodule` adds a submodule's entry to it. Under a
+    /// value that opens with `modelled-`, a row of another lane than the Quint lane holds the
+    /// checkout of [`modelled`], whose catalog names records of that lane: `modelled-catalog`
+    /// as it stands, and `modelled-untracked-pins` and `modelled-linked-pins` with the change
+    /// of the judged commit that the rest of the value names. Under
     /// `group-mask` the tool runs behind a file mode creation mask of 002, by [`masked`]. Under
     /// `caller-homes` the caller's home directory holds the caller's installs of the
     /// toolchain manager and of Cargo. Under `metadata-edit` the stand-in Cargo changes the
@@ -1181,7 +1185,8 @@ fn modelled(top: &Path) {
 /// `built` writes the case's checkout under `top` over the recorded `checkout` and commits it,
 /// in a repository whose Git directory is `git`: the recorded checkout with the ledger, the
 /// statement file, the project files, the recorded evidence `files` for the stand-in lane and
-/// that stand-in behind the lane script's declarations, and for a row of [`MODELLED`] what
+/// that stand-in behind the lane script's declarations, and for a row of [`MODELLED`], and
+/// under a stand-in value that opens with `modelled-`, what
 /// [`modelled`] adds. Behind the commit it writes a statement
 /// file that no commit holds. It returns the commit. Each path it plants is written through
 /// [`plant`] or [`planted`] and read through [`beneath`], so a link that a recorded checkout
@@ -1232,9 +1237,13 @@ fn built(
     if let Some(shared) = row_selection::shared(case.standin) {
         row_selection::workspace(top, shared);
     }
-    if MODELLED.contains(&case.row) {
+    // Under a value that opens with `modelled-`, a row of another lane holds the checkout of
+    // a row of the Quint lane, and the rest of the value changes the judged commit.
+    let standin = case.standin.strip_prefix("modelled-");
+    let (models, standin) = (standin.is_some(), standin.unwrap_or(case.standin));
+    if models || MODELLED.contains(&case.row) {
         modelled(top);
-    } else if case.standin == "untracked-pins" {
+    } else if standin == "untracked-pins" {
         // A row of another lane holds a file of the Quint lane's declaration's name, which its
         // lane's judge does not read.
         write(EXPECTED, "{}\n");
@@ -1293,12 +1302,12 @@ fn built(
     // the commit and the checkout. Three more leave the judged commit with a declared input
     // as a link to the file's text: the lane's script, the lock file and the Quint lane's
     // declaration.
-    for (standin, path) in [
+    for (value, path) in [
         ("untracked-catalog", CATALOG),
         ("untracked-census", CENSUS),
         ("untracked-pins", EXPECTED),
     ] {
-        if case.standin == standin {
+        if standin == value {
             run(&["rm", "-q", "--cached", path]);
             run(&["commit", "-q", "-m", "a commit without a file it reads"]);
         }
@@ -1315,12 +1324,12 @@ fn built(
         run(&["update-index", "--add", "--cacheinfo", &entry]);
         run(&["commit", "-q", "-m", "a commit with a submodule's entry"]);
     }
-    for (standin, path, aside) in [
+    for (value, path, aside) in [
         ("linked-lane", script, "scripts/lane.sh"),
         ("linked-lock", "Cargo.lock", "Cargo.lock.aside"),
         ("linked-pins", EXPECTED, "verification/quint/expected.aside"),
     ] {
-        if case.standin == standin {
+        if standin == value {
             let (named, moved) = (beneath(top, path, true), beneath(top, aside, true));
             let target = moved.file_name().expect("the moved file's name").to_owned();
             fs::rename(&named, moved).expect("the file is moved");
@@ -2437,8 +2446,19 @@ const CASES: &[Case] = &[
         standin: "leaving-link",
         said: "the judged commit lists a link to a path that leaves the tree, scripts/part.sh to ../../work/part.sh", ..REFUSED },
     Case { name: "a row of the workspace lane at a commit that lacks the Quint lane's declaration, with a copy in the checkout",
-        shows: "one interface a lane: the workspace arm declares no file beside the command's six, so its row is held to no file of the Quint lane; a file of that declaration's name that the checkout holds and the judged commit lacks changes nothing of the row's judgment; exit 0",
+        shows: "one interface a lane: the workspace arm declares no file beside the command's six, the manifest at the commit's top and the census's declaration, and the fixture's catalog names no record of the Quint lane, so the row is held to no file of that lane; over such a catalog a file of that declaration's name that the checkout holds and the judged commit lacks changes nothing of the row's judgment; exit 0",
         standin: "untracked-pins", said: CREDITED, ..GOOD },
+    Case { name: "a row of the workspace lane at a commit whose catalog names records of the Quint lane",
+        shows: "the control of the two rows below: the admission of a catalog that names a record of the Quint lane reads that lane's declaration for a row of every lane, and with the declaration a regular file of the judged commit the workspace row is credited; exit 0",
+        standin: "modelled-catalog", said: CREDITED, ..GOOD },
+    Case { name: "a row of the workspace lane over such a catalog, at a commit that lacks the Quint lane's declaration, with a copy in the checkout",
+        shows: "one full commit: an admission that passes on a file no commit holds: the catalog's judgment reads the declaration of each checker job that a record names by the file's path in the checkout, for a row of every lane, so the copy that the checkout holds and the judged commit lacks would supply the Quint records' cases to the admission of a workspace row; exit 2 ahead of the admission, and no receipt",
+        standin: "modelled-untracked-pins",
+        said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
+    Case { name: "a row of the workspace lane over such a catalog, at a commit that holds the Quint lane's declaration as a link",
+        shows: "one full commit: a link at the declaration's path compares equal by its text, and the admission's read of the path would follow it; the declaration of a checker job that a record names is a regular file of the judged commit for a row of every lane; exit 2 ahead of the admission, and no receipt",
+        standin: "modelled-linked-pins",
+        said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
     Case { name: "an exact test that another target of the lane's run alone passes",
         shows: "no credit without a judgment: exit 0 on a test that the run did not pass in the judge's own target: the library alone reports an ok outcome for the name, the row selects it in the integration test, and the lane's run credits otherwise; exit 1",
         committed: SECOND_TARGET, evidence: SECOND_RAN, judged: true, row: OF_OTHER, exit: 1,

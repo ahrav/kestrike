@@ -243,12 +243,17 @@ block device.
   tracked change, and the ledger, the project file and the row's two files
   are read as that commit holds them. The judged commit holds the root
   manifest, the lock file, the census's declaration and the lane's declared
-  inputs as regular files. The admission runs on the checkout and reads the
+  inputs as regular files, and for a row of every lane each file that the
+  admission reads for a checker job that a record of its catalog names or
+  that its workflow credits by profiles: the job's declaration under
+  `verification/`, and for `kani` the Verus lane's declaration and trust
+  inventory as well. The admission runs on the checkout and reads the
   sources of each package there, so a checkout that holds an entry Git does
   not track, an ignored one among them, under `crates/<name>/src`, or at
   that directory's name, at the package's or at `crates`, is exit 2: commit
   the entry or take it out of the checkout. An untracked entry elsewhere
-  refuses nothing. A judged commit that lists a link whose target is
+  refuses nothing, but for a file at one of those checker jobs' paths. A
+  judged commit that lists a link whose target is
   absolute, passes above the top or names no regular file or directory of
   that commit is exit 2 as well: a copy holds a link by its text and not by
   what it leads to. An exact test is held to an `ok`

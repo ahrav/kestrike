@@ -33,7 +33,9 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     with the receipt the lane's receipt step saved there; with no EVIDENCE it runs the lane's\n\
     own recipe in a clean scratch copy of HEAD, under the toolchains and the versions of the\n\
     native install that HEAD's workflow states. HEAD holds the root manifest, the lock file,\n\
-    the census's declaration and the lane's declared inputs as regular files. The admission\n\
+    the census's declaration and the lane's declared inputs as regular files, and for a row\n\
+    of every lane each file that the admission reads for a checker job that a record of its\n\
+    catalog names or that its workflow credits by profiles. The admission\n\
     reads a package's sources in the checkout, so an entry that Git does not track, an\n\
     ignored one among them, under crates/NAME/src, or at that path's own name or a name above\n\
     it, is exit 2. So is a link of HEAD whose target is absolute, passes above the top or\n\

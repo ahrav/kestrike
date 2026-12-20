@@ -19,8 +19,9 @@
 //! Git does not track, and the ledger, the project file and the row's two files are read as that commit
 //! holds them; each declared input that the run reads by its path in the checkout, the
 //! command's six and each file the lane's arm names beside them by [`Arm::declared`], is a
-//! regular file of that commit, and so are the manifest at its top and the census's
-//! declaration; the one write of a run is the receipt at the place `--receipt`
+//! regular file of that commit, and so are the manifest at its top, the census's
+//! declaration and each file of a checker job that the admission reads there, whatever lane
+//! the row is of; the one write of a run is the receipt at the place `--receipt`
 //! names, and a run
 //! that took one such place and ends at exit 2 leaves no file there, nor does a run that a
 //! signal ends as incomplete where its closing comparison of the checkout did not pass. A place that the run
@@ -407,9 +408,8 @@ fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
 /// output among them, is none that the listed readers open. What still passes is a file
 /// outside those directories that the judged commit's own text leads a reader to: a source
 /// that the census names by a path outside a package's [`SOURCES`], a module that a tracked
-/// source places elsewhere by a `path` attribute, an entry named `.git`, which no listing of
-/// Git names, and a declaration of another reader of the admission than the census (a
-/// checker's expected file) that the commit lacks and the checkout holds. A file that
+/// source places elsewhere by a `path` attribute, and an entry named `.git`, which no
+/// listing of Git names. A file that
 /// enters and leaves between two calls is not seen either.
 ///
 /// # Errors
@@ -931,7 +931,8 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// words, the one commit, the row of the named ledger, the digests of the row's two files, the
 /// files that the judged commit holds as regular files and the entries among a package's
 /// sources that Git does not track, the
-/// run's one temporary directory, by [`temporary`], the catalog's admission, the project file, the arm's plan, which reads the target of exact
+/// run's one temporary directory, by [`temporary`], the files of the checker jobs that the
+/// admission reads, the catalog's admission, the project file, the arm's plan, which reads the target of exact
 /// tests of the judged commit and under `--mutant` refuses a mutant run ahead of
 /// any run, the live judgment, the mutant, and the receipt. The place comes first, so a run
 /// that ends at a later step, the refusal of its words by [`asked`] among them, leaves no file
@@ -977,7 +978,10 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// and the lane's script), the lock file, the root manifest, the census's declaration or a
 /// file that the arm declares beside them, as the
 /// Quint lane's declaration of pins and blocked cases, that
-/// the commit lacks as a regular file; an entry among the sources of a package that Git does
+/// the commit lacks as a regular file; a file that the admission reads by its path in the
+/// checkout for a checker job that a record of the catalog names or that the workflow
+/// credits by profiles, by [`Checkout::checker_files`], that the commit lacks as a regular
+/// file, for a row of every lane; an entry among the sources of a package that Git does
 /// not track, by [`unnamed`], ahead of the admission and again at the run's end; a link of the
 /// judged commit whose target leads or can lead outside that commit, by [`tethered`] for a run
 /// on a stored lane run and at the copy's making for every other; a temporary directory that the
@@ -1117,6 +1121,14 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     environ::set(&mut rooted, "TMPDIR", root.clone().into_os_string());
     let environ = &rooted;
     let checkout = Checkout::read(top)?;
+    // The admission's judgment of the catalog reads a checker's declaration by its path in
+    // the checkout for each checker job that a record names or the workflow credits by
+    // profiles, whatever lane the row is of. Each such file is held to the judged commit as
+    // the declared inputs are, ahead of the admission: a copy that the checkout holds and no
+    // commit names, or a link there, supplies the tests or the profiles of no admission.
+    for declared in checkout.checker_files()? {
+        filed(declared)?;
+    }
     if let Some(refused) = admission_refusals(&checkout, &root)?.first() {
         let (code, reason) = (refused.code, said(&refused.reason));
         return Err(refusal(format!(

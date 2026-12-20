@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::checker::{Checker, PROFILED, TAG_COMPARE, checker_declaration};
+use super::checker::{CHECKERS, Checker, PROFILED, TAG_COMPARE, checker_declaration};
 use super::fault::Fault;
 use super::quint_cases::Runner;
 use super::records::{keyed, malformed, records_of};
@@ -186,6 +186,49 @@ fn text_of(value: Option<&Value>) -> Option<&Text> {
         Some(Value::String(text)) => Some(text),
         _ => None,
     }
+}
+
+/// `checker_files` names each file that the judgment of `catalog` under the workflow's `jobs`
+/// reads by its path in the checkout for a checker job, each once and in the order of
+/// [`CHECKERS`]: the files of [`Checker::admission_files`] for a job that a record of the
+/// catalog names, whose tests and modules the judgment holds to the job's declaration, and for
+/// a profiled job that the workflow credits, whose profiles the judgment holds to the records.
+/// A record that the judgment passes over, a malformed one among them, names its job here as
+/// well, so the list holds each such file the judgment opens and may hold one it does not.
+///
+/// # Errors
+///
+/// `checker_files` returns the fault of [`records_of`].
+pub(super) fn checker_files(
+    catalog: &Value,
+    jobs: &[(Text, WorkflowJob)],
+) -> Result<Vec<&'static str>, Fault> {
+    let records = records_of(catalog)?;
+    let recorded = |job: &str| {
+        records.iter().any(|record| match record {
+            Value::Object(fields) => {
+                text_of(fields.get("job")).is_some_and(|named| named.to_str() == Some(job))
+            }
+            _ => false,
+        })
+    };
+    let credited = |job: &str| {
+        let named =
+            |(name, workflow): &(Text, WorkflowJob)| workflow.credit && name.to_str() == Some(job);
+        jobs.iter().any(named)
+    };
+    let mut files = Vec::new();
+    for checker in &CHECKERS {
+        let job = checker.job();
+        if recorded(job) || checker.profiled() && credited(job) {
+            for file in checker.admission_files() {
+                if !files.contains(&file) {
+                    files.push(file);
+                }
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// `Catalog` judges records for one command. It reads each checker declaration and each runner's
