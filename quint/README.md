@@ -166,26 +166,36 @@ A reach case holds the states of its witness's shortest trace, the initial
 state among them, as a floor: the judge refuses a violation's trace of fewer
 states and passes a longer one. `LEAST` of
 `crates/kestrike-tools/src/quint_check/session_cases.rs` holds the 29 counts,
-from 2 states for `witnessReboot` and `witnessRekey` to 12, and the family
-lists no case where a witness of the model has no count there or a count
-names no witness of the model. Each count is the trace of TLC's first
-violation in a search with one worker, which is breadth-first and takes
-states in the order of their distance from the initial state:
+from 2 states for `witnessReboot` and `witnessRekey` to 12. A witness
+declaration is a line `  val witness<word> =` of the model, the one spelling
+the runner reads, and the family lists no case where a declared witness has
+no count there, a count names no declared witness or a witness is declared
+twice. Each count is the trace of TLC's first violation in a search with one
+worker, which is breadth-first and takes states in the order of their
+distance from the initial state. TLC keeps the states it has seen by
+fingerprint, so a count is a shortest trace up to a fingerprint collision of
+its run:
 
 ```sh
 bash scripts/tool.sh quint-check --quint BIN --workers 1 --case reach-<witness> --output DIR
 ```
 
-`DIR/results.json` holds the count as the case's `trace`. The lane searches
-with the registry's eight workers, whose first violation need not be a
-shortest one, so a case holds its count as a floor and no exact length. After
-a model edit that shortens a witness's trace, the judge refuses that
-witness's reach case until its count is derived again. The judge counts the
-states of a trace and does not read them: a log of enough ordered states that
-reaches no step of the witness passes it, and a log of two states passes the
-cases of `witnessReboot` and `witnessRekey`. A reach case's credit therefore
-rests on the log being the checker's own for the case's inputs, which the
-judge holds by their digests.
+`DIR/results.json` holds the count as the case's `trace` where the run
+passes. A witness new to the model first takes the count 2 in `LEAST`, the
+least the table admits, and a run that the judge refuses under a count that
+stands too high states its own in the refusal, as `holds K states`.
+`crates/kestrike-tools/src/quint_check/session_least_recorded.json` records
+the counts with the model's blob and the constants of their runs, and a case
+of the tools crate fails where either differs from the checkout's: an edit of
+the model or of the family's constants owes the 29 runs again in the same
+change. The lane searches with the registry's eight workers, whose first
+violation need not be a shortest one, so a case holds its count as a floor
+and no exact length, and a lane run passes on any trace of that count or
+more. The judge counts the states of a trace and does not read them: a log of
+enough ordered states that reaches no step of the witness passes it, and a
+log of two states passes the cases of `witnessReboot` and `witnessRekey`. A
+reach case's credit therefore rests on the log being the checker's own for
+the case's inputs, which the judge holds by their digests.
 
 The runner stops a case at 1100 seconds. `safety` alone declares its own
 deadline, 5400 seconds: its search generates 193,695,322 states, 25,309,954
