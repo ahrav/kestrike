@@ -4,7 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use super::super::super::disk_tests::{Call, SCRIPT, Scripted, calls, facts};
+use super::super::super::disk_tests::{Call, SCRIPT, Script, Scripted, calls, facts};
 use super::super::super::limits::NamespaceFacts;
 use super::{
     Arm, CLASSES, Held, PAGE_BOUND_US, PART_ROWS_MAX, PLAN, Pages, Plan, Request, Rig, Settled,
@@ -1621,7 +1621,7 @@ fn a_row_the_queue_cannot_take_waits_with_its_intended_send_and_ends_at_its_last
     let base = SCRIPT.with_borrow(|script| (script.submits.len(), script.origins.len()));
     let seen = RefCell::new(Vec::new());
     let rows = [row(0, 9, 2); 5];
-    let span = rig.open(0, &rows, &witnessed(&seen));
+    let span = rig.open(0, &rows, &witnessed(&seen)).unwrap();
     let mut out = Vec::new();
     part(
         &mut out,
@@ -1690,7 +1690,7 @@ fn a_failed_command_makes_its_row_an_error_row_and_a_failed_prefill_write_ends_t
     let failed = [1, 0, 0, 0, 0, 1, 1, 1].map(|failed| failed * internal_error);
     SCRIPT.with_borrow_mut(|script| script.status.extend(failed));
     let rows = [row(0, 0, 2); 4];
-    let span = rig.open(4, &rows, &stepped());
+    let span = rig.open(4, &rows, &stepped()).unwrap();
     let mut out = Vec::new();
     part(
         &mut out,
@@ -1738,7 +1738,7 @@ fn an_open_section_the_rows_storage_cannot_hold_ends_the_case_before_its_begin()
     let (arena, mut disk) = scripted("unheld", 256 << 10);
     let mut rig = rigged(&mut disk, &arena, 2);
     let clock = || -> u64 { panic!("the clock is read ahead of the refusal") };
-    rig.open(4, &[row(0, 0, 0); 3], &clock);
+    rig.open(4, &[row(0, 0, 0); 3], &clock).unwrap();
 }
 
 /// ROWS: a rate part that fills the rows' storage starts no further object, picks the completions of the objects
@@ -1752,7 +1752,9 @@ fn a_rate_part_that_fills_the_rows_storage_stops_and_returns_at_its_last_complet
     let base = submitted().len();
     let storage = (rig.rows.as_ptr(), rig.rows.capacity());
     let section = [row(0, 3, 0)];
-    let serial = rig.closed(&section, false, 1, 1_000_000, &stepped());
+    let serial = rig
+        .closed(&section, false, 1, 1_000_000, &stepped())
+        .unwrap();
     assert_eq!(
         serial,
         (0, 26_000),
@@ -1773,7 +1775,9 @@ fn a_rate_part_that_fills_the_rows_storage_stops_and_returns_at_its_last_complet
             .finished
             .extend([usize::MAX, usize::MAX, usize::MAX, 0])
     });
-    let paired = rig.closed(&section, false, 2, 1_000_000, &stepped());
+    let paired = rig
+        .closed(&section, false, 2, 1_000_000, &stepped())
+        .unwrap();
     assert_eq!(paired, (0, 19_000));
     assert!(rig.full() && rig.live == 0);
     let last: Vec<_> = rig.rows[6..]
@@ -1984,7 +1988,8 @@ fn a_rate_part_keeps_its_depth_in_flight_behind_every_completion() {
             script.finished.clear();
             script.finished.extend(std::iter::repeat_n(1, 64));
         });
-        rig.closed(&section, write, depth, 40_000, &stepped());
+        rig.closed(&section, write, depth, 40_000, &stepped())
+            .unwrap();
         let spans: Vec<(u64, u64)> = rig
             .rows
             .iter()
@@ -2046,7 +2051,10 @@ fn a_completion_ends_the_row_its_token_names_in_any_order() {
     let (arena, mut disk) = scripted("reordered", 128 << 10);
     let mut rig = rigged(&mut disk, &arena, 8);
     let clock = stepped();
-    assert!(rig.start(row(0, 0, 2), false, &clock) && rig.start(row(0, 3, 0), false, &clock));
+    assert!(
+        rig.start(row(0, 0, 2), false, &clock).unwrap()
+            && rig.start(row(0, 3, 0), false, &clock).unwrap()
+    );
     SCRIPT.with_borrow_mut(|script| {
         // The scripted queue holds the three commands in the order of their submits; the last moves to its front.
         assert_eq!(script.queued.len(), 3);
@@ -2661,7 +2669,7 @@ fn a_range_that_ends_behind_the_span_is_refused_ahead_of_its_first_command() {
         )
     );
     let clock = stepped();
-    rig.submit(true, 0, span - 4096, 4096, &clock);
+    rig.submit(true, 0, span - 4096, 4096, &clock).unwrap();
     assert_eq!(submitted(), [(true, (span - 4096) / 512, 8)]);
     assert_eq!((rig.rows.len(), rig.live, rig.free.len()), (1, 1, 7));
     while rig.live > 0 {
@@ -2708,7 +2716,7 @@ fn a_range_outside_the_rig_s_form_is_refused_ahead_of_its_first_command() {
     // A range in the form is taken: eight commands of one block each, on the eight free entries, of the last
     // class a row names.
     let clock = stepped();
-    rig.submit(false, 255, 0, 8 * 4096, &clock);
+    rig.submit(false, 255, 0, 8 * 4096, &clock).unwrap();
     assert_eq!(
         (
             rig.rows[0].left,
@@ -2739,7 +2747,7 @@ fn a_row_of_255_commands_ends_at_its_last_completion() {
     );
     SCRIPT.with_borrow_mut(|script| script.finished.extend(std::iter::repeat_n(1, 255)));
     let clock = stepped();
-    rig.submit(false, 0, 0, 255 * 4096, &clock);
+    rig.submit(false, 0, 0, 255 * 4096, &clock).unwrap();
     assert_eq!((rig.rows[0].left, rig.live, rig.free.len()), (255, 1, 9));
     for done in 1..=255usize {
         rig.poll(clock(), &clock);
@@ -2765,8 +2773,8 @@ fn a_part_that_begins_with_a_command_outstanding_ends_the_case() {
     let (arena, mut disk) = scripted("begun", 256 << 10);
     let mut rig = rigged(&mut disk, &arena, 8);
     let clock = stepped();
-    assert!(rig.start(row(0, 0, 0), false, &clock));
-    rig.open(4, &[], &clock);
+    assert!(rig.start(row(0, 0, 0), false, &clock).unwrap());
+    rig.open(4, &[], &clock).unwrap();
 }
 
 /// A refusal of the driver behind an accepted command of the same row ends the case there: the submit does not
@@ -2778,7 +2786,34 @@ fn a_refused_command_behind_an_accepted_one_of_its_row_ends_the_case() {
     let (arena, mut disk) = scripted("refused", 128 << 10);
     let mut rig = rigged(&mut disk, &arena, 8);
     SCRIPT.with_borrow_mut(|script| script.submit_rc.extend([0, -libc::ENOMEM]));
-    rig.start(row(0, 0, 2), false, &stepped());
+    rig.start(row(0, 0, 2), false, &stepped()).unwrap();
+}
+
+/// GONE: a refusal for a lost device ends the case as any other where a command is outstanding, and the rig
+/// judges that by its queue entries. The driver takes the first command of the large object's read and
+/// refuses the second as for a removed queue: the row is counted only behind its submits, so no row is
+/// outstanding by the count while the first command's entry is held.
+#[test]
+#[should_panic(expected = "the driver refused a command it had a free entry for")]
+fn a_command_refused_for_a_lost_device_behind_an_accepted_one_of_its_row_ends_the_case() {
+    let (arena, mut disk) = scripted("gone-split", 128 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.extend([0, -libc::ENXIO]));
+    rig.start(row(0, 0, 2), false, &stepped()).unwrap();
+}
+
+/// GONE: the held read is a command outstanding, though it counts for no row. With the read in flight the
+/// driver refuses a row's one command as for a removed queue, and the case ends there.
+#[test]
+#[should_panic(expected = "the driver refused a command it had a free entry for")]
+fn a_command_refused_for_a_lost_device_beside_the_held_read_ends_the_case() {
+    let (arena, mut disk) = scripted("gone-held", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    rig.held = Some(Held::default());
+    rig.hold().unwrap();
+    assert_eq!(rig.live, 0, "the held read is no row's command");
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+    rig.start(row(0, 0, 0), false, &stepped()).unwrap();
 }
 
 /// An open row's offset is `floor(index * 1,000,000 / rate)`, the row's place multiplied before the division:
@@ -3084,7 +3119,7 @@ fn a_part_ends_the_case_when_a_minute_passes_with_a_command_outstanding() {
     let (arena, mut disk) = scripted("patience", 256 << 10);
     let mut rig = rigged(&mut disk, &arena, 8);
     SCRIPT.with_borrow_mut(|script| script.finished.extend(std::iter::repeat_n(0, 61_000)));
-    rig.open(4, &[row(0, 0, 0)], &stepped());
+    rig.open(4, &[row(0, 0, 0)], &stepped()).unwrap();
 }
 
 /// SPAN: the minute of patience runs from the last completion. Two reads start together; the first completes
@@ -3099,7 +3134,8 @@ fn the_minute_of_patience_runs_from_the_last_completion() {
         script.finished.push_back(1);
         script.finished.extend(std::iter::repeat_n(0, 59_900));
     });
-    rig.open(4, &[row(0, 0, 0), row(0, 3, 0)], &stepped());
+    rig.open(4, &[row(0, 0, 0), row(0, 3, 0)], &stepped())
+        .unwrap();
     let rows: Vec<_> = rig
         .rows
         .iter()
@@ -3125,7 +3161,7 @@ fn a_row_longer_than_its_stamp_holds_ends_the_case() {
         read @ 0..=2 => read * 1000,
         _ => 2000 + (1 << 32),
     };
-    rig.open(4, &[row(0, 0, 0)], &clock);
+    rig.open(4, &[row(0, 0, 0)], &clock).unwrap();
 }
 
 /// SPAN: the refusal of a row longer than its stamp holds does not rest on the minute of patience. A rate part
@@ -3160,7 +3196,8 @@ fn a_row_longer_than_its_stamp_holds_ends_the_case_while_other_rows_complete() {
         read * STEP_US
     };
     // The part's 5,000 seconds end behind the first read's completion.
-    rig.closed(&[row(0, 0, 0)], false, 2, 5_000_000_000, &clock);
+    rig.closed(&[row(0, 0, 0)], false, 2, 5_000_000_000, &clock)
+        .unwrap();
 }
 
 /// The samples path is refused where it is relative, and where its directory or a directory above a private one
@@ -3387,7 +3424,7 @@ fn the_case_s_file_names_no_type_of_the_cache() {
 use super::{AbortOnUnwind, CONFIG, TestPlatform, bound, start_with, stop, teardown};
 use crate::bind::private_state_dir;
 use crate::storage::seeded::SplitMix64;
-use crate::storage::{Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, NodeMask, PoolKind, PoolSpec, SpdkConfig, StatisticsError, StatisticsFailure, StatisticsHandle, completion_is_durable};
+use crate::storage::{Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, NodeMask, PoolKind, PoolSpec, RefusalReason, SpdkConfig, StatisticsError, StatisticsFailure, StatisticsHandle, SubmitRefusal, completion_is_durable};
 ";
     assert_eq!(outer_uses(text), outer_uses(named));
     // An item of the file's top level opens its line; an indented `use` is read as code.
@@ -3536,7 +3573,7 @@ fn a_held_read_is_submitted_ahead_of_the_part_and_again_on_the_turn_that_picked_
     SCRIPT.with_borrow_mut(|script| script.finished.extend([0, 1, 0]));
     let base = SCRIPT.with_borrow(|script| (script.submits.len(), script.origins.len()));
     let seen = RefCell::new(Vec::new());
-    let span = rig.open(4, &[row(3000, 3, 0)], &witnessed(&seen));
+    let span = rig.open(4, &[row(3000, 3, 0)], &witnessed(&seen)).unwrap();
     assert_eq!(span, (1000, 9000));
     // What stood at each read of the clock: the commands submitted and the completions run since the part's
     // first read.
@@ -3584,7 +3621,7 @@ fn a_held_read_that_fails_is_counted_apart_and_fails_no_row() {
     rig.held = Some(Held::default());
     SCRIPT.with_borrow_mut(|script| script.status.push_back(0x0006u16 << 1));
     let base = submitted().len();
-    rig.open(4, &[row(5000, 3, 0)], &stepped());
+    rig.open(4, &[row(5000, 3, 0)], &stepped()).unwrap();
     let row = (false, 1_454_648, 17);
     assert_eq!(submitted()[base..], [HELD, HELD, HELD, row, HELD]);
     assert_eq!(rig.rows[..], [stamp(7000, 1000, 0, false, false)]);
@@ -3608,7 +3645,7 @@ fn the_minute_of_a_held_read_runs_from_its_submit() {
     rig.held = Some(Held::default());
     SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
     let late = stepped();
-    let span = rig.open(4, &[], &|| 61_000_000 + late());
+    let span = rig.open(4, &[], &|| 61_000_000 + late()).unwrap();
     assert_eq!(span, (61_001_000, 61_002_000));
     let counted = Held {
         flying: false,
@@ -3628,7 +3665,7 @@ fn a_held_read_that_does_not_complete_ends_the_case_behind_a_minute() {
     let mut rig = rigged(&mut disk, &arena, 8);
     rig.held = Some(Held::default());
     SCRIPT.with_borrow_mut(|script| script.finished.extend(std::iter::repeat_n(0, 61_000)));
-    rig.open(4, &[], &stepped());
+    rig.open(4, &[], &stepped()).unwrap();
 }
 
 /// HELD and SPAN: a held read that completes turn after turn does not cover a row's command that does not.
@@ -3660,7 +3697,7 @@ fn a_row_that_does_not_complete_ends_the_case_while_the_held_read_completes() {
         );
         read * 1_000_000
     };
-    rig.open(4, &[row(0, 3, 0)], &clock);
+    rig.open(4, &[row(0, 3, 0)], &clock).unwrap();
 }
 
 /// `text` without its line `at`, counted from 0, and that line.
@@ -4061,8 +4098,9 @@ fn a_part_that_begins_with_the_held_read_outstanding_ends_the_case() {
     let (arena, mut disk) = scripted("held-begun", 256 << 10);
     let mut rig = rigged(&mut disk, &arena, 8);
     rig.held = Some(Held::default());
-    rig.hold();
-    rig.closed(&tape().saturation, false, 1, 1_000_000, &stepped());
+    rig.hold().unwrap();
+    rig.closed(&tape().saturation, false, 1, 1_000_000, &stepped())
+        .unwrap();
 }
 
 /// HELD: the rig holds one read at a time. A second submit beside the first, which no pick returned, ends the
@@ -4073,8 +4111,8 @@ fn a_held_read_submitted_beside_one_outstanding_ends_the_case() {
     let (arena, mut disk) = scripted("held-twice", 256 << 10);
     let mut rig = rigged(&mut disk, &arena, 8);
     rig.held = Some(Held::default());
-    rig.hold();
-    rig.hold();
+    rig.hold().unwrap();
+    rig.hold().unwrap();
 }
 
 /// READS-ONLY ahead of the attach: the cut drops no row the shape would refuse the tape for. The fixture's one
@@ -4491,7 +4529,7 @@ fn a_page_asked_beside_a_row_s_command_ends_the_case() {
     let (arena, mut disk) = scripted("page-row", 256 << 10);
     let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
     let clock = stepped();
-    assert!(rig.start(row(0, 0, 0), false, &clock));
+    assert!(rig.start(row(0, 0, 0), false, &clock).unwrap());
     rig.page(&mut pages, "open", &clock);
 }
 
@@ -4504,17 +4542,18 @@ fn a_look_beside_the_held_read_ends_the_case() {
     let (mut rig, mut pages) = paged_rig(&mut disk, &arena);
     pages.silent = Some(0);
     rig.held = Some(Held::default());
-    rig.hold();
+    rig.hold().unwrap();
     assert_eq!(rig.live, 0, "the held read is no row's command");
     rig.page(&mut pages, "open", &stepped());
 }
 
-/// A sink that keeps what the run wrote and, at the flush of a count, lets the scripted driver answer the
-/// page command it held.
+/// A sink that keeps what the run wrote and, at the flush of a count, changes the scripted driver's script by
+/// its step: it lets the driver answer the page command it held, or queues a result for its next submit.
 struct Released {
     text: Vec<u8>,
     flushes: usize,
     at: usize,
+    step: fn(&mut Script),
 }
 
 impl std::io::Write for Released {
@@ -4526,7 +4565,7 @@ impl std::io::Write for Released {
     fn flush(&mut self) -> std::io::Result<()> {
         self.flushes += 1;
         if self.flushes == self.at {
-            SCRIPT.with_borrow_mut(|script| script.log_page_held = false);
+            SCRIPT.with_borrow_mut(self.step);
         }
         Ok(())
     }
@@ -4553,6 +4592,7 @@ fn a_reading_that_does_not_return_is_followed_by_a_look_at_each_later_part() {
         text: Vec::new(),
         flushes: 0,
         at: 3,
+        step: |script| script.log_page_held = false,
     };
     let seen = RefCell::new(Vec::new());
     let stepped = stepped();
@@ -4614,6 +4654,59 @@ fn a_reading_that_does_not_return_is_followed_by_a_look_at_each_later_part() {
         assert_eq!(stood(at_us) - stood(before.end_us), polls, "{}", part.name);
     }
     assert_eq!(asked(), 1, "none behind the one that did not return");
+}
+
+/// GONE: a device lost between two parts, behind a boundary that makes no call of the driver, ends the run
+/// with a refusal at the next part's first submit. The open part's open reading is published by the service
+/// call whose clock read stands at the reading's bound, so it is written as one that did not return and the
+/// case asks no further page. That page command has ended, so the open part's close reading and the look
+/// ahead of `read-1` make no call of the driver's admin queue, and the look reads `ended`. Behind the open
+/// part's lines the driver refuses its next submit as for a removed queue, with the code 6 and with no admin
+/// poll failed: the first read of `read-1`. The run returns the refusal by its part, with the open part's
+/// lines in the file and none of `read-1`; the refused submit is the last the driver took, and the driver holds
+/// no command. So the case reaches its stop and its teardown, where that refusal ended it in a panic.
+#[test]
+fn a_device_lost_behind_a_quiet_boundary_ends_the_run_at_the_next_part_s_first_submit() {
+    let (arena, mut disk) = scripted("gone-quiet", 256 << 10);
+    let (now, late) = (Cell::new(0), Cell::new(false));
+    // Read `n` of the clock returns `n` milliseconds, but for the read behind the driver's second page call,
+    // the poll that publishes the first page: it stands a whole bound later, and so does each read behind it.
+    let clock = || {
+        if !late.get() && page_calls(&calls()) == 2 {
+            late.set(true);
+            now.set(now.get() + PAGE_BOUND_US);
+        }
+        now.replace(now.get() + 1000)
+    };
+    let mut out = Released {
+        text: Vec::new(),
+        flushes: 0,
+        at: 2,
+        step: |script| script.submit_rc.push_back(-libc::ENXIO),
+    };
+    let ended = ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out);
+    let refusal = "the driver's device is lost in the part read-1: the driver refused a command as gone \
+                   with the code 6, with no command outstanding";
+    assert_eq!(ended, Err(refusal.to_owned()));
+    let text = String::from_utf8(out.text).unwrap();
+    let named: Vec<_> = parts(&text).into_iter().map(|part| part.name).collect();
+    assert_eq!(named, ["open"]);
+    let reasons: Vec<_> = readings(&text)
+        .iter()
+        .map(|page| page["failed"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(reasons[0].ends_with("did not return inside 1000000 microseconds"));
+    assert_eq!(
+        reasons[1..],
+        ["no page is asked behind a reading that did not return or came out of sequence"]
+    );
+    // One page command, which the one poll of the admin queue answered: the reading the look finds.
+    assert_eq!((asked(), page_calls(&calls())), (1, 2));
+    let published = disk.statistics().latest();
+    assert_eq!(published.map(|reading| reading.sequence), Some(1));
+    let last = SCRIPT.with_borrow(|script| script.submits.last().map(|submit| submit.rc));
+    assert_eq!(last, Some(-libc::ENXIO));
+    assert!(idle());
 }
 
 /// PAGE: a page of 64 bins of the longest figures in each histogram, with every counter and both stamps at
