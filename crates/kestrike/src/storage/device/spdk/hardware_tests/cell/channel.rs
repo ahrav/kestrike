@@ -79,7 +79,7 @@ pub(crate) struct Reply {
 pub(crate) trait Call {
     fn call(&mut self, request: Request) -> Result<Reply, String>;
 
-    /// `call_noting` is [`Call::call`] with `sent` run once the request is written whole and its reply is not yet awaited. This provided body cannot tell its implementer's write from its wait, so it runs `sent` and then `call`; an implementer that holds both steps overrides it. The cases alone compile it.
+    /// `call_noting` is [`Call::call`] with `sent` run once the request is written whole and its reply is not yet awaited. This provided body cannot tell its implementer's write from its wait, so it runs `sent` and then `call`: under it `sent` tells only that the call began. An implementer that holds both steps overrides it, and one that wraps another `Call` hands `sent` on through that connection's `call_noting`, so the hook keeps its place. The cases alone compile it.
     #[cfg(test)]
     fn call_noting(&mut self, request: Request, sent: &mut dyn FnMut()) -> Result<Reply, String> {
         sent();
