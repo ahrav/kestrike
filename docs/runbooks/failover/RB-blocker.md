@@ -1263,15 +1263,22 @@ The code tells a volume of another format from a damaged one by the root pair:
   reading of the shard's row stands. A debt of the volume counts the entry as its host's listing of the volume
   (`Debt::counted` in `failover/zone_loop/plan.rs`). Every other reader reads the entry as it reads no entry of
   the held process. The host agent latches the final status and keeps the status row it held for the volume, so
-  the host's health bit reads the process by the statuses the agent kept ahead of the final one: it turns at the
-  next incarnation's first status, which carries the exit label `held`, or once the agent's last receipt of a
-  status of the volume is `RESTART_GRACE_US` old, or once its role has had no status for that long (HOST-HEALTH in
-  `host/agent.rs`). The final status takes the status cell from a status of its incarnation that the agent had yet
-  to take, where with no final status the agent takes that status. In that order the bit turns at another instant
-  than for a hold that hands over no final status: earlier where the grace counts from an earlier receipt, a
-  predecessor's included, or from the role's run with no status; later, by up to the grace less the take's delay,
-  where the replaced status carried the exit label `held`; and only at the next incarnation's first status where
-  the status the agent kept reads `parked` or `closing`. While the latch stands, the entry is the volume's one
+  the host's health bit reads the process by the statuses the agent kept ahead of the final one: where the
+  shard's record in the last sync names this host owner, this volume active and a standby on another host, the
+  bit reads unhealthy if the role's kept status has phase `held` or is non-serving with the exit label `held` (as
+  when the agent keeps the next incarnation's first `starting` status after the hold), or once the receipt of the
+  role's kept status is more than `RESTART_GRACE_US` old and that status is neither `parked` nor `closing`, or
+  once the role has no kept status and more than that grace has passed since the first sync of its current run of
+  consecutive unreported mentions (HOST-HEALTH in `host/agent.rs`). The final status can take the status cell
+  from a status of its incarnation that the agent had yet to take; with no final status the agent takes that
+  status if it is still there at the next successful take. In that order the bit can turn at another instant than
+  for a hold that hands over no final status: earlier where silence decides both ways and the take would restart
+  a grace still counting from an earlier receipt, a predecessor's included, or from the earlier start of the
+  role's run with no status; later, by up to the grace plus one microsecond less the time from that receipt or
+  run start to the take, where the replaced non-serving status carried the exit label `held` and the final status
+  leaves the bit healthy with a silence deadline still ahead; and not by silence while the status the agent kept
+  reads `parked` or `closing`, though the bit can turn when the agent keeps the next incarnation's first
+  `starting` status with that label. While the latch stands, the entry is the volume's one
   entry in each report. The planner reads the entry as no device hold, so the shard's row and the deploy gate's
   view name no `DeviceFailureHold` for it, and beside another attached host's device hold it leaves the owner
   unresolved, as an absent entry does (`device_hold` and DEVICE-HOLD-GUARD in `failover/zone_loop/plan.rs`). The
