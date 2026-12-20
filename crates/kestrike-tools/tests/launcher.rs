@@ -267,15 +267,18 @@ fn kill_group(group: u32) {
 }
 
 /// Runs `command` in a process group of its own with `stdin` on its standard input and both streams
-/// captured. If the call is still running or a stream remains open at [`LIMIT`], `finish` kills the
-/// whole group and panics. A group signal that is not sent, or that misses a leader that has left
+/// captured. If the call is still running or a stream remains open at [`LIMIT`], `finish` sends
+/// `SIGKILL` to the whole group, kills the leader it holds and panics. A group signal that is not
+/// sent, or that misses a leader that has left
 /// its group, leaves the members it did not reach running; the leader ends either way, by the
 /// helper's kill of the leader it holds.
 ///
 /// `finish` signals the group only while it holds the group's leader unreaped: an ended process
-/// that no wait has taken keeps its number, so the number names the call's group and no other. An
-/// ended leader therefore stays unreaped until the writer and both readers have ended, and a process
-/// that holds a stream open until the leader's number is free holds the call to its limit. The
+/// that no wait has taken keeps its number, so the number names the call's group and no other. Ahead
+/// of the limit an ended leader therefore stays unreaped until the writer and both readers have
+/// ended, and a process that keeps one of the three running until the leader's number is free holds
+/// the call to its limit. At the limit the helper signals the group, kills the leader and waits for
+/// it, also while one of the three still runs. The
 /// guarantee needs a test process whose ended children stay waitable, and in which the helper alone
 /// waits for the leader. Where `SIGCHLD` is ignored or carries `SA_NOCLDWAIT`, the kernel reaps an
 /// ended leader itself, and a wait of another thread for any child or for the leader's group can
@@ -383,13 +386,15 @@ const LEAVER: &str = r#"set -m; sleep 60 @REST@ & set -C; echo "$!" > "$1""#;
 /// nor takes the child's status, so a later wait reads what it would have read without the call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Leader {
-    /// The child runs, or stands stopped under a tracer.
+    /// No terminal report stands for the child: it runs, or it stands stopped, under a tracer or
+    /// not.
     Running,
     /// The child has ended with this `si_code` and `si_status`, and no wait has taken them. Until one
     /// does, the child keeps its number, and so does the group it leads.
     Unreaped(i32, i32),
-    /// The calling thread has no child of the id: a wait took the child's status, and the kernel may
-    /// give the number to another process or group.
+    /// The calling thread has no child of the id. For a child that this thread started, a wait took
+    /// its status, and the kernel may give the number to another process or group. The id of a
+    /// child that another thread started reads the same.
     Reaped,
 }
 
@@ -564,7 +569,8 @@ fn an_ended_leader_is_unreaped_when_the_limit_signals_its_group() {
 /// group. With the streams closed the helper's three threads have ended, so each pass polls the
 /// child, and the limit ends that call as it ends the first. In those two rows the signal function
 /// reads the leader as running, signals its group and reads the leader again until the kernel has
-/// ended it: the status names `SIGKILL`, so the signal ended the leader and its own minute did not.
+/// ended it, for [`PROMPT`] at most, and a leader that still reads as running then fails the row:
+/// the status names `SIGKILL`, so the signal ended the leader and its own minute did not.
 /// In the third row the signal function sends nothing. In the fourth the leader has moved into the
 /// test process's group ahead of its exec, so the signal to the group of its number reaches nobody
 /// and the test process's group lives on. In both the leader still runs behind the signal function,
