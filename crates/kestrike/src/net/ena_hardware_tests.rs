@@ -28,9 +28,10 @@
 //! port's close, so the driver closes the function the environment probed
 //! at the process's exit. A start whose caller's check unwinds runs no
 //! release and leaves the port unclosed, which the driver closes at the
-//! exit as well; that case registers only under an IOMMU. Each test process
-//! must then exit with status 0. The recovery test resets the device and
-//! runs only with `KESTRIKE_ALLOW_RESET=1`, under separate approval.
+//! exit as well; that case starts only on a host with an IOMMU. Each test
+//! process must then exit with status 0. The recovery test resets the
+//! device and runs only with `KESTRIKE_ALLOW_RESET=1`, under separate
+//! approval.
 
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
@@ -160,9 +161,8 @@ fn object(n: usize) -> Vec<u8> {
 /// running user may write the state directory and each of its ancestors,
 /// the rule the binder holds the directory to before it writes the record,
 /// so no other user can replace the record's entry or the lock's. The file
-/// itself is read through [`locked`], which admits it only where no other
-/// user can write it. Neither check proves anything of the record's
-/// contents.
+/// itself is read through [`locked`], which admits it by its owner and its
+/// mode. Neither check proves anything of the record's contents.
 pub(super) fn mappings() -> (Mappings, &'static mut OwnerLock) {
     let path =
         std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
@@ -203,9 +203,10 @@ pub(super) fn private_parent(path: &Path) -> Result<(), std::path::PathBuf> {
 ///
 /// The read admits the file it opened only where root or the running user
 /// owns it and it holds no write bit for its group or for others, the rule
-/// the hosted start holds the same file to: the record chooses the
-/// functions the environment probes as root, so its bytes are ones no
-/// other user could have written in place.
+/// the hosted start holds the same file to, since the record chooses the
+/// functions the environment probes as root. This is an admission by owner
+/// and mode at the read: it rules out neither root, nor the file's owner,
+/// nor a writer that opened the file while its mode still let it.
 ///
 /// The lock is the process's from here on. A case that unwinds, or whose
 /// release held, leaves the device with this process, and the bring-up has
@@ -316,7 +317,7 @@ fn the_fixture_leaves_the_lock_with_no_holder_behind_a_failed_read() {
     );
 }
 
-/// The hardware cases' record is a file no other user can write: in a
+/// The hardware cases' record is admitted by its owner and its mode: in a
 /// state directory that passes the directory's rule, a `mappings` file with
 /// a write bit for its group or for others is refused and leaves the
 /// directory's lock with no holder, and a file of mode 600 with the same
@@ -960,28 +961,47 @@ impl CallerStage<TestPlatform> for Unwinds {
     }
 }
 
-/// The configuration of the start whose caller's check unwinds: every
-/// role's, with a host that has no IOMMU refused. That case's process ends
-/// with its function configured and never stopped, and in no-IOMMU mode a
-/// process's exit is no proof that the function's DMA stopped, so the
-/// case's arena registers only under an IOMMU, as the arena of the warm
-/// cycle's process-kill rig does: on a host with no IOMMU the registration
-/// refuses, ahead of the port's attach.
-fn unwound_config() -> DataplaneConfig<'static> {
-    DataplaneConfig {
+/// The start of the case whose caller's check unwinds. `start` runs with
+/// every role's configuration under which a host with no IOMMU is refused,
+/// and only where `listed`, the host's reading of its kernel's IOMMU
+/// class, is a unit. That case's process ends with its function configured
+/// and never stopped, and in no-IOMMU mode a process's exit is no proof
+/// that the function's DMA stopped. So where the class lists no unit or
+/// cannot be read, nothing starts: no environment, and so no probe of the
+/// function. The configuration holds the same rule at the arena's
+/// registration, which also reads the VFIO mode and stands ahead of the
+/// port's attach; the arena of the warm cycle's process-kill rig registers
+/// only under an IOMMU for the same reason.
+fn under_an_iommu<R>(
+    listed: Option<bool>,
+    start: impl FnOnce(&DataplaneConfig<'_>) -> R,
+) -> Option<R> {
+    let config = DataplaneConfig {
         dma: DmaPolicy {
             allow_no_iommu: false,
         },
         ..config(CLIENT_PORT, &[])
-    }
+    };
+    (listed == Some(true)).then(|| start(&config))
 }
 
-/// The case whose process exits with an unstopped function registers only
-/// under an IOMMU, and the two cases whose starts end in a release keep the
-/// no-IOMMU posture of the file's other cases.
+/// The unwind case starts nothing where the kernel lists no IOMMU unit or
+/// the class is unreadable, and where it lists one the start gets a
+/// configuration that refuses a host with no IOMMU. The two cases whose
+/// starts end in a release keep the no-IOMMU posture of the file's other
+/// cases.
 #[test]
-fn the_unwind_case_registers_only_under_an_iommu() {
-    assert!(!unwound_config().dma.allow_no_iommu);
+fn the_unwind_case_starts_only_under_an_iommu() {
+    for listed in [Some(false), None] {
+        let started = under_an_iommu(listed, |_| ());
+        assert_eq!(started, None, "{listed:?}: nothing starts");
+    }
+    let admits = under_an_iommu(Some(true), |config| config.dma.allow_no_iommu);
+    assert_eq!(
+        admits,
+        Some(false),
+        "the start's configuration refuses a host with no IOMMU"
+    );
     assert!(config(CLIENT_PORT, &[]).dma.allow_no_iommu);
 }
 
@@ -998,22 +1018,27 @@ fn the_unwind_case_registers_only_under_an_iommu() {
 /// ends with status 0, beside one passed test, no descendant left running
 /// and the witnesses that the case's entry in the hardware manifest
 /// declares.
-/// The case starts from [`unwound_config`], so it runs to that exit only on
-/// a host with an IOMMU. On a host with none the start returns its
-/// registration's refusal, the case fails where it requires the panic, and
-/// it shows nothing of the exit.
+/// The case starts through [`under_an_iommu`], so it runs to that exit only
+/// on a host with an IOMMU. On a host whose kernel lists none it fails
+/// ahead of the environment's start, with nothing probed, and shows nothing
+/// of the exit.
 #[test]
 #[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS"]
 fn a_start_whose_callers_check_unwinds_leaves_a_process_that_exits_clean() {
-    let (mappings, lock) = mappings();
-    let lock = &*lock;
+    let listed = crate::bind::Host::system().guest_iommu();
     let mut caller = Unwinds::default();
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        started(&unwound_config(), &mappings, lock, &mut caller)
-    }));
+    let (unwound, _mappings) = under_an_iommu(listed, |config| {
+        let (mappings, lock) = mappings();
+        let lock = &*lock;
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            started(config, &mappings, lock, &mut caller)
+        }));
+        (unwound, mappings)
+    })
+    .expect("the unwind case starts only on a host whose kernel lists an IOMMU unit");
     let panic = unwound.expect_err(
         "the check's panic leaves the call; a start that returns, as one refused at its \
-         registration on a host with no IOMMU, shows nothing of the exit",
+         registration, shows nothing of the exit",
     );
     let text = panic.downcast_ref::<&str>().copied();
     assert_eq!(text, Some("the caller's check unwinds"));
