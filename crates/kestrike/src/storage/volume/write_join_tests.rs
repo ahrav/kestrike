@@ -15,7 +15,8 @@ use super::super::volume_fixture::device_byte;
 use super::authority::ServingClock;
 use super::authority_tests::Clock;
 use super::volume_tests::{
-    CHUNK, SESSION, TICK, TestVolume, arena_with, attach, place, record, storage_changed, write_set,
+    CHUNK, DEPTH, SESSION, TICK, TestVolume, arena_with, attach, place, record, storage_changed,
+    write_set,
 };
 use super::write::WriteSet;
 use super::{ReadEvent, ReadStatus, TickConfig, Volume};
@@ -3142,4 +3143,97 @@ fn a_loss_latched_between_the_pick_and_the_apply_fails_every_member_of_a_written
             );
         }
     }
+}
+
+/// On a device whose attach facts lend the read share, an idle volume's runs take the write share, the unclaimed metadata slot and each read slot but one, each run charged by the call that opens it. A read admitted ahead of their flush submits its first command into the read slot kept back and ends the lending. The flush behind it submits each run into the slot the run was charged, so the table is full with the read's command outstanding, and the read delivers its payload.
+#[test]
+fn open_runs_take_every_idle_read_slot_but_one_and_a_read_takes_the_kept_slot_before_their_flush() {
+    const READS: u32 = 3;
+    let storage = storage_changed(READS, |volume| volume.write_join = JOIN).expect("valid");
+    let arena = arena_with(4, 16);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let depth = u32::from(DEPTH);
+    let shares = volume.write_share() + 1;
+    assert_eq!(
+        shares,
+        depth - READS,
+        "premise: the write share and one metadata slot"
+    );
+    assert_eq!(
+        volume.write_room(),
+        depth - 1,
+        "premise: the idle volume lends each read slot but one"
+    );
+    let runs = depth as usize - 1;
+    let sets = adjacent(&storage, &mut volume, &vec![2; runs]);
+    for (index, (_, set)) in sets.iter().enumerate() {
+        assert_eq!(last_unit(&mut volume, &arena, *set, index, 1), Ok(()));
+        assert_eq!(volume.open_runs.len(), index + 1, "a gap opens a run");
+    }
+    assert_eq!(volume.write_room(), 0, "the runs hold the lent slots");
+    assert_eq!(
+        volume.table_report().free_slots,
+        depth,
+        "no run is submitted ahead of its flush"
+    );
+    assert_eq!(
+        volume.borrowed_read_slots(),
+        READS - 1,
+        "the open runs above the write and metadata shares"
+    );
+    assert!(!volume.share_full(), "one read slot stays for a read");
+    held_matches_census(&volume, "the runs opened");
+
+    let placed = record(3, 0, CHUNK, SESSION, 1);
+    place(&storage, &control, &placed);
+    let submitted = volume.report().reads_submitted;
+    let op = volume.read_raw(&placed.read, u64::MAX).expect("admitted");
+    assert_eq!(
+        volume.report().reads_submitted,
+        submitted + 1,
+        "the read's first command takes the slot kept back"
+    );
+    assert!(
+        volume.share_full(),
+        "the read holds the one slot the runs left"
+    );
+    assert_eq!(
+        volume.open_runs.len(),
+        runs,
+        "the read's submit flushes no run"
+    );
+
+    control.clear_capture();
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    assert!(out.is_empty(), "the read's command is outstanding: {out:?}");
+    assert_eq!(
+        accepted_writes(&control).len(),
+        runs,
+        "the flush submits each run as one command"
+    );
+    assert!(volume.open_runs.is_empty());
+    assert_eq!(volume.table_report().free_slots, 0);
+    assert_eq!(volume.write_room(), 0, "a live read ends the lending");
+    held_matches_census(&volume, "the flush");
+
+    let delivered = super::super::volume_fixture::drive(&mut volume, &control, op);
+    assert_eq!(delivered.status, ReadStatus::Complete);
+    assert_eq!(delivered.bytes, placed.payload);
+    super::super::volume_fixture::settle(&mut volume, &control);
+    held_matches_census(&volume, "the terminals");
+    for (index, (reservation, set)) in sets.iter().enumerate() {
+        let progress = volume.write_progress(*set).expect("live");
+        assert_eq!(
+            (progress.completed_units, progress.failed),
+            (1, false),
+            "set {index}"
+        );
+        assert_eq!(slot_refs(&storage, reservation), 0, "set {index}");
+    }
+    assert_eq!(
+        volume.write_room(),
+        depth - 1,
+        "the idle volume lends again"
+    );
 }
