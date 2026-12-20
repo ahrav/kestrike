@@ -5,10 +5,15 @@
 //! SELF-READABLE: every [`FormatSet`] reads each version it writes, family by family, so [`compatible`] admits a
 //! build beside itself. [`FormatSet::new`] refuses a row that writes outside its own reads, and each row of
 //! [`FormatSet::current`] reads at least the range it writes.
+//!
+//! FLEET-READ: each [`Family`] is a format that one build of the fleet, a host's processes or the zone's reconciler,
+//! reads from another build: a record in the store, a structure on a cache volume or on the host, or a message
+//! between two builds. The reconciler seals one status record per pass for operators and an external alarm
+//! evaluator. The status record is operator telemetry (`report::status`).
 
 use crate::failover::{assignment, detect, loss, planned, record, records, report, standbys};
 
-/// One persisted or exchanged format.
+/// One persisted or exchanged format that a build of the fleet reads from another build (FLEET-READ).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Family {
     /// The shard record in the store.
@@ -43,8 +48,6 @@ pub enum Family {
     Link,
     /// The sealed host report.
     Report,
-    /// The reconciler's sealed status record.
-    Status,
     /// The sealed planned request the deploy phase sends an owner host.
     Request,
     /// The detector's heartbeat between hosts.
@@ -57,7 +60,7 @@ pub enum Family {
 }
 
 impl Family {
-    pub const COUNT: usize = 21;
+    pub const COUNT: usize = 20;
 
     /// Every family, in declaration order.
     pub const ALL: [Self; Self::COUNT] = [
@@ -77,7 +80,6 @@ impl Family {
         Self::Mappings,
         Self::Link,
         Self::Report,
-        Self::Status,
         Self::Request,
         Self::Heartbeat,
         Self::Probe,
@@ -106,7 +108,6 @@ impl Family {
             mappings,
             link,
             report,
-            status,
             request,
             heartbeat,
             probe,
@@ -129,7 +130,6 @@ impl Family {
             Self::Mappings => mappings,
             Self::Link => link,
             Self::Report => report,
-            Self::Status => status,
             Self::Request => request,
             Self::Heartbeat => heartbeat,
             Self::Probe => probe,
@@ -259,7 +259,6 @@ impl FormatSet {
             Family::Mappings => Versions::one(crate::bind::MAPPINGS_VERSION),
             Family::Link => Versions::one(version(crate::host::link::VERSION)),
             Family::Report => Versions::one(version(report::SCHEMA)),
-            Family::Status => Versions::one(version(report::status::SCHEMA)),
             Family::Request => Versions::one(version(planned::SCHEMA)),
             Family::Heartbeat => Versions::one(version(detect::beat::VERSION)),
             Family::Probe => Versions::one(version(detect::probe::VERSION)),
