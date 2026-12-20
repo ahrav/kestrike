@@ -859,7 +859,9 @@ mod on_files {
     /// other facts, and the sentence names the two members and what the file states of each. A header that
     /// states two digests that differ, in either member, and one that states `null` for the install's are
     /// refused with both values and their cause. A member of another form names no patch set: a digest in
-    /// capitals or of 63 digits, a number, which the sentence names by its digits, `null` for the commit's,
+    /// capitals, of 63 digits or of 65, a number, which the sentence names by its digits, with a fraction
+    /// as well, a boolean, which it names by its word, an array and an object, which it names by their
+    /// kind, `null` for the commit's,
     /// one text in capitals in both members, which are equal and no digest, and a text with a control byte
     /// and a line feed, which the sentence names escaped, so a header's text writes no line of its own on
     /// standard error. A pair whose two files each state one patch set, and two between them, is refused
@@ -875,6 +877,7 @@ mod on_files {
         let text = |digest: &str| format!("\"{digest}\"");
         let (held, other) = (text(PATCHES), text(&PATCHES.replace('9', "8")));
         let (capitals, short) = (held.to_uppercase(), text(&PATCHES[1..]));
+        let long = text(&format!("{PATCHES}0"));
         let installed = format!("\"install_patches\":{held},");
         let committed = format!("\"commit_patches\":{held},");
         let both = format!("{installed}{committed}");
@@ -889,7 +892,7 @@ mod on_files {
         ];
         // What stands in the header, what the row puts in its place, what the sentence says the file states
         // of the install's patch set and of the commit's, and the cause, where the facts are the form's.
-        let rows: [(&str, String, [&str; 2], Option<&str>); 14] = [
+        let rows: [(&str, String, [&str; 2], Option<&str>); 19] = [
             (&installed, String::new(), [absent_member, &held], None),
             (&committed, String::new(), [&held, absent_member], None),
             (&both, String::new(), [absent_member, absent_member], None),
@@ -925,6 +928,26 @@ mod on_files {
                 Some(causes[2]),
             ),
             (&installed, install("7"), ["7", &held], Some(causes[2])),
+            (&installed, install(&long), [&long, &held], Some(causes[2])),
+            (&installed, install("1.5"), ["1.5", &held], Some(causes[2])),
+            (
+                &installed,
+                install("true"),
+                ["true", &held],
+                Some(causes[2]),
+            ),
+            (
+                &installed,
+                install("[]"),
+                ["an array", &held],
+                Some(causes[2]),
+            ),
+            (
+                &installed,
+                install("{}"),
+                ["an object", &held],
+                Some(causes[2]),
+            ),
             (
                 &installed,
                 install(r#""o\u001bk\n""#),

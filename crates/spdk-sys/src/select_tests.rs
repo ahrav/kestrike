@@ -642,8 +642,11 @@ fn the_tools_guide_names_the_case_that_gives_the_prefix_rule_s_rows_to_both_hold
 /// gives no digest where it holds no record; where the record holds no such line, the line
 /// twice, a line of another value beside the one of a digest, or the words behind other text of
 /// a line or behind a carriage return inside one; where the line's value is no 64 lowercase
-/// hexadecimal digits, a digest with a carriage return and more text behind it among them; where
-/// the record is a FIFO, which is read by no byte; where the printed prefix is no UTF-8, names
+/// hexadecimal digits, a digest with a carriage return and more text behind it, one of 65
+/// digits and one with the letter `g` among them; where the record holds a byte that is no
+/// UTF-8 beside its line; where the record is a FIFO, which is read by no byte: a writer waits
+/// there to hand a reader the record's text, which a reader that read the FIFO would give as the
+/// digest; where the printed prefix is no UTF-8, names
 /// another directory, is a relative path to the install or is empty, which would name the root;
 /// and where the library directory the archives link from is another than the prefix and `/lib`.
 #[test]
@@ -698,6 +701,8 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
         written(&std::format!("Patches: {APPLIED}\rmore\n")),
         written(&std::format!("Patches: {}\n", APPLIED.to_uppercase())),
         written(&short),
+        written(&std::format!("Patches: {APPLIED}0\n")),
+        written(&std::format!("Patches: {}g\n", &APPLIED[1..])),
         written(&std::format!("Patches: {APPLIED} \n")),
         written("Patches: unrecorded\n"),
         written("Patches: \n"),
@@ -735,11 +740,37 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
         assert_eq!(stated(&held, &printed, &libdir), None, "{row}");
     }
     assert_eq!(record_directory(b"\n", "/lib"), None, "no prefix");
-    // A FIFO in the record's place: an open of it for reading would wait for a writer.
+    // A byte that is no UTF-8 behind the record's lines: the record is not read as text.
+    let bytes = [held.as_bytes(), b"\xff\n"].concat();
+    std::fs::write(&record, bytes).unwrap();
+    assert_eq!(given(printed.as_bytes(), &libdir), None, "no UTF-8");
+    // A FIFO in the record's place: an open of it for reading would wait for a writer, and the writer
+    // that waits here would hand it the record's text.
     std::fs::remove_file(&record).unwrap();
     let made = Command::new("mkfifo").arg(&record).status().unwrap();
     assert!(made.success(), "mkfifo {}", record.display());
+    let writer = offered(&record, &held);
     assert_eq!(given(printed.as_bytes(), &libdir), None, "a FIFO");
+    withdrawn(&record, writer);
+}
+
+/// Starts a writer that waits to hand `text` to the first reader that opens the FIFO `fifo`: its
+/// open returns once the FIFO is open for reading, so a reader that opens the FIFO reads `text`
+/// to its end and shows it in what it gives, where it would otherwise wait with no end. The
+/// write's outcome is dropped: it fails where the FIFO's reader is gone again, as one that opened
+/// the FIFO to read its type and no byte.
+fn offered(fifo: &Path, text: &str) -> std::thread::JoinHandle<()> {
+    let (fifo, text) = (fifo.to_path_buf(), text.to_string());
+    std::thread::spawn(move || drop(std::fs::write(fifo, text)))
+}
+
+/// Ends the writer that [`offered`] started for `fifo`, whether a reader opened the FIFO or none
+/// did: an open for reading and writing does not wait, and lets the writer's open return.
+fn withdrawn(fifo: &Path, writer: std::thread::JoinHandle<()>) {
+    let opened = std::fs::File::options().read(true).write(true).open(fifo);
+    let opened = opened.unwrap_or_else(|error| std::panic!("{}: {error}", fifo.display()));
+    writer.join().expect("the writer ends");
+    drop(opened);
 }
 
 /// The build script hands the library the digest of the build record of the install the build
@@ -750,9 +781,8 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
 /// then with no other input changed, rerun the script, and the lines hold the record's digest,
 /// which is no patch set of this tree. The lines hold no value again once the record's directory
 /// stands empty and a changed `SPDK_SYS_ARCHIVES` reruns the script. A record written into that
-/// directory then reruns the
-/// script with no other input changed, and the lines hold the record's digest. The library of
-/// that build holds the record's digest as `INSTALL_PATCHES`:
+/// directory then reruns the script with no other input changed, and the lines hold the record's
+/// digest. The library of that build holds the record's digest as `INSTALL_PATCHES`:
 /// the case of the constant passes inside it, where the install's digest and the commit's
 /// differ. The record replaced by one of another digest, and then removed, each rerun the script
 /// the same way: the lines hold the new digest and then no value. With the archives moved under
@@ -761,8 +791,8 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
 /// script that handed the commit's digest in either place, read the record under the install's
 /// library directory or its include root, read it whatever library directory the archives link
 /// from, kept no digest or named no rerun input for the record, or none for an install whose
-/// `share` holds no record directory yet, and a library that read the
-/// commit's digest as the install's, fail here.
+/// `share` holds no record directory yet, and a library that read one of the two digests as the
+/// other, fail here.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_record() {
@@ -819,12 +849,15 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
 }
 
 /// The library's `INSTALL_PATCHES` is what the build script handed this build: the digest, or
-/// `None` for the value of no bytes that an install without a digest gives.
+/// `None` for the value of no bytes that an install without a digest gives. Its `COMMIT_PATCHES`
+/// is the commit's digest as the script handed it, so a library that read one of the two
+/// variables for the other fails in a build whose two digests differ.
 #[test]
 fn the_library_s_install_patches_is_the_digest_the_build_handed_it_or_none() {
     let handed = env!("SPDK_SYS_INSTALL_PATCHES");
     let digest = (!handed.is_empty()).then_some(handed);
     assert_eq!(crate::INSTALL_PATCHES, digest);
+    assert_eq!(crate::COMMIT_PATCHES, env!("SPDK_SYS_COMMIT_PATCHES"));
 }
 
 /// The digest of the commit's patch set has two holders: the build script, which takes it of
@@ -855,14 +888,16 @@ fn the_build_and_the_tool_s_word_give_one_digest_for_the_commit_s_patch_set() {
 /// The build takes the commit's patch set by the rule of the word `patches` of the tool
 /// `native-install` on every name. Over one scratch crate directory, the compiled build script,
 /// run as a bindings-only build, and the word, started through the checkout's launcher, each
-/// refuse a tree with no `native/patches`. Both give one digest for patches made out of the byte
+/// refuse a tree with no `native/patches`. Both give the SHA-256 of no byte for a directory that
+/// holds no patch. Both give one digest for patches made out of the byte
 /// order of their names beside a name behind a dot, names of other suffixes, one of them no
 /// UTF-8, a name with a backslash and a name with a line feed. Both refuse that tree once it
 /// holds a selected name that is no UTF-8 or holds a carriage return, and a FIFO or a directory
-/// under a selected name. A refused build ends at status 1 with the path and the cause on
-/// standard error and hands cargo no digest. A build that dropped the sort or either filter,
-/// wrote a name unescaped, passed over a name the word refuses, or read an entry that is no
-/// regular file, fails here.
+/// under a selected name: a writer waits at the FIFO to hand a reader bytes, which a build or a
+/// word that read it would take for a patch. A refused build ends at status 1 with the path and
+/// the cause on standard error and hands cargo no digest. A build that dropped the sort or
+/// either filter, wrote a name unescaped, passed over a name the word refuses, read an entry
+/// that is no regular file, or refused a directory with no patch in it, fails here.
 #[test]
 fn the_build_takes_the_commit_s_patch_set_by_the_tool_s_rule_on_every_name() {
     use std::os::unix::ffi::OsStrExt;
@@ -907,6 +942,15 @@ fn the_build_takes_the_commit_s_patch_set_by_the_tool_s_rule_on_every_name() {
         "No such file or directory (os error 2)",
     );
     std::fs::create_dir(&patches).unwrap();
+    // No patch: one line for each entry is no line, and both give the SHA-256 of no byte.
+    const NO_BYTE: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let (status, digest, stderr) = built();
+    assert_eq!(
+        (status, digest.as_deref()),
+        (Some(0), Some(NO_BYTE)),
+        "{stderr}"
+    );
+    assert_eq!(word(), (Some(0), std::format!("{NO_BYTE}\n")));
     let names: [&[u8]; 9] = [
         b"m.patch",
         b"a.patch",
@@ -939,7 +983,9 @@ fn the_build_takes_the_commit_s_patch_set_by_the_tool_s_rule_on_every_name() {
     let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
     assert!(made.success(), "mkfifo {}", fifo.display());
     let irregular = "the entry is no regular file";
+    let writer = offered(&fifo, "read");
     refused(Path::new("native/patches/fifo.patch"), irregular);
+    withdrawn(&fifo, writer);
     std::fs::remove_file(&fifo).unwrap();
     std::fs::create_dir(patches.join("held.patch")).unwrap();
     refused(Path::new("native/patches/held.patch"), irregular);
