@@ -546,9 +546,12 @@ loads the configuration file as it stands at the run, where the service
 keeps the region, the zone name, the `pages` and the `loss_ticks` it loaded
 at its start. It holds no credentials at its start, so its one read begins
 with a read of the instance role's credentials through IMDSv2, for which it
-waits at most 500 ms, where the service signs with the credentials it holds
-until they near their end. A run and a tick of the service can therefore
-differ with no change at the provider between them.
+waits at most 500 ms. The service signs with the credentials it holds for as
+long as they are unexpired: once less than 10 minutes of their lifetime
+remain (`REFRESH_MARGIN` in `crates/kestrike-aws/src/credentials.rs`), a
+read first attempts one refresh under its deadline, and it signs with the
+held credentials still where that refresh fails. A run and a tick of the
+service can therefore differ with no change at the provider between them.
 
 ## Deployment
 
