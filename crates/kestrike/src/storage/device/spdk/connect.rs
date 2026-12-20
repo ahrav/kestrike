@@ -34,7 +34,9 @@ use crate::storage::device::{
 #[derive(Debug)]
 pub enum ConnectError<D> {
     Attach(SpdkAttachError),
-    /// After the attach, the controller's registers read CC.EN or CSTS.RDY clear, or a register read failed. An
+    /// After the attach, the controller's registers read CC.EN or CSTS.RDY clear or CSTS.CFS set, a register read
+    /// failed, or the library's failure flag read set: the readiness sample the install on a withheld attachment
+    /// takes. An
     /// install on a withheld attachment also answers it for a driver that left the running state under its Host
     /// Identifier commands.
     Controller(Box<D>),
@@ -327,7 +329,7 @@ fn readied<'l, N: Native>(
     mut disk: SpdkDisk<'l, N>,
     registration: &mut ArenaRegistration<'_>,
 ) -> Connected<SpdkDisk<'l, N>> {
-    if !disk.ready() {
+    if !disk.reach_ready() {
         return Err(ConnectError::Controller(Box::new(disk)));
     }
     match ready(registration, &mut disk) {

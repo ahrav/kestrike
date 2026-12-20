@@ -986,8 +986,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// of those two commands; and the controller's readiness once more, read behind those
     /// commands, which a driver that left the running state does not pass. Each of the two readiness samples is the
     /// one the single-reach statement takes: the registers read CC.EN and CSTS.RDY set and CSTS.CFS clear, and the
-    /// library's failure flag is clear, on a running driver. [`ready`](Self::ready), which the standing connect and
-    /// the reservation path read, does not read the fatal status and is not the install's sample. Only then the driver takes the authority, its pair
+    /// library's failure flag is clear, on a running driver. The standing connect's readiness sample takes the
+    /// same one. [`ready`](Self::ready), which
+    /// the reservation path reads, does not read the fatal status and is not the install's sample. Only then the driver takes the authority, its pair
     /// and the closed medium gate of an attach under an authority. A refusal leaves the driver without authority
     /// and pair, with the medium withheld.
     ///
@@ -2360,7 +2361,7 @@ impl<N: Native> SpdkDisk<'_, N> {
         (cc != u32::MAX && csts != u32::MAX && cc & en != 0 && csts & rdy != 0).then_some(csts)
     }
 
-    fn reach_ready(&self) -> bool {
+    pub(super) fn reach_ready(&self) -> bool {
         let Some(csts) = self.ready_status() else {
             return false;
         };
