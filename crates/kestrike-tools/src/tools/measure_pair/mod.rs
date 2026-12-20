@@ -11,7 +11,11 @@
 //! gives a note in its line's place where more than one in a thousand of the requests it
 //! expects ended with another outcome, and a throughput row where a record size of positive
 //! weight has no request that its phase started or more than one in a thousand of one record
-//! size's ended otherwise; `rows` states both bounds. A first line of any
+//! size's ended otherwise; `rows` states both bounds. A throughput row also gives a note in
+//! its line's place where its phase's mean count of requests in flight is under 0.95 of the
+//! workload file's `concurrency`, and a driver's file whose header states `debug_assertions`
+//! as `true` gives one note and no line, beside a targets file as well; `rows` states both.
+//! A first line of any
 //! other shape is refused. The tool takes no word for the class of a run.
 //!
 //! A latency is a sample's end less its intended send, a quantile the nearest rank

@@ -12,8 +12,7 @@ use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kestrike_tools::temp_dir::make_temp_dir;
-
+use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
 
 /// If [`ran`] finds the child still running at or after `LIMIT`, it attempts to kill and reap the child,
@@ -55,21 +54,8 @@ fn body(case: &str) -> String {
     format!("body ran {case}")
 }
 
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let root = scratch_root()
-            .canonicalize()
-            .expect("the scratch root resolves");
-        Self(make_temp_dir("mount-cases-", &root).expect("the scratch directory is made"))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+fn made() -> Scratch {
+    Scratch::within(scratch_root(), "mount-cases")
 }
 
 struct Ran {
