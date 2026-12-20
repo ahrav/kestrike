@@ -10568,7 +10568,9 @@ fn a_completed_write_lost_ahead_of_a_landed_hold_reads_check_completed_write_beh
 /// length, as the read at the hold gave them. Where the medium lost the first sector between the first
 /// write's completion and the hold, the reading states that write's piece of 512 bytes as failed and
 /// the check reads `check:completed-write`, though the unit reads whole as the held write's; where the
-/// medium held it, the check passes. The same hold stated as a line of form 1, which holds no such
+/// medium held it, the check passes. The record the wrapper published states form 2, and that record
+/// with its form alone changed to 1 is no trip record. The same hold stated as a line of form 1, which
+/// holds no such
 /// digests, is no trip record: its parse, a start, the reading and the check refuse it.
 #[test]
 fn a_shorter_completed_write_lost_ahead_of_a_landed_hold_reads_check_completed_write_at_its_length()
@@ -10625,10 +10627,17 @@ fn a_shorter_completed_write_lost_ahead_of_a_landed_hold_reads_check_completed_w
             continue;
         }
         let (dir, landed) = (tenure.scratch.path(), Instant::SuffixLanded);
-        let mut stated: Value = serde_json::from_str(tenure.trip.line().trim_end()).unwrap();
+        // The record the wrapper published states form 2 by its figure, and the same record with
+        // the form alone changed is none.
+        let published = std::fs::read_to_string(dir.join(TRIP)).unwrap();
+        assert!(Trip::parse(&published).is_some(), "premise: {published}");
+        let mut stated: Value = serde_json::from_str(published.trim_end()).unwrap();
+        assert_eq!(stated["form"], json!(2), "the published record's form");
+        stated["form"] = json!(1);
+        let whole = format!("{stated}\n");
+        assert_eq!(Trip::parse(&whole), None, "form 1 and whole otherwise");
         let members = stated.as_object_mut().expect("the trip record's members");
         assert!(members.remove("prefixes").is_some(), "premise");
-        members.insert("form".to_owned(), json!(1));
         let first = format!("{stated}\n");
         assert_eq!(Trip::parse(&first), None, "a line of form 1");
         std::fs::write(dir.join(TRIP), &first).unwrap();
