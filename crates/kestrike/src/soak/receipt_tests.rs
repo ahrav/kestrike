@@ -3735,7 +3735,7 @@ fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_behin
     const UNREAD: &str = "the name cannot be read";
     let binds = lookup_binds();
     type Behind = fn(&Path);
-    let rows: [(&str, Behind); 5] = [
+    let rows: [(&str, Behind); 6] = [
         ("the name links the staged file", |_| {}),
         ("another writer's file took the name", |at| {
             let written = at.with_extension("written");
@@ -3747,6 +3747,9 @@ fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_behin
             let aside = at.with_extension("aside");
             fs::rename(at, &aside).unwrap();
             std::os::unix::fs::symlink(&aside, at).unwrap();
+        }),
+        ("the opened name's metadata read finds no entry", |_| {
+            UNREAD_NAME.set(Some(libc::ENOENT));
         }),
         (UNREAD, |at| {
             fs::set_permissions(at.parent().unwrap(), fs::Permissions::from_mode(0o000)).unwrap();
@@ -3772,7 +3775,7 @@ fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_behin
             Err(io::Error::from_raw_os_error(libc::EIO))
         })));
         let opened = open(&receipt, &state);
-        drop(writable);
+        drop((writable, UNREAD_NAME.take()));
         let named = opened.as_ref().ok().map(|file| {
             let own = file.metadata().unwrap();
             fs::symlink_metadata(&receipt)
@@ -3799,6 +3802,11 @@ fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_behin
             }
             "a symbolic link to the staged file took the name" => {
                 (Some(failed), None, (Ok(Vec::new()), 2))
+            }
+            "the opened name's metadata read finds no entry" => {
+                let absent = io::Error::from_raw_os_error(libc::ENOENT);
+                let may_stand = format!("{failed}, and the receipt may stand: {absent}");
+                (Some(may_stand), None, (Ok(Vec::new()), 1))
             }
             _ => {
                 let denied = io::Error::from_raw_os_error(libc::EACCES);

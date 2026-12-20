@@ -148,10 +148,9 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<File, String> 
             };
             // A link can install its entry and still return an error. `file` stays open through this read, so
             // its device and inode identify the staged file alone.
-            match entry.directory.links(entry.name, &file) {
-                Ok(true) => {}
-                Ok(false) => return Err(failed()),
-                Err(look) if look.kind() == io::ErrorKind::NotFound => return Err(failed()),
+            match entry.published(&file) {
+                Ok(Some(true)) => {}
+                Ok(Some(false) | None) => return Err(failed()),
                 Err(look) => {
                     return Err(format!(
                         "receipt: publishing {}: {error}, and the receipt may stand: {look}",
@@ -231,6 +230,27 @@ impl<'p> Entry<'p> {
         #[cfg(test)]
         STAGE_CALLS.set(STAGE_CALLS.get() + 1);
         self.directory.unnamed(0o666 & !mask)
+    }
+
+    /// `published` opens the receipt's name as the link itself and compares the opened entry with `file` by
+    /// device and inode. It returns `Ok(None)` only when that open returns `NotFound`.
+    ///
+    /// # Errors
+    ///
+    /// `published` propagates every other error of the open and each error of the two metadata reads.
+    fn published(&self, file: &File) -> io::Result<Option<bool>> {
+        let flags = libc::O_PATH | libc::O_NOFOLLOW;
+        let named = match self.directory.entry(self.name, flags, 0) {
+            Ok(named) => named,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        #[cfg(test)]
+        if let Some(code) = UNREAD_NAME.take() {
+            return Err(io::Error::from_raw_os_error(code));
+        }
+        let (named, own) = (named.metadata()?, file.metadata()?);
+        Ok(Some((named.dev(), named.ino()) == (own.dev(), own.ino())))
     }
 
     fn publish(&self, file: &File) -> io::Result<()> {
@@ -796,6 +816,9 @@ thread_local! {
     static STAGE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static BEHIND_LINK: std::cell::Cell<Option<Linked>> = const { std::cell::Cell::new(None) };
     static BEHIND_UMASK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    /// `Entry::published` returns this error number in place of its metadata reads on the calling thread's next
+    /// call that opens the receipt's name.
+    static UNREAD_NAME: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// `umask` reads this path in place of [`UMASK_SOURCE`] on the calling thread's next call.
     static UMASK_AT: std::cell::Cell<Option<std::path::PathBuf>> = const { std::cell::Cell::new(None) };
     /// `read_once` simulates `EINTR` for the calling thread's next `INTERRUPTED_READS` attempts, ahead of the
