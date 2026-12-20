@@ -204,8 +204,8 @@ default build opens the gate, and step 13 decides it.
   one owner status can stand in more than one report, and its count reads flat between them. Read both values
   from each zone's `{config}`. The report holds no count of reads offered, so the row
   also fires on an idle owner, and step T1 of the stall procedure tells the two apart from the client's side.
-  The row fires once on a flat run and raises nothing more until the count rises, so step T1 keeps an idle
-  owner's ticket open and repeats its reads meanwhile. The count is of completed reads alone, so the row fires
+  The row fires once on a flat run and raises nothing more until the count rises or the run ends another way,
+  so step T1 keeps an idle owner's ticket open and repeats its reads meanwhile. The count is of completed reads alone, so the row fires
   as well on an owner that answers every read without completing one, and step T1 confirms a stall only where
   the owner process's own counts also show work outstanding with no progress.
   `owner-ended-fault` reads an owner entry that reads `entries.ended` `fault`, which is a refused root area or
