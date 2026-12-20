@@ -1311,3 +1311,80 @@ fn a_transfer_whose_enrollment_read_fails_or_finds_no_pair_on_the_active_volume_
         );
     }
 }
+
+/// HOLD-UNDER-NAMED-SHARD behind a planned transfer. A [`Job::Transfer`] judges its target's enrollment alone: where
+/// another shard's name landed on the active volume's record behind C's enrollment, the job still commits C as
+/// owner of that volume at the next `E`, in its volume read and its shard write. C's role read over the store the
+/// job left then returns `Retired`, in its volume read and its shard read with no write, so C runs no sequence
+/// and sends the volume no command. With no shard named on the record, the same transfer leaves C the restart
+/// role.
+#[test]
+fn a_transfer_behind_another_shard_s_name_on_the_volume_record_leaves_its_target_the_retired_role()
+{
+    use crate::failover::reconcile::StandbyGate;
+    use crate::failover::takeover::tests::{c_host, holder_of, shard_record, with_c};
+    use crate::host::{Role, role};
+    use crate::storage::Session;
+    use crate::storage::store::Outgoing;
+    let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    for (named, by_the_role_read) in [(None, Role::Restart), (Some(another), Role::Retired)] {
+        let shared = crate::failover::restart::tests::store(shard_record(), with_c());
+        if named.is_some() {
+            let mut writer = client(&shared);
+            let held = writer
+                .read::<VolumeRecord>(Key::Volume(volume_id()))
+                .unwrap();
+            let next = VolumeRecord {
+                shard: named,
+                ..held.value().clone()
+            };
+            writer.replace(&held, next).unwrap();
+        }
+        let mut owner = client(&shared);
+        let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let session = Session::activate(owner.bump(&read).unwrap()).unwrap();
+        let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let store = Locked::of(&shared);
+        let committed = started(&store, |lane| {
+            lane.submit(Job::Transfer {
+                gate: StandbyGate::qualified(),
+                read: read.clone(),
+                outgoing: Outgoing::of(&session),
+                target: c_host(),
+            })
+            .unwrap();
+            let Some(Done::Transfer {
+                transferred: Ok(transferred),
+                ..
+            }) = lane.wait()
+            else {
+                panic!("naming {named:?}: the job judges the target's enrollment alone");
+            };
+            *transferred.committed().value()
+        });
+        assert_eq!(
+            (committed.owner, committed.active, committed.attempts),
+            (c_host(), volume_id(), read.value().attempts + 1),
+            "naming {named:?}"
+        );
+        let keys = |from: usize| -> Vec<(bool, Key)> {
+            (store.requests()[from..].iter())
+                .map(|request| (request.write, request.key))
+                .collect()
+        };
+        let volume_read = (false, Key::Volume(volume_id()));
+        assert_eq!(
+            keys(0),
+            [volume_read, (true, Key::Shard(shard()))],
+            "naming {named:?}: the transfer"
+        );
+        let before = store.requests().len();
+        let read_role = role(&mut locked_client(&store), shard(), &holder_of(c_host()));
+        assert_eq!(read_role, Ok(by_the_role_read), "naming {named:?}");
+        assert_eq!(
+            keys(before),
+            [volume_read, (false, Key::Shard(shard()))],
+            "naming {named:?}: the role read"
+        );
+    }
+}
