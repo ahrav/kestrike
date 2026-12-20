@@ -320,22 +320,26 @@ fn the_fixture_leaves_the_lock_with_no_holder_behind_a_failed_read() {
     );
 }
 
-/// The hardware cases' record is admitted by its owner and its mode: in a
-/// state directory that passes the directory's rule, a `mappings` file with
-/// a write bit for its group or for others is refused and leaves the
-/// directory's lock with no holder, and a file of mode 600 with the same
-/// record reads back with the lock kept. A fixture that read the file
-/// under no rule of owner and mode would return the record in both refused
-/// rows and keep their locks.
+/// The fixture admits the `mappings` file it opened by that file's mode:
+/// in a private leaf directory below the crate's checked scratch base, a
+/// file with a write bit for its group or for others is refused and leaves
+/// the directory's lock with no holder, and a file of mode 600 with the
+/// same record reads back with the lock kept. The case calls [`locked`]
+/// and not [`private_parent`], which holds the state directory's rule, and
+/// the running user owns each file it makes: it shows neither the
+/// directory's rule nor the owner half of the file's rule. A fixture that
+/// read the file under no rule of mode would return the record in both
+/// refused rows and keep their locks.
 #[test]
 fn the_fixture_refuses_a_mappings_file_another_user_can_write() {
     use crate::bind::mappings_tests::sample;
     use std::io::ErrorKind::WouldBlock;
     use std::os::unix::fs::PermissionsExt;
     let record = sample(None);
+    let base = crate::bind::fixture::temp_base();
     let live = crate::bind::fixture::Live::enter();
     for (bits, admitted) in [(0o620, false), (0o602, false), (0o600, true)] {
-        let state = crate::scratch::own_dir(&std::env::temp_dir(), "ena-fixture", 0o700);
+        let state = crate::scratch::own_dir(&base, "ena-fixture", 0o700);
         let file = state.join("mappings");
         record.write(&file).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(bits)).unwrap();
