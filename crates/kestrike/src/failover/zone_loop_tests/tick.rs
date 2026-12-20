@@ -58,7 +58,8 @@ fn bounds_with(
 /// Each tick's part equals what that tick's survey rows give: a shard that needs a standby is counted by its
 /// state, its need and an exception row, and after its designation the next tick counts it under a named standby,
 /// its row reading `named` and the class it keeps with no owner entry. The class counts add up to the survey's shards
-/// and the rows list exactly its shards outside the served class. The test feeds the builder only through
+/// and the rows list exactly its shards outside the served class, and the tick keeps one class for each survey row,
+/// which tally to the part's class counts. The test feeds the builder only through
 /// `ZoneLoop::tick`.
 #[test]
 fn each_tick_builds_its_part_from_its_own_survey_rows() {
@@ -111,8 +112,121 @@ fn each_tick_builds_its_part_from_its_own_survey_rows() {
             .map(|row| row.shard)
             .collect();
         assert_eq!(rows, survey, "no shard of this zone reads served");
+        let mut kept = [0; CLASSES.len()];
+        for kept_class in &tick.classes {
+            let at = CLASSES.iter().position(|listed| listed == kept_class);
+            kept[at.unwrap()] += 1;
+        }
+        assert_eq!(tick.classes.len(), survey.len(), "one class a row");
+        assert_eq!(kept, tick.part.classes, "the classes the part counted");
     }
     assert_eq!(second.part.rows[0].standby, Standby::Named);
+}
+
+/// Issues, through a reconciler of the fixture's store, a replacement of `shard`'s active volume as lost: the shard
+/// then holds a replacement and reads `Cold`.
+fn replace_lost(fixture: &Fixture, shard: u32) {
+    let lost = (volume(shard), Health::Lost);
+    reconciler(&fixture.store)
+        .replacement(
+            &StandbyGate::qualified(),
+            Shard::new(shard).unwrap(),
+            lost,
+            1,
+            layout(),
+        )
+        .unwrap();
+}
+
+/// Three hosts and two shards, warmed: shard 1 holds a replacement of its lost active volume and reads `Cold`, and
+/// shard 2, with no owner entry, reads `Silent`.
+fn cold_and_silent() -> Fixture {
+    let mut fixture = Fixture::new(3, 2);
+    replace_lost(&fixture, 1);
+    warm(&mut fixture, 12);
+    fixture
+}
+
+/// The tick keeps its classes in the survey rows' order. Of two shards, the first holds a replacement of its lost
+/// active volume and reads `Cold`, and the second, with no owner entry, reads `Silent`: the classes' own order would
+/// put `Silent` first. The asserted tick stands behind a tick on which both shards read `Silent` and behind the
+/// replacement, so the part lists shard 2's older exception row ahead of shard 1's: the survey's rows read 1, 2 and
+/// the part's rows 2, 1, and the kept classes follow the survey's. Each kept class is also the class of the part's
+/// exception row for the same shard.
+#[test]
+fn a_tick_keeps_its_classes_in_the_order_of_its_survey_rows() {
+    let mut fixture = Fixture::new(3, 2);
+    warm(&mut fixture, 12);
+    let before = tick(&mut fixture, START + 200 * S);
+    assert_eq!(before.classes, [Class::Silent, Class::Silent]);
+    replace_lost(&fixture, 1);
+    let tick = tick(&mut fixture, START + 210 * S);
+    let rows = &tick.survey.status().shards;
+    let shards: Vec<u32> = rows.iter().map(|row| row.shard.get()).collect();
+    assert_eq!(shards, [1, 2]);
+    assert_eq!(tick.classes, [Class::Cold, Class::Silent]);
+    let listed: Vec<u32> = (tick.part.rows.iter()).map(|row| row.shard.get()).collect();
+    assert_eq!(listed, [2, 1], "the part lists its older row first");
+    for (row, kept) in rows.iter().zip(&tick.classes) {
+        let listed = tick
+            .part
+            .rows
+            .iter()
+            .find(|listed| listed.shard == row.shard);
+        assert_eq!(listed.map(|listed| listed.class), Some(*kept), "{row:?}");
+    }
+}
+
+/// A tick keeps one class for each row of its own survey and none of the tick before's. A loop whose first tick
+/// keeps `Cold` and `Silent` reads no directory on its next tick, which leaves both shards unread: that tick keeps
+/// `Silent` twice. The second tick's list holds a class for each of two rows of one class and for a row the tick
+/// read no records for, and shard 1's class is the unread tick's own, not the `Cold` the loop kept for it before.
+#[test]
+fn a_tick_keeps_a_class_for_each_row_of_its_own_survey_and_none_of_the_tick_before() {
+    use crate::failover::zone_loop::sources::Unreachable;
+    let mut fixture = cold_and_silent();
+    let first = tick(&mut fixture, START + 200 * S);
+    assert_eq!(first.classes, [Class::Cold, Class::Silent]);
+    let second = (fixture.zone).tick(Err(Unreachable), &mut fixture.world, START + 210 * S);
+    let rows = &second.survey.status().shards;
+    let unread: Vec<bool> = (rows.iter())
+        .map(|row| matches!(row.state, ShardState::Unobserved(_)))
+        .collect();
+    assert_eq!(unread, [true, true], "{rows:?}");
+    assert_eq!(second.classes, [Class::Silent, Class::Silent]);
+    assert_eq!(class(&second.part, Class::Silent), 2);
+}
+
+/// A tick keeps a class for every row of its survey, also for a shard whose exception row the part leaves out, and
+/// the class it keeps is that shard's own. Of two shards more than a part has rows for, none with an owner entry, the
+/// last holds a replacement of its lost active volume and reads `Cold`, and every other reads `Silent`. The rows are
+/// of one age, so the part lists them by shard: it keeps the rows it has room for, each `Silent`, and counts two
+/// omitted, the `Cold` shard among them, whose class no kept row has. The tick keeps `Silent` for every shard but the
+/// last and `Cold` for the last: a list drawn from the part's rows would hold no class of the tick's for the two
+/// shards the rows leave out, and one that filled their places from a kept row, or with the class of a shard with no
+/// owner entry, would not read `Cold`.
+#[test]
+fn a_tick_keeps_a_class_for_a_shard_whose_exception_row_the_part_leaves_out() {
+    use crate::failover::report::status::MAX_ROWS;
+    let shards = MAX_ROWS + 2;
+    let last = shards as u32;
+    let mut fixture = Fixture::new(3, last);
+    replace_lost(&fixture, last);
+    warm(&mut fixture, 12);
+    let tick = tick(&mut fixture, START + 200 * S);
+    assert_eq!(tick.survey.status().shards.len(), shards);
+    assert_eq!((tick.part.rows.len(), tick.part.omitted), (MAX_ROWS, 2));
+    let kept: Vec<(u32, Class)> = (tick.part.rows.iter())
+        .map(|row| (row.shard.get(), row.class))
+        .collect();
+    let silent: Vec<(u32, Class)> = (1..=MAX_ROWS as u32)
+        .map(|shard| (shard, Class::Silent))
+        .collect();
+    assert_eq!(kept, silent, "the part keeps the first rows by shard");
+    assert_eq!(class(&tick.part, Class::Cold), 1, "counted with no row");
+    let mut classes = vec![Class::Silent; shards];
+    classes[shards - 1] = Class::Cold;
+    assert_eq!(tick.classes, classes);
 }
 
 /// The tick passes the plan's reservation of each shard to the builder. On a warmed, roomy zone a shard whose
