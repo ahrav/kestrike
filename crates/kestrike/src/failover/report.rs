@@ -1514,8 +1514,8 @@ impl VolumeEntry {
 
     /// Whether this is a held load's final entry ([`VolumeEntry::held_load`]) whose load ended `collided` or
     /// `metadata-failed`: it carries the account and no refusal. The host agent's status table, the zone loop's
-    /// device hold, the rollout grade and the gate's inventory of omitted shards each read such an entry as they
-    /// read no entry of its process, by this predicate.
+    /// device hold and the rollout grade each read such an entry as they read no entry of its process, by this
+    /// predicate.
     pub fn held_unrefused_load(&self) -> bool {
         self.metadata != Some(Metadata::Unloadable) && self.held_load()
     }

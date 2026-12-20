@@ -1613,12 +1613,14 @@ fn a_restart_of_the_owner_of_an_omitted_shard_is_refused_inventory() {
     );
 }
 
-/// The final entry of a hold on a collided or metadata-failed load names no pair under a shard the view omits.
-/// Host 1's report holds the one entry of shard 6, which the view omits and whose record names no standby. A
-/// serving entry and an unloadable hold's final entry each hold the host's restart `Inventory`. The hold's entry
-/// with no refusal lets the gate admit the restart, as a report with no entry of the shard does.
+/// The final entry of a hold on a collided or metadata-failed load names its pair under a shard the view omits,
+/// as every entry that may hold a role does. Host 1's report holds the one entry of shard 6, which the view omits
+/// and whose record names no standby: the agent seals one entry a volume, so the hold's final entry stands in the
+/// place of the entry its process reported before. A serving entry, an unloadable hold's final entry and the
+/// hold's entry with no refusal each hold the host's restart `Inventory`, where a report with no entry of the
+/// shard lets the gate admit it.
 #[test]
-fn a_held_load_s_entry_with_no_refusal_names_no_pair_under_an_omitted_shard() {
+fn a_held_load_s_entry_with_no_refusal_names_its_pair_under_an_omitted_shard() {
     use crate::failover::report::Metadata;
     use crate::failover::report::tests::{held_unloadable, held_unrefused};
     let restarted = |change: &dyn Fn(&mut World)| {
@@ -1645,7 +1647,7 @@ fn a_held_load_s_entry_with_no_refusal_names_no_pair_under_an_omitted_shard() {
             let serving = *world.entry(6);
             *world.entry(6) = held_unrefused(&serving, ending);
         };
-        assert_eq!(restarted(&unrefused), absent, "{ending:?}");
+        assert_eq!(restarted(&unrefused), held, "{ending:?}");
     }
 }
 

@@ -1259,14 +1259,16 @@ The code tells a volume of another format from a damaged one by the root pair:
   or `metadata-failed`, no `entries.load_refusal`, no `entries.load_cause`, `entries.served` 0 and the account
   `entries.retention`, at the tenure the restart's own bump wrote (`refused_load` in `net/owner.rs`,
   `held_load_status` in `host/recover.rs`, `VolumeEntry::held_unrefused_load` in `failover/report.rs`). A
-  `MetadataFailed` end ahead of that account hands over no final status. Three readers take the entry as it
+  `MetadataFailed` end ahead of that account hands over no final status. Four readers take the entry as it
   stands. The row `retention-damage` fires on it where the account names a first damage, and
   `load-refused` and `load-refused-clock` fire on no such entry, which holds no refusal and no cause. The status
   builder classes a held phase `Blocked` (`entry_class` in `failover/report/status/build.rs`), so under a source
   of host reports the shard's class reads `Blocked` where a hold that hands over no entry reads `Silent`; the
   reconciler of this tree reads no host report, and step 1's
   reading of the shard's row stands. A debt of the volume counts the entry as its host's listing of the volume
-  (`Debt::counted` in `failover/zone_loop/plan.rs`). Every other reader reads the entry as it reads no entry of
+  (`Debt::counted` in `failover/zone_loop/plan.rs`). The deploy gate's inventory of the shards its view omits
+  counts it as an entry that may hold a role, as it counts an unloadable hold's final entry (`omitted`). Every
+  other reader reads the entry as it reads no entry of
   the held process. The host agent latches the final status and keeps the status row it held for the volume, so
   the host's health bit reads the process by the statuses the agent kept ahead of the final one: where the
   shard's record in the last sync names this host owner, this volume active and a standby on another host, the
@@ -1288,8 +1290,7 @@ The code tells a volume of another format from a damaged one by the root pair:
   view name no `DeviceFailureHold` for it, and beside another attached host's device hold it leaves the owner
   unresolved, as an absent entry does (`device_hold` and DEVICE-HOLD-GUARD in `failover/zone_loop/plan.rs`). The
   rollout grade reads it as a report with no entry of the shard: inconclusive, with no load damage, no takeover
-  and no lineage recovery of a transfer's target read from it (`graded`). The deploy gate's inventory of the
-  shards its view omits names no pair for it (`omitted`). Whether the health bit should read false from the
+  and no lineage recovery of a transfer's target read from it (`graded`). Whether the health bit should read false from the
   hand-over's turn, whether a rollout should grade load damage on such an entry, and whether a rollout should
   halt on such a hold each wait for a ruling of their own. Where none of them refuses, the load
   opens with the entries the suffix supplies, an empty cache where it supplies none, the owner reaches `Live`

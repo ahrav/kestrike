@@ -174,10 +174,7 @@
   empty list shows no end of a move and counts as unread.
   `Refused` with `inventory`: a fresh report of the owner host or of the target lists a volume of a shard
   the directory omits whose `entries.volume_state` reads neither `retired` nor `deleted`, an unread state
-  included, other than in an entry that reads `entries.metadata` `collided` or `metadata-failed` with no
-  `entries.load_refusal` and otherwise matches the held-load form in the Target proof of
-  [RB-hold-device](RB-hold-device.md) step D1 (`Gate::check`), so the gate cannot read that shard's pair; or the
-  report the loop holds of any zone
+  included (`Gate::check`), so the gate cannot read that shard's pair; or the report the loop holds of any zone
   host, fresh or stale, a retired host's included, lists such a volume, or listed it on an earlier tick of this
   gate, which keeps the name, and the zone's volume listing shows the owner host's instance or the
   target's attached to that volume, or cannot show that volume's attachments; or the gate holds an unreleased
@@ -323,10 +320,7 @@
   retry scan ends at the first retry it admits. A
   late check that reaches the inventory tests refuses the retry `inventory` while a fresh report of the owner
   host or of the target lists a volume of a shard the directory omits whose `entries.volume_state` reads neither
-  `retired` nor `deleted`, other than in an entry that reads `entries.metadata` `collided` or `metadata-failed`
-  with no `entries.load_refusal` and otherwise matches the held-load form in the Target proof of
-  [RB-hold-device](RB-hold-device.md) step D1 (`Gate::check_in_place`), and under each other cause of step 2's
-  `inventory`: for either
+  `retired` nor `deleted` (`Gate::check_in_place`), and under each other cause of step 2's `inventory`: for either
   the owner host or the target, the volume listing shows its instance attached to a volume named under such a
   shard, or cannot show that volume's attachments, unless that host's fresh report lists the volume solely as
   `retired` or `deleted`; the gate holds an unreleased action on such a shard with that action's volume unnamed,
