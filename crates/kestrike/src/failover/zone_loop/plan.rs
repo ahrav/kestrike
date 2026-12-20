@@ -2643,8 +2643,10 @@ pub(crate) fn names_other_spare(record: &ShardRecord, volume: VolumeId, host: Ho
     record.spare.is_some_and(|spare| spare != (volume, host))
 }
 
-/// LOSS-NEEDS-EVIDENCE for a replacement's start and for each of its effects: `judged` reads the active volume lost on
-/// a complete view whose run of complete views is at least `needed` (`loss_run`).
+/// LOSS-NEEDS-EVIDENCE: `zone_loop::replace` requires loss admission for an isolated receipt start, a create, the
+/// replacement's attach record and attach request, spare naming, and the flip. The latch, the owed and lost abandons,
+/// the rejection and the settling read remain eligible in either loss-admission state. `judged` reads the active
+/// volume lost on a complete view whose run of complete views is at least `needed` (`loss_run`).
 pub(crate) fn complete_loss(judged: &VolumeJudgement, needed: u32) -> bool {
     judged.health == Some(Health::Lost) && judged.complete && judged.streak >= needed
 }
