@@ -103,6 +103,26 @@ fn each_way_an_id_names_no_test_of_its_file_has_its_sentence() {
             "fix.regression test 'r#mod::held' is no test ID",
         ),
         (
+            id("inline:held"),
+            "fix.regression test 'inline:held' is no test ID",
+        ),
+        (
+            id("::inline::held"),
+            "fix.regression test '::inline::held' is no test ID",
+        ),
+        (
+            id("inline:::held"),
+            "fix.regression test 'inline:::held' is no test ID",
+        ),
+        (
+            id("inline::::held"),
+            "fix.regression test 'inline::::held' is no test ID",
+        ),
+        (
+            id("inline::9held"),
+            "fix.regression test 'inline::9held' is no test ID",
+        ),
+        (
             id("\u{e9}t\u{e9}"),
             "fix.regression test '\u{e9}t\u{e9}' is no test ID",
         ),
@@ -161,4 +181,27 @@ fn each_way_an_id_names_no_test_of_its_file_has_its_sentence() {
             "fix.regression 'crates/demo/src/lib.rs' declares no #[test] fn '{long}'"
         ))
     );
+    // A name is an ASCII letter or `_` and then at most 199 letters, numbers and `_` of any script,
+    // counted as characters: U+00E9 is a letter of two bytes and U+00B2 a number, and U+0345 is a
+    // combining mark, which is alphabetic and neither.
+    let full = format!("a{}", "\u{e9}".repeat(199));
+    let names = [
+        ("inline::h\u{e9}ld\u{b2}".to_owned(), true),
+        (format!("inline::{full}"), true),
+        (format!("{full}::{full}"), true),
+        (format!("inline::{full}b"), false),
+        (format!("{full}b::held"), false),
+        ("inline::held\u{345}".to_owned(), false),
+    ];
+    for (test, is_id) in names {
+        let sentence = if is_id {
+            format!("fix.regression 'crates/demo/src/lib.rs' declares no #[test] fn '{test}'")
+        } else {
+            format!("fix.regression test '{test}' is no test ID")
+        };
+        let gap = regressions
+            .regression_gap(&target(root), &id(&test))
+            .unwrap();
+        assert_eq!(gap.map(|text| text.to_string()), Some(sentence));
+    }
 }

@@ -6,24 +6,31 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
-
-use regex::Regex;
 
 use super::fault::Fault;
 use super::lane::weighed;
 use super::module_walk::{ModuleWalk, cfg_met};
 use super::rows::Target;
-use crate::classes::{WORD, compiled};
+use crate::classes::is_word;
 use crate::json::{Text, Value};
 use crate::python;
 use crate::text::{text, words};
 
-static TEST_ID: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(&format!(
-        r"\A[A-Za-z_]{WORD}{{0,199}}(?:::[A-Za-z_]{WORD}{{0,199}})*\z"
-    ))
-});
+/// The most characters one name of a test ID holds.
+const NAME_CHARACTERS: usize = 200;
+
+/// Whether `id` is a test ID: one name or several joined by `::`, each an ASCII letter or `_` and
+/// then word characters, [`NAME_CHARACTERS`] characters at most.
+fn is_test_id(id: &str) -> bool {
+    id.split("::").all(|name| {
+        let mut characters = name.chars();
+        characters
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+            && characters.clone().count() < NAME_CHARACTERS
+            && characters.all(is_word)
+    })
+}
 
 const UNWEIGHED: &str = "stands under conditions that cannot be weighed: ";
 
@@ -59,7 +66,7 @@ impl Regressions {
     pub fn regression_gap(&mut self, target: &Target, test: &Value) -> Result<Option<Text>, Fault> {
         let shown = python::repr_3_9(test);
         let id = match test {
-            Value::String(id) => id.to_str().filter(|id| TEST_ID.is_match(id)),
+            Value::String(id) => id.to_str().filter(|id| is_test_id(id)),
             _ => None,
         };
         let Some(id) = id else {
