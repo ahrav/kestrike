@@ -2072,7 +2072,11 @@ impl Held<'_> {
 /// interrupted start, which a record that changed between the two reads alone gives, the refusal of
 /// [`admitted`] where the latest of them admits `reused` no more, and the rule that
 /// [`withheld`] names for those starts, behind the recovery's ordinal, where one withholds a result
-/// there: a miss that the recovery's own `check` could not have judged is judged by no later one.
+/// there: a miss that the recovery's own `check` could not have judged is judged by no later one. It returns
+/// an error too where a start that stopped clean below the latest of those interruptions, each of whose rows
+/// [`binding`] takes, opened under the session of another accepted open of `opens`, a later one's among
+/// them: a row of that other start, such as a later refill, would bind as the clean start's, so the carried
+/// judgment is refused and the miss is neither passed nor failed.
 fn unserved(
     held: &Held<'_>,
     pattern: &Pattern,
@@ -2112,6 +2116,26 @@ fn unserved(
         ));
     }
     let flight = in_flight(pattern, ledger, &interrupted)?;
+    // Every row of a clean start's session binds. Where another accepted open names that session, a later
+    // one's among them, a row of that start cannot be told from the clean start's, and its refill would bind
+    // as a fill that the recovery owes.
+    let stopped = |ordinal: u64| {
+        ordinal < latest.ordinal && interrupted.iter().all(|start| start.ordinal != ordinal)
+    };
+    let shared = opens.iter().find_map(|&(ordinal, session)| {
+        let twin = |&&(other, held): &&(u64, u64)| other != ordinal && held == session;
+        let &(twin, _) = opens.iter().find(twin).filter(|_| stopped(ordinal))?;
+        let (first, second) = (twin.min(ordinal), twin.max(ordinal));
+        Some(format!(
+            "starts {first} and {second} opened under one session {session}, and start {ordinal} stopped \
+             clean ahead of the interruption of start {}, so each row of that session binds the recovery \
+             of start {recovery} and the rows of the two starts cannot be told apart",
+            latest.ordinal
+        ))
+    });
+    if let Some(why) = shared {
+        return Err(why);
+    }
     let missed = reused.missed.iter().copied().collect();
     let (failing, _) = misses(ledger, &binding(&interrupted, opens), &missed, flight);
     Ok(failing)

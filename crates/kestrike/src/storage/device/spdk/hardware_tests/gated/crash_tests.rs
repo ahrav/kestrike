@@ -7910,6 +7910,185 @@ fn a_check_is_no_result_where_the_judged_start_opened_under_the_interrupted_star
     );
 }
 
+/// A connection that answers each read with a miss and hands every other request on.
+struct Unserved<C>(C);
+
+impl<C: Call> Call for Unserved<C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let mut reply = self.0.call(request)?;
+        if request.op == Op::Get {
+            reply.replied = Replied::Miss;
+        }
+        Ok(reply)
+    }
+}
+
+/// `refilled_behind_a_clean_start` runs a cycle of five starts and returns the `check` of the fifth. Start 1
+/// fills and is killed, and its record counts no act as owed, so each of its fills stands past its owed count.
+/// Start 2 stops clean and start 3 is killed, each with no row. At start 4 a reuse reads a miss of every filled
+/// key, so it writes no row, and start 4 stops clean. Start 5 opens, and a refill of the first filled key stands
+/// in the ledger under the session of its open: the session of start 2 where `shared` holds, with the owner's
+/// replies read under it, and start 5's own else.
+fn refilled_behind_a_clean_start(shared: bool) -> (i32, Value, Value) {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        sent
+    });
+    assert_eq!(
+        sent,
+        (0, String::new()),
+        "the fill behind which the kill lands"
+    );
+    let mut record = cycle.record(1).expect("the answer to the fill's ask");
+    record.owed = 0;
+    state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
+    let rows = cycle.ledger().lines.len();
+    let (key, version) = filled(&cycle.ledger())[0];
+    let second = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &second);
+    let (second, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| ());
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    cycle.ended(2);
+    let third = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &third);
+    let (third, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |kill| {
+        kill.store(true, Ordering::Release);
+    });
+    assert_eq!(third.open, Opened::Warm, "{third:?}");
+    let fourth = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fourth);
+    let (fourth, reused, _) = tenure(&cycle, (&mut rig, &mut doubled), (4, &given), |_| {
+        let unserved = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            commands::remote(exercise, acts, opening).map(Unserved)
+        };
+        reusing(exercise, own_euid(), unserved, &mut clock_us)
+    });
+    assert_eq!(
+        (reused, fourth.open, &fourth.stopped),
+        (0, Opened::Warm, &Stopped::Clean),
+        "{fourth:?}"
+    );
+    cycle.ended(4);
+    let tally: Reused = recorded(dir, "reuse", 4, base).unwrap().unwrap();
+    assert_eq!(
+        (tally.earlier, tally.exact, tally.missed.contains(&key)),
+        (Some(3), 0, true),
+        "the reuse of start 4 stands behind the kill of start 3 and read a miss of every key: {tally:?}"
+    );
+    assert_eq!(
+        cycle.ledger().lines.len(),
+        rows,
+        "starts 2, 3 and 4 wrote no row"
+    );
+    let session_of = |ordinal: u64| {
+        let open = state::read(dir, &record_name("open", ordinal)).unwrap();
+        let open: Value = serde_json::from_str(open.expect("the open record").trim_end()).unwrap();
+        open["session"]
+            .as_u64()
+            .expect("the session of an accepted open")
+    };
+    let fifth = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fifth);
+    let (fifth, checked, _) = tenure(&cycle, (&mut rig, &mut doubled), (5, &given), |_| {
+        let (clean, served) = (session_of(2), session_of(5));
+        let under = if shared { clean } else { served };
+        if shared {
+            // The open record of start 5 names the session of start 2; its owner serves under its own.
+            let name = record_name("open", 5);
+            let open = state::read(dir, &name).unwrap().expect("the open record");
+            let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
+            open["session"] = clean.into();
+            state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+        }
+        // The refill that a command of start 5 sent: a row of the key under the session of start 5's open.
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        let (_, mut book) = held.expect("the cycle's ledger");
+        book.append(Op::Fill, key, version, under).unwrap();
+        drop(book);
+        let seen = Seen {
+            boot: None,
+            host_time: false,
+        };
+        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            let mut serving = opening.clone();
+            serving.session = Some(served);
+            let call = commands::remote(exercise, acts, &serving)?;
+            Ok(Under {
+                call,
+                session: under,
+            })
+        };
+        let mut out = Vec::new();
+        let seams = (commands::answering, connect);
+        let held = exercise.clone();
+        let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+        let out = String::from_utf8(out).unwrap();
+        let report = state::read(dir, &record_name("check", 5)).unwrap();
+        let report = serde_json::from_str::<Value>(report.expect("the check report").trim_end());
+        (
+            exit,
+            tagged(&out, "RESULT").unwrap_or(Value::Null),
+            report.unwrap(),
+        )
+    });
+    assert_eq!(fifth.open, Opened::Warm, "{fifth:?}");
+    checked
+}
+
+/// A later open under the session of an earlier clean start makes the carried judgment no result. Every row of
+/// a clean start's session binds the recovery that stands behind a later interruption, so the refill that
+/// start 5 sent under the session of start 2 would bind the recovery of start 4 as a fill that start 2
+/// acknowledged, and the miss that the reuse of start 4 recorded, which that recovery did not owe, would fail
+/// the cycle. The rows of the two starts cannot be told apart, so the check of start 5 gives no result.
+#[test]
+fn a_carried_miss_is_no_result_where_a_later_open_shares_the_session_of_a_clean_start_that_binds_it()
+ {
+    let (exit, result, report) = refilled_behind_a_clean_start(true);
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (
+            exit,
+            &result,
+            result_of(&report),
+            told.contains("cell-reuse.4")
+                && told.contains("starts 2 and 5 opened under one session")
+        ),
+        (1, &Value::Null, &Value::Null, true),
+        "start 5 opened under the session of the clean start 2 and refilled a key that the reuse of start \
+         4 missed: the carried judgment is refused, and the miss is no missed fill: {report}"
+    );
+}
+
+/// The same history with start 5 under a session of its own: its refill binds no recovery, the miss that the
+/// reuse of start 4 recorded passes at that recovery, and the standing check's verdict stands.
+#[test]
+fn a_carried_miss_keeps_its_verdict_where_the_later_open_that_refilled_its_key_has_a_session_of_its_own()
+ {
+    let (exit, result, report) = refilled_behind_a_clean_start(false);
+    assert_eq!(
+        (
+            exit,
+            result["ok"].as_bool(),
+            report.get("missed_carried"),
+            report.get("refused")
+        ),
+        (0, Some(true), None, None),
+        "start 5 under a session of its own: its refill binds nothing at the recovery of start 4, whose \
+         recorded miss passes: {report}"
+    );
+}
+
 #[test]
 fn session_rows_above_a_hold_s_acknowledged_acts_are_no_result_and_stay_placed_behind_an_answer() {
     let payload = "payload-write-outstanding";
