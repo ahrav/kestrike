@@ -1063,10 +1063,21 @@ fn a_sweep_row_fills_the_gap_only_from_its_recoverys_end_or_the_end_the_row_befo
     let taken = hosts::TAKEN as u32 + 1;
     let incarnations = report.degraded.restarts.incarnations.iter();
     let ran = incarnations.filter(|of| of.takeover && of.shard == taken);
-    let before = ran.map(|of| of.round).filter(|&round| round < first).max();
-    let before = before.expect("a refused takeover before the gap");
-    assert!(before < first - 1, "takeover {before}, sweep {first}");
+    let ran: Vec<u64> = (ran.map(|of| of.round))
+        .filter(|&round| round < first)
+        .collect();
+    let [.., behind, before] = ran[..] else {
+        panic!("two refused takeovers before the gap: {ran:?}");
+    };
+    assert!(
+        behind < before - 1 && before == first - 1,
+        "takeovers {behind} and {before}, sweep {first}"
+    );
     let mut early = report.clone();
+    let mut incarnations = early.degraded.restarts.incarnations.iter_mut();
+    let last = incarnations.find(|of| of.takeover && of.shard == taken && of.round == before);
+    last.expect("the takeover before the gap").round = before - 1;
+    assert_eq!(hosts::expected(&early), Verdict::Pass);
     early.hosts.sweeps[0] = (1, first - 1, ended);
 
     let copies = [("relocated", relocated), ("early", early)];
@@ -7974,6 +7985,7 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
  {
     const H2: u64 = 1003;
     const H4: u64 = 1005;
+    const BOOT_SHARE: u64 = 32_768;
     for root in [1, 2] {
         let limited = passing(&Config::limited(root));
         assert!(limited.hosts.overlapped >= 1, "{}", limited.summary());
@@ -8001,6 +8013,17 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
             let boot = limited.shards[at].recoveries[0];
             let alone = (boot.host.get(), boot.share.owners);
             assert_eq!(alone, (host, 1), "root {root} s{at}");
+            assert_eq!(boot.saturated, 0, "root {root} s{at}: {boot:?}");
+        }
+        let mut whole = Config::limited(root);
+        whole.shape.share_bytes = BOOT_SHARE;
+        let booted = scripted(&whole, Vec::new());
+        let within = &booted.verdicts.within_share;
+        assert_eq!(within, &Verdict::Pass, "root {root}");
+        for (at, host) in [(4, H2), (5, H4)] {
+            let boot = booted.shards[at].recoveries[0];
+            let alone = (boot.host.get(), boot.share.bytes, boot.share.owners);
+            assert_eq!(alone, (host, BOOT_SHARE, 1), "root {root} s{at}");
             assert!(boot.saturated > 0, "root {root} s{at}: {boot:?}");
         }
     }
