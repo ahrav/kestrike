@@ -1049,5 +1049,19 @@
    "document": "docs/runbooks/failover/RB-rollback.md",
    "region": [{"step": "1", "field": "Action"}],
    "in": ["The reconciler status is none of them: the comparison reads no status schema"],
-   "out": ["status, request"]}
+   "out": ["status, request"]},
+  {"case": "a_committed_rollback_keeps_the_earlier_status_reader_while_a_status_of_its_schema_waits_for_collection",
+   "document": "docs/runbooks/failover/RB-rollback.md",
+   "region": [{"after": "production caller reaches the create yet."}, {"before": "A rollback rewinds nothing"}, {"flat": true}],
+   "in": ["it keeps the earlier reader until no reconciler seals its schema and no status sealed in it waits for collection, the `status.sealed` that an ended or failed run left in its state directory among them, on a step up of the schema and on a return to the earlier one alike"],
+   "out": ["keeps the earlier reader while a reconciler still seals its schema"]},
+  {"case": "a_committed_rollback_keeps_the_earlier_status_reader_while_a_status_of_its_schema_waits_for_collection",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"section": "### The sealed status's schema"}],
+   "in": ["The evaluator keeps the earlier reader until no reconciler seals its schema and no status sealed in it waits for collection, the `status.sealed` that an ended or failed run left in its state directory among them, on a step up of the schema and on a return to the earlier one alike."],
+   "out": ["keep the earlier reader while a reconciler still seals its schema"]},
+  {"case": "a_committed_rollback_keeps_the_earlier_status_reader_while_a_status_of_its_schema_waits_for_collection",
+   "document": "crates/kestrike/src/failover/rollout_tests/landed.rs",
+   "region": [{"written": true}],
+   "in": ["keeps the earlier reader until no reconciler seals its schema and no status sealed in it waits for collection"]}
 ]}

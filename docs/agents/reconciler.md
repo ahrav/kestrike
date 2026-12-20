@@ -508,8 +508,11 @@ build's contract with the schema the running service seals, read from the
 running invocation's line as the paragraph above states. Where they
 differ, or where the running schema is unread, see first that the evaluator
 holds a reader for the schema the new build seals, built from that build's
-contract, beside its reader for the schema the running service seals, and
-keep the earlier reader while a reconciler still seals its schema.
+contract, beside its reader for the schema the running service seals. The
+evaluator keeps the earlier reader until no reconciler seals its schema
+and no status sealed in it waits for collection, the `status.sealed` that
+an ended or failed run left in its state directory among them, on a step
+up of the schema and on a return to the earlier one alike.
 
 The deploy gate compares no status schema. Its format table lists the
 formats that one build of the fleet reads from another, and the status is

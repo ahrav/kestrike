@@ -104,8 +104,10 @@ the gate admits a rollback, and a wave, between this build and a build that seal
 direction, and step 1 compares no status. The status schema's steps from 1 to 2 and from 2 to 3 are recorded
 breaks, each with no reader of both sides, and their migration is the evaluator's: before a reconciler that
 seals another schema starts in a zone, the evaluator holds a reader built from that build's contract beside its
-reader for the schema the running service seals, and it keeps the earlier reader while a reconciler still seals
-its schema ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)).
+reader for the schema the running service seals, and it keeps the earlier reader until no reconciler seals its
+schema and no status sealed in it waits for collection, the `status.sealed` that an ended or failed run left in
+its state directory among them, on a step up of the schema and on a return to the earlier one alike
+([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)).
 [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
 leaves the status row of an artifact built while the status was a family out of its comparison of a listed set
 with that artifact, so the format comparison record holds that row as left out and step 1 reads no mismatch in

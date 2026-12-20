@@ -81,7 +81,8 @@ impl Break {
 
 const STATUS_ROAD: &str = "\
 the operator's evaluator takes a reader built from the status contract of the build that seals the new schema, \
-beside its reader for the schema the running reconciler seals, ahead of that build's first start \
+beside its reader for the schema the running reconciler seals, ahead of that build's first start, and \
+keeps the earlier reader until no reconciler seals its schema and no status sealed in it waits for collection \
 (the section on the sealed status's schema in docs/agents/reconciler.md and the status paragraph of RB-rollback)";
 
 const BREAKS: [Break; 3] = [
