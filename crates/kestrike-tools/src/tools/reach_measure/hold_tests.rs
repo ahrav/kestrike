@@ -267,6 +267,36 @@ fn a_mount_table_line_that_is_no_utf_8_is_judged_and_not_skipped() {
 }
 
 #[test]
+fn a_mount_at_or_below_the_directory_of_a_process_is_refused() {
+    let scratch = Scratch::new("reach-hold-process");
+    let entry = at_proc(26, 25, "proc", "rw");
+    let legs = [
+        ("/proc/4321", false),
+        ("/proc/4321/stat", false),
+        ("/proc/1/task/1/stat", false),
+        ("/proc/0", false),
+        ("/proc/sys/fs/binfmt_misc", true),
+        ("/proc/sys", true),
+        ("/proc/4321x", true),
+        ("/proc/x4321", true),
+        ("/proc/bus/4321", true),
+        ("/mnt/proc/4321", true),
+    ];
+    let mut wrong = Vec::new();
+    for (point, accepted) in legs {
+        let under = format!("27 26 0:27 / {point} rw - tmpfs tmpfs rw");
+        let lines = [ROOT.to_owned(), entry.clone(), under];
+        for mount in [None, Some(26)] {
+            let read = judged(&scratch, "mountinfo", &lines, mount);
+            if read.is_ok() != accepted {
+                wrong.push(format!("{point} under {mount:?}: {read:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
 fn a_mount_table_that_ends_inside_an_entry_is_refused() {
     let scratch = Scratch::new("reach-hold-cut");
     let table = scratch.0.join("mountinfo");

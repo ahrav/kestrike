@@ -767,6 +767,15 @@ fn visible(bytes: &[u8], mount: Option<u64>) -> Result<Entry<'_>, String> {
                 "an entry at or under /proc that is no UTF-8 in its mount point, its source or its options: {shown}"
             ));
         }
+        let process = entry.point.strip_prefix(b"/proc/").is_some_and(|below| {
+            let name = below.split(|byte| *byte == b'/').next().unwrap_or_default();
+            !name.is_empty() && name.iter().all(u8::is_ascii_digit)
+        });
+        if process {
+            return Err(format!(
+                "a mount at or below the directory of a process, which can hide its record: {shown}"
+            ));
+        }
         if entry.point == b"/proc" {
             stack.push(entry);
         }
