@@ -44,7 +44,8 @@ A takeover refusal never reads `next = hold`: it reads `next = restart` if its c
 refusal carries a recovery target. Otherwise (`takeover::Next::Stop`), the standby wait records the `takeover`
 attempt it started as `refused`, with its check and `next = stop`, and waits again. The standby status leaves
 recovery unavailable. The attempt counts toward `entries.recovery.attempts` if a later host report includes a
-tenure entry or a final held entry built from the same process's recovery status for this volume.
+tenure's owner entry or a final held entry (a held restart's diagnostic entry or the entry from a held load's final
+status), in either case built from the same process's recovery status for this volume.
 
 ### Step 1: Find the blocked shard
 
@@ -438,8 +439,8 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
 - **Target proof:** the shard row and the owner entry.
 - **Action:** watch the owner entry's `entries.recovery.attempts` and `entries.recovery.kind` across reports, and
   the shard record's `(g, owner, E)` across reads. If this process kept the volume's recovery status from its
-  standby wait, the count for this boot includes the takeovers that wait started, up to saturation. A stopped
-  takeover did not advance `E`. For the withdrawn tenure also read `entries.flip`,
+  standby wait, the count for this writer boot includes the takeovers that wait started, up to the count's maximum.
+  A stopped takeover did not advance `E`. For the withdrawn tenure also read `entries.flip`,
   `entries.hold` and `entries.ended` of its entry on each report.
 - **Expected invariant:** either `E` rises with each rerun of the lineage arm, or the shard record moves to its
   standby (a takeover) or to a fresh host. The withdrawn tenure comes to the first of these by a rerun: the
@@ -1156,10 +1157,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   in `failover/poll.rs` runs for that step), and the check requests the flip (`fn disposition` in
   `failover/restart.rs`): the process parks with `Exit::Retire`, its entry reads `entries.recovery.check` `volume`
   with `next` `flip`, and step 3's row for `next` `flip` opens [RB-retirement](RB-retirement.md). A takeover
-  that refuses this layout at step 1 stops before its compare-and-swap with no flip request (`takeover::Next::Stop`
+  that refuses this layout at its step 1 stops before its compare-and-swap with no flip request (`takeover::Next::Stop`
   in `failover/takeover.rs`). The wait records the `takeover` attempt it started as `refused`, with check `volume`
-  and `next = stop`. Its standby status leaves recovery unavailable. A later report can include the attempt in the
-  count if a tenure or final held entry carries this process's recovery status for the volume. The layout before the
+  and `next = stop`. Its standby status leaves recovery unavailable. The layout before the
   root area started its slots at unit 1, so a record of that layout can hold a prefix of `1 + K*S` units.
 - The report carries the label and neither the slot nor the version. An entry that reads `entries.phase` held
   classes the shard `blocked`, which `shard-blocked` counts (`entry_class` in `report/status/build.rs`). No alarm
@@ -2083,11 +2083,11 @@ standby that suspects itself reads `SelfSuspect` ahead of this blocker
 - **Precondition:** step Q1, with the blocker standing past its timeout.
 - **Target proof:** the zone's hosts and their partitions.
 - **Action:** `TBD - BLOCKS EXECUTION`. The remedy is open because the loop plans no step for this blocker: no
-  command of this procedure moves the shard or gives the standby a prober.
-  For the same lost owner and named standby, the premise clears when possible probers
-  again span at least two distinct partitions outside the owner's partition. Exclude the owner and the standby;
-  count hosts that do not read lost, and retired hosts not shown down by the evidence apart from retirement.
-  This tree has no procedure that returns
+  command of this procedure moves the shard or gives the standby a prober. For the same lost owner and named
+  standby, the premise clears when possible probers again span at least two distinct partitions outside the owner's
+  partition. The loop excludes the owner and the standby; outside the owner's partition, possible probers are hosts
+  that do not read lost, and retired hosts not shown down by the evidence apart from retirement. This tree has no
+  procedure that returns
   one lost host: [RB-host-replacement](RB-host-replacement.md) retires a host and needs a handoff and a capacity
   proof, and [RB-zone-return](RB-zone-return.md) returns hosts that stopped together. Where every remaining host
   stands in one partition, every lost owner whose standby draws its probers there reads `QuorumUnreachable` until

@@ -338,8 +338,8 @@ in `status.json` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)).
   table (`Lineage::Full`).
 - **Action:** read `entries.recovery.kind`, `.check`, `.next` and `.attempts` across reports; compare the record's
   `E` with the previous read. If this process kept the volume's recovery status from its standby wait, the
-  count for this boot includes the takeovers that wait started, up to saturation, even those that stopped
-  without advancing `E`. `entries.registrants` reads null on this entry: the serving authority alone sets
+  count for this writer boot includes the takeovers that wait started, up to the count's maximum, even those that
+  stopped without advancing `E`. `entries.registrants` reads null on this entry: the serving authority alone sets
   that label, and a refused restart builds none.
 - **Expected invariant:** each rerun whose refusal follows its bump moves `E` by one, and a refusal at a full
   table leaves `E` where it was; no device command follows a refused bump or a moved record.
