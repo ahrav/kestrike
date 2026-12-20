@@ -235,7 +235,7 @@ impl<'p> Entry<'p> {
     fn stage(&self, mask: u32) -> io::Result<File> {
         #[cfg(test)]
         STAGE_CALLS.set(STAGE_CALLS.get() + 1);
-        self.directory.unnamed(0o666 & !mask)
+        self.directory.unnamed_with(0o666 & !mask)
     }
 
     /// `published` opens the receipt's name as the link itself and compares the opened entry with `file` by
