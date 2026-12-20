@@ -1,17 +1,25 @@
 //! The record's cases: one JSON object with both headers and each part's figures, read back with the measure
 //! reader and compared with the fixture's layout.
 
-use super::text;
 use crate::measure::reader::{Value, parse};
-use crate::tools::measure_raw_pair::derive::derive;
+use crate::measure::workload::Workload;
+use crate::tools::measure_raw_pair::allowance::Given;
+use crate::tools::measure_raw_pair::allowance::tests::given;
+use crate::tools::measure_raw_pair::derive::tests::derive;
 use crate::tools::measure_raw_pair::derive::tests::{
     COUNTS, above_figures, doubled, doubled_of, failed, fill_medians, hit_part_lost, lasting,
-    lossy, lost, nearest, waited,
+    lossy, lost, nearest, tenthed, waited,
 };
 use crate::tools::measure_raw_pair::raw::tests::{
-    armed, drained, read, read_for, samples, samples_at, taped, workload, workload_at,
+    armed, counted, drained, read, read_for, samples, samples_at, taped, with_part, workload,
+    workload_at,
 };
-use crate::tools::measure_raw_pair::raw::{Raw, Which};
+use crate::tools::measure_raw_pair::raw::{Counts, Part, Raw, Snapshot, Which};
+
+/// The record under the four values the cases pass.
+fn text(workload: &Workload, volume: &Raw, wire: &Raw) -> String {
+    super::text(workload, volume, wire, &given())
+}
 
 fn member<'v>(value: &'v Value, key: &str) -> &'v Value {
     let Value::Object(members) = value else {
@@ -526,4 +534,288 @@ fn the_record_names_the_arm_of_the_volume_s_run() {
     assert_eq!(reads_of(&volume), reads_of(&whole));
     let none = held([Some(0), Some(0), None, None, None, None]);
     assert_eq!(figures(&volume, 0, "write", "error"), none);
+}
+
+/// The members a rate part of the wire holds for the regime's rule, as the record writes them, from their
+/// texts: the two snapshots, the differences, the tenths and the word or `null`, with the cap and the reasons.
+fn readings(
+    bounds: [&str; 3],
+    tenths: &str,
+    cap: u64,
+    (regime, reasons): (&str, &[&str]),
+) -> String {
+    let [begin, end, differences] = bounds;
+    let reasons: Vec<String> = reasons
+        .iter()
+        .map(|reason| format!("\"{reason}\""))
+        .collect();
+    format!(
+        "\"counters\":{{\"begin\":{begin},\"end\":{end},\"differences\":{differences}}},\
+         \"tenths_bytes_per_s\":{tenths},\"cap_bytes_per_s\":{cap},\"regime\":{regime},\"reasons\":[{}]",
+        reasons.join(",")
+    )
+}
+
+/// Each rate part of the wire holds the readings the regime's rule reads, the two controls as the two
+/// throughput parts, and the open part and the volume's parts none. The fixture's ports' counters stand still:
+/// each part holds both snapshots as its two lines hold them and a rise of zero for each count, which each
+/// snapshot holds. A part's ten tenths are its rows' body bytes of each tenth of its second over a tenth of
+/// a second, in the window's order: the fixture's rows stand at equal gaps, a tenth of them in each tenth. The
+/// tenths' bytes sum to the bytes the part's rate counts, and the least and the greatest tenth of the part
+/// `hit`, the slower of the two hit parts, are the low and the high of the line `hit-throughput`. The caps are
+/// the hits' and the fills', and no part names a regime: the controls for their depth, and `hit` and `fill`
+/// for a count that did not rise and tenths that differ by more than a twentieth of their rate. The record
+/// ends with the four values as given and each direction's cap, peak's term and threshold, rounded down.
+#[test]
+fn each_rate_part_of_the_wire_holds_the_readings_of_the_regime_s_rule() {
+    let (volume, wire) = fixture();
+    let record = text(&workload(), &volume, &wire);
+    let transport = recorded(&volume, &wire).1;
+    let taped = taped(3);
+    let still = r#"{"client":[0,0,0,0,0],"owner":[0,0,0,0,0]}"#;
+    let depth = |name: &str| {
+        format!(
+            "the part {name} is a control: with one exchange in flight its depth, and not the allowance, \
+             can hold its rate"
+        )
+    };
+    let mut held = Vec::new();
+    let parts = [
+        ("hit-1", &taped.saturation, 250, 454_865_233),
+        ("hit", &taped.saturation, 500, 454_865_233),
+        ("fill-1", &taped.load, 250, 453_357_029),
+        ("fill", &taped.load, 800, 453_357_029),
+    ];
+    for (at, (name, section, rows, cap)) in parts.into_iter().enumerate() {
+        let counted: Vec<u64> = (1..=10)
+            .map(|tenth| {
+                bytes(section, tenth * rows / 10) - bytes(section, (tenth - 1) * rows / 10)
+            })
+            .collect();
+        // The tenths' bytes sum to the bytes the record's rate counts over the part's one second.
+        let op = if at < 2 { "hit" } else { "fill" };
+        let rate = figures(&transport, at + 1, op, "lost")[5].clone();
+        assert_eq!(rate, Value::Integer(counted.iter().sum()), "{name}");
+        let tenths: Vec<u64> = counted.iter().map(|bytes| bytes * 10).collect();
+        let (least, greatest) = (tenths.iter().min().unwrap(), tenths.iter().max().unwrap());
+        let counter = if name.starts_with("hit") {
+            "bw_in"
+        } else {
+            "bw_out"
+        };
+        let reasons = match name.ends_with("-1") {
+            true => vec![depth(name)],
+            false => vec![
+                format!(
+                    "the client port's {counter}_allowance_exceeded did not rise between the part's bounds"
+                ),
+                format!(
+                    "the tenths differ by {} bytes a second, more than 1/20 of the part's rate of {}",
+                    greatest - least,
+                    bytes(section, rows)
+                ),
+            ],
+        };
+        assert!(20 * (greatest - least) > bytes(section, rows), "{name}");
+        let reasons: Vec<&str> = reasons.iter().map(String::as_str).collect();
+        let tenths = format!("{tenths:?}").replace(' ', "");
+        let read = readings([still, still, still], &tenths, cap, ("null", &reasons));
+        assert_eq!(record.matches(&read).count(), 1, "{name}: {read}");
+        held.push((*least, *greatest));
+    }
+    assert_eq!(record.matches("\"counters\":").count(), 4);
+    let verdict = derive(&workload(), &volume, &wire);
+    let line = &verdict.lines()[5];
+    let hit = (u128::from(held[1].0), u128::from(held[1].1));
+    assert_eq!(
+        (line.name(), (line.low(), line.high())),
+        ("hit-throughput", hit)
+    );
+    let stated = "\"allowance\":{\"rule\":\"regime-by-counter-and-tenths\",\
+                  \"sustained_bits_per_s\":3750000000,\"peak_bits_per_s\":15000000000,\"share\":[1,20],\
+                  \"hit\":{\"cap_bytes_per_s\":454865233,\"peak_bytes_per_s\":1819460932,\
+                  \"threshold_bytes_per_s\":909730466},\
+                  \"fill\":{\"cap_bytes_per_s\":453357029,\"peak_bytes_per_s\":1813428116,\
+                  \"threshold_bytes_per_s\":906714058}}}\n";
+    assert!(record.ends_with(stated), "{record}");
+    // The four values are the ones given: another name, other rates and another share stand as given,
+    // with the terms of those rates.
+    let other = Given {
+        sustained_bits: 1_000_000_000,
+        peak_bits: 1_500_000_000,
+        share: (3, 7),
+        rule: "another rule".to_owned(),
+    };
+    let record = super::text(&workload(), &volume, &wire, &other);
+    let stated = "\"allowance\":{\"rule\":\"another rule\",\
+                  \"sustained_bits_per_s\":1000000000,\"peak_bits_per_s\":1500000000,\"share\":[3,7],\
+                  \"hit\":{\"cap_bytes_per_s\":121297395,\"peak_bytes_per_s\":181946093,\
+                  \"threshold_bytes_per_s\":90973046},\
+                  \"fill\":{\"cap_bytes_per_s\":120895207,\"peak_bytes_per_s\":181342811,\
+                  \"threshold_bytes_per_s\":90671405}}}\n";
+    assert!(record.ends_with(stated), "{record}");
+    let caps = |cap: u64| {
+        record
+            .matches(&format!("\"cap_bytes_per_s\":{cap},\"regime\""))
+            .count()
+    };
+    assert_eq!((caps(121_297_395), caps(120_895_207)), (2, 2));
+    // A part with no counting row has no tenths: `null`, and no ten zeros.
+    let lost = read(Which::Wire, &hit_part_lost()).unwrap();
+    let record = text(&workload(), &volume, &lost);
+    let reasons = [
+        "the client port's bw_in_allowance_exceeded did not rise between the part's bounds",
+        "the part holds no counting row that ends inside its saturation_s, so it has no rate and no tenths",
+    ];
+    let read = readings(
+        [still, still, still],
+        "null",
+        454_865_233,
+        ("null", &reasons),
+    );
+    assert_eq!(record.matches(&read).count(), 1, "{read}");
+}
+
+/// A part's rate and its tenths are taken over the workload's `saturation_s`, whatever the part spans: under a
+/// span of two seconds a part whose rows end inside its first second, 250 large rows and one of each other
+/// class in each tenth of that second, counts two such tenths in each of its first five tenths of the two
+/// seconds, 602,847,610 bytes a second, and none in the five behind them, and its rate is half that,
+/// 301,423,805. The share's reason names that rate, and no count of bytes.
+#[test]
+fn a_part_s_rate_and_tenths_stand_over_the_workload_s_span() {
+    let longer = workload_at(4, 2);
+    let fixture = |which| read_for(which, &samples_at(which, 3, (4, 2)), &longer).unwrap();
+    let (volume, wire) = (fixture(Which::Volume), fixture(Which::Wire));
+    let port = |bw_in: u64| Some([bw_in, 0, 0, 0, 0]);
+    let bound = |client: Counts| Snapshot {
+        client,
+        owner: None,
+    };
+    let risen = [bound(port(7)), bound(port(12))];
+    let made = counted(tenthed("hit", false, [250; 10]), risen);
+    let record = super::text(&longer, &volume, &with_part(wire, 2, made), &given());
+    let texts = [
+        r#"{"client":[7,0,0,0,0],"owner":null}"#,
+        r#"{"client":[12,0,0,0,0],"owner":null}"#,
+        r#"{"client":[5,0,0,0,0],"owner":[null,null,null,null,null]}"#,
+    ];
+    let tenths = "[602847610,602847610,602847610,602847610,602847610,0,0,0,0,0]";
+    let spread = "the tenths differ by 602847610 bytes a second, more than 1/20 of the part's rate of \
+                  301423805";
+    let read = readings(texts, tenths, 454_865_233, ("null", &[spread]));
+    assert!(record.contains(&read), "{read}");
+    assert!(record.contains("\"bytes_per_s\":301423805}"));
+}
+
+/// The record names a made part's regime from the part's own readings, or says in words why it names none, and
+/// holds the part's rate uncapped. A part of 250 large rows a tenth counts 602,847,610 body bytes a second in
+/// each tenth, above the hits' cap of 454,865,233 and under their threshold; one of 400 counts 964,364,110, at
+/// or above the threshold; and tenths of 377 and of 378 large rows, 908,931,580 and 911,341,690, straddle it.
+/// With the client port's inbound bandwidth count risen from 7 to 12 the first part names `baseline` and the
+/// second `peak`; the third names none. A count that stands lower behind the part, and a snapshot that holds
+/// none of a port, are written as missing, in the snapshot and in the differences, and never as zero. A
+/// control names none and says that its rate stands above the cap, and a part of fills reads the outbound
+/// count and the fills' cap.
+#[test]
+fn the_record_names_a_made_part_s_regime_or_says_why_it_names_none() {
+    let (volume, wire) = fixture();
+    let made = |at: usize, part: Part, bounds: [Snapshot; 2]| {
+        let wire = with_part(wire.clone(), at, counted(part, bounds));
+        let transport = recorded(&volume, &wire).1;
+        let op = if at > 2 { "fill" } else { "hit" };
+        let rate = figures(&transport, at, op, "lost")[5].clone();
+        (text(&workload(), &volume, &wire), rate)
+    };
+    let port = |bw_in: u64, bw_out: u64| Some([bw_in, bw_out, 1, 2, 3]);
+    let bound = |client: Counts, owner: Counts| Snapshot { client, owner };
+    let risen = [bound(port(7, 0), None), bound(port(12, 0), port(5, 5))];
+    let stated = [
+        r#"{"client":[7,0,1,2,3],"owner":null}"#,
+        r#"{"client":[12,0,1,2,3],"owner":[5,5,1,2,3]}"#,
+        r#"{"client":[5,0,0,0,0],"owner":[null,null,null,null,null]}"#,
+    ];
+    let tenths = |rate: u64| format!("{:?}", [rate; 10]).replace(' ', "");
+    let hit = |large: [u64; 10]| tenthed("hit", false, large);
+    let (record, rate) = made(2, hit([250; 10]), risen);
+    let read = readings(
+        stated,
+        &tenths(602_847_610),
+        454_865_233,
+        ("\"baseline\"", &[]),
+    );
+    assert!(record.contains(&read), "{read}");
+    assert_eq!(
+        rate,
+        Value::Integer(602_847_610),
+        "the rate stands uncapped"
+    );
+    let (record, _) = made(2, hit([400; 10]), risen);
+    let read = readings(stated, &tenths(964_364_110), 454_865_233, ("\"peak\"", &[]));
+    assert!(record.contains(&read), "{read}");
+    let mut straddling = [377; 10];
+    straddling[5..].fill(378);
+    let (record, _) = made(2, hit(straddling), risen);
+    let straddle = "the tenths straddle the threshold of 909730466 bytes a second, rounded down: the \
+                    least, 908931580, stands under it and the greatest, 911341690, at or above it";
+    let rates = "[908931580,908931580,908931580,908931580,908931580,911341690,911341690,911341690,\
+                 911341690,911341690]";
+    let read = readings(stated, rates, 454_865_233, ("null", &[straddle]));
+    assert!(record.contains(&read), "{read}");
+    // A reset count and a missing snapshot: no difference of the count, and no zero in its place.
+    let reset = [bound(port(9, 4), port(1, 1)), bound(port(3, 6), port(1, 0))];
+    let texts = [
+        r#"{"client":[9,4,1,2,3],"owner":[1,1,1,2,3]}"#,
+        r#"{"client":[3,6,1,2,3],"owner":[1,0,1,2,3]}"#,
+        r#"{"client":[null,2,0,0,0],"owner":[0,null,0,0,0]}"#,
+    ];
+    let lower = "the client port's bw_in_allowance_exceeded stands lower behind the part than ahead of it, \
+                 3 under 9, so its difference is missing";
+    let (record, _) = made(2, hit([250; 10]), reset);
+    let read = readings(texts, &tenths(602_847_610), 454_865_233, ("null", &[lower]));
+    assert!(record.contains(&read), "{read}");
+    let unread = [bound(None, port(1, 1)), bound(port(3, 6), None)];
+    let texts = [
+        r#"{"client":null,"owner":[1,1,1,2,3]}"#,
+        r#"{"client":[3,6,1,2,3],"owner":null}"#,
+        r#"{"client":[null,null,null,null,null],"owner":[null,null,null,null,null]}"#,
+    ];
+    let missing = "the client port's bw_in_allowance_exceeded is missing ahead of the part, so its \
+                   difference is missing";
+    let (record, _) = made(2, hit([250; 10]), unread);
+    let read = readings(
+        texts,
+        &tenths(602_847_610),
+        454_865_233,
+        ("null", &[missing]),
+    );
+    assert!(record.contains(&read), "{read}");
+    // A control above the cap, and a part of fills, whose direction is outbound.
+    let control = [
+        "the part hit-1 is a control: with one exchange in flight its depth, and not the allowance, can \
+         hold its rate",
+        "its rate stands 147982377 bytes a second above the cap of 454865233, which refutes nothing",
+    ];
+    let (record, rate) = made(1, tenthed("hit-1", false, [250; 10]), risen);
+    let read = readings(
+        stated,
+        &tenths(602_847_610),
+        454_865_233,
+        ("null", &control),
+    );
+    assert!(record.contains(&read), "{read}");
+    assert_eq!(rate, Value::Integer(602_847_610));
+    let outbound = [bound(port(7, 0), port(0, 0)), bound(port(7, 2), port(0, 0))];
+    let texts = [
+        r#"{"client":[7,0,1,2,3],"owner":[0,0,1,2,3]}"#,
+        r#"{"client":[7,2,1,2,3],"owner":[0,0,1,2,3]}"#,
+        r#"{"client":[0,2,0,0,0],"owner":[0,0,0,0,0]}"#,
+    ];
+    let (record, _) = made(4, tenthed("fill", true, [250; 10]), outbound);
+    let read = readings(
+        texts,
+        &tenths(602_847_610),
+        453_357_029,
+        ("\"baseline\"", &[]),
+    );
+    assert!(record.contains(&read), "{read}");
 }

@@ -55,7 +55,20 @@ raw_flush false
     assert_eq!((status, out.as_str(), err.as_str()), (Some(0), plan, ""));
 }
 
-/// A command line of another form exits 2 with the usage on standard error and standard output empty.
+/// The four values an order passes `lines` for the kind's value rules.
+const GIVEN: [&str; 8] = [
+    "--sustained-bits-per-s",
+    "3750000000",
+    "--peak-bits-per-s",
+    "15000000000",
+    "--share",
+    "1/20",
+    "--rule",
+    "regime-by-counter-and-tenths",
+];
+
+/// A command line of another form exits 2 with the usage on standard error and standard output empty: among
+/// them a call of `lines` that names its three files and lacks the four values.
 #[test]
 fn a_command_line_of_another_form_exits_2_with_the_usage() {
     let path = workload();
@@ -67,6 +80,15 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         &["lines", "--workload", path],
         &["lines", "--workload", path, "--volume", path],
         &["lines", "--volume", path, "--wire", path],
+        &[
+            "lines",
+            "--workload",
+            path,
+            "--volume",
+            path,
+            "--wire",
+            path,
+        ],
         &["plan", "--workload", path, "--seed", "6"],
         &["plan", "--workload", path, "--workload", path],
     ] {
@@ -107,7 +129,7 @@ fn a_samples_file_unread_or_refused_exits_1_with_no_output_and_no_record() {
     let record = scratch.join("record.json");
     let absent = scratch.join("absent.samples");
     for samples in [absent.to_str().unwrap(), path] {
-        let words = [
+        let files = [
             "lines",
             "--workload",
             path,
@@ -118,6 +140,7 @@ fn a_samples_file_unread_or_refused_exits_1_with_no_output_and_no_record() {
             "--record",
             record.to_str().unwrap(),
         ];
+        let words = [&files[..], &GIVEN].concat();
         let (status, out, err) = ran(&words);
         assert_eq!((status, out.as_str()), (Some(1), ""), "{samples}");
         let named = format!("measure-raw-pair: {samples:?}: ");

@@ -9,7 +9,12 @@
 //! part holds fewer rows than [`storage`] gives for its raw case: a raw case ends a rate part that filled the
 //! storage of its rows with no line of the part
 //! written. A line is one JSON value with no white space around it, and an object's members stand in the order
-//! above, as the raw cases write them.
+//! above, as the raw cases write them. A rate part of the wire's file holds one member more behind the stamp of
+//! each of its two lines, `"counters":{"client":C,"owner":C}`: the allowance counters of both hosts' dataplane
+//! ports as the raw wire case read them ahead of the part's begin and behind its end, each port's
+//! [`COUNTERS`] counts as an array in the order of [`COUNTER_NAMES`], or `null` where the port's read gave
+//! none or the responder's answer did not arrive. The reader refuses a wire's rate part whose line lacks the
+//! member, and takes the member on no other line.
 //!
 //! What an accepted file holds:
 //!
@@ -89,7 +94,7 @@ use crate::measure::workload::Workload;
 pub const LINE_MAX_BYTES: usize = 4096;
 
 /// The longest payload of a DATA datagram, in bytes.
-const DATA_BYTES: u64 = 8192;
+pub const DATA_BYTES: u64 = 8192;
 /// The unit a command of the volume starts at, in bytes.
 const UNIT_BYTES: u64 = 4096;
 /// The driver's largest command, in bytes.
@@ -243,8 +248,34 @@ impl Sample {
     }
 }
 
-/// One part of an accepted file: its name, its depth, its span, its rows in the file's order and the longest
-/// wait of a row for its start.
+/// The allowance counters a port's read gives, and their names in the port's order: the counts of packets
+/// the host's network allowances queued or dropped, inbound and outbound bandwidth first. A raw wire case
+/// writes a port's counts in this order.
+pub const COUNTERS: usize = 5;
+pub const COUNTER_NAMES: [&str; COUNTERS] = [
+    "bw_in_allowance_exceeded",
+    "bw_out_allowance_exceeded",
+    "pps_allowance_exceeded",
+    "conntrack_allowance_exceeded",
+    "linklocal_allowance_exceeded",
+];
+
+/// One port's allowance counters at one bound of a wire's rate part, in the order of [`COUNTER_NAMES`], or
+/// `None` where the file holds `null` for the port: its read gave none, or it is the responder's and its
+/// answer did not arrive.
+pub type Counts = Option<[u64; COUNTERS]>;
+
+/// Both ports' allowance counters at one bound of a wire's rate part: the pinger's own port's, on the client
+/// host, and the responder's, on the owner host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub client: Counts,
+    pub owner: Counts,
+}
+
+/// One part of an accepted file: its name, its depth, its span, its rows in the file's order, the longest
+/// wait of a row for its start and, for a rate part of the wire's file, the snapshots of both ports'
+/// allowance counters ahead of its begin and behind its end.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     name: &'static str,
@@ -253,6 +284,7 @@ pub struct Part {
     end_us: u64,
     samples: Vec<Sample>,
     lag_us: u64,
+    counters: Option<[Snapshot; 2]>,
 }
 
 impl Part {
@@ -281,6 +313,12 @@ impl Part {
     /// there it is 0.
     pub fn start_lag_us(&self) -> u64 {
         self.lag_us
+    }
+
+    /// The snapshots of both ports' allowance counters ahead of the part's begin and behind its end, which a
+    /// rate part of the wire's file holds and no other part.
+    pub fn counters(&self) -> Option<&[Snapshot; 2]> {
+        self.counters.as_ref()
     }
 }
 
@@ -405,9 +443,79 @@ fn members<'v, const N: usize>(value: &'v Value, keys: [&str; N]) -> Option<[&'v
     let Value::Object(held) = value else {
         return None;
     };
-    let held: &[(String, Value); N] = held.as_slice().try_into().ok()?;
+    listed(held, keys)
+}
+
+/// The members `held` in the order of `keys`, where they are exactly those members in that order.
+fn listed<'v, const N: usize>(
+    held: &'v [(String, Value)],
+    keys: [&str; N],
+) -> Option<[&'v Value; N]> {
+    let held: &[(String, Value); N] = held.try_into().ok()?;
     let named = held.iter().zip(keys).all(|((name, _), key)| name == key);
     named.then(|| held.each_ref().map(|(_, value)| value))
+}
+
+/// The snapshot a `counters` member holds: an object of `client` and `owner`, each `null` or an array of
+/// [`COUNTERS`] counts.
+fn snapshot(value: &Value) -> Option<Snapshot> {
+    let port = |value: &Value| match value {
+        Value::Null => Some(None),
+        Value::Array(counts) => {
+            let counts: Option<Vec<u64>> = counts.iter().map(integer).collect();
+            Some(Some(counts?.try_into().ok()?))
+        }
+        _ => None,
+    };
+    let [client, owner] = members(value, ["client", "owner"])?;
+    Some(Snapshot {
+        client: port(client)?,
+        owner: port(owner)?,
+    })
+}
+
+/// What one of a part's two lines gives: its stamp, the part's begin or its end, and, for a rate part of the
+/// wire's file, the snapshot the line holds.
+type Bound = (u64, Option<Snapshot>);
+
+/// A part's line as [`bounded`] reads it: its members under the keys asked, and the snapshot of a counted
+/// part's line.
+type Lined<'v, const N: usize> = ([&'v Value; N], Option<Snapshot>);
+
+/// A part's opening or closing line `value` as its members under `keys`, and, for a `counted` part, a rate
+/// part of the wire's file, the snapshot that its last member `counters` holds behind them. `Ok(None)` for a
+/// line of another form, which is no such line of the part.
+///
+/// # Errors
+///
+/// For a counted part, a line of `keys` alone and a line whose `counters` is no snapshot.
+fn bounded<'v, const N: usize>(
+    value: &'v Value,
+    keys: [&str; N],
+    counted: bool,
+) -> Result<Option<Lined<'v, N>>, &'static str> {
+    let Value::Object(held) = value else {
+        return Ok(None);
+    };
+    let stamps = listed(held, keys);
+    if !counted {
+        return Ok(stamps.map(|stamps| (stamps, None)));
+    }
+    if stamps.is_some() {
+        return Err(
+            "holds no counters of the two ports, which each line of a rate part of the wire holds",
+        );
+    }
+    let Some(((name, counters), ahead)) = held.split_last() else {
+        return Ok(None);
+    };
+    let Some(stamps) = listed(ahead, keys).filter(|_| name == "counters") else {
+        return Ok(None);
+    };
+    match snapshot(counters) {
+        Some(snapshot) => Ok(Some((stamps, Some(snapshot)))),
+        None => Err("holds counters that are not each port's five counts or null"),
+    }
 }
 
 fn integer(value: &Value) -> Option<u64> {
@@ -797,9 +905,9 @@ impl<R: BufRead> Opened<R> {
         after_us: u64,
         (schedule, cap): (&Schedule, u64),
     ) -> Result<Part, Refused> {
-        let begin_us = self.opening(name, depth, after_us)?;
+        let (begin_us, ahead) = self.opening(name, depth, after_us)?;
         let held = (follows, schedule);
-        let (samples, end_us, lag_us) = self.rows(name, (begin_us, depth), held, cap)?;
+        let (samples, (end_us, behind), lag_us) = self.rows(name, (begin_us, depth), held, cap)?;
         let fault = match follows {
             Follows::Open if samples.len() != self.open_rows(schedule) => {
                 Some(match self.arm.reads_only {
@@ -822,12 +930,14 @@ impl<R: BufRead> Opened<R> {
                 end_us,
                 samples,
                 lag_us,
+                counters: ahead.zip(behind).map(<[Snapshot; 2]>::from),
             }),
         }
     }
 
     /// Reads the rows of the part `name`, which begins at `begin_us` and has the depth `depth`, up to its
-    /// closing line, and returns them with the part's end and the largest start of a row behind its intended
+    /// closing line, and returns them with the part's end, the snapshot its closing line holds where the part
+    /// is a rate part of the wire's, and the largest start of a row behind its intended
     /// send. Each row is held to what `schedule` gives it and starts at or behind the row before it. A rate part
     /// holds at most `depth` rows in flight and at most `depth` rows that end at or behind its span, none of
     /// them ahead of a later row's start, as [`Drain`] holds them, and a volume's rate part whose last row
@@ -854,7 +964,7 @@ impl<R: BufRead> Opened<R> {
         (begin_us, depth): (u64, u64),
         (follows, schedule): (Follows, &Schedule),
         cap: u64,
-    ) -> Result<(Vec<Sample>, u64, u64), Refused> {
+    ) -> Result<(Vec<Sample>, Bound, u64), Refused> {
         let (mut samples, mut last_us, mut started_us) = (Vec::new(), begin_us, begin_us);
         let mut lag_us = 0;
         let queued = depth == 0 && self.which == Which::Volume;
@@ -893,7 +1003,7 @@ impl<R: BufRead> Opened<R> {
             let value = value
                 .ok_or_else(|| self.lines.refused(format!("the part {name} is not closed")))?;
             let Value::Array(row) = &value else {
-                let closed = closing(&value, name, (begin_us, last_us));
+                let closed = closing(&value, name, (begin_us, last_us), self.counted(depth));
                 let closed = closed.map_err(|reason| self.lines.refused(reason))?;
                 let drained = drain.closes(name);
                 drained.map_err(|reason| self.lines.refused(reason))?;
@@ -974,17 +1084,27 @@ impl<R: BufRead> Opened<R> {
         }
     }
 
+    /// Whether the part of `depth` holds both ports' counters on its two lines: a rate part of the wire's file.
+    fn counted(&self, depth: u64) -> bool {
+        self.which == Which::Wire && depth > 0
+    }
+
     /// Reads the opening line of the part `name`, which has the depth `depth` and begins at or behind
-    /// `after_us`, and returns its begin.
-    fn opening(&mut self, name: &str, depth: u64, after_us: u64) -> Result<u64, Refused> {
+    /// `after_us`, and returns its begin and, for a rate part of the wire's, the snapshot the line holds.
+    fn opening(&mut self, name: &str, depth: u64, after_us: u64) -> Result<Bound, Refused> {
         let value = self.lines.value()?;
         let value = value.ok_or_else(|| {
             self.lines
                 .refused(format!("the file lacks the part {name}"))
         })?;
-        let opened = members(&value, ["part", "depth", "begin_us"]);
+        let opened = bounded(&value, ["part", "depth", "begin_us"], self.counted(depth));
+        let opened = opened.map_err(|reason| {
+            self.lines
+                .refused(format!("{reason}: the opening line of the part {name}"))
+        })?;
+        let ahead = opened.and_then(|(_, ahead)| ahead);
         let opened =
-            opened.map(|[part, depth, begin]| (word(part), integer(depth), integer(begin)));
+            opened.map(|([part, depth, begin], _)| (word(part), integer(depth), integer(begin)));
         let begun = match opened {
             Some((Some(part), Some(found), Some(_))) if part == name && found != depth => Err(
                 format!("gives the part {name} the depth {found}, and the workload gives {depth}"),
@@ -994,7 +1114,7 @@ impl<R: BufRead> Opened<R> {
                     "begins the part {name} ahead of the end of the part before it"
                 ))
             }
-            Some((Some(part), Some(_), Some(begin_us))) if part == name => Ok(begin_us),
+            Some((Some(part), Some(_), Some(begin_us))) if part == name => Ok((begin_us, ahead)),
             _ => Err(format!("does not open the part {name}")),
         };
         begun.map_err(|reason| self.lines.refused(reason))
@@ -1002,17 +1122,26 @@ impl<R: BufRead> Opened<R> {
 }
 
 /// Reads `value` as the closing line of the part `name`, which began at `begin_us` and whose rows' latest end is
-/// `last_us`, or `begin_us` where it holds no row, and returns the part's end.
-fn closing(value: &Value, name: &str, (begin_us, last_us): (u64, u64)) -> Result<u64, String> {
-    let closed = members(value, ["part", "end_us"]);
-    match closed.map(|[part, end]| (word(part), integer(end))) {
+/// `last_us`, or `begin_us` where it holds no row, and returns the part's end and, for a `counted` part, a
+/// rate part of the wire's, the snapshot the line holds.
+fn closing(
+    value: &Value,
+    name: &str,
+    (begin_us, last_us): (u64, u64),
+    counted: bool,
+) -> Result<Bound, String> {
+    let closed = bounded(value, ["part", "end_us"], counted);
+    let closed =
+        closed.map_err(|reason| format!("{reason}: the closing line of the part {name}"))?;
+    let behind = closed.and_then(|(_, behind)| behind);
+    match closed.map(|([part, end], _)| (word(part), integer(end))) {
         Some((Some(part), Some(end_us))) if part == name && end_us < begin_us => {
             Err(format!("the part {name} closes ahead of its begin"))
         }
         Some((Some(part), Some(end_us))) if part == name && end_us < last_us => {
             Err(format!("the part {name} closes ahead of a row's end"))
         }
-        Some((Some(part), Some(end_us))) if part == name => Ok(end_us),
+        Some((Some(part), Some(end_us))) if part == name => Ok((end_us, behind)),
         _ => Err(format!("is no row and no closing line of the part {name}")),
     }
 }

@@ -6,11 +6,14 @@
 //! The tool's files other than its `_tests.rs` cases name `std`, the `measure` module and each other alone.
 //! [`schedule`] builds the tape again from the workload and the seed, [`raw`] refuses a samples file that
 //! differs from it, `derive` computes the lines and `record` writes each part's raw figures as one JSON object.
-//! The last two are private to the tool: the command hands them the pair of files it read against one
+//! `allowance` holds the four values an order passes `lines`, derives the cap of a throughput line from them
+//! and the workload's byte costs, and names the regime of a rate part of the wire.
+//! The last three are private to the tool: the command hands them the pair of files it read against one
 //! workload and one schedule, the volume's first.
 
 pub const NAME: &str = "measure-raw-pair";
 
+mod allowance;
 mod command;
 mod derive;
 pub mod plan;

@@ -12,6 +12,7 @@ use super::{
     LOST_US, Opened, Part, QUEUE, QUEUE_PER_OBJECT, ROWS_PER_SECOND, Raw, Refused, SLOTS,
     SPAN_GIB_MAX, SPAN_MAX_US, STRIPE_DATAGRAMS, Sample, UNIT_BYTES, Which, queue, storage,
 };
+use super::{COUNTER_NAMES, COUNTERS, Snapshot};
 use crate::heap::{asked, limited};
 use crate::measure::bounds::COUNT_MAX;
 use crate::measure::reader::{Value, parse};
@@ -106,7 +107,42 @@ pub(crate) fn part(
         end_us,
         samples,
         lag_us: 0,
+        counters: None,
     }
+}
+
+/// [`part`] as a rate part of the wire's file holds it: with the snapshots of both ports' counters `ahead` of
+/// it and `behind` it.
+pub(crate) fn counted(part: Part, [ahead, behind]: [Snapshot; 2]) -> Part {
+    Part {
+        counters: Some([ahead, behind]),
+        ..part
+    }
+}
+
+/// What a line of a rate part of the fixture file of `which` holds behind its stamp: on the wire both ports'
+/// counters, which stand still through the fixture's parts, and nothing on the volume.
+pub(crate) fn bound(which: Which) -> &'static str {
+    match which {
+        Which::Volume => "",
+        Which::Wire => r#","counters":{"client":[0,0,0,0,0],"owner":[0,0,0,0,0]}"#,
+    }
+}
+
+/// The closing line of the rate part `name` of the fixture file of `which`, which ends at `end_us`.
+fn closing_line(which: Which, name: &str, end_us: u64) -> String {
+    let bound = bound(which);
+    format!("{{\"part\":\"{name}\",\"end_us\":{end_us}{bound}}}\n")
+}
+
+/// A part's line of a fixture file as its text up to the colon ahead of its stamp, its stamp, and what stands
+/// behind the stamp: the closing brace, behind the counters on a line of a rate part of the wire's.
+pub(crate) fn stamped(line: &str) -> (&str, u64, &str) {
+    let behind = line.find(",\"counters\"").unwrap_or(line.len() - 1);
+    let (stamps, behind) = line.split_at(behind);
+    let (held, stamp) = stamps.rsplit_once(':').expect("a part's line");
+    let stamp = stamp.parse().expect("a part's stamp is a number");
+    (held, stamp, behind)
 }
 
 /// The tape's rows as this file reads them from the tape's text: the open section's `(offset, above, class)` for
@@ -267,8 +303,9 @@ pub(crate) fn samples_at(
         };
         let (begin_us, op) = (end_us + 10, if index < 3 { below } else { above });
         let gap = saturation_s * 1_000_000 / rows[index - 1];
+        let bound = bound(which);
         text.push_str(&format!(
-            "{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":{begin_us}}}\n"
+            "{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":{begin_us}{bound}}}\n"
         ));
         for k in 0..rows[index - 1] {
             let (start, class) = (begin_us + k * gap, section[k as usize % section.len()]);
@@ -278,7 +315,7 @@ pub(crate) fn samples_at(
             ));
         }
         end_us = begin_us + saturation_s * 1_000_000;
-        text.push_str(&format!("{{\"part\":\"{name}\",\"end_us\":{end_us}}}\n"));
+        text.push_str(&closing_line(which, name, end_us));
     }
     text
 }
@@ -297,7 +334,7 @@ pub(crate) fn drained_of(which: Which, extra: usize, lasting_us: u64, end_us: u6
         Which::Volume => ("write", "write", 400),
         Which::Wire => ("fill", "fill", 800),
     };
-    let closing = format!("{{\"part\":\"{name}\",\"end_us\":10021040}}\n");
+    let closing = closing_line(which, name, 10_021_040);
     let mut text = text
         .strip_suffix(closing.as_str())
         .expect("the last part's closing line")
@@ -310,7 +347,7 @@ pub(crate) fn drained_of(which: Which, extra: usize, lasting_us: u64, end_us: u6
             "[10021039,10021039,{ended},\"{op}\",{class},\"ok\"]\n"
         ));
     }
-    text.push_str(&format!("{{\"part\":\"{name}\",\"end_us\":{end_us}}}\n"));
+    text.push_str(&closing_line(which, name, end_us));
     text
 }
 
@@ -396,9 +433,8 @@ fn shifted(text: &str, from: usize, by: u64) -> String {
             (false, _) => line.to_owned(),
             (true, true) => with_stamps(line, stamps(line).map(|stamp| stamp + by)).expect("a row"),
             (true, false) => {
-                let (held, stamp) = line.trim_end_matches('}').rsplit_once(':').expect("a part");
-                let stamp: u64 = stamp.parse().expect("a part's line ends with its stamp");
-                format!("{held}:{}}}", stamp + by)
+                let (held, stamp, behind) = stamped(line);
+                format!("{held}:{}{behind}", stamp + by)
             }
         };
         out.push_str(&format!("{moved}\n"));
@@ -1280,9 +1316,10 @@ fn an_accepted_file_gives_each_part_by_its_role() {
             assert_eq!(role(raw.rate(false)), (names[2], concurrency, rows[2]));
             assert_eq!(role(raw.rate(true)), (names[4], concurrency, rows[4]));
             let begun = format!(
-                "{{\"part\":\"{}\",\"depth\":{concurrency},\"begin_us\":{}}}",
+                "{{\"part\":\"{}\",\"depth\":{concurrency},\"begin_us\":{}{}}}",
                 names[4],
-                raw.rate(true).begin_us()
+                raw.rate(true).begin_us(),
+                bound(which)
             );
             assert!(text.lines().any(|line| line == begun), "{begun}");
             assert_eq!(raw.rate(true).end_us(), 10_021_040);
@@ -1672,7 +1709,7 @@ fn a_rate_part_reads_the_rows_its_last_turn_started_at_and_behind_its_span() {
     for (which, rows) in [(Which::Volume, 400), (Which::Wire, 800)] {
         let (names, [_, op]) = words(which);
         let name = names[4];
-        let closing = format!("{{\"part\":\"{name}\",\"end_us\":10021040}}\n");
+        let closing = closing_line(which, name, 10_021_040);
         let text = samples(which, 3);
         let whole = text.strip_suffix(closing.as_str());
         let mut text = whole.expect("the last part's closing line").to_owned();
@@ -1683,7 +1720,7 @@ fn a_rate_part_reads_the_rows_its_last_turn_started_at_and_behind_its_span() {
                 "[{start},{start},10021050,\"{op}\",{class},\"ok\"]\n"
             ));
         }
-        text.push_str(&format!("{{\"part\":\"{name}\",\"end_us\":10021050}}\n"));
+        text.push_str(&closing_line(which, name, 10_021_050));
         let raw = read(which, &text).unwrap();
         let part = raw.rate(true);
         assert_eq!(part.begin_us() + 1_000_000, 10_021_040);
@@ -1703,7 +1740,7 @@ fn drained_by(which: Which, late: &[(u64, u64)]) -> String {
     };
     let (names, [_, op]) = words(which);
     let name = names[4];
-    let closing = format!("{{\"part\":\"{name}\",\"end_us\":10021040}}\n");
+    let closing = closing_line(which, name, 10_021_040);
     let text = samples(which, 3);
     let whole = text.strip_suffix(closing.as_str());
     let mut text = whole.expect("the last part's closing line").to_owned();
@@ -1715,7 +1752,7 @@ fn drained_by(which: Which, late: &[(u64, u64)]) -> String {
         ));
     }
     let end_us = late.iter().map(|(_, end)| *end).max().unwrap_or(10_021_040);
-    text.push_str(&format!("{{\"part\":\"{name}\",\"end_us\":{end_us}}}\n"));
+    text.push_str(&closing_line(which, name, end_us));
     text
 }
 
@@ -2034,6 +2071,7 @@ fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
         (wire, "const SLOTS: u32 = 1024;", 1024, SLOTS),
         (wire, "const LOST_US: u64 = 1_000_000;", 1_000_000, LOST_US),
         (wire, "const STRIPE: u32 = 64;", 64, STRIPE_DATAGRAMS),
+        (wire, "const COUNTERS: usize = 5;", 5, COUNTERS as u64),
         (wire, "const PART_ROWS: u64 = 1 << 25;", 1 << 25, COUNT_MAX),
         (wire, "span_us: u32,", u64::from(u32::MAX), SPAN_MAX_US),
         (
@@ -2114,6 +2152,28 @@ fn the_reader_s_limits_are_the_raw_cases_declared_limits() {
             "{file} declares the suffix of its samples file's second name once, the one `lines` refuses"
         );
     }
+}
+
+/// The source of the native port, which declares the allowance counters its read gives and their order.
+const PORT: &str = include_str!("../../../../kestrike/src/native/ena.rs");
+
+/// The reader's names of a port's counters are the names the native port declares for its read, in the port's
+/// order, which is the order a raw wire case writes a port's counts in: the regime's rule reads the inbound
+/// bandwidth count at the first place and the outbound at the second.
+#[test]
+fn the_reader_names_a_port_s_counters_in_the_order_of_the_port_s_read() {
+    let names: String = COUNTER_NAMES
+        .iter()
+        .map(|name| format!("    c\"{name}\",\n"))
+        .collect();
+    let read = format!("pub const ALLOWANCES: [&CStr; {COUNTERS}] = [\n{names}];\n");
+    let port = "crates/kestrike/src/native/ena.rs";
+    let kept = code_text(PORT, Path::new(port)).expect("each comment closes");
+    assert_eq!(
+        kept.matches(&read).count(),
+        1,
+        "{port} declares the counters of the port's read once, in the reader's order"
+    );
 }
 
 /// No volume's file is one of a workload that asks for a flush, whose plan the raw volume case refuses: the
@@ -2724,4 +2784,98 @@ fn the_write_s_rate_part_of_a_file_of_three_parts_is_none() {
     assert_eq!(reads.rate_part(false).map(Part::name), Some("read"));
     let default = read(Which::Volume, &samples(Which::Volume, 3)).unwrap();
     assert_eq!(default.rate_part(true).map(Part::name), Some("write"));
+}
+
+/// `raw` with `part` in the place of its part `at`, for the cases of the modules that read an accepted file.
+pub(crate) fn with_part(mut raw: Raw, at: usize, part: Part) -> Raw {
+    raw.parts[at] = part;
+    raw
+}
+
+/// Each line of a rate part of the wire's file holds both ports' counters behind its stamp, and an accepted
+/// file gives a part the snapshot ahead of it and the one behind it: each port's five counts in the line's
+/// order, the greatest count whole, and none for a port the line holds `null` for. The open part and the
+/// volume's parts hold none. The fixture's wire file holds the part `hit-1` from line 3,004 to line 3,255.
+/// A rate part whose opening line or closing line lacks the member is refused at that line; so is a member
+/// of another form, and a line of the open part or of the volume's file that holds one.
+#[test]
+fn a_rate_part_of_the_wire_holds_both_ports_counters_and_is_refused_without_them() {
+    let text = samples(Which::Wire, 3);
+    let still = Snapshot {
+        client: Some([0; COUNTERS]),
+        owner: Some([0; COUNTERS]),
+    };
+    let raw = read(Which::Wire, &text).unwrap();
+    let held: Vec<_> = raw.parts().iter().map(Part::counters).collect();
+    let bounds = Some(&[still; 2]);
+    assert_eq!(held, [None, bounds, bounds, bounds, bounds]);
+    let volume = read(Which::Volume, &samples(Which::Volume, 3)).unwrap();
+    assert!(volume.parts().iter().all(|part| part.counters().is_none()));
+    let with = |text: &str, at: usize, counters: &str| {
+        changed(text, at, |line| {
+            Some(line.replace(bound(Which::Wire), counters))
+        })
+    };
+    let ahead = r#","counters":{"client":[1,2,3,4,18446744073709551615],"owner":null}"#;
+    let behind = r#","counters":{"client":null,"owner":[5,6,7,8,9]}"#;
+    let read_back = read(Which::Wire, &with(&with(&text, 3004, ahead), 3255, behind)).unwrap();
+    let expected = [
+        Snapshot {
+            client: Some([1, 2, 3, 4, u64::MAX]),
+            owner: None,
+        },
+        Snapshot {
+            client: None,
+            owner: Some([5, 6, 7, 8, 9]),
+        },
+    ];
+    assert_eq!(read_back.parts()[1].counters(), Some(&expected));
+    assert_eq!(read_back.parts()[2].counters(), bounds);
+    let lacks =
+        "holds no counters of the two ports, which each line of a rate part of the wire holds";
+    for (at, line) in [(3004, "opening"), (3255, "closing")] {
+        let refused = refusal(Which::Wire, &with(&text, at, ""));
+        let reason = format!("{lacks}: the {line} line of the part hit-1");
+        assert_eq!(refused, (at, reason));
+    }
+    let formed = "holds counters that are not each port's five counts or null";
+    for counters in [
+        r#","counters":{"client":[0,0,0,0],"owner":null}"#,
+        r#","counters":{"client":[0,0,0,0,0,0],"owner":null}"#,
+        r#","counters":{"client":[0,0,0,0,"0"],"owner":null}"#,
+        r#","counters":{"client":[0,0,0,0,-1],"owner":null}"#,
+        r#","counters":{"client":0,"owner":null}"#,
+        r#","counters":{"client":null}"#,
+        r#","counters":{"owner":null,"client":null}"#,
+        r#","counters":{"client":null,"owner":null,"missed":0}"#,
+        r#","counters":null"#,
+    ] {
+        for (at, line) in [(3004, "opening"), (3255, "closing")] {
+            let refused = refusal(Which::Wire, &with(&text, at, counters));
+            let reason = format!("{formed}: the {line} line of the part hit-1");
+            assert_eq!(refused, (at, reason), "{counters}");
+        }
+    }
+    // The member stands behind the stamp of a rate part's line of the wire, and on no other line.
+    let ahead_of_stamp = changed(&text, 3004, |line| {
+        let (held, stamp, behind) = stamped(line);
+        let (held, begin) = held.rsplit_once(',').expect("the stamp's name");
+        let counters = behind.strip_suffix('}').expect("a line's closing brace");
+        Some(format!("{held}{counters},{begin}:{stamp}}}"))
+    });
+    let opens = (3004, "does not open the part hit-1".to_owned());
+    assert_eq!(refusal(Which::Wire, &ahead_of_stamp), opens);
+    let suffixed = |text: &str, at: usize| {
+        changed(text, at, |line| {
+            let line = line.strip_suffix('}').expect("a part's line");
+            Some(format!("{line}{}}}", bound(Which::Wire)))
+        })
+    };
+    let open = (2, "does not open the part open".to_owned());
+    assert_eq!(refusal(Which::Wire, &suffixed(&text, 2)), open);
+    let closes = "is no row and no closing line of the part open".to_owned();
+    assert_eq!(refusal(Which::Wire, &suffixed(&text, 3003)), (3003, closes));
+    let device = suffixed(&samples(Which::Volume, 3), 3004);
+    let opens = (3004, "does not open the part read-1".to_owned());
+    assert_eq!(refusal(Which::Volume, &device), opens);
 }
