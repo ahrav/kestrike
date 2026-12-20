@@ -634,8 +634,8 @@ default build opens the gate, and step 13 decides it.
   executable among them, record that schema in the deployment evidence and confirm that the zone's evaluator
   holds a reader for it, built from the status contract of that executable's build. The check precedes the
   install of such an executable where the unit starts it, since a restart of the unit starts the installed
-  executable. A passing comparison of format sets, a `status_schema=` line and a fresh `status.json` show no
-  reader. The reads of the status schema an executable seals ahead of its start and of the evaluator's
+  executable. A passing comparison of format sets, a `status_schema=` line and a fresh status document of the
+  unit show no reader. The reads of the status schema an executable seals ahead of its start and of the evaluator's
   readers: `TBD - BLOCKS EXECUTION`.
   An artifact built while the status was a family declares a row for it beyond the 20, the family `Status` of
   that build's table, and a set that this revision's gate takes holds no such row. Leave that one row out of
