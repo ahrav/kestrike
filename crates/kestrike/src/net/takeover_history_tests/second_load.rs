@@ -191,13 +191,6 @@ fn covers(ranges: &[(u64, u64)], (start, end): (u64, u64)) -> bool {
 /// C's takeover and C's tenure once its bootstrap ended, as [`attached_from`] runs them, with
 /// `Fault::CorruptSuccess` armed on the bootstrap's read of device unit `unit`: the device answers that read with
 /// success and with every byte changed, and the media keep the unit's bytes.
-///
-/// # Panics
-///
-/// When C's takeover is refused, when a read of the bootstrap that covers `unit` starts elsewhere or is not one
-/// unit long, when the device refuses the fault, when the bootstrap runs past its 2,000 rounds, when other than
-/// one read was armed with the fault, and when the unit's bytes on the media differ behind the bootstrap from
-/// those ahead of it.
 fn attached_under_a_corrupt_read<'w>(
     world: &mut World,
     ground: (&'w Grounds, &'w Pools<'w>),

@@ -1311,11 +1311,10 @@ impl Config {
         }
     }
 
-    /// [`Config::host_loss`] under a host share of 32 KiB a share interval, [`LIMITED_SHARE_BYTES`] in place of
-    /// [`SHARE_BYTES`]'s 4 MiB. H3, which takes s0 and s1 over and owns s3, divides it over its three roles, so each
-    /// owner's part is 10,922 bytes an interval, and a takeover's recovery reads more than that. A share whose part
-    /// falls below a recovery's largest bulk charge plus the reserve refuses the attach
-    /// (`AttachError::RecoveryLimits`): 24 KiB over H0's four roles does, and the run never acknowledges its boot.
+    /// [`LIMITED_SHARE_BYTES`] gives each host 36 KiB per share interval under [`Config::host_loss`].
+    /// H3 takes over s0 and s1 and owns s3, so each role receives 12 KiB per share interval.
+    /// A takeover's recovery reads more than one role's 12 KiB. Storage returns `AttachError::RecoveryLimits` if a
+    /// role's share falls below its largest recovery bulk charge plus the reserve.
     pub(crate) fn limited(root: u64) -> Self {
         let mut config = Self::host_loss(root);
         config.shape.share_bytes = LIMITED_SHARE_BYTES;
