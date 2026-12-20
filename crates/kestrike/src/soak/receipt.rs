@@ -641,7 +641,6 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
         }
     }
     let scan = |directory: &HeldDirectory, spelling: &OsStr| {
-        let names = (directory.names()).map_err(|error| spelled_lookup(spelling, error))?;
         let mount = (directory.place())
             .map_err(|error| spelled_lookup(spelling, error))?
             .mount;
@@ -651,6 +650,7 @@ fn alias(state: &OwnerLock, own: &Metadata) -> Result<Option<HeldDirectory>, Str
                 shown.join(spelling).display()
             ));
         }
+        let names = (directory.names()).map_err(|error| spelled_lookup(spelling, error))?;
         #[cfg(test)]
         if let Some(pause) = BEHIND_STORE_LISTING.take() {
             pause();

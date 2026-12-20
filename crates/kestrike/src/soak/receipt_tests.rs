@@ -3992,6 +3992,7 @@ const REFUSED: i32 = 41;
 const NO_LOCK: i32 = 42;
 const UNBOUND: i32 = 43;
 const ONE_MOUNT: i32 = 44;
+const UNREMOVED: i32 = 45;
 
 /// The forked copy returns [`REFUSED`] even if writing the refusal text to `note` fails.
 fn noted_open(receipt: &Path, lock: &OwnerLock, note: &Path) -> i32 {
@@ -4004,15 +4005,26 @@ fn noted_open(receipt: &Path, lock: &OwnerLock, note: &Path) -> i32 {
     }
 }
 
-fn covered_open(state: &Path, receipt: &Path, cover: Option<(&Path, &Path)>, note: &Path) -> i32 {
+/// With `dead`, `covered_open` removes the covering directory behind the bind, so the mount's root lists no entry
+/// and its listing fails with `ENOENT`.
+fn covered_open(
+    state: &Path,
+    receipt: &Path,
+    cover: Option<(&Path, &Path)>,
+    dead: bool,
+    note: &Path,
+) -> i32 {
     use crate::bind::configfs_pin_tests::{mount_code, own_user_namespace};
     if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
         return refused;
     }
-    if let Some((cover, over)) = cover
-        && let Err(code) = mount_code(cover, over, c"", libc::MS_BIND)
-    {
-        return code;
+    if let Some((cover, over)) = cover {
+        if let Err(code) = mount_code(cover, over, c"", libc::MS_BIND) {
+            return code;
+        }
+        if dead && fs::remove_dir(cover).is_err() {
+            return UNREMOVED;
+        }
     }
     match Held::acquire(state) {
         Ok(lock) => noted_open(receipt, &lock, note),
@@ -4033,7 +4045,8 @@ fn a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_
             let until = Instant::now() + (MOUNT_DEADLINE - MOUNT_STOP);
             let mut seen = Vec::new();
             let mut expected = Vec::new();
-            for covered in ["nothing", "the record", "the store"] {
+            const DEAD: &str = "the store, by a directory removed behind the bind";
+            for covered in ["nothing", "the record", "the store", DEAD] {
                 let state = state("receipt-covered-record");
                 let store = state.join(STORE_DIR);
                 fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
@@ -4055,7 +4068,7 @@ fn a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_
                         Some((cover.as_path(), shard.as_path())),
                         format!("receipt: {}: {MOUNTED}", shard.display()),
                     ),
-                    "the store" => (
+                    "the store" | DEAD => (
                         Some((empty.as_path(), store.as_path())),
                         format!("receipt: {}: {MOUNTED}", store.display()),
                     ),
@@ -4064,7 +4077,9 @@ fn a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_
                         "KESTRIKE_SOAK_RECEIPT names the soak-store/shard-1 record".to_owned(),
                     ),
                 };
-                let code = in_a_copy_by(until, || covered_open(&state, &receipt, over, &note));
+                let dead = covered == DEAD;
+                let code =
+                    in_a_copy_by(until, || covered_open(&state, &receipt, over, dead, &note));
                 let refusal = fs::read_to_string(&note).ok();
                 let kept = fs::read(&shard).unwrap();
                 fs::remove_dir_all(&outside).unwrap();
@@ -4079,7 +4094,8 @@ fn a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_
             assert_eq!(
                 seen, expected,
                 "(what a mount covers ahead of the run: nothing, the record with a file, the store with an empty \
-                 directory; the copy's exit code; the refusal; the record's bytes)"
+                 directory, the store with a directory then removed; the copy's exit code; the refusal; the \
+                 record's bytes)"
             );
         },
     );
