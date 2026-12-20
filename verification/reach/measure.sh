@@ -139,6 +139,8 @@ stop=
 report=
 status=
 line=
+# The stop trap uses a reported nonzero status as its exit code. A reported
+# 0 selects the signal exit code.
 trap 'trap "" HUP INT TERM
 (builtin printf H >&"$stop") 2> /dev/null || :
 [[ $status != 0 ]] || status=

@@ -3330,9 +3330,9 @@ fn signalled(closed: bool) -> Vec<String> {
         host.ahead_where(HOLDS[2].1, "  : > \"$REACH_FIXTURE/went-on\"");
         host.ahead_where(test, &stand_in(leaves, report));
         let ahead = match (closed, report) {
-            (true, _) => "exec {stop}>&- ",
+            (true, Report::Line(_) | Report::Silent | Report::Twice) => "exec {stop}>&- ",
             (false, Report::Silent) => "[[ -n $status ]]",
-            (false, _) => "[[ -z $status ]]",
+            (false, Report::Line(_) | Report::Twice) => "[[ -z $status ]]",
         };
         let mut command = host.measure_behind(BEHIND_A_COMMAND);
         command
@@ -3340,11 +3340,11 @@ fn signalled(closed: bool) -> Vec<String> {
             .env("REACH_SIGNAL", name)
             .env("REACH_CODE", signal.to_string());
         let (ended, _, stderr) = within(&mut host, &mut command, 120);
-        let code = match report {
-            Report::Line(0) | Report::Twice => signal,
-            Report::Line(digits) => i32::from(digits),
-            Report::Silent if closed => 125,
-            Report::Silent => signal,
+        let code = match (report, closed) {
+            (Report::Line(0), true | false) | (Report::Twice | Report::Silent, false) => signal,
+            (Report::Line(digits), true | false) => i32::from(digits),
+            (Report::Silent, true) => 125,
+            (Report::Twice, true) => unreachable!("no leg behind the close answers twice"),
         };
         let mut fail =
             |what: String| wrong.push(format!("{word} {name} {report:?}: {what}: {stderr}"));
