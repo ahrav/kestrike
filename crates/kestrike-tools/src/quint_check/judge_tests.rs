@@ -1571,3 +1571,42 @@ fn the_last_state_s_text_ends_at_each_line_the_judge_reads_as_report_output() {
         assert_eq!(traced(&case, &states), length(2), "{inline}");
     }
 }
+
+#[test]
+fn every_state_s_text_ends_at_the_first_report_line_below_its_header() {
+    let temporal = stray(false);
+    let finished = "Finished checking temporal properties in 00s at 2026-01-01 00:00:00\n";
+    let marker = "State 3: Stuttering\n";
+    for (report, tail) in [(COUNTS, ""), (finished, COUNTS)] {
+        let judged = |state: &str| {
+            let states = format!("{FIRST}State 2: <step>\n{state}{report}{marker}{tail}");
+            traced(&temporal, &states)
+        };
+        assert_eq!(judged(""), empty(2), "{report}");
+        assert_eq!(judged("/\\ x = 1\n"), length(2), "{report}");
+    }
+    let invariant = stray(true);
+    let heading = "Error: The behavior up to this point is:\n";
+    let judged = |second: &str| {
+        let states =
+            format!("{FIRST}State 2: <step>\n{second}State 3: <step>\n/\\ x = 2\n\n{COUNTS}");
+        traced(&invariant, &states)
+    };
+    assert_eq!(judged(heading), empty(2));
+    assert_eq!(judged(&format!("{heading}/\\ x = 1\n")), empty(2));
+    assert_eq!(judged(&format!("/\\ x = 1\n{heading}")), length(3));
+    assert_eq!(judged("/\\ x = 1\n\n"), length(3));
+
+    let row = recorded_row("a_lasso_is_one_loop", BACK_EDGE);
+    let log = text(get(row, "log"));
+    let repeated = "peer |-> \"c1\", verdict |-> \"confirm\" ]\n";
+    assert_eq!(log.matches(repeated).count(), 1);
+    let counter = "Error: The following behavior constitutes a counter-example:\n";
+    let below = format!("peer |-> \"c1\" ]\n{counter}verdict |-> \"confirm\"\n");
+    let refused = "no peer's lasso shows the displaced pending handshake (['c1']), a repeated \
+                   CONFIRM ([]) and its mismatch under the foreign pending handshake (['c1'])";
+    assert_eq!(
+        rejudged(row, &log.replace(repeated, &below)),
+        Err(Refused::Mismatch(refused.into()))
+    );
+}

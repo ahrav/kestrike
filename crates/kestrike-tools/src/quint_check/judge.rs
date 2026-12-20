@@ -220,7 +220,8 @@ fn blocks<'l>(log: &'l str, name: &str, invariant: bool) -> Result<Trace<'l>, Re
     for (at, header) in headers.iter().enumerate() {
         let next = headers.get(at + 1);
         let start = header.get_match().end();
-        let end = next.map_or_else(|| last_end(log, start), |next| next.get_match().start());
+        let limit = next.map_or(log.len(), |next| next.get_match().start());
+        let end = state_end(log, start, limit);
         let text = &log[start..end];
         let (line, below) = text.split_once('\n').unwrap_or((text, ""));
         if stutters(line) {
@@ -262,12 +263,12 @@ fn blocks<'l>(log: &'l str, name: &str, invariant: bool) -> Result<Trace<'l>, Re
     Ok(Trace { states, ending })
 }
 
-fn last_end(log: &str, start: usize) -> usize {
-    let below = log[start..]
+fn state_end(log: &str, start: usize, limit: usize) -> usize {
+    let below = log[start..limit]
         .find('\n')
-        .map_or(log.len(), |at| start + at + 1);
-    let trailer = TRAILER.find_at(log, below);
-    trailer.map_or(log.len(), |line| line.start())
+        .map_or(limit, |at| start + at + 1);
+    let trailer = TRAILER.find_at(&log[..limit], below);
+    trailer.map_or(limit, |line| line.start())
 }
 
 /// `summary` returns the counts of the search's state-count summary. The summary is the last line of `log`
