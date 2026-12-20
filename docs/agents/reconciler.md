@@ -247,6 +247,33 @@ while an absent `population_cap` keeps the shard count of the directory read
 at the start until the next start; the census admits no more members than
 that cap, and the status's `cap_below` reports a shard count above it.
 
+A field whose name ends in `_us` is a time in microseconds:
+`"tick_us": 10000000` is 10 s. The four times of `owner` (`window`,
+`report_deadline`, `report_period`, `clock_error`) share the owners'
+serving-clock unit, and the service checks them among themselves. The
+checks hold the times to each other and hold one of them to a fixed bound,
+`detach_settle_us` above 120 s, so a time written in another unit can pass
+them. A `tick_us` of 10, ten seconds written as a count of seconds, is
+admitted: a tick and its publish then take longer than two tick periods, so
+the loop starts the next tick at once and each listing arrives outside the
+listing gap, which restarts the zone's dwells and error runs
+([Tick timing](#tick-timing)). `init` prints one line of the times in force
+on standard output, behind the line of the watermark it recorded, and `run`
+prints the same line on standard error once its store table has opened,
+ahead of its first tick. The line states each time, a default included, in
+microseconds and in seconds, then the fresh, silent and fence windows the
+loop derives, then the four `owner` times as the file gives them. For the
+fixture configuration of the crate's tests:
+
+```text
+kestrike-reconciler: times in force, in microseconds and in seconds: report_period_us=10000000 (10 s), tick_us=10000000 (10 s), stopped_dwell_us=300000000 (300 s), impaired_dwell_us=180000000 (180 s), attach_settle_us=30000000 (30 s), attach_stuck_us=900000000 (900 s), detach_settle_us=300000000 (300 s), debt_max_us=900000000 (900 s), enroll_stuck_us=300000000 (300 s), create_settle_us=300000000 (300 s), standby_target_us=600000000 (600 s), create_backoff_us=60000000 (60 s), create_backoff_max_us=600000000 (600 s), attach_window_us=600000000 (600 s); windows: fresh=30000000 (30 s), silent=60000000 (60 s), fence=900000000 (900 s); owner, in the owners' unit: window=36, report_deadline=10, report_period=20, clock_error=5
+```
+
+Read the line after each change of the file: a time written in seconds
+reads there as a fraction of a second, `tick_us=10 (0.00001 s)`. A refused
+`init` prints no such line, and neither does a run that ends at its state
+directory, its watermark or its store table.
+
 ## Directory file
 
 One JSON object, `"format": 2`, private to the service's user (owner-only

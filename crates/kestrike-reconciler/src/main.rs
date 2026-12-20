@@ -58,8 +58,9 @@ fn init(service: &Service) -> u8 {
         Ok(()) => {
             let _ = writeln!(
                 std::io::stdout(),
-                "kestrike-reconciler: recorded the empty watermark in {}",
-                service.state().display()
+                "kestrike-reconciler: recorded the empty watermark in {}\nkestrike-reconciler: {}",
+                service.state().display(),
+                service.times()
             );
             cli::EXIT_OK
         }

@@ -355,6 +355,35 @@ mod init {
     }
 
     #[test]
+    fn init_states_its_watermark_and_the_times_in_force_and_a_refused_init_neither() {
+        let scratch = Scratch::new("init-times");
+        let config = scratch.config(|_| {});
+        let first = command("init", &config);
+        assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+        let stdout = String::from_utf8(first.stdout).unwrap();
+        let lines = Vec::from_iter(stdout.lines());
+        let recorded = format!(
+            "kestrike-reconciler: recorded the empty watermark in {}",
+            scratch.path().join("state").display()
+        );
+        let [watermark, times] = lines[..] else {
+            panic!("two lines: {stdout}");
+        };
+        assert_eq!(watermark, recorded);
+        let opens = "kestrike-reconciler: times in force, in microseconds and in seconds: \
+                     report_period_us=10000000 (10 s), tick_us=10000000 (10 s), ";
+        assert!(times.starts_with(opens), "{times}");
+        assert!(
+            times.ends_with("report_period=20, clock_error=5"),
+            "{times}"
+        );
+        let second = command("init", &config);
+        assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
+        assert!(second.stdout.is_empty());
+        assert!(!stderr(&second).contains("times in force"));
+    }
+
+    #[test]
     fn an_init_over_a_kept_staged_watermark_exits_4_naming_it_and_both_files_stay() {
         let scratch = Scratch::new("init-staged");
         let config = scratch.config(|_| {});
@@ -595,6 +624,10 @@ mod runs {
                     && log.contains("longer than tick_us (50000 us)"),
                 "{name}: {log}"
             );
+            let opens = "kestrike-reconciler: times in force, in microseconds and in seconds: \
+                         report_period_us=50000 (0.05 s), tick_us=50000 (0.05 s), ";
+            assert!(log.starts_with(opens), "{name}: {log}");
+            assert_eq!(log.matches("times in force").count(), 1, "{name}: {log}");
 
             let (exit, calls) = calls(&scratch);
             assert_eq!(exit, json!("Stopped"));
@@ -1060,6 +1093,7 @@ mod runs {
         let (exit, calls) = calls(&scratch);
         assert_eq!(exit, json!("State(Linked)"));
         assert!(calls.is_empty(), "{calls:?}");
+        assert!(!log.contains("times in force"), "{log}");
         let recorded = Watermark::default().encode();
         for name in ["state/watermark", "second-name"] {
             assert_eq!(
@@ -1107,6 +1141,8 @@ mod runs {
         let (exit, calls) = calls(&scratch);
         assert_eq!(exit, json!("Open(\"store table: DescribeTable refused\")"));
         assert_eq!(calls, ["DescribeTable"]);
+        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+        assert!(!log.contains("times in force"), "{log}");
     }
 
     /// DIRECTORY-SUCCESSION: a reread with another listing at the admitted `version` is refused on every later
@@ -1255,6 +1291,8 @@ mod runs {
         let (exit, calls) = calls(&scratch);
         assert_eq!(exit, json!("Stopped"));
         assert_eq!(calls, ["DescribeTable"]);
+        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+        assert_eq!(log.matches("times in force").count(), 1, "{log}");
     }
 }
 

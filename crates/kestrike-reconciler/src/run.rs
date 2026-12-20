@@ -177,6 +177,9 @@ where
 /// succession. The loop checks each reread against the directory it last admitted, so a refused file that stays
 /// unchanged fails the same check on every tick. A tick refused by succession ends its observation before the
 /// store reads.
+///
+/// Before the first tick, the loop reports the validated zone configuration's effective timings
+/// ([`Service::times`]).
 fn run<X, I, V>(
     service: &Service,
     state: &File,
@@ -209,6 +212,7 @@ where
         Err(exit) => return exit,
     };
     let mut previous: Option<u64> = None;
+    cli::report(format_args!("{}", service.times()));
     loop {
         if signal::stopping() {
             return Exit::Stopped;

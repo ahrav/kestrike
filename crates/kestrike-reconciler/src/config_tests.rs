@@ -599,3 +599,72 @@ fn a_status_key_other_than_64_hexadecimal_digits_is_refused() {
         ConfigError::StatusKey(FileError::Shared)
     ));
 }
+
+/// The fixture names one time, `report_period_us`, so the line holds that value and thirteen defaults, the three
+/// windows the bounds derive, and the `owner` block's four values as the file gives them.
+#[test]
+fn the_times_line_states_each_time_in_force_in_microseconds_and_in_seconds() {
+    let scratch = Scratch::new("times");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    assert_eq!(
+        service.times(),
+        "times in force, in microseconds and in seconds: report_period_us=10000000 (10 s), \
+         tick_us=10000000 (10 s), stopped_dwell_us=300000000 (300 s), impaired_dwell_us=180000000 (180 s), \
+         attach_settle_us=30000000 (30 s), attach_stuck_us=900000000 (900 s), detach_settle_us=300000000 (300 s), \
+         debt_max_us=900000000 (900 s), enroll_stuck_us=300000000 (300 s), create_settle_us=300000000 (300 s), \
+         standby_target_us=600000000 (600 s), create_backoff_us=60000000 (60 s), \
+         create_backoff_max_us=600000000 (600 s), attach_window_us=600000000 (600 s); windows: \
+         fresh=30000000 (30 s), silent=60000000 (60 s), fence=900000000 (900 s); owner, in the owners' unit: \
+         window=36, report_deadline=10, report_period=20, clock_error=5"
+    );
+}
+
+/// Each of the fourteen times holds a value of its own, so a name that reads another field's value fails the
+/// comparison. Twelve of them are counts of seconds, which the checks admit.
+#[test]
+fn each_time_reads_under_its_own_name_and_a_count_of_seconds_reads_as_a_fraction_of_a_second() {
+    let scratch = Scratch::new("times-each");
+    let path = scratch.config(|config| {
+        config["report_period_us"] = json!(12);
+        config["tick_us"] = json!(7);
+        config["stopped_dwell_us"] = json!(310);
+        config["impaired_dwell_us"] = json!(190);
+        config["attach_settle_us"] = json!(31);
+        config["attach_stuck_us"] = json!(910);
+        config["detach_settle_us"] = json!(320_000_000);
+        config["debt_max_us"] = json!(1_000_000_000);
+        config["enroll_stuck_us"] = json!(330);
+        config["create_settle_us"] = json!(340);
+        config["standby_target_us"] = json!(650);
+        config["create_backoff_us"] = json!(61);
+        config["create_backoff_max_us"] = json!(620);
+        config["attach_window_us"] = json!(630);
+    });
+    assert_eq!(
+        load(&path).unwrap().times(),
+        "times in force, in microseconds and in seconds: report_period_us=12 (0.000012 s), \
+         tick_us=7 (0.000007 s), stopped_dwell_us=310 (0.00031 s), impaired_dwell_us=190 (0.00019 s), \
+         attach_settle_us=31 (0.000031 s), attach_stuck_us=910 (0.00091 s), detach_settle_us=320000000 (320 s), \
+         debt_max_us=1000000000 (1000 s), enroll_stuck_us=330 (0.00033 s), create_settle_us=340 (0.00034 s), \
+         standby_target_us=650 (0.00065 s), create_backoff_us=61 (0.000061 s), \
+         create_backoff_max_us=620 (0.00062 s), attach_window_us=630 (0.00063 s); windows: \
+         fresh=36 (0.000036 s), silent=72 (0.000072 s), fence=960000000 (960 s); owner, in the owners' unit: \
+         window=36, report_deadline=10, report_period=20, clock_error=5"
+    );
+}
+
+#[test]
+fn seconds_are_exact_with_the_fewest_fractional_digits() {
+    for (us, text) in [
+        (0, "0 s"),
+        (1, "0.000001 s"),
+        (10_000, "0.01 s"),
+        (999_999, "0.999999 s"),
+        (1_000_000, "1 s"),
+        (1_000_001, "1.000001 s"),
+        (1_500_000, "1.5 s"),
+        (u64::MAX, "18446744073709.551615 s"),
+    ] {
+        assert_eq!(super::seconds(us), text);
+    }
+}

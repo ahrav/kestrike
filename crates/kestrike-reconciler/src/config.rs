@@ -57,6 +57,89 @@ impl Service {
     pub fn bounds(&self) -> &ZoneBounds {
         &self.bounds
     }
+
+    /// `times` summarizes the validated configuration's effective timings on one line: each `_us` field as
+    /// `name=<microseconds> (<seconds>)`, the fresh, silent and fence windows in that form, and the four `owner`
+    /// times in the owners' unit.
+    pub fn times(&self) -> String {
+        let ZoneConfig {
+            owner,
+            report_period_us,
+            tick_us,
+            stopped_dwell_us,
+            impaired_dwell_us,
+            attach_settle_us,
+            attach_stuck_us,
+            detach_settle_us,
+            debt_max_us,
+            enroll_stuck_us,
+            create_settle_us,
+            standby_target_us,
+            create_backoff_us,
+            create_backoff_max_us,
+            attach_window_us,
+            zone: _,
+            name: _,
+            replacement: _,
+            directory: _,
+            controller: _,
+            fresh_periods: _,
+            silent_periods: _,
+            absent_ticks: _,
+            loss_ticks: _,
+            replacements_inflight_max: _,
+            create_attempts_max: _,
+            enroll_inflight_max: _,
+            attach_starts_per_window: _,
+            host_hold: _,
+            standbys_per_host_max: _,
+            population_cap: _,
+            writes_per_tick: _,
+            calls_per_tick: _,
+        } = self.bounds.config();
+        let listed = |times: &[(&str, u64)]| {
+            let each = times
+                .iter()
+                .map(|(name, us)| format!("{name}={us} ({})", seconds(*us)));
+            Vec::from_iter(each).join(", ")
+        };
+        let fields = listed(&[
+            ("report_period_us", *report_period_us),
+            ("tick_us", *tick_us),
+            ("stopped_dwell_us", *stopped_dwell_us),
+            ("impaired_dwell_us", *impaired_dwell_us),
+            ("attach_settle_us", *attach_settle_us),
+            ("attach_stuck_us", *attach_stuck_us),
+            ("detach_settle_us", *detach_settle_us),
+            ("debt_max_us", *debt_max_us),
+            ("enroll_stuck_us", *enroll_stuck_us),
+            ("create_settle_us", *create_settle_us),
+            ("standby_target_us", *standby_target_us),
+            ("create_backoff_us", *create_backoff_us),
+            ("create_backoff_max_us", *create_backoff_max_us),
+            ("attach_window_us", *attach_window_us),
+        ]);
+        let windows = listed(&[
+            ("fresh", self.bounds.fresh_us()),
+            ("silent", self.bounds.silent_us()),
+            ("fence", self.bounds.fence_us()),
+        ]);
+        format!(
+            "times in force, in microseconds and in seconds: {fields}; windows: {windows}; owner, in the owners' \
+             unit: window={}, report_deadline={}, report_period={}, clock_error={}",
+            owner.window, owner.report_deadline, owner.report_period, owner.clock_error
+        )
+    }
+}
+
+/// `seconds` formats `us` as exact decimal seconds using the fewest fractional digits.
+fn seconds(us: u64) -> String {
+    let (whole, fraction) = (us / 1_000_000, us % 1_000_000);
+    if fraction == 0 {
+        return format!("{whole} s");
+    }
+    let digits = format!("{fraction:06}");
+    format!("{whole}.{} s", digits.trim_end_matches('0'))
 }
 
 #[derive(Debug)]
