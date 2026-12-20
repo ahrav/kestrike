@@ -25,7 +25,7 @@ pub(crate) use rig::{Kept, Start, boot_micros, kept};
 pub(crate) use waits::{SETTLE_RESERVE, Waiting, quieting, settling, wall_us};
 
 #[test]
-#[ignore = "needs a cell: root, a bound EBS volume whose owner a gated start launched with the instant late, a state directory of this cell alone that holds the cell's delay record, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_SETTLE"]
+#[ignore = "needs a cell: root, a bound EBS volume whose owner a gated start launched with the instant late, a state directory of this cell alone that holds, in the form settled, the cell's delay record, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_SETTLE"]
 fn settle() {
     super::super::cell::commands::run(waits::settle_command);
 }
