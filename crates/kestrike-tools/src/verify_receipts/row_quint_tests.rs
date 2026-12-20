@@ -337,7 +337,7 @@ fn a_mutant_s_control_is_the_one_that_declares_the_row_s_replacement() {
         let unasked = Quint.planned(&run, false).map_err(said);
         let judged = Quint.mutant(&run).map_err(said);
         let holds = match (ends, &line, &planned, &judged) {
-            (Ok(ends), Ok(line), Ok(Ok(None)), Ok(verdict)) => {
+            (Ok(ends), Ok(line), Ok(Ok(None)), Ok(Ok(verdict))) => {
                 line == ends
                     && verdict.outcome == Outcome::Mismatch
                     && verdict.detail == *ends
@@ -349,7 +349,7 @@ fn a_mutant_s_control_is_the_one_that_declares_the_row_s_replacement() {
             _ => false,
         };
         if !holds || unasked != Ok(Ok(None)) {
-            let judged = judged.map(|verdict| verdict.detail);
+            let judged = judged.map(|verdict| verdict.map(|verdict| verdict.detail));
             differing.push(format!(
                 "{shows}: {line:?}, {planned:?}, {judged:?}, with no mutant asked {unasked:?}"
             ));
@@ -723,6 +723,7 @@ fn the_tree_s_cases_read_as_the_lane_pins_them_and_its_reach_control_rejects() {
     let said = |fault: super::Fault| fault.reason().to_string();
     assert_eq!(Quint.planned(&run, true).map_err(said), Ok(Ok(None)));
     let ended = Quint.mutant(&run).map_err(said).expect("the control");
+    let ended = ended.expect("no signal interrupts the arm");
     let line = "control mutant-step-drops-reboot: ok unreached";
     assert_eq!(
         (ended.outcome, ended.detail.as_str()),

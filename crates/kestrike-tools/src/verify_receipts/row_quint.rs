@@ -335,12 +335,16 @@ impl Arm for Quint {
     }
 
     /// The verdict is a mismatch with [`rejection`]'s line: the live judgment credited the
-    /// record, so the lane's run gave the mutant's control its declared outcome.
-    fn mutant(&self, run: &Run<'_>) -> Result<Verdict, Fault> {
-        Ok(Verdict {
+    /// record, so the lane's run gave the mutant's control its declared outcome. The arm applies
+    /// no line and reruns nothing. [`rejection`] reads the catalog and the runner's listing; in
+    /// a run of the command the plan's call under `mutant` has taken that listing, which the
+    /// runner keeps, so no child starts here and no signal interrupts the arm ahead of a
+    /// mutant's line: the inner result is `Ok`.
+    fn mutant(&self, run: &Run<'_>) -> Result<Result<Verdict, String>, Fault> {
+        Ok(Ok(Verdict {
             outcome: Outcome::Mismatch,
             detail: rejection(run)?,
             said: String::new(),
-        })
+        }))
     }
 }

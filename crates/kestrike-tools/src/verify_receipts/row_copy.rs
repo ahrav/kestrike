@@ -47,8 +47,21 @@
 //! the whole suite and the lane's later scripts, which the suite may write. A later child of
 //! the lane can so have built or run on bytes other than the commit's, the evidence that the
 //! receipt step reads can rest on such bytes, and the receipt is written all the same.
+//!
+//! Links. A copy and each comparison hold a link of the commit by its own text, its target,
+//! and never by what the link leads to, so a link whose target leaves the commit leads a child
+//! of the copy, the lane's script, its build or a test among them, to bytes that the caller's
+//! file system supplies. A copy is therefore made only of a commit each of whose links has a
+//! target that, resolved part by part from the link's own directory through directories of
+//! the commit alone, is a regular file or a directory of that commit, by [`strays`]; the
+//! command holds a run on a stored lane run, which may make no copy, to the same rule, by
+//! [`tethered`]. The rule reads the commit's tree and no file system: a child that replaces a
+//! directory on a link's way in its copy, or the link itself, and restores it ahead of a
+//! comparison still reads other bytes through it, as the paragraph above states of any
+//! tracked bytes.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
@@ -64,7 +77,9 @@ use super::row_receipt::refusal;
 use crate::environ::{self, Environ};
 use crate::ownership::{foreign_toolchain_paths, real_uid};
 use crate::paths::realpath;
-use crate::red_green::tree::{EXECUTABLE, Entries, FILE, blob_id, named_entries, tree_difference};
+use crate::red_green::tree::{
+    EXECUTABLE, Entries, FILE, LINK, blob_id, named_entries, tree_difference,
+};
 use crate::temp_dir::make_temp_dir;
 use crate::text::Text;
 
@@ -131,6 +146,130 @@ fn unmade(why: &dyn std::fmt::Display) -> Fault {
     refusal(format!("no scratch copy: {why}"))
 }
 
+/// `listed` is the entries that the tree of `commit` names, each file, link and submodule's
+/// entry by its path, from Git's recursive listing; the inner error says why there are none.
+fn listed(top: &Path, environ: &Environ, commit: &str) -> Result<Result<Entries, String>, Fault> {
+    let listing = ["ls-tree", "-r", "-z", "--full-tree", commit].map(OsStr::new);
+    let Some(listed) = git_read(top, environ, &listing)? else {
+        return Ok(Err(format!("git lists no tree of {commit}")));
+    };
+    Ok(named_entries(&listed).map_err(|_| "a malformed tree record".to_owned()))
+}
+
+/// How a link's target that the commit does not hold is named.
+const UNHELD: &str = "a path that it does not hold as a regular file or a directory";
+
+/// `outside` says how `target`, the target of the link at `link`, leads or can lead outside the
+/// commit whose regular files are `files` and whose directories are `directories`, each by its
+/// path's bytes, in the words that follow "a link to"; `None` for a target that names a
+/// regular file or a directory of the commit, the top among them. The target is resolved from
+/// the link's own directory, part by part: an empty part and `.` stand for the directory
+/// reached, `..` for the one above it, and a part that more parts follow is passed only as a
+/// directory of the commit. A link, a file, a submodule's entry or nothing on the way is
+/// therefore refused, so the path that these parts name is the one that the system resolves
+/// in a copy of the commit, where no link stands on it. A target that is empty, absolute or
+/// that passes above the top is refused by that, whatever stands there.
+pub(super) fn outside(
+    link: &[u8],
+    target: &[u8],
+    files: &HashSet<Vec<u8>>,
+    directories: &HashSet<Vec<u8>>,
+) -> Option<&'static str> {
+    if target.first() == Some(&b'/') {
+        return Some("an absolute path");
+    }
+    let mut reached: Vec<&[u8]> = link.split(|&byte| byte == b'/').collect();
+    reached.pop();
+    let mut parts = target.split(|&byte| byte == b'/').peekable();
+    while let Some(part) = parts.next() {
+        match part {
+            b"" | b"." => continue,
+            b".." => {
+                if reached.pop().is_none() {
+                    return Some("a path that leaves the tree");
+                }
+            }
+            name => reached.push(name),
+        }
+        let passed = reached.is_empty() || directories.contains(&reached.join(&b'/'));
+        if parts.peek().is_some() && !passed {
+            return Some(UNHELD);
+        }
+    }
+    let named = reached.join(&b'/');
+    let held = reached.is_empty() || files.contains(&named) || directories.contains(&named);
+    (target.is_empty() || !held).then_some(UNHELD)
+}
+
+/// `strays` names the first link among `entries`, the entries of the judged commit's tree,
+/// whose target leads or can lead outside that commit, as the sentence of a refusal, and
+/// `None` where the commit lists no such link. A link's target is the text of its blob, which
+/// Git prints, and is judged by [`outside`] against the commit's own entries: the working
+/// tree and the copy are not read, so the answer is the same for every copy of the commit.
+/// The caller has held each link of the commit to a link of the checkout, so a blob read here
+/// holds no more bytes than a link's target.
+///
+/// What passes is a link to a regular file or a directory of the commit, by a relative path
+/// through directories of the commit; a child reads the commit's own bytes through it. What
+/// is refused beside a target outside the commit: a link to another link, whatever that one
+/// leads to, a link to a submodule's entry, and a link to a path that the commit does not
+/// hold, a dangling one among them.
+///
+/// # Errors
+///
+/// Git cannot print a link's blob.
+fn strays(top: &Path, environ: &Environ, entries: &Entries) -> Result<Option<String>, Fault> {
+    let bytes = |name: &Text| {
+        let name = name.to_os();
+        let name = name.expect("a path that the listing decoded encodes back to its bytes");
+        name.into_vec()
+    };
+    if !entries.values().any(|entry| entry.mode == LINK) {
+        return Ok(None);
+    }
+    let (mut files, mut directories) = (HashSet::new(), HashSet::new());
+    for (name, entry) in entries {
+        let name = bytes(name);
+        let ends = name.iter().enumerate().filter(|(_, byte)| **byte == b'/');
+        directories.extend(ends.map(|(end, _)| name[..end].to_vec()));
+        if entry.mode == FILE || entry.mode == EXECUTABLE {
+            files.insert(name);
+        }
+    }
+    let shown = |name: &[u8]| name.escape_ascii().to_string();
+    for (link, entry) in entries.iter().filter(|(_, entry)| entry.mode == LINK) {
+        let link = bytes(link);
+        let unprinted = || refusal(format!("git prints no target of the link {}", shown(&link)));
+        let id = entry.id.to_os().ok_or_else(unprinted)?;
+        let printing = [OsStr::new("cat-file"), OsStr::new("blob"), id.as_os_str()];
+        let target = git_read(top, environ, &printing)?.ok_or_else(unprinted)?;
+        if let Some(how) = outside(&link, &target, &files, &directories) {
+            return Ok(Some(format!(
+                "the judged commit lists a link to {how}, {} to {}: a copy and each comparison hold a link by its own text and not by what it leads to, so a child that reads through the link would read bytes that the commit does not hold",
+                shown(&link),
+                shown(&target)
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// `tethered` refuses a commit that lists a link whose target leads or can lead outside the
+/// commit, by [`strays`] over the commit's own listing: the rule to which
+/// [`Scratch::within`] holds each commit it copies, for a run that may make no copy.
+///
+/// # Errors
+///
+/// Git lists no tree of `commit` or cannot print a link's blob, or the commit lists such a
+/// link, which the refusal names with its target.
+pub(super) fn tethered(top: &Path, environ: &Environ, commit: &str) -> Result<(), Fault> {
+    let entries = listed(top, environ, commit)?.map_err(refusal)?;
+    match strays(top, environ, &entries)? {
+        None => Ok(()),
+        Some(stray) => Err(refusal(stray)),
+    }
+}
+
 /// A run's scratch directory with the worktree `tree` in it, and the judged commit the
 /// worktree was added at.
 /// This `Scratch` stays apart from the tools crate's checked helper: that helper is code of
@@ -178,7 +317,8 @@ impl<'a> Scratch<'a> {
     ///
     /// The temporary directory stands inside `top`, another user owns or can write it, a
     /// directory above it or a Cargo or rustup configuration entry there, which holds for a
-    /// plain `/tmp`, Git lists no tree of `commit`, the
+    /// plain `/tmp`, Git lists no tree of `commit`, the commit lists a link whose target leads
+    /// or can lead outside it, by [`strays`], the
     /// directory cannot be made, Git refuses the worktree, or the copy's `HEAD` or a file of it
     /// differs from `commit`. What was made by then is removed, and the refusal names a removal
     /// that failed.
@@ -196,10 +336,12 @@ impl<'a> Scratch<'a> {
                 "another user owns or can write {entry}, and so can configure Cargo or rustup in the copy or put another directory in the copy's place; set TMPDIR to a directory only you control"
             )));
         }
-        let listing = ["ls-tree", "-r", "-z", "--full-tree", commit].map(OsStr::new);
-        let listed = git_read(top, environ, &listing)?;
-        let listed = listed.ok_or_else(|| unmade(&format!("git lists no tree of {commit}")))?;
-        let entries = named_entries(&listed).map_err(|_| unmade(&"a malformed tree record"))?;
+        let entries = listed(top, environ, commit)?.map_err(|why| unmade(&why))?;
+        // A link is copied and compared by its own text. One that leads outside the commit is
+        // refused here, ahead of the directory's making and of every child of the copy.
+        if let Some(stray) = strays(top, environ, &entries)? {
+            return Err(unmade(&stray));
+        }
         let scratch = make_temp_dir("verify-receipts-row-", &root).map_err(|e| unmade(&e))?;
         let copy = Self {
             top,

@@ -15,10 +15,12 @@
 //!
 //! Invariants: exit 0 rests on a run that judged the selection with no refusal standing; the
 //! head, the evidence and each scratch copy name one commit, the checkout holds no tracked
-//! change, and the ledger, the project file and the row's two files are read as that commit
+//! change and, among the sources of a package that the admission reads there, no entry that
+//! Git does not track, and the ledger, the project file and the row's two files are read as that commit
 //! holds them; each declared input that the run reads by its path in the checkout, the
 //! command's six and each file the lane's arm names beside them by [`Arm::declared`], is a
-//! regular file of that commit; the one write of a run is the receipt at the place `--receipt`
+//! regular file of that commit, and so are the manifest at its top and the census's
+//! declaration; the one write of a run is the receipt at the place `--receipt`
 //! names, and a run
 //! that took one such place and ends at exit 2 leaves no file there. A place that the run
 //! refuses is left as it stood. Words that the tool's argument reader refuses stand ahead of
@@ -32,9 +34,11 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use std::{fs, io};
 
 use super::admit::{CATALOG, Checkout, INVENTORY, WORKFLOW, crashed};
 use super::command::{Judged, admission_refusals, judged};
+use super::contract::{git_ended, untraced};
 use super::credit::Refused;
 use super::envelope::Executed;
 use super::evidence::named;
@@ -46,7 +50,7 @@ use super::pointer_links::{
 };
 use super::pointer_sides::{Side, Tree, plain};
 use super::report::{Output, TOOL};
-use super::row_copy::{Scratch, git, git_path, mutated};
+use super::row_copy::{Scratch, git, git_path, mutated, tethered};
 use super::row_quint::Quint;
 use super::row_receipt::{Outcome, Receipt, absolute, keyed, placed, refusal, written};
 use super::row_workspace::{STARTUP_FILES, Workspace};
@@ -76,6 +80,15 @@ const MISSING: &str = "missing-result";
 const STOPPED: [&str; 2] = ["timeout", "exhausted"];
 /// The lock file from which the Cargo of a scratch copy resolves its build.
 pub(super) const LOCK: &str = "Cargo.lock";
+/// The manifest at a tree's top. In a copy of a commit with none there, Cargo describes a
+/// workspace of a directory above the copy.
+const MANIFEST: &str = "Cargo.toml";
+/// The census's declaration, which the admission's census reads by its path in the checkout.
+const CENSUS: &str = "verification/atomics/census.json";
+/// The directory of the packages whose sources the admission reads by their paths in the
+/// checkout, and the name of a package's directory of sources.
+const PACKAGES: &str = "crates";
+const SOURCES: &str = "src";
 /// The opening of each variable by which a caller has Git write a trace: `GIT_TRACE`, the
 /// variables of its kinds (`GIT_TRACE_SETUP`, `GIT_TRACE_PACKET`, `GIT_TRACE_PERFORMANCE`
 /// and the others) and those of the second trace library (`GIT_TRACE2`, `GIT_TRACE2_EVENT`,
@@ -130,9 +143,10 @@ pub(super) struct Run<'a> {
     pub reported: Option<String>,
 }
 
-/// A run's outcome, the detail line of its receipt, and what the run says of an incomplete
-/// outcome or of a tool failure beside that line: `said` stands in the report and on
-/// standard error and in no key.
+/// A run's outcome, the detail line of its receipt, and what the run says beside that line:
+/// of an incomplete outcome or of a tool failure its reason, and of a mutant's rejection the
+/// line of the failed test that holds the row's expected text. `said` stands in the report
+/// and on standard error and in no key.
 pub(super) struct Verdict {
     pub outcome: Outcome,
     pub detail: String,
@@ -180,8 +194,9 @@ pub(super) trait Arm {
     }
 
     /// `declared` names the files of the judged commit that the arm's checker job reads by
-    /// their paths in the checkout, beside the command's six declared inputs. The command
-    /// holds each to the judged commit as it holds the six, ahead of the checkout's read and
+    /// their paths in the checkout, beside the command's six declared inputs, the manifest at
+    /// the commit's top and the census's declaration. The command
+    /// holds each to the judged commit as it holds those, ahead of the checkout's read and
     /// of the admission: a file that the commit lacks, or holds as a link, judges no row. The
     /// default names none: it stands for a lane whose judge reads no such file.
     fn declared(&self) -> Vec<&'static str> {
@@ -234,7 +249,9 @@ pub(super) trait Arm {
 
     /// `mutant` judges the row's mutant behind a credited live judgment: a mismatch where the
     /// row's own check rejects it with the row's expected text, credited where it survives.
-    fn mutant(&self, run: &Run<'_>) -> Result<Verdict, Fault>;
+    /// The inner `Err` says how a signal interrupted the arm ahead of the mutant's line: the
+    /// mutant was not applied, so the run is incomplete and writes no receipt of a mutant.
+    fn mutant(&self, run: &Run<'_>) -> Result<Result<Verdict, String>, Fault>;
 }
 
 /// The arms, one a lane.
@@ -354,6 +371,158 @@ fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
                 ))),
                 None => Ok(head),
             }
+        }
+    }
+}
+
+/// `unnamed` refuses a checkout that holds, among the sources of a package, an entry that Git
+/// does not track. The admission runs on the checkout. Its census and the catalog's reading
+/// of a control's text open the sources of the packages under [`PACKAGES`] by their paths
+/// there: a source that the census names, each `*.rs` file that the census lists under a
+/// package's [`SOURCES`], and the roots `lib.rs` and `main.rs` of that directory with the
+/// modules and the sibling files that they declare and include. [`commit`] holds each entry
+/// of the judged commit to the checkout's file and passes over a file that the commit does
+/// not name, so such a file among those sources is one that the admission judges and no
+/// commit holds.
+///
+/// Git is asked once for the entries it does not track under [`PACKAGES`], with no rule of
+/// an ignore file applied, since a reader opens a file whatever Git ignores, with no
+/// file-system monitor and no cache of that listing to vouch for a directory, and with names
+/// told apart by the case of their letters whatever the repository's setting folds: under a
+/// folding setting Git lists no file whose name differs from a tracked one's by case alone,
+/// which the system holds as a second file and a reader opens by its own name. A listing
+/// that ends well and warns of a directory it could not open is no whole one, and its
+/// silence shows no file: a directory that its owner may search and not read hides its
+/// entries from Git, and a reader that is given a file's name there still opens the file. So
+/// the listing's child writes no trace of Git to its error stream, and a listing with a line
+/// there is refused by that line. The first
+/// listed entry is refused that stands under the [`SOURCES`] of a package's directory, or
+/// at that directory's name, at the package's own name or at the name of [`PACKAGES`]: Git
+/// lists a link, and a directory that holds a repository of its own, as one entry, so an
+/// entry at one of those names can stand for every source below it. The listing is read
+/// against the index, which [`commit`] has held to the judged commit. Behind a listing that
+/// names no such entry, [`kinds`] refuses an entry of a kind that Git lists in no form.
+///
+/// An entry elsewhere refuses nothing: a file beside a package's [`SOURCES`], a build's
+/// output among them, is none that the listed readers open. What still passes is a file
+/// outside those directories that the judged commit's own text leads a reader to: a source
+/// that the census names by a path outside a package's [`SOURCES`], a module that a tracked
+/// source places elsewhere by a `path` attribute, an entry named `.git`, which no listing of
+/// Git names, and a declaration of another reader of the admission than the census (a
+/// checker's expected file) that the commit lacks and the checkout holds. A file that
+/// enters and leaves between two calls is not seen either.
+///
+/// # Errors
+///
+/// Git cannot list the entries, or lists them with a warning on its error stream, or the
+/// checkout holds such an entry, which the refusal names as Git prints it; and the refusals
+/// of [`kinds`].
+fn unnamed(top: &Path, environ: &Environ) -> Result<(), Fault> {
+    let listing = [
+        "-c",
+        "core.quotePath=true",
+        "--work-tree=.",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.untrackedCache=false",
+        "-c",
+        "core.ignoreCase=false",
+        "--no-optional-locks",
+        "ls-files",
+        "--others",
+        "--",
+        PACKAGES,
+    ];
+    // The listing's error stream is read as Git's warning of a directory it could not open,
+    // so its child holds no variable of Git's tracing, and the shared start sets the targets
+    // of the second tracing off, which a target of the configuration does not override.
+    let mut silent = environ.clone();
+    silent.retain(|(name, _)| !name.as_bytes().starts_with(TRACE));
+    let words: Vec<&OsStr> = listing.iter().map(OsStr::new).collect();
+    let done = git_ended(top, &silent, &words)?;
+    let unlisted = |why: &str| {
+        refusal(format!(
+            "git lists no whole set of the entries it does not track under {PACKAGES}: {why}"
+        ))
+    };
+    if !done.status.success() || !done.stderr.is_empty() {
+        let warned = String::from_utf8_lossy(&done.stderr);
+        let warned = warned.lines().next().unwrap_or("git ls-files failed");
+        return Err(unlisted(warned));
+    }
+    let listed = String::from_utf8(done.stdout);
+    let listed = listed.map_err(|_| unlisted("it prints a name that is no text"))?;
+    // Git prints a name that holds a byte outside printable ASCII inside quotes, with each
+    // such byte escaped. No escape holds a `/`, so the parts of a quoted name are the name's.
+    let read = |entry: &&str| {
+        let quoted = entry
+            .strip_prefix('"')
+            .and_then(|name| name.strip_suffix('"'));
+        let mut parts = quoted.unwrap_or(entry).trim_end_matches('/').split('/');
+        let (packages, package, sources) = (parts.next(), parts.next(), parts.next());
+        packages == Some(PACKAGES)
+            && (package.is_none() || sources.is_none_or(|own| own == SOURCES))
+    };
+    match listed.lines().find(read) {
+        None => kinds(top),
+        Some(entry) => Err(refusal(format!(
+            "the checkout holds {entry}, which Git does not track, among the sources of a package under {PACKAGES}, which the admission reads by their paths in the checkout: the admission would judge a file that the judged commit does not hold; commit it or take it out of the checkout"
+        ))),
+    }
+}
+
+/// `kinds` refuses a checkout that holds, under the [`SOURCES`] of a package's directory, an
+/// entry that is neither a regular file, a directory nor a link: a FIFO, a socket or a
+/// device. Git lists no such entry, tracked or not, so the listing of [`unnamed`] is silent
+/// on it, and a reader that is given its name opens it. The walk reads each entry's kind
+/// from the directory that holds it and opens directories alone, so it waits on no FIFO. It
+/// passes through no link, which Git lists as one entry, and reads the [`SOURCES`] of the
+/// directories directly under [`PACKAGES`], as the listing does. Of several such entries
+/// the refusal names the least by its path.
+///
+/// # Errors
+///
+/// The checkout holds such an entry, which the refusal names by its path below the top; or
+/// a directory among the sources cannot be listed.
+fn kinds(top: &Path) -> Result<(), Fault> {
+    let directory = |path: &Path| fs::symlink_metadata(path).is_ok_and(|found| found.is_dir());
+    let listed = |path: &Path| {
+        let entries =
+            fs::read_dir(path).and_then(|entries| entries.collect::<io::Result<Vec<_>>>());
+        entries.map_err(|error| Fault::system(path, &error))
+    };
+    let kind = |entry: &fs::DirEntry| {
+        let kind = entry.file_type();
+        kind.map_err(|error| Fault::system(&entry.path(), &error))
+    };
+    let packages = top.join(PACKAGES);
+    let mut pending = Vec::new();
+    if directory(&packages) {
+        for package in listed(&packages)? {
+            let sources = package.path().join(SOURCES);
+            if kind(&package)?.is_dir() && directory(&sources) {
+                pending.push(sources);
+            }
+        }
+    }
+    let mut other = Vec::new();
+    while let Some(path) = pending.pop() {
+        for entry in listed(&path)? {
+            match kind(&entry)? {
+                kind if kind.is_dir() => pending.push(entry.path()),
+                kind if kind.is_file() || kind.is_symlink() => {}
+                _ => other.push(entry.path()),
+            }
+        }
+    }
+    match other.into_iter().min() {
+        None => Ok(()),
+        Some(entry) => {
+            let entry = entry.strip_prefix(top).unwrap_or(&entry).display();
+            Err(refusal(format!(
+                "the checkout holds {entry}, which is neither a regular file, a directory nor a link, among the sources of a package under {PACKAGES}: Git lists no such entry, tracked or not, and a reader that is given its name opens it; take it out of the checkout"
+            )))
         }
     }
 }
@@ -607,9 +776,13 @@ fn frozen(run: &Run<'_>) -> Result<(String, bool), Fault> {
 /// `unexpected` says why `expect`, the expected text of a row's mutant, is none by which the
 /// command takes a rejection, in the words that follow "a mutant", and `None` for a text it
 /// takes: one that holds a character other than white space, no control character, neither
-/// of the two line separators, at which the reader of a quoted output parts a line and the
-/// arm's own parting of a stream does not, no white space at its ends and no replacement
-/// character, so that a line of a test's output holds it as the detail publishes that line.
+/// of the two line separators, at which the reader of a quoted output and the arm's own
+/// parting of a stream end a line, no white space at its ends and no replacement
+/// character, so that a line of a test's output holds it as the report publishes that line,
+/// and no absolute path, by the reading of a receipt's key ([`absolute`]): a rejection's
+/// detail holds the text as words of its own behind the failed test's id, so a word of it
+/// that opens with `/` is one no key holds, though the test's line may hold it inside a
+/// relative path.
 /// [`stated`] refuses a row by it, and the pointer rule of the admission holds a row's
 /// `mutant.expect` to it, so that no row is admitted on which the command ends at exit 2 for
 /// its expected text at every commit.
@@ -619,15 +792,19 @@ pub(super) fn unexpected(expect: &str) -> Option<&'static str> {
         Some("with no expected text, so no line of its own check rejects it")
     } else if expect.contains(parts) {
         Some(
-            "whose expected text holds a control character or a line separator, which no line of a detail holds",
+            "whose expected text holds a control character or a line separator, which no line of a report holds",
         )
     } else if expect != expect.trim() {
         Some(
-            "whose expected text, its mutant.expect, opens or ends with white space, which a detail's line does not keep at its ends",
+            "whose expected text, its mutant.expect, opens or ends with white space, which a report's line does not keep at its ends",
         )
     } else if expect.contains(char::REPLACEMENT_CHARACTER) {
         Some(
             "whose expected text, its mutant.expect, holds the replacement character, which the reading of a line that is no UTF-8 writes into it",
+        )
+    } else if absolute(expect) {
+        Some(
+            "whose expected text, its mutant.expect, holds an absolute path, which no receipt's key holds",
         )
     } else {
         None
@@ -712,7 +889,7 @@ fn stated<'a>(
 /// `report` is the run's report: one JSON object on standard output with the exit code, the
 /// row `id`, the `mode`, as `evidence` whether the lane run was a stored one or the command's
 /// own from a clean tree, the outcome, the detail line, the receipt's place and, as `said`,
-/// what an incomplete run or a tool failure says beside its detail, and for every
+/// what an incomplete run, a tool failure or a mutant's rejection says beside its detail, and for every
 /// outcome but credited the outcome, the detail and that text on standard error.
 fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option<&Path>) -> Output {
     let Verdict {
@@ -752,6 +929,8 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 
 /// `ran` runs the steps of one row's judgment in this order: Git's trace variables, the receipt's place, the command's
 /// words, the one commit, the row of the named ledger, the digests of the row's two files, the
+/// files that the judged commit holds as regular files and the entries among a package's
+/// sources that Git does not track, the
 /// place of the process's temporary directory, the catalog's admission, the project file, the arm's plan, which reads the target of exact
 /// tests of the judged commit and under `--mutant` refuses a mutant run ahead of
 /// any run, the live judgment, the mutant, and the receipt. The place comes first, so a run
@@ -768,10 +947,17 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// detail takes its place. A
 /// signal recorded by the end of a judgment that credited or rejected ends the run as
 /// incomplete, ahead of the mutant's copy and ahead of the verdict. A mutant run writes its
-/// receipt only behind the arm's run of the mutant, so none stands for a line that was never
-/// applied. Git reads the judged commit with replace refs off, so the commit's id binds the
+/// receipt only behind the arm's run of the mutant's line, so none stands for a line that was
+/// never applied: an arm that a signal interrupts ahead of that line, in its reading of a
+/// record's targets, says so, and the run ends as incomplete with no receipt.
+/// Git reads the judged commit with replace refs off, so the commit's id binds the
 /// bytes judged, and with no work tree or index named in the environment, so the checkout it
-/// reads is the one judged. The detail is one line.
+/// reads is the one judged. The lane, the reading of a package's targets and a rerun start
+/// with each target of Git's second tracing that the caller leaves unset or empty set off,
+/// by [`untraced`], so a Git process that inherits them from one of the three writes no
+/// trace to a target of a Git configuration; a judge that the read-only path of `credit`
+/// starts holds this process's environment, and a Git process of such a judge writes its
+/// trace to a target that the caller's configuration names. The detail is one line.
 ///
 /// # Errors
 ///
@@ -783,9 +969,13 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// verification ledger of the commit and the refusals of [`stated`]; a job no arm serves, or
 /// exact tests for an arm that judges records alone; a file of the row, a project file, one
 /// of the five declared inputs (the inventory, the registry, the catalog, the hosted workflow
-/// and the lane's script), the lock file or a file that the arm declares beside them, as the
+/// and the lane's script), the lock file, the root manifest, the census's declaration or a
+/// file that the arm declares beside them, as the
 /// Quint lane's declaration of pins and blocked cases, that
-/// the commit lacks as a regular file; a temporary directory of the process that stands inside
+/// the commit lacks as a regular file; an entry among the sources of a package that Git does
+/// not track, by [`unnamed`], ahead of the admission and again at the run's end; a link of the
+/// judged commit whose target leads or can lead outside that commit, by [`tethered`] for a run
+/// on a stored lane run and at the copy's making for every other; a temporary directory of the process that stands inside
 /// the tree, one of its Git directories or the stored evidence, or that cannot be resolved,
 /// ahead of the admission, whose census writes there; a catalog the admission refuses or that lacks an assumed record; exact
 /// tests of a target that the judged commit does not hold, by the arm's plan, or that the
@@ -812,6 +1002,15 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     }
     let mut environ = environ.clone();
     environ::set(&mut environ, "GIT_NO_REPLACE_OBJECTS", "1".into());
+    // A target of Git's second tracing that a Git configuration names, the caller's own, the
+    // system's or one below the caller's directory of configuration files, has each Git
+    // process that reads it append its trace to that file, as a trace variable does. The
+    // lane, the reading of a package's targets and a rerun, whose reproducer asks Git for
+    // the tree's status and revision, start in this copy of the environment, which holds
+    // the three targets set off where the caller leaves them unset or empty: a Git process
+    // that inherits them writes no such trace. A judge that the read-only path of `credit`
+    // starts holds this process's environment and none of this copy.
+    untraced(&mut environ);
     // A caller's environment, a hook of Git among the callers, can name another repository,
     // work tree, index or object store than the checkout's own. The command's Git calls and
     // the children it starts in its own copy of the environment run without those variables:
@@ -875,13 +1074,28 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     // judged commit's entries and to nothing the commit does not name: each is a regular file
     // of that commit, so none is a file that no commit holds or a link that a read or a child
     // of the lane would follow. So is the lock file: a link there compares equal by its text,
-    // and the Cargo of a copy follows it. So is each file that the arm declares beside the
+    // and the Cargo of a copy follows it. So is the manifest at the top: a copy of a commit
+    // with none there is a directory from which Cargo describes a workspace above the copy.
+    // So is the census's declaration, which the admission's census reads by its path in the
+    // checkout, as the admission reads the catalog. So is each file that the arm declares beside the
     // six, which the admission and the lane's judge read by its path as well: the comparison
     // of the checkout with the commit passes over a file that the commit does not name, so a
     // copy of such a file that no commit holds would supply what the row is judged by.
     let six = [INVENTORY, REGISTRY, CATALOG, WORKFLOW, LANE_SCRIPT, LOCK];
-    for declared in six.into_iter().chain(arm.declared()) {
+    let further = [MANIFEST, CENSUS];
+    for declared in six.into_iter().chain(further).chain(arm.declared()) {
         filed(declared)?;
+    }
+    // The sources that the admission reads by their paths in the checkout are the judged
+    // commit's alone: an entry among them that Git does not track ends the run ahead of the
+    // admission, with no receipt and no child of the lane.
+    unnamed(top, environ)?;
+    // A link is compared by its own text and never by what it leads to. A run from a clean
+    // tree holds the judged commit's links to the commit where it makes its copy; a run on a
+    // stored lane run may make no copy, and holds them here, ahead of the admission and of a
+    // credit.
+    if stored.is_some() {
+        tethered(top, environ, &commit)?;
     }
     // The admission's census makes a directory of its own under the process's temporary
     // directory and writes two files there, on every run, a stored one among them. The
@@ -967,8 +1181,15 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         judged = match (judged.outcome, INTERRUPT.recorded()) {
             (Outcome::Credited, None) => {
                 keyed(id, &one_line(&judged.detail))?;
-                applied = true;
-                arm.mutant(&run)?
+                match arm.mutant(&run)? {
+                    Ok(verdict) => {
+                        applied = true;
+                        verdict
+                    }
+                    Err(reason) => {
+                        Verdict::ended(&asked, Outcome::Incomplete, "interrupted", &reason)
+                    }
+                }
             }
             (Outcome::Credited, Some(signal)) => {
                 let reason = format!("signal {signal} ahead of the mutant's run");
@@ -981,7 +1202,9 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     // interrupted. The record is read twice: ahead of the closing comparison, and behind it
     // where it passed, since that comparison reads the checkout's every entry and takes the
     // time in which a signal can arrive. A comparison that fails ends the run as its own
-    // refusal, whatever the record holds.
+    // refusal, whatever the record holds. Beside it the sources that the admission read are
+    // asked once more for an entry that Git does not track: one that entered during the run
+    // and stands at its end gives no receipt.
     let settled = |judged: Verdict| match (judged.outcome, INTERRUPT.recorded()) {
         (Outcome::Credited | Outcome::Mismatch, Some(signal)) => {
             let reason = format!("signal {signal} ahead of the verdict");
@@ -993,6 +1216,7 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     if judged.outcome != Outcome::Failure {
         keyed(id, &one_line(&judged.detail))?;
         unmoved(top, environ, &commit)?;
+        unnamed(top, environ)?;
         judged = settled(judged);
     }
     let (outcome, detail) = (judged.outcome, one_line(&judged.detail));

@@ -733,6 +733,103 @@ fn the_base_is_read_as_the_repository_stores_it_whatever_replace_ref_it_holds() 
     }
 }
 
+/// The history that `HEAD` shares with a base is the one that the commits store, whatever graft
+/// file the caller's repository holds or the caller's environment names. The graft gives the
+/// head the root as its parent in the place of the base, so a Git that reads the file takes
+/// the root as the merge base, and the base's catalog, with the invariant the head changed,
+/// would be compared with nothing.
+#[test]
+fn the_merge_base_follows_each_commit_s_stored_parents_whatever_graft_file_the_caller_holds() {
+    let scratch = repository(
+        "contract-graft",
+        &[(CATALOG, catalog(&[("a", "one")]).as_bytes())],
+    );
+    let top = &scratch.0;
+    let root = commit(top, "root");
+    write(top, CATALOG, &catalog(&[("a", "two")]));
+    let base = commit(top, "base");
+    let head = commit(top, "head");
+    let graft = format!("{head} {root}\n");
+    let parent_of_head = |environ: &Environ| {
+        let asked = ["rev-parse", "--verify", "--quiet", "HEAD^"];
+        let printed = super::contract::git_read(top, environ, &asked.map(OsStr::new));
+        String::from_utf8(printed.unwrap().unwrap()).unwrap()
+    };
+    // The file of the repository's own, and a file that the caller's environment names.
+    let named = top.join("grafts-of-the-caller");
+    let mut pointed = environ();
+    set(&mut pointed, "GIT_GRAFT_FILE", named.clone().into());
+    for (file, environ) in [(top.join(".git/info/grafts"), environ()), (named, pointed)] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, &graft).unwrap();
+        let mut given = vec!["-C", top.to_str().unwrap()];
+        given.extend(["rev-parse", "--verify", "--quiet", "HEAD^"]);
+        let read_through = starts_git(&environ, &given);
+        assert_eq!(read_through.trim(), root, "the repository reads the file");
+        assert_eq!(parent_of_head(&environ).trim(), base, "{}", file.display());
+        let read = base_contract(top, OsStr::new(&base), &environ).unwrap();
+        assert_eq!(read.commit, Text::from(base.as_str()), "{}", file.display());
+        assert_eq!(
+            read.invariants.get(&Text::from("a")),
+            Some(&Value::String("two".into())),
+            "{}",
+            file.display()
+        );
+        fs::remove_file(&file).unwrap();
+    }
+}
+
+/// A Git child of the shared start writes no trace to a target that the caller's Git
+/// configuration names: with no variable of the second tracing in the environment, and with
+/// one that is set and empty, under which Git keeps the configuration's target, the child
+/// leaves no file there. A target that the caller's environment names stays the caller's: the
+/// child writes its events to that file. A Git started outside the shared start writes the
+/// configured target's file, so the configuration is one that Git reads.
+#[test]
+fn a_trace_target_of_the_caller_s_configuration_writes_no_trace_of_a_git_child() {
+    let scratch = repository("contract-trace", &[(CATALOG, catalog(&[]).as_bytes())]);
+    let top = &scratch.0;
+    commit(top, "root");
+    let (configured, named) = (top.join("configured.json"), top.join("named.json"));
+    let global = top.join("global-configuration");
+    let target = format!("[trace2]\n\teventTarget = {}\n", configured.display());
+    fs::write(&global, target).unwrap();
+    let mut plain = environ();
+    set(&mut plain, "GIT_CONFIG_GLOBAL", global.into());
+    let asked = ["rev-parse", "--verify", "--quiet", "HEAD"];
+    let mut given = vec!["-C", top.to_str().unwrap()];
+    given.extend(asked);
+    starts_git(&plain, &given);
+    assert!(configured.is_file(), "Git reads the configured target");
+    fs::remove_file(&configured).unwrap();
+    let mut empty = plain.clone();
+    set(&mut empty, "GIT_TRACE2_EVENT", "".into());
+    for (environ, case) in [(&plain, "no variable"), (&empty, "an empty variable")] {
+        let read = super::contract::git_read(top, environ, &asked.map(OsStr::new));
+        assert!(read.unwrap().is_some(), "{case}");
+        assert!(!configured.exists(), "{case}");
+    }
+    let mut pointed = plain.clone();
+    set(&mut pointed, "GIT_TRACE2_EVENT", named.clone().into());
+    let read = super::contract::git_read(top, &pointed, &asked.map(OsStr::new));
+    assert!(read.unwrap().is_some());
+    assert!(
+        named.is_file(),
+        "a target of the caller's environment is the caller's"
+    );
+    assert!(!configured.exists());
+}
+
+/// `starts_git` is the standard output of `git <words>` in `environ` as Git itself runs,
+/// outside the verifier's shared start.
+fn starts_git(environ: &Environ, words: &[&str]) -> String {
+    let mut git = std::process::Command::new("git");
+    git.args(words).env_clear();
+    git.envs(environ.iter().map(|(name, value)| (name, value)));
+    let ran = git.output().expect("git starts");
+    String::from_utf8(ran.stdout).expect("git prints UTF-8")
+}
+
 /// `base_contract` rejects symlinks at `INVENTORY` or `CATALOG` even when their target text is
 /// valid file content.
 #[test]
