@@ -152,6 +152,8 @@ thread_local! {
     /// differently, by position in the batch.
     pub(super) static RELABEL: std::cell::RefCell<Vec<(usize, Relabel)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// Makes the next [`Mux`] reclaim on this thread unwind.
+    pub(crate) static RECLAIM_UNWINDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// While a swallow is pending, the next [`Mux`] receive that fills a slot
@@ -283,6 +285,10 @@ impl<'a> Datagrams<'a> for Mux<'a> {
     }
 
     fn reclaim(&mut self) {
+        assert!(
+            !RECLAIM_UNWINDS.replace(false),
+            "the transport's reclaim unwinds"
+        );
         self.reclaims += 1;
         self.reclaimed = true;
         self.ends
@@ -4012,6 +4018,29 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
             OwnerConfig {
                 serve: ServeConfig {
                     replies: 0,
+                    ..OWNER.serve
+                },
+                ..OWNER
+            },
+            &receive,
+            OwnerError::Requests,
+        ),
+        (
+            OwnerConfig {
+                serve: ServeConfig {
+                    replies: (1 << 31) + 1,
+                    ..OWNER.serve
+                },
+                ..OWNER
+            },
+            &receive,
+            OwnerError::Requests,
+        ),
+        // Two peers' rings of 2^31 entries each hold 2^32 entries in all, one past the count's bound.
+        (
+            OwnerConfig {
+                serve: ServeConfig {
+                    replies: 1 << 31,
                     ..OWNER.serve
                 },
                 ..OWNER

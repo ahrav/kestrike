@@ -304,7 +304,6 @@ struct Ledger {
     /// its fresh replacement is no warm restart the fleet models, and a timed impairment's heal would list the lost
     /// volume or the impaired one beside it `ok` again.
     volume_zone: Option<u16>,
-    /// The reconcilers of each zone.
     reconcilers: u64,
 }
 
@@ -505,11 +504,8 @@ fn open_targets(kind: Kind, topology: &Topology, (ledger, drawn): (&Ledger, Kind
             .filter(|zone| !ledger.planes.contains(zone))
             .collect(),
         Kind::DutyOutage | Kind::DutyLatency => zones.map(u64::from).collect(),
-        // A reconciler kind names one reconciler by its number from 1, zone by zone, as `Fleet::start_hosts` numbers
-        // them: with one reconciler a zone, the number is the zone's.
         Kind::ReconcilerOutage | Kind::ReconcilerLatency | Kind::ReconcilerCrash => {
-            let reconcilers = u64::from(*zones.end()) * ledger.reconcilers;
-            (1..=reconcilers).collect()
+            (1..=ledger.reconcilers).collect()
         }
         Kind::LinkDrop | Kind::LinkDelay => members.map(|m| m as u64).collect(),
         Kind::VolumeImpair => (0..ledger.owner.len()).map(|at| at as u64).collect(),
@@ -693,12 +689,12 @@ fn episode(kind: Kind, target: u64, at: u64, topology: &Topology) -> Episode {
 }
 
 pub(super) fn draw(
-    (topology, reconcilers): (&Topology, u8),
+    (topology, roster): (&Topology, &super::roster::Roster),
     draws: &mut Draws,
     drawn: Kinds,
 ) -> Result<(Vec<Episode>, Vec<Drawn>), Refusal> {
     let mut ledger = Ledger::new(topology);
-    ledger.reconcilers = u64::from(reconcilers.max(1));
+    ledger.reconcilers = roster.len() as u64;
     let (mut episodes, mut kinds) = (Vec::new(), Vec::new());
     for round in 0..ROUNDS {
         let open: Vec<(Kind, Vec<u64>)> = (Kind::ALL.into_iter())
@@ -1804,15 +1800,13 @@ pub(crate) struct Reconciled {
 }
 
 impl Reconciled {
-    /// Reads the reconciler ticks and store windows of `degraded` against the drawn rounds `kinds` of a topology of
-    /// `shape`, whose reconcilers' actors follow its members'. Each drawn round's episodes take the next script
+    /// Reads the reconciler ticks and store windows of `degraded` against the drawn rounds `kinds`. Each drawn round's episodes take the next script
     /// positions, so a drawn reconciler fault's window carries the position its round's episodes start at.
     pub(crate) fn of(
         degraded: &super::degraded::DegradedLog,
         kinds: &[Drawn],
-        shape: &super::Shape,
+        roster: &super::roster::Roster,
     ) -> Self {
-        let members = shape.members();
         let (mut faults, mut reached, mut episode) = (0, 0, 0);
         for &(kind, target) in kinds {
             let at = episode;
@@ -1823,12 +1817,14 @@ impl Reconciled {
                 _ => continue,
             };
             faults += 1;
-            let named = members + target as u32 - 1;
-            reached += usize::from(Self::reaches(degraded, (at, action), named, shape));
+            let named = usize::try_from(target.saturating_sub(1)).ok();
+            let named = named.and_then(|index| roster.actor(index));
+            let reaches = |named| Self::reaches(degraded, (at, action), named, roster);
+            reached += usize::from(named.is_some_and(reaches));
         }
         // A reconciler ticked where the log holds a tick of its zone's loops under its actor.
         let looped =
-            (degraded.ticks.iter()).filter(|tick| super::oracles::of_loop(shape, tick, tick.zone));
+            (degraded.ticks.iter()).filter(|tick| super::oracles::of_loop(roster, tick, tick.zone));
         let actors: BTreeSet<u32> = looped.map(|tick| tick.actor).collect();
         Self {
             ticking: actors.len(),
@@ -1839,7 +1835,7 @@ impl Reconciled {
 
     /// Whether the drawn reconciler fault of script position `episode` and store action `action` reached reconciler
     /// `named` alone: exactly one window holds that position, of that action and listing `named` alone; it healed;
-    /// `named`'s first tick is a tick of its zone's loops and another reconciler `shape` runs in that zone ticked
+    /// `named`'s first tick is a tick of its zone's loops and another reconciler in that zone ticked
     /// as one in the window's rounds `fired..healed` (`oracles::of_loop`); an outage stopped a request of
     /// `named` in them and none of that peer's, and the fleet took a latency charge of `named` in the rounds
     /// `fired..=healed` and none of that peer's, the heal's round holding the charge of a request sent in the last
@@ -1849,7 +1845,7 @@ impl Reconciled {
         degraded: &super::degraded::DegradedLog,
         (episode, action): (usize, Action),
         named: u32,
-        shape: &super::Shape,
+        roster: &super::roster::Roster,
     ) -> bool {
         use super::faults::Reach;
         let ticks = &degraded.ticks;
@@ -1870,13 +1866,13 @@ impl Reconciled {
         let Some(zone) = (ticks.iter())
             .find(|tick| tick.actor == named)
             .map(|tick| tick.zone)
-            .filter(|zone| loop_zone(shape, named) == Some(*zone))
+            .filter(|zone| loop_zone(roster, named) == Some(*zone))
         else {
             return false;
         };
         let peers: BTreeSet<u32> = (ticks.iter())
             .filter(|tick| {
-                of_loop(shape, tick, zone)
+                of_loop(roster, tick, zone)
                     && tick.actor != named
                     && (window.fired..healed).contains(&tick.round)
             })
@@ -1905,11 +1901,10 @@ impl Reconciled {
         took && !peers.is_empty() && peers.iter().all(|&peer| spared(peer))
     }
 
-    /// Whether every reconciler of the shape ticked and every drawn reconciler fault reached its named reconciler
+    /// Whether every reconciler ticked and every drawn reconciler fault reached its named reconciler
     /// alone beside a ticking peer of its zone.
-    pub(crate) fn complete(self, shape: &super::Shape) -> bool {
-        let reconcilers = usize::from(shape.zones) * usize::from(shape.reconcilers);
-        self.ticking == reconcilers && self.reached == self.faults
+    pub(crate) fn complete(self, roster: &super::roster::Roster) -> bool {
+        self.ticking == roster.len() && self.reached == self.faults
     }
 }
 
@@ -1943,7 +1938,7 @@ pub(crate) fn reconciled_discovery(
     let (mut runs, mut faults) = (0, 0);
     for root in roots {
         let config = reconciled_config(root);
-        let shape = config.shape;
+        let roster = super::roster::Roster::of(&config);
         let report = match credited_run(config) {
             Ok(report) => report,
             Err(why) => {
@@ -1951,8 +1946,8 @@ pub(crate) fn reconciled_discovery(
                 continue;
             }
         };
-        let reconciled = Reconciled::of(&report.degraded, &report.cycles.kinds, &shape);
-        if !reconciled.complete(&shape) {
+        let reconciled = Reconciled::of(&report.degraded, &report.cycles.kinds, &roster);
+        if !reconciled.complete(&roster) {
             failed.push(format!("root {root}: {reconciled:?}"));
             continue;
         }

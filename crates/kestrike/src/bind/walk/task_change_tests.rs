@@ -32,9 +32,11 @@ use std::ffi::{CStr, CString};
 use std::io;
 use std::sync::Mutex;
 
+use super::super::identity::walk_label;
+use super::super::reading_label_tests::printed;
 use super::{
-    Facts, LISTINGS, Listed, Node, Os, Queue, RECORDS, SHARE, Status, TASK_LINKS, Walker, answer,
-    ended, settled,
+    Facts, LISTINGS, Listed, Node, Os, Queue, RECORDS, SHARE, Status, TASK_LINKS, Unanswered,
+    Walker, answer, ended, settled,
 };
 
 /// The first process ID of a constructed table, above every ID the kernel
@@ -504,6 +506,8 @@ impl Os for Tasks {
 /// What one walk over a constructed table showed.
 struct Walked {
     answer: Option<Vec<Node>>,
+    /// The cause of a walk that has no answer.
+    unanswered: Option<Unanswered>,
     /// The table as the walk left it.
     end: State,
     /// Every node some table held.
@@ -571,7 +575,7 @@ fn walked(
         begun,
         walkers: 1,
     };
-    let found = Mutex::new(Some(Vec::new()));
+    let found = Mutex::new(Ok(Vec::new()));
     let matches = |_| true;
     let round = |seen: &mut BTreeSet<Listed>| {
         let queue = Queue::<Opened>::default();
@@ -592,12 +596,21 @@ fn walked(
             };
             Some(state.applied.iter().filter(entered).count() as u64)
         };
-        ended(&tasks, &matches, facts, &found, round, Some((count, || ())))
+        ended(
+            &tasks,
+            &matches,
+            facts,
+            &found,
+            round,
+            Some((count, || Ok(()))),
+        )
     } else {
         settled(round, || tasks.last_task())
     };
+    let answer = answer(found, walked);
     Walked {
-        answer: answer(found, walked),
+        unanswered: answer.as_ref().err().copied(),
+        answer: answer.ok(),
         end: tasks.state.into_inner().unwrap(),
         all,
         resumed: tasks.resumed.into_inner().unwrap(),
@@ -1145,8 +1158,14 @@ fn installed_walks(
     loop {
         let walked = walk_to_end(history(at), kcmp, reports_count, kcmp_lies);
         // Walks agree up to the earlier of their installs, so once a walk's
-        // rounds end before its install, so do those of every later one.
+        // rounds end before its install, so do those of every later one. A
+        // walk that failed in a round took no closing count either, and it
+        // ends no sweep: it is a walk that did not report the device.
         if walked.rounds.is_none_or(|rounds| at >= rounds) {
+            assert_eq!(
+                walked.unanswered, None,
+                "the walk with the install before read {at} failed over readable tables"
+            );
             return (at, missed);
         }
         assert_eq!(
@@ -1477,7 +1496,9 @@ fn a_private_table_handed_on_twice_is_reported() {
 
 /// A table handed to a new thread before every read never rests with a
 /// thread a listing named, and the walk fails instead of answering without
-/// it.
+/// it. Each listing the recheck makes of the process's threads names a new
+/// thread, so the walk fails at its bound on those listings, and the check
+/// prints that cause under the walk's threads label.
 #[test]
 fn a_private_table_handed_on_before_every_read_fails_the_walk() {
     let ats: Vec<u64> = (0..1_000).collect();
@@ -1488,6 +1509,12 @@ fn a_private_table_handed_on_before_every_read_fails_the_walk() {
             "premise: a handoff preceded every read"
         );
         assert_eq!(walked.answer, None, "kcmp {kcmp}");
+        assert_eq!(walked.unanswered, Some(Unanswered::Threads), "kcmp {kcmp}");
+        assert_eq!(
+            walked.unanswered.map(|cause| printed(walk_label(cause))),
+            Some("kestrike-bind: identity: unverifiable what=processes-threads".to_owned()),
+            "kcmp {kcmp}"
+        );
     }
 }
 
@@ -1584,7 +1611,8 @@ fn a_task_listing_that_resumes_at_a_present_thread_reports_every_thread() {
 /// kept, since the kernel may have passed over a thread that stays. With a
 /// thread exiting before every read, no listing agrees with the link count
 /// before and after it, and the walk fails instead of answering from a
-/// listing that may lack a thread.
+/// listing that may lack a thread: it fails at its bound on listing the
+/// threads again, the cause the walk's threads label prints.
 #[test]
 fn threads_that_exit_through_every_task_listing_fail_the_walk() {
     for kcmp in [true, false] {
@@ -1597,6 +1625,7 @@ fn threads_that_exit_through_every_task_listing_fail_the_walk() {
             .collect();
         let walked = walk(state, kcmp, true, false, Some(BEGUN));
         assert_eq!(walked.answer, None);
+        assert_eq!(walked.unanswered, Some(Unanswered::Threads));
         assert!(
             walked.end.applied.len() >= LISTINGS,
             "premise: an exit for every listing"

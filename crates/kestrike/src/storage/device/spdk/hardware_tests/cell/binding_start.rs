@@ -1,6 +1,6 @@
 //! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name the volume by its serial in each resolution and bind request.
 //!
-//! A release runs the product's release on a copy of the admitted record in a handoff directory of the state directory. One tenure of the state directory's owner lock spans the admission, the product's release and the removal of the cell's record, so the record the product restores and unlinks is the one that tenure admitted. `Restoring` carries that release's writes. It limits them to the admitted record's address and to that record's `driver_override` values, and writes the saved `driver_override` of a controller on the kernel driver only when the admitted serial resolves to the recorded address and namespace: at one read for a controller it found there, and inside its wait for a controller it bound itself.
+//! A release runs the product's release on a copy of the admitted record in a handoff directory of the state directory. One tenure of the state directory's owner lock spans the admission, the product's release and the removal of the cell's record, so the record the product restores and unlinks is the one that tenure admitted. `Restoring` carries that release's writes. It limits them to the admitted record's address and to that record's `driver_override` values, and writes the saved `driver_override` of a controller on the kernel driver only when the admitted serial resolves to the recorded address and namespace: at one read for a controller it found there; for a controller it bound itself, at a first read whatever time its caller gives, and at a later read inside that time.
 //!
 //! - HANDOFF-DIRECTORY: `handed` opens the created `HANDOFF` directory once. The copy write, product release, and cleanup resolve file names relative to that descriptor.
 
@@ -17,19 +17,28 @@ use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
-use super::measure::{CONTROLLERS, Left, MODEL_OR_PAIR, NODE_POLL, Unlocated, marked};
+use super::measure::{
+    Ahead, CONTROLLERS, Left, MODEL_OR_PAIR, NO_END, NODE_POLL, Unlocated, marked,
+};
 use super::owner::{Refused, mount_root};
 use super::record::Binding;
 use super::tools::sha256_of;
 use crate::bind::{
-    self, BindError, BindRequest, Controller, IdentityError, Kernel, Mappings, MappingsError,
-    NvmeBinding, Started, SysfsKernel, VfioPosture, WcManifest, serial_of,
+    self, BindError, BindRequest, Controller, IdentityError, Mappings, MappingsError, NvmeBinding,
+    VfioPosture, WcManifest, serial_of,
 };
+pub(crate) use crate::bind::{Kernel, Started, SysfsKernel};
 use crate::failover::evidence::Pair;
 use crate::native::ArenaRegistration;
-use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::{Area, AreaRefusal};
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::{AttachFacts, Crc32c, PersistenceProfile, ReservationLimits, Storage};
+
+pub(crate) fn kinds_subcommand(_: super::subcommands::Kinds) -> ! {
+    super::said::entered();
+    super::said::written(&super::subcommands::list());
+    std::process::exit(super::subcommands::LISTED)
+}
 
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
@@ -219,14 +228,32 @@ pub(crate) fn area(
     Area::new(profile, units)
 }
 
+/// The authority a cold open attaches under, which carries `layout` to the attach in a tree whose attach binds a layout.
+pub(crate) fn cold_authority(
+    authority: crate::storage::ServingAuthority,
+    layout: crate::failover::records::Layout,
+) -> crate::storage::ServingAuthority {
+    let _ = layout;
+    authority
+}
+
+/// One try at the capture mutex for a membership change, with a poisoned mutex settled.
+pub(crate) fn membership(
+    storage: &Storage<TestPlatform>,
+) -> Result<MutexGuard<'_, crate::storage::recovery::Capture>, crate::storage::GateError> {
+    storage.pool().capture_membership_lock()
+}
+
 macro_rules! forward_single_reach {
     () => {};
 }
 pub(crate) use forward_single_reach;
 
+#[cfg(test)]
 macro_rules! refusal_cases {
     ($($case:item)*) => {};
 }
+#[cfg(test)]
 pub(crate) use refusal_cases;
 
 /// `volume_alone` returns the volume entry of a record that holds one, holds no ENI entry, and was bound from the kernel driver `nvme`.
@@ -303,10 +330,12 @@ pub(crate) fn admitted_volume(
     admitted_record(lock, pair, serial, whole).map(|(_, nvme)| nvme)
 }
 
-/// `Handing` names the two points at which `handed` runs its test hook.
+/// `Handing` identifies the release's test-hook checkpoints.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Handing {
+    /// `release_under` reaches `Checked` after its check of the owner lock's path and before its read of the stop mark.
+    Checked,
     /// `handed` reaches `Created` after creating `HANDOFF` and before opening it.
     Created,
     /// `handed` reaches `Held` before writing the mappings file.
@@ -318,7 +347,6 @@ type HandingHook = Box<dyn FnMut(Handing)>;
 
 #[cfg(test)]
 thread_local! {
-    /// `handed` calls the `HANDING` hook at each point of `Handing`.
     pub(crate) static HANDING: std::cell::RefCell<Option<HandingHook>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -844,62 +872,111 @@ impl Manifest {
     }
 }
 
+/// `Unshown` records why `shown_by` refused a read or stopped reading.
 enum Unshown {
+    /// `ahead` returned `false` after `sighted` returned.
+    Ended,
+    /// `linked` returned `false` after `sighted` returned.
     Unlinked,
+    /// The read's answer where `sighted` marked it as final or `waits` is `false`. After a retry, the time waited was under the window's length.
     Answered(String),
-    Ended(String),
+    /// `(within, waited)` from the check that found `waited >= within`, and the last read's answer.
+    Past((Duration, Duration), String),
+    /// `(within, waited)` from a retry whose match came with `waited >= within`.
+    Late((Duration, Duration)),
 }
 
-/// `sighted` reads the release's device. `shown_by` returns `Ok` when `sighted` returns `Ok` and the subsequent driver-link check, `linked`, returns `true`. On `Err`, `sighted` supplies the read's answer and a retry flag. The kernel driver lists the controller and namespace after the bind write returns. When `waits` and the retry flag are both `true` and `left` reports time remaining, `shown_by` waits on `kernel`'s clock for the shorter of `NODE_POLL` and the remaining time, then retries.
+/// Each read's `Ahead` checks `ahead()`. When `waits` is true, every call except the first call of the first read also requires `waited < within`. After each read, `shown_by` requires `ahead()` and then `linked()` to accept the result. An initial match succeeds regardless of elapsed time; a retry match requires `waited < within`. For a retryable error with `waits` true and time remaining, `kernel.settle` waits for the smaller of `NODE_POLL` and `within - waited`. `shown_by` retries only if the next `spent()` check finds `waited < within`.
 ///
 /// # Errors
 ///
-/// `shown_by` returns `Unshown::Unlinked` when `linked` returns `false`. `Unshown::Answered` carries the answer when `waits` is `false` or `sighted` marks the answer as final. `Unshown::Ended` carries the last answer when `left` reports no time remaining for a retry.
+/// After a read, `shown_by` returns `Unshown::Ended` if `ahead()` is false, then `Unshown::Unlinked` if `linked()` is false. A retry match returns `Unshown::Late` if `waited >= within`. A retryable answer with `waits` true returns `Unshown::Past` if the final check before retry finds `waited >= within`. For any other answer, `shown_by` returns `Unshown::Past` if the read was a retry and `waited >= within`; otherwise it returns `Unshown::Answered`.
 fn shown_by(
     kernel: &impl Kernel,
     waits: bool,
-    left: impl Fn() -> Duration,
-    sighted: impl Fn() -> Result<(), (String, bool)>,
+    ahead: Ahead<'_>,
+    spent: impl Fn() -> (Duration, Duration),
+    sighted: impl Fn(Ahead<'_>) -> Result<(), (String, bool)>,
     linked: impl Fn() -> bool,
 ) -> Result<(), Unshown> {
+    let mut retry = false;
     loop {
-        let read = sighted();
+        let first = Cell::new(true);
+        let window = || {
+            ahead()
+                && (first.replace(false) && !retry || !waits || {
+                    let (within, waited) = spent();
+                    waited < within
+                })
+        };
+        let read = sighted(&window);
+        if !ahead() {
+            return Err(Unshown::Ended);
+        }
         if !linked() {
             return Err(Unshown::Unlinked);
         }
         let (answer, listing) = match read {
-            Ok(()) => return Ok(()),
+            Ok(()) if !retry => return Ok(()),
+            Ok(()) => {
+                let (within, waited) = spent();
+                return match waited < within {
+                    true => Ok(()),
+                    false => Err(Unshown::Late((within, waited))),
+                };
+            }
             Err(unsighted) => unsighted,
         };
         if !(waits && listing) {
-            return Err(Unshown::Answered(answer));
+            let late = retry.then(&spent);
+            return Err(match late.filter(|(within, waited)| waited >= within) {
+                Some(late) => Unshown::Past(late, answer),
+                None => Unshown::Answered(answer),
+            });
         }
-        let left = left();
-        if left.is_zero() {
-            return Err(Unshown::Ended(answer));
+        let (within, waited) = spent();
+        if waited < within {
+            kernel.settle((within - waited).min(NODE_POLL));
         }
-        kernel.settle(left.min(NODE_POLL));
+        let (within, waited) = spent();
+        if waited >= within {
+            return Err(Unshown::Past((within, waited), answer));
+        }
+        retry = true;
     }
 }
 
-pub(crate) struct Restoring<'r> {
+fn past(unshown: &str, (within, waited): (Duration, Duration), last: &str) -> String {
+    let (ms, spent) = (within.as_millis(), waited.as_millis());
+    format!(
+        "{unshown} inside the {ms} ms its caller had left behind the release's own bind, in {spent} ms of waiting: {last}"
+    )
+}
+
+pub(crate) struct Restoring<'r, K = SysfsKernel> {
     host: &'r Host,
     record: &'r Recorded,
-    kernel: SysfsKernel,
+    kernel: K,
     left: Left<'r>,
-    end: Cell<Option<(Instant, Duration)>>,
+    window: Cell<Option<(Instant, Option<Instant>)>>,
     bound: Cell<bool>,
     unbound: Cell<bool>,
 }
 
 impl<'r> Restoring<'r> {
     pub(crate) fn of(host: &'r Host, record: &'r Recorded, left: Left<'r>) -> Self {
+        Self::through(host, record, SysfsKernel, left)
+    }
+}
+
+impl<'r, K: Kernel> Restoring<'r, K> {
+    pub(crate) fn through(host: &'r Host, record: &'r Recorded, kernel: K, left: Left<'r>) -> Self {
         Self {
             host,
             record,
-            kernel: SysfsKernel,
+            kernel,
             left,
-            end: Cell::new(None),
+            window: Cell::new(None),
             bound: Cell::new(false),
             unbound: Cell::new(false),
         }
@@ -979,17 +1056,28 @@ impl<'r> Restoring<'r> {
         Ok(())
     }
 
-    fn end(&self) -> (Instant, Duration) {
+    /// `window` returns the window that its first call opens: the kernel seam's reading, and that reading plus `left.remaining()`, or `None` where the sum overflows.
+    fn window(&self) -> (Instant, Option<Instant>) {
         let opened = || {
-            let (now, within) = (self.kernel.now(), self.left.remaining());
-            let end = (now.checked_add(within).unwrap_or(now), within);
-            self.end.set(Some(end));
-            end
+            let now = self.kernel.now();
+            let window = (now, now.checked_add(self.left.remaining()));
+            self.window.set(Some(window));
+            window
         };
-        self.end.get().unwrap_or_else(opened)
+        self.window.get().unwrap_or_else(opened)
     }
 
-    fn sighted(&self) -> Result<(), (String, bool)> {
+    fn spent(&self) -> (Duration, Duration) {
+        let (opened, end) = self.window();
+        let within = end.map_or(Duration::ZERO, |end| end.saturating_duration_since(opened));
+        (within, self.kernel.now().saturating_duration_since(opened))
+    }
+
+    fn sighted(&self, ahead: Ahead<'_>) -> Result<(), (String, bool)> {
+        if !ahead() {
+            let ended = "the read's window ended ahead of resolution";
+            return Err((ended.to_owned(), false));
+        }
         match self.host.shown(self.record.serial()) {
             Ok(Some(live)) if live.sits_at(self.record) => Ok(()),
             Ok(Some(live)) if live.bdf() != self.record.bdf() => {
@@ -1001,26 +1089,25 @@ impl<'r> Restoring<'r> {
         }
     }
 
-    /// `shown` runs `shown_by` over `sighted` with the time left until `end`. It returns `Ok` when `shown_by` returns `Ok` and a clock reading taken after that is before `end`.
     fn shown(&self) -> Result<(), String> {
-        let (end, within) = self.end();
-        let left = || end.saturating_duration_since(self.kernel.now());
         let linked = || self.host.on_kernel(self.record.bdf());
-        let refused = |unshown: Unshown| match unshown {
+        let read = shown_by(
+            &self.kernel,
+            self.bound.get(),
+            NO_END,
+            || self.spent(),
+            |ahead| self.sighted(ahead),
+            linked,
+        );
+        read.map_err(|unshown| match unshown {
+            Unshown::Ended => ENDED.to_owned(),
             Unshown::Unlinked => UNLINKED.to_owned(),
             Unshown::Answered(answer) => format!("{UNSHOWN}: the read answered {answer}"),
-            Unshown::Ended(answer) => {
-                let ms = within.as_millis();
-                format!(
-                    "{UNSHOWN} inside the {ms} ms its caller had left behind the release's own bind: the last read answered {answer}"
-                )
+            Unshown::Past(span, answer) => {
+                past(UNSHOWN, span, &format!("the last read answered {answer}"))
             }
-        };
-        shown_by(&self.kernel, true, left, || self.sighted(), linked).map_err(refused)?;
-        match left().is_zero() {
-            true => Err(ENDED.to_owned()),
-            false => Ok(()),
-        }
+            Unshown::Late(span) => past(UNSHOWN, span, LATE_SHOWN),
+        })
     }
 }
 
@@ -1030,9 +1117,11 @@ const UNLINKED: &str =
     "the driver link of the recorded address shows no kernel driver behind the identity's read";
 const UNTAKEN: &str =
     "the kernel driver's bind behind the guard's unbind does not show on the driver link";
-const ENDED: &str = "the wait's end has passed behind the read that showed the admitted volume";
+const ENDED: &str = "the caller's end has passed behind the release's own bind";
+const LATE_SHOWN: &str =
+    "the read that showed the admitted volume returned at or past the window's end";
 
-impl Kernel for Restoring<'_> {
+impl<K: Kernel> Kernel for Restoring<'_, K> {
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
         self.written(path, value)
     }
@@ -1072,6 +1161,7 @@ fn request<'r>(serial: &'r str, wc: &'r WcManifest, allow_no_iommu: bool) -> Bin
     }
 }
 
+#[cfg(test)]
 pub(crate) fn requests_a_volume_alone(serial: &str, manifest: &Manifest) -> bool {
     let request = request(serial, &manifest.wc, false);
     request.volume == Some(serial) && request.eni.is_none() && request.others.is_empty()
@@ -1121,7 +1211,7 @@ impl Binder {
         }
     }
 
-    /// `release` acquires the state directory's owner lock, checks the stop mark through `marked`, and admits the mappings record for `serial` and optional `whole`. Resolution of `serial` must return `IdentityError::NotFound`, which means no controller listed for `serial`, or a controller matching the admitted record's address and namespace. `release` runs the product's release on a handoff copy and removes the cell's record only if that record still matches the admitted record.
+    /// `release` acquires the state directory's owner lock, checks the stop mark through `marked`, and admits the mappings record for `serial` and optional `whole`. Resolution of `serial` must return `IdentityError::NotFound`, which means no controller listed for `serial`, or a controller matching the admitted record's address and namespace. `release` runs the product's release on a handoff copy and removes the cell's record only if that record still matches the admitted record. After its check of the owner lock's path, `release_under` reads the stop mark and clears, creates and fills the handoff directory in the directory that `held_state` names for the lock.
     ///
     /// # Errors
     ///
@@ -1148,6 +1238,8 @@ impl Binder {
         if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == lock.0.state_dir()) {
             return Err("release: the owner lock is of another state directory".to_owned());
         }
+        #[cfg(test)]
+        handing(Handing::Checked);
         let (instance, boot) =
             (self.host.instance_and_boot()).ok_or("release: the host's identity")?;
         marked(&state, &boot).map_err(|blocked| format!("release: {blocked}"))?;
@@ -1239,26 +1331,33 @@ impl Resolved {
     }
 }
 
+#[cfg(test)]
 pub(crate) use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 
+#[cfg(test)]
 pub(crate) fn eio_on(_dir: &Path) -> Scripted {
     Scripted::Errno(libc::EIO)
 }
 
+#[cfg(test)]
 pub(crate) const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
+#[cfg(test)]
 pub(crate) const INSTANCE: &str = "i-0123456789abcdef0";
 
+#[cfg(test)]
 pub(crate) fn output_quiet(
     command: &mut std::process::Command,
 ) -> io::Result<std::process::Output> {
     bind::fixture::output_quiet(command)
 }
 
+#[cfg(test)]
 pub(crate) fn mappings_path(state: &Path) -> PathBuf {
     bind::mappings_path(state)
 }
 
 impl Host {
+    #[cfg(test)]
     pub(crate) fn rooted(root: &Path, instance: &str, boot: &str) -> Self {
         let (sys, proc) = (root.join("sys"), root.join("proc"));
         let identity = sys.join("devices/virtual/dmi/id");
@@ -1279,16 +1378,19 @@ impl Host {
         host
     }
 
+    #[cfg(test)]
     pub(crate) fn mounts(&self, table: &str) {
         fs::write(self.0.proc.join("self/mounts"), table).unwrap();
     }
 
+    #[cfg(test)]
     pub(crate) fn proc(&self) -> &Path {
         &self.0.proc
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) enum Check {
     Current,
     Boot,
@@ -1296,9 +1398,11 @@ pub(crate) enum Check {
     Version,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) struct Record(Mappings);
 
+#[cfg(test)]
 impl Record {
     pub(crate) fn sample() -> Self {
         Self(bind::mappings_tests::sample(None))
@@ -1433,12 +1537,14 @@ impl Record {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn moved(recorded: &Recorded, bdf: &str) -> Recorded {
     let mut moved = recorded.clone();
     moved.nvme.bdf = bdf.to_owned();
     moved
 }
 
+#[cfg(test)]
 pub(crate) fn controller_of(recorded: &Recorded, (nsid, capacity): (u32, u64)) -> Resolved {
     let held = &recorded.nvme;
     Resolved(Controller {
@@ -1455,6 +1561,7 @@ pub(crate) fn detached(mut disk: SpdkDisk<'_>, undone: &crate::native::Unregiste
 }
 
 /// `filtered` installs `filter` on the calling thread, which keeps it for the rest of its life.
+#[cfg(test)]
 pub(crate) fn filtered(filter: &[libc::sock_filter]) {
     let program = libc::sock_fprog {
         len: u16::try_from(filter.len()).expect("a filter's statements fit a u16 count"),
@@ -1580,9 +1687,11 @@ pub(crate) fn window_open<P: crate::storage::Platform, D: crate::storage::Disk>(
     true
 }
 
+#[cfg(test)]
 macro_rules! head_form {
     ($($tokens:tt)*) => {};
 }
+#[cfg(test)]
 pub(crate) use head_form;
 
 pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {
@@ -1602,3 +1711,9 @@ impl HeldLog {
 
     pub(crate) fn aside() {}
 }
+
+pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
+    crate::storage::store_tests::record()
+}
+
+pub(crate) use crate::storage::recovery::session_at;

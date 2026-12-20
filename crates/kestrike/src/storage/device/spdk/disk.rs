@@ -33,7 +33,7 @@ use super::super::identify::IDENTIFY_LEN;
 use super::super::identify::{
     AttachFacts, AttachedIdentity, BlockWrite, IdentifyRaw, IdentifySnapshot, TransferLimits,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 use super::super::pool::Buffer;
 use super::super::reservation::{ReservationCommand, ReservationLimits, check_report_identity};
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
@@ -44,7 +44,7 @@ use super::checks::{
     recorded_namespace, refusal_for,
 };
 use super::connect::{Inspected, Within};
-use super::limits::{Limits, LimitsError, NamespaceFacts};
+use super::limits::{Limits, LimitsError, NamespaceFacts, completion_cap};
 use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
 use super::statistics::{LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, parse};
@@ -60,7 +60,7 @@ use crate::native::{
 };
 
 /// The canary's token, outside the command table's token space.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 const CANARY: CommandToken = CommandToken::from_raw(u64::MAX);
 
 /// Controller addresses a driver in this process attached. SPDK hands a
@@ -123,7 +123,9 @@ pub enum SpdkAttachError {
     ReservationLimits,
     /// The lock's directory holds no well-formed mappings file.
     Mappings,
-    /// The mappings file was written on another instance or during another boot, or the host's IDs are unreadable.
+    /// The mappings file was written on another instance or during another boot, or the host shows no instance and
+    /// boot to hold it to: an ID's file cannot be read, a mount covers its lookup, or the thread's mount table
+    /// cannot be read or checked.
     Stale,
     /// An earlier attach in this process connected to the recorded address.
     AlreadyAttached,
@@ -188,7 +190,7 @@ pub enum HostIdFailure {
 }
 
 /// Why the startup canary failed; serve nothing after it.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CanaryError {
     /// The registration is not the one that leased this device, has not
@@ -303,6 +305,8 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     state: State,
     /// Each assignment of `State::Gone` to `state` is followed by a store of `true` to `loss` with `Ordering::Release`.
     loss: LossLatch,
+    /// A pick sets `drained` to `true` only if its healthy poll reaps fewer entries than the effective budget, the driver remains `Running`, and no certified terminals remain.
+    drained: bool,
     /// The data gate records the arena bounds after a successful canary, or at medium admission the bounds the
     /// reservation gate verified; a running driver refuses reads and writes `NotVerified` while it is `None`.
     registered: Option<(usize, usize)>,
@@ -720,7 +724,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         Self::connect_locked(host, lock, registration, config, read, claimed).map(Inspected::new)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn attach_without_authority(
         host: &Host,
         lock: &'l OwnerLock,
@@ -736,8 +740,19 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
 
     /// `connect_locked` connects the controller that the locked mappings file records. With
     /// `Checked::Mapped`, the caller supplies the mapped device entry its admission checked. If the device entry of
-    /// this second read differs from that entry in any field, `connect_locked` returns `AdmissionError::Binding`
-    /// before taking the device lock or connecting, so the check and the connect use one device entry.
+    /// this second read differs from that entry in any field, `connect_locked` returns
+    /// `SpdkAttachError::Authority(AdmissionError::Binding)` before taking the device lock or connecting, so the
+    /// check and the connect use one device entry. Between the file's read and that comparison stand two refusals,
+    /// in this order: `Stale`, as the next paragraph states it, for a file that names another instance or boot and
+    /// for a host that shows no pair, and `SpdkAttachError::Identity(IdentityPart::Record)` for a file that holds
+    /// no device entry.
+    ///
+    /// `connect_locked` holds the file to the running host by the instance and boot the binder stamps
+    /// (`Host::shown_instance_and_boot`). Ahead of the device lock it takes and of the connect, it returns `Stale`
+    /// where the file names another instance or boot and where the host shows no such pair: an ID's file cannot be
+    /// read, a mount covers its lookup, or the thread's mount table cannot be read or checked. With `Checked::Read`
+    /// the comparison with the caller's earlier read stands ahead of that: a file whose instance, boot or device
+    /// entry differs from it returns `SpdkAttachError::Authority(AdmissionError::Binding)`.
     fn connect_locked(
         host: &Host,
         lock: &'l OwnerLock,
@@ -765,7 +780,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
-        let (instance, boot) = host.instance_and_boot().ok_or(SpdkAttachError::Stale)?;
+        let (instance, boot) = host
+            .shown_instance_and_boot()
+            .ok_or(SpdkAttachError::Stale)?;
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| SpdkAttachError::Stale)?;
@@ -909,7 +926,7 @@ enum Checked<'a> {
         boot: &'a str,
         nvme: &'a NvmeBinding,
     },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     Unchecked(Pair),
 }
 
@@ -918,7 +935,7 @@ impl Checked<'_> {
         match self {
             Self::Mapped(authority) => Some(authority.pair()),
             Self::Read { .. } => None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "measure"))]
             Self::Unchecked(own) => Some(own),
         }
     }
@@ -1035,6 +1052,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             own,
             state: State::Running,
             loss: LossLatch::default(),
+            drained: false,
             registered: None,
             medium_withheld: false,
             reservation_registered: None,
@@ -1414,6 +1432,7 @@ impl<N: Native> SpdkDisk<'_, N> {
             }),
             state: State::Running,
             loss: LossLatch::default(),
+            drained: false,
             registered: None,
             medium_withheld: false,
             reservation_registered: None,
@@ -1713,7 +1732,7 @@ impl<N: Native> SpdkDisk<'_, N> {
     ///
     /// [`CanaryError`]. On `Timeout` the device may still write the buffer,
     /// so the driver keeps it for the rest of the process and turns gone.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub fn canary<'b>(
         &mut self,
         registration: &ArenaRegistration<'_>,
@@ -2144,6 +2163,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     /// [`quiesce`](Disk::quiesce) and [`service`](Disk::service) handle the
     /// admin queue.
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        self.drained = false;
         if sink.remaining() == 0 || self.state == State::Detached {
             return;
         }
@@ -2160,7 +2180,8 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             // SAFETY: reads the controller's failure flag, which only a successful poll consults.
             let failed = rc >= 0 && unsafe { N::is_failed(self.ctrlr.as_ptr()) };
             self.latch_staged_event();
-            if certify::certifies(rc, failed) {
+            let healthy = certify::certifies(rc, failed);
+            if healthy {
                 self.staging().certify();
             } else {
                 self.failed(ControllerEvent::Reset, (rc < 0).then_some(-rc));
@@ -2168,7 +2189,17 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             if self.staging().certified() > 0 {
                 self.deliver(sink);
             }
+            // SPDK's PCIe poll reaps at most `min(limit, completion_cap(entries))` entries, so a poll that reaches that budget leaves queue exhaustion unconfirmed.
+            let budget = limit.min(completion_cap(self.limits.io_queue_size));
+            self.drained = healthy
+                && self.state == State::Running
+                && u32::try_from(rc).is_ok_and(|reaped| reaped < budget)
+                && self.staging().certified() == 0;
         }
+    }
+
+    fn drained(&self) -> bool {
+        self.drained
     }
 
     fn service(&mut self) {

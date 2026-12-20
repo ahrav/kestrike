@@ -1,4 +1,4 @@
-{"recorded": {"commit": "89124748728a9a149164b043544583082d89f2f3", "over": {"commit": "0bfaba22bc25f1423b80b7ae1a0d2228402707c0", "paths": ["quint/join_check.py", "quint/joins.qnt", "quint/preserve.qnt", "quint/preserve_check.py", "quint/suffix.qnt", "quint/suffix_check.py", "quint/watermark.qnt", "quint/watermark_check.py"], "changed": ["quint/watermark.qnt", "quint/watermark_check.py"]}, "blob": "8747df080ea10438b2836b802fe1524cc37038d0", "python": "3.9.25", "command": "LC_ALL=C.UTF-8 python3 -I -B recorder.py <overlay tree> names"},
+{"recorded": {"commit": "89124748728a9a149164b043544583082d89f2f3", "over": {"commit": "0bfaba22bc25f1423b80b7ae1a0d2228402707c0", "paths": ["quint/join_check.py", "quint/joins.qnt", "quint/preserve.qnt", "quint/preserve_check.py", "quint/suffix.qnt", "quint/suffix_check.py", "quint/watermark.qnt", "quint/watermark_check.py"], "changed": ["quint/watermark.qnt", "quint/watermark_check.py"]}, "blob": "8747df080ea10438b2836b802fe1524cc37038d0", "python": "3.9.25", "command": "LC_ALL=C.UTF-8 python3 -I -B recorder.py <overlay tree> names", "note": "The rows are the record of the Python runner quint/check.py at this commit over the overlay that over names, and one row stands beside them: the guarded search of the loss family, loss-guard-flip-refuses-foreign-spare, reaches two refusals, each by a case of its own, and the row of loss-guard-flip-refuses-unnamed-spare-reached names the second, a case this commit does not declare. With a copy of this commit's quint/loss_check.py, blob 98a5219eb045480bd68a43bd3d16eaefdd9c9cc9, which holds, entered by hand as crates/kestrike-tools/src/quint_check/loss.rs declares them, the mutations of loss-mutant-flip-renames-foreign-spare and of loss-mutant-fence-unnames-spare and the two refusals of the guarded search loss-guard-flip-refuses-foreign-spare, each under the case that reaches it, laid over the overlay tree, the same runner, under Python 3.9.25 at the merge of f19551dc1f21f01738683026905e0693253f25dc into 24adaa552169760ebffdb1fc588f206ff592b971, listed its cases again: the list holds that row behind the row of loss-guard-flip-refuses-foreign-spare-reached and every other row as the command gave it."},
  "names": [
 ["session", "typecheck"],
 ["session", "connect-replay"],
@@ -709,6 +709,7 @@
 ["capture", "capture-mutant-LedgerConserved-release-before-hook"],
 ["capture", "capture-mutant-LoadRetains-cold-load"],
 ["capture", "capture-mutant-LoadRetains-other-id"],
+["capture", "capture-replay"],
 ["preserve", "preserve-typecheck"],
 ["preserve", "preserve-safety"],
 ["preserve", "preserve-safety-damage"],
@@ -1912,6 +1913,7 @@
 ["loss", "loss-mutant-token-omits-shard"],
 ["loss", "loss-guard-flip-refuses-foreign-spare"],
 ["loss", "loss-guard-flip-refuses-foreign-spare-reached"],
+["loss", "loss-guard-flip-refuses-unnamed-spare-reached"],
 ["loss", "loss-block-nameable-refuses-own-shard"],
 ["loss", "loss-block-nameable-refuses-unnamed"],
 ["loss", "loss-guard-record-name-refuses-colliding-token"],

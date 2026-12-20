@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -65,14 +64,14 @@ fn the_cleanup_git_children_start_with_the_handled_signals_ignored() {
 
 /// The wrapper deletes itself at the first `worktree remove`, so each later cleanup Git step fails to
 /// start; cleanup still empties `fx.tmp`. With the wrapper intact, the tool exits 0 and leaves the
-/// checkout unchanged.
+/// checkout unchanged. The run's `PATH` is one directory that holds the wrapper alone, so both legs
+/// run their stand-ins with no other program on it, an interpreter of the host among them.
 #[test]
 fn a_cleanup_git_step_that_cannot_start_leaves_the_later_removals_to_run() {
     for deleted in [true, false] {
         let fx = Fixture::new();
         let binaries = fx.root.join("only");
         private_dir(&binaries);
-        symlink("/usr/bin/python3", binaries.join("python3")).expect("python3 is linked");
         let delete = if deleted {
             "/usr/bin/rm -f \"$0\""
         } else {
@@ -89,6 +88,17 @@ fn a_cleanup_git_step_that_cannot_start_leaves_the_later_removals_to_run() {
             env: Some(fx.with_env(&[("PATH", binaries.as_os_str())])),
             ..Call::default()
         });
+        let programs: Vec<_> = fs::read_dir(&binaries)
+            .expect("lists")
+            .map(|entry| entry.expect("an entry lists").file_name())
+            .collect();
+        let stands: &[&str] = if deleted { &[] } else { &["git"] };
+        assert_eq!(
+            programs,
+            stands,
+            "the one directory of the run's PATH holds its Git alone: {}",
+            done.shown()
+        );
         assert_eq!(
             fs::read_dir(&fx.tmp).expect("lists").count(),
             0,

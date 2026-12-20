@@ -45,6 +45,13 @@
 //!   [`SlotReader`] applies to the checkpoint it reads, and over an own recorded suffix no longer than the layout's
 //!   delta region. A log that never opened opens only at a suffix that starts at or above the record's floor, so a
 //!   replay reads every record the log takes.
+//! - `PlacedBeforeReserved`: [`open_suffix`] requests a reservation only at the tenure's log placement, and
+//!   `SuffixLog::place` places only a log that never opened. A log the tenure opened keeps its place: after the
+//!   tenure's own Publish at its reserved end dropped its suffix from the record, a second opening on that storage
+//!   returns `false` at the placement, ahead of the reservation request, preserving the log's state. If the caller
+//!   then runs [`suffix_step`], the step records the continuation from the cut while the cut lies below the log's
+//!   bound. Each [`open_suffix`] reservation starts at the log's placement and ends at or below
+//!   `min(floor, start) + J`, the capacity the log takes when it opens over that record's floor.
 
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::retire::Target;
@@ -700,10 +707,10 @@ pub enum WriteRefused {
     /// `MAX_CHAIN` suffixes or a suffix would span more than the region's blocks, a reservation's record names no
     /// checkpoint, or no suffix is of the session a certification names.
     Chain,
-    /// The set's layout is not a layout the storage's attached volume writes its checkpoint units and suffix
-    /// blocks under (after a warm attach, the layout the load reads under, and after a cold attach, a layout of the
-    /// storage's metadata units), or it fails its floor ([`Layout::check_floor`]): it holds too few slots, its
-    /// slot width is not the width of its entry cap, or its prefix does not hold its slots.
+    /// The set's layout is not the layout the storage's attached volume writes its checkpoint units and suffix
+    /// blocks under (the layout its attach bound, equal in every field, over the storage's metadata units; a
+    /// volume whose attach bound none admits none), or it fails its floor ([`Layout::check_floor`]): it holds too
+    /// few slots, its slot width is not the width of its entry cap, or its prefix does not hold its slots.
     Layout,
     /// The read record bases no suffix of the tenure: its checkpoint's slot or unit count does not fit the set's
     /// layout, so no warm load reads it, its last suffix is the tenure's own and longer than the layout's delta
@@ -883,7 +890,12 @@ pub fn settled_floor(possible: &PossiblyNamed, committed: &ShardRecord) -> Optio
 /// any request.
 /// Before issuing a request, `reserve_suffix` returns `Layout` if the tenure and checkpoint checks pass but
 /// `possible.layout().check_floor()` fails.
-pub fn reserve_suffix<S: Store, L: WatermarkLog>(
+///
+/// The bound `min(floor, start) + J` takes `J` from `possible.layout()`, and no argument names the storage, so the
+/// reservation is private to [`open_suffix`] and [`suffix_step`], which reach it only behind
+/// `Storage::admits_layout(possible.layout())`: every reservation a tenure records lies within the delta region of
+/// the layout its attach bound, the layout a later replay reads the suffix under.
+fn reserve_suffix<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
     (read, own): (&Read<ShardRecord>, Target),
@@ -922,6 +934,18 @@ pub fn reserve_suffix<S: Store, L: WatermarkLog>(
         let last = chain.last()?;
         (last.end <= floor.min(last.start).saturating_add(region)).then_some(())
     })
+}
+
+/// The reservation with no storage behind it, for a case that records a suffix under the layout of its own set:
+/// a fixture's history, or a manifest no checked opening or step records.
+#[cfg(test)]
+pub(crate) fn reserve_unbound<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    possible: &mut PossiblyNamed,
+    tenure: (&Read<ShardRecord>, Target),
+    suffix: Suffix,
+) -> Result<Read<ShardRecord>, WriteRefused> {
+    reserve_suffix(client, possible, tenure, suffix)
 }
 
 /// Raises the certified end of the suffix of `session` to `certified`: the tenure's own log's `durable`, or for a
@@ -974,7 +998,8 @@ pub struct SuffixBounds {
 
 /// `open_suffix` opens the log after the store committed the tenure's suffix and [`settled_floor`] returns a floor, so the store records each range before the log admits a change into that range.
 /// `open_suffix` reuses the last suffix's reservation when its session matches `possible.tenure`'s session.
-/// When the last suffix is absent or belongs to another session, `open_suffix` attempts log placement at [`suffix_start`] and requests a reservation there regardless of the placement result.
+/// When the last suffix is absent or belongs to another session, `open_suffix` requests a reservation at [`suffix_start`] only if `SuffixLog::place` places a previously unopened log there (`PlacedBeforeReserved`).
+/// If `storage.with_suffix(|log| log.place(start))` returns `Ok(false)`, or fails because the capture mutex is held or poisoned or the storage is finalizing, `open_suffix` returns `Ok((read, false))` before issuing the reservation request. `read` is the last committed read.
 /// The reservation spans up to `bounds.step` blocks through `LSN_LIMIT` inclusive.
 /// On success, `open_suffix` returns the last committed read and a flag that is `true` exactly when this call opened the log.
 /// While `read.value().checkpoint` or `storage.block_write()` is `None`, `open_suffix` returns `read` with `false` ahead of every store request.
@@ -987,7 +1012,7 @@ pub struct SuffixBounds {
 /// It then returns `WriteRefused::Layout` before any store request and any change of the log if `storage.admits_layout(possible.layout())` is `false` or `possible.layout().check_floor()` fails, so the log maps its blocks only by a layout the attached volume admits and that passes its floor.
 /// It then returns `WriteRefused::Manifest` before any store request and any change of the log if the checkpoint `read` names has a slot or a unit count that does not fit `possible.layout()`, so this call reserves and opens a suffix only over a checkpoint whose coordinates fit the layout.
 /// It returns `WriteRefused::Manifest` at the same point if the record's last suffix is of the tenure's session and ends past its start plus the `J` blocks of the layout's delta region: a replay counts such a suffix overlong and a warm load refuses it, so this call reuses a recorded suffix only within the region. A suffix that ends at its start plus `J` is reused.
-/// Over a settled set and a log that never opened, it returns `WriteRefused::Manifest` with the log unplaced, after any certification committed, if the tenure's own last suffix in the record starts below that record's floor, the lowest LSN its replay reads: the log opens at its suffix's start, and a replay reads no record the log takes below the floor. A suffix this call reserves starts at [`suffix_start`], at or above the floor. Over a settled set and a log the tenure already opened, this call sets the log's inheritance flag from the record (`SuffixLog::inherits`) as its one change of that log and returns `false`, also where the tenure's own Publish raised the floor past its suffix's start.
+/// Over a settled set and a log that never opened, it returns `WriteRefused::Manifest` with the log unplaced, after any certification committed, if the tenure's own last suffix in the record starts below that record's floor, the lowest LSN its replay reads: the log opens at its suffix's start, and a replay reads no record the log takes below the floor. A suffix this call reserves starts at [`suffix_start`], at or above the floor. Over a settled set, a record whose last suffix is of the tenure's session and a log the tenure already opened, this call sets the log's inheritance flag from the record (`SuffixLog::inherits`) as its one change of that log and returns `false`, also where the tenure's own Publish raised the floor past its suffix's start. Over a record that holds no suffix of the tenure's session and a log the tenure already opened, this call returns `false` at the placement and preserves that log's state, its inheritance flag included; a later [`suffix_step`] sets the flag when its set holds its read, it acquires the capture mutex, and the storage's attached pair and the log's pair equal the set's tenure.
 pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
@@ -1029,7 +1054,10 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     let mut read = certify_suffixes(client, possible, (read, own), ends)?;
     if own_last(&read).is_none() {
         let start = suffix_start(read.value());
-        let _ = storage.with_suffix(|log| log.place(start));
+        // `PlacedBeforeReserved`: the reservation starts where this call placed the log.
+        if storage.with_suffix(|log| log.place(start)) != Ok(true) {
+            return Ok((read, false));
+        }
         let suffix = Suffix {
             session,
             start,
@@ -1097,7 +1125,17 @@ struct Sampled {
 /// mutex or a storage in finalization, samples nothing: it writes nothing and returns `read` with `None` for the
 /// signals. A log that never opened, on a storage attached under the set's tenure, is sampled: the step writes nothing
 /// and returns `read` with the log's signals. On a storage attached under another tenure, or over a log opened under
-/// another, the step writes nothing and returns `read` with `None` for the signals.
+/// another, the step writes nothing and returns `read` with `None` for the signals, and the log keeps every field it
+/// had, the verdict its packer packs under included: the step sets an unused log's packer to the storage's verdict
+/// only behind that test of the pair.
+///
+/// Behind the test of the pair and ahead of every change of the log and every store request, the step returns
+/// `WriteRefused::Layout` with `None` for the signals where `storage.admits_layout(possible.layout())` is `false`,
+/// where `possible.layout().check_floor()` fails, or where the log opened over another layout than
+/// `possible.layout()`. The store's record is replayed under the layout the attach bound, and the log bounds the end
+/// the step asks the store to record by the delta region of the layout it opened over, so a step samples the log,
+/// certifies and reserves only where the attach, the set and an opened log name one layout. A log that never opened
+/// holds no layout and passes under a set the attached volume admits.
 pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
@@ -1112,13 +1150,29 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         let floor = settled_floor(possible, read.value());
         (inherited(read.value(), tenure.1), floor)
     });
-    let state = storage.with_suffix_attached(|log, attached| {
+    // The store records what a later recovery replays under the layout the attach bound, and the log bounds what
+    // the step asks of the store by the delta region of the layout it opened over.
+    let admitted =
+        storage.admits_layout(possible.layout()) && possible.layout().check_floor().is_ok();
+    let state = storage.with_suffix_attached(|log, attachment| {
         // The storage's attached pair and an opened log's pair must each equal `possible.tenure`; on a mismatch the
-        // step returns `read` with `None` for the signals.
+        // step returns `read` with `None` for the signals and leaves the log as it found it.
+        let (write, attached) = attachment?;
         let logged = log.tenure().is_none_or(|pair| pair == tenure);
         if !logged || attached != Some(tenure) {
             return None;
         }
+        // Behind the pair test and ahead of every change of the log, the step refuses a set whose layout the
+        // attached volume does not admit, and an opened log that maps its blocks by another layout than the set's.
+        if !admitted
+            || log
+                .layout()
+                .is_some_and(|opened| opened != *possible.layout())
+        {
+            return Some(Err(WriteRefused::Layout));
+        }
+        // Behind both tests, an unused log packs under the verdict of the storage its tenure is attached to.
+        log.seals(write);
         if let Some((inherited, floor)) = update {
             log.inherits(inherited);
             if let Some(floor) = floor {
@@ -1127,7 +1181,7 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         }
         let end = log.head().saturating_add(bounds.step).min(log.capacity());
         let extend = log.needs_extension(bounds.margin) && end > log.recorded().end;
-        Some(Sampled {
+        Some(Ok(Sampled {
             suffix: log.recorded(),
             extension: extend.then_some(end),
             durable: log.durable(),
@@ -1136,17 +1190,18 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
                 publication: log.publication_due(bounds.margin),
             },
             bound: log.bound(),
-        })
+        }))
     });
-    let Ok(Some(Sampled {
+    let Sampled {
         suffix,
         extension,
         durable,
         due,
         bound,
-    })) = state
-    else {
-        return (Ok(read), None);
+    } = match state {
+        Ok(Some(Ok(sampled))) => sampled,
+        Ok(Some(Err(refused))) => return (Err(refused), None),
+        _ => return (Ok(read), None),
     };
     let signals = held.then_some(due);
     if suffix.session == 0 {

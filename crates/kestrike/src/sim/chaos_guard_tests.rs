@@ -23,7 +23,9 @@ use std::path::Path;
 
 use super::chaos::{ADMITTED_MAX, Attempt, CATALOG, Candidate, DECLINED, Disposition, Point, Row};
 use crate::clients_closed_tests::string_fields;
-use crate::oracle::guard_tests::{UNTERMINATED, attribute_names_path, sources, tokens};
+use crate::oracle::guard_tests::{
+    UNTERMINATED, attribute_names_path, sources, string_value, tokens,
+};
 
 /// The chaos module's file, exempt from the import rules because it
 /// defines the macro and the fire function.
@@ -422,15 +424,18 @@ fn home_violations(tokens: &[&str], functions: &[Function<'_>]) -> Vec<String> {
     found
 }
 
-/// Whether the `cfg` predicate `predicate`, the tokens inside `cfg(..)`,
-/// is false in every build without `test`: `test` itself, an `all` with
-/// such an argument, or an `any` whose every argument is one, `any()`
-/// included.
-fn excludes_non_test(predicate: &[&str]) -> bool {
+/// `predicate` must contain the tokens inside `cfg(..)` as slices of
+/// `source`. A `true` result means the predicate is false when the build
+/// disables both `test` and the `measure` feature.
+fn excludes_non_test(source: &str, predicate: &[&str]) -> bool {
+    let each = |piece: &[&str]| excludes_non_test(source, piece);
     match predicate {
         ["test"] => true,
-        ["all", "(", inner @ .., ")"] => arguments(inner).into_iter().any(excludes_non_test),
-        ["any", "(", inner @ .., ")"] => arguments(inner).into_iter().all(excludes_non_test),
+        [feature, "=", "\"\""] if *feature == "feature" => {
+            string_value(source, feature).as_deref() == Some("measure")
+        }
+        ["all", "(", inner @ .., ")"] => arguments(inner).into_iter().any(each),
+        ["any", "(", inner @ .., ")"] => arguments(inner).into_iter().all(each),
         _ => false,
     }
 }
@@ -561,7 +566,7 @@ pub(crate) fn test_only(source: &str, tokens: &[&str]) -> (Vec<Range<usize>>, us
             // an attribute the file leaves unclosed.
             let close = closing(tokens, i + 1);
             if let ["cfg", "(", predicate @ .., ")"] = &tokens[i + 2..close] {
-                excluded |= excludes_non_test(predicate);
+                excluded |= excludes_non_test(source, predicate);
             }
             i = close + 1;
         }
@@ -1135,6 +1140,43 @@ fn the_catalog_and_the_call_sites_agree() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+#[test]
+fn only_the_measure_feature_joins_test_in_leaving_an_item_out() {
+    let skipped = |predicate: &str| {
+        let source = format!("#[cfg({predicate})]\nfn f() {{}}\nfn g() {{}}\n");
+        let (ranges, open) = test_only(&source, &tokens(&source));
+        assert_eq!(open, 0, "{predicate}");
+        ranges.len()
+    };
+    for predicate in [
+        "test",
+        "feature = \"measure\"",
+        "any(test, feature = \"measure\")",
+        "all(unix, feature = \"measure\")",
+        "feature = r\"measure\"",
+        "feature = r#\"measure\"#",
+        "feature = \"meas\\x75re\"",
+        "feature = \"\\u{6d}easure\"",
+        "feature /* a */ = /* b */ \"measure\"",
+        "any(test, feature = r\"measure\")",
+        "any(test, feature = \"meas\\x75re\")",
+        "any(test, feature /* a */ = \"measure\")",
+    ] {
+        assert_eq!(skipped(predicate), 1, "{predicate}");
+    }
+    for predicate in [
+        "feature = \"other\"",
+        "any(test, feature = \"other\")",
+        "any(test, feature = \"measured\")",
+        "feature = r\"measured\"",
+        "feature = \"\\u{000006d}easure\"",
+        "not(feature = \"measure\")",
+        "unix",
+    ] {
+        assert_eq!(skipped(predicate), 0, "{predicate}");
+    }
+}
+
 /// Each fixture breaks one rule over the chaos module's file and the
 /// files the catalog names, and the guard reports that rule's finding
 /// alone. The whole-crate scan is `the_catalog_and_the_call_sites_agree`.
@@ -1447,6 +1489,46 @@ fn a_function_is_named_behind_its_impl_type() {
     assert!(source[functions[0].offset..].starts_with("fn attempt"));
 }
 
+fn measure_table(scan: &str) -> String {
+    let prefix = "const MEASURE_TABLE: &str = \"";
+    assert_eq!(scan.matches(prefix).count(), 1);
+    let start = scan.find(prefix).expect("the scan's table") + prefix.len();
+    let literal = &scan[start..start + scan[start..].find("\";").expect("the table's end")];
+    literal.replace("\\n", "\n").replace("\\\"", "\"")
+}
+
+fn kestrike_measure_table() -> String {
+    let manifest =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+    let head = "[[bin]]\nname = \"kestrike-measure\"\n";
+    assert_eq!(manifest.matches(head).count(), 1);
+    let at = manifest.find(head).expect("the measure binary's table");
+    let end = manifest[at..]
+        .find("\n\n")
+        .map_or(manifest.len(), |end| at + end + 1);
+    manifest[at..end].to_owned()
+}
+
+#[test]
+fn the_measure_table_of_the_scan_is_the_manifest_s_table_and_a_change_of_it_is_refused() {
+    let scan =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/soak_cli.rs"))
+            .unwrap();
+    let table = kestrike_measure_table();
+    assert!(
+        table.starts_with("[[bin]]\n") && table.ends_with("test = false\n"),
+        "{table}"
+    );
+    assert_eq!(measure_table(&scan), table);
+    let weakened = scan.replacen(
+        "const MEASURE_TABLE: &str = \"[[bin]]\\n",
+        "const MEASURE_TABLE: &str = \"",
+        1,
+    );
+    assert_ne!(weakened, scan);
+    assert_ne!(measure_table(&weakened), table);
+}
+
 /// Reversing the scan needle in `tests/soak_cli.rs` yields the catalog's
 /// mark, and the scan's test holds its code once, from the needle's
 /// reversal through the census of the binaries to the loop that refuses
@@ -1464,6 +1546,7 @@ fn the_scans_search_for_the_mark() {
     let start = scan.find(prefix).expect("the scan's needle") + prefix.len();
     let text = &scan[start..start + scan[start..].find('"').unwrap()];
     assert_eq!(text, super::chaos::tests::REVERSED_MARK);
+    assert_eq!(measure_table(&scan), kestrike_measure_table());
     assert!(searches_for_the_mark(&scan));
     let refusal = "            assert!(\n                memchr::memmem::find(&bytes, needle.as_bytes()).is_none(),\n";
     let control = "            assert!(\n                memchr::memmem::find(&bytes, control.as_bytes()).is_none(),\n";
@@ -1511,7 +1594,7 @@ fn the_scans_search_for_the_mark() {
 
 /// Whether the code tokens of `scan` hold the scan's test once, whole: the
 /// reversals of the needle and the control needle and their checks, the
-/// three binaries, their census against the sources under `src/bin` and
+/// four binaries, their census against the sources under `src/bin` and
 /// the manifest, and the loop that reads each binary whole and refuses it
 /// when it holds the catalog's mark or the control mark.
 fn searches_for_the_mark(scan: &str) -> bool {
@@ -1521,10 +1604,14 @@ fn searches_for_the_mark(scan: &str) -> bool {
                     letcontrol:String=REVERSED_CONTROL_MARK.chars().rev().collect();\
                     assert!(needle.starts_with(\"\")&&needle.ends_with(\"\"),\"\");\
                     assert!(control.starts_with(\"\")&&control.ends_with(\"\"),\"\");";
-    let census = "letscanned=[env!(\"\"),env!(\"\"),env!(\"\"),];\
+    let census = "letscanned=[env!(\"\"),env!(\"\"),env!(\"\"),env!(\"\"),];\
                   letnames:Vec<String>=scanned.iter().map(|binary|name_of(Path::new(binary))).collect();\
                   letsources=bin_sources(Path::new(concat!(env!(\"\"),\"\"))).unwrap();\
+                  letmeasure=sources.iter().filter(|name|*name==\"\").count();\
+                  letsources:Vec<String>=sources.into_iter().filter(|name|name!=\"\").collect();\
                   letmanifest=fs::read_to_string(concat!(env!(\"\"),\"\")).unwrap();\
+                  assert!(measure==1&&manifest.matches(MEASURE_TABLE).count()==1,\"\");\
+                  letmanifest=manifest.replacen(MEASURE_TABLE,\"\",1);\
                   assert!(!declares_bin(&manifest)&&!Path::new(concat!(env!(\"\"),\"\")).exists(),\"\");\
                   assert_eq!(sources,names,\"\");";
     let body = "forbinaryinscanned{letbytes=artifact(Path::new(binary)).unwrap();\

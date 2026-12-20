@@ -52,6 +52,20 @@ mod models;
 mod module_walk;
 #[cfg(target_os = "linux")]
 mod peak;
+#[cfg(target_os = "linux")]
+mod pointer;
+#[cfg(target_os = "linux")]
+mod pointer_frozen;
+#[cfg(target_os = "linux")]
+mod pointer_items;
+#[cfg(target_os = "linux")]
+mod pointer_ledgers;
+#[cfg(target_os = "linux")]
+mod pointer_links;
+#[cfg(target_os = "linux")]
+mod pointer_sides;
+#[cfg(target_os = "linux")]
+mod pointer_standing;
 mod policy;
 #[cfg(target_os = "linux")]
 mod quint_cases;
@@ -65,6 +79,16 @@ mod regression;
 mod rejudge;
 mod report;
 mod results;
+#[cfg(target_os = "linux")]
+mod row;
+#[cfg(target_os = "linux")]
+mod row_copy;
+#[cfg(target_os = "linux")]
+mod row_quint;
+#[cfg(target_os = "linux")]
+mod row_receipt;
+#[cfg(target_os = "linux")]
+mod row_workspace;
 mod rows;
 #[cfg(target_os = "linux")]
 mod saved;
@@ -208,6 +232,10 @@ mod models_tests;
 mod module_walk_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod peak_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod pointer_sides_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod pointer_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(all(test, target_os = "linux"))]
@@ -220,6 +248,10 @@ mod register_tests;
 mod regression_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod replay_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod row_copy_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod row_receipt_tests;
 #[cfg(test)]
 mod rows_tests;
 #[cfg(test)]

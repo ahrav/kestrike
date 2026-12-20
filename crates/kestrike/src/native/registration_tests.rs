@@ -64,7 +64,7 @@ pub(crate) fn new_arena() -> BufferArena<TestPlatform> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Call {
+pub(super) enum Call {
     ExtmemRegister { pages: usize },
     ExtmemUnregister,
     SpdkRegister,
@@ -190,7 +190,7 @@ impl Fake {
         fake
     }
 
-    fn fail(&self, call: Call, code: i32) -> &Self {
+    pub(super) fn fail(&self, call: Call, code: i32) -> &Self {
         self.0.borrow_mut().fail.push((call, code));
         self
     }
@@ -461,6 +461,17 @@ pub(crate) fn registered<'a>(
     arena: &'a BufferArena<TestPlatform>,
 ) -> ArenaRegistration<'a> {
     register(env, arena, &Fake::iommu(), IOMMU).unwrap()
+}
+
+/// `memlock` sets the fake's locked-memory limit in bytes.
+pub(crate) fn registered_within<'a>(
+    env: &'a Environment,
+    arena: &'a BufferArena<TestPlatform>,
+    memlock: u64,
+) -> Result<ArenaRegistration<'a>, RegistrationStep> {
+    let fake = Fake::iommu();
+    fake.0.borrow_mut().memlock = memlock;
+    register(env, arena, &fake, IOMMU).map_err(|refused| refused.step)
 }
 
 pub(crate) fn registered_counted<'a>(

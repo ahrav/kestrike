@@ -1672,11 +1672,15 @@ fn member_mut<'a>(value: &'a mut Value, key: &str) -> &'a mut Value {
 }
 
 /// `Admission` holds the runbooks' scratch tree and a directory of its own under it for the
-/// evidence copies and the reruns.
+/// evidence copies and the reruns. Its fields stand in the order of their drop, the nested ones
+/// first: a scratch removes by its path and holds nothing of the directory it lies in, so each
+/// evidence copy drops ahead of the directory that holds it, and that directory ahead of the
+/// runbooks' tree, on a return and on an unwind. With the tree dropped first, the nested values
+/// would remove by names that are released and that another process can take.
 struct Admission {
-    planted: Planted,
-    scratch: crate::paths::tests::Scratch,
     evidence: std::cell::RefCell<Vec<crate::paths::tests::Scratch>>,
+    scratch: crate::paths::tests::Scratch,
+    planted: Planted,
 }
 
 impl Admission {

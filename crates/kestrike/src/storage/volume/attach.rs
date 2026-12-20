@@ -325,6 +325,11 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) next_deadline: u64,
     /// Dropping the volume is a use of its storage and arena borrows.
     _borrows: (BorrowUntilDrop<'s>, BorrowUntilDrop<'a>),
+    pub(super) pick_drained: std::cell::Cell<bool>,
+    /// The highest valid monotonic sample the bootstrap's metadata submits and deadline checks observed; a stamp and a deadline check take only a sample at or above it.
+    pub(super) sample_floor: std::cell::Cell<super::metadata::Sample>,
+    /// The next `metadata_step` call consumes the pending `asked` sample.
+    pub(super) asked: std::cell::Cell<super::metadata::Sample>,
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
@@ -413,18 +418,25 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if storage.attached().swap(true, Ordering::Relaxed) {
             return Err((AttachError::AlreadyAttached, disk));
         }
+        // The words take one publication in their life. A storage whose words another publication claimed is
+        // attached by that publication's account, and this attach leaves its pair, layout and verdict as they stand.
+        let words = storage.pool().journal_words();
+        let Some(publication) = words.claim() else {
+            return Err((AttachError::AlreadyAttached, disk));
+        };
         authority.publish(&storage.readiness);
         // The bootstrap replaces the membership, so a capture pass or proof from before the gate rose cannot publish.
         storage.pool().replaced();
-        let words = storage.pool().journal_words();
         let session = authority.session();
-        words.set_attached((session.shard(), session.get()));
-        // A warm attach reads its source under one layout, and from here on the volume admits that layout alone for
-        // its checkpoint units and suffix blocks.
-        if let Some(source) = authority.warm.as_deref() {
-            words.set_loaded(*source.layout());
-        }
-        words.set_block_write(area.block_write());
+        // The attach binds one layout, the layout a warm source reads under and otherwise the layout the authority
+        // carries from its volume record, and from here on the volume admits that layout alone for its checkpoint
+        // units and suffix blocks. The publication stores the pair and the layout ahead of the verdict's release
+        // store, so a reader that acquires the verdict reads both whole.
+        publication.publish(
+            (session.shard(), session.get()),
+            authority.bound_layout(),
+            area.block_write(),
+        );
         // Every check `CommandTable::new` makes passed above, and `trial` shows the budget covers its charge.
         let report_commands = disk
             .reservation_limits()
@@ -501,6 +513,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             waiting_cursor: 0,
             next_deadline: u64::MAX,
             _borrows: (BorrowUntilDrop::new(), BorrowUntilDrop::new()),
+            pick_drained: std::cell::Cell::new(false),
+            sample_floor: std::cell::Cell::new(super::metadata::Sample::NONE),
+            asked: std::cell::Cell::new(super::metadata::Sample::NONE),
         })
     }
 
@@ -1742,7 +1757,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.table.tokens()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn table_mut(&mut self) -> &mut CommandTable<'a, D> {
         &mut self.table
     }

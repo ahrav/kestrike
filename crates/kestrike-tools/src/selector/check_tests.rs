@@ -2,9 +2,11 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
+use super::super::catalog_form::{REWRITE, catalog_form, form_problem};
 use super::{Loaded, load, problems, put_census_problems};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
+use crate::selector::CATALOG;
 use crate::text::Text;
 
 fn top() -> PathBuf {
@@ -105,6 +107,136 @@ fn the_checkout_holds_every_rule() {
         (code, out.as_slice(), String::from_utf8_lossy(&err).as_ref()),
         (0, &b""[..], "")
     );
+}
+
+/// The committed catalog stands in its form exactly when the list of `check` names the rule that
+/// holds it there. `check` holds a catalog to the form where it refuses, in the rule's words and
+/// with the rule's cure, a top that loads and whose catalog stands on one line. A list that loses
+/// the rule fails here while the file is in the form; a file that leaves the form fails here while
+/// the list names the rule, and the failure prints the rule's refusal with the line that restores
+/// the form.
+#[test]
+fn the_committed_catalog_stands_in_its_form_exactly_when_check_s_list_names_the_rule() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join(CATALOG);
+    let catalog =
+        json::parse(&fs::read_to_string(&path).expect("the catalog reads")).expect("JSON");
+    fs::write(&path, json::line(&catalog)).expect("the catalog is written");
+    // A top that does not load gives the load's one problem and runs no rule.
+    scratch.loaded();
+    let listed = shown(&problems(&scratch.scratch.0))
+        .iter()
+        .any(|problem| problem.starts_with("the catalog's ") && problem.contains(REWRITE));
+    let committed = super::read(&top().join(CATALOG)).expect("the catalog reads");
+    let refused = form_problem(&committed).expect("the committed catalog is judged");
+    let found = refused
+        .as_ref()
+        .map_or_else(|| "nothing".to_owned(), ToString::to_string);
+    assert_eq!(
+        refused.is_none(),
+        listed,
+        "the list of `check` {} the rule of the catalog's form, which finds in {CATALOG}: {found}",
+        if listed { "names" } else { "lacks" }
+    );
+}
+
+/// `formed` writes the scratch top's catalog in its form, the records in the order of their ids in
+/// the layout with one final line feed, and returns the document and the text it wrote.
+fn formed(scratch: &Top) -> (Value, String) {
+    let path = scratch.scratch.0.join(CATALOG);
+    let mut catalog =
+        json::parse(&fs::read_to_string(&path).expect("the catalog reads")).expect("JSON");
+    let id = |record: &Value| match super::at(record, &["id"]) {
+        Some(Value::String(id)) => Some(id.clone()),
+        _ => None,
+    };
+    records(&mut catalog).sort_by_key(id);
+    let formed = format!("{}\n", json::indented_in_order(&catalog));
+    fs::write(&path, &formed).expect("the catalog is written");
+    (catalog, formed)
+}
+
+/// The rule's refusal of a catalog that is no longer the one the check loaded.
+const CHANGED: &str = "the catalog changed since `check` loaded it; run `check` again";
+
+/// The loaders read `\r\n` as `\n`, so a top whose catalog ends its lines in both loads as the
+/// catalog in its form does. The rule of the form reads the file's bytes and refuses its first
+/// line, with the line of the cure, since the file still reads as the document the check loaded.
+/// It judges those bytes against that document, so a catalog replaced since the load by another
+/// in its form is refused as well, as one that changed, with no line.
+#[test]
+fn the_rule_of_the_catalog_s_form_judges_the_bytes_of_the_top_s_file() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join(CATALOG);
+    let (mut catalog, formed) = formed(&scratch);
+    assert_eq!(rule(&scratch, catalog_form), Vec::<String>::new());
+    fs::write(&path, formed.replace('\n', "\r\n")).expect("the catalog is written");
+    let found = rule(&scratch, catalog_form);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let line =
+        "the catalog's line 1 holds '\\r\\n' where its layout writes '\\n', from character 2; ";
+    assert!(found[0].starts_with(line), "{found:?}");
+    assert!(found[0].contains(REWRITE), "{found:?}");
+
+    fs::write(&path, &formed).expect("the catalog is written");
+    let loaded = scratch.loaded();
+    records(&mut catalog).pop().expect("a last record");
+    let shorter = format!("{}\n", json::indented_in_order(&catalog));
+    fs::write(&path, &shorter).expect("the catalog is written");
+    let found = shown(&catalog_form(&loaded).expect("the rule reads its inputs"));
+    assert_eq!(found, [CHANGED]);
+}
+
+/// The line of `jq` cures the document the check judged and no other. A text that took the
+/// catalog's place behind the load is one whose values the rule has not judged: it may hold a
+/// lone surrogate or a number, which the line does not write as the layout does, or be no JSON.
+/// Each is refused as a catalog that changed since the load, with no line.
+#[test]
+fn a_catalog_replaced_behind_the_load_gets_no_line_of_the_cure() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join(CATALOG);
+    let (_, formed) = formed(&scratch);
+    let loaded = scratch.loaded();
+    let surrogate = formed.replacen("\"invariant\": \"", "\"invariant\": \"\\udc00", 1);
+    let number = formed.replacen("{\n", "{\n  \"count\": 1,\n", 1);
+    let cut = formed
+        .strip_suffix("}\n")
+        .expect("the catalog's last line closes its object");
+    let found = [surrogate.as_str(), number.as_str(), cut].map(|replaced| {
+        assert_ne!(replaced, formed);
+        fs::write(&path, replaced).expect("the catalog is written");
+        shown(&catalog_form(&loaded).expect("the rule reads its inputs"))
+    });
+    assert_eq!(found, [[CHANGED], [CHANGED], [CHANGED]]);
+}
+
+/// The line names the catalog by a path relative to the directory it runs in, so in another tree
+/// it reads that tree's catalog. A refusal of the rule that holds the line therefore names the
+/// top whose catalog the check read, and its end is the whole sentence on that tree, held here by
+/// its exact words: the line is run in that tree and in no other, on its catalog as the check
+/// read it, and where that tree is gone or is not the reader's own tree, or its catalog has
+/// changed since, `check` runs first in the reader's own tree. Between the line and that
+/// sentence it holds the instruction to run the line with a home that holds no `.jq`, as every
+/// refusal that holds the line does.
+#[test]
+fn a_refusal_that_holds_the_line_names_the_top_the_check_read() {
+    let scratch = Top::new();
+    let path = scratch.scratch.0.join(CATALOG);
+    let (_, formed) = formed(&scratch);
+    fs::write(&path, formed.replace('\n', "\r\n")).expect("the catalog is written");
+    let found = rule(&scratch, catalog_form);
+    let tree = format!(
+        "`{REWRITE}` to a separate new file, never onto its own input and with no option that \
+         sorts keys, and move that file into the catalog's place once `jq` has exited 0; run \
+         this command with `HOME` set for this invocation to a directory containing no `.jq`; \
+         if you cannot ensure that, do not run it or install its output; this \
+         check read the tree {}: run the line in that tree and in no other, on its catalog as \
+         this check read it; where that tree is gone or is not your own tree, or its catalog \
+         has changed since, run `check` in your own tree first",
+        scratch.scratch.0.display()
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].ends_with(&tree), "{found:?}");
 }
 
 /// A writer whose every write fails.
@@ -1092,6 +1224,7 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
     let scratch = Scratch::new("selector-measure");
     let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();
     let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/";
+    let tools = "crates/kestrike-tools/src/tools/";
     let tracked = [
         (
             "crates/kestrike/src/storage/volume/warm.rs".to_owned(),
@@ -1099,9 +1232,23 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
         ),
         (format!("{cell}start-commit-recipe.md"), name.clone()),
         (
-            "scripts/rust-lane.sh".to_owned(),
-            format!("export {name}=shipped\n"),
+            format!("{tools}baseline_executor/environment.rs"),
+            name.clone(),
         ),
+        (
+            "scripts/rust-lane.sh".to_owned(),
+            format!(
+                "{}\nexport {name}=shipped\n",
+                cleared("scripts/rust-lane.sh", &name).join("\n")
+            ),
+        ),
+        (
+            "scripts/tool.sh".to_owned(),
+            format!(
+                "  unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC {name}\n"
+            ),
+        ),
+        ("docs/agents/tools.md".to_owned(), name.clone()),
         (
             ".cargo/config.toml".to_owned(),
             format!("[env]\n{name} = \"shipped\"\n"),
@@ -1143,21 +1290,83 @@ fn a_tracked_holder_of_the_measure_tick_variable_outside_its_places_is_a_problem
     add.extend(tracked.iter().map(|(path, _)| path.as_str()));
     git(&add);
     let listed = super::tracked(&scratch.0).expect("the listing reads");
-    assert_eq!(listed.len(), 7, "{listed:?}");
+    assert_eq!(listed.len(), 10, "{listed:?}");
     assert!(!listed.iter().any(|path| path == "untracked.md"));
     let found = super::holders(&scratch.0, &name).expect("the holders read");
     assert!(!found.contains("untracked.md"), "{found:?}");
+    let setting = super::measure_setters(&scratch.0, &found, &name).expect("the clearers read");
+    assert_eq!(
+        setting,
+        ["scripts/rust-lane.sh".to_owned()].into(),
+        "{found:?}"
+    );
     let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
-    let found = super::measure_problems(&found, &[probe.to_owned(), probe.to_owned()]);
+    let found = super::measure_problems(&found, &setting, &[probe.to_owned(), probe.to_owned()]);
+    let outside = "names the measure tick's variable outside the seam, the rig, the baseline's tool, the registry and its clearing";
     assert_eq!(
         shown(&found),
         [
-            ".cargo/config.toml names the measure tick's variable outside the seam, the rig and the registry",
-            ".github/workflows/ci.yml names the measure tick's variable outside the seam, the rig and the registry",
-            "crates/kestrike/target/kept.rs names the measure tick's variable outside the seam, the rig and the registry",
-            "scripts/rust-lane.sh names the measure tick's variable outside the seam, the rig and the registry",
+            format!(".cargo/config.toml {outside}"),
+            format!(".github/workflows/ci.yml {outside}"),
+            format!("crates/kestrike/target/kept.rs {outside}"),
+            "scripts/rust-lane.sh names the measure tick's variable on a line outside the clearing lines the rule holds".to_owned(),
+            format!("scripts/tool.sh {outside}"),
         ]
     );
+}
+
+#[test]
+fn a_clearer_that_names_the_measure_tick_variable_off_its_clearing_lines_sets_it() {
+    let scratch = Scratch::new("selector-measure-setter");
+    let name = ["KESTRIKE_MEASURE_", "INSTALL_RUN"].concat();
+    let path = "scripts/rust-lane.sh";
+    let file = scratch.0.join(path);
+    fs::create_dir_all(file.parent().expect("a parent")).expect("the directory is made");
+    let found: std::collections::BTreeSet<String> = [path.to_owned()].into();
+    let kept = cleared(path, &name);
+    let lines = kept.join("\n");
+    let rows = [
+        (format!("#!/bin/bash\n{lines}\n  exit 2\n}}\n"), false),
+        (format!("{}\n", kept[0]), false),
+        (format!("{lines}\nexport {name}=shipped\n"), true),
+        (format!("export \\\n{lines}\n"), true),
+        (format!("{lines} {name}=shipped\n"), true),
+        (format!("{lines}\n{name}[0]=shipped\n"), true),
+        (
+            format!("{lines}\ncat <<EOF\n# $({name}=shipped cargo test)\nEOF\n"),
+            true,
+        ),
+        (format!("{lines}\nunset {name}\n"), true),
+    ];
+    let mut read = Vec::new();
+    for (text, _) in &rows {
+        fs::write(&file, text).expect("the file is written");
+        let setting = super::measure_setters(&scratch.0, &found, &name).expect("the clearer reads");
+        read.push((text.clone(), setting.contains(path)));
+    }
+    assert_eq!(read, rows);
+    let elsewhere: std::collections::BTreeSet<String> = ["scripts/other.sh".to_owned()].into();
+    assert_eq!(
+        super::measure_setters(&scratch.0, &elsewhere, &name).expect("no clearer reads"),
+        std::collections::BTreeSet::new(),
+        "a path outside the clearers is read by measure_problems alone"
+    );
+    fs::remove_file(&file).expect("the file is removed");
+    assert_eq!(
+        super::measure_setters(&scratch.0, &found, &name).expect("the clearer reads"),
+        found,
+        "a clearer that reads as no regular file is taken as setting the variable"
+    );
+}
+
+fn cleared(path: &str, name: &str) -> Vec<String> {
+    let (_, kept) = super::MEASURE_CLEARING
+        .iter()
+        .find(|(clearer, _)| *clearer == path)
+        .expect("the path is a clearer");
+    kept.iter()
+        .map(|line| line.replace("{tick}", name))
+        .collect()
 }
 
 #[test]
@@ -1183,25 +1392,131 @@ fn a_lost_holder_and_another_registry_row_are_problems() {
     let recipe =
         "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md";
     let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
-    let both: std::collections::BTreeSet<String> = [warm.clone(), recipe.to_owned()].into();
+    let setter = "crates/kestrike-tools/src/tools/baseline_executor/environment.rs";
+    let both: std::collections::BTreeSet<String> =
+        [warm.clone(), recipe.to_owned(), setter.to_owned()].into();
+    let none = std::collections::BTreeSet::new();
     let probes = [probe.to_owned(), probe.to_owned()];
     assert_eq!(
-        shown(&super::measure_problems(&both, &probes)),
+        shown(&super::measure_problems(&both, &none, &probes)),
         Vec::<String>::new()
+    );
+    let mut cleared = both.clone();
+    cleared.extend(
+        [
+            "scripts/rust-lane.sh",
+            "crates/kestrike-tools/tests/launcher.rs",
+            "crates/kestrike-tools/tests/rust_lane_miri.rs",
+            "docs/agents/tools.md",
+        ]
+        .map(str::to_owned),
+    );
+    assert_eq!(
+        shown(&super::measure_problems(&cleared, &none, &probes)),
+        Vec::<String>::new(),
+        "the clearer, its cases, the launcher's cases and the guide may name the variable"
+    );
+    let set: std::collections::BTreeSet<String> = ["scripts/rust-lane.sh".to_owned()].into();
+    assert_eq!(
+        shown(&super::measure_problems(&cleared, &set, &probes)),
+        [
+            "scripts/rust-lane.sh names the measure tick's variable on a line outside the clearing lines the rule holds"
+        ]
+    );
+    let mut launcher = both.clone();
+    launcher.insert("scripts/tool.sh".to_owned());
+    assert_eq!(
+        shown(&super::measure_problems(&launcher, &none, &probes)),
+        [
+            "scripts/tool.sh names the measure tick's variable outside the seam, the rig, the baseline's tool, the registry and its clearing"
+        ],
+        "the launcher names the variable on no line"
     );
     let alone: std::collections::BTreeSet<String> = [warm].into();
     assert_eq!(
-        shown(&super::measure_problems(&alone, &probes)),
-        [format!(
-            "{recipe} no longer names the measure tick's variable"
-        )]
+        shown(&super::measure_problems(&alone, &none, &probes)),
+        [
+            format!("{recipe} no longer names the measure tick's variable"),
+            format!("{setter} no longer names the measure tick's variable"),
+        ]
     );
     let other = [probe.to_owned(), "a::stray".to_owned()];
     assert_eq!(
-        shown(&super::measure_problems(&both, &other)),
+        shown(&super::measure_problems(&both, &none, &other)),
         [format!(
             "the registry rows that name the measure tick's variable are ['{probe}', 'a::stray'], not the probe's two"
         )]
+    );
+}
+
+/// The problems of the three paths that must name the measure tick's variable with `more` beside
+/// them and `less` taken out, under the probe's two registry rows and no setting clearer.
+fn measure_problems_of(more: &[&str], less: &[&str]) -> Vec<String> {
+    let probe = "storage::device::spdk::hardware_tests::cell::measure::built_at_the_shipped_tick";
+    let must = [
+        "crates/kestrike/src/storage/volume/warm.rs",
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md",
+        "crates/kestrike-tools/src/tools/baseline_executor/environment.rs",
+    ];
+    let found: std::collections::BTreeSet<String> = must
+        .iter()
+        .chain(more)
+        .filter(|path| !less.contains(path))
+        .map(|path| (*path).to_owned())
+        .collect();
+    let none = std::collections::BTreeSet::new();
+    shown(&super::measure_problems(
+        &found,
+        &none,
+        &[probe.to_owned(), probe.to_owned()],
+    ))
+}
+
+const OUTSIDE: &str = "names the measure tick's variable outside the seam, the rig, the baseline's tool, the registry and its clearing";
+
+#[test]
+fn a_holder_inside_the_baseline_tool_s_directory_passes() {
+    let tool = "crates/kestrike-tools/src/tools/baseline_executor/";
+    let inside = [
+        format!("{tool}tests.rs"),
+        format!("{tool}kind.rs"),
+        format!("{tool}below/environment.rs"),
+    ];
+    let inside: Vec<&str> = inside.iter().map(String::as_str).collect();
+    assert_eq!(measure_problems_of(&inside, &[]), Vec::<String>::new());
+}
+
+#[test]
+fn a_holder_in_a_sibling_tool_s_directory_is_reported() {
+    let sibling = "crates/kestrike-tools/src/tools/reach_measure/environment.rs";
+    assert_eq!(
+        measure_problems_of(&[sibling], &[]),
+        [format!("{sibling} {OUTSIDE}")]
+    );
+}
+
+#[test]
+fn a_holder_whose_path_only_begins_as_the_baseline_tool_s_directory_is_reported() {
+    let longer = "crates/kestrike-tools/src/tools/baseline_executor_more/environment.rs";
+    let file = "crates/kestrike-tools/src/tools/baseline_executor.rs";
+    assert_eq!(
+        measure_problems_of(&[longer, file], &[]),
+        [format!("{file} {OUTSIDE}"), format!("{longer} {OUTSIDE}")],
+        "a directory whose name only begins with the tool's, and a file named as the directory \
+         with `.rs`"
+    );
+}
+
+#[test]
+fn the_baseline_tool_s_setter_without_the_name_is_reported() {
+    let setter = "crates/kestrike-tools/src/tools/baseline_executor/environment.rs";
+    let tests = "crates/kestrike-tools/src/tools/baseline_executor/tests.rs";
+    assert_eq!(
+        measure_problems_of(&[tests], &[setter]),
+        [format!(
+            "{setter} no longer names the measure tick's variable"
+        )],
+        "another file of the directory that names the variable does not stand in for the setter"
     );
 }
 
@@ -1592,7 +1907,7 @@ fn selected(text: &str) -> Vec<(Option<String>, Form, bool)> {
             let rules = if item.form.is_ok() { "()=>{};" } else { "" };
             assert_eq!(item.rules, rules);
             let leads = !(item.after_module || item.after_test);
-            (item.module, item.form, leads)
+            (item.module.as_deref().map(str::to_owned), item.form, leads)
         })
         .collect()
 }
@@ -1942,20 +2257,37 @@ fn the_root_s_unit_test_in_a_form_outside_the_tree_s_is_the_one_problem() {
     }
 }
 
-fn unmounted(file: &str, link: &str) -> String {
-    const ROOT: &str = "crates/kestrike/src/failover/";
-    format!("the keeper {ROOT}{file} has no mount this check reads: {ROOT}{link}")
+fn unmounted_in(module: &str, file: &str, link: &str) -> String {
+    let root = format!("crates/kestrike/src/{module}/");
+    format!("the keeper {root}{file} has no mount this check reads: {root}{link}")
 }
 
-/// `failover_edit` writes the bytes of `file` back after the rule runs, so one scratch tree serves
-/// every row of a case.
-fn failover_edit(scratch: &Top, failover: &Path, file: &str, text: &str, by: &str) -> Vec<String> {
-    let path = failover.join(file);
-    let source = fs::read(&path).expect("the source reads");
-    replace_in(&path, text, by);
-    let found = rule(scratch, super::failover_unit_cited);
-    fs::write(&path, source).expect("the source is written back");
+fn storage_file(name: &str) -> &'static str {
+    super::STORAGE_LIBRARY
+        .iter()
+        .map(|(file, _)| *file)
+        .find(|file| super::stem(file).rsplit('/').next() == Some(name))
+        .expect("a keeper of the name")
+}
+
+fn unmounted(file: &str, link: &str) -> String {
+    unmounted_in("failover", file, link)
+}
+
+fn edited<T>(path: &Path, change: impl FnOnce(&Path), read: impl FnOnce() -> T) -> T {
+    let source = fs::read(path).expect("the source reads");
+    change(path);
+    let found = read();
+    fs::write(path, source).expect("the source is written back");
     found
+}
+
+fn failover_edit(scratch: &Top, failover: &Path, file: &str, text: &str, by: &str) -> Vec<String> {
+    edited(
+        &failover.join(file),
+        |path| replace_in(path, text, by),
+        || rule(scratch, super::failover_unit_cited),
+    )
 }
 
 const UNREAD: &str = " under attributes outside the forms this check reads";
@@ -2107,26 +2439,42 @@ fn the_check_refuses_a_tree_whose_failover_keeper_lost_its_mod_line() {
             ),
         ),
     ];
-    let keeper_lines = |scratch: &Top| -> (u8, Vec<u8>, Vec<String>) {
+    let lines = |scratch: &Top| -> (u8, Vec<u8>, Vec<String>) {
         let mut err = Vec::new();
         let (code, out) = checked(&scratch.scratch.0, &mut err);
         let lines = String::from_utf8_lossy(&err)
             .lines()
-            .filter(|line| line.contains("the keeper "))
             .map(str::to_owned)
             .collect();
         (code, out, lines)
     };
     let scratch = Top::new();
     let failover = with_module(&scratch, "failover");
-    assert_eq!(keeper_lines(&scratch), (2, Vec::new(), Vec::new()));
+    let before = lines(&scratch);
+    assert!(
+        !before.2.iter().any(|line| line.contains("the keeper ")),
+        "{before:?}"
+    );
     for (parent, line, problem) in rows {
-        let path = failover.join(parent);
-        let source = fs::read(&path).expect("the source reads");
-        replace_in(&path, line, "");
+        let (code, out, after) = edited(
+            &failover.join(parent),
+            |path| replace_in(path, line, ""),
+            || lines(&scratch),
+        );
         let refusal = format!("select-tests: {problem}");
-        assert_eq!(keeper_lines(&scratch), (2, Vec::new(), vec![refusal]));
-        fs::write(&path, source).expect("the source is written back");
+        let added: Vec<&String> = after
+            .iter()
+            .filter(|line| !before.2.contains(line))
+            .collect();
+        let lost: Vec<&String> = before
+            .2
+            .iter()
+            .filter(|line| !after.contains(line))
+            .collect();
+        assert_eq!(
+            (code, out, added, lost),
+            (2, Vec::new(), vec![&refusal], Vec::new())
+        );
     }
 }
 
@@ -2162,8 +2510,8 @@ fn a_failover_keeper_below_a_link_the_check_refuses_is_a_problem() {
         ),
         (
             "reconcile_tests.rs",
-            "use core::num::{NonZeroU16, NonZeroU32};\n".to_owned(),
-            "#![cfg(any())]\nuse core::num::{NonZeroU16, NonZeroU32};\n".to_owned(),
+            "#[path = \"creation_replay_tests.rs\"]\n".to_owned(),
+            "#![cfg(any())]\n#[path = \"creation_replay_tests.rs\"]\n".to_owned(),
             below_reconcile(&|name| {
                 format!("reconcile_tests.rs declares the keeper {name}{UNREAD}")
             }),
@@ -2543,9 +2891,11 @@ fn a_storage_keeper_declared_inline_beside_its_mod_line_is_a_problem() {
     replace_in(&storage.join("mod.rs"), line, &format!("{line}{inline}"));
     assert_eq!(
         rule(&scratch, super::storage_unit_cited),
-        [
-            "crates/kestrike/src/storage/mod.rs declares the keeper credit_model in several mod lines"
-        ]
+        [unmounted_in(
+            "storage",
+            "credit_model.rs",
+            "mod.rs declares the keeper credit_model in several mod lines"
+        )]
     );
 }
 
@@ -2731,7 +3081,12 @@ fn a_mod_line_above_the_root_s_unit_test_under_another_attribute_keeps_no_test_o
 #[test]
 fn a_module_file_with_an_inner_cfg_above_the_root_s_unit_test_keeps_no_test_of_net() {
     let unread = "crates/kestrike/src/net/mod.rs declares the module client above its unit_test! under attributes outside the forms this check reads";
-    let rows = ["#![cfg(any())]\n", "# /* a */ ! [cfg(any())]\n"];
+    let rows = [
+        "#![cfg(any())]\n",
+        "# /* a */ ! [cfg(any())]\n",
+        "#\u{b}![cfg(any())]\n",
+        "#\u{85}\u{200e}![cfg(any())]\n",
+    ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for inner in rows {
         let scratch = Top::new();
@@ -3033,8 +3388,6 @@ fn a_file_no_mod_line_reaches_keeps_no_test_and_is_no_problem() {
     let rows = [
         ("stale_tests.rs", kept.clone()),
         ("put_replay_fixtures/stale_tests.rs", raw),
-        ("put_replay_fixtures/torn.rs", format!("// A line.\r{kept}")),
-        ("put_replay_fixtures/open.rs", format!("/*\n{kept}")),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for (file, source) in rows {
@@ -3174,28 +3527,27 @@ fn a_keeper_in_a_file_whose_name_keeps_r_hash_keeps_no_test() {
 fn a_keeper_below_an_ancestor_the_check_does_not_read_keeps_no_test() {
     let kept = format!("#[cfg(test)]\n{KEEPER}");
     let loom = "crates/kestrike/src/net/mod.rs declares the keeper client for the Loom build alone, and the ordinary build compiles its tests";
-    let path = "crates/kestrike/src/net/mod.rs declares the keeper client under attributes outside the forms this check reads";
     let inner = "crates/kestrike/src/net/client.rs declares the keeper inner under attributes outside the forms this check reads";
     let rows = [
         (
             "#[cfg(all(test, loom))]\nmod client;\n",
             "pub mod route;\n",
-            loom,
+            Some(loom),
         ),
         (
             "#[path = \"client.rs\"]\nmod client;\n",
             "pub mod route;\n",
-            path,
+            None,
         ),
         (
             "mod client;\n",
             "#[cfg(test)]\nmod inner {\n    #![cfg(any())]\n    pub mod route;\n}\n",
-            inner,
+            Some(inner),
         ),
         (
             "mod client;\n",
             "#[cfg(test)]\nmod inner {\n    #![path = \"elsewhere\"]\n    pub mod route;\n}\n",
-            inner,
+            None,
         ),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
@@ -3218,7 +3570,8 @@ fn a_keeper_below_an_ancestor_the_check_does_not_read_keeps_no_test() {
         fs::write(net.join(below).join("route.rs"), &kept).expect("the file is written");
         let loaded = scratch.loaded();
         found.push((client, net_rules(&loaded)));
-        let cited = [vec![problem.to_owned()], client_moved(&loaded)].concat();
+        let problem: Vec<String> = problem.map(str::to_owned).into_iter().collect();
+        let cited = [problem, client_moved(&loaded)].concat();
         expected.push((client, (cited, vec![CLIENT_PLANT.to_owned()])));
     }
     assert_eq!(found, expected);
@@ -3245,11 +3598,7 @@ fn a_keeper_below_a_module_file_with_an_inner_cfg_keeps_no_test() {
 fn a_file_no_mod_line_reaches_below_a_refused_ancestor_is_no_problem() {
     let kept = format!("#[cfg(test)]\n{KEEPER}");
     let loom = "crates/kestrike/src/net/mod.rs declares the keeper client for the Loom build alone, and the ordinary build compiles its tests";
-    let rows = [
-        kept.clone(),
-        format!("/*\n{kept}"),
-        "// A line.\r".to_owned(),
-    ];
+    let rows = [kept, "// A line.\r".to_owned()];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for source in rows {
         let scratch = Top::new();
@@ -3267,6 +3616,48 @@ fn a_file_no_mod_line_reaches_below_a_refused_ancestor_is_no_problem() {
         expected.push((source, (cited, vec![CLIENT_PLANT.to_owned()])));
     }
     assert_eq!(found, expected);
+}
+
+#[test]
+fn a_file_no_mod_line_reaches_that_does_not_read_as_source_is_the_fault_of_each_rule() {
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    let rows = [
+        (
+            "put_replay_fixtures/torn.rs",
+            format!("// A line.\r{kept}"),
+            false,
+        ),
+        ("put_replay_fixtures/open.rs", format!("/*\n{kept}"), false),
+        ("client/stale.rs", format!("/*\n{kept}"), true),
+    ];
+    let mut found = Vec::new();
+    for (file, source, below_a_refused_ancestor) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        if below_a_refused_ancestor {
+            replace_in(
+                &net.join("mod.rs"),
+                "\nmod client;\n",
+                "\n#[cfg(all(test, loom))]\nmod client;\n",
+            );
+        }
+        let path = net.join(file);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
+        fs::write(&path, source).expect("the file is written");
+        let rules: [super::Rule; 2] = [super::net_unit_cited, super::plant_targets];
+        let loaded = scratch.loaded();
+        for read in rules {
+            let fault = read(&loaded)
+                .err()
+                .map(|error| shown(&[super::problem_of(&error)]).join(""));
+            let opens = format!("unexpected {}: ", path.display());
+            let refused = fault
+                .as_deref()
+                .is_some_and(|words| words.starts_with(&opens));
+            found.push((file, refused, fault));
+        }
+    }
+    assert!(found.iter().all(|(_, refused, _)| *refused), "{found:#?}");
 }
 
 #[test]
@@ -3495,6 +3886,10 @@ fn a_net_root_s_unit_test_that_hands_its_tests_elsewhere_or_stands_behind_a_test
         ),
         (
             format!("#[cfg_attr(test, test)]\nfn early() {{}}\n{whole}"),
+            " stands behind a test of its module",
+        ),
+        (
+            format!("emits_a_test!();\n{whole}"),
             " stands behind a test of its module",
         ),
     ];
@@ -4017,6 +4412,34 @@ fn a_name_in_a_comment_of_the_lane_script_or_of_the_keyops_driver_is_no_name_a_l
 }
 
 #[test]
+fn a_script_name_with_a_reserved_module_segment_is_read_whole() {
+    let rows = [
+        (
+            "scripts/rust-lane.sh",
+            "TSAN_EXTRA=storage::r#type::tests::a_case\n",
+            "storage::r#type::tests::a_case",
+        ),
+        (
+            "crates/kestrike-tools/src/quint_check/keyops.rs",
+            "const EXTRA: &str = \"storage::device::r#type::a_case\";\n",
+            "storage::device::r#type::a_case",
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (file, named, test) in rows {
+        let scratch = Top::new();
+        with_storage(&scratch);
+        append_to(&scratch.scratch.0.join(file), named);
+        found.push((file, rule(&scratch, super::storage_unit_cited)));
+        let moved = format!(
+            "the test {test} of storage that a lane runs in the library's target by name builds in storage_unit"
+        );
+        expected.push((file, vec![moved]));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
 fn a_moved_test_the_catalog_adds_to_the_asan_entry_s_library_tests_is_a_problem() {
     let scratch = Top::new();
     let mut loaded = scratch.loaded();
@@ -4106,7 +4529,6 @@ fn a_comment_inside_a_keeper_s_unit_test_is_no_fault_and_another_macro_is_one() 
 
 #[test]
 fn a_keeper_s_module_line_outside_the_form_of_its_build_is_a_problem() {
-    const ROOT: &str = "crates/kestrike/src/storage/mod.rs";
     const LITMUS: &str = "#[cfg(all(test, not(loom), target_os = \"linux\", target_pointer_width = \"64\"))]\nmod litmus_tests;";
     const CREDIT: &str = "#[cfg(all(test, loom))]\nmod credit_model;";
     const GATE: &str =
@@ -4115,7 +4537,12 @@ fn a_keeper_s_module_line_outside_the_form_of_its_build_is_a_problem() {
     const LOOM: &str = " for the Loom build alone, and the ordinary build compiles its tests";
     const ORDINARY: &str = " for the ordinary build, and the Loom build alone compiles its tests";
     let keeper = |parent: &str, name: &str, words: &str| {
-        format!("crates/kestrike/src/storage/{parent} declares the keeper {name}{words}")
+        let link = format!("{parent} declares the keeper {name}{words}");
+        unmounted_in("storage", storage_file(name), &link)
+    };
+    let absent = |name: &str| {
+        let link = format!("mod.rs holds no mod line of the keeper {name}");
+        unmounted_in("storage", storage_file(name), &link)
     };
     let rows = [
         (
@@ -4142,17 +4569,12 @@ fn a_keeper_s_module_line_outside_the_form_of_its_build_is_a_problem() {
             "#[cfg(all(test, loom))]\nmod litmus_tests;".to_owned(),
             keeper("mod.rs", "litmus_tests", LOOM),
         ),
-        (
-            "mod.rs",
-            LITMUS,
-            String::new(),
-            format!("{ROOT} holds no mod line of the keeper litmus_tests"),
-        ),
+        ("mod.rs", LITMUS, String::new(), absent("litmus_tests")),
         (
             "mod.rs",
             LITMUS,
             LITMUS.replace("mod litmus_tests;", "mod litmus_tests {}"),
-            format!("{ROOT} holds no mod line of the keeper litmus_tests"),
+            absent("litmus_tests"),
         ),
         (
             "mod.rs",
@@ -4376,4 +4798,1613 @@ fn a_catalog_record_of_the_wrong_shape_is_refused_where_no_target_names_a_catalo
     });
     let refused = "malformed catalog record 0 with id 'lacking': needs the fields ['id', 'property', 'transition', 'invariant', 'job', 'tests', 'controls', 'reference']";
     assert_eq!(shown(&problems(&scratch.scratch.0)), [refused]);
+}
+
+/// A macro call that stands as an item above a `unit_test!` can expand to a test, which takes the
+/// `unit_test!` in scope above the definition. A macro's definition and a call inside an
+/// expression emit no item there.
+#[test]
+fn a_macro_call_above_a_unit_test_is_a_test_ahead_of_it() {
+    const ITEM: &str = "macro_rules! unit_test { () => {}; }";
+    let rows = [
+        ("unit_test! {\n    #[test]\n    fn early() {}\n}\n", false),
+        ("emits_a_test!();\n", false),
+        ("crate::emits_a_test! { early }\n", false),
+        ("::kestrike::emits_a_test![early];\n", false),
+        ("fn helper() {}\nemits_a_test!();\n", false),
+        ("#[cfg(test)]\nemits_a_test!();\n", false),
+        ("/// A line.\nemits_a_test!();\n", false),
+        ("macro_rules! emits_a_test { () => {}; }\n", true),
+        ("const EARLY: &str = concat!(\"a\", \"b\");\n", true),
+        ("static EARLY: usize = 1 + size!(u8);\n", true),
+        ("fn helper() {\n    emits_a_test!();\n}\n", true),
+        ("const _: u8 = { 1u16 } as ::a::ty!();\n", true),
+        ("r#as::emits_a_test!();\n", false),
+        ("self::emits_a_test!();\n", false),
+        ("fn helper() {}\n::a::emits_a_test!();\n", false),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (above, leads) in rows {
+        found.push((above, selected(&format!("{above}{ITEM}"))));
+        expected.push((above, vec![(None, Ok(super::Build::Ordinary), leads)]));
+        let inside = format!("#[cfg(test)]\nmod tests {{\n{above}{ITEM}\n}}");
+        found.push((above, selected(&inside)));
+        let module = Some("tests".to_owned());
+        expected.push((above, vec![(module, Ok(super::Build::Ordinary), leads)]));
+    }
+    assert_eq!(found, expected);
+}
+
+/// A keeper of `net/client.rs` behind a call of the root's `unit_test!` keeps no test: the call's
+/// test builds in `net_unit`.
+#[test]
+fn a_keeper_of_net_client_behind_a_macro_call_is_a_problem_and_keeps_no_test() {
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    let behind = format!(
+        "the unit_test! of crates/kestrike/src/net/client.rs{}",
+        super::BEHIND
+    );
+    let rows = [
+        "unit_test! {\n    #[test]\n    fn early() {}\n}\n",
+        "emits_a_test!();\n",
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for call in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        replace_in(&net.join("client.rs"), &kept, &format!("{call}{kept}"));
+        let loaded = scratch.loaded();
+        found.push((call, net_rules(&loaded)));
+        let cited = [vec![behind.clone()], client_moved(&loaded)].concat();
+        expected.push((call, (cited, vec![CLIENT_PLANT.to_owned()])));
+    }
+    assert_eq!(found, expected);
+}
+
+/// An inner `macro_use` carries a scope's `unit_test!` into the scope around it, where the
+/// modules declared behind it would hand their tests to it.
+#[test]
+fn a_unit_test_under_an_inner_macro_use_is_refused_by_its_form() {
+    use super::OTHER_ATTRIBUTE;
+    const ITEM: &str = "macro_rules! unit_test { () => {}; }";
+    let rows = [
+        (format!("#![macro_use]\n{ITEM}"), None),
+        (format!("#![r#macro_use]\n{ITEM}"), None),
+        (format!("# /* a */ ! [macro_use]\n{ITEM}"), None),
+        (
+            format!("#[cfg(test)]\nmod tests {{\n    #![macro_use]\n    {ITEM}\n}}"),
+            Some("tests".to_owned()),
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (text, module) in rows {
+        found.push((text.clone(), selected(&text)));
+        expected.push((text, vec![(module, Err(OTHER_ATTRIBUTE), true)]));
+    }
+    assert_eq!(found, expected);
+}
+
+/// An inner `macro_use` at the top of `net/client.rs` refuses its keeper, and one at the top of
+/// `net/mod.rs` refuses the root's `unit_test!`, which is then the one problem of each rule.
+#[test]
+fn an_inner_macro_use_on_a_keeper_file_or_on_the_root_of_net_is_a_problem() {
+    let words = super::OTHER_ATTRIBUTE;
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let client = net.join("client.rs");
+    let source = fs::read_to_string(&client).expect("the source reads");
+    fs::write(&client, format!("#![macro_use]\n{source}")).expect("the file is written");
+    let loaded = scratch.loaded();
+    let keeper = format!("the unit_test! of crates/kestrike/src/net/client.rs{words}");
+    let cited = [vec![keeper], client_moved(&loaded)].concat();
+    assert_eq!(net_rules(&loaded), (cited, vec![CLIENT_PLANT.to_owned()]));
+
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let root = net.join("mod.rs");
+    let source = fs::read_to_string(&root).expect("the source reads");
+    fs::write(&root, format!("#![macro_use]\n{source}")).expect("the file is written");
+    let problem = format!("the unit_test! of crates/kestrike/src/net/mod.rs{words}");
+    assert_eq!(
+        net_rules(&scratch.loaded()),
+        (vec![problem.clone()], vec![problem])
+    );
+}
+
+/// A macro call below the root's `unit_test!` can declare again a module that a line above it
+/// keeps in the library's target, where the both-sides refusal reads no line.
+#[test]
+fn a_macro_call_below_the_root_s_unit_test_of_net_is_a_problem() {
+    let rows = [
+        ("emit! {\n    #[cfg(any())]\n    mod client;\n}\n", "emit"),
+        ("crate::emit!(client);\n", "emit"),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (call, name) in rows {
+        let scratch = Top::new();
+        above_the_root(&scratch, "mod client;\n", true);
+        let root = scratch.scratch.0.join("crates/kestrike/src/net/mod.rs");
+        let source = fs::read_to_string(&root).expect("the source reads");
+        fs::write(&root, format!("{source}{call}")).expect("the file is written");
+        found.push((call, net_rules(&scratch.loaded())));
+        let problem = format!(
+            "crates/kestrike/src/net/mod.rs calls the macro {name} below its unit_test!, which can declare a module this check does not read"
+        );
+        expected.push((call, (vec![problem], Vec::new())));
+    }
+    assert_eq!(found, expected);
+    let scratch = Top::new();
+    above_the_root(&scratch, "mod client;\n", true);
+    let root = scratch.scratch.0.join("crates/kestrike/src/net/mod.rs");
+    let source = fs::read_to_string(&root).expect("the source reads");
+    let cast = "const _: u8 = { 1u16 } as ::a::ty!();\n";
+    fs::write(&root, format!("{source}{cast}")).expect("the file is written");
+    assert_eq!(net_rules(&scratch.loaded()), (Vec::new(), Vec::new()));
+}
+
+/// The compiler compares module names in Normalization Form C, so `cafe\u{301}` above the root's
+/// `unit_test!` and `caf\u{e9}` below it are one module. The check compares text, and stops at a
+/// module name outside ASCII in the root and in a file on a keeper's chain.
+#[test]
+fn a_module_name_outside_ascii_is_the_fault_of_each_rule() {
+    let root = format!("#[cfg(test)]\n{UNIT_TEST}");
+    let above = format!("#[cfg(test)]\nmod cafe\u{301};\n{root}");
+    let rows = [
+        ("mod.rs", root.clone(), above, "cafe\u{301}"),
+        (
+            "mod.rs",
+            "\nmod client;\n".to_owned(),
+            "\nmod client;\n#[cfg(any())]\nmod caf\u{e9};\n".to_owned(),
+            "caf\u{e9}",
+        ),
+        (
+            "mod.rs",
+            "\nmod client;\n".to_owned(),
+            "\nmod client;\nmod inner {\n    mod \u{212a}ind;\n}\n".to_owned(),
+            "\u{212a}ind",
+        ),
+        (
+            "client.rs",
+            "pub mod route;\n".to_owned(),
+            "pub mod route;\nmod caf\u{e9} {}\n".to_owned(),
+            "caf\u{e9}",
+        ),
+    ];
+    let mut found = Vec::new();
+    for (file, from, to, name) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        let path = net.join(file);
+        replace_in(&path, &from, &to);
+        fs::create_dir(net.join("client")).expect("the directory is made");
+        fs::write(net.join("client/kept.rs"), KEEPER).expect("the file is written");
+        let source = fs::read_to_string(&path).expect("the source reads");
+        let (head, _) = source
+            .split_once(&format!("mod {name}"))
+            .expect("the source holds the item");
+        let expected = format!(
+            "unexpected {}: line {}: the module name {name} holds a character outside ASCII, and this check compares no normalized names",
+            path.display(),
+            1 + head.matches('\n').count()
+        );
+        let rules: [super::Rule; 2] = [super::net_unit_cited, super::plant_targets];
+        let loaded = scratch.loaded();
+        for read in rules {
+            let fault = read(&loaded)
+                .err()
+                .map(|error| shown(&[super::problem_of(&error)]).join(""));
+            found.push((file, name, fault == Some(expected.clone()), fault));
+        }
+    }
+    assert!(found.iter().all(|(_, _, same, _)| *same), "{found:#?}");
+}
+
+/// An inline module that declares `mod r#mod;` loads that module from its directory's `mod.rs`,
+/// and the modules that file declares from the directory `mod` beside it. A keeper in the
+/// `mod.rs` keeps no test and is a problem; a file beside it that no `mod` item mounts is no
+/// problem; and a keeper the `mod.rs` declares keeps its own module's tests.
+#[test]
+fn a_keeper_in_the_mod_rs_of_an_inline_module_that_declares_mod_r_mod_is_a_problem() {
+    const KEPT: &str = "net::client::inner::r#mod::kept::";
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    let rows = [
+        ("client/inner/mod.rs", Some("inner"), false),
+        ("client/inner/kept.rs", None, false),
+        ("client/inner/mod/kept.rs", None, true),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (file, refused, keeps) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        replace_in(&net.join("client.rs"), &kept, "");
+        replace_in(
+            &net.join("client.rs"),
+            "pub mod route;\n",
+            "pub mod route;\n#[cfg(test)]\nmod inner {\n    mod r#mod;\n}\n",
+        );
+        fs::create_dir_all(net.join("client/inner/mod")).expect("the directory is made");
+        fs::write(net.join("client/inner/mod.rs"), "mod kept;\n").expect("the file is written");
+        let source = format!("{kept}#[test]\nfn a_case() {{}}\n");
+        fs::write(net.join(file), source).expect("the file is written");
+        let case = format!("{KEPT}a_case");
+        cite(&scratch, &case);
+        add_plant(&scratch, "c-raw", &case);
+        let loaded = scratch.loaded();
+        found.push((file, net_rules(&loaded)));
+        let problem = refused.map(|name| {
+            format!(
+                "crates/kestrike/src/net/client.rs declares the keeper {name} as the file of a mod r#mod that an inline module declares, a mount this check does not read"
+            )
+        });
+        let under: &[&str] = if keeps { &[KEPT] } else { &[] };
+        let moved = moved(&loaded, &["net::client::"], under);
+        let cited = [
+            problem.into_iter().collect(),
+            vec![LEFT_OUT.to_owned()],
+            moved,
+        ]
+        .concat();
+        let plants = if keeps {
+            vec![CLIENT_PLANT.to_owned()]
+        } else {
+            vec![CLIENT_PLANT.to_owned(), plant_problem("c-raw", &case)]
+        };
+        expected.push((file, (cited, plants)));
+    }
+    assert_eq!(found, expected);
+}
+
+/// A keeper's inline module is no `mod` item of a file on a chain, so its name is read where the
+/// keeper's file is: a leaf keeper of `net` in a module named outside ASCII is the rule's fault.
+#[test]
+fn a_keeper_s_inline_module_named_outside_ascii_is_the_fault_of_each_rule() {
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let path = net.join("client.rs");
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    let inside = format!("#[cfg(test)]\nmod cafe\u{301} {{\n{KEEPER}}}\n");
+    replace_in(&path, &kept, &inside);
+    let source = fs::read_to_string(&path).expect("the source reads");
+    let (head, _) = source
+        .split_once("mod cafe\u{301}")
+        .expect("the source holds the item");
+    let expected = format!(
+        "unexpected {}: line {}: the module name cafe\u{301} holds a character outside ASCII, and this check compares no normalized names",
+        path.display(),
+        1 + head.matches('\n').count()
+    );
+    let rules: [super::Rule; 2] = [super::net_unit_cited, super::plant_targets];
+    let loaded = scratch.loaded();
+    for read in rules {
+        let fault = read(&loaded)
+            .err()
+            .map(|error| shown(&[super::problem_of(&error)]).join(""));
+        assert_eq!(fault.as_deref(), Some(expected.as_str()));
+    }
+}
+
+const NO_KEEPER_TEST: &str =
+    ", which is no test of a module that keeps its tests in the library's target";
+
+fn barrier_caller(scratch: &Top, caller: &str) -> Vec<String> {
+    scratch.edit("verification/barriers/expected.json", |barriers| {
+        push_name(barriers, &["callers"], caller);
+    });
+    rule(scratch, super::storage_unit_cited)
+}
+
+/// A barrier caller is a test where its one `fn` stands under no `cfg` and under an attribute
+/// that is a path alone and names the crate's `test` attribute or the built-in one, also with
+/// `r#` on a segment. An attribute with arguments or a value is a form the reader leaves unread,
+/// and a path of another crate or tool that ends in `test` is no test attribute.
+#[test]
+fn a_barrier_caller_s_test_attribute_is_read_from_its_tokens() {
+    const KEEPER: &str = "storage::barrier_tests::";
+    let rows = [
+        ("#[r#test]", true),
+        ("# [ r#test ]", true),
+        ("#[::core::prelude::v1::r#test]", true),
+        ("#[r#core::prelude::v1::test]", true),
+        ("#[test()]", false),
+        ("#[test = \"a value\"]", false),
+        ("#[tokio::test(flavor = \"current_thread\")]", false),
+        ("#[cfg_attr(test, test)]", false),
+        ("#[attest]", false),
+        ("#[rustfmt::r#test]", false),
+        ("#[rustfmt::test]", false),
+        ("#[doc = a::test]", false),
+        ("#[te st]", false),
+        ("#[cfg(any())]\n#[test]", false),
+        ("#[cfg(any())]\n#[r#test]", false),
+        ("#[cfg_attr(test, cfg(any()))]\n#[test]", false),
+        (
+            "#[cfg(any())]\n#[test]\nfn a_case() {}\n#[allow(dead_code)]",
+            false,
+        ),
+        ("#[test]\n#[ignore = \"a reason\"]", true),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (attribute, test) in rows {
+        let scratch = Top::new();
+        own_copy(&scratch, "verification/barriers");
+        let storage = with_storage(&scratch);
+        let path = storage.join("barrier_tests.rs");
+        let source = fs::read_to_string(&path).expect("the keeper reads");
+        fs::write(&path, format!("{source}{attribute}\nfn a_case() {{}}\n"))
+            .expect("the keeper is written");
+        let caller = format!("{KEEPER}a_case");
+        found.push((attribute, barrier_caller(&scratch, &caller)));
+        let problem = format!(
+            "verification/barriers/expected.json names the caller '{caller}'{NO_KEEPER_TEST}"
+        );
+        expected.push((attribute, if test { Vec::new() } else { vec![problem] }));
+    }
+    assert_eq!(found, expected);
+}
+
+/// Where a keeper's file holds two `mod` items of the name its prefix ends in, their attributes
+/// decide which one builds. The check evaluates none, so a caller in either is no test: a
+/// disabled `mod r#tests` ahead of the live `mod tests` is not read in its place.
+#[test]
+fn a_barrier_caller_in_a_keeper_module_declared_twice_is_no_test() {
+    let rows = [
+        (
+            "#[cfg(any())]\nmod r#tests {\n    #[test]\n    fn a_case_of_the_twin() {}\n}\n",
+            "storage::gate::tests::a_case_of_the_twin",
+        ),
+        (
+            "#[cfg(any())]\nmod tests;\n",
+            "storage::gate::tests::gate_is_exclusive_and_reopens_on_release",
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (twin, caller) in rows {
+        let scratch = Top::new();
+        own_copy(&scratch, "verification/barriers");
+        let storage = with_storage(&scratch);
+        let live = "#[cfg(test)]\nmod tests {";
+        replace_in(&storage.join("gate.rs"), live, &format!("{twin}{live}"));
+        found.push((twin, barrier_caller(&scratch, caller)));
+        let problem = format!(
+            "verification/barriers/expected.json names the caller '{caller}'{NO_KEEPER_TEST}"
+        );
+        expected.push((twin, vec![problem]));
+    }
+    assert_eq!(found, expected);
+}
+
+/// An inner `cfg` at the top of the file that declares a storage keeper decides whether the
+/// keeper's module builds, so each keeper that file declares is a problem.
+#[test]
+fn a_storage_keeper_declared_by_a_file_with_an_inner_cfg_is_a_problem() {
+    let rows = ["#![cfg(any())]\n", "#\u{b}![cfg_attr(test, cfg(any()))]\n"];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for inner in rows {
+        let scratch = Top::new();
+        let storage = with_storage(&scratch);
+        let parent = storage.join("portable/mod.rs");
+        let source = fs::read_to_string(&parent).expect("the source reads");
+        fs::write(&parent, format!("{inner}{source}")).expect("the file is written");
+        found.push((inner, rule(&scratch, super::storage_unit_cited)));
+        let problems: Vec<String> = ["segment_v2_barrier_tests", "segment_v2_tests"]
+            .iter()
+            .map(|name| {
+                let link = format!(
+                    "portable/mod.rs declares the keeper {name}{}",
+                    super::UNREAD_LINE
+                );
+                unmounted_in("storage", storage_file(name), &link)
+            })
+            .collect();
+        expected.push((inner, problems));
+    }
+    assert_eq!(found, expected);
+}
+
+fn stale_keeper(
+    scratch: &Top,
+    net: &Path,
+    keeper: &str,
+    plant: &str,
+) -> (Vec<String>, Vec<String>) {
+    let path = net.join(keeper);
+    fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
+    let source = format!("#[cfg(test)]\n{KEEPER}#[test]\nfn a_case() {{}}\n");
+    fs::write(&path, source).expect("the file is written");
+    let module = keeper.trim_end_matches(".rs").replace('/', "::");
+    if module.starts_with("client::") {
+        return (Vec::new(), Vec::new());
+    }
+    let test = format!("net::{module}::a_case");
+    cite(scratch, &test);
+    add_plant(scratch, plant, &test);
+    let missing = format!(
+        "the cited test {test} of net_unit is missing from net_unit's tests in scripts/test-inventory.json"
+    );
+    (vec![missing], vec![plant_problem(plant, &test)])
+}
+
+fn append_to(path: &Path, text: &str) {
+    let source = fs::read_to_string(path).expect("the source reads");
+    fs::write(path, format!("{source}{text}")).expect("the source is written");
+}
+
+#[test]
+fn a_keeper_another_mount_than_its_chain_loads_is_a_problem_and_keeps_no_test() {
+    let renamed = " under another name through #[path]";
+    let below = " below a #[path] attribute, a mount this check does not read";
+    let rows = [
+        (
+            "client.rs",
+            "#[cfg(test)]\nmod inner {\n    #[path = \"../../kept_probe.rs\"]\n    mod probe;\n}\n",
+            None,
+            "kept_probe.rs",
+            "client.rs",
+            renamed,
+        ),
+        (
+            "client.rs",
+            "#[cfg(test)]\n#[path = \"moved\"]\nmod inner {\n    mod kept;\n}\n",
+            None,
+            "moved/kept.rs",
+            "client.rs",
+            below,
+        ),
+        (
+            "client.rs",
+            "#[cfg(test)]\nmod inner {\n    #![path = \"moved\"]\n    mod kept;\n}\n",
+            None,
+            "moved/kept.rs",
+            "client.rs",
+            below,
+        ),
+        (
+            "owner_tenure_tests.rs",
+            "mod tenure_unit;\n",
+            None,
+            "tenure_unit.rs",
+            "owner_tenure_tests.rs",
+            below,
+        ),
+        (
+            "client.rs",
+            "#[cfg(test)]\nmod inner {\n    mod r#mod;\n}\n",
+            Some((
+                "client/inner/mod.rs",
+                "#[path = \"kept_probe.rs\"]\nmod probe;\n",
+            )),
+            "client/inner/kept_probe.rs",
+            "client/inner/mod.rs",
+            renamed,
+        ),
+        (
+            "client.rs",
+            "#[cfg_attr(loom, path = \"elsewhere.rs\")]\nmod holder;\n",
+            Some(("client/holder.rs", "mod kept;\n")),
+            "client/holder/kept.rs",
+            "client/holder.rs",
+            below,
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (edited, text, written, keeper, parent, words) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        append_to(&net.join(edited), text);
+        let (missing, plant) = stale_keeper(&scratch, &net, keeper, "c-walk");
+        if let Some((file, source)) = written {
+            fs::write(net.join(file), source).expect("the file is written");
+        }
+        found.push((text, net_rules(&scratch.loaded())));
+        let name = keeper
+            .trim_end_matches(".rs")
+            .rsplit('/')
+            .next()
+            .expect("a name");
+        let problem = format!("crates/kestrike/src/net/{parent} declares the keeper {name}{words}");
+        expected.push((text, ([vec![problem], missing].concat(), plant)));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_keeper_below_a_module_a_path_moves_or_a_file_that_does_not_exist_is_unreached() {
+    let rows = [
+        ("fetch.rs", "", "fetch/close_tests/stale.rs"),
+        ("mod.rs", "#[cfg(test)]\nmod gone;\n", "gone/stale.rs"),
+        (
+            "client.rs",
+            "#[cfg(test)]\n#[path = \"moved\"]\nmod inner {\n    mod kept;\n}\n",
+            "client/inner/kept.rs",
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (edited, text, keeper) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        append_to(&net.join(edited), text);
+        let (missing, plant) = stale_keeper(&scratch, &net, keeper, "c-stale");
+        found.push((keeper, net_rules(&scratch.loaded())));
+        expected.push((keeper, (missing, plant)));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn an_item_macro_call_outside_the_list_beside_or_above_an_unreached_keeper_is_a_problem() {
+    let inner = "#[cfg(test)]\nmod inner {\n    mounts! {}\n}\n";
+    let quiet = "labels! { A => \"a\", }\nmacro_rules! mounts { () => { mod stale; }; }\n";
+    let holder = "#[cfg(test)]\nmod holder;\n";
+    let calling = Some(("client/holder.rs", "mounts! {}\n"));
+    let rows = [
+        (
+            "client.rs",
+            "mounts! {}\n",
+            None,
+            "client/stale.rs",
+            Some("mounts"),
+        ),
+        (
+            "client.rs",
+            "crate::mounts!();\n",
+            None,
+            "client/deep/stale.rs",
+            Some("mounts"),
+        ),
+        (
+            "client.rs",
+            "labels! { mod stale; }\n",
+            None,
+            "client/stale.rs",
+            Some("labels"),
+        ),
+        (
+            "client.rs",
+            inner,
+            None,
+            "client/inner/stale.rs",
+            Some("mounts"),
+        ),
+        ("client.rs", inner, None, "client/stale.rs", None),
+        ("client.rs", quiet, None, "client/stale.rs", None),
+        (
+            "fetch.rs",
+            "mounts! {}\n",
+            None,
+            "client/stale.rs",
+            Some("mounts"),
+        ),
+        (
+            "client.rs",
+            "mounts! {}\n",
+            None,
+            "stale_tests.rs",
+            Some("mounts"),
+        ),
+        (
+            "client.rs",
+            holder,
+            calling,
+            "client/stale.rs",
+            Some("mounts"),
+        ),
+        ("client.rs", holder, calling, "stale_tests.rs", None),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (edited, text, written, keeper, called) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        append_to(&net.join(edited), text);
+        if let Some((file, source)) = written {
+            fs::create_dir_all(net.join(file).parent().expect("a parent"))
+                .expect("the directory is made");
+            fs::write(net.join(file), source).expect("the file is written");
+        }
+        let (missing, plant) = stale_keeper(&scratch, &net, keeper, "c-stale");
+        found.push(((text, written, keeper), net_rules(&scratch.loaded())));
+        let caller = written.map_or(edited, |(file, _)| file);
+        let name = keeper
+            .trim_end_matches(".rs")
+            .rsplit('/')
+            .next()
+            .expect("a name");
+        let problem = called.map(|called| {
+            format!(
+                "crates/kestrike/src/net/{caller} calls the macro {called} beside or above the keeper {name}, whose expansion can declare a module this check does not read"
+            )
+        });
+        let cited = problem.into_iter().chain(missing).collect::<Vec<_>>();
+        expected.push(((text, written, keeper), (cited, plant)));
+    }
+    assert_eq!(found, expected);
+}
+
+fn defines(path: &Path, name: &str) -> bool {
+    let text = super::read(path).expect("the source reads");
+    let tokens = super::tokens_of(path, &text).expect("the source tokenizes");
+    let all = tokens.entries();
+    (0..all.len()).any(|at| {
+        super::unraw(super::word(&text, &all[at])) == "macro_rules"
+            && super::definition(all, at, &text)
+                .is_some_and(|(named, _)| super::unraw(super::word(&text, &all[named])) == name)
+    })
+}
+
+#[test]
+fn each_listed_item_macro_of_the_cache_crate_is_defined_with_no_mod_token() {
+    let source = top().join(super::SOURCE);
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (name, cited) in super::ITEM_MACROS {
+        let alone = super::cited_alone(&source, name).expect("the sources read");
+        let defining: Vec<&str> = cited
+            .iter()
+            .copied()
+            .filter(|file| defines(&top().join(file), name))
+            .collect();
+        found.push((name, alone, defining));
+        expected.push((name, true, cited.to_vec()));
+    }
+    assert_eq!(found, expected);
+}
+
+fn put(source: &Path, file: &str, text: &[u8]) {
+    let path = source.join(file);
+    fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
+    fs::write(path, text).expect("the file is written");
+}
+
+#[test]
+fn a_listed_item_macro_keeps_its_exemption_by_the_tokens_of_each_source_file() {
+    const CITED: &str = "net/frame_seed_tests.rs";
+    const QUIET: &[u8] = b"macro_rules! labels { () => {}; }\n";
+    const FACTORY: &[u8] =
+        b"macro_rules! make { ($n:ident) => { macro_rules! $n { () => {}; } }; }\n";
+    const PLAIN: (&str, &[u8]) = ("sim/plain.rs", b"fn a() {}\n");
+    const ROUNDS: (&str, &[u8]) = (
+        "sim/rounds.rs",
+        b"macro_rules! block { () => { macro_rules! step { () => {}; } }; }\n",
+    );
+    const OUTER: (&str, &[u8]) = (
+        CITED,
+        b"macro_rules! outer { ($($body:tt)*) => { macro_rules! labels { () => { $($body)* }; } }; }\nouter!(mod stale;);\n",
+    );
+    type Row = (
+        &'static str,
+        &'static [(&'static str, &'static [u8])],
+        Option<&'static str>,
+        bool,
+    );
+    let rows: [Row; 25] = [
+        (
+            "a definition with no mod in a cited file",
+            &[(CITED, QUIET)],
+            None,
+            true,
+        ),
+        (
+            "a definition with a mod in a cited file",
+            &[(CITED, b"macro_rules! labels { () => { mod stale; }; }\n")],
+            None,
+            false,
+        ),
+        (
+            "a definition in a file named .rs",
+            &[("sim/.rs", QUIET)],
+            None,
+            false,
+        ),
+        (
+            "a factory with a metavariable for the name",
+            &[("sim/make.rs", FACTORY)],
+            None,
+            false,
+        ),
+        (
+            "the same factory in a cited file",
+            &[(CITED, FACTORY)],
+            None,
+            false,
+        ),
+        (
+            "a factory with a repetition for the name",
+            &[(
+                "sim/make.rs",
+                b"macro_rules! make { ($($n:ident)?) => { macro_rules! $($n)? { () => { mod stale; }; } }; }\nmake!(labels);\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a head that a macro completes with a body",
+            &[(
+                "sim/finish.rs",
+                b"macro_rules! finish { ($($head:tt)*) => { $($head)* { () => { mod stale; }; } }; }\nfinish!(macro_rules! labels);\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a head whose body is a metavariable",
+            &[(
+                "sim/shell.rs",
+                b"macro_rules! shell { ($body:tt) => { macro_rules! labels $body }; }\nshell!({ () => { mod stale; }; });\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a definition inside another macro's body in a cited file",
+            &[OUTER],
+            None,
+            false,
+        ),
+        (
+            "a definition of another name inside a macro's body",
+            &[ROUNDS],
+            None,
+            true,
+        ),
+        (
+            "a rename to a metavariable",
+            &[(
+                "sim/alias.rs",
+                b"macro_rules! alias { ($n:ident) => { use $crate::mounts as $n; }; }\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a rename to a repetition",
+            &[(
+                "sim/alias.rs",
+                b"macro_rules! alias { ($($n:ident)?) => { use $crate::mounts as $($n)?; }; }\nalias!(labels);\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "an as at the end of its scope",
+            &[("sim/tail.rs", b"tail!(crate::mounts as);\n")],
+            None,
+            false,
+        ),
+        (
+            "casts to a pointer, a reference, a rooted path, an array, a qualified path and never",
+            &[(
+                "sim/casts.rs",
+                b"fn f(a: u8) {\n    let _ = &a as *const u8;\n    let _ = &a as &dyn core::fmt::Debug;\n    let _ = a as ::core::primitive::u8;\n    let _ = [a] as [u8; 1];\n    let _ = a as <u8 as Clone>::Owned;\n    let _ = a as !;\n}\n",
+            )],
+            None,
+            true,
+        ),
+        (
+            "the metavariable forms inside a string",
+            &[(
+                "sim/narrated.rs",
+                b"const RULE: &str = \"macro_rules! $n { () => {}; } use a as $n;\";\n",
+            )],
+            None,
+            true,
+        ),
+        (
+            "the three words as the last tokens of a file",
+            &[("sim/ends.rs", b"ends! { macro_rules! labels }")],
+            None,
+            false,
+        ),
+        (
+            "the three words ahead of a group of the scope around them",
+            &[(
+                "sim/indexed.rs",
+                b"const A: u8 = ends!(macro_rules! labels)[0];\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "the name under a metavariable's matcher",
+            &[(
+                "sim/matched.rs",
+                b"macro_rules! takes { ($labels:ident) => {}; }\n",
+            )],
+            None,
+            true,
+        ),
+        (
+            "a lone carriage return in a file without the name",
+            &[("sim/returned.rs", b"// A line.\rfn a() {}\n")],
+            None,
+            false,
+        ),
+        (
+            "a text that does not tokenize in a file without the name",
+            &[("sim/open.rs", b"fn a( {\n")],
+            None,
+            false,
+        ),
+        (
+            "a definition with CRLF line ends in a cited file",
+            &[(CITED, b"macro_rules! labels {\r\n    () => {};\r\n}\r\n")],
+            None,
+            true,
+        ),
+        (
+            "a directory whose name ends in .rs",
+            &[("sim/held.rs/plain.rs", b"fn a() {}\n")],
+            None,
+            true,
+        ),
+        (
+            "a definition below a directory whose name ends in .rs",
+            &[("sim/held.rs/inner.rs", QUIET)],
+            None,
+            false,
+        ),
+        (
+            "a link at a name that ends in .rs",
+            &[PLAIN],
+            Some("sim/linked.rs"),
+            false,
+        ),
+        (
+            "a link at a name that does not end in .rs",
+            &[PLAIN],
+            Some("sim/linked"),
+            true,
+        ),
+    ];
+    let others: [(Row, &str); 4] = [
+        (
+            (
+                "a definition of another name inside a macro's body",
+                &[ROUNDS],
+                None,
+                true,
+            ),
+            "thread_local",
+        ),
+        (
+            (
+                "a definition of another name inside a macro's body",
+                &[ROUNDS],
+                None,
+                true,
+            ),
+            "generated_corpus",
+        ),
+        (
+            (
+                "a definition of another name inside a macro's body",
+                &[ROUNDS],
+                None,
+                true,
+            ),
+            "drawn_group_shards",
+        ),
+        (
+            (
+                "a definition of labels inside another macro's body in a cited file",
+                &[OUTER],
+                None,
+                true,
+            ),
+            "drawn_group_shards",
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for ((form, files, link, alone), name) in
+        rows.map(|row| (row, "labels")).into_iter().chain(others)
+    {
+        let scratch = Scratch::new("selector-check");
+        for (file, text) in files {
+            put(&scratch.0, file, text);
+        }
+        if let Some(link) = link {
+            symlink("plain.rs", scratch.0.join(link)).expect("the link is made");
+        }
+        let read = super::cited_alone(&scratch.0, name).expect("the sources read");
+        found.push((form, name, read));
+        expected.push((form, name, alone));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_source_file_longer_than_the_bound_ends_a_listed_item_macro_s_exemption() {
+    let scratch = Scratch::new("selector-check");
+    let read = |bytes: usize| {
+        put(&scratch.0, "sim/long.rs", " ".repeat(bytes).as_bytes());
+        super::cited_alone(&scratch.0, "labels").expect("the sources read")
+    };
+    assert_eq!((read(8_388_608), read(8_388_609)), (true, false));
+}
+
+#[test]
+fn a_source_entry_that_does_not_read_is_the_fault_of_a_listed_item_macro_s_reading() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("selector-check");
+    let unread = scratch.0.join("unread");
+    let closed = scratch.0.join("closed");
+    let absent = scratch.0.join("absent");
+    put(&unread, "sim/latin.rs", b"fn caf\xe9() {}\n");
+    put(&closed, "sim/plain.rs", b"fn a() {}\n");
+    let read = |source: &Path| {
+        super::cited_alone(source, "labels")
+            .map_err(|error| shown(&[super::problem_of(&error)]).join(""))
+    };
+    let sim = closed.join("sim");
+    fs::set_permissions(&sim, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+    let lists = fs::read_dir(&sim).is_ok();
+    let found = [
+        (unread.join("sim/latin.rs"), read(&unread)),
+        (absent.clone(), read(&absent)),
+        (sim.clone(), read(&closed)),
+    ];
+    fs::set_permissions(&sim, fs::Permissions::from_mode(0o700)).expect("the mode is set");
+    for (path, read) in found {
+        if path == sim && lists {
+            assert_eq!(read, Ok(true), "{}", path.display());
+            continue;
+        }
+        let opens = format!("unexpected {}: ", path.display());
+        assert!(
+            read.as_ref().is_err_and(|words| words.starts_with(&opens)),
+            "{read:?}"
+        );
+    }
+}
+
+#[test]
+fn a_barrier_caller_of_a_keeper_file_named_by_a_reserved_word_is_a_test() {
+    let scratch = Scratch::new("selector-check");
+    let storage = scratch.0.join("crates/kestrike/src/storage");
+    let inline = b"#[cfg(test)]\nmod tests {\n    #[test]\n    fn a_case() {}\n}\n";
+    put(&storage, "type.rs", inline);
+    put(&storage, "fn.rs", b"#[test]\nfn a_case() {}\n");
+    let read = |file: &str, prefix: &str, name: &str| {
+        super::kept_test(&scratch.0, file, prefix, name).expect("the keeper reads")
+    };
+    assert_eq!(
+        (
+            read("type.rs", "storage::r#type::tests::", "a_case"),
+            read("fn.rs", "storage::r#fn::", "a_case"),
+            read("type.rs", "storage::type::tests::", "a_case"),
+            read(
+                "type.rs",
+                "storage::r#type::tests::",
+                "a_case_the_file_lacks"
+            ),
+        ),
+        (true, true, false, false)
+    );
+}
+
+#[test]
+fn a_file_named_rs_is_a_source_file_of_each_reader_that_lists_them() {
+    let scratch = Scratch::new("selector-check");
+    let source = scratch.0.join(super::SOURCE);
+    let text = format!("{KEEPER}fn a_name_of_this_file_alone() {{}}\n");
+    put(&source, ".rs", text.as_bytes());
+    let census = super::own_unit_tests(&source, |_| Ok(true)).expect("the census reads");
+    let keepers: Vec<&str> = census.iter().map(|(file, _)| file.as_str()).collect();
+    let names = super::names_of(&scratch.0, "kestrike").expect("the names read");
+    assert_eq!(
+        (
+            super::sources(&scratch.0).expect("the sources list"),
+            names.contains("a_name_of_this_file_alone"),
+            keepers,
+        ),
+        (vec![source.join(".rs")], true, vec![".rs"])
+    );
+}
+
+#[test]
+fn a_listed_item_macro_the_crate_defines_elsewhere_or_renames_to_is_a_problem() {
+    type Written = &'static [(&'static str, &'static str)];
+    let elsewhere: Written = &[(
+        "../elsewhere.rs",
+        "macro_rules! drawn_group_shards { () => {}; }\n",
+    )];
+    let twice: Written = &[(
+        "frame_seed_tests.rs",
+        "macro_rules! r#labels { () => { mod stale; }; }\n",
+    )];
+    let factory: Written = &[
+        (
+            "../factory.rs",
+            "macro_rules! make { ($n:ident) => { macro_rules! $n { () => { mod stale; }; } }; }\n",
+        ),
+        ("../made.rs", "make!(labels);\n"),
+    ];
+    const STALE: &str = "client/stale.rs";
+    let rows: [(&str, Written, &str, Option<&str>); 11] = [
+        (
+            "macro_rules! labels { () => { mod stale; }; }\nlabels! {}\n",
+            &[],
+            STALE,
+            Some("labels"),
+        ),
+        (
+            "macro_rules! r#labels { () => { mod stale; }; }\nr#labels! {}\n",
+            &[],
+            STALE,
+            Some("labels"),
+        ),
+        (
+            "use crate::mounts as labels;\nlabels! {}\n",
+            &[],
+            STALE,
+            Some("labels"),
+        ),
+        (
+            "use crate::mounts as labels;\n#[cfg(test)]\nmod inner {\n    labels! {}\n}\n",
+            &[],
+            "client/inner/stale.rs",
+            Some("labels"),
+        ),
+        (
+            "#[cfg(test)]\nmod inner {\n    labels! {}\n}\n",
+            &[],
+            "client/inner/stale.rs",
+            None,
+        ),
+        (
+            "macro_rules! thread_local { () => { mod stale; }; }\nthread_local! {}\n",
+            &[],
+            STALE,
+            Some("thread_local"),
+        ),
+        (
+            "drawn_group_shards! {}\n",
+            elsewhere,
+            STALE,
+            Some("drawn_group_shards"),
+        ),
+        ("labels! {}\n", twice, STALE, Some("labels")),
+        ("labels! {}\n", factory, STALE, Some("thread_local")),
+        ("drawn_group_shards! {}\n", &[], STALE, None),
+        (
+            "labels! { A => \"a\", }\nthread_local! { static A: u8 = const { 0 }; }\n",
+            &[],
+            STALE,
+            None,
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (text, written, keeper, called) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        append_to(&net.join("client.rs"), text);
+        for (file, source) in written {
+            let path = net.join(file);
+            if path.exists() {
+                append_to(&path, source);
+            } else {
+                fs::write(&path, source).expect("the file is written");
+            }
+        }
+        let (missing, plant) = stale_keeper(&scratch, &net, keeper, "c-stale");
+        found.push(((text, written), net_rules(&scratch.loaded())));
+        let problem = called.map(|called| {
+            let mut callers: Vec<String> = fs::read_dir(&net)
+                .expect("the directory lists")
+                .map(|entry| entry.expect("an entry").path())
+                .filter(|path| super::rust_file(path))
+                .filter(|path| {
+                    fs::read_to_string(path)
+                        .expect("the source reads")
+                        .lines()
+                        .any(|line| {
+                            line.trim_start()
+                                .trim_start_matches("r#")
+                                .starts_with(&format!("{called}!"))
+                        })
+                })
+                .map(|path| path.file_name().expect("a name").to_string_lossy().into_owned())
+                .collect();
+            callers.sort();
+            let caller = &callers[0];
+            format!(
+                "crates/kestrike/src/net/{caller} calls the macro {called} beside or above the keeper stale, whose expansion can declare a module this check does not read"
+            )
+        });
+        let cited = problem.into_iter().chain(missing).collect::<Vec<_>>();
+        expected.push(((text, written), (cited, plant)));
+    }
+    assert_eq!(found, expected);
+}
+
+fn nested_tests(depth: usize) -> String {
+    format!(
+        "#[{}test{}]\nfn nested() {{}}\n",
+        "cfg_attr(test, ".repeat(depth - 1),
+        ")".repeat(depth - 1)
+    )
+}
+
+#[test]
+fn a_net_or_storage_source_whose_groups_nest_past_the_bound_is_the_rule_s_fault() {
+    const BOUND: usize = 128;
+    type Nested = fn(usize) -> String;
+    let shapes: [(&str, Nested); 3] = [
+        ("inline modules", nested_modules),
+        ("cfg_attr path", nested_attributes),
+        ("cfg_attr test", nested_tests),
+    ];
+    let net: &[super::Rule] = &[super::net_unit_cited, super::plant_targets];
+    let storage: &[super::Rule] = &[super::storage_unit_cited];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (file, rules) in [("net/client.rs", net), ("storage/gate.rs", storage)] {
+        let scratch = Top::new();
+        let path = if file.starts_with("net/") {
+            with_net(&scratch).join("client.rs")
+        } else {
+            with_storage(&scratch).join("gate.rs")
+        };
+        let source = fs::read_to_string(&path).expect("the source reads");
+        assert!(source.ends_with('\n'));
+        let line = source.matches('\n').count() + 1;
+        let fault = format!(
+            "unexpected {}: line {line}: its groups nest deeper than {BOUND}",
+            path.display()
+        );
+        for (shape, nested) in shapes {
+            for (depth, problems) in [(BOUND, Vec::new()), (BOUND + 1, vec![fault.clone()])] {
+                fs::write(&path, format!("{source}{}", nested(depth)))
+                    .expect("the source is written");
+                let loaded = scratch.loaded();
+                for rule in rules {
+                    let read = match rule(&loaded) {
+                        Ok(problems) => shown(&problems),
+                        Err(error) => shown(&[super::problem_of(&error)]),
+                    };
+                    found.push((file, shape, depth, read));
+                    expected.push((file, shape, depth, problems.clone()));
+                }
+            }
+        }
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_storage_keeper_is_read_through_every_link_of_its_chain() {
+    const HOLDER: &str = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\n";
+    let below_device = [
+        ("arena_tests", "arena_tests"),
+        ("nic_tests", "nic_tests"),
+        ("pool_tests", "pool_tests"),
+        ("hardware_tests", "spdk"),
+        ("staging_tests", "spdk"),
+        ("statistics_model", "spdk"),
+    ];
+    let below_volume = ["helpers_model", "lifecycle_tests", "warm_model"];
+    let refused = |parent: &str, keeper: &str, link: &str| {
+        let words = format!("{parent} declares the keeper {link}{UNREAD}");
+        unmounted_in("storage", storage_file(keeper), &words)
+    };
+    let rows: [(&str, &str, String, Vec<String>); 6] = [
+        (
+            "device/mod.rs",
+            "",
+            "#![cfg(any())]\n".to_owned(),
+            below_device
+                .iter()
+                .map(|(keeper, link)| refused("device/mod.rs", keeper, link))
+                .collect(),
+        ),
+        (
+            "mod.rs",
+            "\nmod volume;\n",
+            "\n#[cfg(test)]\nmod volume;\n".to_owned(),
+            below_volume
+                .iter()
+                .map(|keeper| refused("mod.rs", keeper, "volume"))
+                .collect(),
+        ),
+        (
+            "device/spdk/mod.rs",
+            "\nmod statistics;\n",
+            "\n".to_owned(),
+            vec![unmounted_in(
+                "storage",
+                storage_file("statistics_model"),
+                "device/spdk/mod.rs holds no mod line of the keeper statistics",
+            )],
+        ),
+        (
+            "mod.rs",
+            "#[cfg(test)]\npub(crate) mod record;\n",
+            "#[cfg(any())]\npub(crate) mod record;\n".to_owned(),
+            vec![refused("mod.rs", "crc32c_tests", "record")],
+        ),
+        (
+            "mod.rs",
+            "#[cfg(not(test))]\nmod record;\n",
+            "#[cfg(not(loom))]\nmod record;\n".to_owned(),
+            vec![unmounted_in(
+                "storage",
+                storage_file("crc32c_tests"),
+                "mod.rs declares the keeper record in several mod lines",
+            )],
+        ),
+        (
+            "mod.rs",
+            "pub mod portable;\n",
+            format!(
+                "pub mod portable {{\n    #[cfg(all(test, target_arch = \"aarch64\", target_os = \"linux\", not(miri), not(loom)))]\n    mod segment_v2_barrier_tests;\n    #[cfg(test)]\n    mod segment_v2_tests;\n}}\n{HOLDER}mod portable_file;\n"
+            ),
+            Vec::new(),
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (file, from, to, problems) in rows {
+        let scratch = Top::new();
+        let storage = with_storage(&scratch);
+        let path = storage.join(file);
+        if from.is_empty() {
+            let source = fs::read_to_string(&path).expect("the source reads");
+            fs::write(&path, format!("{to}{source}")).expect("the source is written");
+        } else {
+            replace_in(&path, from, &to);
+        }
+        if to.contains("mod portable {") {
+            fs::rename(
+                storage.join("portable/mod.rs"),
+                storage.join("portable_file.rs"),
+            )
+            .expect("the file is moved");
+        }
+        found.push((file, from, rule(&scratch, super::storage_unit_cited)));
+        expected.push((file, from, problems));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_path_to_a_default_file_name_beside_a_path_mounted_failover_keeper_is_no_second_mount() {
+    let rows = [
+        (
+            "reconcile_tests.rs",
+            "#[path = \"reconcile_tests/creation_replay.rs\"]\nmod other_replay;\n",
+        ),
+        (
+            "planned/request.rs",
+            "#[path = \"request/tests.rs\"]\nmod other_tests;\n",
+        ),
+    ];
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (file, text) in rows {
+        let read = edited(
+            &failover.join(file),
+            |path| append_to(path, text),
+            || rule(&scratch, super::failover_unit_cited),
+        );
+        found.push((file, read));
+        expected.push((file, Vec::new()));
+    }
+    assert_eq!(found, expected);
+}
+
+fn chained(split: &super::Split, directory: &Path, file: &str, prefix: &str) -> Vec<String> {
+    let problem = split
+        .chained(directory, file, prefix, &mut super::Parents::new())
+        .expect("the chain reads");
+    shown(&problem.into_iter().collect::<Vec<_>>())
+}
+
+#[test]
+fn a_path_mounted_keeper_counted_for_the_loom_build_stands_under_a_loom_line() {
+    const FILE: &str = "creation_replay_tests.rs";
+    const PREFIX: &str = "failover::reconcile_tests::creation_replay::";
+    let directory = top().join("crates/kestrike/src/failover");
+    let ordinary = super::FAILOVER;
+    let loom = super::Split {
+        loom: &[FILE],
+        ..super::FAILOVER
+    };
+    let refusal = unmounted(
+        FILE,
+        "reconcile_tests.rs declares the keeper creation_replay for the ordinary build, and the Loom build alone compiles its tests",
+    );
+    assert_eq!(
+        (
+            chained(&ordinary, &directory, FILE, PREFIX),
+            chained(&loom, &directory, FILE, PREFIX)
+        ),
+        (Vec::new(), vec![refusal])
+    );
+}
+
+#[test]
+fn a_keeper_inside_a_production_file_is_read_by_the_line_of_that_file() {
+    let directory = top().join("crates/kestrike/src/failover");
+    let read = |file: &str, prefix: &str| chained(&super::FAILOVER, &directory, file, prefix);
+    let refused = |file: &str, name: &str| {
+        vec![unmounted(
+            file,
+            &format!("mod.rs declares the keeper {name}{UNREAD}"),
+        )]
+    };
+    let found = [
+        read("flip.rs", "failover::flip::tests::"),
+        read("detect.rs", "failover::detect::tests::"),
+        read("flip.rs", "failover::flip::"),
+        read(
+            "tenure_replay_tests.rs",
+            "failover::tenure_replay_tests::tests::",
+        ),
+        read("tenure_replay_tests.rs", "failover::tenure_replay_tests::"),
+    ];
+    let expected = [
+        Vec::new(),
+        Vec::new(),
+        refused("flip.rs", "flip"),
+        refused("tenure_replay_tests.rs", "tenure_replay_tests"),
+        Vec::new(),
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_keeper_in_a_module_named_by_a_reserved_word_is_read_by_its_bare_name() {
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    append_to(&failover.join("mod.rs"), "#[cfg(test)]\nmod r#type;\n");
+    let holder = "#[cfg(test)]\n#[path = \"type_tests.rs\"]\nmod tests;\n";
+    fs::write(failover.join("type.rs"), holder).expect("the file is written");
+    let read = |file: &str, prefix: &str| chained(&super::FAILOVER, &failover, file, prefix);
+    assert_eq!(
+        (
+            read("type.rs", "failover::r#type::"),
+            read("type_tests.rs", "failover::r#type::tests::"),
+            read("type_tests.rs", "failover::type::tests::"),
+        ),
+        (Vec::new(), Vec::new(), Vec::new())
+    );
+}
+
+#[test]
+fn a_keeper_in_an_inline_module_of_a_file_named_by_a_reserved_word_stands_in_the_module_it_keeps() {
+    const FILE: &str = "type.rs";
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    append_to(&failover.join("mod.rs"), "mod r#type;\n");
+    let keeper = format!("#[cfg(test)]\nmod tests {{\n{KEEPER}}}\n");
+    fs::write(failover.join(FILE), keeper).expect("the file is written");
+    let loaded = scratch.loaded();
+    let read = |prefix: &'static str| {
+        let library: Vec<(&str, &str)> = super::FAILOVER_LIBRARY
+            .into_iter()
+            .chain([(FILE, prefix)])
+            .collect();
+        let split = super::Split {
+            library: library.leak(),
+            ..super::FAILOVER
+        };
+        let mut named = super::library_named(&loaded);
+        named.insert(Text::from(format!("{prefix}a_case")));
+        let routing = split
+            .routing(&loaded, &named, &super::loom_named(&loaded))
+            .expect("the sources read")
+            .expect("the root holds its unit_test!");
+        shown(&routing.problems)
+    };
+    let other_place = format!(
+        "the unit_test! of crates/kestrike/src/failover/{FILE}{}",
+        super::OTHER_PLACE
+    );
+    assert_eq!(
+        (
+            read("failover::r#type::tests::"),
+            read("failover::r#type::other::"),
+        ),
+        (Vec::new(), vec![other_place])
+    );
+}
+
+#[test]
+fn a_failover_holder_the_check_cannot_follow_is_a_refusal_that_names_the_first_link() {
+    let ordinary = "#[cfg(all(test, target_os = \"linux\", target_pointer_width = \"64\"))]\n";
+    let holder = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\n";
+    let reconcile = format!("{ordinary}pub(crate) mod reconcile_tests;\n");
+    let moved =
+        format!("{ordinary}#[path = \"reconcile_moved.rs\"]\npub(crate) mod reconcile_tests;\n");
+    let planned = format!("{holder}pub mod planned;\n");
+    let report = format!("{holder}pub mod report;\n");
+    let inline = |inner: &str| {
+        format!("{holder}pub mod report {{\n{inner}    #[cfg(test)]\n    mod sha256_tests;\n}}\n")
+    };
+    let below_reconcile: Vec<String> = [
+        "creation_replay_tests.rs",
+        "loss_replay_tests.rs",
+        "standbys_replay_tests.rs",
+    ]
+    .iter()
+    .map(|keeper| {
+        unmounted(
+            keeper,
+            &format!("mod.rs declares the keeper reconcile_tests{UNREAD}"),
+        )
+    })
+    .collect();
+    let request = vec![unmounted(
+        "planned/request_tests.rs",
+        &format!("mod.rs declares the keeper planned{UNREAD}"),
+    )];
+    let sha256 = vec![unmounted(
+        "report/sha256_tests.rs",
+        &format!("mod.rs declares the keeper report{UNREAD}"),
+    )];
+    type Edit<'a> = (&'a str, &'a str, String);
+    let rows: [(&str, Vec<Edit>, Vec<String>); 5] = [
+        (
+            "a holder moved through a path",
+            vec![("mod.rs", &reconcile, moved)],
+            below_reconcile,
+        ),
+        (
+            "two links at once",
+            vec![
+                (
+                    "mod.rs",
+                    &planned,
+                    "#[cfg(any())]\npub mod planned;\n".to_owned(),
+                ),
+                ("planned/mod.rs", "pub mod request;\n", String::new()),
+            ],
+            request,
+        ),
+        (
+            "an inline holder",
+            vec![("mod.rs", &report, inline(""))],
+            Vec::new(),
+        ),
+        (
+            "an inner cfg of an inline holder",
+            vec![("mod.rs", &report, inline("    #![cfg(any())]\n"))],
+            sha256.clone(),
+        ),
+        (
+            "an inner r#cfg of an inline holder",
+            vec![("mod.rs", &report, inline("    #![r#cfg(any())]\n"))],
+            sha256,
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (row, edits, problems) in rows {
+        let scratch = Top::new();
+        let failover = with_module(&scratch, "failover");
+        for (file, from, to) in &edits {
+            replace_in(&failover.join(file), from, to);
+            if to.contains("reconcile_moved.rs") {
+                fs::rename(
+                    failover.join("reconcile_tests.rs"),
+                    failover.join("reconcile_moved.rs"),
+                )
+                .expect("the file is moved");
+            }
+        }
+        let read = match super::failover_unit_cited(&scratch.loaded()) {
+            Ok(problems) => shown(&problems),
+            Err(error) => shown(&[super::problem_of(&error)]),
+        };
+        found.push((row, read));
+        expected.push((row, problems));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_lint_level_on_a_mod_line_above_a_keeper_of_net_keeps_its_tests() {
+    let unread = "crates/kestrike/src/net/mod.rs declares the keeper client under attributes outside the forms this check reads";
+    let rows = [
+        ("#[allow(dead_code)]\nmod client;\n", true),
+        (
+            "#[expect(dead_code, reason = \"a reason\")]\nmod client;\n",
+            true,
+        ),
+        (
+            "#[warn(missing_docs)]\n#[cfg(test)]\n#[deny(unused)]\nmod client;\n",
+            true,
+        ),
+        ("#[forbid(unsafe_code)]\nmod client;\n", true),
+        ("#[cfg_attr(test, allow(dead_code))]\nmod client;\n", false),
+        ("#[allow]\nmod client;\n", false),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (line, read) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        replace_in(&net.join("mod.rs"), "\nmod client;\n", &format!("\n{line}"));
+        let kept = format!("#[cfg(test)]\n{KEEPER}");
+        replace_in(&net.join("client.rs"), &kept, "");
+        fs::create_dir(net.join("client")).expect("the directory is made");
+        fs::write(net.join("client/route.rs"), kept).expect("the file is written");
+        let loaded = scratch.loaded();
+        found.push((line, net_rules(&loaded)));
+        let cited = if read {
+            let moved = moved(&loaded, &["net::client::"], &["net::client::route::"]);
+            [vec![LEFT_OUT.to_owned()], moved].concat()
+        } else {
+            [vec![unread.to_owned()], client_moved(&loaded)].concat()
+        };
+        expected.push((line, (cited, vec![CLIENT_PLANT.to_owned()])));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_file_that_cannot_keep_is_passed_over_before_a_link_of_its_chain_is_read() {
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    append_to(&net.join("fetch.rs"), "/*\n");
+    fs::create_dir(net.join("fetch")).expect("the directory is made");
+    fs::write(net.join("fetch/plain.rs"), "fn plain() {}\n").expect("the file is written");
+    assert_eq!(net_rules(&scratch.loaded()), (Vec::new(), Vec::new()));
+}
+
+#[test]
+fn a_macro_call_ahead_of_a_unit_test_is_a_test_ahead_and_no_module() {
+    const ITEM: &str = "macro_rules! unit_test { () => {}; }";
+    let rows = [
+        ("emits_a_test!();\n", (false, true)),
+        ("mod early;\n", (true, false)),
+        ("mod early {}\n", (true, false)),
+        ("#[test]\nfn early() {}\n", (false, true)),
+        ("mod early;\nemits_a_test!();\n", (true, true)),
+        ("fn helper() {}\n", (false, false)),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (above, places) in rows {
+        let items = super::unit_tests(Path::new("a.rs"), &format!("{above}{ITEM}"))
+            .expect("the text reads");
+        let read: Vec<(bool, bool)> = items
+            .iter()
+            .map(|item| (item.after_module, item.after_test))
+            .collect();
+        found.push((above, read));
+        expected.push((above, vec![places]));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn an_inner_attribute_that_is_no_gate_leaves_a_keeper_a_holder_and_the_root_as_they_are() {
+    const ITEM: &str = "macro_rules! unit_test { () => {}; }";
+    let rows = [
+        "#![allow(dead_code)]\n",
+        "#![doc = \"A line.\"]\n",
+        "#![expect(unused, reason = \"a reason\")]\n#![rustfmt::skip]\n",
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for inner in rows {
+        let whole = Ok(super::Build::Ordinary);
+        found.push((
+            inner,
+            "a.rs",
+            (shown_forms(&format!("{inner}{ITEM}")), Vec::new()),
+        ));
+        expected.push((inner, "a.rs", (vec![whole], Vec::new())));
+        for file in ["client.rs", "fetch.rs", "mod.rs"] {
+            let scratch = Top::new();
+            let net = with_net(&scratch);
+            let path = net.join(file);
+            let source = fs::read_to_string(&path).expect("the source reads");
+            fs::write(&path, format!("{inner}{source}")).expect("the source is written");
+            let (cited, plants) = net_rules(&scratch.loaded());
+            found.push((inner, file, (Vec::new(), [cited, plants].concat())));
+            expected.push((inner, file, (Vec::new(), Vec::new())));
+        }
+    }
+    assert_eq!(found, expected);
+}
+
+fn shown_forms(text: &str) -> Vec<Form> {
+    selected(text)
+        .into_iter()
+        .map(|(_, form, _)| form)
+        .collect()
 }

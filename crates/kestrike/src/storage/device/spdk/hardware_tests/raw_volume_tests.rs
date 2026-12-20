@@ -1,0 +1,3216 @@
+//! The ordinary-lane cases of the raw volume case: its plan and tape readers, the length and offset rules, the row
+//! writer, the rows' storage, its refusals, and every part run over the scripted driver, whose submits the cases
+//! read back.
+
+use std::cell::{Cell, RefCell};
+
+use super::super::super::disk_tests::{SCRIPT, Scripted, facts};
+use super::super::super::limits::NamespaceFacts;
+use super::{
+    CLASSES, PART_ROWS_MAX, PLAN, Plan, Request, Rig, Settled, Shape, Stamp, Tape, admitted, arena,
+    concluded, created, durable, hexadecimal, identity, length, loaded, named, part, part_rows,
+    placed, placed_below, queue, read_start, reserved, run, timed, vacant, write_start,
+};
+use crate::storage::device::loss_pairing::unlatched;
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::{
+    AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
+    DmaRange, IdentifyRaw, IdentifySnapshot, PoolKind, QuiesceStatus, RefusalReason, SpdkDisk,
+    SubmitRefusal,
+};
+
+/// The plan `measure-raw-pair plan` prints for the fixture workload, byte for byte.
+const PLAN_TEXT: &str = "object_bytes 8192 15743 241011 8076
+metadata_bytes 48 48 48 0
+population_objects 4
+volume_gib 1
+concurrency 2
+steady_s 1
+saturation_s 1
+raw_flush false
+";
+
+/// The tape `measure-tape tape` prints for the fixture workload and its seed 1.
+const TAPE_TEXT: &str = r#"{"form":1,"kind":"io2","seed":1,"workload_sha256":"7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759"}
+{"section":"load","rows":4}
+[null,"fill",0,2,1]
+[null,"fill",1,1,1]
+[null,"fill",2,1,1]
+[null,"fill",3,0,1]
+{"section":"open","rows":8,"rate":8}
+[0,"get",2,1,1]
+[125000,"get",4,3,1]
+[250000,"get",2,1,1]
+[375000,"get",5,0,1]
+[500000,"get",3,0,1]
+[625000,"get",3,0,1]
+[750000,"get",0,2,1]
+[875000,"get",1,1,1]
+{"section":"saturation","rows":4}
+[null,"get",0,2,1]
+[null,"get",3,0,1]
+[null,"get",2,1,1]
+[null,"get",0,2,1]
+"#;
+
+const MEMBERS: &str = r#""kind":"io2","seed":1,"workload_sha256":"7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759""#;
+/// The SHA-256 of [`PLAN_TEXT`], as `sha256sum` prints it for a file of those bytes.
+const PLAN_SHA256: &str = "e2771978a7d91a5909b8013f2eeda99e77858f5bd1736a5f5c7d5076721886b5";
+/// The SHA-256 of [`TAPE_TEXT`], as `sha256sum` prints it for a file of those bytes.
+const TAPE_SHA256: &str = "c63a6f01c8f64a43a8226291a541e6acb76567104b5ad7a9e98eda0b44177c3f";
+/// The SHA-256 of [`PLAN_TEXT`] with a `steady_s` of 3, as `sha256sum` prints it for a file of those bytes.
+const LONGER_PLAN_SHA256: &str = "bcab410d88174097379bb17f80ad35c99b85eb23f83dbe03211be6b468860cf5";
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+/// The refusal of a plan whose bytes are not its figures written again.
+const UNWRITTEN: &str =
+    "the plan's bytes are not the lines measure-raw-pair plan writes for its figures";
+const GIB: u64 = 1 << 30;
+/// The bytes of the cases' volume: the fixture plan's span of 1 GiB and one 4,096-byte unit above it, the least a
+/// device holds above a span the shape takes.
+const VOLUME: u64 = GIB + 4096;
+
+fn plan() -> Plan {
+    Plan::read(PLAN_TEXT).unwrap()
+}
+
+fn tape() -> Tape {
+    Tape::of(TAPE_TEXT, &plan()).unwrap()
+}
+
+fn row(offset_us: u64, key: u64, class: usize) -> Request {
+    Request {
+        offset_us,
+        key,
+        class,
+    }
+}
+
+/// The samples header of a run of the fixture's tape header and commit on the scripted volume's 512-byte blocks,
+/// byte for byte, with the members a case varies: the transfer, the commands of the longest object and the two
+/// digests, the plan's ahead of the tape's, which ends the `facts`.
+fn header(transfer: u32, large: usize, plan_sha256: &str, tape_sha256: &str) -> String {
+    format!(
+        "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},\"plan_sha256\":\"{plan_sha256}\",\"tape_sha256\":\"{tape_sha256}\"}}}}"
+    )
+}
+
+/// The plan's eight lines read into its figures, and a plan with a line missing, misnamed, doubled or added, a
+/// value that is no number or metadata sizes of another count is refused. The concurrency is 1 to 1,024 and each
+/// duration 1 to 86,400 seconds, the workload form's ranges: a value at either end is read, and the next value
+/// outside is refused by its name. A plan is read only in the bytes `measure-raw-pair plan` writes for its
+/// figures, which the header's digest is taken of: a number with a sign or a leading zero, a carriage return
+/// ahead of one line feed or of each, and a last line without its line feed are refused.
+#[test]
+fn the_plan_reads_its_eight_lines_and_refuses_another_form() {
+    let read = plan();
+    assert_eq!(read.object_bytes, [8192, 15743, 241_011, 8076]);
+    assert_eq!(read.metadata_bytes, [48, 48, 48, 0]);
+    assert_eq!(
+        (read.population_objects, read.volume_gib, read.concurrency),
+        (4, 1, 2)
+    );
+    assert_eq!(
+        (read.steady_s, read.saturation_s, read.raw_flush),
+        (1, 1, false)
+    );
+    assert_eq!(read.sha256, PLAN_SHA256);
+    let flushed = PLAN_TEXT.replace("raw_flush false", "raw_flush true");
+    assert!(Plan::read(&flushed).unwrap().raw_flush);
+    let spans = PLAN_TEXT.replace("steady_s 1", "steady_s 7");
+    let spans = Plan::read(&spans.replace("saturation_s 1", "saturation_s 9")).unwrap();
+    assert_eq!((spans.steady_s, spans.saturation_s), (7, 9));
+    let lines: Vec<&str> = PLAN_TEXT.lines().collect();
+    for (at, name) in PLAN.iter().enumerate() {
+        let mut short = lines.clone();
+        short.remove(at);
+        let short = short.join("\n") + "\n";
+        assert!(Plan::read(&short).is_err(), "without {name}");
+    }
+    for (from, to) in [
+        ("volume_gib 1", "volume 1"),
+        ("concurrency 2", "concurrency 2 2"),
+        ("steady_s 1", "steady_s one"),
+        ("steady_s 1", "steady_s  1"),
+        ("raw_flush false", "raw_flush no"),
+        ("raw_flush false\n", "raw_flush false\nseeds 1\n"),
+        ("metadata_bytes 48 48 48 0", "metadata_bytes 48 48 48"),
+        (
+            "population_objects 4\nvolume_gib 1",
+            "volume_gib 1\npopulation_objects 4",
+        ),
+    ] {
+        assert!(PLAN_TEXT.contains(from), "{from}");
+        let changed = PLAN_TEXT.replace(from, to);
+        assert!(Plan::read(&changed).is_err(), "{to:?}");
+    }
+    for (from, to) in [
+        ("concurrency 2", "concurrency +2"),
+        ("concurrency 2", "concurrency 02"),
+        ("object_bytes 8192 ", "object_bytes +8192 "),
+        ("metadata_bytes 48 48 48 0", "metadata_bytes 48 048 48 0"),
+        ("metadata_bytes 48 48 48 0", "metadata_bytes 48 48 48 00"),
+        ("volume_gib 1\n", "volume_gib 1\r\n"),
+        ("raw_flush false\n", "raw_flush false"),
+        ("\n", "\r\n"),
+    ] {
+        assert!(PLAN_TEXT.contains(from), "{from}");
+        let changed = PLAN_TEXT.replace(from, to);
+        assert_eq!(Plan::read(&changed).unwrap_err(), UNWRITTEN, "{to:?}");
+    }
+    let ranged = |name: &str, value: u64| {
+        let line = PLAN_TEXT.lines().find(|line| line.starts_with(name));
+        Plan::read(&PLAN_TEXT.replace(line.unwrap(), &format!("{name} {value}")))
+    };
+    for (name, most) in [
+        ("concurrency", 1024),
+        ("steady_s", 86_400),
+        ("saturation_s", 86_400),
+    ] {
+        let outside = format!("the plan's {name} is outside 1 to {most}");
+        assert_eq!(ranged(name, 0).unwrap_err(), outside);
+        assert_eq!(ranged(name, most + 1).unwrap_err(), outside);
+        assert_eq!(ranged(name, u64::MAX).unwrap_err(), outside);
+        assert!(
+            ranged(name, 1).is_ok() && ranged(name, most).is_ok(),
+            "{name}"
+        );
+    }
+    assert_eq!(ranged("concurrency", 1024).unwrap().concurrency, 1024);
+    assert_eq!(ranged("steady_s", 86_400).unwrap().steady_s, 86_400);
+    assert_eq!(ranged("saturation_s", 86_400).unwrap().saturation_s, 86_400);
+    let sizes = |count: usize| {
+        let (objects, metadata) = (" 8192".repeat(count), " 48".repeat(count));
+        let text = PLAN_TEXT.replace(" 8192 15743 241011 8076", &objects);
+        Plan::read(&text.replace(" 48 48 48 0", &metadata))
+    };
+    assert_eq!(sizes(255).unwrap().object_bytes.len(), 255);
+    assert_eq!(
+        sizes(256).unwrap_err(),
+        "the plan's lines or classes are outside its form",
+        "more than 255 classes"
+    );
+    // A text of more sizes or of more lines than a plan's form holds is refused with none of the further ones
+    // read or kept: its refusal allocates as often as the refusal of the text one size, or one line, over.
+    let refusal = |text: &str| {
+        let before = crate::instrument::allocations();
+        let refused = Plan::read(text).unwrap_err();
+        (refused, crate::instrument::allocations() - before)
+    };
+    let wide = |count: usize| {
+        let (objects, metadata) = (" 8192".repeat(count), " 48".repeat(count));
+        let text = PLAN_TEXT.replace(" 8192 15743 241011 8076", &objects);
+        text.replace(" 48 48 48 0", &metadata)
+    };
+    assert_eq!(refusal(&wide(100_000)), refusal(&wide(256)));
+    let long = |count: usize| format!("{PLAN_TEXT}{}", "seeds 1\n".repeat(count));
+    assert_eq!(refusal(&long(100_000)), refusal(&long(1)));
+    assert_eq!(
+        refusal(&long(1)).0,
+        "the plan's lines or classes are outside its form"
+    );
+    // A value behind the 256th of a line is not read, so the count of the classes refuses the line whatever
+    // that value holds.
+    assert_eq!(
+        Plan::read(&wide(256).replace(" 8192\n", " 8192 x\n")).unwrap_err(),
+        "the plan's lines or classes are outside its form"
+    );
+}
+
+/// The tape's three sections read in the tape's order with the header's members kept as written, and the open
+/// section holds the rows below the steady span alone, at most the rows a part holds. A line is read only as the
+/// tape's writer writes it and ends with one line feed: a header member, a section opening or a row field that
+/// is written otherwise or breaks its section's rule is refused, by the sentence of the line. The reader holds
+/// the tape to its form and not to a workload: a tape of another seed, key or class that is written as the
+/// writer writes it reads, and the tool's comparison with the tape of the workload, which the header's
+/// `tape_sha256` serves, is what tells it apart. The open section's opening line fixes the rows it keeps, so a
+/// section of more rows inside the steady span than a part holds is refused at that line with none of its rows
+/// read, and a section whose rows have no memory is refused by that name.
+#[test]
+fn the_tape_keeps_the_open_rows_below_the_steady_span_and_refuses_another_form() {
+    let read = tape();
+    assert_eq!(read.members, MEMBERS);
+    assert_eq!(read.sha256, TAPE_SHA256);
+    assert_eq!(
+        read.load,
+        [row(0, 0, 2), row(0, 1, 1), row(0, 2, 1), row(0, 3, 0)]
+    );
+    assert_eq!(read.open.len(), 8);
+    assert_eq!(read.open[1], row(125_000, 4, 3));
+    assert_eq!(read.open[7], row(875_000, 1, 1));
+    assert_eq!(
+        read.saturation,
+        [row(0, 0, 2), row(0, 3, 0), row(0, 2, 1), row(0, 0, 2)]
+    );
+    let half = Tape::read(TAPE_TEXT, 500_000, 4).unwrap();
+    assert_eq!(
+        half.open,
+        [
+            row(0, 2, 1),
+            row(125_000, 4, 3),
+            row(250_000, 2, 1),
+            row(375_000, 5, 0)
+        ],
+        "the rows whose offset lies below half a second, which are as many as a part of four rows holds"
+    );
+    assert_eq!((half.load.len(), half.saturation.len()), (4, 4));
+    assert_eq!(
+        half.sha256, TAPE_SHA256,
+        "the digest is of the whole text, ahead of the cut"
+    );
+    let none = Tape::read(TAPE_TEXT, 0, 0).unwrap();
+    assert_eq!(
+        (none.load.len(), none.open.len(), none.saturation.len()),
+        (4, 0, 4),
+        "a steady span of no length keeps the other sections whole"
+    );
+    assert_eq!(Tape::read(TAPE_TEXT, 1_000_000, 8).unwrap(), read);
+    assert_eq!(
+        Tape::read(TAPE_TEXT, 1_000_000, 7).unwrap_err(),
+        "the tape's open section holds more than 7 rows inside steady_s"
+    );
+    assert_eq!(
+        Tape::read(TAPE_TEXT, 500_000, 3).unwrap_err(),
+        "the tape's open section holds more than 3 rows inside steady_s"
+    );
+    let trailed = format!("{TAPE_TEXT}[null,\"get\",0,2,1]\n");
+    assert_eq!(
+        Tape::read(&trailed, 1_000_000, 8).unwrap_err(),
+        "a line stands behind the tape's last section"
+    );
+    assert_eq!(
+        Tape::read(&format!("{TAPE_TEXT}\n"), 1_000_000, 8).unwrap_err(),
+        "a line stands behind the tape's last section",
+        "an empty line behind the last line feed"
+    );
+    assert_eq!(
+        Tape::read(TAPE_TEXT.trim_end(), 1_000_000, 8).unwrap_err(),
+        "the tape does not end with a line feed"
+    );
+    // The opening line of the open section fixes the rows it keeps, so the refusal stands there: the texts end
+    // with that line, and a section inside the limit is refused by its first missing row.
+    let (ahead, _) = TAPE_TEXT.split_once("{\"section\":\"open\"").unwrap();
+    let opening = |rows: u64, rate: u64| {
+        format!("{ahead}{{\"section\":\"open\",\"rows\":{rows},\"rate\":{rate}}}\n")
+    };
+    let over = |rows: usize| {
+        format!("the tape's open section holds more than {rows} rows inside steady_s")
+    };
+    let first = "row 0 of the tape's section open does not read";
+    assert_eq!(
+        Tape::read(&opening(9, 8), 2_000_000, 8).unwrap_err(),
+        over(8)
+    );
+    assert_eq!(
+        Tape::read(&opening(9, 8), 1_000_000, 8).unwrap_err(),
+        first,
+        "eight of the nine rows lie inside one second"
+    );
+    assert_eq!(
+        Tape::read(&opening(u64::MAX, u64::MAX), u64::MAX, 8).unwrap_err(),
+        over(8),
+        "the greatest count, rate and span"
+    );
+    // `Tape::of` hands the reader the 2^25 rows a part holds: a section of one row more inside the plan's second
+    // is refused, and one of exactly as many is taken, up to its first missing row. The reader reserves the
+    // rows a section keeps, 768 MiB here that no row is written into; on a host that grants no such
+    // reservation the section is taken all the same and refused for its memory.
+    let most = PART_ROWS_MAX as u64;
+    assert_eq!(
+        Tape::of(&opening(most + 1, most + 1), &plan()).unwrap_err(),
+        over(PART_ROWS_MAX)
+    );
+    let unreserved = "no memory for the 33554432 rows of the tape's section open";
+    for (rows, kept) in [
+        (most, "as many rows as a part holds"),
+        (most + 1, "a row beyond the plan's second is not kept"),
+    ] {
+        let taken = Tape::of(&opening(rows, most), &plan()).unwrap_err();
+        assert!(taken == first || taken == unreserved, "{kept}: {taken}");
+    }
+    let unheld = TAPE_TEXT.replacen("\"rows\":4}", "\"rows\":18446744073709551615}", 1);
+    assert_eq!(
+        Tape::read(&unheld, 1_000_000, 8).unwrap_err(),
+        "no memory for the 18446744073709551615 rows of the tape's section load"
+    );
+    // A kind is 1 to 32 lowercase letters, digits and hyphens.
+    let kind = format!("io2-{}", "a".repeat(28));
+    let named = TAPE_TEXT.replacen("\"kind\":\"io2\"", &format!("\"kind\":\"{kind}\""), 1);
+    let named = Tape::read(&named, 1_000_000, 8).unwrap();
+    assert_eq!(named.members, MEMBERS.replacen("io2", &kind, 1));
+    let header = "line 1 of the tape is no header of form 1";
+    let unopened = |name: &str| format!("the tape's section {name} does not open");
+    let unread =
+        |name: &str, index: u64| format!("row {index} of the tape's section {name} does not read");
+    let digest = "7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759";
+    let upper = digest.to_uppercase();
+    let changes = [
+        ("{\"form\":1,", "{\"form\":2,", header.to_owned()),
+        (MEMBERS, "", header.to_owned()),
+        ("\"kind\":\"io2\",", "", header.to_owned()),
+        ("\"seed\":1,", "", header.to_owned()),
+        (
+            ",\"workload_sha256\":\"7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759\"",
+            "",
+            header.to_owned(),
+        ),
+        ("\"seed\":1,", "\"seed\":1,\"run\":2,", header.to_owned()),
+        ("\"seed\":1,", "\"seed\":01,", header.to_owned()),
+        ("\"seed\":1,", "\"seed\":-1,", header.to_owned()),
+        ("\"kind\":\"io2\"", "\"kind\":\"IO2\"", header.to_owned()),
+        ("\"kind\":\"io2\"", "\"kind\":\"\"", header.to_owned()),
+        (
+            "\"kind\":\"io2\"",
+            "\"kind\":\"io2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
+            header.to_owned(),
+        ),
+        ("3903759\"}\n", "3903759\"}\r\n", header.to_owned()),
+        (
+            "{\"section\":\"open\",\"rows\":8,\"rate\":8}\n",
+            "{\"section\":\"open\",\"rows\":8,\"rate\":8}\r\n",
+            unopened("open"),
+        ),
+        (
+            "[null,\"fill\",1,1,1]\n",
+            "[null,\"fill\",1,1,1]\r\n",
+            unread("load", 1),
+        ),
+        (
+            "\"kind\":\"io2\"",
+            "\"kind\":\"io\\\"2\"",
+            header.to_owned(),
+        ),
+        (digest, &digest[1..], header.to_owned()),
+        (digest, upper.as_str(), header.to_owned()),
+        ("3903759\"}", "3903759\"} ", header.to_owned()),
+        (
+            "{\"section\":\"load\",\"rows\":4}",
+            "{\"section\":\"load\",\"rows\":5}",
+            unread("load", 4),
+        ),
+        (
+            "{\"section\":\"load\",\"rows\":4}",
+            "{\"section\":\"load\",\"rows\":4,\"rate\":8}",
+            unopened("load"),
+        ),
+        (
+            "{\"section\":\"load\",\"rows\":4}",
+            "{\"section\":\"load\",\"rows\":04}",
+            unopened("load"),
+        ),
+        (
+            "{\"section\":\"open\",",
+            "{\"section\":\"steady\",",
+            unopened("open"),
+        ),
+        (",\"rate\":8}", "}", unopened("open")),
+        (",\"rate\":8}", ",\"rate\":0}", unopened("open")),
+        (",\"rate\":8}", ",\"rate\":8,\"seed\":1}", unopened("open")),
+        (",\"rate\":8}", ",\"rate\":16}", unread("open", 1)),
+        (
+            "{\"section\":\"saturation\",\"rows\":4}",
+            "{\"section\":\"saturation\",\"rows\":4} ",
+            unopened("saturation"),
+        ),
+        (
+            "{\"section\":\"saturation\",\"rows\":4}\n[null,\"get\",0,2,1]\n",
+            "{\"section\":\"saturation\",\"rows\":3}\n",
+            "the tape's section saturation holds 3 rows, and its load section 4".to_owned(),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[125000,\"get\",4]",
+            unread("open", 1),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[125000,\"get\",4,3]",
+            unread("open", 1),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[125000,\"get\",4,3,1,1]",
+            unread("open", 1),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[125000,\"get\",4,3,2]",
+            unread("open", 1),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[125000,\"get\",four,3,1]",
+            unread("open", 1),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[125000,\"get\",04,3,1]",
+            unread("open", 1),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[125000, \"get\",4,3,1]",
+            unread("open", 1),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[125000,\"fill\",4,3,1]",
+            unread("open", 1),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[null,\"get\",4,3,1]",
+            unread("open", 1),
+        ),
+        (
+            "[125000,\"get\",4,3,1]",
+            "[125001,\"get\",4,3,1]",
+            unread("open", 1),
+        ),
+        (
+            "[null,\"fill\",1,1,1]",
+            "[null,\"get\",1,1,1]",
+            unread("load", 1),
+        ),
+        (
+            "[null,\"fill\",1,1,1]",
+            "[0,\"fill\",1,1,1]",
+            unread("load", 1),
+        ),
+        (
+            "[null,\"fill\",1,1,1]",
+            "[null,\"fill\",2,1,1]",
+            unread("load", 1),
+        ),
+        (
+            "[null,\"get\",3,0,1]",
+            "[null,\"fill\",3,0,1]",
+            unread("saturation", 1),
+        ),
+        (
+            "[null,\"get\",3,0,1]",
+            "[0,\"get\",3,0,1]",
+            unread("saturation", 1),
+        ),
+        (
+            "[null,\"get\",3,0,1]",
+            "[null,\"get\",4,0,1]",
+            unread("saturation", 1),
+        ),
+        ("[null,\"get\",2,1,1]\n", "", unread("saturation", 3)),
+    ];
+    for (from, to, refusal) in changes {
+        assert!(TAPE_TEXT.contains(from), "{from}");
+        let changed = TAPE_TEXT.replacen(from, to, 1);
+        assert_eq!(
+            Tape::read(&changed, 1_000_000, 8).unwrap_err(),
+            refusal,
+            "{to:?}"
+        );
+    }
+}
+
+/// The tape header's reader judges the kind and the digest where it reads them, ahead of writing the members
+/// again for the comparison with the header's bytes. A header whose kind holds 33 bytes, one byte more than a
+/// kind may, or 100,000 bytes, and one whose digest holds 65 or 100,000 digits, is refused with no allocation:
+/// no field out of the form's lengths is written again. The fixture's header and one with a kind of 32 bytes
+/// are read, and their reading allocates the members' second writing.
+#[test]
+fn a_tape_header_with_a_field_out_of_form_is_refused_with_no_allocation() {
+    let header = TAPE_TEXT.lines().next().unwrap();
+    let read = |header: &str| {
+        let before = crate::instrument::allocations();
+        let members = identity(header).map(str::len);
+        (members, crate::instrument::allocations() - before)
+    };
+    let kind = |bytes: usize| {
+        let long = format!("\"kind\":\"{}\"", "k".repeat(bytes));
+        header.replacen("\"kind\":\"io2\"", &long, 1)
+    };
+    let digest = |digits: usize| {
+        let (ahead, _) = header.split_at(header.len() - 66);
+        format!("{ahead}{}\"}}", "0".repeat(digits))
+    };
+    assert_eq!(identity(header), Some(MEMBERS));
+    assert_eq!(identity(&digest(64)).map(str::len), Some(MEMBERS.len()));
+    for refused in [kind(33), kind(100_000), digest(65), digest(100_000)] {
+        assert_eq!(
+            read(&refused),
+            (None, 0),
+            "a header of {} bytes",
+            refused.len()
+        );
+    }
+    let (members, allocations) = read(&kind(32));
+    assert_eq!(members, Some(MEMBERS.len() + 29));
+    assert!(allocations > 0, "a header in the form is written again");
+}
+
+/// The tape a plan runs holds the open rows inside the plan's `steady_s`, not inside its `saturation_s` and not
+/// inside another unit of it: of three seconds of rows at eight a second, a plan of two steady seconds keeps the
+/// first sixteen, and one of three keeps them all.
+#[test]
+fn the_tape_of_a_plan_holds_the_open_rows_inside_its_steady_seconds() {
+    let opening = "{\"section\":\"open\",\"rows\":8,\"rate\":8}\n";
+    let (ahead, behind) = TAPE_TEXT.split_once(opening).unwrap();
+    let (_, behind) = behind.split_once("{\"section\":\"saturation\"").unwrap();
+    let mut long = format!("{ahead}{{\"section\":\"open\",\"rows\":24,\"rate\":8}}\n");
+    for index in 0..24 {
+        long += &format!("[{},\"get\",{},0,1]\n", index * 125_000, index % 4);
+    }
+    long += &format!("{{\"section\":\"saturation\"{behind}");
+    let spans = |steady_s: u64, saturation_s: u64| Plan {
+        steady_s,
+        saturation_s,
+        ..plan()
+    };
+    let two = Tape::of(&long, &spans(2, 1)).unwrap();
+    let offsets: Vec<u64> = two.open.iter().map(|row| row.offset_us).collect();
+    let expected: Vec<u64> = (0..16).map(|index| index * 125_000).collect();
+    assert_eq!(offsets, expected, "the rows below two seconds");
+    assert_eq!((two.load.len(), two.saturation.len()), (4, 4));
+    assert_eq!(Tape::of(&long, &spans(3, 1)).unwrap().open.len(), 24);
+    assert_eq!(Tape::of(&long, &spans(1, 3)).unwrap().open.len(), 8);
+    assert_eq!(
+        Tape::of(&long, &spans(86_400, 1)).unwrap().open.len(),
+        24,
+        "the longest span of a plan"
+    );
+}
+
+/// LENGTH: an object's range is its body and metadata bytes rounded up to the device's block, 512 bytes on the
+/// scripted volume and 4,096 on a device of that block, and an empty object and a length above `u32` have none.
+#[test]
+fn an_object_s_range_is_its_bytes_and_metadata_rounded_up_to_the_device_s_block() {
+    let read = plan();
+    let lengths = |sector: u32| {
+        let sizes = read.object_bytes.iter().zip(&read.metadata_bytes);
+        sizes
+            .map(|(body, metadata)| length(*body, *metadata, sector))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        lengths(512),
+        [Some(8704), Some(15_872), Some(241_152), Some(8192)],
+        "8,240, 15,791, 241,059 and 8,076 bytes in 512-byte blocks"
+    );
+    assert_eq!(
+        lengths(4096),
+        [Some(12_288), Some(16_384), Some(241_664), Some(8192)]
+    );
+    assert_eq!(
+        length(512, 0, 512),
+        Some(512),
+        "a whole block stays as it is"
+    );
+    assert_eq!(length(1, 0, 512), Some(512));
+    assert_eq!(
+        length(511, 1, 512),
+        Some(512),
+        "the metadata fills the block"
+    );
+    assert_eq!(length(512, 1, 512), Some(1024));
+    assert_eq!(length(0, 0, 512), None, "an empty object has no range");
+    assert_eq!(length(u64::from(u32::MAX), 2, 512), None);
+    assert_eq!(length(u64::MAX - 600, 2, 512), None);
+    assert_eq!(length(u64::MAX, 2, 512), None);
+    assert_eq!(length(4096, 0, 0), None, "a device of no block");
+}
+
+/// OFFSET: a read starts at the unit its key draws, the same for every read of the key, on a 4,096-byte start that
+/// leaves its range inside the span, and the draws reach every start; a write starts at the next free unit and
+/// returns to the span's start once its range would pass the span's end.
+#[test]
+fn a_read_starts_at_its_key_s_unit_inside_the_span_and_a_write_at_the_next_free_start() {
+    assert_eq!(read_start(0, 241_152, GIB), 782_897_152);
+    assert_eq!(read_start(1, 15_872, GIB), 464_023_552);
+    assert_eq!(read_start(2, 15_872, GIB), 1_017_524_224);
+    assert_eq!(read_start(3, 8704, GIB), 744_779_776);
+    for key in 0..4096 {
+        for len in [512, 8704, 241_152, 262_144] {
+            let start = read_start(key, len, GIB);
+            assert_eq!(start % 4096, 0, "key {key}");
+            assert!(start + u64::from(len) <= GIB, "key {key} of {len} bytes");
+            assert_eq!(start, read_start(key, len, GIB));
+        }
+    }
+    let mut reached: Vec<u64> = (0..64).map(|key| read_start(key, 4096, 3 * 4096)).collect();
+    reached.sort_unstable();
+    reached.dedup();
+    assert_eq!(reached, [0, 4096, 8192], "every start of a three-unit span");
+    assert_eq!(read_start(7, 8192, 8192), 0, "a range of the whole span");
+    let mut free = 0;
+    let span = 5 * 4096;
+    assert_eq!(write_start(&mut free, 8704, span), 0);
+    assert_eq!(free, 12_288, "the unit behind 8,704 bytes");
+    assert_eq!(write_start(&mut free, 8192, span), 12_288);
+    assert_eq!(free, 20_480);
+    assert_eq!(write_start(&mut free, 512, span), 0, "the span is used up");
+    assert_eq!(write_start(&mut free, 16_384, span), 4096);
+    assert_eq!(
+        write_start(&mut free, 4096, span),
+        0,
+        "the span is used up again"
+    );
+}
+
+fn stamp(start_us: u64, span_us: u32, class: u8, write: bool, failed: bool) -> Stamp {
+    Stamp {
+        start_us,
+        span_us,
+        left: 0,
+        class,
+        write,
+        failed,
+    }
+}
+
+/// The row writer prints a part in the raw samples form byte for byte: an open row is intended at the part's
+/// begin plus its tape offset, a rate row at its start, and a failed row reads `error`.
+#[test]
+fn a_part_is_written_in_the_raw_samples_form_byte_for_byte() {
+    let rows = [
+        stamp(103, 337, 1, false, false),
+        stamp(125_100, 900, 3, true, true),
+    ];
+    let mut out = Vec::new();
+    let open = tape().open;
+    part(&mut out, ("open", 0), (100, 126_050), &rows, Some(&open)).unwrap();
+    part(&mut out, ("read", 2), (126_060, 126_300), &rows[..1], None).unwrap();
+    let expected = r#"{"part":"open","depth":0,"begin_us":100}
+[100,103,440,"read",1,"ok"]
+[125100,125100,126000,"write",3,"error"]
+{"part":"open","end_us":126050}
+{"part":"read","depth":2,"begin_us":126060}
+[103,103,440,"read",1,"ok"]
+{"part":"read","end_us":126300}
+"#;
+    assert_eq!(String::from_utf8(out).unwrap(), expected);
+}
+
+fn geometry(max_transfer: u32, queue_depth: u32) -> DeviceGeometry {
+    DeviceGeometry {
+        capacity: VOLUME,
+        max_transfer,
+        block_size: 512,
+        queue_depth,
+    }
+}
+
+/// The shape holds each class's range length and the commands of the longest: one where the transfer takes the
+/// large object, two at half that transfer, and one for an object of exactly the transfer. FLUSH and the other
+/// refusals name their cause before any command. A geometry the device layer's own check refuses (a block that is
+/// no power of two from 512 to 4,096 bytes, a capacity or a transfer below one unit, a queue of no command) is
+/// named first, ahead of every refusal of the shape's own, a flushed plan's among them, and in that check's
+/// words. Behind it stand a flushed plan, a span above the validated capacity, a queue below the concurrency's
+/// commands, an object of more commands than a row counts, an object that does not fit the span, and a tape row
+/// of no class.
+#[test]
+fn the_shape_counts_the_large_object_s_commands_and_refuses_what_the_driver_cannot_run() {
+    let (read, rows) = (plan(), tape());
+    let whole = Shape::of(&read, &rows, geometry(256 << 10, 8)).unwrap();
+    assert_eq!(whole.lengths, [8704, 15_872, 241_152, 8192]);
+    assert_eq!(
+        (
+            whole.sector,
+            whole.transfer,
+            whole.span,
+            whole.large_commands
+        ),
+        (512, 256 << 10, GIB, 1)
+    );
+    let above = Shape::of(&read, &rows, geometry(1 << 20, 8)).unwrap();
+    assert_eq!(above.transfer, 256 << 10, "the buffer bounds a command");
+    let wider = DeviceGeometry {
+        capacity: 2 * GIB,
+        ..geometry(256 << 10, 8)
+    };
+    let wider = Shape::of(&read, &rows, wider).unwrap();
+    assert_eq!(wider.span, GIB, "the plan's span of a wider device");
+    let split = Shape::of(&read, &rows, geometry(128 << 10, 8)).unwrap();
+    assert_eq!((split.transfer, split.large_commands), (128 << 10, 2));
+    assert_eq!(
+        Shape::of(&read, &rows, geometry(4096, 118))
+            .unwrap()
+            .large_commands,
+        59
+    );
+    let edged = Plan {
+        object_bytes: vec![512, 513, 262_144, 262_145],
+        metadata_bytes: vec![0; 4],
+        ..plan()
+    };
+    let edge = Shape::of(&edged, &rows, geometry(256 << 10, 8)).unwrap();
+    assert_eq!(edge.lengths, [512, 1024, 262_144, 262_656]);
+    assert_eq!(edge.large_commands, 2, "one block above the transfer");
+    let exact = Plan {
+        object_bytes: vec![512, 513, 262_144, 8192],
+        ..edged
+    };
+    let exact = Shape::of(&exact, &rows, geometry(256 << 10, 8)).unwrap();
+    assert_eq!(exact.large_commands, 1, "an object of the transfer");
+    let blocks = DeviceGeometry {
+        block_size: 4096,
+        ..geometry(256 << 10, 8)
+    };
+    let coarse = Shape::of(&read, &rows, blocks).unwrap();
+    assert_eq!(
+        (coarse.sector, &coarse.lengths[..]),
+        (4096, &[12_288, 16_384, 241_664, 8192][..])
+    );
+    let refused = |plan: &Plan, tape: &Tape, geometry| Shape::of(plan, tape, geometry).unwrap_err();
+    let flushed = Plan {
+        raw_flush: true,
+        ..plan()
+    };
+    assert_eq!(
+        refused(&flushed, &rows, geometry(256 << 10, 8)),
+        "the plan sets raw_flush, and the driver holds no flush command"
+    );
+    let wide = Plan {
+        volume_gib: 2,
+        ..plan()
+    };
+    assert!(refused(&wide, &rows, geometry(256 << 10, 8)).contains("fewer than the plan's 2 GiB"));
+    let geometry_refused =
+        |refusal: &str| format!("the device layer refuses the volume's geometry: {refusal}");
+    for block_size in [0, 256, 520, 8192] {
+        let odd = DeviceGeometry {
+            block_size,
+            ..geometry(256 << 10, 8)
+        };
+        let named = geometry_refused(&format!("BlockSize {{ block_size: {block_size} }}"));
+        assert_eq!(refused(&read, &rows, odd), named);
+        // The device layer's refusal stands ahead of the shape's own: the span is above this device as well, and
+        // the flushed plan is one the shape refuses on any device.
+        assert_eq!(refused(&wide, &rows, odd), named);
+        assert_eq!(refused(&flushed, &rows, odd), named);
+    }
+    assert_eq!(
+        refused(&read, &rows, geometry(4095, 8)),
+        geometry_refused("ZeroMaxTransfer { max_transfer: 4095 }")
+    );
+    assert_eq!(
+        refused(&read, &rows, geometry(256 << 10, 0)),
+        geometry_refused("ZeroQueueDepth")
+    );
+    let tiny = DeviceGeometry {
+        capacity: 4095,
+        ..geometry(256 << 10, 8)
+    };
+    assert_eq!(
+        refused(&read, &rows, tiny),
+        geometry_refused("ZeroCapacity { capacity: 4095 }")
+    );
+    let short = DeviceGeometry {
+        capacity: GIB - 1,
+        ..geometry(256 << 10, 8)
+    };
+    assert_eq!(
+        refused(&read, &rows, short),
+        "the device holds 1073737728 bytes, fewer than the plan's 1 GiB",
+        "the capacity is the validated one, in whole units"
+    );
+    let uneven = Shape::of(&read, &rows, geometry(8191, 118)).unwrap();
+    assert_eq!(
+        uneven.transfer, 4096,
+        "the validated transfer, in whole units"
+    );
+    assert_eq!(
+        refused(&read, &rows, geometry(128 << 10, 3)),
+        "the driver holds 3 commands, fewer than 2 objects of 2 commands take"
+    );
+    assert_eq!(
+        refused(&read, &rows, geometry(256 << 10, 1)),
+        "the driver holds 1 commands, fewer than 2 objects of 1 commands take"
+    );
+    let long = Plan {
+        object_bytes: vec![255 * 4096 + 1, 8192, 8192, 8192],
+        metadata_bytes: vec![0; 4],
+        ..plan()
+    };
+    assert_eq!(
+        refused(&long, &rows, geometry(4096, 1024)),
+        "an object takes 256 commands, more than the 255 a row counts"
+    );
+    let longest = Plan {
+        object_bytes: vec![255 * 4096, 8192, 8192, 8192],
+        ..long
+    };
+    let longest = Shape::of(&longest, &rows, geometry(4096, 1024)).unwrap();
+    assert_eq!(longest.large_commands, 255);
+    let huge = Plan {
+        object_bytes: vec![GIB],
+        metadata_bytes: vec![1],
+        ..plan()
+    };
+    assert!(refused(&huge, &rows, geometry(256 << 10, 8)).contains("does not fit the span"));
+    let narrow = Plan {
+        object_bytes: vec![8192],
+        metadata_bytes: vec![48],
+        ..plan()
+    };
+    assert!(refused(&narrow, &rows, geometry(256 << 10, 8)).contains("a row of no class"));
+    // A rate part draws its keys from the load or the saturation section, so either of them without a row is
+    // refused; the open section may hold none.
+    let empty = "the tape holds an empty section or a row of no class of the plan";
+    // A row of the first class the plan lacks is refused in each section alone. The fixture's open section holds
+    // the one row of class 3, which a plan of three classes lacks, and its load and saturation sections take a
+    // row of class 4 in turn.
+    let three = Plan {
+        object_bytes: vec![8192, 15_743, 241_011],
+        metadata_bytes: vec![48; 3],
+        ..plan()
+    };
+    assert_eq!(refused(&three, &rows, geometry(256 << 10, 8)), empty);
+    let mut loaded = tape();
+    loaded.load[3].class = 4;
+    assert_eq!(refused(&read, &loaded, geometry(256 << 10, 8)), empty);
+    let mut saturated = tape();
+    saturated.saturation[3].class = 4;
+    assert_eq!(refused(&read, &saturated, geometry(256 << 10, 8)), empty);
+    let unloaded = Tape {
+        load: Vec::new(),
+        ..tape()
+    };
+    assert_eq!(refused(&read, &unloaded, geometry(256 << 10, 8)), empty);
+    let unsaturated = Tape {
+        saturation: Vec::new(),
+        ..tape()
+    };
+    assert_eq!(refused(&read, &unsaturated, geometry(256 << 10, 8)), empty);
+    let unopened = Tape {
+        open: Vec::new(),
+        ..tape()
+    };
+    assert!(Shape::of(&read, &unopened, geometry(256 << 10, 8)).is_ok());
+}
+
+/// EXTENT: the prefill writes every byte of the span, so the shape holds the span below the blocks a run must not
+/// write. A span of 95 GiB is taken and one of 96 GiB refused, on a device that holds both, and any greater count
+/// of GiB is refused by the same sentence. A span is taken where it leaves the device's last whole block and
+/// refused where it covers it. At a block of 4,096 bytes a device of the span and one block takes the span. At a
+/// block of 512 bytes the device layer counts a capacity in whole 4,096-byte units: a device of the span and one
+/// block holds no whole unit above the span and is refused as a device of the span is, and a device of the span
+/// and one unit takes it. A device below the span keeps its own sentence.
+#[test]
+fn a_span_above_95_gib_or_over_the_device_s_last_whole_block_is_refused() {
+    let rows = tape();
+    let shaped = |volume_gib: u64, capacity: u64, block_size: u32| {
+        let spanned = Plan {
+            volume_gib,
+            ..plan()
+        };
+        let device = DeviceGeometry {
+            capacity,
+            block_size,
+            ..geometry(256 << 10, 8)
+        };
+        Shape::of(&spanned, &rows, device).map(|shape| shape.span)
+    };
+    for block in [512, 4096] {
+        assert_eq!(shaped(95, 128 * GIB, block), Ok(95 * GIB));
+        for above in [96, 127, 128, 1 << 34, u64::MAX] {
+            assert_eq!(
+                shaped(above, 128 * GIB, block).unwrap_err(),
+                format!("the plan's span of {above} GiB is above the 95 GiB a run may prefill")
+            );
+        }
+        let covered = |gib: u64, capacity: u64| {
+            format!(
+                "the plan's span of {gib} GiB covers the last {block}-byte block of the device's {capacity} bytes"
+            )
+        };
+        for gib in [1, 95] {
+            let span = gib * GIB;
+            assert_eq!(
+                shaped(gib, span + 4096, block),
+                Ok(span),
+                "a device of the span and one unit, at a block of {block} bytes"
+            );
+            assert_eq!(shaped(gib, span, block).unwrap_err(), covered(gib, span));
+            assert_eq!(
+                shaped(gib, span - 4096, block).unwrap_err(),
+                format!(
+                    "the device holds {} bytes, fewer than the plan's {gib} GiB",
+                    span - 4096
+                )
+            );
+        }
+        // A capacity that ends inside a unit is validated down to its whole units, the span's own here.
+        for inside in [512, 4095] {
+            assert_eq!(
+                shaped(1, GIB + inside, block).unwrap_err(),
+                covered(1, GIB),
+                "{inside} bytes above the span"
+            );
+        }
+    }
+}
+
+/// ROWS: the case asks the driver for four commands an object of the concurrency and for 64 at least, and
+/// reserves for every part the most of the open section's rows, a rate part's 300,000 rows a second up to the
+/// 2^25 rows a part holds, and a queue's commands; above 111 seconds of a rate part the 2^25 rows are the bound,
+/// 512 MiB of stamps. The storage holds no row yet and has room for the rows it was reserved for, and a rig takes
+/// neither a storage of no row nor an arena of fewer buffers than the queue holds commands.
+#[test]
+fn the_rows_storage_holds_the_open_rows_and_a_rate_part_s_reserve_up_to_a_part_s_rows() {
+    assert_eq!(
+        [queue(1), queue(16), queue(17), queue(1024)],
+        [64, 64, 68, 4096]
+    );
+    assert_eq!(PART_ROWS_MAX, 33_554_432);
+    assert_eq!(part_rows(8, 1, 8), 300_000);
+    assert_eq!(part_rows(400_000, 1, 8), 400_000, "the open section's rows");
+    assert_eq!(part_rows(8, 0, 4096), 4096, "a queue's commands");
+    assert_eq!(part_rows(8, 111, 64), 33_300_000);
+    assert_eq!(
+        part_rows(8, 112, 64),
+        PART_ROWS_MAX,
+        "33,600,000 rows are more than a part holds"
+    );
+    assert_eq!(part_rows(PART_ROWS_MAX, 86_400, 4096), PART_ROWS_MAX);
+    assert_eq!(part_rows(8, u64::MAX, 64), PART_ROWS_MAX);
+    assert_eq!(size_of::<Stamp>() * PART_ROWS_MAX, 512 << 20);
+    let storage = reserved(24).unwrap();
+    assert_eq!((storage.len(), storage.capacity()), (0, 24));
+    assert_eq!(
+        reserved(usize::MAX).unwrap_err(),
+        format!("no memory for the {} rows of a part", usize::MAX),
+        "a count of rows whose bytes no allocation holds"
+    );
+    let (arena, mut disk) = scripted("unstored", 256 << 10);
+    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
+    // SAFETY: the shape is of this driver's geometry, and the scripted driver holds no command and reaches no
+    // command's memory behind its submit call: the cases below submit none.
+    let unstored = unsafe { Rig::new(&mut disk, &arena, shape, Vec::new()) };
+    assert_eq!(
+        unstored.err().as_deref(),
+        Some("the rows' storage holds no row")
+    );
+    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
+    let taken = arena.acquire(PoolKind::ReadResponse).unwrap();
+    // SAFETY: as above.
+    let short = unsafe { Rig::new(&mut disk, &arena, shape, reserved(8).unwrap()) };
+    assert_eq!(
+        short.err().as_deref(),
+        Some("the arena holds fewer buffers than the queue")
+    );
+    drop(taken);
+}
+
+/// A clock that reads one millisecond further at each read.
+fn stepped() -> impl Fn() -> u64 {
+    let now = Cell::new(0);
+    move || now.replace(now.get() + 1000)
+}
+
+/// A [`stepped`] clock that notes in `seen`, at each read, how many submits the scripted driver has taken and how
+/// many callbacks it has run: read `n` returns `n` milliseconds, so entry `n` is what stood at that stamp.
+fn witnessed(seen: &RefCell<Vec<(usize, usize)>>) -> impl Fn() -> u64 + '_ {
+    let clock = stepped();
+    move || {
+        let stood = SCRIPT.with_borrow(|script| (script.submits.len(), script.origins.len()));
+        seen.borrow_mut().push(stood);
+        clock()
+    }
+}
+
+/// The scripted driver of the cases.
+type ScriptedDisk = SpdkDisk<'static, Scripted>;
+
+/// A scripted volume of [`VOLUME`] bytes in 512-byte blocks, the plan's 1 GiB and eight blocks above it, whose
+/// largest transfer is `max_transfer` and whose queue holds eight commands, with the arena of its eight buffers.
+/// `case` names the volume's address, one for each case.
+fn scripted(case: &str, max_transfer: u32) -> (BufferArena<TestPlatform>, ScriptedDisk) {
+    scripted_sized(case, max_transfer, VOLUME / 512)
+}
+
+/// A [`scripted`] volume of `sectors` blocks of 512 bytes.
+fn scripted_sized(
+    case: &str,
+    max_transfer: u32,
+    sectors: u64,
+) -> (BufferArena<TestPlatform>, ScriptedDisk) {
+    scripted_queued(case, max_transfer, sectors, 8)
+}
+
+/// A [`scripted`] volume of `sectors` blocks of 512 bytes whose queue holds `queue` commands, with the arena of
+/// as many buffers.
+fn scripted_queued(
+    case: &str,
+    max_transfer: u32,
+    sectors: u64,
+    queue: u32,
+) -> (BufferArena<TestPlatform>, ScriptedDisk) {
+    SCRIPT.take();
+    let arena = arena(TestPlatform::heap(4096), queue);
+    // A native queue of twice the commands and of 256 entries at least, the fixture's own, leaves the driver
+    // an entry for each command asked for.
+    let limits = NamespaceFacts {
+        max_transfer,
+        sectors,
+        max_queue_size: (2 * queue).max(256),
+        ..facts()
+    };
+    let address = format!("scripted:raw-volume-{case}-{max_transfer}");
+    let mut disk = SpdkDisk::<Scripted>::scripted(&address, limits.limits(queue).unwrap());
+    let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
+    disk.mark_verified(probe.range(4096).unwrap());
+    drop(probe);
+    assert_eq!(disk.geometry().queue_depth, queue);
+    (arena, disk)
+}
+
+/// A scratch directory of the case's own, of mode 0700 and with `prefix` in its name, below `base`, where the
+/// crate's check of a scratch base, [`crate::scratch::checked`], accepts `base` for the running user: from the
+/// base up to `/` each directory is root's or the user's with no write bit for its group or for others, or
+/// sticky and root's. A case writes, changes modes and removes by path, and below such a base no other account
+/// can put another entry on the way to one of those paths.
+///
+/// # Panics
+///
+/// Before any entry is made, when the check refuses `base`, with the entry it refuses.
+fn scratch_below(base: &std::path::Path, prefix: &str) -> std::path::PathBuf {
+    let checked = crate::scratch::checked(base, crate::bind::fixture::euid());
+    let checked = checked.unwrap_or_else(|entry| {
+        panic!(
+            "the scratch base {} is refused at {}",
+            base.display(),
+            entry.display()
+        )
+    });
+    crate::scratch::own_dir(&checked, prefix, 0o700)
+}
+
+/// [`scratch_below`] the crate's scratch base, which [`crate::scratch::temp_base`] selects for the running user.
+fn scratch(prefix: &str) -> std::path::PathBuf {
+    scratch_below(&crate::bind::fixture::temp_base(), prefix)
+}
+
+/// A base that another account can write and that is not sticky is refused before any entry is made below it,
+/// and the same directory closed to other accounts is taken. The case makes that base below its own directory,
+/// which no other user can enter.
+#[test]
+fn a_scratch_base_another_account_can_write_is_refused_before_any_entry_is_made() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("raw-volume-scratch");
+    let shared = dir.join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    let moded = |mode: u32| {
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    moded(0o777);
+    let refused = std::panic::catch_unwind(|| scratch_below(&shared, "raw-volume-refused"));
+    let refused = refused.unwrap_err().downcast::<String>().unwrap();
+    let named = shared.display();
+    assert_eq!(
+        *refused,
+        format!("the scratch base {named} is refused at {named}")
+    );
+    let entries = std::fs::read_dir(&shared).unwrap().count();
+    assert_eq!(entries, 0, "no entry is made below the refused base");
+    moded(0o700);
+    let taken = scratch_below(&shared, "raw-volume-taken");
+    assert_eq!(taken.parent(), Some(shared.as_path()));
+    cleared(&[], &[&taken, &shared, &dir]).unwrap();
+}
+
+/// Removes what a case made in its scratch directory, each entry by its name: the files and links of `files`,
+/// then the directories of `dirs`, which stand in the order of their removal, a directory behind what it held.
+/// An entry the case did not make stays, with whatever it holds.
+///
+/// # Errors
+///
+/// The first removal that fails, as that of a directory which holds an entry the case did not name.
+fn cleared(files: &[&std::path::Path], dirs: &[&std::path::Path]) -> std::io::Result<()> {
+    for file in files {
+        std::fs::remove_file(file)?;
+    }
+    for dir in dirs {
+        std::fs::remove_dir(dir)?;
+    }
+    Ok(())
+}
+
+/// The cases remove what they made by name and nothing else. A directory that holds an entry the case did not
+/// name is not removed and the removal says so, and that entry and what it holds stay as they were.
+#[test]
+fn a_case_removes_the_entries_it_made_and_leaves_any_other() {
+    let dir = scratch("raw-volume-cleared");
+    let made = dir.join("volume.samples");
+    std::fs::write(&made, "made").unwrap();
+    let other = dir.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let kept = other.join("kept");
+    std::fs::write(&kept, "kept").unwrap();
+    let refused = cleared(&[&made], &[&dir]).unwrap_err();
+    assert_eq!(
+        refused.kind(),
+        std::io::ErrorKind::DirectoryNotEmpty,
+        "{refused}"
+    );
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "kept");
+    assert!(
+        made.symlink_metadata().is_err(),
+        "the case's own file is removed"
+    );
+    cleared(&[&kept], &[&other, &dir]).unwrap();
+    assert!(dir.symlink_metadata().is_err());
+}
+
+/// Each submit the scripted driver took: its direction, first block and block count.
+fn submitted() -> Vec<(bool, u64, u32)> {
+    SCRIPT.with_borrow(|script| {
+        let command = |submit: &super::super::super::disk_tests::Submitted| {
+            (submit.write, submit.lba, submit.count)
+        };
+        script.submits.iter().map(command).collect()
+    })
+}
+
+/// Whether the scripted driver holds no command whose completion it has yet to deliver.
+fn idle() -> bool {
+    SCRIPT.with_borrow(|script| script.queued.is_empty())
+}
+
+/// A rig over the scripted driver, with the fixture's shape on the driver's geometry and a storage of `rows` rows.
+fn rigged<'d, 'a>(
+    disk: &'d mut ScriptedDisk,
+    arena: &'a BufferArena<TestPlatform>,
+    rows: usize,
+) -> Rig<'d, 'a, ScriptedDisk> {
+    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
+    assert!(
+        idle(),
+        "a rig starts on a driver with no command outstanding"
+    );
+    // SAFETY: the shape is of this driver's geometry, and the driver holds no command, as asserted here and again
+    // where another rig or run starts on it. It is the scripted driver, which reaches no command's memory behind
+    // its submit call, so a rig dropped or unwound with a command outstanding hands back no memory a command
+    // still uses, and the cases need no abort.
+    unsafe { Rig::new(disk, arena, shape, reserved(rows).unwrap()) }.unwrap()
+}
+
+/// Runs the fixture's tape, as `plan` cuts it, by `plan` over the scripted driver, with a storage of `rows` rows.
+fn ran(
+    scripted: (&mut ScriptedDisk, &BufferArena<TestPlatform>),
+    plan: &Plan,
+    rows: usize,
+    clock: &impl Fn() -> u64,
+    out: &mut impl std::io::Write,
+) -> Result<(), String> {
+    let tape = Tape::of(TAPE_TEXT, plan).unwrap();
+    ran_tape(scripted, (plan, &tape), rows, clock, out)
+}
+
+/// Runs `tape` by `plan` over the scripted driver, with a storage of `rows` rows.
+fn ran_tape(
+    (disk, arena): (&mut ScriptedDisk, &BufferArena<TestPlatform>),
+    (plan, tape): (&Plan, &Tape),
+    rows: usize,
+    clock: &impl Fn() -> u64,
+    out: &mut impl std::io::Write,
+) -> Result<(), String> {
+    let shape = Shape::of(plan, tape, disk.geometry()).unwrap();
+    assert!(
+        idle(),
+        "a run starts on a driver with no command outstanding"
+    );
+    let rows = reserved(rows).unwrap();
+    // SAFETY: as for the rig of `rigged`, which lives inside the call.
+    unsafe { run(disk, arena, shape, (plan, tape, COMMIT), rows, clock, out) }
+}
+
+/// Runs the case over the [`scripted`] volume and returns the samples text with each submit.
+fn scripted_run(max_transfer: u32) -> (String, Vec<(bool, u64, u32)>) {
+    let (arena, mut disk) = scripted("parts", max_transfer);
+    let mut out = Vec::new();
+    // A plan of three steady seconds beside its one second of each rate part, read from its own text: the tape
+    // holds one second of open rows, all inside the plan's three, and a rate part lasts `saturation_s`, not
+    // `steady_s`.
+    let longer = Plan::read(&PLAN_TEXT.replace("steady_s 1", "steady_s 3")).unwrap();
+    assert_eq!((longer.steady_s, longer.saturation_s), (3, 1));
+    let rows = part_rows(tape().open.len(), longer.saturation_s, 8);
+    ran((&mut disk, &arena), &longer, rows, &stepped(), &mut out).unwrap();
+    (String::from_utf8(out).unwrap(), submitted())
+}
+
+/// One part of a samples text: its depth, begin and end, and each row as written.
+struct Part {
+    name: String,
+    depth: u64,
+    begin_us: u64,
+    end_us: u64,
+    rows: Vec<(u64, u64, u64, String, u64, String)>,
+}
+
+/// Reads the parts behind the header of `text`.
+fn parts(text: &str) -> Vec<Part> {
+    let mut parts: Vec<Part> = Vec::new();
+    for line in text.lines().skip(1) {
+        let value: serde_json::Value = serde_json::from_str(line).unwrap();
+        let number = |value: &serde_json::Value| value.as_u64().unwrap();
+        let word = |value: &serde_json::Value| value.as_str().unwrap().to_owned();
+        if let Some(row) = value.as_array() {
+            let open = parts.last_mut().unwrap();
+            assert_eq!(
+                (row.len(), open.end_us),
+                (6, 0),
+                "a row stands inside an open part"
+            );
+            let row = (
+                number(&row[0]),
+                number(&row[1]),
+                number(&row[2]),
+                word(&row[3]),
+                number(&row[4]),
+                word(&row[5]),
+            );
+            open.rows.push(row);
+        } else if value.get("begin_us").is_some() {
+            parts.push(Part {
+                name: word(&value["part"]),
+                depth: number(&value["depth"]),
+                begin_us: number(&value["begin_us"]),
+                end_us: 0,
+                rows: Vec::new(),
+            });
+        } else {
+            let open = parts.last_mut().unwrap();
+            assert_eq!(word(&value["part"]), open.name);
+            open.end_us = number(&value["end_us"]);
+        }
+    }
+    parts
+}
+
+/// Over the scripted driver at a transfer that takes the large object whole and at half of it: the header states
+/// the block, the transfer and the large object's commands; the prefill writes the span once in order; the open
+/// part submits each tape row's range, a read at its key's start and a write at the next free start, the large
+/// object as one command or as two submitted together, each row on the first turn at or behind its intended send;
+/// the five parts stand in the file's order at their depths; and each rate part holds its section's keys in order
+/// for its second: every read is its key's range, every write starts at the next free start, which moves on from
+/// the open part's writes through both write parts, and every submit is a command of one row.
+#[test]
+fn the_case_submits_each_object_s_range_and_writes_every_part_over_the_scripted_driver() {
+    for (transfer, large) in [(256u32 << 10, 1usize), (128 << 10, 2)] {
+        let (text, submits) = scripted_run(transfer);
+        let stated = header(transfer, large, LONGER_PLAN_SHA256, TAPE_SHA256);
+        assert_eq!(text.lines().next(), Some(stated.as_str()));
+        let blocks = transfer / 512;
+        let prefill = (GIB / u64::from(transfer)) as usize;
+        for (at, submit) in submits[..prefill].iter().enumerate() {
+            let first = at as u64 * u64::from(blocks);
+            assert_eq!(*submit, (true, first, blocks), "prefill write {at}");
+        }
+        let large_read: &[(bool, u64, u32)] = match large {
+            1 => &[(false, 1_529_096, 471)],
+            _ => &[(false, 1_529_096, 256), (false, 1_529_352, 215)],
+        };
+        let mut opened = vec![
+            (false, 1_987_352, 31),
+            (true, 0, 16),
+            (false, 1_987_352, 31),
+            (true, 16, 17),
+            (false, 1_454_648, 17),
+            (false, 1_454_648, 17),
+        ];
+        opened.extend_from_slice(large_read);
+        opened.push((false, 906_296, 31));
+        let mut at = prefill + opened.len();
+        assert_eq!(submits[prefill..at], opened[..], "transfer {transfer}");
+        let read = parts(&text);
+        let named: Vec<_> = read
+            .iter()
+            .map(|part| (part.name.as_str(), part.depth))
+            .collect();
+        let order = [
+            ("open", 0),
+            ("read-1", 1),
+            ("read", 2),
+            ("write-1", 1),
+            ("write", 2),
+        ];
+        assert_eq!(named, order);
+        let mut before = 0;
+        for part in &read {
+            assert!(
+                before <= part.begin_us && part.begin_us < part.end_us,
+                "{}",
+                part.name
+            );
+            before = part.end_us;
+            for row in &part.rows {
+                let ordered = part.begin_us <= row.0 && row.0 <= row.1 && row.1 < row.2;
+                assert!(ordered && row.2 <= part.end_us, "{} {row:?}", part.name);
+            }
+        }
+        let open = &read[0];
+        let rows: Vec<_> = open
+            .rows
+            .iter()
+            .map(|row| (row.0 - open.begin_us, row.3.as_str(), row.4, row.5.as_str()))
+            .collect();
+        let taped = [
+            (0, "read", 1, "ok"),
+            (125_000, "write", 3, "ok"),
+            (250_000, "read", 1, "ok"),
+            (375_000, "write", 0, "ok"),
+            (500_000, "read", 0, "ok"),
+            (625_000, "read", 0, "ok"),
+            (750_000, "read", 2, "ok"),
+            (875_000, "read", 1, "ok"),
+        ];
+        assert_eq!(rows, taped);
+        // On the stepped clock a row is due on a turn of its own, whose next read is its start; the first row's
+        // turn stands one read behind the part's begin.
+        let lags: Vec<u64> = open.rows.iter().map(|row| row.1 - row.0).collect();
+        assert_eq!(
+            lags,
+            [2000, 1000, 1000, 1000, 1000, 1000, 1000, 1000],
+            "each row starts on the first turn at or behind its intended send"
+        );
+        // The commands of a range of `count` blocks at `lba`, cut at the transfer.
+        let commands = |write: bool, lba: u64, count: u64| -> Vec<(bool, u64, u32)> {
+            let per = u64::from(blocks);
+            let cut = (0..count).step_by(per as usize);
+            cut.map(|at| (write, lba + at, (count - at).min(per) as u32))
+                .collect()
+        };
+        // Each class's range in blocks, and the blocks of the whole units a write of it takes.
+        let lengths: [(u64, u64); 4] = [(17, 24), (31, 32), (471, 472), (16, 16)];
+        // The saturation section's keys 0, 3, 2 and 0: each key's class and the first block its read draws.
+        let keyed: [(usize, u64); 4] = [
+            (2, 1_529_096),
+            (0, 1_454_648),
+            (1, 1_987_352),
+            (2, 1_529_096),
+        ];
+        // The load section's classes, in the order of its keys.
+        let loaded: [usize; 4] = [2, 1, 1, 0];
+        // The next free block of a write, behind the open part's writes of 16 and of 24 blocks.
+        let mut free = 40;
+        for part in &read[1..] {
+            let write = part.name.starts_with("write");
+            let op = if write { "write" } else { "read" };
+            let lasted = part.end_us - part.begin_us;
+            assert!(
+                (1_000_000..1_010_000).contains(&lasted),
+                "{} lasts saturation_s and the last rows' ends",
+                part.name
+            );
+            assert!(
+                part.rows.len() > 100,
+                "{} holds {} rows",
+                part.name,
+                part.rows.len()
+            );
+            for (n, row) in part.rows.iter().enumerate() {
+                let (class, lba) = match write {
+                    true => {
+                        let class = loaded[n % 4];
+                        let taken = lengths[class].1;
+                        if free + taken > GIB / 512 {
+                            free = 0;
+                        }
+                        free += taken;
+                        (class, free - taken)
+                    }
+                    false => keyed[n % 4],
+                };
+                let written = (row.0, row.3.as_str(), row.4, row.5.as_str());
+                assert_eq!(
+                    written,
+                    (row.1, op, class as u64, "ok"),
+                    "{} row {n}",
+                    part.name
+                );
+                let own = commands(write, lba, lengths[class].0);
+                assert_eq!(
+                    submits[at..at + own.len()],
+                    own[..],
+                    "{} row {n}",
+                    part.name
+                );
+                at += own.len();
+            }
+            let together = part.rows[1].1 < part.rows[0].2;
+            assert_eq!(
+                together,
+                part.depth == 2,
+                "{} keeps its depth in flight",
+                part.name
+            );
+        }
+        assert_eq!(at, submits.len(), "every submit is a command of one row");
+    }
+}
+
+/// SPAN and OFFSET over the scripted driver at a transfer of half the large object. Five writes of the large
+/// object, intended at the part's begin, take two commands each: four fill the queue of eight, and the fifth waits
+/// for free entries and keeps its intended send. A row's start is read before its first command is submitted and
+/// its end behind the pick that returned its last command, the first row's two commands in two picks. Commands
+/// in flight together hold buffers of their own, and the fifth write, which would pass the span's end, starts at
+/// the span's start again.
+#[test]
+fn a_row_the_queue_cannot_take_waits_with_its_intended_send_and_ends_at_its_last_command() {
+    let (arena, mut disk) = scripted("waits", 128 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    // A shorter span of 236 whole units inside the device, which takes every class of the plan.
+    rig.shape.span = 4 * 241_664;
+    // The first pick returns one command, the first row's first, and the next pick the seven others.
+    SCRIPT.with_borrow_mut(|script| script.finished.push_back(1));
+    let base = SCRIPT.with_borrow(|script| (script.submits.len(), script.origins.len()));
+    let seen = RefCell::new(Vec::new());
+    let rows = [row(0, 9, 2); 5];
+    let span = rig.open(0, &rows, &witnessed(&seen));
+    let mut out = Vec::new();
+    part(&mut out, ("open", 0), span, &rig.rows, Some(&rows)).unwrap();
+    let expected = r#"{"part":"open","depth":0,"begin_us":0}
+[0,2000,8000,"write",2,"ok"]
+[0,3000,8000,"write",2,"ok"]
+[0,4000,8000,"write",2,"ok"]
+[0,5000,8000,"write",2,"ok"]
+[0,10000,11000,"write",2,"ok"]
+{"part":"open","end_us":12000}
+"#;
+    assert_eq!(String::from_utf8(out).unwrap(), expected);
+    let stood = |read: usize| {
+        let (submits, callbacks) = seen.borrow()[read];
+        (submits - base.0, callbacks - base.1)
+    };
+    assert_eq!(
+        [stood(2), stood(3), stood(4), stood(5)],
+        [(0, 0), (2, 0), (4, 0), (6, 0)],
+        "each start is read before the row's first command is submitted"
+    );
+    assert_eq!(
+        [stood(6), stood(8)],
+        [(8, 1), (8, 8)],
+        "an end is read behind the pick: the first returned one command, the second ended the four rows"
+    );
+    assert_eq!(
+        [stood(10), stood(11)],
+        [(8, 8), (10, 10)],
+        "the fifth row started behind the others' end"
+    );
+    let object = |at: u64| [(true, at * 472, 256), (true, at * 472 + 256, 215)];
+    let writes = [object(0), object(1), object(2), object(3), object(0)].concat();
+    assert_eq!(submitted()[base.0..], writes[..], "472 blocks apart");
+    let mut held = SCRIPT.with_borrow(|script| {
+        let first = &script.submits[base.0..base.0 + 8];
+        first
+            .iter()
+            .map(|submit| submit.payload)
+            .collect::<Vec<_>>()
+    });
+    held.sort_unstable();
+    held.dedup();
+    assert_eq!(held.len(), 8, "eight commands in flight hold eight buffers");
+}
+
+/// A command that completes with another status than success makes its row an `error` row, whichever of the row's
+/// commands it is and however many of them fail, and the rows beside it stay `ok`, a row behind a failed one
+/// among them. A failed write of the prefill ends the run with nothing written, behind the last completion of
+/// its queue: the failing pick returns two of the queue's eight writes, the next none and a later one the rest.
+#[test]
+fn a_failed_command_makes_its_row_an_error_row_and_a_failed_prefill_write_ends_the_run() {
+    let internal_error = 0x0006u16 << 1;
+    let (arena, mut disk) = scripted("failed", 128 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    // Four reads of the large object are eight commands, completed in the order of their submits. The first
+    // row's first command fails, the third row's second, and both of the fourth row's; the second row, between
+    // them, completes whole.
+    let failed = [1, 0, 0, 0, 0, 1, 1, 1].map(|failed| failed * internal_error);
+    SCRIPT.with_borrow_mut(|script| script.status.extend(failed));
+    let rows = [row(0, 0, 2); 4];
+    let span = rig.open(4, &rows, &stepped());
+    let mut out = Vec::new();
+    part(&mut out, ("open", 0), span, &rig.rows, Some(&rows)).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let outcomes: Vec<&str> = text.lines().filter(|line| line.starts_with('[')).collect();
+    let expected = [
+        r#"[0,2000,6000,"read",2,"error"]"#,
+        r#"[0,3000,6000,"read",2,"ok"]"#,
+        r#"[0,4000,6000,"read",2,"error"]"#,
+        r#"[0,5000,6000,"read",2,"error"]"#,
+    ];
+    assert_eq!(outcomes, expected);
+    assert!(SCRIPT.with_borrow(|script| script.status.is_empty()));
+    drop(rig);
+    // The prefill's first queue is eight writes of 128 KiB, and the second of them fails. The pick that returns
+    // it returns two writes, the next pick none and the third the six others.
+    SCRIPT.with_borrow_mut(|script| {
+        script.status.extend([0, internal_error]);
+        script.finished.extend([2, 0, 6]);
+    });
+    let mut out = Vec::new();
+    let refused = ran((&mut disk, &arena), &plan(), 300_000, &stepped(), &mut out).unwrap_err();
+    assert_eq!(refused, "a write of the prefill failed below byte 1048576");
+    assert!(out.is_empty(), "no header stands ahead of a failed prefill");
+    assert!(
+        idle() && SCRIPT.with_borrow(|script| script.finished.is_empty()),
+        "the refusal stands behind the queue's last completion, three picks on"
+    );
+}
+
+/// ROWS: an open section of more rows than the storage holds ends the case before the part's begin: before the
+/// clock is read for it and before a row is started. A row without room in the storage would never start, and
+/// with nothing in flight no patience would end the part. The clock of the case ends it on its first read, by
+/// another sentence than the refusal's.
+#[test]
+#[should_panic(expected = "the rows' storage holds fewer rows than the open section")]
+fn an_open_section_the_rows_storage_cannot_hold_ends_the_case_before_its_begin() {
+    let (arena, mut disk) = scripted("unheld", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 2);
+    let clock = || -> u64 { panic!("the clock is read ahead of the refusal") };
+    rig.open(4, &[row(0, 0, 0); 3], &clock);
+}
+
+/// ROWS: a rate part that fills the rows' storage starts no further object, picks the completions of the objects
+/// in flight and returns behind the last of them, long before its second ends, with the storage full and where
+/// it was reserved. Eight reads of one command each fill a storage of eight rows at depth 1 and at depth 2; at
+/// depth 2 the pick behind the last two starts returns nothing, and the part picks again.
+#[test]
+fn a_rate_part_that_fills_the_rows_storage_stops_and_returns_at_its_last_completion() {
+    let (arena, mut disk) = scripted("filled", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    let base = submitted().len();
+    let storage = (rig.rows.as_ptr(), rig.rows.capacity());
+    let section = [row(0, 3, 0)];
+    let serial = rig.closed(&section, false, 1, 1_000_000, &stepped());
+    assert_eq!(
+        serial,
+        (0, 26_000),
+        "three reads of the clock a row, a turn that starts none and the part's end"
+    );
+    assert!(rig.full() && rig.live == 0);
+    let spans: Vec<_> = rig
+        .rows
+        .iter()
+        .map(|row| (row.start_us, row.span_us, row.left))
+        .collect();
+    let expected: Vec<_> = (0..8).map(|n| (2000 + 3000 * n, 1000, 0)).collect();
+    assert_eq!(spans, expected);
+    assert_eq!(submitted().len() - base, 8, "no object beyond the storage");
+    // The fourth pick of the second part, behind the starts of its last two rows, returns no completion.
+    SCRIPT.with_borrow_mut(|script| {
+        script
+            .finished
+            .extend([usize::MAX, usize::MAX, usize::MAX, 0])
+    });
+    let paired = rig.closed(&section, false, 2, 1_000_000, &stepped());
+    assert_eq!(paired, (0, 19_000));
+    assert!(rig.full() && rig.live == 0);
+    let last: Vec<_> = rig.rows[6..]
+        .iter()
+        .map(|row| (row.start_us, row.span_us, row.left))
+        .collect();
+    assert_eq!(last, [(14_000, 3000, 0), (15_000, 2000, 0)]);
+    assert_eq!(submitted().len() - base, 16);
+    assert_eq!(
+        (rig.rows.as_ptr(), rig.rows.capacity()),
+        storage,
+        "the rows stand in the storage reserved for them"
+    );
+    assert!(idle());
+}
+
+/// ROWS: a rate part that filled the rows' storage ends the run by its name. The header and the open part are
+/// written, no line of the filled part is, and no command is outstanding. A storage that holds fewer rows than
+/// the tape's open section ends the run before the prefill's first write.
+#[test]
+fn a_rate_part_that_filled_its_rows_ends_the_run_with_no_line_of_the_part() {
+    let (arena, mut disk) = scripted("truncated", 256 << 10);
+    let mut out = Vec::new();
+    let refused = ran((&mut disk, &arena), &plan(), 100, &stepped(), &mut out).unwrap_err();
+    assert_eq!(
+        refused,
+        "the part read-1 filled the storage of its 100 rows"
+    );
+    let text = String::from_utf8(out).unwrap();
+    let written = parts(&text);
+    let named: Vec<_> = written
+        .iter()
+        .map(|part| (part.name.as_str(), part.rows.len()))
+        .collect();
+    assert_eq!(named, [("open", 8)]);
+    assert!(text.ends_with("}\n") && !text.contains("read-1"));
+    assert!(
+        idle(),
+        "the refusal stands behind the part's last completion"
+    );
+    let (base, mut out) = (submitted().len(), Vec::new());
+    let refused = ran((&mut disk, &arena), &plan(), 7, &stepped(), &mut out).unwrap_err();
+    assert_eq!(
+        refused,
+        "the rows' storage holds 7 rows, fewer than the tape's open section"
+    );
+    assert!(out.is_empty() && submitted().len() == base);
+    // A storage of exactly the open section's eight rows takes it: the open part is written whole, and the
+    // first rate part then fills the storage.
+    let mut out = Vec::new();
+    let refused = ran((&mut disk, &arena), &plan(), 8, &stepped(), &mut out).unwrap_err();
+    assert_eq!(refused, "the part read-1 filled the storage of its 8 rows");
+    let text = String::from_utf8(out).unwrap();
+    let written = parts(&text);
+    let named: Vec<_> = written
+        .iter()
+        .map(|part| (part.name.as_str(), part.rows.len(), part.end_us > 0))
+        .collect();
+    assert_eq!(named, [("open", 8, true)]);
+    assert!(!text.contains("read-1") && idle());
+}
+
+/// A sink that takes `room` bytes and refuses every write behind them.
+struct Short {
+    room: usize,
+}
+
+impl std::io::Write for Short {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let taken = self.room.checked_sub(bytes.len());
+        self.room = taken.ok_or_else(|| std::io::Error::other("the sink is full"))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A samples file that is not written ends the run by that name with no command outstanding, wherever the write
+/// fails: at the header behind the prefill, at the open part's lines and at a rate part's. A refusal of the run
+/// stands between the prefill and the parts, each of which returns behind its last completion, so the case can
+/// stop the controller behind any of them.
+#[test]
+fn a_samples_file_that_is_not_written_ends_the_run_with_no_command_outstanding() {
+    let (arena, mut disk) = scripted("unwritten", 256 << 10);
+    // The header is over 400 bytes and under 600, the open part's eight rows take 400 more, and a rate part's
+    // rows over ten thousand: the three sinks refuse the header, the open part and the first rate part.
+    let mut submits = Vec::new();
+    for room in [0, 600, 4000] {
+        let (base, mut out) = (submitted().len(), Short { room });
+        let refused = ran((&mut disk, &arena), &plan(), 300_000, &stepped(), &mut out).unwrap_err();
+        assert_eq!(refused, "the samples file is not written: the sink is full");
+        assert!(idle(), "a sink of {room} bytes");
+        submits.push(submitted().len() - base);
+    }
+    assert_eq!(
+        submits[..2],
+        [4096, 4104],
+        "the prefill's writes, and the open part's eight commands behind them"
+    );
+    assert!(submits[2] > 4204, "a rate part ran: {}", submits[2]);
+}
+
+/// A sink that takes every write and refuses the flush at the place `fails`, counted from 0.
+struct Unsettled {
+    flushes: usize,
+    fails: usize,
+}
+
+impl std::io::Write for Unsettled {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushes += 1;
+        if self.flushes - 1 == self.fails {
+            return Err(std::io::Error::other("the device takes no sync"));
+        }
+        Ok(())
+    }
+}
+
+/// A flush that fails ends the run by the file's name with no command outstanding and no later part started,
+/// while every write is taken: the flush behind the header, behind the open part and behind the first rate part.
+/// The samples file reports a sync that failed through its flush, so a part whose lines did not settle is the
+/// run's last.
+#[test]
+fn a_flush_that_fails_ends_the_run_before_the_next_part_begins() {
+    let (arena, mut disk) = scripted("unsettled", 256 << 10);
+    let mut submits = Vec::new();
+    for fails in [0, 1, 2, usize::MAX] {
+        let (base, mut out) = (submitted().len(), Unsettled { flushes: 0, fails });
+        let ended = ran((&mut disk, &arena), &plan(), 300_000, &stepped(), &mut out);
+        let refused = "the samples file is not written: the device takes no sync";
+        match fails {
+            usize::MAX => assert_eq!((ended, out.flushes), (Ok(()), 6)),
+            _ => assert_eq!((ended, out.flushes), (Err(refused.to_owned()), fails + 1)),
+        }
+        assert!(idle(), "the flush at {fails}");
+        submits.push(submitted().len() - base);
+    }
+    assert_eq!(
+        submits[..2],
+        [4096, 4104],
+        "the prefill's writes, and the open part's eight commands behind them"
+    );
+    assert!(
+        4204 < submits[2] && submits[2] + 300 < submits[3],
+        "the first rate part ran and the three behind it did not: {submits:?}"
+    );
+}
+
+/// EXTENT: the prefill writes the plan's span and nothing above it. On the narrowest volume that takes the span,
+/// one unit above the plan's 1 GiB, and on a volume of 2 GiB, the span is 5,461 writes of the transfer of 192 KiB
+/// and one of the 64 KiB that end the span, in order, and no write reaches a block above the span, the volume's
+/// last whole block among them.
+#[test]
+fn the_prefill_writes_the_plan_s_span_alone_on_a_wider_volume() {
+    for (case, sectors) in [("narrowest", VOLUME / 512), ("wider", 1 << 22)] {
+        let (arena, mut disk) = scripted_sized(case, 192 << 10, sectors);
+        assert_eq!(disk.geometry().capacity, sectors * 512);
+        let mut rig = rigged(&mut disk, &arena, 8);
+        assert_eq!((rig.shape.span, rig.shape.transfer), (GIB, 192 << 10));
+        let base = submitted().len();
+        rig.prefill(&stepped()).unwrap();
+        let writes = &submitted()[base..];
+        assert_eq!(writes.len(), 5462, "{case}");
+        for (at, write) in writes[..5461].iter().enumerate() {
+            assert_eq!(*write, (true, at as u64 * 384, 384), "prefill write {at}");
+        }
+        assert_eq!(
+            writes[5461],
+            (true, 2_097_024, 128),
+            "the last write ends at the span's last block"
+        );
+        let reached = writes.iter().map(|write| write.1 + u64::from(write.2));
+        assert_eq!(
+            reached.max(),
+            Some(GIB / 512),
+            "{case}: no block above the span is written"
+        );
+        assert!(idle());
+    }
+}
+
+/// A rate part keeps its depth in flight behind every completion, not on its first turn alone. The picks return
+/// one completion each. At depth 2 and at depth 4 every read or write behind the part's first rows starts while
+/// exactly one object fewer than the depth is in flight ahead of it, turn after turn, and at depth 1 each starts
+/// behind the end of the one ahead. The run hands the plan's concurrency to its rate parts: by a plan of
+/// concurrency 4 the parts `read` and `write` state depth 4 and hold four objects in flight, and the parts of
+/// depth 1 hold one.
+#[test]
+fn a_rate_part_keeps_its_depth_in_flight_behind_every_completion() {
+    let (arena, mut disk) = scripted("depth", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 64);
+    let section = [row(0, 3, 0)];
+    for (write, depth) in [
+        (false, 1),
+        (false, 2),
+        (true, 1),
+        (true, 2),
+        (false, 4),
+        (true, 4),
+    ] {
+        SCRIPT.with_borrow_mut(|script| {
+            script.finished.clear();
+            script.finished.extend(std::iter::repeat_n(1, 64));
+        });
+        rig.closed(&section, write, depth, 40_000, &stepped());
+        let spans: Vec<(u64, u64)> = rig
+            .rows
+            .iter()
+            .map(|row| (row.start_us, row.start_us + u64::from(row.span_us)))
+            .collect();
+        assert!(spans.len() >= 12, "{} rows", spans.len());
+        for (n, (start_us, _)) in spans.iter().enumerate().skip(1) {
+            let ahead = spans[..n].iter().filter(|(_, end_us)| end_us > start_us);
+            // The part's first rows find fewer in flight: the rows ahead of them.
+            assert_eq!(
+                ahead.count(),
+                n.min(depth - 1),
+                "row {n} at depth {depth}, write {write}"
+            );
+        }
+        assert!(
+            rig.rows
+                .iter()
+                .all(|row| row.write == write && row.left == 0)
+        );
+        assert!(idle());
+    }
+    drop(rig);
+    SCRIPT.with_borrow_mut(|script| script.finished.clear());
+    let four = Plan {
+        concurrency: 4,
+        ..plan()
+    };
+    let mut out = Vec::new();
+    ran((&mut disk, &arena), &four, 300_000, &stepped(), &mut out).unwrap();
+    let written = parts(&String::from_utf8(out).unwrap());
+    let flown: Vec<(&str, u64, usize)> = written[1..]
+        .iter()
+        .map(|part| {
+            // The most rows in flight at a row's start, among the eight rows ahead of it.
+            let ahead = |n: usize| {
+                let near = &part.rows[n.saturating_sub(8)..n];
+                near.iter().filter(|row| row.2 > part.rows[n].1).count()
+            };
+            let most = (0..part.rows.len()).map(ahead).max().unwrap();
+            (part.name.as_str(), part.depth, most + 1)
+        })
+        .collect();
+    let expected = [
+        ("read-1", 1, 1),
+        ("read", 4, 4),
+        ("write-1", 1, 1),
+        ("write", 4, 4),
+    ];
+    assert_eq!(flown, expected);
+}
+
+/// A completion ends the row its token names, in whatever order the completions arrive. A read of two commands
+/// and a read of one are in flight. The second read's command completes first, in a pick of its own, and fails;
+/// the first read's two commands complete in the next pick. The second row ends at the first pick as a failed row
+/// and hands back its one queue entry, and the first row ends at the second pick.
+#[test]
+fn a_completion_ends_the_row_its_token_names_in_any_order() {
+    let (arena, mut disk) = scripted("reordered", 128 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    let clock = stepped();
+    assert!(rig.start(row(0, 0, 2), false, &clock) && rig.start(row(0, 3, 0), false, &clock));
+    SCRIPT.with_borrow_mut(|script| {
+        // The scripted queue holds the three commands in the order of their submits; the last moves to its front.
+        assert_eq!(script.queued.len(), 3);
+        script.queued.rotate_right(1);
+        script.finished.extend([1, 2]);
+        script.status.push_back(0x0006u16 << 1);
+    });
+    let stamps = |rig: &Rig<'_, '_, ScriptedDisk>| {
+        let stamp = |row: &Stamp| (row.start_us, row.span_us, row.left, row.failed);
+        (
+            rig.rows.iter().map(stamp).collect::<Vec<_>>(),
+            rig.live,
+            rig.free.len(),
+        )
+    };
+    // The queue entries no command holds, in their order. The first read took the entries 0 and 1 and the second
+    // the entry 2.
+    let free = |rig: &Rig<'_, '_, ScriptedDisk>| {
+        let mut free = rig.free.clone();
+        free.sort_unstable();
+        free
+    };
+    rig.poll(clock(), &clock);
+    assert_eq!(
+        stamps(&rig),
+        (vec![(0, 0, 2, false), (1000, 2000, 0, true)], 1, 6),
+        "the second row ended, and the first holds its two commands and their queue entries"
+    );
+    assert_eq!(
+        free(&rig),
+        [2, 3, 4, 5, 6, 7],
+        "the entry that returned is the second read's own"
+    );
+    rig.poll(clock(), &clock);
+    assert_eq!(
+        stamps(&rig),
+        (vec![(0, 5000, 0, false), (1000, 2000, 0, true)], 0, 8)
+    );
+    assert_eq!(free(&rig), [0, 1, 2, 3, 4, 5, 6, 7], "each entry once");
+    assert!(idle());
+}
+
+/// A sink that keeps what the run wrote and notes, at each flush, the bytes it held and the reads the clock had
+/// made.
+struct Recorded<'c> {
+    text: Vec<u8>,
+    flushes: Vec<(usize, u64)>,
+    reads: &'c Cell<u64>,
+}
+
+impl std::io::Write for Recorded<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.text.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushes.push((self.text.len(), self.reads.get()));
+        Ok(())
+    }
+}
+
+/// The run flushes its sink behind the header and behind each part's closing line, and reads the clock for the
+/// next part's begin only behind that flush: read `n` of the clock returns `n` milliseconds, so the reads made at
+/// a flush are the milliseconds of the next part's begin. A sink that settles its bytes on a flush therefore holds
+/// a part's lines before the next part is timed. The samples file is such a sink: its flush hands the buffered
+/// bytes to the file.
+#[test]
+fn the_run_flushes_each_part_ahead_of_the_next_part_s_begin() {
+    let (arena, mut disk) = scripted("flushed", 256 << 10);
+    let reads = Cell::new(0u64);
+    let clock = || 1000 * reads.replace(reads.get() + 1);
+    let mut out = Recorded {
+        text: Vec::new(),
+        flushes: Vec::new(),
+        reads: &reads,
+    };
+    ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out).unwrap();
+    let text = String::from_utf8(out.text).unwrap();
+    let written = parts(&text);
+    // Where the header and each part end in the text, with the begin of the part behind each.
+    let mut ends = vec![text.find('\n').unwrap() + 1];
+    for part in &written {
+        let closing = format!(
+            "{{\"part\":\"{}\",\"end_us\":{}}}\n",
+            part.name, part.end_us
+        );
+        ends.push(text.find(&closing).unwrap() + closing.len());
+    }
+    assert_eq!(ends[5], text.len());
+    let begins = written.iter().map(|part| part.begin_us);
+    let expected: Vec<(usize, u64)> = ends[..5].iter().copied().zip(begins).collect();
+    let flushed: Vec<(usize, u64)> = out
+        .flushes
+        .iter()
+        .map(|(bytes, reads)| (*bytes, reads * 1000))
+        .collect();
+    assert_eq!(flushed[..5], expected[..]);
+    assert_eq!(flushed.len(), 6, "the header and five parts");
+    assert_eq!(flushed[5].0, text.len());
+    let dir = scratch("raw-volume-settled");
+    let path = dir.join("volume.samples");
+    let mut settled = Settled(std::io::BufWriter::new(created(&path).unwrap()));
+    std::io::Write::write_all(&mut settled, b"a part's lines\n").unwrap();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"",
+        "the lines stand in the buffer"
+    );
+    std::io::Write::flush(&mut settled).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"a part's lines\n");
+    cleared(&[&path], &[&dir]).unwrap();
+}
+
+/// The header's `facts` hold, ahead of the tape's digest that ends them, the SHA-256 of the plan's text as the
+/// case read it. Two plans that give the same block, transfer and commands of the longest object, the fixture's
+/// and one whose first class holds 8,000 bytes, give two headers, which differ in that digest alone; each digest
+/// is the one `sha256sum` prints for a file of the plan's bytes. A plan of the same figures in other bytes, here
+/// without its last line feed, is refused: its digest is one the tool's reader prints for no workload.
+#[test]
+fn the_header_states_the_digest_of_the_plan_the_case_read() {
+    let other_sha256 = "b90e100db5a38e8b44ed941b009b62272f4d876dc8969c9cfd93b03590bdf2c4";
+    let other = PLAN_TEXT.replace("object_bytes 8192 ", "object_bytes 8000 ");
+    let other = Plan::read(&other).unwrap();
+    assert_eq!(
+        (plan().sha256.as_str(), other.sha256.as_str()),
+        (PLAN_SHA256, other_sha256)
+    );
+    assert_eq!(Plan::read(PLAN_TEXT.trim_end()).unwrap_err(), UNWRITTEN);
+    let (arena, mut disk) = scripted("digest", 256 << 10);
+    let written = |plan: &Plan| {
+        let mut out = Vec::new();
+        ran((&mut disk, &arena), plan, 300_000, &stepped(), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        text.lines().next().unwrap().to_owned()
+    };
+    let headers = [&plan(), &other].map(written);
+    let stated = |digest: &str| header(256 << 10, 1, digest, TAPE_SHA256);
+    assert_eq!(headers, [stated(PLAN_SHA256), stated(other_sha256)]);
+}
+
+/// The header's `facts` end with the SHA-256 of the tape's text as the case read it, whole. A key sets the device
+/// offset of its read and no row of the samples file carries the key. A tape in which one open row reads key 1 in
+/// the place of key 2, a key of the same class, holds the fixture's operations, classes, offsets and counts; its
+/// run reads another range of the device and writes the fixture's rows byte for byte. Its header differs from the
+/// fixture's in that digest alone, and each digest is the one `sha256sum` prints for a file of the tape's bytes.
+#[test]
+fn the_header_states_the_digest_of_the_tape_the_case_read() {
+    let other_sha256 = "d08b7d54582beee51b708bce253b51c389703bfb08c1770d32e247a51c7c93bb";
+    let exchanged = TAPE_TEXT.replace("[250000,\"get\",2,1,1]", "[250000,\"get\",1,1,1]");
+    let other = Tape::of(&exchanged, &plan()).unwrap();
+    assert_eq!(
+        (tape().sha256.as_str(), other.sha256.as_str()),
+        (TAPE_SHA256, other_sha256)
+    );
+    assert_eq!(
+        (tape().open[2], other.open[2]),
+        (row(250_000, 2, 1), row(250_000, 1, 1))
+    );
+    let (arena, mut disk) = scripted("keys", 256 << 10);
+    let (mut texts, mut reads) = (Vec::new(), Vec::new());
+    for read in [&tape(), &other] {
+        let (base, mut out) = (submitted().len(), Vec::new());
+        let inputs = (&plan(), read);
+        ran_tape((&mut disk, &arena), inputs, 300_000, &stepped(), &mut out).unwrap();
+        // The prefill is 4,096 writes of 256 KiB, and the open part's third row is its third command.
+        reads.push(submitted()[base + 4096 + 2]);
+        texts.push(String::from_utf8(out).unwrap());
+    }
+    assert_eq!(
+        reads,
+        [(false, 1_987_352, 31), (false, 906_296, 31)],
+        "the range key 2 draws, and the range key 1 draws"
+    );
+    let stated = |digest: &str| header(256 << 10, 1, PLAN_SHA256, digest);
+    let split: Vec<(&str, &str)> = texts
+        .iter()
+        .map(|text| text.split_once('\n').unwrap())
+        .collect();
+    assert_eq!(
+        [split[0].0, split[1].0],
+        [stated(TAPE_SHA256), stated(other_sha256)]
+    );
+    assert_eq!(split[0].1, split[1].1, "no row carries its key");
+}
+
+/// A driver that captured no facts of its volume. It takes no command.
+struct Factless;
+
+// SAFETY: the driver refuses every command, so it holds no command's memory behind a submit and owes no
+// completion, and the stop it reports has no command to prove ended.
+unsafe impl Disk for Factless {
+    fn geometry(&self) -> DeviceGeometry {
+        geometry(256 << 10, 8)
+    }
+
+    unsafe fn submit_read(
+        &mut self,
+        _: CommandToken,
+        _: DeviceRange,
+        _: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        let reason = RefusalReason::Unsupported;
+        Err(SubmitRefusal { reason, code: None })
+    }
+
+    unsafe fn submit_write(
+        &mut self,
+        _: CommandToken,
+        _: DeviceRange,
+        _: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        let reason = RefusalReason::Unsupported;
+        Err(SubmitRefusal { reason, code: None })
+    }
+
+    fn pick_completions(&mut self, _: &mut CompletionSink<'_>) {}
+
+    fn quiesce(&mut self) -> QuiesceStatus {
+        QuiesceStatus::Stopped
+    }
+}
+
+/// FLUSH: a driver that captured no facts of its volume is refused by that name, since the case reads from the
+/// volume's Identify data whether its completions are durable.
+#[test]
+fn a_driver_that_captured_no_facts_of_the_volume_is_refused() {
+    assert_eq!(
+        durable(&Factless).unwrap_err(),
+        "the driver captured no facts of the volume"
+    );
+}
+
+/// `Factless` keeps the trait's defaults: `lost` answers false and `loss_word` answers `None`.
+#[test]
+fn the_factless_double_keeps_the_default_loss_answers() {
+    unlatched::<Factless>(&Factless);
+}
+
+/// The attach facts of the scripted volume with decodable Identify data of its own serial, block and capacity,
+/// reporting a volatile write cache where `cached` is set and none where it is not.
+fn identified(disk: &ScriptedDisk, cached: bool) -> AttachFacts {
+    let geometry = disk.geometry();
+    let facts = crate::storage::volume_fixture::facts_for(geometry.capacity, geometry.max_transfer);
+    let raw = facts.identify.raw();
+    let mut controller = Box::new(*raw.controller());
+    // Bit 0 of the controller's VWC byte reports a volatile write cache present.
+    controller[std::mem::offset_of!(spdk_sys::spdk_nvme_ctrlr_data, vwc)] |= u8::from(cached);
+    let raw = IdentifyRaw::from_parts(raw.record().nsid, controller, Box::new(*raw.namespace()));
+    AttachFacts {
+        identify: IdentifySnapshot::new(raw, facts.identify.transfer()),
+        ..facts
+    }
+}
+
+/// What the case does between its attach and its stop, over the scripted driver. FLUSH: a volume whose Identify
+/// data does not decode or reports a volatile write cache is refused by name, and so is a plan the queue cannot
+/// hold; each of these refusals leaves no entry at the samples path and submits no command. On the volume with
+/// the cache bit clear the samples file is created for its owner alone and holds the header and the five parts.
+/// A failed prefill write ends the call behind the file's creation with no byte written to it. Every return
+/// leaves no command outstanding, so the case stops the controller and tears the attach down behind any of them.
+#[test]
+fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding() {
+    use std::os::unix::fs::PermissionsExt;
+    let (arena, mut disk) = scripted("timed", 256 << 10);
+    let dir = scratch("raw-volume-timed");
+    let samples = dir.join("volume.samples");
+    let base = submitted().len();
+    let attempt = |disk: &mut ScriptedDisk, plan: &Plan| {
+        let rows = reserved(part_rows(8, plan.saturation_s, 8)).unwrap();
+        assert!(idle());
+        // SAFETY: the scripted driver holds no command, as asserted, and reaches no command's memory behind its
+        // submit call, so the call needs no abort on an unwind.
+        let ended = unsafe {
+            timed(
+                disk,
+                &arena,
+                (plan, &tape(), COMMIT),
+                rows,
+                &samples,
+                &stepped(),
+            )
+        };
+        assert!(idle(), "no command is outstanding behind the call");
+        ended
+    };
+    // No entry stands at the path, read without following a link there: any other answer than "not found" is no
+    // proof of that.
+    let unmade = || {
+        let absent = match samples.symlink_metadata() {
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            Ok(_) => false,
+        };
+        absent && submitted().len() == base
+    };
+    let undecoded = attempt(&mut disk, &plan()).unwrap_err();
+    assert!(
+        undecoded.starts_with("the volume's completions are not durable (Malformed("),
+        "{undecoded}"
+    );
+    assert!(unmade(), "Identify data that does not decode");
+    let cached = identified(&disk, true);
+    disk.set_facts(cached);
+    assert_eq!(
+        attempt(&mut disk, &plan()).unwrap_err(),
+        "the volume's completions are not durable (VolatileWriteCache), and the driver holds no flush command"
+    );
+    assert!(unmade(), "a volatile write cache");
+    let durable_facts = identified(&disk, false);
+    disk.set_facts(durable_facts);
+    assert_eq!(durable(&disk), Ok(()));
+    let crowded = Plan {
+        concurrency: 9,
+        ..plan()
+    };
+    assert_eq!(
+        attempt(&mut disk, &crowded).unwrap_err(),
+        "the driver holds 8 commands, fewer than 9 objects of 1 commands take"
+    );
+    assert!(unmade(), "a plan the queue cannot hold");
+    // The prefill's first queue is eight writes of 256 KiB, and the second of them fails. The pick that returns
+    // it returns two writes, the next pick none and the third the six others.
+    SCRIPT.with_borrow_mut(|script| {
+        script.status.extend([0, 0x0006u16 << 1]);
+        script.finished.extend([2, 0, 6]);
+    });
+    assert_eq!(
+        attempt(&mut disk, &plan()).unwrap_err(),
+        "a write of the prefill failed below byte 2097152"
+    );
+    assert!(SCRIPT.with_borrow(|script| script.finished.is_empty()));
+    assert_eq!(
+        std::fs::read(&samples).unwrap(),
+        b"",
+        "the file stands, created ahead of the prefill"
+    );
+    let occupied = attempt(&mut disk, &plan()).unwrap_err();
+    assert!(
+        occupied.starts_with("the samples file is not created"),
+        "an earlier run's file keeps its place: {occupied}"
+    );
+    std::fs::remove_file(&samples).unwrap();
+    assert_eq!(attempt(&mut disk, &plan()), Ok(()));
+    let mode = std::fs::metadata(&samples).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let text = std::fs::read_to_string(&samples).unwrap();
+    let stated = header(256 << 10, 1, PLAN_SHA256, TAPE_SHA256);
+    assert_eq!(text.lines().next(), Some(stated.as_str()));
+    let written = parts(&text);
+    let named: Vec<_> = written.iter().map(|part| part.name.as_str()).collect();
+    assert_eq!(named, ["open", "read-1", "read", "write-1", "write"]);
+    assert!(written.iter().all(|part| part.end_us > part.begin_us));
+    assert!(text.ends_with(&format!(
+        "{{\"part\":\"write\",\"end_us\":{}}}\n",
+        written[4].end_us
+    )));
+    cleared(&[&samples], &[&dir]).unwrap();
+}
+
+/// A samples file takes its final name only behind a verdict that passed. The case writes the file under its
+/// second name, the samples path with the suffix `.pending`. A run that ends with a refusal behind the file's
+/// creation, here a failed write of the prefill, leaves the file under the second name and no entry at the
+/// samples path: the case's last act returns the run's refusal and touches nothing. A run that ends whole
+/// leaves, behind that act, the file with its five parts at the samples path and no entry at the second name.
+/// A further run that ends whole while an entry stands at the samples path gives its file no name there: the
+/// link replaces nothing, the standing file keeps its bytes and the run's file its second name.
+#[test]
+fn a_samples_file_takes_its_final_name_only_behind_a_verdict_that_passed() {
+    let (arena, mut disk) = scripted("named", 256 << 10);
+    let durable_facts = identified(&disk, false);
+    disk.set_facts(durable_facts);
+    let dir = scratch("raw-volume-named");
+    let samples = dir.join("volume.samples");
+    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    assert_eq!(second, dir.join("volume.samples.pending"));
+    let ran = |disk: &mut ScriptedDisk| {
+        let rows = reserved(part_rows(8, 1, 8)).unwrap();
+        assert!(idle());
+        let inputs = (&plan(), &tape(), COMMIT);
+        // SAFETY: the scripted driver holds no command, as asserted, and reaches no command's memory behind its
+        // submit call, so the call needs no abort on an unwind.
+        let ended = unsafe { timed(disk, &arena, inputs, rows, &second, &stepped()) };
+        assert!(idle(), "no command is outstanding behind the call");
+        ended
+    };
+    let absent = |path: &std::path::Path| {
+        let read = path.symlink_metadata();
+        read.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    // The prefill's second write fails, behind the file's creation.
+    SCRIPT.with_borrow_mut(|script| {
+        script.status.extend([0, 0x0006u16 << 1]);
+        script.finished.extend([2, 0, 6]);
+    });
+    let failed = ran(&mut disk);
+    assert_eq!(
+        concluded(failed, &second, &samples).unwrap_err(),
+        "a write of the prefill failed below byte 2097152"
+    );
+    assert!(absent(&samples), "a run that failed has no file there");
+    assert_eq!(
+        std::fs::read(&second).unwrap(),
+        b"",
+        "the failed run's file keeps its second name"
+    );
+    std::fs::remove_file(&second).unwrap();
+    let passed = ran(&mut disk);
+    assert_eq!(passed, Ok(()));
+    assert!(absent(&samples), "the run's end gives the file no name");
+    assert_eq!(concluded(passed, &second, &samples), Ok(()));
+    assert!(absent(&second), "the second name is removed");
+    let text = std::fs::read_to_string(&samples).unwrap();
+    let stated = header(256 << 10, 1, PLAN_SHA256, TAPE_SHA256);
+    assert_eq!(text.lines().next(), Some(stated.as_str()));
+    assert_eq!(parts(&text).len(), 5);
+    let again = ran(&mut disk);
+    let refused = concluded(again, &second, &samples).unwrap_err();
+    let unnamed = "the samples file does not take its final name: ";
+    assert!(refused.starts_with(unnamed), "{refused}");
+    assert_eq!(
+        std::fs::read_to_string(&samples).unwrap(),
+        text,
+        "the standing file keeps its bytes"
+    );
+    assert!(!std::fs::read(&second).unwrap().is_empty());
+    cleared(&[&samples, &second], &[&dir]).unwrap();
+}
+
+/// The directory of the samples path is opened ahead of the link that gives the file its final name: a
+/// directory that is not opened ends the case's last act with the file under its second name, whole, and no
+/// entry at the samples path. The directory here lets the running user enter it and make and remove its
+/// entries and not read it, so its open fails where the link and the second name's removal pass. An open
+/// behind the link and the removal that fails leaves the file under neither name. An account that opens a
+/// directory without its read bit, as root does, has no such directory: the case then holds that the file
+/// takes its final name and writes that the refusal did not run.
+#[test]
+fn a_samples_directory_that_is_not_opened_leaves_the_file_under_its_second_name() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("raw-volume-unopened");
+    let closed = dir.join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    let samples = closed.join("volume.samples");
+    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let mut file = created(&second).unwrap();
+    file.write_all(b"a run's lines\n").unwrap();
+    drop(file);
+    let moded = |mode: u32| {
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    moded(0o300);
+    let unread = std::fs::File::open(&closed).is_err();
+    let ended = concluded(Ok(()), &second, &samples);
+    moded(0o700);
+    if !unread {
+        eprintln!("not run: this account opens a directory without its read bit");
+        assert_eq!(ended, Ok(()));
+        assert_eq!(std::fs::read(&samples).unwrap(), b"a run's lines\n");
+        cleared(&[&samples], &[&closed, &dir]).unwrap();
+        return;
+    }
+    assert_eq!(
+        std::fs::read(&second).ok().as_deref(),
+        Some(&b"a run's lines\n"[..]),
+        "the file keeps its second name"
+    );
+    let named = samples.symlink_metadata();
+    assert!(
+        named.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+        "no entry is made at the samples path"
+    );
+    let refused = ended.unwrap_err();
+    let unnamed = "the samples file does not take its final name: ";
+    assert!(refused.starts_with(unnamed), "{refused}");
+    cleared(&[&second], &[&closed, &dir]).unwrap();
+}
+
+/// A step that fails behind the link takes the final name back, and the refusal says whether it did. The
+/// second name's removal is refused here, behind a link that was made: the final name is removed again, the
+/// file stands whole under its second name, and the sentence says that the name is removed and its directory
+/// synced. Where the final name's removal is refused as well, the name stands and the sentence says that it
+/// may. The removals are the case's own, which refuse an entry by its path; the link, the directory's handle
+/// and its syncs are the file system's.
+#[test]
+fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_it_did() {
+    use std::io::Write;
+    use std::path::Path;
+    let dir = scratch("raw-volume-settled");
+    let samples = dir.join("volume.samples");
+    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let mut file = created(&second).unwrap();
+    file.write_all(b"a run's lines\n").unwrap();
+    drop(file);
+    let held = |name: &str| Err(std::io::Error::other(format!("the {name} name is held")));
+    // The second name's removal is refused, and the final name is removed as the case removes it.
+    let second_held = |entry: &Path| match entry == second {
+        true => held("second"),
+        false => std::fs::remove_file(entry),
+    };
+    let refused = named(&second, &samples, second_held).unwrap_err();
+    assert_eq!(
+        refused,
+        "the samples file's final name is not settled: the second name is held; the name is removed again \
+         and its directory synced"
+    );
+    let named_again = samples.symlink_metadata();
+    assert!(
+        named_again.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+        "the final name is taken back"
+    );
+    assert_eq!(
+        std::fs::read(&second).unwrap(),
+        b"a run's lines\n",
+        "the file keeps its second name"
+    );
+    // Both removals are refused: the link stands.
+    let both_held = |entry: &Path| match entry == second {
+        true => held("second"),
+        false => held("final"),
+    };
+    let refused = named(&second, &samples, both_held).unwrap_err();
+    assert_eq!(
+        refused,
+        "the samples file's final name is not settled: the second name is held; the name may still stand, \
+         since its removal is not settled either: the final name is held"
+    );
+    assert_eq!(
+        std::fs::read(&samples).unwrap(),
+        b"a run's lines\n",
+        "the final name stands"
+    );
+    assert_eq!(std::fs::read(&second).unwrap(), b"a run's lines\n");
+    cleared(&[&samples, &second], &[&dir]).unwrap();
+}
+
+/// The sentence by which the rig refuses the range of `len` bytes of the class `class`: it ends the case ahead of
+/// the clock's read, with no submit recorded, no row opened and no queue entry taken.
+fn refused_range(rig: &mut Rig<'_, '_, ScriptedDisk>, class: usize, len: u32) -> String {
+    refused_at(rig, (false, class), 0, len)
+}
+
+/// [`refused_range`] for the read, or the write where `write` is set, of the range at `start`.
+fn refused_at(
+    rig: &mut Rig<'_, '_, ScriptedDisk>,
+    (write, class): (bool, usize),
+    start: u64,
+    len: u32,
+) -> String {
+    let (base, free) = (submitted().len(), rig.free.len());
+    let clock = || -> u64 { panic!("the clock is read for a range outside the form") };
+    let submit = std::panic::AssertUnwindSafe(|| rig.submit(write, class, start, len, &clock));
+    let ended = std::panic::catch_unwind(submit).unwrap_err();
+    assert_eq!(submitted().len(), base, "a range of {len} bytes");
+    assert_eq!((rig.rows.len(), rig.live, rig.free.len()), (0, 0, free));
+    *ended.downcast::<String>().unwrap()
+}
+
+/// EXTENT at the submit: the rig holds a range's end to the shape's span ahead of the clock's read and of the
+/// first command, whatever its caller derived the start from. The scripted volume holds eight blocks above the
+/// plan's span, so the device itself would take a write there. A write that ends one block behind the span is
+/// refused with no command submitted, as is a range whose end passes the last byte a start counts, and the
+/// write that ends at the span is taken.
+#[test]
+fn a_range_that_ends_behind_the_span_is_refused_ahead_of_its_first_command() {
+    let (arena, mut disk) = scripted("spanned", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    let span = rig.shape.span;
+    assert_eq!((span, rig.shape.sector), (GIB, 512));
+    assert!(
+        span + 512 <= VOLUME,
+        "the device holds the block behind the span"
+    );
+    assert_eq!(
+        refused_at(&mut rig, (true, 0), span - 4096 + 512, 4096),
+        format!(
+            "a range of 4096 bytes at {} ends behind the span of {span} bytes",
+            span - 4096 + 512
+        )
+    );
+    assert_eq!(
+        refused_at(&mut rig, (true, 0), span, 512),
+        format!("a range of 512 bytes at {span} ends behind the span of {span} bytes")
+    );
+    assert_eq!(
+        refused_at(&mut rig, (false, 0), u64::MAX - 511, 1024),
+        format!(
+            "a range of 1024 bytes at {} ends behind the span of {span} bytes",
+            u64::MAX - 511
+        )
+    );
+    let clock = stepped();
+    rig.submit(true, 0, span - 4096, 4096, &clock);
+    assert_eq!(submitted(), [(true, (span - 4096) / 512, 8)]);
+    assert_eq!((rig.rows.len(), rig.live, rig.free.len()), (1, 1, 7));
+    while rig.live > 0 {
+        rig.poll(clock(), &clock);
+    }
+    assert!(idle() && !rig.rows[0].failed);
+}
+
+/// The rig submits a range only in its form, and judges it ahead of the clock's read and of the first command, so
+/// a range outside it opens no row and leaves no command outstanding: a length of no byte, a length that is no
+/// multiple of the device's block, here 512 bytes on a shape of 4,096-byte blocks, a range of 256 commands, one
+/// more than a row counts, a class above the 255 a row names, and a range of nine commands on a queue with eight
+/// free entries.
+#[test]
+fn a_range_outside_the_rig_s_form_is_refused_ahead_of_its_first_command() {
+    let (arena, mut disk) = scripted("formed", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    assert_eq!(
+        refused_range(&mut rig, 0, 0),
+        "a range of 0 bytes is no positive multiple of the device's 512-byte block"
+    );
+    assert_eq!(
+        refused_range(&mut rig, 256, 512),
+        "the class 256 is above the 255 a row names"
+    );
+    rig.shape.sector = 4096;
+    assert_eq!(
+        refused_range(&mut rig, 0, 512),
+        "a range of 512 bytes is no positive multiple of the device's 4096-byte block"
+    );
+    assert_eq!(
+        refused_range(&mut rig, 0, 4096 + 512),
+        "a range of 4608 bytes is no positive multiple of the device's 4096-byte block"
+    );
+    rig.shape.transfer = 4096;
+    assert_eq!(
+        refused_range(&mut rig, 0, 256 * 4096),
+        "a range of 1048576 bytes takes more commands than the 255 a row counts"
+    );
+    assert_eq!(
+        refused_range(&mut rig, 0, 9 * 4096),
+        "the queue has no free entry for each command of a range of 36864 bytes"
+    );
+    // A range in the form is taken: eight commands of one block each, on the eight free entries, of the last
+    // class a row names.
+    let clock = stepped();
+    rig.submit(false, 255, 0, 8 * 4096, &clock);
+    assert_eq!(
+        (
+            rig.rows[0].left,
+            rig.rows[0].class,
+            rig.live,
+            rig.free.len()
+        ),
+        (8, 255, 1, 0)
+    );
+    while rig.live > 0 {
+        rig.poll(clock(), &clock);
+    }
+    assert!(idle());
+}
+
+/// A row counts each of its commands and stays in flight until the last of them completed. On a queue of 264
+/// entries at a transfer of one unit, a range of 256 commands is refused although the queue has an entry for
+/// each, and a read of 255 commands is taken: the picks return one completion each, the row counts one command
+/// fewer behind each, and it ends at the 255th.
+#[test]
+fn a_row_of_255_commands_ends_at_its_last_completion() {
+    let (arena, mut disk) = scripted_queued("counted", 4096, VOLUME / 512, 264);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    assert_eq!((rig.shape.transfer, rig.free.len()), (4096, 264));
+    assert_eq!(
+        refused_range(&mut rig, 0, 256 * 4096),
+        "a range of 1048576 bytes takes more commands than the 255 a row counts"
+    );
+    SCRIPT.with_borrow_mut(|script| script.finished.extend(std::iter::repeat_n(1, 255)));
+    let clock = stepped();
+    rig.submit(false, 0, 0, 255 * 4096, &clock);
+    assert_eq!((rig.rows[0].left, rig.live, rig.free.len()), (255, 1, 9));
+    for done in 1..=255usize {
+        rig.poll(clock(), &clock);
+        let row = rig.rows[0];
+        assert_eq!(usize::from(row.left), 255 - done, "behind pick {done}");
+        assert_eq!(
+            (rig.live, rig.free.len()),
+            (usize::from(done < 255), 9 + done),
+            "behind pick {done}"
+        );
+    }
+    // The clock's first read is the row's start, and the 255th read behind it its end.
+    assert_eq!((rig.rows[0].start_us, rig.rows[0].span_us), (0, 510_000));
+    assert!(idle() && SCRIPT.with_borrow(|script| script.finished.is_empty()));
+}
+
+/// A part begins on a rig with no command outstanding: the rows' storage is emptied for the part's rows, and a
+/// completion of an earlier row would name a row the storage no longer holds, or the row that took its place.
+/// A read is started and the open part is entered with its command outstanding.
+#[test]
+#[should_panic(expected = "a part begins while a command of an earlier row is outstanding")]
+fn a_part_that_begins_with_a_command_outstanding_ends_the_case() {
+    let (arena, mut disk) = scripted("begun", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    let clock = stepped();
+    assert!(rig.start(row(0, 0, 0), false, &clock));
+    rig.open(4, &[], &clock);
+}
+
+/// A refusal of the driver behind an accepted command of the same row ends the case there: the submit does not
+/// return with that command's queue entry held and no row to count it. A read of the large object is two
+/// commands, and the driver takes the first and refuses the second for lack of memory.
+#[test]
+#[should_panic(expected = "the driver refused a command it had a free entry for")]
+fn a_refused_command_behind_an_accepted_one_of_its_row_ends_the_case() {
+    let (arena, mut disk) = scripted("refused", 128 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.extend([0, -libc::ENOMEM]));
+    rig.start(row(0, 0, 2), false, &stepped());
+}
+
+/// An open row's offset is `floor(index * 1,000,000 / rate)`, the row's place multiplied before the division:
+/// at three rows a second the offsets are 0, 333,333, 666,666, 1,000,000, 1,333,333 and 1,666,666 microseconds,
+/// where a period cut to 333,333 microseconds would put the fourth row at 999,999. The rows below one second are
+/// the first three, and a row behind the cut is still read as the row of its place.
+#[test]
+fn an_open_row_s_offset_is_its_place_over_the_rate_cut_once() {
+    let (ahead, behind) = TAPE_TEXT.split_once("{\"section\":\"open\"").unwrap();
+    let (_, behind) = behind.split_once("{\"section\":\"saturation\"").unwrap();
+    let thirds = format!(
+        "{ahead}{{\"section\":\"open\",\"rows\":6,\"rate\":3}}
+[0,\"get\",2,1,1]
+[333333,\"get\",4,3,1]
+[666666,\"get\",2,1,1]
+[1000000,\"get\",5,0,1]
+[1333333,\"get\",3,0,1]
+[1666666,\"get\",3,0,1]
+{{\"section\":\"saturation\"{behind}"
+    );
+    let offsets = |steady_us: u64| {
+        let read = Tape::read(&thirds, steady_us, 8).unwrap();
+        assert_eq!((read.load.len(), read.saturation.len()), (4, 4));
+        read.open
+            .iter()
+            .map(|row| row.offset_us)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        offsets(2_000_000),
+        [0, 333_333, 666_666, 1_000_000, 1_333_333, 1_666_666]
+    );
+    assert_eq!(offsets(1_000_000), [0, 333_333, 666_666]);
+    assert_eq!(offsets(1_000_001), [0, 333_333, 666_666, 1_000_000]);
+    let cut = thirds.replacen("[1000000,", "[999999,", 1);
+    assert_eq!(
+        Tape::read(&cut, 1_000_000, 8).unwrap_err(),
+        "row 3 of the tape's section open does not read",
+        "the first row behind the cut"
+    );
+    let late = thirds.replacen("[1666666,", "[1666665,", 1);
+    assert_eq!(
+        Tape::read(&late, 1_000_000, 8).unwrap_err(),
+        "row 5 of the tape's section open does not read"
+    );
+}
+
+/// [`admitted`] for texts a case holds: each loader hands over a copy of its text.
+fn admitted_of(
+    plan: &str,
+    tape: &str,
+    commit: &str,
+) -> Result<(Plan, Tape, u32, Vec<Stamp>), String> {
+    admitted(|| Ok(plan.to_owned()), || Ok(tape.to_owned()), commit)
+}
+
+/// What the case fixes ahead of the attach, beside the samples path: it reads the plan and the tape the plan
+/// runs, asks the driver for four commands an object of the plan's concurrency and 64 at least, and reserves the
+/// rows of a part for that tape and plan. Each input it refuses is refused by its own sentence, one bad input at
+/// a time and in this order: the plan, the tape, the commit, a plan that sets `raw_flush`.
+#[test]
+fn the_inputs_are_read_checked_and_reserved_ahead_of_the_attach() {
+    let (read, rows, depth, storage) = admitted_of(PLAN_TEXT, TAPE_TEXT, COMMIT).unwrap();
+    assert_eq!((read, rows), (plan(), tape()));
+    assert_eq!((depth, storage.len(), storage.capacity()), (64, 0, 300_000));
+    let crowded = PLAN_TEXT.replace("concurrency 2", "concurrency 17");
+    let crowded = crowded.replace("saturation_s 1", "saturation_s 2");
+    let (read, _, depth, storage) = admitted_of(&crowded, TAPE_TEXT, COMMIT).unwrap();
+    assert_eq!((read.concurrency, read.saturation_s), (17, 2));
+    assert_eq!(
+        (depth, storage.capacity()),
+        (68, 600_000),
+        "the queue and the rows follow the plan"
+    );
+    let refused = |plan: &str, tape: &str, commit: &str| {
+        admitted_of(plan, tape, commit).map(drop).unwrap_err()
+    };
+    let unbounded = PLAN_TEXT.replace("concurrency 2", "concurrency 0");
+    let flushed = PLAN_TEXT.replace("raw_flush false", "raw_flush true");
+    let (ahead, _) = TAPE_TEXT.split_once("{\"section\":\"open\"").unwrap();
+    let most = PART_ROWS_MAX as u64 + 1;
+    let long = format!("{ahead}{{\"section\":\"open\",\"rows\":{most},\"rate\":{most}}}\n");
+    let short = &COMMIT[1..];
+    let concurrency = "the plan's concurrency is outside 1 to 1024";
+    let open = "the tape's open section holds more than 33554432 rows inside steady_s";
+    let commit = "KESTRIKE_RAW_COMMIT is not 40 lowercase hexadecimal digits";
+    let flush = "the plan sets raw_flush, and the driver holds no flush command";
+    assert_eq!(refused(&unbounded, TAPE_TEXT, COMMIT), concurrency);
+    assert_eq!(refused(PLAN_TEXT, &long, COMMIT), open);
+    assert_eq!(refused(PLAN_TEXT, TAPE_TEXT, short), commit);
+    assert_eq!(
+        refused(PLAN_TEXT, TAPE_TEXT, &COMMIT.to_uppercase()),
+        commit
+    );
+    assert_eq!(refused(&flushed, TAPE_TEXT, COMMIT), flush);
+    assert_eq!(refused(&unbounded, &long, short), concurrency);
+    assert_eq!(refused(&flushed, &long, short), open);
+    assert_eq!(refused(&flushed, TAPE_TEXT, short), commit);
+}
+
+/// The plan is loaded, read and judged ahead of the tape's load. A plan out of form beside a tape path that
+/// names no file is refused with the plan's reason, and the tape's loader is not called; the plan that reads
+/// beside that path is refused with the tape's path's error, and a plan path that names no file with the
+/// plan's.
+#[test]
+fn a_plan_out_of_form_is_refused_ahead_of_the_tape_s_load() {
+    let dir = scratch("raw-volume-loaded");
+    let absent = dir.join("absent.tape");
+    let unbounded = PLAN_TEXT.replace("concurrency 2", "concurrency 0");
+    let called = Cell::new(0);
+    let tape = || {
+        called.set(called.get() + 1);
+        loaded("KESTRIKE_RAW_TAPE", &absent, true)
+    };
+    let refused = admitted(|| Ok(unbounded), tape, COMMIT).map(drop);
+    assert_eq!(
+        refused.unwrap_err(),
+        "the plan's concurrency is outside 1 to 1024"
+    );
+    assert_eq!(called.get(), 0, "the tape's path is not opened");
+    let unloaded = "No such file or directory (os error 2)";
+    let refused = admitted(|| Ok(PLAN_TEXT.to_owned()), tape, COMMIT).map(drop);
+    assert_eq!(
+        refused.unwrap_err(),
+        format!("KESTRIKE_RAW_TAPE: {unloaded}")
+    );
+    assert_eq!(called.get(), 1);
+    let plan = || loaded("KESTRIKE_RAW_PLAN", &dir.join("absent.plan"), false);
+    let refused = admitted(plan, tape, COMMIT).map(drop);
+    assert_eq!(
+        refused.unwrap_err(),
+        format!("KESTRIKE_RAW_PLAN: {unloaded}")
+    );
+    assert_eq!(called.get(), 1, "no tape behind a plan that is not loaded");
+    cleared(&[], &[&dir]).unwrap();
+}
+
+/// The loader judges a plan's file ahead of the plan's reader and its digest, and opens no file to wait on it.
+/// A file of the fixture plan and a ninth line is handed over whole at 16,384 bytes, where [`Plan::read`]
+/// refuses its lines, and is refused by the loader at one byte more, with the bound in the loader's sentence
+/// and the tape's loader not called: no byte of a file past the bound reaches the plan's reader. The longest
+/// text a plan's form writes, 255 numbers of 20 digits in each of its two lists, holds 10,923 bytes and is
+/// loaded whole. A file that yields more bytes than the length it reports is refused by the bytes the loader
+/// reads, with fewer than 65,536 bytes live on the case's thread at the most where the file yields megabytes:
+/// the kernel's table of symbols, which reports no byte, where the host gives it, and where not the case
+/// writes that this part did not run. A FIFO with no writer, at the plan's path and at the tape's, is refused
+/// by its type: each load runs on a thread of its own, and one that waited for a writer would stand past the
+/// bound of the wait, behind which the case lets it go by a writer's open. A tape's file longer than the
+/// plan's bound is loaded whole, byte for byte.
+#[test]
+fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_s_reader() {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let dir = scratch("raw-volume-bounded");
+    let (plan, fifo, tape) = (dir.join("plan"), dir.join("fifo"), dir.join("tape"));
+    let padded = |bytes: usize| format!("{PLAN_TEXT}{}", "9".repeat(bytes - PLAN_TEXT.len()));
+    let called = Cell::new(0);
+    let uncalled = || {
+        called.set(called.get() + 1);
+        Err("the tape's loader is called".to_owned())
+    };
+    let load = || loaded("KESTRIKE_RAW_PLAN", &plan, false);
+    std::fs::write(&plan, padded(16_384)).unwrap();
+    assert_eq!(load().map(|text| text.len()), Ok(16_384));
+    let refused = admitted(load, uncalled, COMMIT).map(drop);
+    assert_eq!(
+        refused.unwrap_err(),
+        "the plan's lines or classes are outside its form"
+    );
+    std::fs::write(&plan, padded(16_385)).unwrap();
+    let past =
+        "KESTRIKE_RAW_PLAN: the file holds more than the 16384 bytes a plan's text is read to";
+    let refused = admitted(load, uncalled, COMMIT).map(drop);
+    assert_eq!(refused.unwrap_err(), past);
+    assert_eq!(called.get(), 0, "no tape behind a plan that is not loaded");
+    let numbers = vec![u64::MAX.to_string(); CLASSES].join(" ");
+    let lines = PLAN.iter().enumerate().map(|(at, name)| match at {
+        0 | 1 => format!("{name} {numbers}\n"),
+        7 => format!("{name} false\n"),
+        _ => format!("{name} {}\n", u64::MAX),
+    });
+    let longest: String = lines.collect();
+    assert_eq!((PLAN.len(), longest.len()), (8, 10_923));
+    std::fs::write(&plan, &longest).unwrap();
+    assert_eq!(load().as_deref(), Ok(longest.as_str()));
+    let symbols = std::path::Path::new("/proc/kallsyms");
+    let reported = symbols.metadata().map(|meta| (meta.is_file(), meta.len()));
+    let yielded = std::fs::read(symbols).map_or(0, |bytes| bytes.len());
+    if matches!(reported, Ok((true, 0))) && yielded > 1 << 20 {
+        crate::instrument::reset_peak();
+        let before = crate::instrument::live_bytes();
+        let refused = loaded("KESTRIKE_RAW_PLAN", symbols, false);
+        let grown = crate::instrument::peak_bytes().wrapping_sub(before);
+        assert_eq!(refused.unwrap_err(), past);
+        assert!(
+            grown < 65_536,
+            "{grown} bytes live at the most for a file that yields {yielded}"
+        );
+    } else {
+        eprintln!("not run: this host gives no file that yields more bytes than it reports");
+    }
+
+    let path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: `path` is a NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    for (name, whole) in [("KESTRIKE_RAW_PLAN", false), ("KESTRIKE_RAW_TAPE", true)] {
+        let (sent, ended) = std::sync::mpsc::channel();
+        let at = fifo.clone();
+        let loader = std::thread::spawn(move || sent.send(loaded(name, &at, whole)));
+        let read = ended.recv_timeout(std::time::Duration::from_secs(20));
+        while read.is_err() && !loader.is_finished() {
+            let mut writer = std::fs::OpenOptions::new();
+            drop(
+                writer
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&fifo),
+            );
+            std::thread::yield_now();
+        }
+        loader.join().unwrap().unwrap();
+        assert_eq!(
+            read,
+            Ok(Err(format!("{name}: the opened file is no regular file"))),
+            "the loader waits for no writer"
+        );
+    }
+
+    let long = long_tape(1024);
+    assert!(long.len() > 16_385, "{} bytes", long.len());
+    std::fs::write(&tape, &long).unwrap();
+    let whole = loaded("KESTRIKE_RAW_TAPE", &tape, true);
+    assert_eq!(whole.as_deref(), Ok(long.as_str()));
+    cleared(&[&plan, &fifo, &tape], &[&dir]).unwrap();
+}
+
+/// A tape of the fixture's sections whose open section holds `rows` rows at eight a second, of which a plan of
+/// one steady second keeps the first eight: a text of many bytes that reads into few rows.
+fn long_tape(rows: u64) -> String {
+    let opening = "{\"section\":\"open\",\"rows\":8,\"rate\":8}\n";
+    let (ahead, behind) = TAPE_TEXT.split_once(opening).unwrap();
+    let (_, behind) = behind.split_once("{\"section\":\"saturation\"").unwrap();
+    let mut text = format!("{ahead}{{\"section\":\"open\",\"rows\":{rows},\"rate\":8}}\n");
+    for index in 0..rows {
+        text.push_str(&format!("[{},\"get\",2,1,1]\n", index * 125_000));
+    }
+    text + "{\"section\":\"saturation\"" + behind
+}
+
+/// Each text is dropped where its reading ends, ahead of the reservation of the rows' storage. A tape of
+/// 50,000 open rows, of which the plan's one steady second keeps eight, is a text above a megabyte that reads
+/// into a few hundred bytes of rows. The most bytes live on the case's thread while the inputs are admitted,
+/// above those live before, stay below the rows' storage and the tape's text together: the text is not live
+/// while the storage is reserved and touched.
+#[test]
+fn the_tape_s_text_is_dropped_ahead_of_the_rows_reservation() {
+    let tape = long_tape(50_000);
+    let storage = 300_000 * size_of::<Stamp>();
+    assert!(tape.len() > 1_000_000, "a tape of {} bytes", tape.len());
+    crate::instrument::reset_peak();
+    let before = crate::instrument::live_bytes();
+    let inputs = admitted_of(PLAN_TEXT, &tape, COMMIT);
+    let grown = crate::instrument::peak_bytes().wrapping_sub(before);
+    let (_, read, _, rows) = inputs.unwrap();
+    assert_eq!(
+        (read.open.len(), rows.capacity() * size_of::<Stamp>()),
+        (8, storage)
+    );
+    assert!(
+        (storage..storage + tape.len()).contains(&grown),
+        "{grown} bytes live at the most, with a storage of {storage} and a text of {}",
+        tape.len()
+    );
+}
+
+/// The samples file's flush hands the buffered lines to the file and then syncs the file, and reports a sync that
+/// fails. The file here is the writing end of a pipe, which takes the lines and takes no sync: the flush fails by
+/// the sync's error, and the lines stand in the pipe.
+#[test]
+fn a_flush_of_the_samples_file_hands_its_lines_over_and_syncs_the_file() {
+    use std::io::{Read, Write};
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let file = std::fs::File::from(std::os::fd::OwnedFd::from(writer));
+    let mut settled = Settled(std::io::BufWriter::new(file));
+    settled.write_all(b"a part's lines\n").unwrap();
+    let unsynced = settled.flush().unwrap_err();
+    assert_eq!(
+        unsynced.raw_os_error(),
+        Some(libc::EINVAL),
+        "a pipe takes no sync: {unsynced}"
+    );
+    drop(settled);
+    let mut handed = String::new();
+    reader.read_to_string(&mut handed).unwrap();
+    assert_eq!(handed, "a part's lines\n");
+}
+
+/// SPAN: a part ends the case once a minute has passed with a command outstanding and no completion. The clock
+/// steps a millisecond at each turn, and no pick of the 61,000 turns returns the read's completion.
+#[test]
+#[should_panic(expected = "a minute passed with a command outstanding and no completion")]
+fn a_part_ends_the_case_when_a_minute_passes_with_a_command_outstanding() {
+    let (arena, mut disk) = scripted("patience", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    SCRIPT.with_borrow_mut(|script| script.finished.extend(std::iter::repeat_n(0, 61_000)));
+    rig.open(4, &[row(0, 0, 0)], &stepped());
+}
+
+/// SPAN: the minute of patience runs from the last completion. Two reads start together; the first completes
+/// 59.9 seconds behind its submit and the second 59.9 seconds behind that, each inside its minute, so the part
+/// ends with both rows complete.
+#[test]
+fn the_minute_of_patience_runs_from_the_last_completion() {
+    let (arena, mut disk) = scripted("patient", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    SCRIPT.with_borrow_mut(|script| {
+        script.finished.extend(std::iter::repeat_n(0, 59_900));
+        script.finished.push_back(1);
+        script.finished.extend(std::iter::repeat_n(0, 59_900));
+    });
+    rig.open(4, &[row(0, 0, 0), row(0, 3, 0)], &stepped());
+    let rows: Vec<_> = rig
+        .rows
+        .iter()
+        .map(|row| (row.start_us, row.span_us, row.failed))
+        .collect();
+    assert_eq!(
+        rows,
+        [(2000, 59_902_000, false), (3000, 119_803_000, false)]
+    );
+}
+
+/// SPAN: a row's end is the clock read behind its last completion, so a row whose span its stamp's `u32` of
+/// microseconds does not hold ends the case and is not written with an earlier end. The clock's fourth read,
+/// behind the pick that returned the read's completion, stands 2^32 microseconds behind the row's start.
+#[test]
+#[should_panic(expected = "a row lasted longer than the microseconds its stamp holds")]
+fn a_row_longer_than_its_stamp_holds_ends_the_case() {
+    let (arena, mut disk) = scripted("long", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    let reads = Cell::new(0u64);
+    // The part's begin, the turn and the row's start read 0, 1 and 2 ms.
+    let clock = || match reads.replace(reads.get() + 1) {
+        read @ 0..=2 => read * 1000,
+        _ => 2000 + (1 << 32),
+    };
+    rig.open(4, &[row(0, 0, 0)], &clock);
+}
+
+/// SPAN: the refusal of a row longer than its stamp holds does not rest on the minute of patience. A rate part
+/// keeps two reads in flight. The first read's completion is held back while one read after another takes the
+/// second place, each completing 59.6 seconds behind the one before it with an empty pick between, so no wait
+/// reaches the minute. The first read's completion is picked more than 2^32 microseconds behind its start, and
+/// the case ends there.
+#[test]
+#[should_panic(expected = "a row lasted longer than the microseconds its stamp holds")]
+fn a_row_longer_than_its_stamp_holds_ends_the_case_while_other_rows_complete() {
+    const STEP_US: u64 = 14_900_000;
+    let (arena, mut disk) = scripted("outlasted", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 128);
+    // The picks return no completion and one completion in turn.
+    SCRIPT.with_borrow_mut(|script| script.finished.extend((0..400).map(|pick| pick % 2)));
+    let (reads, held) = (Cell::new(0u64), Cell::new(None));
+    // Read `n` returns `n` steps. Reads 0 to 2 are the part's begin, its first turn and the first row's start.
+    // At read 3, the second row's start, the first row's command leaves the scripted queue, and it returns to the
+    // queue's front at the first read that stands 2^32 microseconds behind the first row's start.
+    let clock = || {
+        let read = reads.replace(reads.get() + 1);
+        SCRIPT.with_borrow_mut(|script| {
+            if read == 3 {
+                held.set(script.queued.pop_front());
+            }
+            if read.saturating_sub(2) * STEP_US >= 1 << 32
+                && let Some(first) = held.take()
+            {
+                script.queued.push_front(first);
+            }
+        });
+        read * STEP_US
+    };
+    // The part's 5,000 seconds end behind the first read's completion.
+    rig.closed(&[row(0, 0, 0)], false, 2, 5_000_000_000, &clock);
+}
+
+/// The samples path is refused where it is relative, and where its directory or a directory above a private one
+/// is one others can write, by that directory's name. Its own reading takes a path with no entry and refuses one
+/// that goes on behind its file's name, one that holds an entry, a link without a target among them, and one
+/// that is read as neither an entry nor the lack of one, below a file or under a name longer than a name may be.
+/// The whole check is that reading behind the directories' check, on any host: a host's temporary directory may
+/// lie below a directory that others own or can write, so the case hands the whole check a directories' check
+/// of its own. One that passes every directory shows the reading's answer for each path, a free path taken among
+/// them, and one that refuses shows its directory named ahead of any reading. The crate's own check is shown
+/// on a directory others can write, which the case makes below its own, where no other user can enter.
+#[test]
+fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::path::{Path, PathBuf};
+    let relative = placed(Path::new("volume.samples"));
+    assert_eq!(
+        relative.unwrap_err(),
+        "KESTRIKE_RAW_SAMPLES is no absolute path"
+    );
+    let passed = |_: &Path| Ok(());
+    assert_eq!(
+        placed_below(Path::new("volume.samples"), passed).unwrap_err(),
+        "KESTRIKE_RAW_SAMPLES is no absolute path"
+    );
+    let dir = scratch("raw-volume-placed");
+    let dir = std::fs::canonicalize(dir).unwrap();
+    let shared_by = |shared: &Path| {
+        format!(
+            "KESTRIKE_RAW_SAMPLES lies under {shared:?}, which is unread or another user can write"
+        )
+    };
+    // The whole check of `path`, which lies in the case's directory, by a directories' check that refuses that
+    // directory: the refusal names it, whatever stands at the path.
+    let refused_above = |path: &Path| {
+        let above = placed_below(path, |parent: &Path| Err(parent.to_owned()));
+        assert_eq!(above.unwrap_err(), shared_by(&dir), "{path:?}");
+    };
+    let entry = Err("KESTRIKE_RAW_SAMPLES names a path that holds an entry".to_owned());
+    let held = dir.join("held.samples");
+    std::fs::write(&held, "kept").unwrap();
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let link = dir.join("link.samples");
+    std::os::unix::fs::symlink(dir.join("absent"), &link).unwrap();
+    for (path, read) in [
+        (dir.join("free.samples"), Ok(())),
+        (held.clone(), entry.clone()),
+        (link, entry),
+    ] {
+        assert_eq!(vacant(&path), read, "{path:?}");
+        assert_eq!(placed_below(&path, passed).map(drop), read, "{path:?}");
+        refused_above(&path);
+    }
+    // The file's second name stands beside the path and is read as the path is: a path whose second name is
+    // free gives that name, and an entry at the second name refuses the path by that name.
+    let (free, second) = (dir.join("free.samples"), dir.join("free.samples.pending"));
+    assert_eq!(placed_below(&free, passed), Ok(second.clone()));
+    std::fs::write(&second, "kept").unwrap();
+    assert_eq!(vacant(&free), Ok(()));
+    assert_eq!(
+        placed_below(&free, passed).unwrap_err(),
+        format!(
+            "KESTRIKE_RAW_SAMPLES names a path that holds an entry: {second:?}, the name the file holds until the case passed"
+        )
+    );
+    refused_above(&free);
+    for path in [held.join("volume.samples"), dir.join("s".repeat(300))] {
+        let refused = vacant(&path).unwrap_err();
+        let unread = "KESTRIKE_RAW_SAMPLES names a path that is not read: ";
+        assert!(refused.starts_with(unread), "{path:?}: {refused}");
+        assert_eq!(
+            placed_below(&path, passed).map(drop),
+            Err(refused),
+            "{path:?}"
+        );
+    }
+    // A path that goes on behind its file's name is refused ahead of its lstat, which would follow the link at
+    // the name and find no entry behind a link without a target.
+    let unnamed = Err("KESTRIKE_RAW_SAMPLES does not end in the name of a file".to_owned());
+    for name in ["link.samples", "held.samples", "free.samples"] {
+        for behind in ["/", "//", "/.", "/.."] {
+            let path = PathBuf::from(format!("{}/{name}{behind}", dir.display()));
+            assert_eq!(vacant(&path), unnamed, "{path:?}");
+        }
+        let path = PathBuf::from(format!("{}/{name}/", dir.display()));
+        assert_eq!(placed_below(&path, passed).map(drop), unnamed, "{path:?}");
+        refused_above(&path);
+    }
+    assert_eq!(vacant(Path::new("/")), unnamed);
+    // The directory others can write stands below the case's own, which stays closed to them, so no other user
+    // reaches an entry of the tree the case removes.
+    let shared = dir.join("shared");
+    let inner = shared.join("inner");
+    for made in [&shared, &inner] {
+        std::fs::DirBuilder::new().mode(0o700).create(made).unwrap();
+    }
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    assert_eq!(
+        placed(&shared.join("volume.samples")).unwrap_err(),
+        shared_by(&shared)
+    );
+    assert_eq!(
+        placed(&inner.join("volume.samples")).unwrap_err(),
+        shared_by(&shared),
+        "a private directory below a shared one"
+    );
+    let mode = std::fs::symlink_metadata(&dir)
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(
+        mode & 0o777,
+        0o700,
+        "the case's own directory stays closed to other users"
+    );
+    let link = dir.join("link.samples");
+    cleared(&[&held, &link, &second], &[&inner, &shared, &dir]).unwrap();
+}
+
+/// The samples path is itself no second name: a path whose file name ends in `.pending` is refused by that
+/// suffix, so no passed run's file stands at a name that reads as the name of a run that failed or has not
+/// ended, which `measure-raw-pair lines` refuses. The refusal stands ahead of the directories' check and of
+/// every reading of the path: it is the answer where no entry stands at the path, where the file of a failed
+/// run stands there, which keeps its bytes, and where the directories' check would refuse the directory, and it
+/// is the crate's own check's answer as well. It goes by the file's name: a path below a directory of such a
+/// name and a name that holds the suffix ahead of its end are taken, each with its second name.
+#[test]
+fn a_samples_path_that_is_itself_a_second_name_is_refused() {
+    use std::path::{Path, PathBuf};
+    let dir = scratch("raw-volume-second");
+    let refused = "KESTRIKE_RAW_SAMPLES ends in .pending, the suffix of the name the file holds until the case \
+                   passed";
+    let passed = |_: &Path| Ok(());
+    let unreached = |parent: &Path| -> Result<(), PathBuf> {
+        panic!("the directories' check is not reached: {parent:?}")
+    };
+    let failed = dir.join("volume.samples.pending");
+    std::fs::write(&failed, "a failed run's lines").unwrap();
+    for path in [
+        dir.join("free.samples.pending"),
+        failed.clone(),
+        dir.join(".pending"),
+        dir.join("free.samples.pending.pending"),
+        PathBuf::from(format!("{}/free.samples.pending/", dir.display())),
+    ] {
+        let whole = placed_below(&path, passed);
+        assert_eq!(whole.unwrap_err(), refused, "{path:?}");
+        let ahead = placed_below(&path, unreached);
+        assert_eq!(ahead.unwrap_err(), refused, "{path:?}");
+        assert_eq!(placed(&path).unwrap_err(), refused, "{path:?}");
+    }
+    assert_eq!(std::fs::read(&failed).unwrap(), b"a failed run's lines");
+    let below = dir.join("cell.pending");
+    std::fs::create_dir(&below).unwrap();
+    for path in [
+        below.join("volume.samples"),
+        dir.join("volume.pending.samples"),
+    ] {
+        let mut second = path.clone().into_os_string();
+        second.push(".pending");
+        let taken = placed_below(&path, passed);
+        assert_eq!(taken, Ok(PathBuf::from(second)), "{path:?}");
+    }
+    cleared(&[&failed], &[&below, &dir]).unwrap();
+}
+
+/// The samples file is created for its owner alone and only where no entry stands: a second creation and a link
+/// at the path are refused and the link's target keeps its bytes. A commit is 40 lowercase hexadecimal digits.
+#[test]
+fn the_samples_file_is_created_new_and_the_commit_is_forty_hexadecimal_digits() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("raw-volume-samples");
+    let path = dir.join("volume.samples");
+    drop(created(&path).expect("a path with no entry is created"));
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert!(created(&path).is_err(), "an existing file is refused");
+    let (target, link) = (dir.join("target"), dir.join("link.samples"));
+    std::fs::write(&target, "kept").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert!(created(&link).is_err(), "a link is refused");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
+    cleared(&[&path, &target, &link], &[&dir]).unwrap();
+    assert!(hexadecimal(COMMIT, 40));
+    for other in [
+        "",
+        "0123456789abcdef0123456789abcdef0123456",
+        "0123456789abcdef0123456789abcdef012345678",
+        "0123456789ABCDEF0123456789abcdef01234567",
+        "0123456789abcdef0123456789abcdef0123456g",
+    ] {
+        assert!(!hexadecimal(other, 40), "{other:?}");
+    }
+}
+
+/// The `use` items of `text` that reach outside `std`, at any depth, each with its whitespace dropped.
+fn outer_uses(text: &str) -> Vec<String> {
+    let (mut items, mut item) = (Vec::new(), String::new());
+    for line in text.lines() {
+        let begun = line.trim_start();
+        let opens = begun.starts_with("use ") && !begun.starts_with("use std::");
+        if item.is_empty() && !opens {
+            continue;
+        }
+        item.extend(line.split_whitespace());
+        if line.ends_with(';') {
+            items.push(std::mem::take(&mut item).replace(",}", "}"));
+        }
+    }
+    items
+}
+
+/// RAW-NO-CACHE: the case's file reaches the crate and the digest's crate through its `use` items alone, which
+/// name the SHA-256 that digests the plan's and the tape's text, the parent's attach and teardown, the
+/// private-directory check, the seeded generator and the driver's own types: no type of the cache's volume,
+/// storage, owner, client or session, and no command table, stands between the case and the driver. Beside them
+/// the file names `libc` in place, for the effective user and the open flag that follows no link; the case reads
+/// the file's `use` items and its paths into the crate, and is no list of every name the file reaches.
+#[test]
+fn the_case_s_file_names_no_type_of_the_cache() {
+    let text = include_str!("raw_volume.rs");
+    let named = "use sha2::{Digest, Sha256};
+use super::{AbortOnUnwind, CONFIG, TestPlatform, bound, start_with, stop, teardown};
+use crate::bind::private_state_dir;
+use crate::storage::seeded::SplitMix64;
+use crate::storage::{Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EngineBudget, HugepageSize, NodeMask, PoolKind, PoolSpec, SpdkConfig, completion_is_durable};
+";
+    assert_eq!(outer_uses(text), outer_uses(named));
+    // An item of the file's top level opens its line; an indented `use` is read as code.
+    let code = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//") && !line.starts_with("use "));
+    for line in code {
+        let reaches = ["crate::", "super::", "sha2::", "::*"];
+        assert!(
+            !reaches.iter().any(|path| line.contains(path)),
+            "raw_volume.rs reaches the crate outside its use items: {line}"
+        );
+    }
+    for word in [
+        "Volume",
+        "Storage",
+        "Owner",
+        "Client",
+        "Session",
+        "CommandTable",
+    ] {
+        assert!(!text.contains(word), "raw_volume.rs names {word}");
+    }
+    assert!(text.contains("submit_read") && text.contains("submit_write"));
+}

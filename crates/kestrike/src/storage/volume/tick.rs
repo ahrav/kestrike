@@ -178,11 +178,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
 
     /// [`observe_driver_loss`](Self::observe_driver_loss) for a caller outside a turn, for which an unwound tick or close counts as a loss.
     pub(crate) fn observe_loss_between_ticks(&mut self) -> bool {
-        if self.armed.get() && !self.lost {
+        if !self.lost && self.is_lost() {
             self.lost = true;
             self.halt_metadata();
         }
-        self.observe_driver_loss()
+        self.lost
     }
 
     /// `lose` records a submit refused for the device's loss and withdraws the attempt.
@@ -206,11 +206,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     fn tick(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
+        let mut drained = false;
         if room {
             let picked = self.table.poll(&mut self.scratch);
             self.report.stale += picked.stale as u64;
+            drained = picked.limit > 0 && picked.delivered + picked.stale == 0 && picked.drained;
             self.observe_recorded_loss();
         }
+        self.pick_drained.set(drained);
         // Only `close` moves the table toward `Stopped`, so an open volume skips the proof.
         if self.closed && !self.quiesced {
             let table = self.table.report();

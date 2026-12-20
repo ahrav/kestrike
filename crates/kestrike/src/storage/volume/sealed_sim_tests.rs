@@ -25,10 +25,12 @@ use super::bootstrap_tests::{
     FORMAT, LAYOUT, arena as root_arena, arena_maintaining, attach, generations, hold_new, over,
     place, read_starts, run, submitted, tick,
 };
-use super::metadata::{JOURNAL, Target, scan_step};
+use super::metadata::scan_step;
 use super::suffix_rewrite_tests::{DELTA, LSN, delta_writes};
 use super::volume_tests::storage as plain;
-use super::warm::sim_tests::{PREFIX, predecessor_session, storage as suffix_storage, tenure};
+use super::warm::sim_tests::{
+    PREFIX, first_write, predecessor_session, storage as suffix_storage, tenure,
+};
 use crate::failover::records::{Layout as Slots, ROOT_UNITS, UNIT_ENTRIES};
 
 const SEEDS: [u64; 18] = [
@@ -202,7 +204,7 @@ fn unit_landing(seed: u64, unit: usize, seen: &mut Seen) -> Result<(), String> {
     let held = tenure.get();
     let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
     let buffers = arena(16);
-    let authority = ServingAuthority::fixture_under(tenure);
+    let authority = ServingAuthority::fixture_under(tenure).laid_out(SLOTS);
     let (mut volume, control) = attach_under(&storage, &buffers, &store, authority)
         .map_err(|refused| format!("the sealed attach refused {refused:?}"))?;
     bootstrap(&mut volume, &control);
@@ -295,18 +297,14 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
     let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
     drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
-    let mut write = None;
-    for _ in 0..8 {
-        tick(&mut dev.volume, &dev.control);
-        let staged = (dev.volume.metadata.commands[JOURNAL].as_ref()).map(|command| command.target);
-        if staged == Some(Target::Delta(LSN)) {
-            write = delta_writes(&dev.control).last().copied();
-            break;
-        }
-    }
-    let (token, unit) = write.ok_or("the block of LSN 0 was not submitted")?;
-    if unit != DELTA + LSN {
-        return Err(format!("the block of LSN 0 went to unit {unit}"));
+    let token = first_write(&mut dev, LSN).ok_or("the block of LSN 0 was not submitted")?;
+    let went = (delta_writes(&dev.control).into_iter())
+        .find_map(|(write, unit)| (write == token).then_some(unit));
+    let unit = DELTA + LSN;
+    if went != Some(unit) {
+        return Err(format!(
+            "the block of LSN 0 went to {went:?}, its unit of the delta region or none"
+        ));
     }
     let start = unit * IO_UNIT as u64;
     let store = dev.control.shared_media();
@@ -918,7 +916,7 @@ fn a_whole_slot_b_of_a_longer_layout_refuses_a_sealed_cold_attach_whatever_damag
     }
 }
 
-fn torn_wide_beside_valid(unit: u32) -> Media {
+pub(super) fn torn_wide_beside_valid(unit: u32) -> Media {
     let store = media(MEDIA);
     let records = |block: &mut [u8]| block[12..16].copy_from_slice(&unit.to_le_bytes());
     constructed(&store, Slot::A, records, false);
@@ -1434,7 +1432,7 @@ fn a_stage_encoded_under_the_other_verdict_is_refused_before_any_unit_write() {
         let held = tenure.get();
         let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
         let buffers = arena(16);
-        let authority = ServingAuthority::fixture_under(tenure);
+        let authority = ServingAuthority::fixture_under(tenure).laid_out(SLOTS);
         let (mut volume, control) =
             attach_under(&storage, &buffers, &store, authority).expect("the attach admits");
         bootstrap(&mut volume, &control);
@@ -1500,7 +1498,7 @@ fn a_suffix_log_opened_before_a_sealed_attach_fails_the_metadata_and_writes_no_b
     });
     assert_eq!(opened, Ok(true), "the log opens with no verdict stored");
     let store = media(MEDIA);
-    let authority = ServingAuthority::fixture_under(predecessor_session());
+    let authority = ServingAuthority::fixture_under(predecessor_session()).laid_out(layout());
     let (mut volume, control) =
         attach_under(&storage, &buffers, &store, authority).expect("the sealed attach admits");
     bootstrap(&mut volume, &control);
@@ -1546,7 +1544,7 @@ fn a_stage_of_another_session_or_shard_is_refused_before_any_unit_write() {
         let held = session_at(3, 1).get();
         let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
         let buffers = arena(16);
-        let authority = ServingAuthority::fixture_under(session_at(3, 1));
+        let authority = ServingAuthority::fixture_under(session_at(3, 1)).laid_out(SLOTS);
         let (mut volume, control) =
             attach_under(&storage, &buffers, &store, authority).expect("the attach admits");
         bootstrap(&mut volume, &control);
@@ -1652,7 +1650,8 @@ fn a_pending_log_of_another_session_or_shard_fails_the_metadata_and_writes_no_bl
             let storage = suffix_storage(1);
             let buffers = arena_with(4, 9);
             let store = media(MEDIA);
-            let authority = ServingAuthority::fixture_under(predecessor_session());
+            let authority =
+                ServingAuthority::fixture_under(predecessor_session()).laid_out(layout());
             let (mut volume, control) =
                 attach_under(&storage, &buffers, &store, authority).expect("the attach admits");
             bootstrap(&mut volume, &control);

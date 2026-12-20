@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-eni-restore-target-and-retry-limits",
+  "kind": "contract-change",
+  "changed": "The invariant and the transition of the obligation record eni-restore-target-and-retry-limits. They stated that a restore runs at most 51 batches and that each batch orders the MTU, the link state, the addresses and the routes. A restore's replay is no longer one batch: since a release reads the host's IPv4 routes between its addresses and its routes, one replay is the link listing, one batch of the MTU, the link state and the addresses, the route read, and one batch of the routes, where a route needs a command, and either batch runs as several ip processes where one process would misread a word. The rename loop bounds replays: a restore runs at most 51 of them, one and 50 reruns, each under a newly resolved name. The retry limit is as it was; what rises is the most write batches of a restore, from 51 to 102, two a replay, because the batch of the routes stands apart behind the read of the routes. The record now counts replays, states the two write batches of one and the 102 of a restore, and states the order across the parts of one replay. The bound of 50 probes and 49 waits of a lookup, the unique target, the rerun's need of a new name and the error of a failure under an unchanged name are as they were. The record keeps the cases it cited: its case of the 51 replays refuses each replay's first command, and the record gains a case in which every replay is refused its route command, which reaches 51 replays of four ip processes each and 102 write batches.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "eni-restore-target-and-retry-limits",
+    "reason": "Its invariant states the bound and the order in the unit the code holds them in: at most 51 replays of a restore, at most two write batches a replay and 102 a restore, and within one replay the link listing, the batch of the MTU, the link state and the addresses, the route read and the batch of the routes. The record keeps the tests it cited and gains the case that reaches the 102 write batches."
+  }
+}
