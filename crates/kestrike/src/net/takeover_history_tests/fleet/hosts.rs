@@ -6417,6 +6417,7 @@ fn refused_stale(report: &super::Report, shard: u32) -> bool {
 /// check asks no sweep of a tenure deposed unopened (`Cell::dropped_rising`), and the second fact holds that
 /// exemption to a run in which a later tenure swept the same volume's set.
 fn taken_behind_bump(report: &super::Report, row: usize) -> (bool, bool) {
+    use crate::failover::flip;
     use crate::failover::retire::Target;
     let shard = &report.shards[row];
     let id = shard.placement.shard.get();
@@ -6429,14 +6430,19 @@ fn taken_behind_bump(report: &super::Report, row: usize) -> (bool, bool) {
         return (false, false);
     };
     let (bump, taken) = (&pair[0], &pair[1]);
-    let before = (versions[..at].iter().rev()).find(|version| version.attempts != bump.attempts);
-    let bumped = before.is_some_and(|before| {
-        (before.generation, before.owner) == (bump.generation, bump.owner)
-            && before.attempts.checked_add(1) == Some(bump.attempts)
+    // The restart's bump is the last write at or ahead of the takeover's that raised the attempt count: the whole
+    // record `flip::bumped` gives for the version it read, with the binding a single-reach bump writes beside it.
+    // Versions at the bumped count may follow it, a designation among them; the owner and the generation stand.
+    let raised = (versions[..=at].windows(2)).rfind(|edge| edge[0].attempts != edge[1].attempts);
+    let bumped = raised.is_some_and(|edge| {
+        let binding = edge[1].binding;
+        let wrote = flip::bumped(&edge[0]).map(|kept| ShardRecord { binding, ..kept });
+        wrote.ok() == Some(edge[1])
+            && (edge[1].generation, edge[1].owner) == (bump.generation, bump.owner)
     });
-    let current = taken.generation == bump.generation
-        && Some(taken.owner) == bump.standby
-        && bump.attempts.checked_add(1) == Some(taken.attempts);
+    // The takeover's write is the whole record `flip::taken_over` gives for the version ahead of it: the named
+    // standby as owner, one attempt above, no standby, and every other member kept.
+    let current = flip::taken_over(bump, Target::of(bump), taken.owner).ok() == Some(*taken);
     let taker = taken.owner.get();
     let target = Target::of(bump);
     let named = (report.hosts.addressed_witnesses.iter())
