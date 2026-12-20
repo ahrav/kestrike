@@ -64,11 +64,6 @@ fn an_empty_pass_is_taken_only_from_a_procfs_that_lists_every_process() {
         let read = whole(&table);
         assert_eq!(read.is_ok(), *accepted, "{lines:?}: {read:?}");
     }
-    let large = scratch.0.join("mountinfo-large");
-    let line = proc("rw") + "\n";
-    let count = (1 << 20) / line.len() + 1;
-    std::fs::write(&large, line.repeat(count)).expect("the table is written");
-    assert!(whole(&large).is_err(), "a table past its bound");
     assert!(whole(&scratch.0.join("absent")).is_err(), "an absent table");
     let raw = |name: &str, bytes: &[u8]| {
         let table = scratch.0.join(name);
@@ -111,4 +106,33 @@ fn an_empty_pass_is_taken_only_from_a_procfs_that_lists_every_process() {
     .concat();
     let read = raw("mountinfo-raw-long", &long);
     assert!(read.is_ok(), "a table inside its bound in bytes: {read:?}");
+}
+
+/// `sized` returns a table of `length` bytes that ends on a whole entry: a procfs at `/proc` and
+/// a mount elsewhere whose mount point takes the bytes that are left.
+fn sized(length: usize) -> Vec<u8> {
+    let entry = &b"26 25 0:25 / /proc rw,nosuid - proc proc rw\n"[..];
+    let (head, tail) = (&b"27 25 0:26 / /mnt/"[..], &b" rw - tmpfs tmpfs rw\n"[..]);
+    let name = vec![b'x'; length - entry.len() - head.len() - tail.len()];
+    let table = [entry, head, &name, tail].concat();
+    assert_eq!(table.len(), length, "premise: the table's length");
+    table
+}
+
+/// The larger table extends the second mount point by one byte, so both tables end on a whole
+/// entry and the larger one crosses the 1 MiB bound.
+#[test]
+fn a_mount_table_of_1_mib_is_read_and_one_byte_more_is_refused_for_its_length() {
+    let scratch = Scratch::new("reach-hold-bound");
+    let full = scratch.0.join("mountinfo-full");
+    std::fs::write(&full, sized(1 << 20)).expect("the table is written");
+    let read = whole(&full);
+    assert!(read.is_ok(), "a table of 1,048,576 bytes: {read:?}");
+    let over = scratch.0.join("mountinfo-over");
+    std::fs::write(&over, sized((1 << 20) + 1)).expect("the table is written");
+    let error = whole(&over).expect_err("a table of 1,048,577 bytes");
+    assert!(
+        error.to_string().contains("holds more than 1048576 bytes"),
+        "the refusal names the bound: {error}"
+    );
 }
