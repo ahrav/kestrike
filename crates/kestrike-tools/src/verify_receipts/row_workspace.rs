@@ -1497,7 +1497,7 @@ impl Arm for Workspace {
     ///
     /// The judged commit holds no workflow of UTF-8 text or its workflow states a pin in no
     /// form [`pinned`] takes, ahead of the lane's first step; the refusal of [`inherited`]; the refusals of [`unlocked`], ahead of the lane's first step; the copy's directories cannot be
-    /// made; a child of the lane was not seen to stop; the copy departs from the judged commit
+    /// made; an entry at the home's name that is no directory of the caller's alone, ahead of a step; a child of the lane was not seen to stop; the copy departs from the judged commit
     /// behind the lane's steps; and the refusals of the receipt step.
     fn recipe(
         &self,
@@ -1526,6 +1526,10 @@ impl Arm for Workspace {
         unlocked(&environ, &copy.tree())?;
         let mut stopped = None;
         for (at, step) in RECIPE.iter().enumerate() {
+            // A step of the lane can leave a link or another entry at the home's name, below
+            // which the next step would write outside the copy. Each step takes the home only
+            // where it reads, with no link followed, as a directory of the caller's alone.
+            copy.made("home")?;
             let argv = ["/bin/sh", "-c", step].map(OsStr::new);
             let name = format!("lane-{at}");
             // The supervisor gives the negated number of a signal that ended a step's leader,

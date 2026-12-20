@@ -475,7 +475,8 @@ fn ledger(mutant: [&str; 2]) -> String {
 /// the evidence and then ends its own shell with SIGKILL, a signal that the command neither
 /// sent nor recorded; with `ROW_STANDIN=link-tmp` it writes the evidence and puts a link to
 /// another directory in the place of its temporary directory, and the lane's next step then
-/// leaves a file in the receipts' directory; with `ROW_STANDIN=trace` it leaves a file in the
+/// leaves a file in the receipts' directory, and so with `ROW_STANDIN=link-home` for its home
+/// directory; with `ROW_STANDIN=trace` it leaves a file in the
 /// receipts' directory, so a case that holds that directory to its one receipt shows that the
 /// lane did not run, and so it does under `second-member`, and under `home-lock`, `ancestor-lock` and `unread-config`,
 /// and under `home-env-lock`, `ancestor-env-lock`, `committed-env-lock` and `formless-env`,
@@ -503,6 +504,7 @@ case "${1-}:${ROW_STANDIN-}" in
     | workspace:formless-env)
     : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/the-lane-ran-under-a-configuration-it-did-not-rule-out" ;;
   summary:link-tmp) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/a-step-ran-behind-the-linked-tmp" ;;
+  summary:link-home) : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/a-step-ran-behind-the-linked-home" ;;
   workspace:interrupt)
     read -r _ _ _ judge _ < "/proc/$PPID/stat"
     kill -TERM "$judge"
@@ -582,6 +584,9 @@ case "${1-}:${ROW_STANDIN-}" in
     [ "${ROW_STANDIN-}" != kill-lane ] || kill -KILL "$$"
     if [ "${ROW_STANDIN-}" = link-tmp ]; then
       rmdir "$TMPDIR" && ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/work" "$TMPDIR" || exit 1
+    fi
+    if [ "${ROW_STANDIN-}" = link-home ]; then
+      rmdir "$HOME" && ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/work" "$HOME" || exit 1
     fi ;;
 esac
 "#;
@@ -2572,6 +2577,9 @@ const SCRATCH: &[Case] = &[
     Case { name: "a lane step that leaves a link in the place of the copy's temporary directory",
         shows: "the receipt is the one write: a child given an entry that is not the copy's own: the next child of the copy takes the standing entry as its temporary directory only where it reads, with no link followed, as a directory of the caller's alone; exit 2 ahead of the lane's next step",
         stored: false, standin: "link-tmp", said: "is no directory of the caller's alone", ..REFUSED },
+    Case { name: "a lane step that leaves a link in the place of the copy's home directory",
+        shows: "the receipt is the one write: a child given an entry that is not the copy's own: the lane's first step leaves a link to another directory at the home's name, under which its next step would run and write outside the copy; each step of the recipe takes the home only where it reads, with no link followed, as a directory of the caller's alone; exit 2 ahead of the lane's next step",
+        stored: false, standin: "link-home", said: "the entry home of the scratch copy is no directory of the caller's alone", ..REFUSED },
     Case { name: "a home directory that stands in the copy ahead of the lane's recipe",
         shows: "the receipt is the one write: a lane run under a home it did not make: the recipe makes the copy's home itself and takes no entry that stands there; exit 2 ahead of the lane's first step",
         stored: false, standin: "standing-home", said: "File exists: ", ..REFUSED },
