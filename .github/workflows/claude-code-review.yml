@@ -128,8 +128,10 @@ jobs:
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" | jq "$trusted" > "$RUNNER_TEMP/review/issue-comments.json"
 
       # rustfmt alone runs no program of the pull request: it reads the listed
-      # sources, the module files they declare, which a `#[path]` attribute can
-      # name outside the checkout, and rustfmt.toml. cargo-fmt would
+      # sources, the module files they declare and rustfmt.toml. A `#[path]`
+      # attribute can name a module file outside the checkout, and a module
+      # file can be a symbolic link, which rustfmt follows, or a gitlink, whose
+      # directory it answers with an error. cargo-fmt would
       # run `cargo metadata`, which executes the rustc a PR-supplied
       # .cargo/config.toml names, and this step runs before the action with no
       # secret in its environment. The explicit toolchain ignores a PR-supplied
@@ -138,7 +140,9 @@ jobs:
       # Rust files holds regular files alone, by each entry's mode at the head:
       # rustfmt follows a symbolic link and answers a directory with an error, so
       # a link, a gitlink and a path that the head turns from a file into a
-      # gitlink stay out. The list's diff takes `--ignore-submodules=all`, since
+      # gitlink stay out of the list, and of the list alone: a link or a
+      # gitlink that a listed file declares as a module still reaches rustfmt.
+      # The list's diff takes `--ignore-submodules=all`, since
       # git would otherwise take its handling of a gitlink from the head's
       # `.gitmodules`, and `--no-renames`, so that each entry is one record of
       # its modes and one of its path.
