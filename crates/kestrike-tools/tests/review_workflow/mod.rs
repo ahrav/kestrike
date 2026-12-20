@@ -618,7 +618,7 @@ fn commands(step: &str) -> String {
     run.join("\n")
 }
 
-const DIFF_BODY: &str = "6ae7059dc961a60ce2ffc777256fa3f7f57f8d10e88892e45066b09699866d08";
+const DIFF_BODY: &str = "e11fa6a26ba025ccaf653140563c24ada301ea2aff3e8d3410d5e1e578e2d72c";
 const COMMENTS_BODY: &str = "00a5c8062076c2e242a448e72e1d7ab3a74ed9e994981d9d030b74b9ac6ba7bf";
 const FORMAT_BODY: &str = "8ee784155778463b27f05c7b19e131c83a68da2ff3578410cbd7351b190d4341";
 const SUMMARY_BODY: &str = "6d560c7e3926cc1ace138545a64f7d3857683e5290eaa18d9a35009011603df4";
@@ -674,9 +674,10 @@ fn held_prompt(workflow: &Workflow) {
 /// branch's full name, and every base of the run's diff descends from that one id: the compare takes
 /// the merge base from it, and the step writes the merge base under the review directory, where the
 /// format step reads it. Where the merge base is the head, the tip holds the head and the step ends
-/// ahead of its fetch. The step reads the path of git's info directory in an assignment of its own,
-/// whose failure ends it, and writes the stat, the list of the changed files and the patch, each
-/// with `--ignore-submodules=none` and each with `--` behind its revisions.
+/// ahead of its fetch, which takes `--no-recurse-submodules`. The step reads the path of git's info
+/// directory in an assignment of its own, whose failure ends it, and writes the stat, the list of
+/// the diff's paths and the patch, each with `--ignore-submodules=none` and each with `--` behind
+/// its revisions.
 #[test]
 fn diff_is_generated_by_the_workflow_from_the_base_tip_and_the_event_head() {
     generated_diff(&Workflow::read());
@@ -734,8 +735,15 @@ fn generated_diff(workflow: &Workflow) {
     // and a diff from it is empty for a change that the run did not read.
     let contained = "          if [ \"$merge_base\" = \"$HEAD_SHA\" ]; then\n            echo \"the base branch's tip holds the head, so the merge base is the head and the run has no change to review\" >&2\n            exit 1\n          fi\n";
     let ended = raw.find(contained);
+    // git's fetch takes its setting for submodules from the checked-out `.gitmodules`, which is the
+    // head's, unless the command line names it.
+    let fetch = r#"git fetch --depth=1 --no-recurse-submodules origin "$merge_base""#;
     assert!(
-        ended.is_some() && ended < raw.find("git fetch --depth=1 origin \"$merge_base\""),
+        body.contains(fetch),
+        "the body fetches the merge base and no submodule: {body}"
+    );
+    assert!(
+        ended.is_some() && ended < raw.find(fetch),
         "the body ends where the merge base is the head, ahead of its fetch: {raw}"
     );
     // `.git/info/attributes` outranks the checked-out `.gitattributes`, so `* !diff` keeps a `-diff`
@@ -847,13 +855,20 @@ fn joined(call: &children::Call) -> Vec<u8> {
 }
 
 /// `diff_calls` returns the arguments of each `git` call that the diff step's body makes, in the
-/// body's order: the fetch, the lookup of the info directory, and the stat, the list and the patch,
-/// each with the option that outranks the head's submodule settings.
+/// body's order: the fetch, which names its setting for submodules, the lookup of the info
+/// directory, and the stat, the list and the patch, each with the option that outranks the head's
+/// submodule settings.
 #[cfg(target_os = "linux")]
 fn diff_calls(merge_base: &str, head: &str) -> Vec<Vec<String>> {
     const OVERRIDE: &str = "--ignore-submodules=none";
     let calls = [
-        vec!["fetch", "--depth=1", "origin", merge_base],
+        vec![
+            "fetch",
+            "--depth=1",
+            "--no-recurse-submodules",
+            "origin",
+            merge_base,
+        ],
         vec!["rev-parse", "--git-path", "info"],
         vec!["diff", OVERRIDE, "--stat", merge_base, head, "--"],
         vec![
@@ -980,7 +995,14 @@ fn fetch_auth_is_environment_only_and_scoped_to_fetch() {
             bytes(&format!("AUTHORIZATION: basic {auth}")),
         ),
     ]);
-    let fetched = ["fetch", "--depth=1", "origin", MERGE_BASE].map(bytes);
+    let fetched = [
+        "fetch",
+        "--depth=1",
+        "--no-recurse-submodules",
+        "origin",
+        MERGE_BASE,
+    ]
+    .map(bytes);
     assert_eq!(
         calls[0],
         Call {

@@ -821,6 +821,20 @@ fn a_diff_that_follows_the_heads_submodule_settings_or_a_body_without_the_list_i
     refuses(generated_diff, &rows);
 }
 
+/// git's fetch takes its setting for submodules from the checked-out `.gitmodules`, which is the
+/// head's, unless the command line names it. A body whose fetch of the merge base lacks
+/// `--no-recurse-submodules` is refused.
+#[test]
+fn a_fetch_that_follows_the_heads_submodule_settings_is_refused() {
+    refuses(
+        generated_diff,
+        &[(
+            &[("--depth=1 --no-recurse-submodules", "--depth=1")],
+            "the body fetches the merge base and no submodule",
+        )],
+    );
+}
+
 /// Behind a pull request's merge the base branch's tip holds the head, the merge base is the head
 /// and a diff from it is empty for a change that the run did not read. A body without the
 /// comparison of the merge base with the head is refused, and so are a body that compares behind

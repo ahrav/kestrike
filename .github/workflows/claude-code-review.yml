@@ -73,6 +73,8 @@ jobs:
       # did not read, so the step ends with an error ahead of its fetch.
       # Each diff takes `--ignore-submodules=none`: the head's `.gitmodules` can
       # set `ignore = all` for a path, and git then leaves a moved gitlink out.
+      # The fetch takes `--no-recurse-submodules`: it would read its setting for
+      # submodules from that file as well.
       # Each ends its revisions with `--`: without it git refuses a revision that
       # is also the name of a file in the checkout. The stat shortens a long
       # path, so `pr.files` lists every path the diff touches, one a line and
@@ -102,7 +104,7 @@ jobs:
           GIT_CONFIG_COUNT=1 \
           GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" \
           GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
-            git fetch --depth=1 origin "$merge_base"
+            git fetch --depth=1 --no-recurse-submodules origin "$merge_base"
           info=$(git rev-parse --git-path info)
           printf '* !diff\n' > "$info/attributes"
           mkdir -p "$RUNNER_TEMP/review"
