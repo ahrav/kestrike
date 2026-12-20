@@ -38,7 +38,7 @@ use kestrike_tools::python::hexdigest;
 
 use super::json::{self, Object, Value};
 use super::pointer::{QUINT_JOB, REAL};
-use super::runner::{Seam, beneath, document, git, plant, planted, snapshot};
+use super::runner::{Seam, beneath, document, git, manifests, plant, planted, snapshot};
 use super::{CREDIT, CommandLine, row_selection};
 use crate::pre_push_checks::push::BINARY;
 use crate::stand_in::executable;
@@ -1185,7 +1185,11 @@ fn modelled(top: &Path) {
 /// [`modelled`] adds. Behind the commit it writes a statement
 /// file that no commit holds. It returns the commit. Each path it plants is written through
 /// [`plant`] or [`planted`] and read through [`beneath`], so a link that a recorded checkout
-/// holds leads no read and no write of the fixture out of the scratch checkout.
+/// holds leads no read and no write of the fixture out of the scratch checkout. The recorded
+/// checkout's crate gets its manifest ahead of the commit, by which the verifier roots the
+/// library that a record of a lane that runs one crate's library is read from. Where the case
+/// commits [`IT_RECORD`], the checkout also holds [`IT_SOURCE`], the root that the verifier
+/// reads the record's test of the integration test from.
 fn built(
     case: &Case,
     top: &Path,
@@ -1194,6 +1198,7 @@ fn built(
     files: &Object,
 ) -> String {
     plant(top, checkout).expect("the recorded checkout is written");
+    manifests(top).expect("the checkout's crate gets its manifest");
     let evidence = beneath(top, "fixture", true);
     plant(&evidence, files).expect("the stand-in lane's evidence is written");
     let write = |path: &str, text: &str| planted(top, path, Value::String(text.into()));
@@ -1228,6 +1233,9 @@ fn built(
             ".cargo/config.toml",
             "[env]\nCARGO_RESOLVER_LOCKFILE_PATH = \"\"\n",
         );
+    }
+    if case.committed == IT_RECORD {
+        write(IT_SOURCE.0, IT_SOURCE.1);
     }
     if let Some(shared) = row_selection::shared(case.standin) {
         row_selection::workspace(top, shared);
@@ -2064,6 +2072,14 @@ const IT_RECORD: &[Edit] = &[
         "\"tests\": [\n        \"it::binds\"\n      ],",
     ),
 ];
+/// The source of the package's integration test, at the file that the lane's run of
+/// [`SECOND_RAN`] names, with the one test that run reports and a record of [`IT_RECORD`]
+/// cites. The verifier reads a cited test of the target `replay_it` from this file of the
+/// crate, and refuses a catalog that cites one where the crate holds no such file.
+const IT_SOURCE: (&str, &str) = (
+    "crates/replay/tests/replay_it.rs",
+    "mod it {\n    #[test]\n    fn binds() {}\n}\n",
+);
 const APART_RAN: &[Edit] = &[
     SECOND_RAN[0],
     SECOND_RAN[1],
