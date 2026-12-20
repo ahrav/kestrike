@@ -7,7 +7,7 @@ use std::vec::Vec;
 
 use crate::select::{
     INCLUDE_ROOT, Install, bindings_only, digest_words, flags_line, include_root, install_patches,
-    matching, normalized, prefixes, recorded, recorded_sanitizer, sanitizer,
+    matching, normalized, prefixes, record_directory, recorded, recorded_sanitizer, sanitizer,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -201,16 +201,22 @@ fn compiled_build_script() -> PathBuf {
     script
 }
 
-/// The lines `script` hands cargo under a bindings-only build of `record`,
-/// run as cargo runs it for an x86-64 target on an aarch64 host.
-fn bindings_only_lines(script: &Path, record: &str) -> Vec<String> {
-    let run = Command::new(script)
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
+/// `script` run as cargo runs it for a bindings-only build of `record` in the crate directory
+/// `krate`, for an x86-64 target on an aarch64 host.
+fn bindings_only_run(script: &Path, record: &str, krate: &Path) -> std::process::Output {
+    Command::new(script)
+        .current_dir(krate)
         .env("SPDK_SYS_BINDINGS_ONLY", record)
         .env("TARGET", X86)
         .env("HOST", "aarch64-unknown-linux-gnu")
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+/// The lines `script` hands cargo under a bindings-only build of `record`,
+/// run as cargo runs it for an x86-64 target on an aarch64 host.
+fn bindings_only_lines(script: &Path, record: &str) -> Vec<String> {
+    let run = bindings_only_run(script, record, Path::new(env!("CARGO_MANIFEST_DIR")));
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success(), "{record} is read:\n{stderr}");
     let stdout = String::from_utf8(run.stdout).unwrap();
@@ -629,23 +635,29 @@ fn the_tools_guide_names_the_case_that_gives_the_prefix_rule_s_rows_to_both_hold
 }
 
 /// An install gives the digest of its patch set on the one `Patches` line of its build record,
-/// `share/spdk-sys/build.txt` under the prefix its metadata prints, and [`install_patches`]
-/// reads no other place: a record as the controlled build writes it gives the line's digest and
-/// none of the digests of its other lines, with its lines ended by line feeds or by carriage
-/// returns and line feeds, and under a prefix printed with its line feed, with two or with none.
-/// An install gives no digest where it holds no record, where the record holds no such line, the
-/// line twice, or the words behind other text of a line, where the line's value is no 64
-/// lowercase hexadecimal digits, and where the printed prefix is no UTF-8 or names another
-/// directory.
+/// `build.txt` in `share/spdk-sys` under the prefix its metadata prints, and the build reads no
+/// other place: a record as the controlled build writes it gives the line's digest and none of
+/// the digests of its other lines, with its lines ended by line feeds or by carriage returns and
+/// line feeds, and under a prefix printed with its line feed, with two or with none. An install
+/// gives no digest where it holds no record; where the record holds no such line, the line
+/// twice, a line of another value beside the one of a digest, or the words behind other text of
+/// a line or behind a carriage return inside one; where the line's value is no 64 lowercase
+/// hexadecimal digits, a digest with a carriage return and more text behind it among them; where
+/// the record is a FIFO, which is read by no byte; where the printed prefix is no UTF-8, names
+/// another directory, is a relative path to the install or is empty, which would name the root;
+/// and where the library directory the archives link from is another than the prefix and `/lib`.
 #[test]
 fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone() {
     const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const INPUTS: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
     let tree = Tree::new("install-patches");
     let prefix = tree.0.to_str().unwrap();
-    let printed = std::format!("{prefix}\n");
+    let (printed, libdir) = (std::format!("{prefix}\n"), std::format!("{prefix}/lib"));
+    let given = |printed: &[u8], libdir: &str| {
+        record_directory(printed, libdir).and_then(|directory| install_patches(&directory))
+    };
     assert_eq!(
-        install_patches(printed.as_bytes()),
+        given(printed.as_bytes(), &libdir),
         None,
         "an install with no build record"
     );
@@ -658,9 +670,9 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
         )
     };
     let line = std::format!("Patches: {APPLIED}\n");
-    let stated = |text: &str, printed: &[u8]| {
+    let stated = |text: &str, printed: &[u8], libdir: &str| {
         std::fs::write(&record, text).unwrap();
-        install_patches(printed)
+        given(printed, libdir)
     };
     let applied = Some(APPLIED.to_string());
     let texts = [written(&line), written(&line).replace('\n', "\r\n")];
@@ -671,46 +683,83 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
             prefix.to_string(),
         ] {
             let row = std::format!("{text:?} under {printed:?}");
-            assert_eq!(stated(text, printed.as_bytes()), applied, "{row}");
+            assert_eq!(stated(text, printed.as_bytes(), &libdir), applied, "{row}");
         }
     }
+    let short = std::format!("Patches: {}\n", &APPLIED[1..]);
     let none = [
         written(""),
         written(&std::format!("{line}{line}")),
+        written(&std::format!("{short}{line}")),
+        written(&std::format!("{line}{short}")),
         written(&std::format!("Old {line}")),
         written(&std::format!(" {line}")),
+        written(&std::format!("Compilers: x\r{line}")),
+        written(&std::format!("Patches: {APPLIED}\rmore\n")),
         written(&std::format!("Patches: {}\n", APPLIED.to_uppercase())),
-        written(&std::format!("Patches: {}\n", &APPLIED[1..])),
+        written(&short),
         written(&std::format!("Patches: {APPLIED} \n")),
         written("Patches: unrecorded\n"),
         written("Patches: \n"),
         String::new(),
     ];
     for text in &none {
-        assert_eq!(stated(text, printed.as_bytes()), None, "{text:?}");
+        assert_eq!(stated(text, printed.as_bytes(), &libdir), None, "{text:?}");
     }
     let held = written(&line);
-    for printed in [
-        std::format!("{prefix}/share\n").into_bytes(),
-        std::format!("{prefix} \n").into_bytes(),
-        [prefix.as_bytes(), b"\xff\n"].concat(),
+    // The prefix as a path from the working directory, which names the install's own record.
+    let up = "../".repeat(std::env::current_dir().unwrap().components().count());
+    let relative = std::format!("{up}{}", &prefix[1..]);
+    assert!(
+        Path::new(&relative)
+            .join("share/spdk-sys/build.txt")
+            .is_file()
+    );
+    for (printed, libdir) in [
+        (
+            std::format!("{prefix}/share\n").into_bytes(),
+            libdir.clone(),
+        ),
+        (std::format!("{prefix} \n").into_bytes(), libdir.clone()),
+        ([prefix.as_bytes(), b"\xff\n"].concat(), libdir.clone()),
+        (
+            std::format!("{relative}\n").into_bytes(),
+            std::format!("{relative}/lib"),
+        ),
+        (printed.clone().into_bytes(), std::format!("{prefix}/lib64")),
+        (printed.clone().into_bytes(), std::format!("{prefix}/lib/")),
+        (printed.clone().into_bytes(), "/elsewhere/lib".to_string()),
+        (printed.clone().into_bytes(), prefix.to_string()),
     ] {
-        let shown = printed.escape_ascii();
-        assert_eq!(stated(&held, &printed), None, "{shown}");
+        let row = std::format!("{} with {libdir}", printed.escape_ascii());
+        assert_eq!(stated(&held, &printed, &libdir), None, "{row}");
     }
+    assert_eq!(record_directory(b"\n", "/lib"), None, "no prefix");
+    // A FIFO in the record's place: an open of it for reading would wait for a writer.
+    std::fs::remove_file(&record).unwrap();
+    let made = Command::new("mkfifo").arg(&record).status().unwrap();
+    assert!(made.success(), "mkfifo {}", record.display());
+    assert_eq!(given(printed.as_bytes(), &libdir), None, "a FIFO");
 }
 
 /// The build script hands the library the digest of the build record of the install the build
 /// links, and no other digest. Over a copy of the host's install, the build script's lines, as
 /// Cargo keeps them beside its output directory, hold `SPDK_SYS_INSTALL_PATCHES` with no value
-/// while the copy holds no record, and with the record's digest, which is no patch set of this
-/// tree, once the copy holds one and a changed `SPDK_SYS_ARCHIVES` reruns the script. A build
-/// script that handed the commit's digest in either place, read the record under the install's
-/// library directory or its include root, or kept no digest, fails here.
+/// while the copy holds no record, also once the record's directory stands empty and a changed
+/// `SPDK_SYS_ARCHIVES` reruns the script. A record written into that directory then reruns the
+/// script with no other input changed, and the lines hold the record's digest, which is no patch
+/// set of this tree. The library of that build holds the record's digest as `INSTALL_PATCHES`:
+/// the case of the constant passes inside it, where the install's digest and the commit's
+/// differ. A build script that handed the commit's digest in either place, read the record under
+/// the install's library directory or its include root, kept no digest or named no rerun input
+/// for the record, and a library that read the commit's digest as the install's, fail here.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_record() {
     const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const CONSTANT: &str =
+        "the_library_s_install_patches_is_the_digest_the_build_handed_it_or_none";
+    assert_ne!(APPLIED, crate::COMMIT_PATCHES);
     let warm = Warm::new("install-patches-built");
     let handed = |digest: &str, stated: &str| {
         let built = warm.cargo(&["build"], digest, None);
@@ -718,14 +767,17 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
         let lines = built.script.unwrap().out.with_file_name("output");
         let lines = std::fs::read_to_string(lines).unwrap();
         let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={stated}");
-        assert!(lines.lines().any(|held| held == line), "{lines}");
+        assert!(lines.lines().any(|held| held == line), "{digest}: {lines}");
     };
-    handed("no-record", "");
+    handed("no-directory", "");
     let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
     std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    handed("directory", "");
     let stated = std::format!("Source: SPDK a DPDK b\nPatches: {APPLIED}\n");
     std::fs::write(&record, stated).unwrap();
-    handed("record", APPLIED);
+    handed("directory", APPLIED);
+    let constant = warm.cargo(&["test", CONSTANT, "--lib"], "directory", None);
+    assert!(constant.passed, "{CONSTANT}:\n{}", constant.stderr);
 }
 
 /// The library's `INSTALL_PATCHES` is what the build script handed this build: the digest, or
@@ -746,21 +798,113 @@ fn the_library_s_install_patches_is_the_digest_the_build_handed_it_or_none() {
 #[test]
 fn the_build_and_the_tool_s_word_give_one_digest_for_the_commit_s_patch_set() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let output = Command::new("bash")
-        .arg(manifest.join("../../scripts/tool.sh"))
-        .args(["native-install", "patches"])
-        .arg(manifest.join("native"))
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "native-install patches: {}",
-        String::from_utf8_lossy(&output.stderr)
+    let (launcher, native) = (
+        manifest.join("../../scripts/tool.sh"),
+        manifest.join("native"),
     );
+    let words = [
+        launcher.as_os_str(),
+        OsStr::new("native-install"),
+        OsStr::new("patches"),
+        native.as_os_str(),
+    ];
     assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
+        printed(manifest, &words, None),
         std::format!("{}\n", crate::COMMIT_PATCHES)
     );
+}
+
+/// The build takes the commit's patch set by the rule of the word `patches` of the tool
+/// `native-install` on every name. Over one scratch crate directory, the compiled build script,
+/// run as a bindings-only build, and the word, started through the checkout's launcher, each
+/// refuse a tree with no `native/patches`. Both give one digest for patches made out of the byte
+/// order of their names beside a name behind a dot, names of other suffixes, one of them no
+/// UTF-8, a name with a backslash and a name with a line feed. Both refuse that tree once it
+/// holds a selected name that is no UTF-8 or holds a carriage return, and a FIFO or a directory
+/// under a selected name. A refused build ends at status 1 with the path and the cause on
+/// standard error and hands cargo no digest. A build that dropped the sort or either filter,
+/// wrote a name unescaped, passed over a name the word refuses, or read an entry that is no
+/// regular file, fails here.
+#[test]
+fn the_build_takes_the_commit_s_patch_set_by_the_tool_s_rule_on_every_name() {
+    use std::os::unix::ffi::OsStrExt;
+    const LINE: &str = "cargo::rustc-env=SPDK_SYS_COMMIT_PATCHES=";
+    let tree = Tree::new("commit-patches-rule");
+    let native = tree.0.join("native");
+    let patches = native.join("patches");
+    std::fs::create_dir(&native).unwrap();
+    let script = build_script();
+    // The build's status, the digest it hands cargo and the end of its standard error.
+    let built = || {
+        let run = bindings_only_run(&script, NATIVE, &tree.0);
+        let lines = String::from_utf8(run.stdout).unwrap();
+        let digest = lines.lines().find_map(|line| line.strip_prefix(LINE));
+        let stderr = String::from_utf8_lossy(&run.stderr).into_owned();
+        (run.status.code(), digest.map(String::from), stderr)
+    };
+    // The word's status and what it printed, started as `native/install.sh` starts it.
+    let word = || {
+        let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+        let run = Command::new("bash")
+            .arg(launcher)
+            .args(["native-install", "patches"])
+            .arg(&native)
+            .env_remove("BASH_ENV")
+            .output()
+            .unwrap();
+        (run.status.code(), String::from_utf8(run.stdout).unwrap())
+    };
+    let refused = |entry: &Path, cause: &str| {
+        let (status, digest, stderr) = built();
+        assert_eq!((status, digest), (Some(1), None), "{stderr}");
+        let sentence = std::format!(": reading {}: {cause}\n", entry.display());
+        assert!(
+            stderr.ends_with(&sentence),
+            "{stderr:?} ends with {sentence:?}"
+        );
+        assert_eq!(word(), (Some(1), String::new()), "{}", entry.display());
+    };
+    refused(
+        Path::new("native/patches"),
+        "No such file or directory (os error 2)",
+    );
+    std::fs::create_dir(&patches).unwrap();
+    let names: [&[u8]; 9] = [
+        b"m.patch",
+        b"a.patch",
+        b"z.patch",
+        b"b\\c.patch",
+        b"d\ne.patch",
+        b"B.patch",
+        b".hidden.patch",
+        b"notes.txt",
+        b"\xff.patch.orig",
+    ];
+    for name in names {
+        std::fs::write(patches.join(OsStr::from_bytes(name)), name).unwrap();
+    }
+    let (status, digest, stderr) = built();
+    assert_eq!(status, Some(0), "{stderr}");
+    let digest = digest.expect("a build hands cargo the digest");
+    assert_eq!(word(), (Some(0), std::format!("{digest}\n")));
+    let unnamed = "the name is no UTF-8 or holds a carriage return";
+    for name in [&b"\xff.patch"[..], b"c\rd.patch"] {
+        let entry = patches.join(OsStr::from_bytes(name));
+        std::fs::write(&entry, name).unwrap();
+        refused(
+            &Path::new("native/patches").join(OsStr::from_bytes(name)),
+            unnamed,
+        );
+        std::fs::remove_file(&entry).unwrap();
+    }
+    let fifo = patches.join("fifo.patch");
+    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success(), "mkfifo {}", fifo.display());
+    let irregular = "the entry is no regular file";
+    refused(Path::new("native/patches/fifo.patch"), irregular);
+    std::fs::remove_file(&fifo).unwrap();
+    std::fs::create_dir(patches.join("held.patch")).unwrap();
+    refused(Path::new("native/patches/held.patch"), irregular);
 }
 
 /// An install's libdpdk links `-lasan` where that word stands between two spaces or at an end of
@@ -2054,10 +2198,15 @@ fn the_build_reads_its_launcher_and_patches_from_its_own_checkout_under_a_cdpath
 }
 
 /// Returns the standard output of `bash` started on `words` in `krate`. `cdpath` sets Bash's `CDPATH`, and
-/// `None` clears the inherited value.
+/// `None` clears the inherited value. The caller's `BASH_ENV` is cleared, as `native/install.sh` clears it
+/// ahead of the launcher, so a start file that prints adds nothing to the output.
 fn printed(krate: &Path, words: &[&OsStr], cdpath: Option<&Path>) -> String {
     let mut command = Command::new("bash");
-    command.args(words).current_dir(krate).env_remove("CDPATH");
+    command
+        .args(words)
+        .current_dir(krate)
+        .env_remove("CDPATH")
+        .env_remove("BASH_ENV");
     if let Some(cdpath) = cdpath {
         command.env("CDPATH", cdpath);
     }

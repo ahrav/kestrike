@@ -141,7 +141,11 @@
 //! an ASan install compiles with `cfg(spdk_sys_asan)`, as its own build
 //! does. The variable is refused for the build host's own target and for a
 //! record of another target, and the build names a library that does not
-//! exist, so a build that links the crate fails.
+//! exist, so a build that links the crate fails. It still takes the digest of
+//! the commit's patch set from `native/patches`, which has no absent form:
+//! like every build, it fails where that directory or a patch in it cannot
+//! be read, where a selected entry is no regular file, and where a selected
+//! name is no UTF-8 or holds a carriage return.
 //!
 //! # Generated bindings
 //!
@@ -206,8 +210,10 @@ pub const PINS: &str = env!("SPDK_SYS_PINS");
 /// under its prefix, which `native/install.sh build` writes with the digest
 /// of the patches it applied, 64 lowercase hexadecimal digits. `None` where
 /// the install gave none: an install without the record, which no controlled
-/// build made, a record without the one line of that form, and a
-/// bindings-only build, which reads no install. The build took the value as
+/// build made, the manual build above among them whatever patches it holds;
+/// a record without the one line of that form; an install whose library
+/// directory is another than its prefix and `/lib`; and a bindings-only
+/// build, which reads no install. The build took the value as
 /// the record states it and compared it with nothing.
 pub const INSTALL_PATCHES: Option<&str> = {
     let stated = env!("SPDK_SYS_INSTALL_PATCHES");
@@ -222,8 +228,8 @@ pub const INSTALL_PATCHES: Option<&str> = {
 /// build took of `native/patches` by the rule that gives an install's
 /// `Patches` line, the one `native-install patches` prints for the crate's
 /// `native` directory, 64 lowercase hexadecimal digits. An executable that
-/// linked an install of its commit's patch set holds this value in
-/// [`INSTALL_PATCHES`] as well.
+/// linked an install whose build record states its commit's patch set holds
+/// this value in [`INSTALL_PATCHES`] as well.
 pub const COMMIT_PATCHES: &str = env!("SPDK_SYS_COMMIT_PATCHES");
 
 #[cfg(test)]

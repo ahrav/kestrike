@@ -2,6 +2,8 @@
 //! Selection normalizes the install's include root, so a relocated install
 //! matches the record of the same headers, and [`prefixes`] gives the two
 //! prefixes the header digest of such an install is taken with.
+//! [`install_patches`] reads the build record that the controlled build left
+//! in the install itself, which is no install record of the checkout.
 
 use std::path::{Path, PathBuf};
 use std::string::{String, ToString};
@@ -33,9 +35,13 @@ const LINEAGE: [&str; 2] = ["Source: ", "Patches: "];
 /// `build.txt` holds these lines, and [`lineage`] refuses a record that
 /// holds one.
 const MEASUREMENT: [&str; 4] = ["Build inputs: ", "Compilers: ", "Configure: ", "Archive: "];
-/// The build record of an install, under the install's prefix: the receipt
-/// that `native/install.sh build` writes, and no other writer.
-const BUILD_RECORD: &str = "/share/spdk-sys/build.txt";
+/// The directory of an install's build record, under the install's prefix:
+/// `native/install.sh build` writes the receipt `build.txt` there, and no
+/// other writer.
+const RECORD_DIRECTORY: &str = "/share/spdk-sys";
+/// The name of an install's library directory under its prefix, with the
+/// slash ahead of it, as the controlled build installs it.
+const LIB: &str = "/lib";
 
 /// The controlled native build's record of an install's source and patch
 /// set: `values[i]` is the value of the `LINEAGE[i]` line.
@@ -97,19 +103,46 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
     text.split(['\n', '\r'])
 }
 
+/// The prefix that `pkg-config` printed for the `prefix` variable of an
+/// install's libdpdk metadata: `printed` without its final line feeds and
+/// otherwise byte for byte. Text that is no UTF-8 names no prefix.
+fn prefix_text(printed: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(printed).ok()?;
+    Some(text.trim_end_matches('\n'))
+}
+
+/// The directory that holds the build record of the install whose archives
+/// the build links, or `None` for an install that has none: `printed` is
+/// what `pkg-config` printed for the `prefix` variable of the install's
+/// libdpdk metadata, read as [`prefix_text`] reads it, and `libdir` its
+/// library directory as printed. The directory is [`RECORD_DIRECTORY`] under
+/// a prefix that opens with a slash and whose [`LIB`] is `libdir` byte for
+/// byte, the layout of a controlled build: a record under a prefix whose
+/// archives stand elsewhere is no record of the linked archives, and an
+/// empty or a relative prefix names a place outside any install.
+pub fn record_directory(printed: &[u8], libdir: &str) -> Option<String> {
+    let prefix = prefix_text(printed).filter(|prefix| prefix.starts_with('/'))?;
+    (libdir.strip_suffix(LIB) == Some(prefix)).then(|| std::format!("{prefix}{RECORD_DIRECTORY}"))
+}
+
 /// The digest of the patch set that the controlled build of an install
-/// applied: the value of the one line of the install's [`BUILD_RECORD`] that
-/// opens with `Patches: `, 64 lowercase hexadecimal digits. `printed` is what
-/// `pkg-config` printed for the `prefix` variable of the install's libdpdk
-/// metadata, and the prefix is that text without its final line feeds, as
-/// [`digest_words`] reads it. `None` is an install that gives no digest: one
-/// without the record, which no controlled build made, a record that is not
-/// read, one that holds no such line or several, a line of another value,
-/// and a prefix that is no UTF-8.
-pub fn install_patches(printed: &[u8]) -> Option<String> {
-    let prefix = std::str::from_utf8(printed).ok()?.trim_end_matches('\n');
-    let record = fs::read_to_string(std::format!("{prefix}{BUILD_RECORD}")).ok()?;
-    let mut stated = lines(&record).filter_map(|line| line.strip_prefix(LINEAGE[1]));
+/// applied: the value of the one line of `build.txt` in `directory`, the
+/// install's [`record_directory`], that opens with `Patches: `, 64 lowercase
+/// hexadecimal digits. A line ends at a line feed, with a carriage return
+/// ahead of it dropped, so a carriage return elsewhere stays in its line.
+/// `None` is an install that gives no digest: one without the record, which
+/// no controlled build made, a record that is no regular file or is not
+/// read, one that holds no such line or several, and a line of another
+/// value.
+pub fn install_patches(directory: &str) -> Option<String> {
+    let record = std::format!("{directory}/build.txt");
+    if !fs::metadata(&record).is_ok_and(|entry| entry.is_file()) {
+        return None;
+    }
+    let record = fs::read_to_string(record).ok()?;
+    let mut stated = record
+        .lines()
+        .filter_map(|line| line.strip_prefix(LINEAGE[1]));
     let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
     let digest = stated
         .next()
@@ -203,10 +236,7 @@ pub fn prefixes<'a>(prefix: &'a str, includedir: &str, recorded: &'a str) -> Opt
 /// the parent of an include root without that space, and both then take the
 /// digest of the raw bytes. Text that is no UTF-8 names no prefix.
 pub fn digest_words<'a>(printed: &'a [u8], includedir: &'a str, recorded: &'a str) -> Vec<&'a str> {
-    let prefix = std::str::from_utf8(printed)
-        .ok()
-        .map(|text| text.trim_end_matches('\n'));
-    match prefix.and_then(|prefix| prefixes(prefix, includedir, recorded)) {
+    match prefix_text(printed).and_then(|prefix| prefixes(prefix, includedir, recorded)) {
         Some([install, record]) => std::vec!["--prefixes", install, record, includedir],
         None => std::vec![includedir],
     }

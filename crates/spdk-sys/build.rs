@@ -19,12 +19,16 @@
 //! The build hands the crate two digests of a patch set, which the library
 //! holds as `INSTALL_PATCHES` and `COMMIT_PATCHES`. The install's is the
 //! `Patches` line of the build record `native/install.sh build` wrote into
-//! the install, `share/spdk-sys/build.txt` under its prefix, and an install
-//! that gives none is no failure of the build. The commit's is taken of
-//! `native/patches` by the rule that gives that line. The build compares the
-//! two with nothing and refuses no install for them. It reads the record
-//! once: the controlled build that writes a record installs the archives
-//! anew, and the build reruns for a changed archive.
+//! the install, `share/spdk-sys/build.txt` under a prefix whose `lib` is the
+//! library directory the archives link from, and an install that gives none
+//! is no failure of the build. The build reruns when an entry of that
+//! directory changes, where the directory stands at its run. The commit's is
+//! taken of `native/patches` by the rule of the tool `native-install`, which
+//! gives that line, and has no absent form: the build fails, naming the
+//! path, where that directory or a patch in it cannot be read, where a
+//! selected entry is no regular file, and where a selected name is no UTF-8
+//! or holds a carriage return, in a bindings-only build as well. The build
+//! compares the two digests with nothing and refuses no install for them.
 //!
 //! Each supported install has a record in `src/generated/installs`, named
 //! `<target triple>-<core>`, or `<target triple>-<core>-asan` for an install
@@ -132,6 +136,7 @@ fn main() {
         dpdk_libs,
         module_dirs,
     } = metadata::answers(pc.answers(metadata::QUERIES)).unwrap_or_else(|reason| fail(&reason));
+    let record = select::record_directory(&prefix, &libdir);
     let libdir = PathBuf::from(libdir);
     metadata::modules_link_from(&libdir, &module_dirs).unwrap_or_else(|reason| fail(&reason));
     select::include_root(&cflags, &includedir).unwrap_or_else(|reason| fail(&reason));
@@ -152,9 +157,15 @@ fn main() {
         "cargo::rustc-env=SPDK_SYS_INSTALL={}",
         Path::new(&manifest_dir).join(&install.record).display()
     );
+    // A missing path reruns the script on every build, so the record's directory is named where it
+    // stands: a record that is written into it, changed or removed then reruns the script.
+    if let Some(directory) = record.as_deref().filter(|held| Path::new(held).is_dir()) {
+        println!("cargo::rerun-if-changed={directory}");
+    }
+    let installed = record.as_deref().and_then(select::install_patches);
     println!(
         "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={}",
-        select::install_patches(&prefix).unwrap_or_default()
+        installed.unwrap_or_default()
     );
     let version = Path::new(&includedir).join("spdk/version.h");
     let declared = fs::read_to_string(&version)
@@ -246,29 +257,52 @@ fn copy_file(archive: &str) -> String {
 
 /// The digest of the commit's patch set, by the rule of the word `patches` of the tool
 /// `native-install`, which gives an install's `Patches` line: the SHA-256 of one line for each
-/// file of [`PATCHES`] whose name ends in `.patch` and opens with no dot, in the byte order of
+/// entry of [`PATCHES`] whose name ends in `.patch` and opens with no dot, in the byte order of
 /// the names. A line is the SHA-256 of the file, two spaces, `patches/` with the name, and a
-/// line feed. The word refuses a name that is no UTF-8 or holds a carriage return and writes a
-/// name with a backslash or a line feed in another form. This rule passes over the first and
-/// writes each other name as it stands, so the two give one digest for a directory of names
-/// without those bytes, as `native/patches` is.
+/// line feed; a name that holds a backslash or a line feed stands with both escaped, behind a
+/// backslash that opens the line. As the word refuses them, the build fails for a selected name
+/// that is no UTF-8 or holds a carriage return and for a selected entry that is no regular
+/// file, with the path: no digest stands for a directory the word gives none for.
 fn commit_patches() -> String {
-    let unread = |path: &Path, error: io::Error| -> ! {
-        fail(&format!("reading {}: {error}", path.display()))
+    let unread = |path: &Path, reason: &dyn std::fmt::Display| -> ! {
+        fail(&format!("reading {}: {reason}", path.display()))
     };
     let directory = Path::new(PATCHES);
-    let mut names: Vec<String> = fs::read_dir(directory)
-        .unwrap_or_else(|error| unread(directory, error))
-        .map(|entry| entry.unwrap_or_else(|error| unread(directory, error)))
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| !name.starts_with('.') && name.ends_with(".patch"))
-        .collect();
+    let mut names = Vec::new();
+    for entry in fs::read_dir(directory).unwrap_or_else(|error| unread(directory, &error)) {
+        let name = entry
+            .unwrap_or_else(|error| unread(directory, &error))
+            .file_name();
+        let bytes = name.as_encoded_bytes();
+        if bytes.starts_with(b".") || !bytes.ends_with(b".patch") {
+            continue;
+        }
+        match name.to_str() {
+            Some(name) if !name.contains('\r') => names.push(name.to_owned()),
+            _ => unread(
+                &directory.join(&name),
+                &"the name is no UTF-8 or holds a carriage return",
+            ),
+        }
+    }
     names.sort_unstable();
     let mut lines = String::new();
     for name in &names {
         let file = directory.join(name);
-        let patch = fs::read(&file).unwrap_or_else(|error| unread(&file, error));
-        let _ = writeln!(lines, "{}  patches/{name}", sha256::hex(&patch));
+        match fs::metadata(&file) {
+            Ok(entry) if entry.is_file() => {}
+            Ok(_) => unread(&file, &"the entry is no regular file"),
+            Err(error) => unread(&file, &error),
+        }
+        let patch = fs::read(&file).unwrap_or_else(|error| unread(&file, &error));
+        let digest = sha256::hex(&patch);
+        let _ = match name.contains(['\\', '\n']) {
+            true => {
+                let escaped = name.replace('\\', "\\\\").replace('\n', "\\n");
+                writeln!(lines, "\\{digest}  patches/{escaped}")
+            }
+            false => writeln!(lines, "{digest}  patches/{name}"),
+        };
     }
     sha256::hex(lines.as_bytes())
 }

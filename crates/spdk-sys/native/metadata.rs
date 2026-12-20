@@ -56,7 +56,7 @@ pub struct Answers {
     /// its prefix.
     pub includedir: String,
     /// The bytes the `prefix` query printed, which `select::digest_words`
-    /// and `select::install_patches` read.
+    /// and `select::record_directory` read.
     pub prefix: Vec<u8>,
     /// The install's compile flags, word by word.
     pub cflags: Vec<String>,
