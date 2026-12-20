@@ -1433,6 +1433,148 @@ fn a_fill_of_a_tenure_that_stopped_clean_stays_owed_behind_a_later_interruption(
     );
 }
 
+/// The carried judgment takes its debt from the list of the cycle's accepted opens and its interruptions from
+/// reads of the open records behind that list, and holds each open of those reads to the accepted one of its
+/// ordinal. Start 1 fills and stops clean, start 2 is killed with no row, the reuse of start 3 records a miss
+/// of a key that start 1 filled, and start 3 stops clean. The `check` of start 4 judges that miss: the fill of
+/// a clean tenure stays owed behind the kill of start 2, so the cycle fails. Each arm runs a hook between the
+/// list of the accepted opens and the reads behind it. With the three open records published again as they
+/// stood, the judgment is as it is with no hook. Another session in the open of the recording start at the
+/// judgment's read of it, in the open of the interrupted start at the read of the interruptions, and in the
+/// open of the clean start, which that read takes for no interrupted start, each leave the judged history
+/// unknown, and the check gives no result. The first two stand as accepted again behind the read that took
+/// them, so the list of the accepted opens reads the same behind the interruptions as ahead of them.
+#[test]
+fn a_carried_miss_is_no_result_where_an_open_reads_another_session_behind_the_list_of_the_accepted_opens()
+ {
+    use super::instants::LISTED;
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+        fill(exercise, &given)
+    });
+    assert_eq!(
+        (first.open, &first.stopped, sent),
+        (Opened::Cold, &Stopped::Clean, (0, String::new())),
+        "the fill of start 1, which stops clean: {first:?}"
+    );
+    cycle.ended(1);
+    let (key, _) = filled(&cycle.ledger())[0];
+    let second = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &second);
+    let (second, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |kill| {
+        kill.store(true, Ordering::Release);
+    });
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    let third = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &third);
+    let (third, reused, _) = tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| {
+        let missing = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            Ok(Changing {
+                call,
+                miss: Some(key),
+                other: None,
+                sent: None,
+            })
+        };
+        reusing(exercise, own_euid(), missing, &mut clock_us)
+    });
+    assert_eq!(
+        (reused, third.open, &third.stopped),
+        (0, Opened::Warm, &Stopped::Clean),
+        "{third:?}"
+    );
+    cycle.ended(3);
+    let fourth = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fourth);
+    let (fourth, checked, _) = tenure(&cycle, (&mut rig, &mut doubled), (4, &given), |_| {
+        // One check whose first reader of the open records behind the list of the accepted opens publishes the
+        // opens of starts 1 to 3 again: as they stood, but for `changed`, which reads another session of a
+        // later generation. The reader of that kind that runs as the `until`th publishes that open as it stood
+        // again, where one does. The three records stand as they stood behind the check.
+        let behind = |(changed, until): (Option<u64>, usize)| {
+            let stood = [1, 2, 3].map(|ordinal| {
+                let name = record_name("open", ordinal);
+                let text = state::read(dir, &name).unwrap().expect("the open record");
+                (ordinal, name, text)
+            });
+            let (held, opens, mut fired) = (dir.to_path_buf(), stood.clone(), 0);
+            let hook = move |_: &str| {
+                fired += 1;
+                if fired != 1 && fired != until {
+                    return;
+                }
+                for (ordinal, name, text) in &opens {
+                    let mut open: Value = serde_json::from_str(text.trim_end()).unwrap();
+                    let session = open["session"].as_u64().expect("an accepted open") + (1 << 40);
+                    (open["session"], open["generation"]) =
+                        (session.into(), (session >> 32).into());
+                    let other = format!("{open}\n");
+                    let text = if changed == Some(*ordinal) && fired == 1 {
+                        &other
+                    } else {
+                        text
+                    };
+                    state::publish(&held, name, text.as_bytes()).unwrap();
+                }
+            };
+            LISTED.with(|listed| *listed.borrow_mut() = Some(Box::new(hook)));
+            let checked = check_with(exercise, None, 4);
+            LISTED.with(|listed| listed.borrow_mut().take());
+            for (_, name, text) in &stood {
+                state::publish(dir, name, text.as_bytes()).unwrap();
+            }
+            checked
+        };
+        [(None, 0), (Some(3), 2), (Some(2), 3), (Some(1), 0)].map(behind)
+    });
+    assert_eq!(fourth.open, Opened::Warm, "{fourth:?}");
+    let [unchanged, recording, interrupted, clean] = checked;
+    let (exit, result, report) = unchanged;
+    assert_eq!(
+        (exit, &result["reason_code"], &report["missed_carried"]),
+        (0, &json!("check:missed-fill"), &json!(1)),
+        "each open published again as it stood: the miss of a fill that the clean start 1 owes fails the \
+         cycle, as with no hook: {report}"
+    );
+    let rows = [
+        (
+            recording,
+            "the open record of start 3",
+            "the recording start at the judgment's read of it",
+        ),
+        (
+            interrupted,
+            "the open record of start 2",
+            "the interrupted start at the read of the interruptions",
+        ),
+        (
+            clean,
+            "the accepted opens of the cycle read another list",
+            "the clean start, whose open the interruptions' read takes for no interrupted start",
+        ),
+    ];
+    for ((exit, result, report), why, row) in rows {
+        let told = report["no_result"].as_str().unwrap_or_default();
+        assert_eq!(
+            (
+                exit,
+                &result,
+                result_of(&report),
+                told.contains("cell-reuse.3") && told.contains(why)
+            ),
+            (1, &Value::Null, &Value::Null, true),
+            "another session in the open of {row}, behind the list of the accepted opens: the judged \
+             history is unknown, and the check publishes no judgment: {report}"
+        );
+    }
+}
+
 /// Another directory at a state directory's name, with the state directory beside it. Its drop removes the other
 /// directory and puts the state directory back at its name.
 struct Swapped {
@@ -3927,6 +4069,126 @@ fn a_check_behind_a_refused_open_judges_the_cycle_under_the_session_its_adopted_
         ),
         (&json!(2), &Value::Null, &result),
         "the report of the refused start holds the crash's members: {report}"
+    );
+}
+
+/// What [`returned`] returns: the exit and the lines of its two checks, and the reader's read of the planted
+/// record.
+type Returned = ([(i32, String); 2], Result<Option<Reused>, String>);
+
+/// `returned` runs the `check` of a judged start whose open was refused as superseded, under the event `return`,
+/// with a verdict of the standing check that holds. Start 1 fills and is killed. Start 2 is a former owner's
+/// return: its open record reads refused with the reason of a superseded recovery, and no owner listens, so the
+/// standing check reads no hit and its verdict holds. It returns the exit and the lines of that `check` with no
+/// reuse record at start 2, then with `planted` there, the text of a record for the first filled key, and
+/// how the reader of a reuse record reads that text.
+fn returned(planted: impl FnOnce(&Exercise, u64) -> String) -> Returned {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        sent
+    });
+    assert_eq!(
+        sent,
+        (0, String::new()),
+        "the fill behind which the kill lands"
+    );
+    opening_from(exercise, 1, (2, cycle.ledger().lines[0].session), false);
+    let name = record_name("open", 2);
+    let open = state::read(dir, &name).unwrap().expect("the open record");
+    let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
+    let superseded = super::super::cell::rules::superseded();
+    (open["open"], open["reason_code"]) = ("refused".into(), superseded.as_str().into());
+    (open["generation"], open["session"]) = (Value::Null, Value::Null);
+    state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+    let returning = Exercise {
+        event: Event::Return,
+        ..exercise.clone()
+    };
+    let check = || {
+        let seen = Seen {
+            boot: None,
+            host_time: false,
+        };
+        let mut out = Vec::new();
+        let seams = (|_: &Path| Ok(false), commands::remote);
+        let held = returning.clone();
+        let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+        (exit, String::from_utf8(out).unwrap())
+    };
+    let whole = check();
+    let result = tagged(&whole.1, "RESULT").expect("a RESULT line");
+    assert_eq!(
+        (
+            whole.0,
+            result["ok"].as_bool(),
+            result["open"].as_str(),
+            result["reason_code"].as_str()
+        ),
+        (0, Some(true), Some("refused"), Some(superseded.as_str())),
+        "a return that was refused as superseded and serves no hit: the standing verdict holds: {}",
+        whole.1
+    );
+    let text = planted(exercise, first_filled(exercise));
+    state::publish(dir, &record_name("reuse", 2), text.as_bytes()).unwrap();
+    let read = recorded(dir, "reuse", 2, base);
+    ([whole, check()], read)
+}
+
+/// A reuse record at a judged start whose open was refused counts for no rule of its `check`, also where the
+/// standing verdict holds: `reuse` publishes behind an accepted open alone. The record is well formed, names
+/// the interrupted start and a hit with other bytes at a filled key, and the `check` of the return that was
+/// refused as superseded prints the lines it prints with no record there.
+#[test]
+fn a_hit_in_a_reuse_record_at_a_return_that_was_refused_as_superseded_leaves_a_verdict_that_holds()
+{
+    let ([whole, checked], read) = returned(|exercise, key| {
+        let hit = json!({
+            "form": 1, "run": exercise.base.run, "cycle": exercise.base.cycle, "ordinal": 2,
+            "earlier": 1, "read": 1, "keys": [key], "exact": 0, "other": [key], "missed": [],
+            "ranges": 0, "covered": 0,
+        });
+        line(&serde_json::from_value::<Reused>(hit).unwrap())
+    });
+    let read = read
+        .expect("a record that reads")
+        .expect("the planted record");
+    assert_eq!(
+        (read.other.len(), read.earlier),
+        (1, Some(1)),
+        "the planted record reads as a reuse record of start 2 that names a hit with other bytes: {read:?}"
+    );
+    assert_eq!(
+        checked, whole,
+        "the record at the refused start is passed over ahead of its read: the exit and the lines of the \
+         check with no record there, byte for byte"
+    );
+}
+
+/// The same start with a record that has no member `keys`, which the reader of a reuse record refuses: the
+/// `check` passes it over ahead of its read, so the refusal of its text withholds no result.
+#[test]
+fn a_reuse_record_with_no_keys_at_a_return_that_was_refused_as_superseded_is_passed_over_unread() {
+    let ([whole, checked], read) = returned(|exercise, key| {
+        let unlisted = json!({
+            "form": 1, "run": exercise.base.run, "cycle": exercise.base.cycle, "ordinal": 2,
+            "earlier": 1, "read": 1, "exact": 0, "other": [key], "missed": [],
+            "ranges": 0, "covered": 0,
+        });
+        format!("{unlisted}\n")
+    });
+    let refusal = read.expect_err("a record with no member `keys` is no reuse record");
+    assert!(refusal.contains("cell-reuse.2"), "{refusal}");
+    assert_eq!(
+        checked, whole,
+        "the record at the refused start is passed over ahead of its read: the exit and the lines of the \
+         check with no record there, byte for byte"
     );
 }
 
@@ -7801,6 +8063,185 @@ fn a_check_is_no_result_where_the_judged_start_opened_under_the_interrupted_star
     assert!(
         why.contains("starts 1 and 2 opened under one session"),
         "{why}"
+    );
+}
+
+/// A connection that answers each read with a miss and hands every other request on.
+struct Unserved<C>(C);
+
+impl<C: Call> Call for Unserved<C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let mut reply = self.0.call(request)?;
+        if request.op == Op::Get {
+            reply.replied = Replied::Miss;
+        }
+        Ok(reply)
+    }
+}
+
+/// `refilled_behind_a_clean_start` runs a cycle of five starts and returns the `check` of the fifth. Start 1
+/// fills and is killed, and its record counts no act as owed, so each of its fills stands past its owed count.
+/// Start 2 stops clean and start 3 is killed, each with no row. At start 4 a reuse reads a miss of every filled
+/// key, so it writes no row, and start 4 stops clean. Start 5 opens, and a refill of the first filled key stands
+/// in the ledger under the session of its open: the session of start 2 where `shared` holds, with the owner's
+/// replies read under it, and start 5's own else.
+fn refilled_behind_a_clean_start(shared: bool) -> (i32, Value, Value) {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        sent
+    });
+    assert_eq!(
+        sent,
+        (0, String::new()),
+        "the fill behind which the kill lands"
+    );
+    let mut record = cycle.record(1).expect("the answer to the fill's ask");
+    record.owed = 0;
+    state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
+    let rows = cycle.ledger().lines.len();
+    let (key, version) = filled(&cycle.ledger())[0];
+    let second = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &second);
+    let (second, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| ());
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    cycle.ended(2);
+    let third = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &third);
+    let (third, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |kill| {
+        kill.store(true, Ordering::Release);
+    });
+    assert_eq!(third.open, Opened::Warm, "{third:?}");
+    let fourth = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fourth);
+    let (fourth, reused, _) = tenure(&cycle, (&mut rig, &mut doubled), (4, &given), |_| {
+        let unserved = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            commands::remote(exercise, acts, opening).map(Unserved)
+        };
+        reusing(exercise, own_euid(), unserved, &mut clock_us)
+    });
+    assert_eq!(
+        (reused, fourth.open, &fourth.stopped),
+        (0, Opened::Warm, &Stopped::Clean),
+        "{fourth:?}"
+    );
+    cycle.ended(4);
+    let tally: Reused = recorded(dir, "reuse", 4, base).unwrap().unwrap();
+    assert_eq!(
+        (tally.earlier, tally.exact, tally.missed.contains(&key)),
+        (Some(3), 0, true),
+        "the reuse of start 4 stands behind the kill of start 3 and read a miss of every key: {tally:?}"
+    );
+    assert_eq!(
+        cycle.ledger().lines.len(),
+        rows,
+        "starts 2, 3 and 4 wrote no row"
+    );
+    let session_of = |ordinal: u64| {
+        let open = state::read(dir, &record_name("open", ordinal)).unwrap();
+        let open: Value = serde_json::from_str(open.expect("the open record").trim_end()).unwrap();
+        open["session"]
+            .as_u64()
+            .expect("the session of an accepted open")
+    };
+    let fifth = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fifth);
+    let (fifth, checked, _) = tenure(&cycle, (&mut rig, &mut doubled), (5, &given), |_| {
+        let (clean, served) = (session_of(2), session_of(5));
+        let under = if shared { clean } else { served };
+        if shared {
+            // The open record of start 5 names the session of start 2; its owner serves under its own.
+            let name = record_name("open", 5);
+            let open = state::read(dir, &name).unwrap().expect("the open record");
+            let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
+            open["session"] = clean.into();
+            state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+        }
+        // The refill that a command of start 5 sent: a row of the key under the session of start 5's open.
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        let (_, mut book) = held.expect("the cycle's ledger");
+        book.append(Op::Fill, key, version, under).unwrap();
+        drop(book);
+        let seen = Seen {
+            boot: None,
+            host_time: false,
+        };
+        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            let mut serving = opening.clone();
+            serving.session = Some(served);
+            let call = commands::remote(exercise, acts, &serving)?;
+            Ok(Under {
+                call,
+                session: under,
+            })
+        };
+        let mut out = Vec::new();
+        let seams = (commands::answering, connect);
+        let held = exercise.clone();
+        let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+        let out = String::from_utf8(out).unwrap();
+        let report = state::read(dir, &record_name("check", 5)).unwrap();
+        let report = serde_json::from_str::<Value>(report.expect("the check report").trim_end());
+        (
+            exit,
+            tagged(&out, "RESULT").unwrap_or(Value::Null),
+            report.unwrap(),
+        )
+    });
+    assert_eq!(fifth.open, Opened::Warm, "{fifth:?}");
+    checked
+}
+
+/// A later open under the session of an earlier clean start makes the carried judgment no result. Every row of
+/// a clean start's session binds the recovery that stands behind a later interruption, so the refill that
+/// start 5 sent under the session of start 2 would bind the recovery of start 4 as a fill that start 2
+/// acknowledged, and the miss that the reuse of start 4 recorded, which that recovery did not owe, would fail
+/// the cycle. The rows of the two starts cannot be told apart, so the check of start 5 gives no result.
+#[test]
+fn a_carried_miss_is_no_result_where_a_later_open_shares_the_session_of_a_clean_start_that_binds_it()
+ {
+    let (exit, result, report) = refilled_behind_a_clean_start(true);
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (
+            exit,
+            &result,
+            result_of(&report),
+            told.contains("cell-reuse.4")
+                && told.contains("starts 2 and 5 opened under one session")
+        ),
+        (1, &Value::Null, &Value::Null, true),
+        "start 5 opened under the session of the clean start 2 and refilled a key that the reuse of start \
+         4 missed: the carried judgment is refused, and the miss is no missed fill: {report}"
+    );
+}
+
+/// The same history with start 5 under a session of its own: its refill binds no recovery, the miss that the
+/// reuse of start 4 recorded passes at that recovery, and the standing check's verdict stands.
+#[test]
+fn a_carried_miss_keeps_its_verdict_where_the_later_open_that_refilled_its_key_has_a_session_of_its_own()
+ {
+    let (exit, result, report) = refilled_behind_a_clean_start(false);
+    assert_eq!(
+        (
+            exit,
+            result["ok"].as_bool(),
+            report.get("missed_carried"),
+            report.get("refused")
+        ),
+        (0, Some(true), None, None),
+        "start 5 under a session of its own: its refill binds nothing at the recovery of start 4, whose \
+         recorded miss passes: {report}"
     );
 }
 

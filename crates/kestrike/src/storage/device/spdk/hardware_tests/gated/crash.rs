@@ -2270,11 +2270,20 @@ impl Held<'_> {
 ///
 /// `unserved` returns the refusal of the ledger's open, of the recovery's open record, which is an error where
 /// it left its name, of a record of an interrupted start, and the error of [`in_flight`]. It returns an error
+/// where an open record that it reads is another open than the accepted one of its ordinal in `opens`: the
+/// recovery's own, an interrupted start's, by its session, and any accepted open of the list as it reads
+/// again behind the interruptions. The debt of each start is taken from `opens` and the interruptions from
+/// those reads, so the two then name no one history, and the check takes the way out of a history it cannot
+/// tell: no result. It returns an error
 /// where the list of that recovery's interruptions is empty, though its reuse record was admitted against an
 /// interrupted start, which a record that changed between the two reads alone gives, the refusal of
 /// [`admitted`] where the latest of them admits `reused` no more, and the rule that
 /// [`withheld`] names for those starts, behind the recovery's ordinal, where one withholds a result
-/// there: a miss that the recovery's own `check` could not have judged is judged by no later one.
+/// there: a miss that the recovery's own `check` could not have judged is judged by no later one. It returns
+/// an error too where a start that stopped clean below the latest of those interruptions, each of whose rows
+/// [`binding`] takes, opened under the session of another accepted open of `opens`, a later one's among
+/// them: a row of that other start, such as a later refill, would bind as the clean start's, so the carried
+/// judgment is refused and the miss is neither passed nor failed.
 fn unserved(
     held: &Held<'_>,
     pattern: &Pattern,
@@ -2293,7 +2302,37 @@ fn unserved(
             record_name("open", recovery)
         ));
     };
+    // The debt is taken from `opens`, and the interruptions from the reads of the open records below. Each
+    // open that those reads take is held to the accepted open of its ordinal, and the list is read again
+    // behind them, so the debt and the interruptions come from one open of each ordinal.
+    let listed = |ordinal: u64| {
+        let open = opens.iter().find(|(open, _)| *open == ordinal);
+        open.map(|&(_, session)| session)
+    };
+    let moved = |ordinal: u64| {
+        format!(
+            "the open record of start {ordinal} reads another open than the accepted one that the list of \
+             the cycle's opens took, so the history that the reuse of start {recovery} stood behind is \
+             unknown"
+        )
+    };
+    let own = matches!(opening.open, Opened::Warm | Opened::Cold);
+    if listed(recovery) != opening.session.filter(|_| own) {
+        return Err(moved(recovery));
+    }
     let interrupted = Interrupted::all(dir, base, (recovery, &opening))?;
+    let other = |start: &&Interrupted| listed(start.ordinal) != start.session;
+    if let Some(start) = interrupted.iter().find(other) {
+        return Err(moved(start.ordinal));
+    }
+    let bound = opens.last().map_or(recovery, |&(ordinal, _)| ordinal);
+    if accepted_opens(dir, base, bound)? != opens {
+        return Err(format!(
+            "the accepted opens of the cycle read another list behind the read of the interruptions of \
+             start {recovery} than ahead of it, so the history that the reuse of start {recovery} stood \
+             behind is unknown"
+        ));
+    }
     interrupted
         .iter()
         .try_for_each(|start| start.halved(keys))?;
@@ -2314,6 +2353,26 @@ fn unserved(
         ));
     }
     let flight = in_flight(pattern, ledger, &interrupted)?;
+    // Every row of a clean start's session binds. Where another accepted open names that session, a later
+    // one's among them, a row of that start cannot be told from the clean start's, and its refill would bind
+    // as a fill that the recovery owes.
+    let stopped = |ordinal: u64| {
+        ordinal < latest.ordinal && interrupted.iter().all(|start| start.ordinal != ordinal)
+    };
+    let shared = opens.iter().find_map(|&(ordinal, session)| {
+        let twin = |&&(other, held): &&(u64, u64)| other != ordinal && held == session;
+        let &(twin, _) = opens.iter().find(twin).filter(|_| stopped(ordinal))?;
+        let (first, second) = (twin.min(ordinal), twin.max(ordinal));
+        Some(format!(
+            "starts {first} and {second} opened under one session {session}, and start {ordinal} stopped \
+             clean ahead of the interruption of start {}, so each row of that session binds the recovery \
+             of start {recovery} and the rows of the two starts cannot be told apart",
+            latest.ordinal
+        ))
+    });
+    if let Some(why) = shared {
+        return Err(why);
+    }
     let missed = reused.missed.iter().copied().collect();
     let (failing, _) = misses(ledger, &binding(&interrupted, opens), &missed, flight);
     Ok(failing)
