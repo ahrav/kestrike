@@ -2374,8 +2374,8 @@ fn the_public_start_holds_its_mappings_lock_while_it_serves_and_lends_the_port_s
     assert!(!bound.held(), "a whole release gives the lock back");
 }
 
-/// A runtime on the public start's own path whose polling thread unwinds between two turns, joined: the body's hook panics once the start has returned, and the stop resumes that panic on its caller behind the thread's join.
-fn unwound(scene: &Scripted, bound: &Bound) {
+/// A runtime on the public start's own path whose polling thread unwinds between two turns: the body's hook panics once the start has returned, and this returns once it has.
+fn unwinding(scene: &Scripted, bound: &Bound) -> Runtime {
     let hit = Arc::new(AtomicBool::new(false));
     let noted = Arc::clone(&hit);
     let between = move || -> Box<dyn FnMut(u64)> {
@@ -2391,11 +2391,44 @@ fn unwound(scene: &Scripted, bound: &Bound) {
         assert!(began.elapsed() < PROMPT, "the polling thread turns once");
         thread::yield_now();
     }
+    runtime
+}
+
+/// Stops `runtime`, whose polling thread unwound: the stop resumes that panic on its caller behind the thread's join.
+fn resumed(runtime: Runtime) {
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.stop()));
     assert!(
         stopped.is_err(),
         "the stop resumes the polling thread's panic"
     );
+}
+
+/// A polling thread that unwinds closes admission: no turn runs behind it, so a request submitted then could only wait out its deadline. Each later `lend` and `get` is refused `Stopped`, as behind a stop, once the thread's frames are gone; the case waits for the first such refusal within its bound and then submits.
+///
+/// The case rejects a runtime that closes admission in its stop alone, and so admits a get that nothing will ever turn.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_polling_thread_that_unwinds_closes_admission() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let bound = Bound::new("closed");
+    let runtime = unwinding(&Scripted::new(), &bound);
+    let handle = runtime.handle();
+    let began = Instant::now();
+    while handle.lend().is_ok() {
+        assert!(
+            began.elapsed() < PROMPT,
+            "admission closes once the polling thread has unwound"
+        );
+        thread::yield_now();
+    }
+    assert_eq!(handle.lend().unwrap_err().cause, Refusal::Stopped);
+    let refused = handle.get(KEY, 0, handle.now_us() + FAR_US);
+    assert_eq!(refused.unwrap_err().cause, Refusal::Stopped);
+    resumed(runtime);
 }
 
 /// A polling thread that unwinds keeps the lock of its mappings' directory with the process: the bring-up runs no release stage behind an unwind and leaves the port, the pools and the arena as a held release leaves them, so no other process is to bind that directory or start on it. The lock is a real one, and behind the thread's join a second acquisition of it is refused as held.
@@ -2410,7 +2443,7 @@ fn a_polling_thread_that_unwinds_keeps_its_mappings_lock_with_the_process() {
     // A child another case forks while a lock's file is open here would hold the lock until it executes.
     let _live = Live::enter();
     let bound = Bound::new("unwound");
-    unwound(&Scripted::new(), &bound);
+    resumed(unwinding(&Scripted::new(), &bound));
     assert!(
         bound.held(),
         "the lock stays with the process behind the thread's unwind"
