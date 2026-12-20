@@ -104,7 +104,7 @@ hold.
   read the flag.
 - **Timeout:** one tick.
 - **Deviation:** the tick reads `Unobserved` with source `Succession` or `Directory`: the file was refused; follow
-  the README's rule.
+  the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback asks for it.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** the opposite value at a raised version, for a run that changed the flag, where
   the flag read under the lock is still that run's own change; a change that the loop refused and that was
@@ -113,8 +113,10 @@ hold.
   another run set since.
   Where the opposite value is `false`, this rollback is a clear, and the read that the Action asks ahead of any
   clear comes first: the hold stays set while that read finds a run that has recorded neither completion nor
-  rollback, nor its abandonment. A run that relies on an inherited hold records its rollback as its end, in its
-  Evidence under this step.
+  rollback, nor its abandonment. A restore that writes `false` over a set that the reads do not rule out as
+  admitted is a clear as well, and the same read comes first: while it finds such a run, instead write the
+  previous content with `zone_hold` `true` at a version above both and stop. A run that relies on an inherited
+  hold records its rollback as its end, in its Evidence under this step.
 - **Evidence:** both versions, and the three things the Action records. For each write through this step, including
   a rollback, keep the compared versions and what the comparison showed, without key material. Record the document
   showing the written `directory_version` and `holds.operator` if seen, and any refusal; mark an unproved outcome

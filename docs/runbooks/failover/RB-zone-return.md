@@ -95,7 +95,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   rollback while one of those runs has recorded neither completion nor rollback, nor its abandonment. Where this
   run recorded a hold as relied on, record this rollback as this run's end, as step 1 of RB-zone-hold records it.
 - **Evidence:** the version, and the three things the Action records; where this run goes on under an inherited
-  hold, also that it relies on the hold from that read on; where this run set the hold, also its own reason for
+  hold, also that it relies on the hold from that read on, recorded before this run releases the directory
+  lock, and, at this step's rollback, this run's end; where this run set the hold, also its own reason for
   the hold, as step 1 of RB-zone-hold records it. If this run recorded reliance, record any abandonment here
   as step 1 of RB-zone-hold states; name the later record or reading showing that no host started in step 3
   still awaits step 4's verification and no step's read or write is open.
@@ -673,3 +674,5 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   and the host part of each named standby, with `writer.boot` and `sequence` from every such report read,
   including an owner's report missing its entry; and the three things the Action records. Where this step clears an inherited hold, also what showed that its reason's event
   had ended, as step 1 of RB-zone-hold records it.
+  Where this run recorded a hold as relied on, at completion record the return's completion as this run's end in
+  its step 1 Evidence, as step 1 of RB-zone-hold records it.
