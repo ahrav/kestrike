@@ -71,6 +71,9 @@ const HELD_ROUNDS: u64 = 8;
 const BLOCKS: usize = 2;
 /// The units the checkpoint history's stage holds; the picked write is the write of one of them.
 const UNITS: usize = 2;
+/// The bound below which a pick's rounds lie: a root draws its rounds under it, and the table states each count
+/// under it.
+const ROUNDS: u64 = 8;
 /// The roots the seeded test pins, which the long-run worker case runs beside roots 1 to 16: each lies above 16,
 /// since a root list holds no root twice. Under the first, which the tests of one kind run, the journal history's
 /// picked block is the second of two, so a lost block leaves a served fill below it.
@@ -119,7 +122,7 @@ impl Pick {
         }
         Self {
             write: draws.next_u64(),
-            rounds: draws.next_u64() % 8,
+            rounds: draws.next_u64() % ROUNDS,
         }
     }
 
@@ -905,21 +908,23 @@ fn control_a_late_write_landed_on_a_unit_of_the_named_checkpoint_fails_retention
 
 /// The table: each of the 40 picks a root can reach runs once. A root's draw comes to the first or the second of two
 /// writes, the one block of the journal kind's fills or the second of two and the first or the second unit of the
-/// stage, under 0 to 7 rounds; the payload kind's fill is one write, so its rounds alone vary. Each pick's three arms
-/// pass their kind's judgment, and on each payload pick the control ends in its rule: 40 picks by three arms and 8
-/// controls, 128 histories, which the test counts as they start. The judgments' texts name 40 distinct picks, 16 of
-/// the journal kind, 16 of the checkpoint kind and 8 of the payload kind: two writes that came to one block or one
-/// unit would print one text. A text states its pick's rounds as the pick gives them: no judgment reads how many
-/// rounds an owner served.
+/// stage, under 0 to 7 rounds; the payload kind's fill is one write, so its rounds alone vary. The table's ranges are
+/// the bounds that reduce a root's draws, [`BLOCKS`], [`UNITS`] and [`ROUNDS`], so a bound that changes fails the
+/// count. Each pick's three arms pass their kind's judgment, and on each payload pick the control ends in its rule:
+/// 40 picks by three arms and 8 controls, 128 histories, which the test counts as they start. The judgments' texts
+/// name 40 distinct picks, 16 of the journal kind, 16 of the checkpoint kind and 8 of the payload kind: two writes
+/// that came to one block or one unit would print one text. A text states its pick's rounds as the pick gives them:
+/// no judgment reads how many rounds an owner served.
 #[test]
 fn each_pick_a_root_can_reach_passes_its_arms_and_the_control_fails_on_each_payload_pick() {
     let before = RUNS.get();
     let mut texts = BTreeSet::new();
-    for rounds in 0..8 {
-        for write in 0..2 {
-            let pick = Pick { write, rounds };
-            texts.insert(journal_arms(pick));
-            texts.insert(checkpoint_arms(pick));
+    for rounds in 0..ROUNDS {
+        for write in 0..BLOCKS as u64 {
+            texts.insert(journal_arms(Pick { write, rounds }));
+        }
+        for write in 0..UNITS as u64 {
+            texts.insert(checkpoint_arms(Pick { write, rounds }));
         }
         let pick = Pick { write: 0, rounds };
         texts.insert(payload_arms(pick));
