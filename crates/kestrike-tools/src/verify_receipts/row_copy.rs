@@ -510,7 +510,8 @@ impl<'a> Scratch<'a> {
     /// entry stands there. An entry that stands is taken only where it reads, with no link
     /// followed, as a directory that the caller owns with no access for another user: a child
     /// of the copy can leave a link or another entry at the name, which the next child would
-    /// take as its temporary directory.
+    /// take as its temporary directory, or the next rerun of a mutant run as its home
+    /// directory, and write below it outside the copy.
     ///
     /// # Errors
     ///
