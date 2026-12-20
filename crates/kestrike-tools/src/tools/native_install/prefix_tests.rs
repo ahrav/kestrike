@@ -339,6 +339,17 @@ fn a_listing_that_fails_at_its_open_or_at_its_first_read_is_refused() {
 }
 
 #[test]
+fn an_occupied_listing_is_judged_by_its_first_entry_alone() {
+    let mut taken = 0;
+    let entries = (0..3).map(|_| {
+        taken += 1;
+        Ok::<(), io::Error>(())
+    });
+    assert_eq!(empty("/p", Ok(entries)), Err(format!("/p {OCCUPIED}")));
+    assert_eq!(taken, 1);
+}
+
+#[test]
 fn a_prefix_is_refused_where_the_user_cannot_list_search_or_write_it() {
     let scratch = Scratch::new("prefix-modes");
     let root = &scratch.0;

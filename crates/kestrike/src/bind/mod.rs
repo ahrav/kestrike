@@ -398,9 +398,9 @@ pub use binder::{
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
-#[cfg(test)]
-pub(crate) use held_directory::UNREPORTED;
 pub(crate) use held_directory::{HeldDirectory, Place};
+#[cfg(test)]
+pub(crate) use held_directory::{INTERRUPTED, OPEN_RETRIES, UNREPORTED};
 pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
 pub(crate) use host::{STATUS_BYTES, serial_of};
 #[cfg(test)]
@@ -421,7 +421,6 @@ pub(crate) use mappings::{
 };
 #[cfg(test)]
 pub(crate) use mappings::{LINKED, PROCFS_USER};
-#[cfg(any(test, feature = "measure"))]
 pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub(crate) use tool::{Word, raw};
