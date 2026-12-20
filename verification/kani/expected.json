@@ -86,7 +86,7 @@
     "net::driver::table_kani::verification::a_planted_take_behind_a_driven_request_s_retirement_reads_the_next_request_s_terminal": 1,
     "net::driver::policy::verification::one_decision_keeps_the_session_policys_bounds_over_every_record_signal_and_time": 10,
     "net::driver::policy::verification::the_planted_decision_that_opens_on_an_unrouted_refusal_differs_from_the_rule": 1,
-    "net::driver::hub::verification::a_datagram_reaches_the_client_of_its_own_peer_alone_and_a_strangers_reaches_none": 3,
+    "net::driver::hub::verification::a_datagram_reaches_the_client_of_its_own_peer_alone_and_a_strangers_reaches_none": 4,
     "net::driver::hub::verification::a_planted_filing_by_arrival_order_hands_a_datagram_to_another_peers_client": 1
   },
   "families": {

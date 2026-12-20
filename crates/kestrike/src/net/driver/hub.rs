@@ -265,7 +265,7 @@ mod verification {
         (filing, peers, got)
     }
 
-    /// Over every such batch: an endpoint's take hands it only datagrams the transport attributed to its own index; each datagram attributed to an endpoint is handed over exactly once, to that endpoint, with its truncation flag; each datagram attributed to no peer, or to an index at or above the endpoint count, is handed to no endpoint and counted once as a stranger's; and behind the takes the filing holds nothing.
+    /// Over every such batch: an endpoint's take hands it only datagrams the transport attributed to its own index, in arrival order, and returns their count, which is what a port's receive reports to its client; each datagram attributed to an endpoint is handed over exactly once, to that endpoint, with its truncation flag; each datagram attributed to no peer, or to an index at or above the endpoint count, is handed to no endpoint and counted once as a stranger's; and behind the takes the filing holds nothing.
     #[kani::proof]
     #[kani::unwind(9)]
     fn a_datagram_reaches_the_client_of_its_own_peer_alone_and_a_strangers_reaches_none() {
@@ -276,12 +276,21 @@ mod verification {
         let mut endpoint = 0;
         while endpoint < ENDPOINTS {
             let own = Some(PeerId(endpoint));
-            filing.take(PeerId(endpoint), BATCH, |item, cut| {
+            // The slot this take handed last and the datagrams it handed so far.
+            let (mut last, mut calls) = (None, 0);
+            let count = filing.take(PeerId(endpoint), BATCH, |item, cut| {
                 let at = usize::from(item);
                 assert!(peers[at] == own, "a datagram reached another peer's client");
                 assert!(cut == truncated[at]);
+                assert!(last.is_none_or(|last| last < at), "out of arrival order");
+                last = Some(at);
+                calls += 1;
                 handed[at] += 1;
             });
+            assert!(
+                count == calls,
+                "a take returned another count than it handed"
+            );
             endpoint += 1;
         }
         let mut strangers = 0;
@@ -296,6 +305,9 @@ mod verification {
         kani::cover!(got == BATCH && strangers == 0);
         kani::cover!(got == BATCH && strangers == 2);
         kani::cover!(peers[0] == Some(PeerId(7)) && peers[1] == Some(PeerId(8)) && got == 2);
+        // Two datagrams of one endpoint with another's between them.
+        let (one, other) = (Some(PeerId(3)), Some(PeerId(5)));
+        kani::cover!(peers[0] == one && peers[1] == other && peers[2] == one && got == 3);
     }
 
     /// The control: a planted filing by arrival order, which hands the datagram in slot `at` to endpoint `at` whatever peer the transport attributed it to. Its cover is satisfied by a batch in which the rule hands that datagram to another endpoint or to none, and its assertion shows that the two agree exactly where the transport attributed the datagram to peer `at`.
