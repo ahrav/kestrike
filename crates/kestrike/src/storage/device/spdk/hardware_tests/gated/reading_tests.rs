@@ -9667,7 +9667,8 @@ fn a_landed_hold_is_bound_to_the_write_of_its_range_that_the_record_states_last(
         assert_eq!(printed, read(passes), "{what}: {why:?}");
         assert_eq!(report.held.is_some(), passes, "{what}: {why:?}");
         // A hold of a fill's state inside the root area is of a write below the payload the record
-        // states: the record does not replay, ahead of any look at a trip record.
+        // states: the record does not replay, and the reading states that refusal and takes no trip
+        // record.
         let outside = (why.as_deref()).is_some_and(|why| why.contains("lies outside the region"));
         assert_eq!(outside, at < FILL, "{what}: {why:?}");
     }

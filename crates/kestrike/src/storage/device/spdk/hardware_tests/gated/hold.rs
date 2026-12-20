@@ -83,7 +83,8 @@
 //!   record's latch. A write whose submit unwound and whose token is not submitted again keeps its
 //!   entry: where the driver took it and later gives its completion, the wrapper states that completion
 //!   and hands it on, and the write's line has its terminal; a submit under the token behind that is
-//!   an ordinary one.
+//!   an ordinary one. The completion of the hold's own landed write is the exception: it is withheld
+//!   there, as at any landing, and the hold stands.
 //!   A write's submit that unwinds in the driver ahead of the hold's write voids the arming: the driver may
 //!   hold that write, the hold's count of the writes ahead of its own cannot place it, and the write the
 //!   hold would take then passes on behind the arming's line.
@@ -885,7 +886,9 @@ impl Trip {
     /// it is one whose publish failed, was cut by the owner's end, or is still under way: it is no
     /// proof of a hold that stands, and the start, the owner's admission, the reading and the check
     /// each refuse it here. The mark is looked for behind the look that gave `found`: a trip record
-    /// that stood at that look, beside no mark now, is one whose publish returned in between.
+    /// that stood at that look, beside no mark now, is one whose publish returned in between. An owner
+    /// that ends inside the mark's removal, behind the step that takes the mark from its name, leaves
+    /// such a record with no call of the park behind it; the device stands as the hold left it.
     ///
     /// # Errors
     ///

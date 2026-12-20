@@ -133,7 +133,7 @@ the cache's own owner.
 | Variable | Value |
 | --- | --- |
 | `KESTRIKE_CELL_ARM` | `event`, or unset: the gated `start` and its owner read `KESTRIKE_CELL_INSTANT` for a state of the write path. `control`: they read no such state, whatever that word holds, and the tenure runs unrecorded. The arm is the writes record's alone: the crash exercise's reader knows none, so a crash's instant arms its hold under either arm, and a word of neither list exits 2 under either. |
-| `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. An empty word and a word of a crash's instant (`payload-write-outstanding`, `suffix-write-outstanding`, `streaming`; the crash exercise's reader in `instants.rs` takes them) name no state of the write path. Of the near pair, `suffix-write` is a state of the write path, read under the event arm alone, and `suffix-write-outstanding` is a crash's instant, read under either arm. Another word exits 2 through one refusal: at the `start` and the owner under either arm, with the crash reader's line, `KESTRIKE_CELL_INSTANT: it admits one of payload-write-outstanding, suffix-write-outstanding, streaming`, and the gated module's text of the two words beside it, which lists the nine; at the `check`, which calls the reader of the nine alone, under `event`, with that text. The `check` reads no crash: under `event` it also exits 2, with that text, for a word of a crash's instant, which names no state for it to judge by. That `check` is `gated::commands::check`. A crash exercise's cycle is judged by `gated::crash::check`, which reads no instant's word and takes each start's instant from its `cell-armed.<ordinal>` record under either arm. |
+| `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. An empty word and a word of a crash's instant (`payload-write-outstanding`, `suffix-write-outstanding`, `streaming`; the crash exercise's reader in `instants.rs` takes them) name no state of the write path. Of the near pair, `suffix-write` is a state of the write path, read under the event arm alone, and `suffix-write-outstanding` is a crash's instant, read under either arm. Another word exits 2 through one refusal: at the `start` and the owner under either arm, with the crash reader's line, `KESTRIKE_CELL_INSTANT: it admits one of payload-write-outstanding, suffix-write-outstanding, streaming`, and the gated module's text of the two words beside it, which lists the nine; at the `check`, which calls the reader of the nine alone, under `event`, with that text. The `check` reads no crash: under `event` it also exits 2, with that text, for a word of a crash's instant, which names no state for it to judge by. That `check` is `gated::commands::check`. A crash exercise's cycle is judged by `gated::crash::check`, which reads no instant's word and takes each interrupted start's instant from its `cell-armed.<ordinal>` record under either arm. |
 
 The nine names are `activation-write`, `root-slot-write`, `root-slot-landed`, `segment-write`, `segment-landed`,
 `header-write`, `header-landed`, `suffix-write` and `suffix-landed`. `root-slot-landed` names the completion of a
@@ -384,7 +384,10 @@ beside a report that an earlier reading made of that trip record. One fact comes
 a completed write's piece fails its comparison, the check reads `check:completed-write`. The held unit is
 credited in neither case. No step takes a mark away but the
 publish that made it, behind its own return, and a wipe; nothing promotes a trip record that stands
-beside one. The record is latched from the `held`
+beside one. An owner that ends inside the mark's removal, behind a publish that returned and behind the
+step that takes the mark from its name, leaves a trip record that a reader takes with no call of the
+park behind it; the device stands as the hold left it.
+The record is latched from the `held`
 line on, so no later command reaches the device and no write's completion reaches the cache. The hold owns
 its write's range: while a landed write's completion is outstanding, a later write over that range is
 refused as behind a full queue, ahead of the device and with no line, and the cache submits it again. Where
@@ -401,7 +404,8 @@ not sync does: the driver may hold that write, and
 the record keeps its line with no terminal and takes no end of it on the token's reuse. The wrapper refuses
 that command ahead of the device, and the tenure does not count as served. Where the driver took such a
 write and gives its completion ahead of any reuse, the wrapper states the completion and hands it on, and
-a later submit under the token is an ordinary one. A write
+a later submit under the token is an ordinary one; the completion of the hold's own landed write is not
+handed on but withheld there, as at any landing, and the hold stands. A write
 that passes on behind a read at the hold that failed is submitted as it came and takes its own status from
 the device, which the wrapper hands on unchanged. A status of the read at the hold, a deposing one among
 them, does not latch the record: what the device answers the write reaches the owner by that write's
@@ -1098,9 +1102,12 @@ verdict under `control` and with no instant.
 cell's check, judges the records of the cycle's interrupted starts and the reuse record, and writes
 `cell-check.<ordinal>` anew with more members under the same name and form. A cycle of a crash form that
 `gated::commands::check` judged is no crash result, whatever it prints; a verdict takes the right case's
-exit 0 and that invocation's `RESULT`. The rule of the instant's word, a `check` under `event` with an
-instant or under `control` with none, is `gated::commands::check`'s alone: `gated::crash::check` reads
-no instant's word and takes each start's instant
-from its `cell-armed.<ordinal>` record under either arm. The crash exercise's `fill`
+exit 0 and that invocation's `RESULT`. The rule of the instant's word is `gated::commands::check`'s
+alone. Under `event`, set or by default, that case judges the reading under a state's word, prints the
+cell's verdict with the word unset or empty, and exits 2 for a crash's word and for a word of neither
+list; under `control` it reads no instant's word and prints the cell's verdict. `gated::crash::check`
+reads no instant's word. It takes each interrupted start's instant
+from its `cell-armed.<ordinal>` record under either arm, and reads the last start's armed record where
+no start was interrupted. The crash exercise's `fill`
 calls the crash exercise's reader by itself, so it refuses a word of the nine with that reader's line, as
 "The two words" states for such a command.

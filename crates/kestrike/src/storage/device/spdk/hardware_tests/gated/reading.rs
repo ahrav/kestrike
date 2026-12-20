@@ -108,7 +108,8 @@
 //!   ([`Trip::confirmed`]): a trip record whose publish is not confirmed is none a reading or a check
 //!   takes, and reads `check:reading`, or `check:completed-write` where a completed write's piece
 //!   failed its comparison, which the check states first; a record whose last line states a hold beside no
-//!   trip record is no cycle that held none, and reads `check:reading`. A landed hold is bound to the
+//!   trip record is no cycle that held none, and reads `check:reading` with the same exception. A
+//!   landed hold is bound to the
 //!   write whose completion it withheld: the last write the record states over a byte of the hold's
 //!   range is of that range and has no
 //!   terminal, and its digests are the trip record's new image. The trip record's old image is what the

@@ -46,8 +46,8 @@ The gated start and its owner also read:
                              The check of gated::commands reads the same two words and no crash: under event it
                              exits 2 for a word of a crash's instant, since it then judges a state's reading and
                              takes no pass on such a word. A crash exercise's cycle is judged by
-                             gated::crash::check, which reads no instant's word and takes each start's instant
-                             from its cell-armed.<ordinal> record under either arm
+                             gated::crash::check, which reads no instant's word and takes each interrupted
+                             start's instant from its cell-armed.<ordinal> record under either arm
 With an instant, the cycle's first tenure writes cell-writes in the state directory: a header line, then a
 line behind each driver's attach that states the attach's facts and the persistence profile the cache
 derives from them, a
@@ -67,7 +67,8 @@ completed write left on the device, ahead of its bind or, where the kernel's nod
 owner's driver ahead of the cache, a road that gives no read on a cell while that driver stands under the
 medium gate, and writes cell-reading. The gated check then prints a passing result of the
 cell's check with ok false and check:reading where that reading does not stand whole, and with
-check:completed-write where a piece read short or with other bytes.
+check:completed-write where a piece read short or with other bytes, but for a failure that is the held
+unit's alone, which reads check:held-unit.
 With an instant the cycle's first tenure also holds the first write that the instant names: it reads the
 write's range through its driver, keeps the write of a -write state from the device or withholds the
 completion of a -landed state's, appends the hold's line to cell-writes, replaces cell-trip and parks. A
