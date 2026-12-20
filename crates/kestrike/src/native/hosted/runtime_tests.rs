@@ -1207,14 +1207,16 @@ fn put(
     completion
 }
 
-/// A get of `key` waited for to its completion, with its instants in order.
+/// A get of `key` waited for to its completion, with its instants in order. The submit is tried again while the table is full, within the case's time bound: a table that frees no entry fails the case there.
 fn fetched(handle: &Handle, key: [u8; 32]) -> Completion {
     let deadline_us = handle.now_us() + FAR_US;
+    let began = Instant::now();
     let submitted = loop {
         match handle.get(key, 0, deadline_us) {
             Ok(submitted) => break submitted,
             Err(refused) => assert_eq!(refused.cause, Refusal::Busy),
         }
+        assert!(began.elapsed() < PROMPT, "the table frees an entry");
         thread::yield_now();
     };
     let completion = done(handle.wait(submitted.ticket));
@@ -1273,7 +1275,8 @@ fn four_threads_complete_their_gets_and_a_put_a_miss_and_an_invalidate_each_give
             let (handle, object) = (handle.clone(), Arc::clone(&object));
             thread::spawn(move || {
                 for _ in 0..25 {
-                    // A get the owner refuses under pressure is a result, not a fault: the caller submits a fresh one.
+                    // A get the owner refuses under pressure is a result, not a fault: the caller submits a fresh one, within the case's time bound.
+                    let began = Instant::now();
                     let completion = loop {
                         let completion = fetched(&handle, stored.key);
                         if completion.outcome() != Outcome::Pressure {
@@ -1282,6 +1285,7 @@ fn four_threads_complete_their_gets_and_a_put_a_miss_and_an_invalidate_each_give
                         assert!(completion.status().is_some(), "the owner's status");
                         assert!(completion.bytes().is_empty());
                         drop(completion);
+                        assert!(began.elapsed() < PROMPT, "the owner's pressure clears");
                         thread::yield_now();
                     };
                     assert_eq!(completion.outcome(), Outcome::Complete);
