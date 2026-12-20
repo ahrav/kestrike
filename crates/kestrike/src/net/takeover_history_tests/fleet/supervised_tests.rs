@@ -866,13 +866,11 @@ fn a_deposed_tenure_s_withdrawal_ends_the_child_that_ran_it_and_no_child_behind_
 }
 
 /// ONE-CORE-A-VOLUME across a replacement. On a seeded fleet H0's supervisors start a child for s1 and for s2,
-/// and s1's child exits `Rerun`. The cell's supervisors then end with its volume
-/// ([`Fleet::retire_supervisors`]): s1's holds an idle core that assigned no incarnation, an empty keeper, an
-/// empty cell and no child, and s2's stands as it stood. The next start for s1 reads no end: the log gains one
-/// start under no label, with a greater incarnation. In the lone-loss run of root 1 H0 takes the shard of the
-/// lost volume over, holds, and activates the replacement by the fresh path: the start ahead of that activation's
-/// `Starting` status carries no label, and the entry ahead of it is no end, where the displaced volume's
-/// supervisor read its held child's end there and gave the replacement's first start that child's label.
+/// and s1's child exits `Rerun`. [`Fleet::retire_supervisors`] then restarts s1's supervisor: its core is idle
+/// with `last()` at `None`, its keeper and cell are empty, its child is `None`, and s2's supervisor keeps its
+/// child. s1's next start records `ended: None` and an incarnation above the first start's.
+///
+/// In the lone-loss run of root 1, the replacement volume's first start records `ended: None`.
 #[test]
 fn a_replacement_volume_s_first_start_comes_from_a_supervisor_that_read_no_end() {
     let config = Config::supervised_kill(1);
@@ -908,19 +906,79 @@ fn a_replacement_volume_s_first_start_comes_from_a_supervisor_that_read_no_end()
     let report = run_shared(&Config::lost_alone(1)).expect("a run inside the limits");
     assert_eq!(starting_order(&report), None, "{}", report.summary());
     let shard = &report.shards[hosts::FAULTED];
-    let own: Vec<Supervised> = (shard.supervised.iter())
-        .filter(|entry| entry.host().get() == H0)
-        .copied()
+    let of = |host: u64| -> Vec<Supervised> {
+        (shard.supervised.iter())
+            .filter(|entry| entry.host().get() == host)
+            .copied()
+            .collect()
+    };
+    let takeovers = (report.hosts.takeovers.iter()).filter(|attempt| attempt.host == H0);
+    let refusals: Vec<&str> = takeovers
+        .filter_map(|attempt| attempt.refused.as_deref())
         .collect();
-    let starting = |entry: &Supervised| matches!(entry, Supervised::Starting { .. });
-    let fresh = own.iter().rposition(starting);
-    let fresh = fresh.unwrap_or_else(|| panic!("no Starting status of H0: {own:?}"));
-    assert!(fresh >= 2, "{own:?}");
+    let (stopped, last) = refusals.split_at(refusals.len().saturating_sub(1));
+    assert!(!stopped.is_empty(), "{refusals:?}");
     assert!(
-        matches!(own[fresh - 1], Supervised::Start { ended: None, .. }),
+        stopped.iter().all(|refused| *refused == "Stopped"),
+        "{refusals:?}"
+    );
+    assert_eq!(last, ["FirstReport"], "{refusals:?}");
+    let own = of(H0);
+    let [
+        Supervised::Start {
+            incarnation: standby,
+            ended: None,
+            ..
+        },
+        Supervised::End {
+            incarnation: ended,
+            label: Some(Ended::Rerun),
+            ..
+        },
+        Supervised::Start {
+            incarnation: rerun,
+            ended: Some(Ended::Rerun),
+            ..
+        },
+        Supervised::Starting { .. },
+        Supervised::Recovered { .. },
+    ] = own[..]
+    else {
+        panic!("H0's fenced takeover and its rerun: {own:?}");
+    };
+    assert_eq!(ended, standby);
+    let (activated, h1) = *shard.activated.last().expect("the replacement's tenure");
+    const H1: u64 = 1002;
+    assert_eq!(h1.get(), H1, "{:?}", shard.activated);
+    assert!(
+        activated.g > shard.activated[0].0.g,
+        "{:?}",
+        shard.activated
+    );
+    let own = of(H1);
+    let fresh = own
+        .iter()
+        .rposition(|entry| matches!(entry, Supervised::Starting { .. }));
+    let fresh = fresh.unwrap_or_else(|| panic!("no Starting status of H1: {own:?}"));
+    assert!(fresh >= 1, "{own:?}");
+    let Supervised::Start {
+        incarnation: first,
+        ended: None,
+        ..
+    } = own[fresh - 1]
+    else {
+        panic!("H1's first start of the replacement: {own:?}");
+    };
+    assert!(
+        fresh < 2 || !matches!(own[fresh - 2], Supervised::End { .. }),
         "{own:?}"
     );
-    assert!(!matches!(own[fresh - 2], Supervised::End { .. }), "{own:?}");
+    let at = |incarnation: Incarnation| {
+        (shard.supervised.iter()).position(|entry| {
+            matches!(*entry, Supervised::Start { incarnation: of, .. } if of == incarnation)
+        })
+    };
+    assert!(at(first) > at(rerun), "{:?}", shard.supervised);
 }
 
 /// Control: the no-crash plant removes the kill from the scenario's script, as it removes a crash. The legal
