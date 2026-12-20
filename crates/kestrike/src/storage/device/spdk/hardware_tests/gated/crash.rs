@@ -1775,17 +1775,38 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
 /// such hit and for one whose interrupted start was not armed with `late`: such a check ends as the standing
 /// check ended, with no result.
 ///
+/// `start` is the last start that [`checking`] sampled ahead of the standing check, the one the tap's reads
+/// are of. `unfinished` judges that start alone: where the cycle's last start, read again, is another one, or
+/// answered under another session than its accepted open names (behind a refused open the standing check
+/// adopts an owner, whose session is not compared), it returns an error ahead of every write, so one start's
+/// reads give no `RESULT` and no report under another start.
+///
 /// # Errors
 ///
-/// `unfinished` returns the refusal of a record it reads and of the report's publication.
+/// `unfinished` returns the refusal of a record it reads and of the report's publication, an error for a
+/// last start that is another than `start`, and an error that names both sessions for replies that came under
+/// another session than that start's accepted open.
 fn unfinished(
     exercise: &Exercise,
+    start: u64,
     tapped: &Reads,
     seen: &Seen,
 ) -> Result<Option<(Value, String)>, String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let workload = exercise.snapshot()?;
     let (last, opening) = last_open(exercise, &workload)?;
+    if last != start {
+        return Err(format!(
+            "start {last} is another start than start {start}, which the standing check read"
+        ));
+    }
+    let accepted = matches!(opening.open, Opened::Warm | Opened::Cold);
+    if accepted && tapped.session.is_some() && tapped.session != opening.session {
+        return Err(format!(
+            "the standing check read start {start} under session {:?}, and its accepted open names {:?}",
+            tapped.session, opening.session
+        ));
+    }
     let late = Interrupted::read(dir, base, last)?
         .is_some_and(|interrupted| interrupted.instant() == Some(Instant::Late));
     if !late || clean(dir, last, &opening, base)? {
@@ -2653,7 +2674,8 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
 /// `Err` of [`judged`].
 /// Behind a standing exit of 1 whose scan the [`Tap`] saw end at a read with no answer, the standing check
 /// printed no `RESULT` and wrote no report, and [`unfinished`] judges a cycle behind `late` in the same pinned
-/// directory: where a hit with other bytes was read ahead of that end, `checking` prints that `RESULT` and
+/// directory, for the last start that `checking` read ahead of the standing check and for no other: where a
+/// hit with other bytes was read ahead of that end, `checking` prints that `RESULT` and
 /// `CLOCK` and exits 0, as a check does behind a rule that fails. Every other standing exit of 1 stays that
 /// exit with its lines and no further write: the standing check exits 1 as well where the publication of its
 /// report fails, and no report is published again behind that. Behind a standing exit of 2 it reads no record
@@ -2711,7 +2733,7 @@ pub(crate) fn checking<C: Call>(
         // end fails the cycle. Every other exit of 1 stays as it is: one of them follows a report whose
         // publication failed, behind which nothing publishes again.
         1 if reads.borrow().ended_at.is_some() => {
-            match unfinished(&exercise, &reads.borrow(), seen) {
+            match unfinished(&exercise, start, &reads.borrow(), seen) {
                 Ok(own) => Ok(own.map(Ok)),
                 Err(why) => {
                     told(format_args!("{why}"));

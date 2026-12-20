@@ -4903,7 +4903,10 @@ fn second_tenure_of_the_marks_case(
             for (at, text) in texts.iter().enumerate() {
                 put(at, text);
             }
-            let ends = failed_publication(exercise, key);
+            let ends = (
+                failed_publication(exercise, key),
+                overtaken_scan(exercise, (key, later)),
+            );
             let scans = (
                 unfinished_scans(exercise, (key, later)),
                 refused_scan(exercise, key),
@@ -4985,7 +4988,7 @@ fn second_tenure_of_the_marks_case(
         "an armed record of another instant beside the counts of late: {conflicting:?}"
     );
     let ((hit, scan, bare, [recorded_hit, refuted]), refusal) = scans;
-    let (unpublished, left, begun, stands) = ends;
+    let ((unpublished, left, begun, stands), overtaken) = ends;
     assert_eq!(
         unpublished,
         (1, Value::Null),
@@ -4998,6 +5001,13 @@ fn second_tenure_of_the_marks_case(
          that stood ahead of the check stands as it was: {left}, {stands}"
     );
     assert_eq!(begun, 0, "no publication begins behind the one that failed");
+    assert_eq!(
+        overtaken,
+        ((1, Value::Null), true),
+        "a scan of start 2 that read a hit with other bytes gives no RESULT and no report under start 3, \
+         which opened behind it: the check ends as the standing check did, and start 3's report stands \
+         byte for byte"
+    );
     assert_eq!(
         (refusal.0, tagged(&refusal.1, "RESULT"), refusal.2),
         (2, None, false),
@@ -5161,6 +5171,35 @@ fn failed_publication(exercise: &Exercise, key: u64) -> (Checked, bool, u32, boo
     let _ = std::fs::remove_file(&staging);
     let stands = state::read(dir, &name).unwrap() == stood;
     (checked, left, begun.get(), stands)
+}
+
+/// A check whose scan reads a hit of `key` with other bytes and ends at the bare error in answer to the read
+/// of `later`, and behind whose standing check start 3 opens under a session of its own with a report under
+/// its name: the connection plants that start's records at its drop, as the standing check returns. It
+/// returns the check's exit and `RESULT`, and whether start 3's report stands byte for byte behind the check.
+fn overtaken_scan(exercise: &Exercise, (key, later): (u64, u64)) -> (Checked, bool) {
+    use super::crash_tests::{Behind, later as opened_behind, second_session};
+    let dir = exercise.base.state.as_path();
+    let report = record_name("check", 3);
+    let session = second_session(dir) + 2;
+    let planted = RefCell::new((Vec::new(), None));
+    let behind: Box<dyn FnOnce() + '_> = Box::new(|| {
+        let names = opened_behind(exercise, (3, session), true);
+        *planted.borrow_mut() = (names, state::read(dir, &report).unwrap());
+    });
+    let checked = check_through(exercise, |exercise, acts, opening| {
+        let call = commands::remote(exercise, acts, opening)?;
+        Ok(Behind {
+            call: cut_short(call, opening, (Some(key), later)),
+            behind: Some(behind),
+        })
+    });
+    let (names, seeded) = planted.into_inner();
+    let stands = seeded.is_some() && state::read(dir, &report).unwrap() == seeded;
+    for name in &names {
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    (checked, stands)
 }
 
 /// A check whose standing check refuses the state directory, which the case gives another mode than 0700 for

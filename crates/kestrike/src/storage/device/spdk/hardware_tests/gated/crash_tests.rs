@@ -1382,9 +1382,9 @@ impl Drop for Swapped {
 /// A connection that passes each call through and runs `behind` at its drop. The standing check drops its
 /// connection as it returns, behind its report and its lines, so `behind` runs between that check and the
 /// judgment of the cycle.
-struct Behind<'b, C> {
-    call: C,
-    behind: Option<Box<dyn FnOnce() + 'b>>,
+pub(super) struct Behind<'b, C> {
+    pub(super) call: C,
+    pub(super) behind: Option<Box<dyn FnOnce() + 'b>>,
 }
 
 impl<C: Call> Call for Behind<'_, C> {
@@ -2749,7 +2749,7 @@ fn a_check_whose_rewrite_of_the_report_fails_publishes_no_more_under_its_name_an
 }
 
 /// `later` simulates start `ordinal` opening while the check of start 2 is pending.
-fn later(exercise: &Exercise, opened: (u64, u64), report: bool) -> Vec<String> {
+pub(super) fn later(exercise: &Exercise, opened: (u64, u64), report: bool) -> Vec<String> {
     opening_from(exercise, 2, opened, report)
 }
 
@@ -2804,7 +2804,7 @@ fn refuse(dir: &Path, ordinal: u64) {
     state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
 }
 
-fn second_session(dir: &Path) -> u64 {
+pub(super) fn second_session(dir: &Path) -> u64 {
     let open = state::read(dir, &record_name("open", 2)).unwrap();
     let open: Value = serde_json::from_str(open.expect("the open record").trim_end()).unwrap();
     open["session"].as_u64().expect("the session of start 2")
