@@ -21,7 +21,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 use kestrike::failover::loss::Phase;
-use kestrike::failover::report::status::StoreAlarm;
+use kestrike::failover::report::status::{SCHEMA, StoreAlarm};
 use kestrike::failover::zone_loop::Tick;
 use kestrike::failover::zone_loop::observe::Source;
 use kestrike::failover::zone_loop::status::{ShardState, ShardStatus, ZoneStatus};
@@ -32,6 +32,10 @@ use crate::state::within;
 pub const FORMAT: u32 = 3;
 pub const JSON: &str = "status.json";
 pub const SEALED: &str = "status.sealed";
+
+pub fn schema_line() -> String {
+    format!("status_schema={SCHEMA}")
+}
 
 /// The store client's state as the status names it: admitted while its alarm is clear, withdrawn after.
 fn client(alarm: StoreAlarm) -> &'static str {

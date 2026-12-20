@@ -202,6 +202,7 @@ where
         Ok(writer) => writer,
         Err(error) => return Exit::Open(format!("the status writer's nonce draw: {error:?}")),
     };
+    let _ = writeln!(std::io::stdout(), "{}", status::schema_line());
     let directory_path = config.directory.clone();
     let mut zone_loop = ZoneLoop::new(Reconciler::new(client), service.bounds.clone());
     let origin = match loop_us(&mut clock, 0) {

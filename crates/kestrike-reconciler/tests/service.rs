@@ -21,7 +21,7 @@ use fixture::Scratch;
 use kestrike::failover::attachments::Unlisted;
 use kestrike::failover::records::{Host, Namespace, Reach, Record, ShardRecord, VolumeId};
 use kestrike::failover::report::Members;
-use kestrike::failover::report::status::{StatusKey, StatusReader, StoreAlarm};
+use kestrike::failover::report::status::{SCHEMA, StatusKey, StatusReader, StoreAlarm};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::evidence::Instance;
 use kestrike::failover::zone_loop::sources::{InstanceSource, ListedVolume, VolumeSource};
@@ -526,6 +526,33 @@ mod runs {
                 );
             }
             published_each_tick(&scratch, began_us);
+        }
+    }
+
+    #[test]
+    fn a_run_prints_the_schema_it_seals_once_ahead_of_its_first_status_line() {
+        let scratch = Scratch::new("schema-line");
+        let mut child = spawn(&scratch, "steady");
+        await_pause(&scratch, &mut child);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let stdout = fs::read_to_string(scratch.path().join("stdout")).unwrap();
+        let printed: Vec<&str> = (stdout.lines())
+            .filter_map(|line| line.split_once("status_schema="))
+            .map(|(_, schema)| schema)
+            .collect();
+        assert_eq!(printed, [SCHEMA.to_string()], "{stdout}");
+        let at = |mark: &str| stdout.find(mark).unwrap();
+        assert!(at("status_schema=") < at("tick="), "{stdout}");
+        let state = scratch.path().join("state");
+        for sealed in [
+            scratch.path().join("sealed-1"),
+            scratch.path().join("sealed-2"),
+            state.join("status.sealed"),
+        ] {
+            let bytes = fs::read(&sealed).unwrap();
+            assert_eq!(bytes[..4], *b"RSTS", "{}", sealed.display());
+            assert_eq!(bytes[4..6], SCHEMA.to_be_bytes(), "{}", sealed.display());
         }
     }
 
