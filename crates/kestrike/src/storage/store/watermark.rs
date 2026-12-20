@@ -8,12 +8,11 @@
 //! [`Regression`] names it, and the client refuses, withdraws and alarms. Volume records have no watermark entry.
 //!
 //! The encoding this build writes, format 2, is a 64-byte header and a table of 64-byte slots. Each slot holds one
-//! mark or the free marker and
-//! closes with a digest of its index and bytes; the marks fill a prefix of the table. [`FileLog`] raises a set of marks
-//! by rewriting their slots in place, then one data sync, and replaces the file whole on a record, on a raise that
-//! brings two or more new marks, and when a new mark finds no free slot. A reload of a format 2 file writes the
-//! bytes it read back over themselves with one write, one
-//! data sync and a directory sync, so a crash during it leaves each sector holding the bytes the device held or the
+//! mark or the free marker and closes with a digest of its index and bytes; the marks fill a prefix of the table.
+//! [`FileLog`] raises a set of marks by rewriting their slots in place, then one data sync, and replaces the file
+//! whole on a record, on a raise that brings two or more new marks, and when a new mark finds no free slot. A reload
+//! of a format 2 file writes the bytes it read back over themselves with one write, one data sync and a directory
+//! sync, so a crash during it leaves each sector holding the bytes the device held or the
 //! bytes the reload read. Outside a failed writeback, either the path names the file the reload read and those bytes
 //! differ at most in the slots of the one raise whose sync did not return, or the path names the previous file of a
 //! record whose directory sync was unconfirmed; either way the file loads a watermark whose every mark is its value
@@ -223,6 +222,11 @@ pub trait WatermarkLog {
 
     /// `reload` makes the loaded watermark durable before returning successfully, including after a record whose
     /// directory sync was unconfirmed or a raise whose sync did not return.
+    ///
+    /// The default loads the watermark and records it whole. A log that wraps a [`FileLog`] forwards this call to
+    /// it: a load and a record make none of [`FileLog::reload`]'s link and path checks, and they lay the marks of
+    /// a file of the other format the build reads out in a table of twice their number, which the marks of a table
+    /// filled past half do not fit.
     ///
     /// # Errors
     ///
@@ -463,10 +467,12 @@ impl Watermark {
 
     /// Decodes a watermark file of either format this build reads, with its marks in any slot order: format 2 as
     /// [`Watermark::encode`] writes it and [`FileLog`]'s in-place raises rewrite it, and format 3, whose header
-    /// holds 64 zero bytes behind format 2's and whose 128-byte slot holds, behind format 2's entry, a tag byte (0
-    /// not observed, 1 observed and unnamed, 2 observed and named), the observation's generation `u32`, its attempts
-    /// `u32` where unnamed, the 20 checkpoint bytes where named, zeros to byte 116 and the digest of the index and
-    /// those 116 bytes. A format 3 file's marks decode with no presence.
+    /// holds 64 zero bytes behind format 2's and whose 128-byte slot holds, behind format 2's entry, a tag at the
+    /// slot's byte 52 (0 not observed, 1 observed and unnamed, 2 observed and named), the observation's generation
+    /// `u32` at bytes 53 to 56, its attempts `u32` at bytes 57 to 60, set where unnamed, the 20 checkpoint bytes at
+    /// bytes 61 to 80, set where named, zeros to byte 116 and the digest of the index and those 116 bytes. Each
+    /// field has that one place whatever the tag, and a field the tag does not use is zero. A format 3 file's
+    /// marks decode with no presence.
     ///
     /// # Errors
     ///
@@ -486,8 +492,9 @@ impl Watermark {
     }
 
     /// Decodes as [`Watermark::decode`] does, and also returns each mark's slot index, the slot count and the
-    /// file's format version: a [`FileLog`] reload keeps the first two for in-place raises and converts a file of
-    /// another version than [`FORMAT`].
+    /// file's format version. A [`FileLog`] reload of a [`FORMAT`] file keeps the indices and the slot count for
+    /// in-place raises. A reload of a file of another version converts it: it keeps the slot count alone and takes
+    /// the indices of the file it records, whose marks lie in key order.
     fn decode_slots(
         bytes: &[u8],
     ) -> Result<(Self, BTreeMap<Entry, usize>, usize, u16), CodecError> {
@@ -502,8 +509,8 @@ impl Watermark {
         }
         let version = r.u16()?;
         // Each format's table is read at its own slot length, fixed at compile time, so the slot loop's splits,
-        // digest input and zero checks run over constant lengths; a length read at run time decodes measurably
-        // slower. A length with no arm here is a version this build does not read.
+        // digest input and zero checks run over constant lengths. A length with no arm here is a version this
+        // build does not read.
         let (mark, indices, count) = match width(version) {
             Some(SLOT) => Self::table::<SLOT>(r, rest)?,
             Some(WIDE) => Self::table::<WIDE>(r, rest)?,
@@ -641,9 +648,11 @@ fn read_slot<const N: usize>(
 }
 
 /// The checkpoint presence a format 3 slot of `entry` holds in `bytes`, the slot's bytes between its entry and its
-/// digest: a tag byte (0 not observed, 1 observed and unnamed, 2 observed and named), the observation's generation
-/// `u32`, its attempts `u32` where unnamed, the 20 checkpoint bytes where named, and zeros. A format 2 slot holds no
-/// such bytes and reads as not observed. No part of the presence is read from the mark's value.
+/// digest, bytes 52 to 115 of the slot: a tag at byte 52 (0 not observed, 1 observed and unnamed, 2 observed and
+/// named), the observation's generation `u32` at bytes 53 to 56, its attempts `u32` at bytes 57 to 60, set where
+/// unnamed, the 20 checkpoint bytes at bytes 61 to 80, set where named, and zeros. Each field has that one place
+/// whatever the tag, and a field the tag does not use is zero. A format 2 slot holds no such bytes and reads as
+/// not observed. No part of the presence is read from the mark's value.
 ///
 /// # Errors
 ///
@@ -685,19 +694,18 @@ fn observation(entry: Entry, bytes: &[u8]) -> Result<Option<Seen>, CodecError> {
 /// over the record and syncs the directory, so a crash leaves the previous or the new watermark; the log keeps the
 /// writer's handle on the new file for in-place raises, so a file another writer renames over the path never
 /// receives them. [`WatermarkLog::reload`] reads the file through a handle open for writing. Over a file of the
-/// format this build writes it
-/// writes the bytes it read back where they lie, syncs them and the directory, refuses when the path then names
-/// another file, and keeps that handle for in-place raises. Over a file of the other format it reads, behind the
-/// same refusals, it replaces the file whole with the marks in the format this build writes, in a table of the
-/// source's slot count, through the atomic writer, which renames only where the path still names the file the
-/// reload read; it refuses when the path then names another file than the one it
-/// wrote, and keeps the writer's handle. [`WatermarkLog::raise`] rewrites the raised marks' slots in that file and syncs its data once, and
-/// at most one new mark takes the next free slot, so a crash during the raise leaves each slot's previous or new
-/// bytes and the marks still fill a prefix of the slots. A raise replaces the file whole when it brings two or more
-/// new marks, when a new mark finds no free slot, and when the log holds no open file: before its first record or
-/// reload and after a failed record, reload or raise. A whole replacement changes which file the path names, so
-/// every other name of the replaced file keeps its bytes. An in-place raise of a file with more than one hard link
-/// returns `InvalidData`.
+/// format this build writes it writes the bytes it read back where they lie, syncs them and the directory, refuses
+/// when the path then names another file, and keeps that handle for in-place raises. Over a file of the other
+/// format it reads, behind the same refusals, it replaces the file whole with the marks in the format this build
+/// writes, in a table of the source's slot count, through the atomic writer, which renames only where the path
+/// still names the file the reload read; it refuses when the path then names another file than the one it wrote,
+/// and keeps the writer's handle. [`WatermarkLog::raise`] rewrites the raised marks' slots in that file and syncs
+/// its data once, and at most one new mark takes the next free slot, so a crash during the raise leaves each
+/// slot's previous or new bytes and the marks still fill a prefix of the slots. A raise replaces the file whole
+/// when it brings two or more new marks, when a new mark finds no free slot, and when the log holds no open file:
+/// before its first record or reload and after a failed record, reload or raise. A whole replacement changes which
+/// file the path names, so every other name of the replaced file keeps its bytes. An in-place raise of a file with
+/// more than one hard link returns `InvalidData`.
 pub struct FileLog {
     path: PathBuf,
     table: Option<Table>,
@@ -705,8 +713,8 @@ pub struct FileLog {
 
 /// The file a [`FileLog`] last recorded or reloaded, open for writing, and the slot of each mark it holds. The file
 /// is in the format this build writes, which the in-place raise's slot offsets rest on: a reload keeps a file of
-/// that format alone and replaces any other. The marks
-/// fill a prefix of the slots, so a new mark's slot is the number of marks.
+/// that format alone and replaces any other. The marks fill a prefix of the slots, so a new mark's slot is the
+/// number of marks.
 struct Table {
     file: File,
     slots: BTreeMap<Entry, usize>,
@@ -792,7 +800,9 @@ impl FileLog {
 
 impl WatermarkLog for FileLog {
     /// Loads a log file of this process's user with mode 0600, of either format this build reads, at most
-    /// `MAX_SLOTS` slots and so at most `LOAD_LIMIT` bytes; any other file refuses with `InvalidData`. A load
+    /// `MAX_SLOTS` slots and so at most `LOAD_LIMIT` bytes. An opened file of another kind, owner, mode or size,
+    /// or one that does not decode, refuses with `InvalidData`. The open's and the read's errors pass as they are:
+    /// `NotFound` for an absent file, and the open's own error, of no stable kind, for a link at the path. A load
     /// writes nothing.
     fn load(&self) -> io::Result<Watermark> {
         let owner = std::fs::metadata("/proc/self")?.uid();
@@ -833,12 +843,19 @@ impl WatermarkLog for FileLog {
     ///
     /// Over a format 3 file the reload makes each of those refusals before any write, then records the marks whole
     /// in format 2, in a table of the source's slot count: a crash leaves the format 3 file or the format 2 file,
-    /// each whole, and both load the same marks. It returns the record's error, with the format 3 file or the new
-    /// one in place, and `NotFound` when the path names another file than the one it wrote once the directory is
-    /// synced. Its record makes its rename only where the path still names the file the reload read, looked at
-    /// behind the new file's sync: a path that names another file by then, or none, returns `NotFound` with that
-    /// file as it stands and nothing staged. That look and the rename are two calls, so a file another writer
-    /// renames over the path between them is replaced, as by any record.
+    /// each whole. Both load the marks the reload read where the format 3 file's bytes and its name were durable
+    /// ahead of the reload; behind a raise or a record whose sync did not return, the format 3 file keeps that
+    /// write's own crash outcomes until the record's directory sync returns, and a reload that returns the marks
+    /// has made them durable. A record whose directory sync fails returns that error with the new file in place;
+    /// behind it the log stands outside this guarantee, as behind any failed writeback, and the next reload writes
+    /// the format 2 file's bytes back and syncs the directory without making the rename again.
+    ///
+    /// The reload returns the record's error, with the format 3 file or the new one in place, and `NotFound` when
+    /// the path names another file than the one it wrote once the directory is synced. Its record makes its rename
+    /// only where the path still names the file the reload read, looked at behind the new file's sync: a path that
+    /// names another file by then, or none, returns `NotFound` with that file as it stands and nothing staged.
+    /// That look and the rename are two calls, so a file another writer renames over the path between them is
+    /// replaced, as by any record.
     ///
     /// `InvalidData` and `NotFound` from a reload state the log's own contents: a file that does not load, a
     /// lost log, a path that names another file. The record's refusals keep to that. One over the record's own
