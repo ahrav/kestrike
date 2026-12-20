@@ -2,7 +2,9 @@
 //! One owner process runs per attached volume. Each run of it, an incarnation, derives its role from the volume
 //! record and the shard record ([`recover::role`]), acquires at most one tenure through the sequence that role
 //! names, and ends through one [`Exit`]. A waiting standby runs one takeover per accepted nomination until one
-//! acquires its tenure or ends the incarnation. [`inputs`] builds the values the sequences and the owner's poll take, and
+//! acquires its tenure or ends the incarnation. [`config`] reads an owner's configuration file and [`keys`] its
+//! clients' principal key file, each refusing a bad file by its key before any device or store access.
+//! [`inputs`] builds the values the sequences and the owner's poll take, and
 //! computes the peers they bind.
 //! [`fencer`] adapts any reservation-capable driver to the device halves of the restart, the fresh first acquisition
 //! and the takeover before the volume attaches. [`recover::recover`] runs a restart or fresh role's sequence through
@@ -13,15 +15,26 @@
 //! the wait's status to the host agent, enrolls an attached host's pair and runs the takeover a nomination starts.
 //! [`lane`] runs a serving tenure's store requests on a thread apart from the owner's, and [`duties`] submits them
 //! from each serving turn.
+//! [`incarnation`] composes these into one incarnation: its phases publish the `Starting` status ahead of the role
+//! read and the recovery, settle a bring-up that ended short of `Live`, and run one serving turn, and its driver
+//! runs them to the incarnation's one exit. A refused open keeps its [`cause`] as a typed value, and the driver
+//! offers each open's outcome once, as one line, to a writer its caller passes.
 //! [`link`] is the owner-agent codec, the status cell an owner publishes to and the inbox that queues inbound
 //! `Nominate`, `Peer`, and `Request` messages for the owner.
 //! [`agent`] is the host agent's turn: it sends heartbeats and indirect probes, answers other hosts' probes, seals
 //! the host report once per period and nominates the local standby process.
+//! [`supervise`] is the supervisor's policy for one volume's incarnations, as a value its caller steps: it decides
+//! each start with its incarnation, the backoff between incarnations, the hand-over of an ended incarnation's
+//! final status and the stop, and holds STARTING-ORDER's supervisor side.
 //!
 //! Invariants:
 //!
-//! - HOST-GATE: every entry point that drives a device or a store write for an owner process takes a [`HostGate`],
-//!   and only test builds construct one, so no production path reaches the composition.
+//! - HOST-GATE: every entry point that drives a device or a store write for an owner process takes a [`HostGate`].
+//!   Test builds construct one, and so does a build under the lab cfg from a qualification, which names the
+//!   instance and the volume of an assignment that verified under the key its caller passed ([`gate`]). The gate
+//!   binds no host and no volume: that the key is the host's own and the names are the running host's is the
+//!   caller's to show. No manifest, Cargo configuration, workflow or unit file sets that cfg, so no
+//!   production path reaches the composition.
 //! - ROLE-LICENSES-NOTHING (`NoEpochReuse`, `RecordsBeforeDevice`): the role read issues at most two store reads and
 //!   no store write, and touches no device; its shard read may persist a raised watermark to the client's local log.
 //!   Each sequence rereads its own records at its step 1 and mints its session only from its own acknowledged write,
@@ -44,22 +57,34 @@
 //!   role again.
 
 pub mod agent;
+pub mod cause;
+pub mod config;
 pub mod duties;
 pub mod exit;
 pub mod fallback;
 pub mod fencer;
 pub mod gate;
+pub mod incarnation;
 pub mod inputs;
+pub mod keys;
 pub mod lane;
 pub mod link;
 pub mod recover;
 pub mod renewal;
 pub mod serve;
+pub mod supervise;
+#[cfg(kani)]
+mod supervise_kani;
+#[cfg(any(test, kani))]
+mod supervise_rules;
 
 pub use agent::Agent;
 pub use duties::Duties;
 pub use exit::{Exit, Refusal, Rerun};
 pub use gate::HostGate;
+#[cfg(kestrike_lab)]
+pub use gate::LabQualification;
+pub use incarnation::{Incarnated, incarnate};
 pub use inputs::Inputs;
 pub use lane::{Done, Job, Lane};
 pub use link::{Inbound, Incarnation, Link, Status};
@@ -87,5 +112,7 @@ mod recover_reach_tests;
 mod recover_tests;
 #[cfg(test)]
 mod standby_tests;
+#[cfg(test)]
+mod starting_replay_tests;
 #[cfg(test)]
 mod wait_tests;

@@ -495,13 +495,15 @@ pub(super) struct Wire<'m, 'c> {
     ended: Option<(u64, Outcome)>,
     verified: Option<Verified>,
     retiring: Vec<Retire>,
-    acts: Acts,
+    /// The fills and invalidations the wire took, and those of them the owner acknowledged.
+    taken: u64,
+    acked: u64,
 }
 
 /// The fills and invalidations of one tenure as its wire counts them: those it took, those the owner acknowledged,
 /// and the one in flight. A get counts in none of them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct Acts {
+pub(super) struct Counts {
     pub(super) taken: u64,
     pub(super) acked: u64,
     pub(super) flight: Option<Request>,
@@ -561,17 +563,19 @@ impl<'m, 'c> Wire<'m, 'c> {
             ended: None,
             verified: None,
             retiring: Vec::new(),
-            acts: Acts::default(),
+            taken: 0,
+            acked: 0,
         })
     }
 
-    /// `acts` reads the counts with the act in flight. `start` counts an act as taken ahead of the first frame it
-    /// sends, and `end` counts an acknowledgment on the turn whose `settle` hands it out.
-    pub(super) fn acts(&self) -> Acts {
+    /// `counts` reads the counts with the act in flight. `start` counts an act as taken ahead of the first frame
+    /// it sends, and `end` counts an acknowledgment on the turn whose `settle` hands it out.
+    pub(super) fn counts(&self) -> Counts {
         let flight = self.flight.as_ref().map(|flight| flight.request);
-        Acts {
+        Counts {
+            taken: self.taken,
+            acked: self.acked,
             flight: flight.filter(|request| request.op != Op::Get),
-            ..self.acts
         }
     }
 
@@ -608,7 +612,7 @@ impl<'m, 'c> Wire<'m, 'c> {
     fn end(&mut self, outcome: Outcome) {
         if let Some(flight) = self.flight.take() {
             if outcome == Outcome::Acked {
-                self.acts.acked += 1;
+                self.acked += 1;
             }
             self.last = Some(flight.request);
             self.ended = Some((flight.id, outcome));
@@ -722,7 +726,7 @@ impl Ops for Wire<'_, '_> {
             }
         };
         if request.op != Op::Get {
-            self.acts.taken += 1;
+            self.taken += 1;
         }
         self.flight = Some(Flight {
             id,

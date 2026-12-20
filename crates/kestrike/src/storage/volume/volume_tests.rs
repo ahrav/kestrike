@@ -272,6 +272,33 @@ pub(super) fn attach<'s, 'a>(
     arena: &'a BufferArena<TestPlatform>,
     tick: TickConfig,
 ) -> (TestVolume<'s, 'a>, SimControl) {
+    attach_under(
+        storage,
+        arena,
+        tick,
+        crate::storage::ServingAuthority::fixture(),
+    )
+}
+
+/// [`attach`] under the fixture authority carrying
+/// [`default_prefix_layout`](super::placement_tests::default_prefix_layout), which the attach binds, for a case
+/// that stages a checkpoint unit under that layout.
+pub(super) fn attach_laid_out<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    tick: TickConfig,
+) -> (TestVolume<'s, 'a>, SimControl) {
+    let layout = super::placement_tests::default_prefix_layout();
+    let authority = crate::storage::ServingAuthority::fixture().laid_out(layout);
+    attach_under(storage, arena, tick, authority)
+}
+
+fn attach_under<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    tick: TickConfig,
+    authority: crate::storage::ServingAuthority,
+) -> (TestVolume<'s, 'a>, SimControl) {
     let (disk, control) = device(7);
     let mut budget = EngineBudget::new(1 << 24);
     let mut volume = Volume::attach(
@@ -279,7 +306,7 @@ pub(super) fn attach<'s, 'a>(
         arena,
         disk,
         crate::storage::portable::scripted::ScriptedClock::trusted(),
-        crate::storage::ServingAuthority::fixture(),
+        authority,
         DEPTH,
         tick,
         &mut budget,
@@ -2642,7 +2669,7 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
 
     let storage = storage(2);
     let arena = arena_with(2, 9);
-    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (mut volume, control) = attach_laid_out(&storage, &arena, TICK);
     let (_first, set) = write_set(&storage, &mut volume, 13);
     let mut held = Vec::new();
     for offset in 0..3 {
@@ -2664,7 +2691,7 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
     assert_eq!(volume.write_room(), 0, "the writes hold the metadata slot");
     let possible = PossiblyNamed::new(
         (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        super::placement_tests::test_layout(),
+        super::placement_tests::default_prefix_layout(),
         None,
     );
     volume.stage_unit_read(&possible, (0, 0)).expect("staged");

@@ -232,7 +232,8 @@ pub(crate) fn runs_its_own_rows(
 }
 
 /// `passes_under` runs the case alone in a test executable that `/usr/bin/env` starts with
-/// `options`, which set the signal state the case inherits.
+/// `options`. `env` takes each word as an option of its own, such as `--ignore-signal=CHLD`, or as
+/// a `NAME=VALUE` assignment, and the case inherits the signal state and the variables they set.
 ///
 /// # Panics
 ///
@@ -278,6 +279,8 @@ const CHANGED: &str = "the role changed its input without the token of its start
 
 /// `role_checked` is [`role_needs_its_token`] with `behind` called behind each of the first two
 /// runs, ahead of the look at the missing path's directory, with the run's number and that path.
+/// `behind` may take that directory, the input's scratch, from its name by hand, so the input
+/// gives its path up first: the scratch around it removes whatever then stands there.
 fn role_checked(
     module: &str,
     name: &str,
@@ -289,17 +292,19 @@ fn role_checked(
 ) {
     let id = case_id(module, name);
     let left = |input: &Path| root(input).ok().map(|now| now.1);
-    let rooms = Rooms::new();
+    let mut rooms = Rooms::new();
     let (absent, stood) = (rooms.input.0.join("missing"), root(&rooms.input.0));
     let ran = rooms.ran(&id, false, start, inputs, &absent);
     ran.passed();
+    rooms.input.disowned();
     behind(1, &absent);
     let stood = Some(stood.expect("the missing input's directory opened").1);
     assert_eq!(left(&rooms.input.0), stood, "{LEFT}\n{}", ran.shown);
 
-    let rooms = Rooms::new();
+    let mut rooms = Rooms::new();
     let (absent, stood) = (rooms.input.0.join("missing"), root(&rooms.input.0));
     let ran = rooms.claimed(&id, start, inputs, &absent);
+    rooms.input.disowned();
     behind(2, &absent);
     let stood = Some(stood.expect("the missing input's directory opened").1);
     assert_eq!(left(&rooms.input.0), stood, "{LEFT}\n{}", ran.shown);

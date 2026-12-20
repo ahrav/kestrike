@@ -23,22 +23,24 @@ use super::super::cell::state;
 use super::commands::counted;
 use super::commands_tests::{Raised, SPAN, rebooted, unhooked};
 use super::crash::{
-    Interrupted, Reused, checking, filled, judged, reusing, ruled, unreached, void,
+    Interrupted, Reads, Reused, Stream, admitted, checking, filled, judged, late_marked, reusing,
+    ruled, unreached, void,
 };
 use super::crash_tests::{Cycle, WORKLOAD, check, fill, tagged};
 use super::instants::{
     self, ASKED, Armed, Given, Instant, Record, Turn, Watch, line, recorded, refilled, watching,
 };
 use super::late::{
-    CEILING_US, Counts, Delayed, Form, Keeping, Kept, Late, Micros, Rig, Settled, TIMEOUT, Timed,
+    CEILING_US, Counts, Delayed, Form, Keeping, Kept, Late, Micros, Settled, Start, TIMEOUT, Timed,
     Waiting, digest, instant_us, quieting, settling, timeout,
 };
-use super::ops::{Acts as Counted, BACKSTOP_US, PLANT, Seen as Wired, refuted};
-use super::owner::{BOUNDS, Inside, SERVICING, Tenured};
+use super::ops::{BACKSTOP_US, Counts as Counted, PLANT, Seen as Wired, refuted};
+use super::owner::{BOUNDS, Direct, Inside, SERVICING, Tenured};
 use super::owner_tests::{Doubled, PATTERN, Run, copied, device, rig, shape, tenured_by};
 use super::sizing;
 use crate::bind::authority_tests::owner_setup;
 use crate::net::Outcome as Fetched;
+use crate::storage::device::loss_pairing::{Subject, reports, unlatched};
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::gate_fixture::{self, Control, Reserving};
 use crate::storage::owner_fixture::TestPlatform;
@@ -351,19 +353,23 @@ fn the_late_rig_changes_the_i_o_timeout_alone_at_a_depth_above_ten_and_at_ten_or
         );
         let mut spdk = device(&lock, &env, &arena, own);
         spdk.depth = depth;
-        let mut rig = Rig::over(spdk, TIMEOUT_US);
+        let start = Start::over(Direct::new(super::owner::limits().unwrap()), TIMEOUT_US);
         let timed = crate::storage::SpdkConfig {
             timeout_io_us: TIMEOUT_US,
             ..standing
         };
-        assert_eq!(rig.config(), timed, "depth {depth}");
+        assert_eq!(start.config(depth), timed, "depth {depth}");
         assert_eq!(
-            (rig.config().queue_depth, rig.config().timeout_admin_us),
+            (
+                start.config(depth).queue_depth,
+                start.config(depth).timeout_admin_us
+            ),
             (standing.queue_depth, standing.timeout_admin_us),
             "depth {depth}: the queue depth and the admin timeout are the standing rig's"
         );
         let (registers, handed) = (Cell::new(0), Cell::new(None));
-        let refused = rig.started(
+        let refused = start.started(
+            &mut spdk,
             |env, arena, _| {
                 registers.set(registers.get() + 1);
                 Ok(crate::native::registration_tests::registered(env, arena))
@@ -382,14 +388,16 @@ fn the_late_rig_changes_the_i_o_timeout_alone_at_a_depth_above_ten_and_at_ten_or
             refused.err().map(|refused| refused.code).as_deref(),
             Some("Config")
         );
-        let left = &rig.spdk;
+        let left = &spdk;
         assert!(left.registration.is_none() && left.started.is_empty() && !left.unstopped);
-        let mut spdk = device(&lock, &env, &arena, own);
-        spdk.depth = depth;
+        let standing_timed = Start::over(
+            Direct::new(super::owner::limits().unwrap()),
+            standing.timeout_io_us,
+        );
         assert_eq!(
-            Rig::over(spdk, standing.timeout_io_us).config(),
+            standing_timed.config(depth),
             standing,
-            "depth {depth}: with the standing timeout the rig asks for the standing configuration"
+            "depth {depth}: with the standing timeout the start asks for the standing configuration"
         );
     }
     let released = arena.release().map_err(|blocked| blocked.registrations);
@@ -399,26 +407,49 @@ fn the_late_rig_changes_the_i_o_timeout_alone_at_a_depth_above_ten_and_at_ten_or
 #[test]
 fn the_late_rig_s_start_is_the_standing_start_call_for_call_and_an_untimed_owner_runs_the_standing_rig()
  {
+    use crate::oracle::guard_tests::tokens;
     fn body(source: &str, named: &str) -> String {
         let text = &source[source.find(named).unwrap()..];
         let opened = ") -> Result<Capped<SpdkDisk<'l>>, Refused> {";
         let text = &text[text.find(opened).unwrap() + opened.len() - 1..];
         // A call that the formatter keeps on one line holds no comma behind its last word.
-        let tokens = crate::oracle::guard_tests::tokens(&text[..text.find("\n    }\n").unwrap()]);
+        let tokens = tokens(&text[..text.find("\n    }\n").unwrap()]);
         tokens.concat().replace(",)", ")")
     }
     let standing = body(
         include_str!("../cell/device.rs"),
         "\n    pub(super) fn start_by(",
     );
-    let late = body(include_str!("late/rig.rs"), "\n    pub(crate) fn started(");
-    // The standing start as the late rig spells it: the cell's rig is `rig`, the configuration is the late
-    // rig's own, the medium is the canary's, and a driver that cannot be handed out goes to `halted`.
-    let spelled = standing
+    let late = body(
+        include_str!("late/rig.rs"),
+        "\n    pub(crate) fn started<'a, 'l>(",
+    );
+    // The gated tenure's driver starts under the gate medium, and the standing start's step behind the
+    // reservations returns at once under it: the canary's read, the start's one medium command, stands in
+    // that step alone. The late start holds no such step.
+    let step = ".and_then(|()|{ifmedium==Medium::Gate{returnOk(());}";
+    let (from, to) = (
+        standing.find(step).expect("the gate medium's step"),
+        standing
+            .find(";self.registration=")
+            .expect("the step's end"),
+    );
+    assert!(from < to, "{standing}");
+    assert_eq!(
+        (
+            standing.matches("canary").count(),
+            standing[from..to].matches("canary").count(),
+            late.matches("canary").count(),
+        ),
+        (3, 3, 0),
+        "the standing start names the canary in its gate medium's step alone, and the late start nowhere"
+    );
+    // The standing start under the gate medium as the late start spells it: the cell's rig is `rig`, the
+    // configuration is the late start's own, and a driver that cannot be handed out goes to `halted`.
+    let spelled = format!("{}{}", &standing[..from], &standing[to..])
         .replace("self.", "rig.")
         .replace("requested(rig.depth)", "config")
-        .replace("ifmedium==Medium::Gate{returnOk(());}", "")
-        .replace("let_=rig.halt(disk);", "self.halted(disk);");
+        .replace("let_=rig.halt(disk);", "halted(rig,disk);");
     for call in [
         "register(rig.env,rig.arena,policy)",
         "bind(&rig.host,rig.lock,&mutregistration,config,pair,limits)",
@@ -426,70 +457,73 @@ fn the_late_rig_s_start_is_the_standing_start_call_for_call_and_an_untimed_owner
         "registration.map()",
         "registration.verify()",
         "disk.enable_reservations(&registration)",
-        "rig.arena.acquire(PoolKind::ReadResponse)",
-        "disk.canary(&registration,canary,Duration::from_secs(5))",
         "Capped::new(disk,rig.bytes)",
-        "self.halted(disk);",
+        "halted(rig,disk);",
     ] {
         assert_eq!(spelled.matches(call).count(), 1, "{call}: {spelled}");
     }
-    let own = "{let(config,pair)=(self.config(),self.spdk.pair);letrig=&mutself.spdk;";
+    let own = "{let(config,pair)=(self.config(rig.depth),rig.pair);";
     assert_eq!(
         late,
         format!("{own}{}", &spelled[1..]),
-        "the late rig's start differs from the standing one in its configuration and its stop alone"
+        "the late start differs from the standing one under the gate medium in its configuration and its \
+         stop alone"
     );
     let driven = include_str!("late/rig.rs");
     assert_eq!(
         driven
-            .matches("self.started(ArenaRegistration::register, attach)")
+            .matches("self.started(rig, ArenaRegistration::register, attach)")
             .count(),
         1,
-        "the rig's driver takes the standing registration and bind"
+        "the late start takes the standing registration and bind"
     );
     let cell = include_str!("../cell/device.rs");
-    for standing in [
-        "self.start_by((pair, Medium::Canary), ArenaRegistration::register, attach)",
-        "        self.start(self.pair)\n",
-    ] {
-        assert_eq!(
-            cell.matches(standing).count(),
-            1,
-            "the cell's rig starts the gated tenure's driver with the canary's medium: {standing}"
-        );
-    }
+    let gated = "self.start_by((self.pair,Medium::Gate),ArenaRegistration::register,attach,)";
+    assert_eq!(
+        tokens(cell).concat().matches(gated).count(),
+        1,
+        "the cell's rig starts the gated tenure's driver under the gate medium, with that registration \
+         and bind"
+    );
     // The token comparison reads each string as an empty one, so the two bodies' words are held equal apart:
-    // the steps' names and the refusals' codes, in their order.
+    // the steps' names and the refusals' codes, in their order, without the canary's.
     let words = |source: &str, named: &str| {
         let text = &source[source.find(named).unwrap()..];
         let text = &text[..text.find("\n    }\n").unwrap()];
         let quoted = text.split('"').skip(1).step_by(2);
-        quoted.map(str::to_owned).collect::<Vec<_>>()
+        quoted
+            .filter(|word| *word != "canary")
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
     };
     assert_eq!(
-        words(driven, "\n    pub(crate) fn started("),
+        words(driven, "\n    pub(crate) fn started<'a, 'l>("),
         words(cell, "\n    pub(super) fn start_by("),
-        "the late rig's start names each step and each refusal as the standing one does"
+        "the late start names each step and each refusal as the standing one does"
     );
-    let command = crate::oracle::guard_tests::tokens(include_str!("commands.rs")).concat();
+    let command = tokens(include_str!("commands.rs")).concat();
     // The start and the owner both read what they are given through the launch's reader, ahead of any other
-    // statement, so a refused timeout and `late` with none exit 2 ahead of the launch and of every custody step.
-    let entry =
-        "letcrash=matchGiven::launching(var){Ok(crash)=>crash,Err(why)=>returnusage(&why),};";
+    // statement but the one read of the instant's variable, so a refused timeout and `late` with none exit 2
+    // ahead of the launch and of every custody step.
+    let entry = "letcrash=matchGiven::launching(&instant::crash_words(var)){\
+                 Ok(crash)=>crash,Err(why)=>returnusage(&instant::beside(&why)),};";
     assert_eq!(command.matches(entry).count(), 2, "{entry}");
+    // A start with no timeout runs the standing call under the device rig's adapter; one with a timeout runs
+    // the same road, `hold::tenured` over the cell's rig, under the late start.
     for wired in [
-        "letSome(timeout)=timeoutelse{\
-         return(super::owner::tenure(&mutrig,&mutdirect,gated),rig);};",
-        "fntenured<'a,'l>(mutrig:Spdk<'a,'l>,mutdirect:Direct,",
-        "letrig=Spdk{",
-        "letmutrig=late::Rig::over(rig,timeout.micros());",
-        "Timeout::Plain(_)=>super::owner::tenure(&mutrig,&mutdirect,gated),",
-        "Timeout::Counted(counts)=>{letmutkept=late::kept(direct,counts);\
-         super::owner::tenure(&mutrig,&mutkept,gated)}",
+        "ifletSome(timeout)=timeout{\
+         (tenured,latched)=under_timeout(&mutrig,direct,timeout,arming,gated);}else{\
+         (tenured,latched)=super::hold::tenured(&mutrig,direct,arming,gated);}",
+        "fnunder_timeout(rig:&mutSpdk<'_,'_>,direct:Direct,timeout:Timeout,arming:Arming,\
+         gated:Gated<'_>,)->(Tenured,bool){",
+        "letmutrig=Spdk{",
+        "letstart=late::Start::over(direct,timeout.micros());",
+        "Timeout::Plain(_)=>hold::tenured(rig,start,arming,gated),",
+        "Timeout::Counted(counts)=>hold::tenured(rig,late::kept(start,counts),arming,gated),",
         "lettimeout=match(crash.instant,crash.timeout_us){\
-         (Some(Instant::Late),Some(micros))=>{\
+         (Some(instants::Instant::Late),Some(micros))=>{\
          Some(Timeout::Counted(Rc::new(Counts::against(micros))))}\
-         (Some(Instant::Late),None)=>returnusage(&Given::untimed()),\
+         (Some(instants::Instant::Late),None)=>returnusage(&Given::untimed()),\
          (_,micros)=>micros.map(Timeout::Plain),};",
         "(Ok(watch),Some(Timeout::Counted(counts)))=>{\
          watch.keeping(Keeping::of(Rc::clone(counts)))}",
@@ -499,18 +533,18 @@ fn the_late_rig_s_start_is_the_standing_start_call_for_call_and_an_untimed_owner
     // The stop of a driver that cannot be handed out needs a device, so its two arms are held by their text,
     // and so is the watchdog of the refused bind, which states the cell's own by value.
     for stopped in [
-        "Ok(capped) => drop(self.spdk.stop_driver(capped)),",
-        "self.spdk.unstopped = true;",
+        "Ok(capped) => drop(rig.stop_driver(capped)),",
+        "rig.unstopped = true;",
         "const TEARDOWN: Duration = Duration::from_secs(30);",
     ] {
         assert_eq!(driven.matches(stopped).count(), 1, "{stopped}");
     }
     let cells = "const TEARDOWN: Duration = Duration::from_secs(30);";
     assert_eq!(cell.matches(cells).count(), 1, "{cells}");
-    // The device rig's adapter runs on a device alone: its reader of the driver's count and its clock are
-    // held by its text, and so is the hand-off of the timeout to the tenure. Its clock is the owner's own
-    // reading of the boot clock, in microseconds.
-    let adapter = "Kept::over(direct, boot_micros(), |disk| disk.timeouts().0, counts)";
+    // The counting adapter over the late start runs on a device alone: its reader of the driver's count and
+    // its clock are held by its text, and so is the hand-off of the timeout to the tenure. Its clock is the
+    // owner's own reading of the boot clock, in microseconds.
+    let adapter = "Kept::over(start, boot_micros(), |disk| disk.timeouts().0, counts)";
     assert_eq!(driven.matches(adapter).count(), 1, "{adapter}");
     let clock = "Rc::new(|| boot_ticks().map(|ticks| ticks / 1_000))";
     assert_eq!(driven.matches(clock).count(), 1, "{clock}");
@@ -518,95 +552,78 @@ fn the_late_rig_s_start_is_the_standing_start_call_for_call_and_an_untimed_owner
 }
 
 #[test]
-fn the_late_rig_answers_through_the_cell_s_rig_and_refuses_an_attach_of_the_cell_s_own_owner() {
-    use super::owner::Direct;
+fn the_late_start_answers_through_the_device_rig_s_adapter_on_the_cell_s_rig() {
+    use super::super::cell::device::Spdk;
     let setup = owner_setup();
     let lock = copied(&setup);
     let arena = shape().arena(TestPlatform::heap(4096));
     let env = crate::native::Environment::detached();
     let own = gate_fixture::own();
-    let mut rig = Rig::over(device(&lock, &env, &arena, own), TIMEOUT_US);
-    assert_eq!(
-        (rig.cap(), rig.scope(), rig.planner().table_depth),
-        (rig.spdk.bytes, ("device", 1), rig.spdk.depth)
-    );
-    let direct = Direct::new(super::owner::limits().unwrap());
+    let timed = || Start::over(Direct::new(super::owner::limits().unwrap()), TIMEOUT_US);
+    let mut rig = device(&lock, &env, &arena, own);
+    let (direct, start) = (Direct::new(super::owner::limits().unwrap()), timed());
     let local = crate::bind::FreshRecords {
         lock: &lock.0,
         ..crate::bind::authority_tests::owner_records(&setup)
     };
-    assert_eq!(Inside::<Rig<'_, '_>>::issued(&direct, &rig, own), own);
-    assert_eq!(Inside::<Rig<'_, '_>>::binds(&direct, &rig, &local), Ok(()));
-    assert_eq!(
-        Inside::<Rig<'_, '_>>::limits(&direct),
-        super::owner::limits().unwrap()
-    );
-    assert!(!Inside::<Rig<'_, '_>>::unproven(&direct, &rig));
-    let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
-    let storage = sizing::storage(&shape(), PATTERN, &sized.layout).unwrap();
-    let authority = crate::storage::ServingAuthority::fixture();
-    let refused = rig.try_attach(&storage, authority).map(drop);
-    assert_eq!(
-        refused.map_err(|refused| refused.code),
-        Err("late-rig".to_owned())
-    );
-    assert!(rig.spdk.registration.is_none() && rig.spdk.started.is_empty());
-    // The adapter reads the rig and not its caller: it issues the rig's pair where the caller names another,
-    // and it refuses a rig that attaches through another owner lock. The counting adapter of the device rig
-    // gives the same answers through it.
-    let foreign = gate_fixture::foreign();
-    let other = Rig::over(device(&lock, &env, &arena, foreign), TIMEOUT_US);
-    let elsewhere = crate::bind::authority_tests::owner_records(&setup);
-    let kept = super::late::kept(
-        Direct::new(super::owner::limits().unwrap()),
-        Rc::new(Counts::against(TIMEOUT_US)),
-    );
+    // The late start answers each call but the driver's start as the device rig's adapter answers it.
     assert_eq!(
         (
-            Inside::<Rig<'_, '_>>::issued(&direct, &other, own),
-            Inside::<Rig<'_, '_>>::issued(&kept, &other, own),
+            Inside::<Spdk<'_, '_>>::issued(&start, &rig, own),
+            Inside::<Spdk<'_, '_>>::issued(&direct, &rig, own),
+        ),
+        (own, own)
+    );
+    assert_eq!(Inside::<Spdk<'_, '_>>::binds(&start, &rig, &local), Ok(()));
+    assert_eq!(
+        Inside::<Spdk<'_, '_>>::limits(&start),
+        super::owner::limits().unwrap()
+    );
+    assert!(!Inside::<Spdk<'_, '_>>::unproven(&start, &rig));
+    // The adapter reads the rig and not its caller: it issues the rig's pair where the caller names another,
+    // and it refuses a rig that attaches through another owner lock. The counting adapter over the late start
+    // gives the same answers through it.
+    let foreign = gate_fixture::foreign();
+    let other = device(&lock, &env, &arena, foreign);
+    let elsewhere = crate::bind::authority_tests::owner_records(&setup);
+    let kept = super::late::kept(timed(), Rc::new(Counts::against(TIMEOUT_US)));
+    assert_eq!(
+        (
+            Inside::<Spdk<'_, '_>>::issued(&start, &other, own),
+            Inside::<Spdk<'_, '_>>::issued(&kept, &other, own),
         ),
         (foreign, foreign),
         "the rig's pair, not the caller's"
     );
-    assert!(Inside::<Rig<'_, '_>>::binds(&direct, &other, &elsewhere).is_err());
-    assert!(Inside::<Rig<'_, '_>>::binds(&kept, &other, &elsewhere).is_err());
-    assert_eq!(Inside::<Rig<'_, '_>>::binds(&kept, &rig, &local), Ok(()));
+    assert!(Inside::<Spdk<'_, '_>>::binds(&start, &other, &elsewhere).is_err());
+    assert!(Inside::<Spdk<'_, '_>>::binds(&kept, &other, &elsewhere).is_err());
+    assert_eq!(Inside::<Spdk<'_, '_>>::binds(&kept, &rig, &local), Ok(()));
     assert_eq!(
-        Inside::<Rig<'_, '_>>::limits(&kept),
+        Inside::<Spdk<'_, '_>>::limits(&kept),
         super::owner::limits().unwrap()
     );
-    assert!(!Inside::<Rig<'_, '_>>::unproven(&kept, &rig));
-    assert!(std::ptr::eq(rig.arena(), &arena));
-    assert_eq!(
-        crate::storage::warm_cycle::Rig::read_failure(&rig),
-        crate::storage::warm_cycle::Rig::read_failure(&rig.spdk)
-    );
-    // The forwards that act on a device are held by their text: each call of the rig's two traits but the
-    // driver's start and the attach hands the cell's rig the same call.
+    assert!(!Inside::<Spdk<'_, '_>>::unproven(&kept, &rig));
+    // The forwards that act on a device are held by their text: each call of the adapter's trait but the
+    // driver's start hands the device rig's adapter the same call, and the counting adapter hands its inner
+    // adapter each call, the driver's start among them.
     let source = include_str!("late/rig.rs");
-    for forward in [
-        "self.spdk.step(volume, out);",
-        "self.spdk.read_failure()",
-        "self.spdk.fault(volume, captured);",
-        "self.spdk.close(volume);",
-        "self.spdk.arena()",
-        "self.spdk.serial()",
-        "self.spdk.cap()",
-        "self.spdk.scope()",
-        "self.spdk.planner()",
-        "self.spdk.authority()",
-        "self.spdk.records()",
-        "self.spdk.device_dir()",
-        "self.spdk.service();",
-        "self.spdk.stop_driver(disk)",
-        "self.spdk.contain(held);",
+    for (forward, count) in [
+        ("Inside::<Spdk<'a, 'l>>::limits(&self.inner)", 1),
+        ("self.inner.limits()", 1),
+        ("self.inner.issued(rig, caller)", 2),
+        ("self.inner.binds(rig, local)", 2),
+        ("self.inner.unproven(rig)", 2),
+        ("self.inner.wrap(capped, pair)", 2),
+        ("self.inner.unwrap(disk)", 1),
+        ("self.inner.unwrap(capped)", 1),
+        ("self.inner.gated(rig)", 1),
+        ("self.started(rig, ArenaRegistration::register, attach)", 1),
     ] {
-        assert_eq!(source.matches(forward).count(), 1, "{forward}");
+        assert_eq!(source.matches(forward).count(), count, "{forward}");
     }
-    rig.spdk.unstopped = true;
-    assert!(Inside::<Rig<'_, '_>>::unproven(&direct, &rig));
-    assert!(Inside::<Rig<'_, '_>>::unproven(&kept, &rig));
+    rig.unstopped = true;
+    assert!(Inside::<Spdk<'_, '_>>::unproven(&start, &rig));
+    assert!(Inside::<Spdk<'_, '_>>::unproven(&kept, &rig));
 }
 
 /// A driver that accepts or refuses each submit as the case says, posts an accepted command's completion at
@@ -1140,6 +1157,48 @@ fn the_wrapper_hands_the_sink_each_completion_in_order_and_counts_what_it_handed
 }
 
 #[test]
+fn the_counting_wrapper_forwards_its_simulated_device_s_loss_its_word_and_its_drained_answer() {
+    use crate::storage::device::sim::{Mode, SCRIPT, SimConfig, SimDisk, StatusForm, sim};
+    const BLOCK: u32 = 4096;
+    let wrapped = || {
+        let (disk, control) = sim(SimConfig {
+            seed: 7,
+            capacity: 64 * u64::from(BLOCK),
+            queue_depth: 4,
+            max_transfer: BLOCK,
+            form: StatusForm::Kernel,
+            mode: Mode::Direct,
+            script: SCRIPT,
+        });
+        let clock: Micros = Rc::new(|| Some(1_000));
+        let counts = Rc::new(Counts::against(TIMEOUT_US));
+        // SAFETY: The reader reads nothing of the driver it is handed.
+        let timed = unsafe { Timed::over(disk, clock, |_| 0, counts) };
+        (timed, control)
+    };
+    reports::<Timed<SimDisk>>(|| {
+        let (timed, control) = wrapped();
+        Subject::simulated(timed, control)
+    });
+    // The wrapper hands on its driver's statement of the latest pick: none ahead of a pick, and the
+    // driver's own behind a pick that found no completion ready.
+    let (mut timed, _control) = wrapped();
+    assert!(!timed.drained(), "no pick ran");
+    let mut picked = Vec::with_capacity(1);
+    timed.pick_completions(&mut CompletionSink::new(&mut picked, 1));
+    assert!(
+        picked.is_empty() && timed.drained(),
+        "a pick over an idle device proves it drained"
+    );
+}
+
+/// The scripted driver keeps the trait's defaults: `lost` answers false and `loss_word` answers `None`.
+#[test]
+fn the_scripted_driver_keeps_the_default_loss_answers() {
+    unlatched::<Scripted>(&Scripted(Rc::default()));
+}
+
+#[test]
 fn on_the_simulated_rig_a_write_and_a_read_later_than_the_timeout_raise_their_counts_by_one_each() {
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
@@ -1329,7 +1388,7 @@ fn late_is_an_instant_that_holds_nothing_and_sizes_one_round_of_reuse_behind_the
     assert!(round > 0, "premise: the pattern leaves a filled key");
     assert_eq!(given.refills(acts), Some(round));
     let digest = super::super::cell::tools::sha256_of(WORKLOAD);
-    let carried = |given: &Given| super::commands::carried(&cycle.exercise, &digest, given);
+    let carried = |given: &Given| super::commands::carried(&cycle.exercise, &digest, given, None);
     let (plain, sized) = (
         carried(&Given::default()).unwrap(),
         carried(&given).unwrap(),
@@ -1344,7 +1403,7 @@ fn late_is_an_instant_that_holds_nothing_and_sizes_one_round_of_reuse_behind_the
             keys,
             ..cycle.exercise.clone()
         };
-        let carried = |given: &Given| super::commands::carried(&exercise, &digest, given);
+        let carried = |given: &Given| super::commands::carried(&exercise, &digest, given, None);
         let fits = carried(&Given::default()).is_ok();
         fits.then(|| carried(&given).err()).flatten()
     });
@@ -1356,13 +1415,22 @@ fn late_is_an_instant_that_holds_nothing_and_sizes_one_round_of_reuse_behind_the
     let source = include_str!("commands.rs");
     let start = &source[source.find("\npub(crate) fn start_under<").unwrap()..];
     let start = &start[..start.find("\n}\n").unwrap()];
-    let sized_first = "if let Err(why) = carried(exercise, workload_sha256, &crash) {\n                \
+    let sized_first = "if let Err(why) = ahead_of_launch(exercise, workload_sha256, &crash) {\n                \
                        return usage(&why);\n            }\n            \
                        let exit = launch(";
     assert_eq!(
         start.matches(sized_first).count(),
         1,
         "a sum the sizing refuses exits 2 ahead of the launch"
+    );
+    let ahead = &source[source.find("\npub(super) fn ahead_of_launch(").unwrap()..];
+    let ahead = &ahead[..ahead.find("\n}\n").unwrap()];
+    assert_eq!(
+        ahead
+            .matches("carried(exercise, workload_sha256, crash, None)?;")
+            .count(),
+        1,
+        "the start's refusal ahead of its launch is the sizing's"
     );
     cycle.started(1, &given);
     let armed = Armed::read(cycle.dir(), cycle.base(), 1).unwrap().unwrap();
@@ -1650,11 +1718,33 @@ fn scripted(
 
 const MS: Duration = Duration::from_millis(1);
 
+/// The open record of start `ordinal` as its owner's command writes it behind an accepted open, under `session`:
+/// `settle` takes an owner's record under the session of that open alone.
+fn opened(cycle: &Cycle, ordinal: u64, session: u64) {
+    use super::super::cell::exercise::open_record;
+    use super::super::cell::owner::OpenRecord;
+    let opened = OpenRecord {
+        open: Opened::Cold,
+        reason_code: "Open".to_owned(),
+        reason: None,
+        stop: None,
+        generation: Some(session >> 32),
+        session: Some(session),
+        owner_file: false,
+        fallback: false,
+        unproven: false,
+        cut: None,
+    };
+    let open = open_record(cycle.base(), ordinal, &opened);
+    state::publish(cycle.dir(), &record_name("open", ordinal), open.as_bytes()).unwrap();
+}
+
 #[test]
 fn settle_settled_waits_for_the_delay_s_end_and_for_a_record_with_no_command_outstanding() {
     let cycle = Cycle::new();
     let (dir, base) = (cycle.dir(), cycle.base());
     cycle.started(1, &late(TIMEOUT_US));
+    opened(&cycle, 1, SESSION);
     let end_us = STATED_US + 2_000_000;
     delayed(dir, &Delayed::name(base), (STATED_US, end_us), 300);
     let owner = Answering::of(dir, &[3, 1, 0]);
@@ -1668,11 +1758,14 @@ fn settle_settled_waits_for_the_delay_s_end_and_for_a_record_with_no_command_out
         [
             (10 * MS, 0),
             (Duration::from_micros(1), 0),
+            (10 * MS, 1),
             (100 * MS, 1),
-            (100 * MS, 2)
+            (10 * MS, 2),
+            (100 * MS, 2),
+            (10 * MS, 3)
         ],
         "no ask ahead of the delay's end, one microsecond short of it included, and then an ask at most \
-         every 100 ms while a command is outstanding"
+         every 100 ms while a command is outstanding, each with one pause of 10 ms for its answer"
     );
     assert_eq!(
         waited.walls, 3,
@@ -1694,6 +1787,7 @@ fn settle_settled_waits_on_each_count_of_the_record_that_stands_outstanding_alon
         let cycle = Cycle::new();
         let (dir, base) = (cycle.dir(), cycle.base());
         cycle.started(1, &late(TIMEOUT_US));
+        opened(&cycle, 1, SESSION);
         let end_us = STATED_US + 2_000_000;
         delayed(dir, &Delayed::name(base), (STATED_US, end_us), 300);
         let owner = Answering::of(dir, &[2, 0]);
@@ -1704,7 +1798,7 @@ fn settle_settled_waits_on_each_count_of_the_record_that_stands_outstanding_alon
         let record = Record::read(dir, base, 1).unwrap().unwrap();
         assert_eq!(
             (waited.exit, waited.pauses, record.ask),
-            (0, vec![(100 * MS, 1)], Some(2)),
+            (0, vec![(10 * MS, 1), (100 * MS, 1), (10 * MS, 2)], Some(2)),
             "a record with count {alone} outstanding alone is asked for again"
         );
     }
@@ -1758,7 +1852,11 @@ fn settle_settled_exits_1_at_its_limit_and_2_where_the_cycle_or_the_delay_s_reco
         (2, String::new(), 0, None),
         "a start that was armed with another instant than late, in the form killed"
     );
+    // A start keeps the armed record it lodged, so the case takes the record of `streaming` away ahead of the
+    // one of `late`.
+    std::fs::remove_file(dir.join(record_name("armed", 1))).unwrap();
     cycle.started(1, &late(TIMEOUT_US));
+    opened(&cycle, 1, SESSION);
     std::fs::remove_file(dir.join(&name)).unwrap();
     assert_eq!(
         settle(&idle, &[end_us], 1_000),
@@ -1799,6 +1897,7 @@ fn settle_killed_takes_the_record_of_one_ask_and_waits_for_no_terminal() {
     let cycle = Cycle::new();
     let (dir, base) = (cycle.dir(), cycle.base());
     cycle.started(1, &late(TIMEOUT_US));
+    opened(&cycle, 1, SESSION);
     let owner = Answering::of(dir, &[5]);
     let waited = scripted(&owner, &[], 1_000, |waiting, out| {
         settling(base, Form::Killed, waiting, out)
@@ -1815,8 +1914,8 @@ fn settle_killed_takes_the_record_of_one_ask_and_waits_for_no_terminal() {
     );
     assert_eq!(
         (waited.pauses, waited.walls),
-        (vec![], 0),
-        "it reads no delay and waits for no terminal"
+        (vec![(10 * MS, 1)], 0),
+        "it reads no delay and waits for no terminal: its one pause is the wait for its ask's answer"
     );
     let settled: Settled = recorded(dir, "settle", 1, base).unwrap().unwrap();
     assert_eq!((settled.settle, settled.ask), (Form::Killed, 1));
@@ -1959,7 +2058,6 @@ fn interrupted(record: Option<Record>, settled: Option<(Form, u64)>) -> Interrup
         armed: Some(serde_json::from_value(armed).unwrap()),
         record,
         settled,
-        changed: Vec::new(),
     }
 }
 
@@ -1968,6 +2066,57 @@ fn no_rows() -> super::super::cell::ledger::Ledger {
         header: super::super::cell::ledger::Header::new(RUN, CYCLE, super::owner_tests::SEED, 8),
         lines: Vec::new(),
     }
+}
+
+/// The stream of the rule-level cases: ten acts of the pattern, of which the ledger of [`owed_rows`] holds the
+/// first four, and three keys that one round refills.
+const STREAM: Stream = Stream {
+    acts: 10,
+    refilled: 3,
+    written: 4,
+};
+
+/// The ledger of the rule-level cases: four fills under the interrupted session, of the keys from `first` on,
+/// which are the acts that the owner's record of [`asked_record`] counts as acknowledged and owed.
+fn owed_rows(first: u64) -> super::super::cell::ledger::Ledger {
+    let line = |seq: u64| super::super::cell::ledger::Line {
+        seq,
+        op: Op::Fill,
+        key: first + seq,
+        version: 1,
+        session: SESSION,
+    };
+    super::super::cell::ledger::Ledger {
+        lines: (0..4).map(line).collect(),
+        ..no_rows()
+    }
+}
+
+/// `ruled` for a cycle with one interrupted start, as the rule-level cases state one: that start alone, its
+/// accepted open and the judged start's, the stream of [`STREAM`] and no act that the ledger lacks.
+fn ruled_behind(
+    cycle: &Interrupted,
+    reused: Option<&Reused>,
+    ledger: &super::super::cell::ledger::Ledger,
+    missed: &std::collections::BTreeSet<u64>,
+    standing: (Value, Value),
+) -> (Value, Result<Value, String>) {
+    let opens = [(cycle.ordinal, SESSION), (cycle.ordinal + 1, SESSION + 1)];
+    let rows = (ledger, STREAM, None);
+    ruled(
+        (std::slice::from_ref(cycle), &opens),
+        reused,
+        rows,
+        missed,
+        standing,
+    )
+}
+
+/// `record` as a `reuse` writes it where its pass ended at the hit of `key` with other bytes: one key more read.
+fn ended_at(mut record: Reused, key: u64) -> Reused {
+    record.other = vec![key];
+    record.read += 1;
+    record
 }
 
 /// The record of a cycle's last `reuse`, behind start 2: `exact` hits, each with one refill behind it, of which
@@ -1984,11 +2133,11 @@ fn reuse_record(exact: u64, unacked: &[u64]) -> Reused {
 #[test]
 fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_with_no_write_outstanding_are_no_result()
  {
-    let ledger = no_rows();
+    let ledger = owed_rows(0);
     let refilled = reuse_record(3, &[]);
     let cut = |record: Option<Record>, settled: Option<(Form, u64)>| {
         let interrupted = interrupted(record, settled);
-        let why = unreached(&interrupted, Some(&refilled), (10, 3), &ledger);
+        let why = unreached(&interrupted, Some(&refilled), STREAM, &ledger);
         why.unwrap_or_default()
     };
     let record =
@@ -2064,7 +2213,7 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
             let report = json!({"missed_fills": 0, "result": result});
             let missed = std::collections::BTreeSet::new();
             let standing = (result, report);
-            let (_, verdict) = ruled(&interrupted, reused, (&ledger, (10, 3)), &missed, standing);
+            let (_, verdict) = ruled_behind(&interrupted, reused, &ledger, &missed, standing);
             verdict.err().unwrap_or_default()
         };
         let wanted = "last reuse had no refill acknowledged";
@@ -2094,7 +2243,7 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
         ended.acked = Some(0);
         let erred = judged(Some(&ended));
         assert!(erred.contains(wanted), "{erred}");
-        ended.other = vec![9];
+        let ended = ended_at(ended, 9);
         assert_eq!(
             judged(Some(&ended)),
             "",
@@ -2113,15 +2262,15 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
     // A cycle that missed its event and whose last reuse ended at a hit with other bytes: `unreached` names the
     // missed precondition, and `ruled` fails the cycle all the same, since a hit with other bytes stands ahead
     // of every rule that names a cycle no result.
-    let mut changed = reuse_record(2, &[]);
-    (changed.acked, changed.other) = (Some(0), vec![9]);
+    let mut changed = ended_at(reuse_record(2, &[]), 9);
+    changed.acked = Some(0);
     let unmet = [
         (record(0, counted_late(0, 0, false)), settled),
         (record(0, counted_late(1, 1, false)), killed),
     ];
     for (record, form) in unmet {
         let interrupted = interrupted(record, form);
-        let why = unreached(&interrupted, Some(&changed), (10, 3), &ledger);
+        let why = unreached(&interrupted, Some(&changed), STREAM, &ledger);
         assert!(
             why.as_deref().is_some_and(|why| why.contains("counts 0 ")),
             "a missed precondition and a hit with other bytes: {why:?}"
@@ -2129,14 +2278,8 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 0, "result": result});
         let missed = std::collections::BTreeSet::new();
-        let read = (&ledger, (10, 3));
-        let (_, verdict) = ruled(
-            &interrupted,
-            Some(&changed),
-            read,
-            &missed,
-            (result, report),
-        );
+        let standing = (result, report);
+        let (_, verdict) = ruled_behind(&interrupted, Some(&changed), &ledger, &missed, standing);
         assert_eq!(
             verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone())),
             Ok((json!(false), json!("check:1"))),
@@ -2151,7 +2294,7 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
             armed: None,
             ..interrupted(record(1, kept), form)
         };
-        let why = unreached(&unarmed, Some(&refilled), (10, 3), &ledger);
+        let why = unreached(&unarmed, Some(&refilled), STREAM, &ledger);
         assert!(
             why.as_deref()
                 .is_some_and(|why| why.contains("left no armed record")),
@@ -2167,7 +2310,7 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
             armed: Some(serde_json::from_value(armed).unwrap()),
             ..interrupted(record(1, kept), form)
         };
-        let why = unreached(&other, Some(&refilled), (10, 3), &ledger);
+        let why = unreached(&other, Some(&refilled), STREAM, &ledger);
         let wanted = format!("was armed with {word}, and its owner kept the counts of late");
         assert!(
             why.as_deref().is_some_and(|why| why.contains(&wanted)),
@@ -2178,8 +2321,8 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
             let result = json!({"ok": true, "reason_code": "opened warm"});
             let report = json!({"missed_fills": 0, "result": result});
             let missed = std::collections::BTreeSet::new();
-            let read = (&ledger, (10, 3));
-            let (_, verdict) = ruled(cycle, Some(&refilled), read, &missed, (result, report));
+            let standing = (result, report);
+            let (_, verdict) = ruled_behind(cycle, Some(&refilled), &ledger, &missed, standing);
             assert!(
                 verdict
                     .as_ref()
@@ -2193,28 +2336,23 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
         settled: None,
         ..interrupted(Some(asked_record(Some(2), 1, None)), None)
     };
-    assert_eq!(unreached(&plain, Some(&refilled), (10, 3), &ledger), None);
+    assert_eq!(unreached(&plain, Some(&refilled), STREAM, &ledger), None);
 }
 
 #[test]
 fn the_check_s_report_states_the_form_and_the_owner_s_counts_with_the_late_writes_apart() {
-    let (ledger, missed) = (no_rows(), std::collections::BTreeSet::new());
+    let (ledger, missed) = (owed_rows(0), std::collections::BTreeSet::new());
     let rule = |interrupted: &Interrupted, reused: Option<&Reused>| {
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 0, "result": result});
-        ruled(
-            interrupted,
-            reused,
-            (&ledger, (10, 3)),
-            &missed,
-            (result, report),
-        )
+        ruled_behind(interrupted, reused, &ledger, &missed, (result, report))
     };
     let refills = |report: &Value| {
         ["reuse_refilled", "reuse_unanswered", "reuse_unacked"].map(|member| report[member].clone())
     };
     let mut partly = reuse_record(3, &[4, 5]);
-    partly.unanswered = vec![6, 7, 8];
+    // Three reads that the owner left unanswered are three keys read beside the three exact hits.
+    (partly.unanswered, partly.read) = (vec![6, 7, 8], 6);
     let kept = Late {
         timeout_us: TIMEOUT_US,
         writes: 5,
@@ -2256,29 +2394,14 @@ fn the_check_s_report_states_the_form_and_the_owner_s_counts_with_the_late_write
     // an owed fill that missed (a fill of the interrupted session inside its owed rows), then a standing
     // verdict that fails.
     let none = reuse_record(0, &[]);
-    let lost = super::super::cell::ledger::Ledger {
-        lines: vec![super::super::cell::ledger::Line {
-            seq: 0,
-            op: Op::Fill,
-            key: 4,
-            version: 1,
-            session: SESSION,
-        }],
-        ..no_rows()
-    };
+    let lost = owed_rows(4);
     let passing = json!({"ok": true, "reason_code": "opened warm"});
     let standing = (
         passing.clone(),
         json!({"missed_fills": 1, "result": passing}),
     );
     let missed_fill = std::collections::BTreeSet::from([4]);
-    let (report, verdict) = ruled(
-        &whole,
-        Some(&none),
-        (&lost, (10, 3)),
-        &missed_fill,
-        standing,
-    );
+    let (report, verdict) = ruled_behind(&whole, Some(&none), &lost, &missed_fill, standing);
     assert_eq!(
         verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone())),
         Ok((json!(false), json!("check:missed-fill"))),
@@ -2288,19 +2411,20 @@ fn the_check_s_report_states_the_form_and_the_owner_s_counts_with_the_late_write
         (&report["no_result"], &report["missed_failing"]),
         (&Value::Null, &json!(1))
     );
-    let failing = json!({"ok": false, "reason_code": "check:2"});
+    // A standing verdict that fails another rule than the two that stand ahead of every record's rule.
+    let failing = json!({"ok": false, "reason_code": "check:3"});
     let standing = (
         failing.clone(),
         json!({"missed_fills": 0, "result": failing}),
     );
-    let (_, verdict) = ruled(&whole, Some(&none), (&ledger, (10, 3)), &missed, standing);
+    let (_, verdict) = ruled_behind(&whole, Some(&none), &ledger, &missed, standing);
     assert_eq!(
         verdict,
         Ok(failing),
         "no refill acknowledged behind a standing verdict that fails is judged as that verdict reads"
     );
-    let mut changed = reuse_record(2, &[]);
-    (changed.acked, changed.other) = (Some(0), vec![9]);
+    let mut changed = ended_at(reuse_record(2, &[]), 9);
+    changed.acked = Some(0);
     let (_, verdict) = rule(&whole, Some(&changed));
     assert_eq!(
         verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone())),
@@ -2396,29 +2520,22 @@ fn the_check_s_report_states_the_form_and_the_owner_s_counts_with_the_late_write
 }
 
 /// What a cycle of the order's case reads beside its records: nothing that fails; a standing verdict that fails
-/// its rule on a hit's bytes; a standing verdict that fails another rule; an owed fill that missed.
+/// its rule on a hit's bytes; a standing verdict that fails rule 2; a standing verdict that fails another rule
+/// than those two; an owed fill that missed.
 #[derive(Debug, Clone, Copy)]
 enum Read {
     Clean,
     Changed,
     Covered,
+    Failed,
     Lost,
 }
 
 #[test]
 fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_failing_judgment_and_that_ahead_of_the_event_s_rules()
  {
-    let empty = no_rows();
-    let lost = super::super::cell::ledger::Ledger {
-        lines: vec![super::super::cell::ledger::Line {
-            seq: 0,
-            op: Op::Fill,
-            key: 4,
-            version: 1,
-            session: SESSION,
-        }],
-        ..no_rows()
-    };
+    let empty = owed_rows(0);
+    let lost = owed_rows(4);
     let none = std::collections::BTreeSet::new();
     let owed = std::collections::BTreeSet::from([4]);
     let passing = json!({"ok": true, "reason_code": "opened warm"});
@@ -2429,11 +2546,12 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
             Read::Clean => (&empty, &none, passing.clone(), 0),
             Read::Changed => (&empty, &none, failing("check:1"), 0),
             Read::Covered => (&empty, &none, failing("check:2"), 0),
+            Read::Failed => (&empty, &none, failing("check:3"), 0),
             Read::Lost => (&lost, &owed, passing.clone(), 1),
         };
         let report = json!({"missed_fills": fills + extra, "result": result});
         let standing = (result, report);
-        let (report, verdict) = ruled(cycle, reused, (ledger, (10, 3)), missed, standing);
+        let (report, verdict) = ruled_behind(cycle, reused, ledger, missed, standing);
         assert_eq!(
             report["no_result"].is_string(),
             verdict.is_err(),
@@ -2446,12 +2564,13 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
     let whole = || Some(asked_record(Some(2), 1, Some(kept)));
     let (settled, killed) = (Some((Form::Settled, 2)), Some((Form::Killed, 2)));
     let refilled = reuse_record(3, &[]);
-    let mut changed = reuse_record(2, &[]);
-    (changed.acked, changed.other) = (Some(0), vec![9]);
+    let mut changed = ended_at(reuse_record(2, &[]), 9);
+    changed.acked = Some(0);
 
     // The rules on the owner's record: no record, no settle that stated the form, a record of another ask, a
     // record with no counts, and two counts of missed fills that differ. Each cuts ahead of a judgment that
-    // reads the record, and behind a hit with other bytes, which the reuse record or the standing verdict names.
+    // reads the record, and behind a hit with other bytes, which the reuse record or the standing verdict
+    // names, and a standing failure of rule 2, which stand first behind every instant.
     let uncounted = Some(asked_record(Some(2), 1, None));
     // The two records that are at odds with the open record or with themselves also count no late terminal, so
     // each of their rows carries an unmet event beside the owed fill that missed, and the record's rule cuts
@@ -2486,13 +2605,18 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
         ),
     ];
     for (cycle, extra, why) in &unrecorded {
-        for read in [Read::Clean, Read::Covered, Read::Lost] {
+        for read in [Read::Clean, Read::Failed, Read::Lost] {
             let cut = judged(cycle, Some(&refilled), read, *extra);
             assert!(
                 cut.as_ref().is_err_and(|cut| cut.contains(why)),
                 "{why}: the record's rule cuts, also ahead of a judgment that fails ({read:?}): {cut:?}"
             );
         }
+        assert_eq!(
+            judged(cycle, Some(&refilled), Read::Covered, *extra),
+            fails("check:2"),
+            "{why}: a standing failure of rule 2 fails the cycle, as behind every instant"
+        );
         assert_eq!(
             judged(cycle, Some(&refilled), Read::Changed, *extra),
             fails("check:1"),
@@ -2559,6 +2683,11 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
             "{why}: a standing verdict that fails is printed as it reads"
         );
         assert_eq!(
+            judged(cycle, *reused, Read::Failed, 0),
+            fails("check:3"),
+            "{why}: a standing verdict that fails another rule is printed as it reads"
+        );
+        assert_eq!(
             judged(cycle, *reused, Read::Changed, 0),
             fails("check:1"),
             "{why}: a hit with other bytes fails the cycle"
@@ -2575,9 +2704,9 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
         "a cycle that no rule names passes as the standing verdict reads"
     );
 
-    // The order is the late completion's. Behind a held instant the rules of the outstanding-writes exercise
-    // stand as they did: a start whose owner left no record is no result, also where its reuse named a hit
-    // with other bytes and where the standing check read one.
+    // The order is the late completion's, and its first point is every instant's: behind a held instant a hit
+    // with other bytes, which the reuse named or the standing check read, fails a cycle whose start left no
+    // record, and with no such hit that cycle is no result.
     let armed = json!({
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
         "instant": "payload-write-outstanding", "rounds": null, "pace_ms": null,
@@ -2587,20 +2716,25 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
         ..interrupted(None, None)
     };
     for (reused, read) in [(&changed, Read::Clean), (&refilled, Read::Changed)] {
-        let cut = judged(&held, Some(reused), read, 0);
-        let why = "was armed with payload-write-outstanding and its owner left no record";
-        assert!(
-            cut.as_ref().is_err_and(|cut| cut.contains(why)),
-            "a cycle behind a held instant that missed it is no result ahead of every judgment: {cut:?}"
+        assert_eq!(
+            judged(&held, Some(reused), read, 0),
+            fails("check:1"),
+            "a hit with other bytes fails a cycle behind a held instant that missed it"
         );
     }
+    let cut = judged(&held, Some(&refilled), Read::Clean, 0);
+    let why = "was armed with payload-write-outstanding and its owner left no record";
+    assert!(
+        cut.as_ref().is_err_and(|cut| cut.contains(why)),
+        "a cycle behind a held instant that missed it is no result: {cut:?}"
+    );
 
     // The report states the owner's counts only beside a record that stands, and a count of the last reuse
     // only where a reuse took it.
     let reported = |cycle: &Interrupted, reused: Option<&Reused>| {
         let result = failing("check:1");
         let report = json!({"missed_fills": 0, "result": result});
-        let (report, verdict) = ruled(cycle, reused, (&empty, (10, 3)), &none, (result, report));
+        let (report, verdict) = ruled_behind(cycle, reused, &empty, &none, (result, report));
         assert_eq!(verdict, Ok(failing("check:1")));
         let members = [
             "settle",
@@ -2640,10 +2774,148 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
 }
 
 #[test]
+fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late_and_are_no_result_behind_streaming()
+ {
+    // One ledger, one reuse record and one count of missed fills: four fills that the owner's record counts
+    // as acknowledged and owed, of which the standing check's read of key 4 missed. The stream of the
+    // streaming start is in the ledger whole, so its kill cut no refill; the late start's record counts no
+    // late terminal. Either way the event's precondition is unmet behind a record that stands.
+    let (ledger, missed) = (owed_rows(4), std::collections::BTreeSet::from([4]));
+    let refilled = reuse_record(3, &[]);
+    let sent = Stream {
+        acts: 4,
+        refilled: 0,
+        written: 4,
+    };
+    let judged = |cycle: &Interrupted| {
+        let passing = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": 1, "result": passing});
+        let opens = [(1, SESSION), (2, SESSION + 1)];
+        let (_, verdict) = ruled(
+            (std::slice::from_ref(cycle), &opens),
+            Some(&refilled),
+            (&ledger, sent, None),
+            &missed,
+            (passing, report),
+        );
+        verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()))
+    };
+    let idle = asked_record(Some(2), 1, Some(counted_late(0, 0, false)));
+    let late = interrupted(Some(idle), Some((Form::Settled, 2)));
+    let event = unreached(&late, Some(&refilled), sent, &ledger);
+    assert!(
+        event.is_some_and(|why| why.contains("counts 0 late writes and reads")),
+        "premise: the late cycle did not reach its event"
+    );
+    assert_eq!(
+        judged(&late),
+        Ok((json!(false), json!("check:missed-fill"))),
+        "behind late an owed fill that missed prints its failing result ahead of the event's rule"
+    );
+    let armed = json!({
+        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+        "instant": "streaming", "rounds": 1, "pace_ms": 0,
+    });
+    let streaming = Interrupted {
+        armed: Some(serde_json::from_value(armed).unwrap()),
+        settled: None,
+        ..interrupted(Some(asked_record(Some(2), 1, None)), None)
+    };
+    let cut = judged(&streaming);
+    assert!(
+        cut.as_ref().is_err_and(|why| why.contains("cut no refill")),
+        "behind streaming an instant that was not reached cuts ahead of the missed fill: {cut:?}"
+    );
+}
+
+#[test]
+fn a_late_reuse_record_counts_its_unanswered_reads_among_the_keys_read_and_no_other_record_names_one()
+ {
+    let cycle = interrupted(
+        Some(asked_record(Some(2), 1, Some(counted_late(1, 1, false)))),
+        Some((Form::Settled, 2)),
+    );
+    // Six keys read: three exact hits and three reads that the owner answered with an error. Two of the three
+    // refills were left with no acknowledgment.
+    let mut late = reuse_record(3, &[4, 5]);
+    (late.unanswered, late.read) = (vec![6, 7, 8], 6);
+    assert_eq!(
+        admitted(&cycle, Some(&late)).map(|admitted| admitted.is_some()),
+        Ok(true),
+        "keys read = exact hits + misses + unanswered reads"
+    );
+    // One more key read beside a hit with other bytes, at which the pass ends.
+    assert!(admitted(&cycle, Some(&ended_at(late.clone(), 9))).is_ok());
+    let mut unnamed = late.clone();
+    unnamed.unanswered = Vec::new();
+    let short = admitted(&cycle, Some(&unnamed)).map(drop);
+    assert!(
+        short
+            .as_ref()
+            .is_err_and(|why| why.contains("counts 6 keys read beside 3 hits")),
+        "the same counts with no unanswered read are refused: {short:?}"
+    );
+    // A record that counts no acknowledged refill is one of a start that was not armed with `late`.
+    let mut unarmed = late.clone();
+    unarmed.acked = None;
+    let mut unacked = reuse_record(3, &[4]);
+    unacked.acked = None;
+    for record in [&unarmed, &unacked] {
+        let refused = admitted(&cycle, Some(record)).map(drop);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|why| why.contains("its start was not armed with late")),
+            "a late member behind a start that was not armed with late is refused: {refused:?}"
+        );
+    }
+    // With its three late members empty a record is held to the sums of every other reuse.
+    let mut plain = reuse_record(3, &[]);
+    plain.acked = None;
+    assert!(admitted(&cycle, Some(&plain)).is_ok());
+    plain.read = 5;
+    assert!(admitted(&cycle, Some(&plain)).is_err());
+}
+
+#[test]
+fn a_mark_of_late_on_an_earlier_start_is_read_for_a_judged_start_with_no_instant_and_no_mark_reads_none()
+ {
+    // No start holds a mark: the judged start keeps what the read of its own armed record gives it.
+    let plain = Cycle::new();
+    plain.started(1, &Given::default());
+    plain.started(2, &Given::default());
+    assert_eq!(late_marked(plain.dir(), plain.base(), 2), Ok(None));
+    // An armed record of `late` at the start below the judged one, which the read of the judged start's own
+    // armed record does not see.
+    let armed = Cycle::new();
+    armed.started(1, &late(TIMEOUT_US));
+    armed.started(2, &Given::default());
+    let marked = late_marked(armed.dir(), armed.base(), 2).unwrap();
+    let wanted = "start 1 was armed with late, and start 2 stands behind no interrupted start";
+    assert_eq!(marked.as_deref(), Some(wanted));
+    // The counts of `late` in that start's owner's record, beside no armed record; the same record with no
+    // counts is no mark.
+    let counted = Cycle::new();
+    counted.started(1, &Given::default());
+    counted.started(2, &Given::default());
+    let name = record_name("instant", 1);
+    let put =
+        |record: &Record| state::publish(counted.dir(), &name, line(record).as_bytes()).unwrap();
+    put(&asked_record(Some(1), 0, Some(counted_late(1, 0, false))));
+    let marked = late_marked(counted.dir(), counted.base(), 2).unwrap();
+    let wanted = "start 1 has an owner's record that keeps the counts of late, and start 2 stands behind no \
+                  interrupted start";
+    assert_eq!(marked.as_deref(), Some(wanted));
+    put(&asked_record(Some(1), 0, None));
+    assert_eq!(late_marked(counted.dir(), counted.base(), 2), Ok(None));
+}
+
+#[test]
 fn settle_exits_2_where_the_state_directory_lacks_the_entries_it_reserves() {
     let cycle = Cycle::new();
     let (dir, base) = (cycle.dir(), cycle.base());
     cycle.started(1, &late(TIMEOUT_US));
+    opened(&cycle, 1, SESSION);
     // One entry short of the scan's budget: the scans of the cycle's records still pass, and the room that
     // `settle` reserves for its record and its ask is not there.
     let scan = super::super::cell::exercise::SCAN_ENTRIES;
@@ -2681,12 +2953,27 @@ fn settle_exits_2_where_the_state_directory_lacks_the_entries_it_reserves() {
     );
 }
 
+/// The owner's record of start `ordinal` in answer to one ask, under the session of that start's open record.
+fn asked_of(dir: &Path, base: &super::super::cell::inputs::Base, ordinal: u64) -> Record {
+    let opened = super::super::cell::exercise::opening(dir, ordinal, base).unwrap();
+    let session = opened.and_then(|(opening, _)| opening.session);
+    let session = session.expect("an open record that names a session");
+    let limit_us = clock_us().unwrap() + 20_000_000;
+    let pause = &mut std::thread::sleep;
+    super::crash::answer(
+        (dir, base, ordinal),
+        session,
+        (&mut clock_us, limit_us),
+        pause,
+    )
+    .unwrap()
+}
+
 /// `quiesced` asks the owner of start 1 until its record names no command outstanding, and returns that record.
 fn quiesced(dir: &Path, base: &super::super::cell::inputs::Base) -> Record {
     let begun = Reading::now();
     loop {
-        let limit_us = clock_us().unwrap() + 20_000_000;
-        let record = super::crash::answer((dir, base, 1), (&mut clock_us, limit_us)).unwrap();
+        let record = asked_of(dir, base, 1);
         if record.outstanding.total() == 0 {
             return record;
         }
@@ -2875,8 +3162,7 @@ fn a_start_under_a_terminal_delayed_by_300_ms_opens_warm_and_answers_a_get() {
     let next = started(2, Some(NEXT_BOOT));
     let (second, (met, got)) = tenure(&cycle, (&mut rig, &mut kept), next, &delay, |_| {
         // The record behind the open states what the start's own commands met: the delay.
-        let limit_us = clock_us().unwrap() + 20_000_000;
-        let met = super::crash::answer((dir, base, 2), (&mut clock_us, limit_us)).unwrap();
+        let met = asked_of(dir, base, 2);
         let (key, version) = largest_filled(exercise, acts);
         let (_, opening) = last_open(exercise, WORKLOAD).unwrap();
         let mut call = commands::remote(exercise, acts, &opening).unwrap();
@@ -2958,7 +3244,12 @@ impl<C: Call> Call for Missing<C> {
 fn check_changed(exercise: &Exercise, (miss, other): (Option<u64>, Option<u64>)) -> (i32, Value) {
     check_through(exercise, |exercise, acts, opening| {
         let call = commands::remote(exercise, acts, opening)?;
-        Ok(super::crash_tests::Changing { call, miss, other })
+        Ok(super::crash_tests::Changing {
+            call,
+            miss,
+            other,
+            sent: None,
+        })
     })
 }
 
@@ -3005,7 +3296,7 @@ fn a_settled_cycle_counts_its_late_terminals_inside_the_tenure_and_its_check_jud
             let sent = fill(exercise, &given);
             let start_us = wall_us();
             delay.raise(true);
-            let reused = reusing(exercise, commands::remote, &mut clock_us);
+            let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             delay.raise(false);
             delayed(dir, &Delayed::name(base), (start_us, wall_us()), 30);
             let settled = waited(|waiting, out| settling(base, Form::Settled, waiting, out));
@@ -3052,7 +3343,7 @@ fn a_settled_cycle_counts_its_late_terminals_inside_the_tenure_and_its_check_jud
     let (key, _) = filled(&cycle.ledger())[0];
     let (second, (reused, quiet, checked, changed, round, (lost, restated))) =
         tenure(&cycle, (&mut rig, &mut kept), next, &delay, |_| {
-            let reused = reusing(exercise, commands::remote, &mut clock_us);
+            let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             let quiet = waited(|waiting, out| quieting(base, waiting, out));
             let checked = check(exercise);
             let changed = check_changed(exercise, (None, Some(key)));
@@ -3065,12 +3356,14 @@ fn a_settled_cycle_counts_its_late_terminals_inside_the_tenure_and_its_check_jud
             let missing = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
                 commands::remote(exercise, acts, opening).map(Missing)
             };
-            let unread = reusing(exercise, missing, &mut clock_us);
+            let unread = reusing(exercise, own_euid(), missing, &mut clock_us);
             let none: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
             let lost = (unread, none, check_through(exercise, missing));
             let states = [(Some(0), vec![]), (Some(0), vec![key]), (Some(1), vec![])];
             let restated = states.map(|(acked, other)| {
                 let mut restated = round.clone();
+                // A pass that ended at a hit with other bytes read that key beside the keys it judged.
+                restated.read += other.len() as u64;
                 (restated.acked, restated.other) = (acked, other);
                 state::publish(dir, &name, line(&restated).as_bytes()).unwrap();
                 check(exercise)
@@ -3203,7 +3496,7 @@ fn a_killed_cycle_takes_its_record_inside_the_delay_and_its_check_reads_behind_t
             let sent = fill(exercise, &given);
             let start_us = wall_us();
             delay.raise(true);
-            let reused = reusing(exercise, commands::remote, &mut clock_us);
+            let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             let asked = waited(|waiting, out| settling(base, Form::Killed, waiting, out));
             kill.store(true, Ordering::Release);
             delay.raise(false);
@@ -3238,7 +3531,7 @@ fn a_killed_cycle_takes_its_record_inside_the_delay_and_its_check_reads_behind_t
     let (key, _) = filled(&cycle.ledger())[0];
     let (second, (reused, quiet, behind, checked, changed)) =
         tenure(&cycle, (&mut rig, &mut kept), next, &delay, |_| {
-            let reused = reusing(exercise, commands::remote, &mut clock_us);
+            let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             let quiet = waited(|waiting, out| quieting(base, waiting, out));
             let behind = wall_us() >= quiet_us;
             let changed = check_changed(exercise, (None, Some(key)));
@@ -3394,7 +3687,7 @@ fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_oth
                         instant: Some(Instant::Streaming),
                         ..Given::default()
                     };
-                    let armed = super::commands::armed(exercise, (Instant::Streaming, &streaming));
+                    let armed = super::commands::armed(exercise, &streaming);
                     assert_eq!(armed, 0, "the armed record of another instant");
                 }
                 let erring = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
@@ -3402,6 +3695,7 @@ fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_oth
                         call: commands::remote(exercise, acts, opening)?,
                         miss: None,
                         other: (twist == Twist::Changed).then_some(keys[1].0),
+                        sent: None,
                     };
                     Ok(Erring {
                         call,
@@ -3412,7 +3706,7 @@ fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_oth
                         foreign: (twist == Twist::Foreign).then_some(keys[0].0),
                     })
                 };
-                let reused = reusing(exercise, erring, &mut clock_us);
+                let reused = reusing(exercise, own_euid(), erring, &mut clock_us);
                 let record = quiesced(dir, base);
                 kill.store(true, Ordering::Release);
                 (keys, (rows, session), reused, record)
@@ -3424,9 +3718,9 @@ fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_oth
         if twist == Twist::Changed {
             assert_eq!(
                 (reused, tally.read, tally.exact, tally.acked, grown),
-                (1, 2, 1, Some(1), 1),
-                "a round behind late that reads a hit with other bytes ends at it with exit 1, behind the \
-                 refill of the key ahead of it: {tally:?}"
+                (0, 2, 1, Some(1), 1),
+                "a round behind late that reads a hit with other bytes ends at it and names it for the check, \
+                 with exit 0 as every reuse ends there, behind the refill of the key ahead of it: {tally:?}"
             );
             assert_eq!(tally.other, vec![keys[1].0], "its record names the key");
             assert!(
@@ -3537,7 +3831,7 @@ fn behind_late_a_medium_damaged_below_an_acknowledged_refill_fails_the_cycle_and
             let sent = fill(exercise, &given);
             let start_us = wall_us();
             delay.raise(true);
-            let reused = reusing(exercise, commands::remote, &mut clock_us);
+            let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             delay.raise(false);
             delayed(dir, &Delayed::name(base), (start_us, wall_us()), 30);
             let settled = waited(|waiting, out| settling(base, Form::Settled, waiting, out));
@@ -3561,7 +3855,7 @@ fn behind_late_a_medium_damaged_below_an_acknowledged_refill_fails_the_cycle_and
             // The exercise's order: the round of `reuse`, `quiet` and `check`. Between the round and the
             // check a sector below the refill of one key takes other bytes, as it does where a write of the
             // dead tenure lands behind this tenure's fill of the extent.
-            let reused = reusing(exercise, commands::remote, &mut clock_us);
+            let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             let round: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
             let quiet = waited(|waiting, out| quieting(base, waiting, out));
             // The control: with the medium as the round's refills left it, the cycle passes.
@@ -3575,7 +3869,7 @@ fn behind_late_a_medium_damaged_below_an_acknowledged_refill_fails_the_cycle_and
                 .unwrap()
                 .expect("the settle record");
             state::publish(dir, &settle, b"no record\n").unwrap();
-            let again = reusing(exercise, commands::remote, &mut clock_us);
+            let again = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             state::publish(dir, &settle, stated.as_bytes()).unwrap();
             let named: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
             let judged = check(exercise);
@@ -3626,8 +3920,8 @@ fn behind_late_a_medium_damaged_below_an_acknowledged_refill_fails_the_cycle_and
     let (again, named) = again;
     assert_eq!(
         (again, &named.other, named.read, named.exact, named.acked),
-        (1, &vec![key], 2, 1, Some(1)),
-        "the round ends at the damaged key as at a hit with other bytes and names it: {named:?}"
+        (0, &vec![key], 2, 1, Some(1)),
+        "the round ends at the damaged key as at a hit with other bytes, with exit 0, and names it: {named:?}"
     );
     assert!(
         named.unanswered.is_empty() && named.unacked.is_empty(),
@@ -3674,7 +3968,7 @@ fn the_same_damage_behind_a_start_that_was_given_no_instant_is_answered_with_the
             assert_eq!(fill(exercise, &given).0, 0);
             let held = Book::open(dir, &exercise.header()).unwrap().unwrap().0;
             let (key, version) = filled(&held)[1];
-            let reused = reusing(exercise, commands::remote, &mut clock_us);
+            let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             let whole = (reused, check(exercise));
             let at = damaged(&book, &payload_of(acts, (key, version)));
             let (_, opening) = last_open(exercise, WORKLOAD).unwrap();
@@ -3687,7 +3981,7 @@ fn the_same_damage_behind_a_start_that_was_given_no_instant_is_answered_with_the
                 class,
             });
             drop(call);
-            let again = reusing(exercise, commands::remote, &mut clock_us);
+            let again = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             let named: Reused = recorded(dir, "reuse", 1, base).unwrap().unwrap();
             let ended = check(exercise);
             kill.store(true, Ordering::Release);
@@ -3766,7 +4060,7 @@ fn behind_late_a_read_that_ends_at_the_wire_s_wait_stays_a_bare_error_that_the_r
             let held = Book::open(dir, &exercise.header()).unwrap().unwrap().0;
             let keys = filled(&held);
             delay.raise(true);
-            let reused = reusing(exercise, commands::remote, &mut clock_us);
+            let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             delay.raise(false);
             let tally: Reused = recorded(dir, "reuse", 1, base).unwrap().unwrap();
             quiesced(dir, base);
@@ -3832,10 +4126,7 @@ fn the_owner_s_record_states_a_window_that_closed_behind_withheld_reports_and_ke
     };
     // The owner's record as one ask reads it, and the first of them, inside the cases' span, whose window
     // reads as `closed`.
-    let asked = || {
-        let limit_us = clock_us().unwrap() + 20_000_000;
-        super::crash::answer((dir, base, 1), (&mut clock_us, limit_us)).unwrap()
-    };
+    let asked = || asked_of(dir, base, 1);
     let window = |record: &Record| record.late.map(|late| late.window_closed);
     let until = |closed: bool| {
         let begun = Reading::now();
@@ -3955,6 +4246,8 @@ fn a_watch_that_keeps_no_counts_never_reads_the_serving_window_and_one_that_keep
             table_commands: 0,
             storage: &storage,
             session: SESSION,
+            ending: false,
+            stopped: &|| false,
             dir,
             publish: &publish,
             refused: &refused,
@@ -4086,7 +4379,7 @@ fn a_late_cycle_s_check_reads_each_round_holds_the_record_to_the_settle_s_digest
             let sent = fill(exercise, &given);
             let start_us = wall_us();
             delay.raise(true);
-            let reused = reusing(exercise, commands::remote, &mut clock_us);
+            let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             delay.raise(false);
             delayed(dir, &Delayed::name(base), (start_us, wall_us()), 30);
             let settled = waited(|waiting, out| settling(base, Form::Settled, waiting, out));
@@ -4151,11 +4444,12 @@ fn cut_short<C: Call>(
     call: C,
     opening: &Opening,
     (other, unread): (Option<u64>, u64),
-) -> Erring<super::crash_tests::Changing<C>> {
+) -> Erring<super::crash_tests::Changing<'static, C>> {
     let call = super::crash_tests::Changing {
         call,
         miss: None,
         other,
+        sent: None,
     };
     Erring {
         call,
@@ -4207,7 +4501,7 @@ fn second_tenure_of_the_marks_case(
     };
     let (second, (digests, earlier, (marks, foreign), scans, shapes)) =
         tenure(cycle, (&mut rig, kept), next, delay, |_| {
-            let reused = reusing(exercise, commands::remote, &mut clock_us);
+            let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             let quiet = waited(|waiting, out| quieting(base, waiting, out));
             assert_eq!((reused, quiet.0), (0, 0), "{}", quiet.1);
             let whole = read(check(exercise));
@@ -4225,9 +4519,9 @@ fn second_tenure_of_the_marks_case(
             let swapped = read(check(exercise));
             put(1, &texts[1]);
             let same = read(check(exercise));
-            // The first round's record restated with a hit with other bytes; the second round is clean.
-            let mut ended = round.clone();
-            ended.other = vec![key];
+            // The first round's record restated with a hit with other bytes, as a pass that ended at it
+            // writes its record; the second round is clean.
+            let ended = ended_at(round.clone(), key);
             put(3, &line(&ended));
             let earlier = read(check(exercise));
             // The first round's record as a text that is no record of the cycle: no result with a clean last
@@ -4310,8 +4604,8 @@ fn second_tenure_of_the_marks_case(
     );
     let (whole, swapped, same) = digests;
     assert_eq!(
-        (ok(&whole), &whole.2["reuse_other_earlier"]),
-        ((0, Some(true)), &json!([])),
+        ok(&whole),
+        (0, Some(true)),
         "a cycle with two clean rounds passes: {whole:?}"
     );
     assert!(
@@ -4325,7 +4619,6 @@ fn second_tenure_of_the_marks_case(
         fails_on_bytes(earlier.0, &judged),
         "a hit with other bytes that the first round recorded fails the cycle: {earlier:?}"
     );
-    assert_eq!(earlier.2["reuse_other_earlier"], json!([key]));
     assert!(
         no_result(&unread, "cell-reuse.1 is of another form"),
         "a first round's record that cannot be read: {unread:?}"
@@ -4414,9 +4707,9 @@ fn second_tenure_of_the_marks_case(
          directory that took the path's place between the two"
     );
     for (shape, why, left) in refused {
+        let named = |text: &str| why.as_deref().is_some_and(|why| why.contains(text));
         assert!(
-            why.as_deref()
-                .is_some_and(|why| why.contains("cell-check.2 is no report")),
+            named("cell-check.2 is no object") || named("cell-check.2 is of another form"),
             "{shape}: {why:?}"
         );
         assert_eq!(
@@ -4426,12 +4719,10 @@ fn second_tenure_of_the_marks_case(
         );
     }
     assert_eq!(reread, Ok(true), "the standing check's own report is read");
-    assert!(
-        another.as_deref().is_some_and(|why| why.contains(
-            "cell-check.2 states another result than the one the standing check printed"
-        )),
-        "{another:?}"
-    );
+    // The standing report is read as the judged start's own, and its `result` is left to the judgment: over
+    // a report that states another result than the standing check printed, the cycle is judged by the printed
+    // one, which the rewritten report states.
+    assert_eq!(another.0, Ok(true), "{another:?}");
 }
 
 /// The exit of a check and its `RESULT` object, null where it printed none.
@@ -4476,8 +4767,8 @@ fn unfinished_scans(
     let bare = through(None);
     let name = record_name("reuse", 2);
     let last = state::read(dir, &name).unwrap().expect("the last round");
-    let mut ended: Reused = serde_json::from_str(last.trim_end()).unwrap();
-    ended.other = vec![key];
+    let ended: Reused = serde_json::from_str(last.trim_end()).unwrap();
+    let ended = ended_at(ended, key);
     state::publish(dir, &name, line(&ended).as_bytes()).unwrap();
     let recorded_hit = through(None);
     state::publish(dir, &name, last.as_bytes()).unwrap();
@@ -4496,8 +4787,8 @@ fn refused_scan(exercise: &Exercise, key: u64) -> (i32, String, bool) {
     let dir = exercise.base.state.as_path();
     let (name, report) = (record_name("reuse", 2), record_name("check", 2));
     let last = state::read(dir, &name).unwrap().expect("the last round");
-    let mut ended: Reused = serde_json::from_str(last.trim_end()).unwrap();
-    ended.other = vec![key];
+    let ended: Reused = serde_json::from_str(last.trim_end()).unwrap();
+    let ended = ended_at(ended, key);
     state::publish(dir, &name, line(&ended).as_bytes()).unwrap();
     std::fs::remove_file(dir.join(&report)).unwrap();
     let mode = |mode| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -4524,7 +4815,7 @@ fn swapped_reuse(exercise: &Exercise) -> (i32, bool, bool) {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         commands::remote(exercise, acts, opening)
     };
-    let exit = reusing(exercise, swapping, &mut clock_us);
+    let exit = reusing(exercise, own_euid(), swapping, &mut clock_us);
     let stray = dir.join(&name).exists();
     std::fs::remove_dir_all(dir).unwrap();
     std::fs::rename(&moved, dir).unwrap();
@@ -4535,29 +4826,39 @@ fn swapped_reuse(exercise: &Exercise) -> (i32, bool, bool) {
 /// behind that refusal and behind `void`.
 type Refused = (&'static str, Option<String>, Option<String>);
 
-/// A standing report of each shape that is no report; whether `judged` reads the standing check's own report
-/// once it is back; and its refusal of that report with another result than the standing check printed.
-fn refused_reports(exercise: &Exercise) -> (Vec<Refused>, Result<bool, String>, Option<String>) {
+/// Whether `judged` judged over a standing report that states another result than the standing check printed,
+/// and the result the rewritten report then states.
+type Rejudged = (Result<bool, String>, Value);
+
+/// A standing report of each shape that is no report of the judged start; whether `judged` reads the standing
+/// check's own report once it is back; and whether it judges over that report with another result than the
+/// standing check printed, with the result the rewritten report then states.
+fn refused_reports(exercise: &Exercise) -> (Vec<Refused>, Result<bool, String>, Rejudged) {
     let (dir, name) = (exercise.base.state.as_path(), record_name("check", 2));
     assert_eq!(check(exercise).0, 0, "a judged cycle leaves its report");
     let standing = state::read(dir, &name).unwrap().expect("the report");
     let report: Value = serde_json::from_str(standing.trim_end()).unwrap();
     let clock = json!({"source": "none"});
     let printed = format!("RESULT {}\nCLOCK {clock}\n", report["result"]);
-    let none = std::collections::BTreeSet::new();
+    let none = Reads::default();
     let shapes = ["[]", "7", "null", "{\"result\":null,\"missed_fills\":0}"];
     let refused = shapes.map(|shape| {
         state::publish(dir, &name, format!("{shape}\n").as_bytes()).unwrap();
-        let refused = judged(exercise, &none, &printed).err();
-        void(&exercise.base, "the case voids the report");
+        let refused = judged(exercise, 2, &none, &printed).err();
+        void(exercise, 2, "the case voids the report");
         (shape, refused, state::read(dir, &name).unwrap())
     });
     state::publish(dir, &name, standing.as_bytes()).unwrap();
-    let reread = judged(exercise, &none, &printed).map(|judged| judged.is_some());
+    let judges = |judged: Option<Result<(Value, String), String>>| {
+        judged.is_some_and(|verdict| verdict.is_ok())
+    };
+    let reread = judged(exercise, 2, &none, &printed).map(judges);
     let mut altered = report.clone();
     altered["result"]["reason_code"] = "another".into();
     state::publish(dir, &name, format!("{altered}\n").as_bytes()).unwrap();
-    let another = judged(exercise, &none, &printed).err();
+    let another = judged(exercise, 2, &none, &printed).map(judges);
+    let rewritten = check_report(dir, 2)["result"].clone();
+    assert_eq!(rewritten, report["result"], "the printed result");
     state::publish(dir, &name, standing.as_bytes()).unwrap();
-    (refused.to_vec(), reread, another)
+    (refused.to_vec(), reread, (another, rewritten))
 }

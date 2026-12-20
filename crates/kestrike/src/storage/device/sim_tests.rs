@@ -9,6 +9,7 @@ use super::super::os::HugepageSize;
 use super::super::placement::NodeMask;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{BUFFER, Unit, device_with};
+use super::loss_pairing;
 use super::sim::{
     Captured, Effect, Event, Fault, Injection, Mode, Origin, QuiesceMode, SCRIPT, ScriptCapacity,
     ScriptKind, ScriptReason, ScriptRefusal, SimConfig, SimControl, SimDisk, Stage, StatusForm,
@@ -987,6 +988,118 @@ fn a_loss_latched_at_an_accepted_submit_reads_lost_and_keeps_the_command() {
     assert!(arena.release().is_ok());
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LossEvent {
+    Healthy,
+    SetGone,
+    ScriptedRefusal,
+    AtAccept,
+    AtPick,
+    AtRead,
+    Reset,
+    Cut,
+    Reattach,
+}
+
+#[test]
+fn a_loss_handle_taken_before_each_loss_event_reads_it_and_reads_none_behind_a_healthy_command() {
+    let mut departures = Vec::new();
+    for event in [
+        LossEvent::Healthy,
+        LossEvent::SetGone,
+        LossEvent::ScriptedRefusal,
+        LossEvent::AtAccept,
+        LossEvent::AtPick,
+        LossEvent::AtRead,
+        LossEvent::Reset,
+        LossEvent::Cut,
+        LossEvent::Reattach,
+    ] {
+        let arena = arena();
+        let (mut disk, control) = modeled(8);
+        let a = arena.acquire(PoolKind::ReadResponse).unwrap();
+        let word = (disk.loss_word()).expect("the simulated device hands out its loss handle");
+        assert!(
+            !(word.is_lost() || disk.lost()),
+            "{event:?}: a running device reads no loss"
+        );
+        let read = |disk: &mut SimDisk| submit(disk, Operation::Read, 1, block(0), &a);
+        match event {
+            LossEvent::Healthy => {
+                read(&mut disk).unwrap();
+                control.tick(1);
+                assert_eq!(pick(&mut disk, 1).0.len(), 1);
+            }
+            LossEvent::SetGone => control.set_gone(),
+            LossEvent::ScriptedRefusal => {
+                let gone = SubmitRefusal {
+                    reason: RefusalReason::DeviceGone,
+                    code: Some(-19),
+                };
+                control.refuse_next(gone);
+                assert_eq!(read(&mut disk), Err(gone));
+            }
+            LossEvent::AtAccept => {
+                control.latch_gone_at_accept();
+                read(&mut disk).unwrap();
+            }
+            LossEvent::AtPick => {
+                read(&mut disk).unwrap();
+                control.latch_gone_at_pick();
+                control.tick(1);
+                assert_eq!(pick(&mut disk, 1).0.len(), 1);
+            }
+            LossEvent::AtRead => {
+                read(&mut disk).unwrap();
+                control.latch_gone_at_read(1);
+                control.tick(1);
+                assert_eq!(pick(&mut disk, 1).0.len(), 1);
+            }
+            LossEvent::Reset => {
+                read(&mut disk).unwrap();
+                control.set_quiesce(QuiesceMode::Reset);
+                assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+            }
+            LossEvent::Cut => {
+                read(&mut disk).unwrap();
+                let _ = control.cut(7);
+            }
+            LossEvent::Reattach => {
+                read(&mut disk).unwrap();
+                let mode = Mode::Modeled {
+                    backing_len: TWO_MIB,
+                };
+                let (next, _) = control.reattach(config(9, mode));
+                if next.loss_word().is_none_or(|word| word.is_lost()) {
+                    departures.push(format!(
+                        "{event:?}: the device the reattach returns hands out a handle of its own, which reads no \
+                         loss"
+                    ));
+                }
+            }
+        }
+        let lost = event != LossEvent::Healthy;
+        let row = match lost {
+            true => "witness: behind the loss event the device and both handles read the loss",
+            false => "control: behind a healthy command the device and both handles read no loss",
+        };
+        // The test samples `word` before `disk.lost()` and the second `disk.loss_word()`, so a loss flag first set by either call leaves `before` false and fails the loss row.
+        let before = word.is_lost();
+        let answered = disk.lost();
+        let later = (disk.loss_word()).expect("the simulated device hands out its loss handle");
+        let found = (answered, before, later.is_lost());
+        if found != (lost, lost, lost) {
+            departures.push(format!(
+                "{event:?}, {row}: (device, handle taken before the event, handle taken after it) = {found:?}"
+            ));
+        }
+        stop(&mut disk, &control);
+        drop(a);
+        assert!(arena.release().is_ok());
+    }
+    assert!(departures.is_empty(), "{departures:#?}");
+}
+
 /// Only reset proves `Stopped`: it drops every outstanding command, and later submits are refused; the hostile `FalseStopped` reports `Stopped` while its commands keep executing and posting. The `AllReturned` case runs on the mode the device starts in, so it shows that the construction mode answers `Pending` while commands keep completing.
 #[test]
 fn quiesce_reports_stopped_only_after_a_reset() {
@@ -1929,6 +2042,46 @@ unsafe impl Disk for LateStore {
         }
         self.disk.quiesce()
     }
+
+    fn lost(&self) -> bool {
+        self.disk.lost()
+    }
+
+    fn loss_word(&self) -> Option<super::LossWord> {
+        self.disk.loss_word()
+    }
+}
+
+fn late_store(
+    disk: SimDisk,
+    control: SimControl,
+    target: CommandToken,
+    late: Late,
+    at_pick: bool,
+) -> LateStore {
+    LateStore {
+        disk,
+        control,
+        at_pick,
+        target,
+        late,
+        memory: None,
+        before: 0,
+        landed: None,
+        completions: 0,
+        reported: false,
+        stored: false,
+    }
+}
+
+#[test]
+fn a_late_store_wrapper_forwards_its_simulated_device_s_loss_and_word() {
+    loss_pairing::reports::<LateStore>(|| {
+        let (disk, control) = sim(config(37, Mode::Direct));
+        let (target, at_pick) = (CommandToken::from_raw(0), false);
+        let disk = late_store(disk, control.clone(), target, Late::AtStop, at_pick);
+        loss_pairing::Subject::simulated(disk, control)
+    });
 }
 
 /// Runs the shared contract over the given device with one late access to
@@ -1945,19 +2098,7 @@ fn late_store_contract(
     let arena = arena();
     control.set_quiesce(QuiesceMode::Reset);
     let count = (disk.geometry().queue_depth as usize).min(4);
-    let mut disk = LateStore {
-        disk,
-        control: control.clone(),
-        at_pick,
-        target,
-        late: late(count),
-        memory: None,
-        before: 0,
-        landed: None,
-        completions: 0,
-        reported: false,
-        stored: false,
-    };
+    let mut disk = late_store(disk, control.clone(), target, late(count), at_pick);
     // SAFETY: the simulated device and the planted store reach the buffers only on this thread inside driver and control calls, so an unwind leaves no access in flight.
     unsafe {
         super::disk_contract::meets_the_disk_contract(&mut disk, &arena, Duration::ZERO, || {
@@ -2602,4 +2743,126 @@ fn a_substitute_refuses_one_device_named_twice_in_place_of_another() {
 fn a_shorter_substitute_is_refused_before_any_device_reads_it() {
     use super::sim::{media, substitute};
     substitute(&media(8192), &media(4096), &[]);
+}
+
+#[test]
+fn drained_reads_true_only_after_a_pick_that_took_every_open_posted_completion() {
+    let arena = arena();
+    let (mut disk, control) = modeled(4);
+    assert!(!disk.drained(), "a device that has not picked reads false");
+    let (done, _) = pick(&mut disk, 2);
+    assert!(done.is_empty());
+    assert!(
+        disk.drained(),
+        "premise: an empty pick of an idle device reads true"
+    );
+    let buffers: Vec<_> = (0..3)
+        .map(|_| arena.acquire(PoolKind::ReadResponse).unwrap())
+        .collect();
+    for (raw, buffer) in buffers.iter().enumerate() {
+        submit(
+            &mut disk,
+            Operation::Read,
+            raw as u64,
+            block(raw as u64),
+            buffer,
+        )
+        .unwrap();
+    }
+    control.tick(3);
+    assert_eq!(
+        control.deliverable(),
+        3,
+        "premise: three completions are open"
+    );
+    let (done, refused) = pick(&mut disk, 2);
+    assert_eq!(
+        (done.len(), refused),
+        (2, 1),
+        "premise: the sink refused one"
+    );
+    assert!(
+        !disk.drained(),
+        "behind a true pick, a sink that refuses an open completion reads false"
+    );
+    let (done, refused) = pick(&mut disk, 2);
+    assert_eq!((done.len(), refused), (1, 0), "premise: the last one fits");
+    assert!(
+        disk.drained(),
+        "a pick that took every open completion reads true"
+    );
+    let (done, _) = pick(&mut disk, 2);
+    assert!(done.is_empty());
+    assert!(disk.drained(), "an empty pick of an idle device reads true");
+    let (done, _) = pick(&mut disk, 0);
+    assert!(done.is_empty());
+    assert!(
+        disk.drained(),
+        "with nothing open, a pick with no room leaves nothing behind"
+    );
+    let held: Vec<_> = (0..2)
+        .map(|_| arena.acquire(PoolKind::ReadResponse).unwrap())
+        .collect();
+    for (raw, buffer) in (3..).zip(&held) {
+        submit(&mut disk, Operation::Read, raw, block(raw), buffer).unwrap();
+    }
+    let closed = control.select(Stage::Post, 0).unwrap();
+    assert_eq!(
+        (closed.token, closed.effect),
+        (token(3), Effect::Posted),
+        "premise: token 3's completion posts behind a closed gate"
+    );
+    control.post(token(4));
+    let (done, refused) = pick(&mut disk, 0);
+    assert_eq!(
+        (done.len(), refused, disk.drained()),
+        (0, 1, false),
+        "premise: a sink that refuses token 4's open completion reads false"
+    );
+    let (done, refused) = pick(&mut disk, 2);
+    assert_eq!(
+        (
+            done.iter()
+                .map(|completion| completion.token)
+                .collect::<Vec<_>>(),
+            refused,
+            control.candidates(Stage::Admit).len(),
+            control.deliverable()
+        ),
+        (vec![token(4)], 0, 1, 0),
+        "premise: the pick delivers the open completion and the closed one stays posted"
+    );
+    assert!(
+        disk.drained(),
+        "behind a pick that read false, a pick that leaves only a closed posted completion behind reads true"
+    );
+    assert_eq!(
+        control.select(Stage::Admit, 0).unwrap().effect,
+        Effect::Admitted,
+        "premise: the completion's gate opens"
+    );
+    let (done, refused) = pick(&mut disk, 0);
+    assert_eq!(
+        (done.len(), refused, disk.drained()),
+        (0, 1, false),
+        "behind its admit a sink that refuses the completion reads false"
+    );
+    let (done, refused) = pick(&mut disk, 2);
+    assert_eq!(
+        (
+            done.iter()
+                .map(|completion| completion.token)
+                .collect::<Vec<_>>(),
+            refused
+        ),
+        (vec![token(3)], 0),
+        "the next pick with room delivers the admitted completion"
+    );
+    assert!(
+        disk.drained(),
+        "behind a pick that read false, a pick that took the admitted completion reads true"
+    );
+    assert_eq!(control.outstanding(), 0);
+    drop((buffers, held));
+    assert!(arena.release().is_ok());
 }

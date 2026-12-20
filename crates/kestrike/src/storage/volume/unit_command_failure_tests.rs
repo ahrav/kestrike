@@ -20,7 +20,7 @@ use super::super::recovery::checkpoint::UNIT_LEN;
 use super::super::volume_fixture::{Device, step};
 use super::bootstrap_tests::{arena_maintaining, submitted};
 use super::checkpoint::{UnitDone, UnitRefused};
-use super::journal_tests::{poll, published, storage_with};
+use super::journal_tests::{poll, prefixed_storage_with, published};
 use super::placement_tests::test_layout;
 
 /// Controller rounds a scenario waits for a unit command's result: one disk tick and one volume poll each.
@@ -77,9 +77,9 @@ struct Seen {
 /// Stages a write of unit [`UNIT`], or its read-back with `read`, lets the device accept it, ends it with a failed
 /// status when `fail`, and then stages a write of [`NEXT_UNIT`]. An `Err` names a premise that did not form.
 fn unit_command(read: bool, fail: bool) -> Result<Seen, String> {
-    let storage = storage_with(|volume| volume.metadata_commands = 2);
+    let storage = prefixed_storage_with(|volume| volume.metadata_commands = 2);
     let buffers = arena_maintaining(2, 4096);
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     let (possible, mut stage) = reserved(dev.pair());
     let operation = if read {
@@ -234,9 +234,9 @@ struct Closed {
 /// then closes the volume over a device that proves its stop by a reset. An `Err` names a premise that did not
 /// form.
 fn closed_volume(outstanding: bool) -> Result<Closed, String> {
-    let storage = storage_with(|volume| volume.metadata_commands = 2);
+    let storage = prefixed_storage_with(|volume| volume.metadata_commands = 2);
     let buffers = arena_maintaining(2, 4096);
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     let (possible, mut stage) = reserved(dev.pair());
     let before = submitted(&dev.control, Operation::Write).len();

@@ -1074,6 +1074,9 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
         Check::TlaCheck => Some(
             "the hook runs the TLC runner library's cases on Linux alone, so this host runs none of them",
         ),
+        Check::CellStarts => Some(
+            "the hook runs the cell start scan's cases on Linux alone, so this host runs none of them",
+        ),
         Check::Replay => {
             Some("the chaos receipt replay runs on Linux alone, so this host does not run it")
         }
@@ -1087,7 +1090,7 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
         Check::LinksSelfTest => Some(
             "the links check's cases run on Linux alone, so this host runs none of them; the workspace job runs them with every case of the crate once its workflow is enabled, and no CI job runs them until then",
         ),
-        _ => None,
+        Check::Contract => None,
     }
 }
 
@@ -1882,7 +1885,7 @@ fn procfs(read: libc::c_int, found: libc::statfs) -> io::Result<bool> {
 }
 
 #[cfg(target_os = "linux")]
-fn filesystem(file: &File) -> io::Result<bool> {
+pub(crate) fn filesystem(file: &File) -> io::Result<bool> {
     let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
     // SAFETY: `found` is writable for one `statfs`, and the descriptor is open for the borrow of `file`.
     let read = unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) };
@@ -1945,10 +1948,28 @@ fn mount_id_with(
     }
 }
 
+// `syscall` takes each argument as a `c_long`, and `statx` passes it two pointers that way.
+#[cfg(target_os = "linux")]
+const _: () = assert!(
+    size_of::<libc::c_long>() >= size_of::<*const libc::c_char>(),
+    "this target's c_long is narrower than a pointer, so `syscall` would get a cut address"
+);
+
+// The x32 kernel reads 64-bit argument registers, and an x32 `c_long` holds 32 bits.
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "32"
+))]
+compile_error!(
+    "the tools pass pointers to `syscall` as `c_long` words, which x32 makes narrower than the \
+     kernel's argument registers"
+);
+
 /// `statx` calls the kernel's `statx` for `name` at the descriptor `dir`, which the caller holds
 /// open across the call or gives as `AT_FDCWD`.
 #[cfg(target_os = "linux")]
-fn statx(
+pub(crate) fn statx(
     dir: libc::c_int,
     name: Option<&CStr>,
     flags: libc::c_int,
@@ -2763,6 +2784,13 @@ impl Unusable {
     /// `line` returns `Err(code)` for a recorded signal; otherwise it returns `Ok((line, code))`, where
     /// `exit` prints `line` and returns `code`.
     pub(super) fn line(&self) -> Result<(String, Exit), Exit> {
+        self.line_for("push")
+    }
+
+    /// `line_for` is [`Unusable::line`] with `act` as the verb of each advice that sends the run to
+    /// another place: `push` for the pre-push checks, and the verb [`scratch_refusal`] gets for a
+    /// tool that makes its own scratch directory.
+    fn line_for(&self, act: &str) -> Result<(String, Exit), Exit> {
         match self {
             Self::Exposed {
                 parent,
@@ -2867,17 +2895,15 @@ impl Unusable {
                     }
                 };
                 let advice = match exposure {
-                    Exposure::Planted if at == Path::new("/") => {
-                        "every path passes through /, so push outside this container, or from a \
+                    Exposure::Planted if at == Path::new("/") => format!(
+                        "every path passes through /, so {act} outside this container, or from a \
                          host or a user namespace whose root directory you or the initial \
                          namespace's root owns"
-                            .to_owned()
-                    }
-                    Exposure::Writable if at == Path::new("/") => {
+                    ),
+                    Exposure::Writable if at == Path::new("/") => format!(
                         "every path passes through /, so clear its group and other write bits, \
-                         or push from a host or a user namespace where only its owner can write /"
-                            .to_owned()
-                    }
+                         or {act} from a host or a user namespace where only its owner can write /"
+                    ),
                     Exposure::Planted => format!(
                         "set TMPDIR to a directory outside {entry} that you own and only you can \
                          write"
@@ -2885,50 +2911,47 @@ impl Unusable {
                     Exposure::Procfs | Exposure::Unprobed => {
                         "set TMPDIR to the directory's own path".to_owned()
                     }
-                    Exposure::Mapped => "set TMPDIR to a private directory reached only through \
-                                         mounts that are not ID-mapped, or push outside this \
-                                         container if / is one"
-                        .to_owned(),
-                    Exposure::Unlisted if at == Path::new("/") => {
-                        "push with a view of /proc whose mountinfo lists that mount; inside a \
-                         chroot, make its directory a mount first (mount --bind DIR DIR), or push \
+                    Exposure::Mapped => format!(
+                        "set TMPDIR to a private directory reached only through mounts that are \
+                         not ID-mapped, or {act} outside this container if / is one"
+                    ),
+                    Exposure::Unlisted if at == Path::new("/") => format!(
+                        "{act} with a view of /proc whose mountinfo lists that mount; inside a \
+                         chroot, make its directory a mount first (mount --bind DIR DIR), or {act} \
                          outside it"
-                            .to_owned()
-                    }
+                    ),
                     Exposure::Unlisted => {
-                        "push with a view of /proc whose mountinfo lists that mount".to_owned()
+                        format!("{act} with a view of /proc whose mountinfo lists that mount")
                     }
-                    Exposure::Denied(_) if at == Path::new("/") => {
-                        "every path passes through /, so push from a sandbox that allows statx"
-                            .to_owned()
-                    }
-                    Exposure::Denied(_) => "push from a sandbox that allows statx, or set \
-                                            TMPDIR to a directory on another file system"
-                        .to_owned(),
-                    Exposure::Unmapped { .. } if at == Path::new("/") => {
-                        "every path passes through /, so push with a view of /proc that shows \
+                    Exposure::Denied(_) if at == Path::new("/") => format!(
+                        "every path passes through /, so {act} from a sandbox that allows statx"
+                    ),
+                    Exposure::Denied(_) => format!(
+                        "{act} from a sandbox that allows statx, or set TMPDIR to a directory on \
+                         another file system"
+                    ),
+                    Exposure::Unmapped { .. } if at == Path::new("/") => format!(
+                        "every path passes through /, so {act} with a view of /proc that shows \
                          /proc/self/uid_map, or from a host whose root directory stands on \
                          another file system"
-                            .to_owned()
-                    }
-                    Exposure::Unmapped { .. } => {
-                        "set TMPDIR to a directory on another file system, or push with a view \
+                    ),
+                    Exposure::Unmapped { .. } => format!(
+                        "set TMPDIR to a directory on another file system, or {act} with a view \
                          of /proc that shows /proc/self/uid_map"
-                            .to_owned()
-                    }
+                    ),
                     Exposure::Served { .. } | Exposure::Unplaced { .. } if at == Path::new("/") => {
-                        "every path passes through /, so push outside this container, or from a \
-                         host whose root directory stands on another file system"
-                            .to_owned()
+                        format!(
+                            "every path passes through /, so {act} outside this container, or \
+                             from a host whose root directory stands on another file system"
+                        )
                     }
                     Exposure::Served { .. } => {
                         "set TMPDIR to a directory on another file system".to_owned()
                     }
-                    Exposure::Unplaced { .. } => {
-                        "set TMPDIR to a directory on another file system, or push from the \
+                    Exposure::Unplaced { .. } => format!(
+                        "set TMPDIR to a directory on another file system, or {act} from the \
                          host's initial user namespace"
-                            .to_owned()
-                    }
+                    ),
                     Exposure::Owned(_) => "set TMPDIR to a private directory, one that you own \
                                            and only you can write"
                         .to_owned(),
@@ -2961,7 +2984,7 @@ impl Unusable {
                     "pre-push: the scratch directory {} is refused: the tool can read neither \
                      /proc/self/uid_map nor /proc/sys/kernel/overflowuid, so it cannot tell \
                      whether a directory that reads as owned by 0 is root's; mount procfs at \
-                     /proc, or push from a sandbox that lets the tool read one of the two files",
+                     /proc, or {act} from a sandbox that lets the tool read one of the two files",
                     shown(parent)
                 ),
                 2,
@@ -2970,17 +2993,17 @@ impl Unusable {
                 let cause = match overflow {
                     Some(id) => format!(
                         "kernel.overflowuid is {id}, and an account that a user namespace or a \
-                         mount leaves unmapped reads as that id, as root or you do; push as an \
+                         mount leaves unmapped reads as that id, as root or you do; {act} as an \
                          account whose id differs from it, have the administrator set \
-                         kernel.overflowuid to another value, or push from a host or a user \
+                         kernel.overflowuid to another value, or {act} from a host or a user \
                          namespace that maps your user id and where the two differ"
                     ),
-                    None => "this user namespace's map of user ids is not the initial \
-                             namespace's one line, and /proc/sys/kernel/overflowuid cannot be \
-                             read, so the tool cannot tell which owner root or an unmapped \
-                             account reads as; push with a view of /proc that shows that file, \
-                             or outside this sandbox"
-                        .to_owned(),
+                    None => format!(
+                        "this user namespace's map of user ids is not the initial namespace's \
+                         one line, and /proc/sys/kernel/overflowuid cannot be read, so the tool \
+                         cannot tell which owner root or an unmapped account reads as; {act} with \
+                         a view of /proc that shows that file, or outside this sandbox"
+                    ),
                 };
                 Ok((
                     format!(
@@ -3275,6 +3298,24 @@ pub(super) fn scratch() -> Result<(), Exit> {
         Ok(_) | Err(Unusable::Missing { .. }) => Ok(()),
         Err(unusable) => Err(unusable.exit()),
     }
+}
+
+/// `scratch_refusal` judges the directory [`chosen`] names for `tmpdir` by [`checked`], the rule of
+/// [`scratch`], for a tool that makes a scratch directory of its own there. It returns `None` for a
+/// directory the rule admits, and otherwise the sentence of [`Unusable::line`] behind the name of
+/// the pre-push checks, with `act` as the verb of an advice that sends the run to another place. A
+/// path that names no directory is a refusal: the caller makes its directory in one that stands.
+/// The tool `native-install`, which Linux alone builds, is its one caller.
+#[cfg(target_os = "linux")]
+pub(crate) fn scratch_refusal(tmpdir: Option<OsString>, act: &str) -> Option<String> {
+    let unusable = checked(&chosen(tmpdir)).err()?;
+    Some(match unusable.line_for(act) {
+        Ok((line, _)) => match line.split_once(": ") {
+            Some((_, sentence)) => sentence.to_owned(),
+            None => line,
+        },
+        Err(code) => format!("a signal ended the read of the scratch directory at exit {code}"),
+    })
 }
 
 /// `make_tree` makes the worktree's directory.

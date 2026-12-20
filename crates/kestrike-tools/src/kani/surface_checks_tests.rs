@@ -6,7 +6,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use super::{check_inventory, check_kani_config, check_manifests, check_surface_in};
+use super::{check_config, check_inventory, check_kani_config, check_manifests, check_surface_in};
 use crate::environ::{Environ, give, set};
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{Integer, Value, parse};
@@ -574,6 +574,56 @@ fn an_env_name_that_starts_with_kani_refuses_the_first_in_sorted_order() {
         let result = config(&format!(r#"{{"env": {env}}}"#));
         assert!(matches!(result, Err(Error::Type(_))), "{env}: {result:?}");
     }
+}
+
+#[test]
+fn the_build_shaping_check_and_the_kani_check_rest_on_one_read_of_the_configuration() {
+    let directory = scratch();
+    let name = "cargo-config.json";
+    put(&directory, name, br#"{"env": {"A": "1"}}"#);
+    let evidence = super::super::evidence::Evidence::new(&directory);
+    assert!(check_config(&evidence).is_ok());
+    std::fs::remove_file(directory.join(name)).expect("the file is removed");
+    let shaping = br#"{"alias": {"kani": "x"}, "build": {"rustflags": ["-g"]}}"#;
+    put(&directory, name, shaping);
+    assert!(check_config(&evidence).is_ok(), "the first read stands");
+    assert!(
+        check_kani_config(&evidence).is_ok(),
+        "the first read stands"
+    );
+    let fresh = super::super::evidence::Evidence::new(&directory);
+    assert_eq!(
+        refused(check_config(&fresh)),
+        "the cargo configuration sets build.rustflags"
+    );
+}
+
+#[test]
+fn the_build_shaping_check_reads_the_configuration_through_the_evidence_reader() {
+    let checked = |directory: &Path| {
+        refused(check_config(&super::super::evidence::Evidence::new(
+            directory,
+        )))
+    };
+    let absent = scratch();
+    let none = "the lane left no recorded cargo configuration";
+    assert_eq!(checked(&absent), none);
+    let irregular = scratch();
+    put(&irregular, "cargo-config.json/held", b"");
+    assert_eq!(checked(&irregular), none);
+    let linked = scratch();
+    put(&linked, "held.json", br#"{"build": {"rustflags": ["-g"]}}"#);
+    std::os::unix::fs::symlink("held.json", linked.join("cargo-config.json")).expect("linked");
+    assert_eq!(
+        checked(&linked),
+        "cargo-config.json is a symbolic link in the evidence directory"
+    );
+    let undecoded = scratch();
+    put(&undecoded, "cargo-config.json", b"{\xff}");
+    assert_eq!(
+        checked(&undecoded),
+        "the recorded cargo configuration is unreadable: stream did not contain valid UTF-8"
+    );
 }
 
 #[test]

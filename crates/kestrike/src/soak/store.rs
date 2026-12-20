@@ -43,10 +43,10 @@ use crate::bind::{Mappings, NvmeBinding, OwnerLock, Place};
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::storage::device::{Exclusion, attaches_kind, exclusion};
+use crate::storage::device::{Exclusion, Unattached, exclusion, unattached};
 use crate::storage::store::{
-    Client, FileLog, ITEM_LIMIT, Item, Key, Outcome, Refusal, Store, StoreError, Unavailable,
-    Version, Watermark, WatermarkLog, Write,
+    Client, FileLog, ITEM_LIMIT, Item, Key, Linked, Outcome, Refusal, Store, StoreError,
+    Unavailable, Version, Watermark, WatermarkLog, Write,
 };
 use crate::storage::{OpenReason, Session};
 
@@ -55,6 +55,14 @@ pub const STORE_DIR: &str = "soak-store";
 
 /// The operator step for a store refusal that every later run repeats.
 const RESTORE: &str = "restore the soak store that last attached this volume, or bind a replacement volume into a new state directory";
+
+/// A link-count refusal during reload means the watermark file decoded successfully.
+const UNLINK: &str = "the file decodes, so keep it: remove its other names, which `find -samefile` lists on its mount, and run again";
+
+/// `UNLINK_RECORD` gives the operator step when [`LocalStore::open`] rejects a record file with more than one hard
+/// link.
+const UNLINK_RECORD: &str =
+    "remove its other names, which `find -samefile` lists on its mount, and run again";
 
 /// The step for a shard record this binary's codec refuses. A record of another format version refuses by its length
 /// or version, and restoring the store keeps that format, so the run needs the binary that wrote it or a new state
@@ -96,8 +104,8 @@ impl HeldDir {
     }
 }
 
-/// Records in the held directory `dir`, one file per key named by the key, each a file of the user `owner` with mode
-/// 0600 holding two slots, at offset zero and at [`SECOND`]. A slot the file ends before or inside, or one whose
+/// Records in the held directory `dir`, one file per key named by the key. Each file belongs to the user `owner`, has
+/// mode 0600 and exactly one hard link, and holds two slots, at offset zero and at [`SECOND`]. A slot the file ends before or inside, or one whose
 /// version is zero, whose length passes [`ITEM_LIMIT`] or whose digest fails, holds no item; the record is the item
 /// of the highest version among the slots that hold one, and a file whose slots hold no item fails to load with
 /// `InvalidData`.
@@ -120,8 +128,8 @@ impl LocalStore {
 
     /// The record file at `path`, open for reading and, with `write`, for writing, or `None` when no file is there.
     /// Opening a final symbolic link fails with `ELOOP`, a FIFO opens without blocking, and an opened file other than
-    /// a regular file of the user `owner` with mode 0600 and at most [`SECOND`] plus the longest slot's bytes fails
-    /// with `InvalidData`. Any other open error returns unchanged: with `write`, that includes EISDIR for a directory
+    /// a regular file of the user `owner` with mode 0600, exactly one hard link and a length of at most [`SECOND`] plus
+    /// the longest slot's bytes fails with `InvalidData`. Any other open error returns unchanged: with `write`, that includes EISDIR for a directory
     /// and EACCES for a file without write permission, and without `write` a directory returns `InvalidData`.
     fn open(&self, path: &Path, write: bool) -> io::Result<Option<File>> {
         let file = match OpenOptions::new()
@@ -139,7 +147,15 @@ impl LocalStore {
         if !meta.is_file() || !private || meta.len() > SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64 {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(Some(file))
+        match meta.nlink() {
+            1 => Ok(Some(file)),
+            0 => Err(io::ErrorKind::InvalidData.into()),
+            _ => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let cause = LinkedRecord(name.into_owned());
+                Err(io::Error::new(io::ErrorKind::InvalidData, cause))
+            }
+        }
     }
 
     /// The record at `path`, or `None` when no file is there.
@@ -148,6 +164,36 @@ impl LocalStore {
             .map(|file| current(&file).map(|(_, item)| item))
             .transpose()
     }
+}
+
+/// `LinkedRecord` identifies the `InvalidData` error that [`LocalStore::open`] returns for a record file with more
+/// than one hard link. Its field holds the record file's name.
+#[derive(Debug)]
+struct LinkedRecord(String);
+
+impl LinkedRecord {
+    fn of(error: &io::Error) -> bool {
+        (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
+    }
+}
+
+impl std::fmt::Display for LinkedRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the record file {} has more than one hard link", self.0)
+    }
+}
+
+impl std::error::Error for LinkedRecord {}
+
+/// `standing` returns `true` only when the final directory entry at `path` identifies the open `file`, by device
+/// and inode, and both metadata reads report one hard link.
+fn standing(path: &Path, file: &File) -> bool {
+    let (Ok(named), Ok(held)) = (std::fs::symlink_metadata(path), file.metadata()) else {
+        return false;
+    };
+    named.nlink() == 1
+        && held.nlink() == 1
+        && (named.dev(), named.ino()) == (held.dev(), held.ino())
 }
 
 /// The offset of the slot of `file` that holds the record, and its item. Syncing the file's data before reading its
@@ -231,14 +277,20 @@ impl Store for LocalStore {
         NAMESPACE
     }
 
-    /// A create writes the first slot through the crate's atomic writer. An exact-version write overwrites the slot
-    /// that does not hold the record and syncs the file's data. Unless an earlier writeback of the record's slot
-    /// failed, a crash leaves that slot's previous, torn or new bytes beside the intact record, and the file loads
-    /// the record before or after the write.
+    /// A create writes the first slot through the crate's atomic writer. An exact-version write overwrites the
+    /// alternate slot and syncs the file's data. A slot write changes the bytes under every hard link of the file,
+    /// so an exact-version write checks the open file's link count before writing its slot. A hard-link count
+    /// other than one causes the operation to return `Refusal::Denied` before writing. Unless an earlier writeback of the
+    /// record's slot failed, a crash leaves the alternate slot's previous, torn or new bytes beside the intact
+    /// record, and the file loads the record before or after the write.
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         let path = self.path(key);
-        let Ok(file) = self.open(&path, true) else {
-            return Outcome::NotCommitted(Refusal::Rejected);
+        let file = match self.open(&path, true) {
+            Ok(file) => file,
+            Err(error) if LinkedRecord::of(&error) => {
+                return Outcome::NotCommitted(Refusal::Denied);
+            }
+            Err(_) => return Outcome::NotCommitted(Refusal::Rejected),
         };
         let Ok(held) = file.as_ref().map(current).transpose() else {
             return Outcome::NotCommitted(Refusal::Rejected);
@@ -265,7 +317,15 @@ impl Store for LocalStore {
                     version,
                     value: value.clone(),
                 };
-                file.write_all_at(&slot(target, &item), target)
+                let bytes = slot(target, &item);
+                #[cfg(test)]
+                if let Some(change) = LOADED.take() {
+                    change();
+                }
+                if !standing(&path, &file) {
+                    return Outcome::NotCommitted(Refusal::Denied);
+                }
+                file.write_all_at(&bytes, target)
                     .and_then(|()| file.sync_data())
                     .map(|()| version)
             }
@@ -397,6 +457,11 @@ fn behind(step: Admission) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static LOADED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
 /// The store's watermark log: a [`FileLog`] whose path names `watermark` through the held store directory, beside
 /// a clone of that hold, so the path names that directory for as long as the log is in use.
 pub(super) struct HeldLog {
@@ -462,33 +527,34 @@ pub(super) fn open(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, S
     opened(lock, nvme).map_err(Unopened::text)
 }
 
-fn attachable(nvme: &NvmeBinding) -> Result<(), String> {
-    if !attaches_kind(nvme.kind, nvme.pci) {
-        return Err(format!(
+fn attachable(nvme: &NvmeBinding) -> Result<VolumeId, String> {
+    let broken = unattached(nvme);
+    if broken == Some(Unattached::Kind) {
+        return Err(refusal(Unattached::Kind, nvme));
+    }
+    let volume = VolumeId::new(&nvme.volume).ok_or("soak store: the mappings' volume ID")?;
+    broken.map_or(Ok(volume), |rule| Err(refusal(rule, nvme)))
+}
+
+fn refusal(rule: Unattached, nvme: &NvmeBinding) -> String {
+    match rule {
+        Unattached::Kind => format!(
             "the mappings record kind {}, which the driver does not attach",
             nvme.kind
-        ));
-    }
-    VolumeId::new(&nvme.volume).ok_or("soak store: the mappings' volume ID")?;
-    if crate::storage::device::recorded_identity(nvme).is_err() {
-        return Err(format!(
+        ),
+        Unattached::Identity => format!(
             "the mappings record kind {} with serial {:?}, whose identity row the driver refuses for volume {}",
             nvme.kind, nvme.serial, nvme.volume
-        ));
-    }
-    if crate::storage::device::recorded_namespace(nvme).is_err() {
-        return Err(format!(
+        ),
+        Unattached::Namespace => format!(
             "the mappings record namespace ID {:#x}, which names no single namespace",
             nvme.nsid
-        ));
-    }
-    if !crate::storage::device::recorded_geometry(nvme) {
-        return Err(format!(
+        ),
+        Unattached::Geometry => format!(
             "the mappings record sector size {} and capacity {}, which no attach accepts",
             nvme.sector_size, nvme.capacity
-        ));
+        ),
     }
-    Ok(())
 }
 
 /// `session` returns the session from [`open`].
@@ -519,14 +585,15 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
 }
 
 /// `InvalidData` and `NotFound` from `Client::open` describe the watermark log's own state, so their text ends in
-/// [`RESTORE`]. Every other kind is an I/O error of the reload and keeps the plain text.
+/// an operator step: [`UNLINK`] for a [`Linked`] error and [`RESTORE`] for the rest.
+/// Other reload I/O errors retain their original messages.
 fn unopened(error: io::Error) -> Unopened {
-    match error.kind() {
-        io::ErrorKind::InvalidData | io::ErrorKind::NotFound => {
-            Unopened::Records(format!("soak watermark: {error}; {RESTORE}"))
-        }
-        _ => Unopened::other(format!("soak watermark: {error}")),
-    }
+    let step = match error.kind() {
+        _ if Linked::of(&error) => UNLINK,
+        io::ErrorKind::InvalidData | io::ErrorKind::NotFound => RESTORE,
+        _ => return Unopened::other(format!("soak watermark: {error}")),
+    };
+    Unopened::Records(format!("soak watermark: {error}; {step}"))
 }
 
 /// `Records` identifies a refusal based on the store's own records.
@@ -549,6 +616,7 @@ impl Unopened {
     fn unread(what: &str, error: &io::Error) -> Self {
         let text = format!("{what}: {error}");
         match error.kind() {
+            _ if LinkedRecord::of(error) => Self::Records(format!("{text}; {UNLINK_RECORD}")),
             io::ErrorKind::InvalidData => Self::Records(text),
             _ => Self::Other(text),
         }
@@ -556,14 +624,12 @@ impl Unopened {
 }
 
 fn opened(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, Unopened> {
-    attachable(nvme).map_err(Unopened::other)?;
-    let volume = VolumeId::new(&nvme.volume)
-        .ok_or_else(|| Unopened::other("soak store: the mappings' volume ID"))?;
+    let volume = attachable(nvme).map_err(Unopened::other)?;
     let (dir, owner) = store_dir(lock).map_err(Unopened::other)?;
     open_typed(dir, owner, &volume, reach(nvme))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 fn open_in(dir: HeldDir, owner: u32, volume: &VolumeId, reach: Reach) -> Result<Opened, String> {
     open_typed(dir, owner, volume, reach).map_err(Unopened::text)
 }
@@ -600,7 +666,7 @@ fn open_typed(
         }
     }
     let mut client = Client::open(store, log).map_err(unopened)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     if reach != Reach::Shared {
         client.admit_single_reach_creates();
     }
@@ -729,24 +795,24 @@ pub(crate) fn tenure_authority(lock: &mut OwnerLock) -> crate::storage::ServingA
     tenancy(lock, crate::storage::gate_fixture::own()).authority
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) type Records = crate::host::renewal::Renewal<'static>;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) struct Tenancy {
     pub(crate) authority: crate::storage::ServingAuthority,
     pub(crate) records: Option<Records>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 const TENANCY_WINDOW_US: u64 = 10_000_000;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 const TENANCY_PERIOD_US: u64 = 100_000;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) struct RecordsRefused;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) enum Draw {
     Drawn(Box<Tenancy>),
     Deferred {
@@ -756,7 +822,7 @@ pub(crate) enum Draw {
     },
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 impl Draw {
     pub(crate) fn take(self, lock: &OwnerLock) -> Result<Tenancy, String> {
         let (opened, own) = match self {
@@ -775,9 +841,7 @@ impl Draw {
                 if mapped.nvme.as_ref() != Some(&*nvme) {
                     return Err("soak store: the mappings changed since the draw".to_owned());
                 }
-                attachable(&nvme)?;
-                let volume =
-                    VolumeId::new(&nvme.volume).ok_or("soak store: the mappings' volume ID")?;
+                let volume = attachable(&nvme)?;
                 let (dir, owner) = store_dir(lock)?;
                 (open_in(dir, owner, &volume, reach(&nvme))?, own)
             }
@@ -801,7 +865,7 @@ impl Draw {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -> Draw {
     let nvme = lock
         .mappings()

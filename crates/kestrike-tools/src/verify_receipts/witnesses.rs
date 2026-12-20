@@ -5,14 +5,14 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::evidence::read_open;
+use super::evidence::read_committed;
 use super::fault::Fault;
 use super::lane::{Arch, LaneRoot};
 use super::shared::{READ_LIMIT, spelled};
@@ -48,18 +48,16 @@ fn component<'n>(name: &'n str, what: &str) -> Result<&'n str, Fault> {
     Ok(name)
 }
 
-/// `source_text` follows symbolic links, reads the file once, and converts `\r\n` and `\r` to
-/// `\n`.
+/// `source_text` reads the file through [`read_committed`] within [`READ_LIMIT`] bytes and
+/// converts `\r\n` and `\r` to `\n`.
 ///
 /// # Errors
 ///
-/// `source_text` returns a system fault if opening `path` fails, an unread fault if reading
-/// fails or the file is nonregular or holds more than [`READ_LIMIT`] bytes, and a
-/// `UnicodeDecodeError` fault for bytes outside UTF-8.
+/// `source_text` returns the fault of [`read_committed`], and a `UnicodeDecodeError` fault for
+/// bytes outside UTF-8.
 fn source_text(path: &Path) -> Result<String, Fault> {
     let path = spelled(path);
-    let file = File::open(&path).map_err(|error| Fault::system(&path, &error))?;
-    String::from_utf8(read_open(file, &path, READ_LIMIT)?)
+    String::from_utf8(read_committed(&path, READ_LIMIT)?)
         .map(newlines)
         .map_err(|error| {
             Fault::new(

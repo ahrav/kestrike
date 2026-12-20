@@ -606,6 +606,7 @@ fn rule_6_judges_the_former_by_the_takeover_boundary_and_fails_without_one() {
         &[(Op::Fill, Outcome::Acked)][..],
         &[(Op::Invalidate, Outcome::Acked)],
         &[(Op::Get, Outcome::Hit)],
+        &[(Op::Get, Outcome::Mismatched)],
     ] {
         let record = takeover(named, Some(KEYS), replies);
         let answered = Scene {
@@ -620,6 +621,21 @@ fn rule_6_judges_the_former_by_the_takeover_boundary_and_fails_without_one() {
             late,
             "{replies:?}, from the former's cell"
         );
+    }
+
+    for replies in [
+        &[(Op::Get, Outcome::Error)][..],
+        &[(Op::Get, Outcome::Refused)],
+        &[(Op::Get, Outcome::Miss)],
+    ] {
+        let record = takeover(named, Some(KEYS), replies);
+        let unanswered = Scene {
+            boundary: Some(record.boundary(B).unwrap()),
+            ..ahead
+        };
+        assert_eq!(unanswered.verdict(&misses()), None, "{replies:?}");
+        assert_eq!(case(&unanswered), Ok(()), "{replies:?}");
+        assert_eq!(turned(&unanswered, record), (None, Ok(())), "{replies:?}");
     }
 
     let absent = Scene {
@@ -2930,6 +2946,7 @@ fn a_boundary_refuses_a_reply_no_operation_produces_and_counts_a_formers_hit_or_
     }
     let answered = [
         (Op::Get, Outcome::Hit),
+        (Op::Get, Outcome::Mismatched),
         (Op::Fill, Outcome::Acked),
         (Op::Invalidate, Outcome::Acked),
     ];
@@ -2941,6 +2958,8 @@ fn a_boundary_refuses_a_reply_no_operation_produces_and_counts_a_formers_hit_or_
         (Op::Invalidate, Outcome::Hit),
         (Op::Fill, Outcome::Miss),
         (Op::Invalidate, Outcome::Miss),
+        (Op::Fill, Outcome::Mismatched),
+        (Op::Invalidate, Outcome::Mismatched),
         (Op::Get, Outcome::Acked),
     ];
     let refused: Vec<_> = (read(&unproduced).into_iter())
@@ -2962,6 +2981,14 @@ fn a_boundary_refuses_a_reply_no_operation_produces_and_counts_a_formers_hit_or_
     assert!(
         late((Op::Fill, Outcome::Hit)) && late((Op::Invalidate, Outcome::Hit)),
         "a hit counts as late under whatever operation it is filed"
+    );
+    assert!(
+        late((Op::Fill, Outcome::Mismatched)) && late((Op::Invalidate, Outcome::Mismatched)),
+        "a mismatched read counts as late under whatever operation it is filed"
+    );
+    assert!(
+        late((Op::Get, Outcome::Mismatched)),
+        "the boundary holds outcomes alone: a mismatched reply reads late whenever its read handed off its bytes"
     );
     assert!(late((Op::Get, Outcome::Acked)));
 }
@@ -4198,7 +4225,12 @@ fn a_successor_whose_two_cells_name_two_runs_or_cycles_is_refused_from_either_ce
         session: None,
         ..opening(Opened::Refused, old)
     };
-    for (former, own) in [(&former, &own), (&blank, &blank), (&former, &blank)] {
+    for (former, own) in [
+        (&former, &own),
+        (&blank, &blank),
+        (&former, &blank),
+        (&blank, &own),
+    ] {
         let held = (former.lines.len(), own.lines.len());
         assert_eq!(histories((&before, former), (&after, own)), named);
         assert_eq!(

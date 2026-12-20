@@ -27,9 +27,11 @@
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{CString, OsString};
 use std::fs::{self, File};
+use std::io;
 use std::os::fd::AsRawFd as _;
+use std::os::unix::fs::FileExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -45,7 +47,8 @@ use super::support::{
     Document, Outcome, Part, Tree, document, items_of, object, snapshot, string, text_of,
     with_exit, with_text,
 };
-use crate::scratch_support::executable_on;
+use crate::pre_push_checks::push::fresh;
+use crate::scratch_support::{executable_on, scratch_root};
 
 const NAME: &str = "roots_command_recorded.json";
 
@@ -54,6 +57,9 @@ const LOCALES: [&str; 3] = ["hy_AM.ARMSCII-8", "zh_TW.EUC-TW", "ka_GE.GEORGIAN-P
 
 /// The replay treats a tool still running after 120 seconds as hung.
 const LIMIT: Duration = Duration::from_secs(120);
+
+/// The replay rejects a captured stream larger than `CAPTURED` bytes.
+pub(super) const CAPTURED: u64 = 1 << 20;
 
 fn tool_of(row: &Object) -> &'static str {
     let script = text_of(row, "tool");
@@ -89,17 +95,11 @@ fn environment(row: &Object) -> BTreeMap<OsString, OsString> {
 
 /// `stream` opens what the row's `start` names for the stream `name`: a new file `name` in
 /// `kept`, the writing end of a pipe whose reading end is closed, `/dev/full`, or the null
-/// device for a `closed` stream. The second member is `Some(kept.join(name))` for a new file
-/// and `None` for a pipe or device.
-pub(super) fn stream(row: &Object, kept: &Path, name: &str) -> (File, Option<std::path::PathBuf>) {
+/// device for a `closed` stream. The second member is the [`Capture`] of a new file and `None`
+/// for a pipe or device.
+pub(super) fn stream(row: &Object, kept: &Path, name: &str) -> (File, Option<Capture>) {
     match end(row, name) {
-        "broken" => {
-            let (reader, writer) = std::io::pipe().expect("a pipe is made");
-            drop(reader);
-            let writer = File::from(std::os::fd::OwnedFd::from(writer));
-            unread(&writer);
-            (writer, None)
-        }
+        "broken" => (broken(), None),
         "full" => {
             let full = File::options().write(true).open("/dev/full");
             (full.expect("/dev/full opens"), None)
@@ -109,16 +109,93 @@ pub(super) fn stream(row: &Object, kept: &Path, name: &str) -> (File, Option<std
             (null.expect("the null device opens"), None)
         }
         _ => {
-            let path = kept.join(name);
-            let file = File::create_new(&path).expect("a stream's file is made");
-            (file, Some(path))
+            let (file, capture) = Capture::made(kept, name);
+            (file, Some(capture))
         }
     }
 }
 
-pub(super) fn read(path: Option<&Path>) -> Vec<u8> {
-    path.map_or_else(Vec::new, |path| {
-        fs::read(path).expect("a stream's file reads")
+/// `broken` gives the writing end of a pipe once [`unread`] finds the pipe without a reader, so a
+/// write to it fails with `EPIPE`.
+pub(super) fn broken() -> File {
+    let (reader, writer) = std::io::pipe().expect("a pipe is made");
+    drop(reader);
+    let writer = File::from(std::os::fd::OwnedFd::from(writer));
+    unread(&writer);
+    writer
+}
+
+/// `Capture` holds the file of one output stream open from its creation. [`Capture::read`] reads
+/// through that descriptor and returns the bytes the child wrote to that file.
+pub(super) struct Capture {
+    name: String,
+    file: File,
+}
+
+impl Capture {
+    /// `made` creates the file `name` in `kept` exclusively. It returns the descriptor for the
+    /// child's stream and the capture of the same file.
+    ///
+    /// # Panics
+    ///
+    /// `made` panics if `kept` already holds an entry `name`.
+    pub(super) fn made(kept: &Path, name: &str) -> (File, Self) {
+        let mut options = File::options();
+        options.read(true).write(true).create_new(true);
+        let file = options
+            .open(kept.join(name))
+            .expect("a stream's file is made");
+        let held = file.try_clone().expect("a stream's file stays open");
+        let name = name.to_owned();
+        (file, Self { name, file: held })
+    }
+
+    /// `read` returns the file's bytes from its start.
+    ///
+    /// # Errors
+    ///
+    /// `read` returns an error naming the stream if the open file is not a regular file, holds
+    /// more than `cap` bytes, or the metadata lookup fails. `read` retries interrupted reads and
+    /// returns a stream-named error for other read failures.
+    pub(super) fn read(&self, cap: u64) -> Result<Vec<u8>, String> {
+        let name = &self.name;
+        let status = self.file.metadata();
+        let status = status.map_err(|error| format!("the status of {name}'s capture: {error}"))?;
+        if !status.is_file() {
+            return Err(format!("{name}'s capture is no regular file"));
+        }
+        let mut held = Vec::new();
+        let mut block = [0u8; 8192];
+        loop {
+            let at = u64::try_from(held.len()).expect("a length fits u64");
+            if at > cap {
+                return Err(format!("{name}'s capture holds more than {cap} bytes"));
+            }
+            match self.file.read_at(&mut block, at) {
+                Ok(0) => return Ok(held),
+                Ok(count) => held.extend_from_slice(&block[..count]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(format!("{name}'s capture reads: {error}")),
+            }
+        }
+    }
+
+    /// A failed `metadata()` call counts as longer than `cap`.
+    pub(super) fn longer(&self, cap: u64) -> bool {
+        let status = self.file.metadata();
+        status.map_or(true, |status| status.len() > cap)
+    }
+}
+
+/// A pipe or device stream contributes an empty byte vector to `Outcome`.
+///
+/// # Panics
+///
+/// `read` panics with the error of [`Capture::read`] under the cap [`CAPTURED`].
+pub(super) fn read(capture: Option<&Capture>) -> Vec<u8> {
+    capture.map_or_else(Vec::new, |capture| {
+        let read = capture.read(CAPTURED);
+        read.unwrap_or_else(|fault| panic!("{fault}"))
     })
 }
 
@@ -174,8 +251,8 @@ fn started(tree: &Tree, row: &Object) -> Outcome {
     };
     let code = status.code().and_then(|code| u8::try_from(code).ok());
     Outcome {
-        stdout: read(out.as_deref()),
-        stderr: read(err.as_deref()),
+        stdout: read(out.as_ref()),
+        stderr: read(err.as_ref()),
         exit: code.unwrap_or_else(|| panic!("{}: the tool ended by {status}", text_of(row, "id"))),
     }
 }
@@ -339,8 +416,8 @@ fn ended(tree: &Tree, row: &Object, fault: &Fault, cannot: &str) -> Outcome {
     let id = text_of(row, "id");
     assert!(libc::WIFEXITED(status), "{id}: the child ended by {status}");
     Outcome {
-        stdout: read(out.as_deref()),
-        stderr: read(err.as_deref()),
+        stdout: read(out.as_ref()),
+        stderr: read(err.as_ref()),
         exit: u8::try_from(libc::WEXITSTATUS(status)).expect("an exit status fits a byte"),
     }
 }
@@ -499,4 +576,62 @@ fn an_altered_stream_and_an_altered_exit_make_the_replay_fail() {
     assert!(found.iter().any(|fault| fault.starts_with("stdout: ")));
     let found = differences(&document, &with_exit(armed, 120));
     assert_eq!(found, ["exit: owed 120, gave 2"]);
+}
+
+/// The reader thread lets the test time out if `read` reopens the FIFO and waits for a writer.
+#[test]
+fn a_capture_gives_the_bytes_of_the_file_its_stream_made_where_a_fifo_takes_its_name() {
+    use std::io::Write as _;
+    let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+    let kept = fresh(&parent, "chaos-recorded-");
+    let (mut writer, capture) = stream(&Object::new(), &kept, "stdout");
+    let capture = capture.expect("a stream that stays a file has a capture");
+    writer
+        .write_all(b"held\n")
+        .expect("the stream's file is written");
+    drop(writer);
+    let path = kept.join("stdout");
+    fs::remove_file(&path).expect("the capture's name is removed");
+    let named = CString::new(path.as_os_str().as_encoded_bytes()).expect("a path holds no NUL");
+    // SAFETY: `mkfifo` reads the NUL-terminated `named`, which outlives the call.
+    let made = unsafe { libc::mkfifo(named.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "the FIFO is made");
+    let (sender, gave) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || sender.send(read(Some(&capture))));
+    let gave = gave.recv_timeout(Duration::from_secs(10));
+    // Opening the FIFO read-write unblocks a reader waiting in `open`; dropping `writer` lets
+    // the reader see EOF.
+    let writer = File::options().read(true).write(true).open(&path);
+    drop(writer.expect("the FIFO opens"));
+    let _ = reader.join().expect("the reader ends");
+    fs::remove_dir_all(&kept).expect("the case's directory is removed");
+    assert_eq!(gave, Ok(b"held\n".to_vec()));
+}
+
+#[test]
+fn a_capture_past_its_cap_and_a_capture_of_a_device_are_refused() {
+    use std::io::Write as _;
+    let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
+    let kept = fresh(&parent, "chaos-recorded-");
+    let (mut writer, capture) = Capture::made(&kept, "stderr");
+    let long = vec![b'x'; 3 * 8192 + 1];
+    writer
+        .write_all(&long)
+        .expect("the stream's file is written");
+    let cap = u64::try_from(long.len()).expect("a length fits u64");
+    assert_eq!(capture.read(cap), Ok(long));
+    let over = |cap: u64| Err(format!("stderr's capture holds more than {cap} bytes"));
+    for cap in [cap - 1, 8192, 8191, 0] {
+        assert_eq!(capture.read(cap), over(cap));
+    }
+    let (_, empty) = Capture::made(&kept, "stdout");
+    assert_eq!(empty.read(0), Ok(Vec::new()));
+    let device = Capture {
+        name: "stdout".to_owned(),
+        file: File::open("/dev/null").expect("the null device opens"),
+    };
+    let refused = Err("stdout's capture is no regular file".to_owned());
+    assert_eq!(device.read(CAPTURED), refused);
+    drop((writer, capture, empty));
+    fs::remove_dir_all(&kept).expect("the case's directory is removed");
 }

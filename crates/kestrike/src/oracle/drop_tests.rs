@@ -3,7 +3,10 @@
 //! pair.
 
 use super::action::ActionKind;
-use super::checker::check;
+use super::bounds::SearchBudget;
+use super::checker::{check, check_within};
+use super::content::Geometry;
+use super::coverage::Cover;
 use super::golden::*;
 use super::history::History;
 use super::ids::{ClockSample, CutId, OpId, Tenure};
@@ -11,9 +14,10 @@ use super::obligation::Obligation;
 use super::outcome::{LoadCause, NoInformation, Outcome, VisibilityCause};
 use super::ownership::{O3, Step, judge};
 use super::preservation::preserved;
-use super::script::Script;
+use super::script::{Open, Script};
+use super::tenure::Place;
 use super::tenure_golden::{CUT, Retained, T1, retained};
-use super::verdict::{Inconclusive, Verdict};
+use super::verdict::{Activations, Inconclusive, Verdict};
 
 const OTHER_CUT: CutId = CutId(2);
 const T1_SECOND: Tenure = Tenure { g: 1, a: 2 };
@@ -692,6 +696,7 @@ enum Retry {
     SampledEarlier,
     BehindAnAbstractInvalidation,
     BehindALiveInvalidation,
+    BehindAnInvalidationOfTheFirstTenure,
 }
 
 fn retried(retry: Retry) -> (History, OpId) {
@@ -705,12 +710,15 @@ fn retried(retry: Retry) -> (History, OpId) {
         s.deliver(early, K, A, BODY, Outcome::Complete, payload);
     }
     s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    if retry == Retry::BehindAnInvalidationOfTheFirstTenure {
+        s.invalidate(K, Outcome::Acknowledged);
+    }
     s.activate(RECOVERED, Some(T1), Some(CUT));
     s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
     s.activate(RECOVERED, Some(T1_SECOND), None);
     let payload = bytes(K, A, BODY);
     let hit = match retry {
-        Retry::Before | Retry::BehindAnEarlierHit => {
+        Retry::Before | Retry::BehindAnEarlierHit | Retry::BehindAnInvalidationOfTheFirstTenure => {
             let second = s.begin_publish(K, A, BODY, None);
             s.close_custody(second, timed_out);
             let hit = s.lookup(K, HIT, Some(A));
@@ -836,6 +844,31 @@ fn an_abstract_invalidation_between_the_retrys_fill_and_its_publication_leaves_t
     let (live, _) = retried(Retry::BehindALiveInvalidation);
     let covered = check(&live);
     assert!(matches!(covered, Verdict::Violation(_)), "{covered:?}");
+}
+
+/// An unversioned invalidation covers the labels its key holds when it takes effect. The first publication's
+/// outcome is unknown, so a legal order refuses it and the invalidation acknowledged below the dropping tenure
+/// finds the label absent. The cold tenure's retry then lands uncovered and accounts for the hit.
+#[test]
+fn an_unversioned_invalidation_below_the_dropping_tenure_leaves_the_cold_retry_explaining_the_hit()
+{
+    let (served, _) = retried(Retry::BehindAnInvalidationOfTheFirstTenure);
+    let rows = served.rows();
+    let capture = (rows.iter())
+        .find(|row| row.kind == ActionKind::Captured)
+        .expect("the dropped cut's capture");
+    let invalidation = (rows.iter())
+        .find(|row| row.kind == ActionKind::Invalidate)
+        .expect("the invalidation");
+    let dropped = (rows.iter())
+        .find(|row| row.kind == ActionKind::Dropped)
+        .expect("the drop");
+    assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+    assert_eq!(invalidation.covers, None);
+    assert!(!invalidation.evidence.is_recovery());
+    assert!(capture.responded < invalidation.invoked && invalidation.responded < dropped.responded);
+    let explained = check(&served);
+    assert!(matches!(explained, Verdict::Pass(_)), "{explained:?}");
 }
 
 #[test]
@@ -1352,6 +1385,24 @@ fn a_hit_behind_a_second_drop_on_a_member_of_the_first_dropped_cut_fails_at_the_
     assert!(matches!(cold, Verdict::Pass(_)), "{cold:?}");
 }
 
+fn retention_alone(
+    rows: &[&super::row::Row],
+    log: &super::tenure::ActivationLog,
+) -> Result<Option<Inconclusive>, super::verdict::Violation> {
+    let mut budget = SearchBudget::per_key();
+    let mut search =
+        |_, ops: &[&super::row::Row], constrain: super::candidates::ConstraintsOf<'_>, _| {
+            assert!(
+                ops.len() <= super::bounds::HISTORY_BOUND,
+                "{} operations",
+                ops.len()
+            );
+            budget.start_key();
+            super::search::linearize(ops, &constrain(ops), &mut budget)
+        };
+    super::retention::judge_retention(rows, log, &mut Activations::default(), &mut search)
+}
+
 fn revived_at(served: &History, hit: OpId) -> bool {
     let Verdict::Violation(failed) = check(served) else {
         return false;
@@ -1560,6 +1611,67 @@ fn a_restore_chain_judges_each_capture_behind_the_drop_once() {
     );
 }
 
+fn warm_again(tenures: u64, dropped: Option<LoadCause>) -> History {
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    if dropped.is_none() {
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    }
+    s.cut_recorded(RECOVERED, CUT);
+    for warm in 1..=tenures {
+        let tenure = Tenure { g: 2, a: 2 * warm };
+        s.activate(RECOVERED, Some(tenure), Some(CUT));
+        match dropped {
+            Some(cause) if warm == 1 => s.dropped(RECOVERED, (tenure, CUT), cause),
+            Some(_) => {}
+            None => {
+                s.restore(K, A, CUT);
+            }
+        }
+    }
+    s.finish()
+}
+
+#[test]
+fn a_judgment_qualifies_the_drop_of_each_activation_once() {
+    let tenures = 35;
+    let qualified = |history: &History| {
+        assert!(history.rows().len() <= super::bounds::HISTORY_BOUND);
+        let rows: Vec<_> = history.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let activations = log.activations().len() as u64;
+        super::retention::DROP_QUALIFICATIONS.with(|count| count.set(0));
+        let verdict = check(history);
+        let qualifications = super::retention::DROP_QUALIFICATIONS.with(std::cell::Cell::get);
+        (verdict, qualifications, activations)
+    };
+    for dropped in [None, Some(LoadCause::Clock)] {
+        let history = warm_again(tenures, dropped);
+        let drops = (history.rows().iter())
+            .filter(|row| row.kind == ActionKind::Dropped)
+            .count();
+        assert_eq!(drops, usize::from(dropped.is_some()));
+        let (verdict, qualifications, activations) = qualified(&history);
+        assert!(activations > tenures);
+        assert!(
+            matches!(verdict, Verdict::Pass(_)),
+            "{dropped:?}: {verdict:?}"
+        );
+        assert!(
+            qualifications <= activations,
+            "{dropped:?}: {qualifications} qualifications of {activations} activations"
+        );
+    }
+    let (served, hit) = restored_through(tenures);
+    let (verdict, qualifications, activations) = qualified(&served);
+    assert!(activations > tenures);
+    assert!(revived_at(&served, hit), "{verdict:?}");
+    assert!(
+        qualifications <= activations,
+        "{qualifications} qualifications of {activations} activations"
+    );
+}
+
 fn captured_around_a_restore(later: bool) -> (History, OpId) {
     let mut s = Script::new();
     let pending = s.begin_publish(K, A, BODY, None);
@@ -1604,6 +1716,3530 @@ fn of_two_captures_in_one_tenure_around_a_restore_the_later_one_carries_the_memb
     let (alone, hit_alone) = captured_around_a_restore(false);
     assert!(revived_at(&alone, hit_alone), "{:?}", check(&alone));
     assert!(!revived_at(&served, hit));
+}
+
+/// The first lookup and the retry overlap in real time, so their clock samples alone can order them.
+fn retried_across_a_lookup(outcome: Outcome, lookup: u64, retry: u64) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let early = s.begin_lookup(K, ClockSample::Seconds(lookup));
+    let mut second = s.begin_publish(K, A, BODY, None);
+    second.set_clock(ClockSample::Seconds(retry));
+    let early = s.end_lookup(early, outcome, Some(A));
+    if outcome == HIT {
+        s.deliver(early, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    }
+    s.close_custody(second, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(3));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+/// An expired lookup of the member shows the cold tenure holding the member's label at the lookup. When the
+/// tenure's clock places that lookup before the retry, the label stood before the retry could land, so the retry
+/// cannot account for the subsequent hit on `(K, A)`.
+#[test]
+fn a_use_the_tenures_clock_orders_ahead_of_an_overlapping_retry_leaves_the_hit_unexplained() {
+    let (served, hit) = retried_across_a_lookup(Outcome::Expired, 1, 2);
+    let retry = (served.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Publish)
+        .expect("the cold tenure's publication");
+    let used = (served.rows().iter())
+        .find(|row| row.outcome == Some(Outcome::Expired))
+        .expect("the expired lookup");
+    assert!(used.invoked < retry.invoked && retry.invoked < used.responded);
+    assert_eq!((used.sample(), retry.sample()), (Some(1), Some(2)));
+    assert_eq!((used.tenure, retry.tenure), (None, None));
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let (tied, tied_hit) = retried_across_a_lookup(Outcome::Expired, 2, 2);
+    assert!(revived_at(&tied, tied_hit), "{:?}", check(&tied));
+    let explained = check(&retried_across_a_lookup(HIT, 2, 2).0);
+    assert!(matches!(explained, Verdict::Pass(_)), "{explained:?}");
+}
+
+fn restored_inside_a_retry(ended: bool) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, None);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    let mut retry = s.begin_publish(K, A, BODY, None);
+    retry.set_clock(ClockSample::Seconds(2));
+    s.restore(K, A, OTHER_CUT);
+    if ended {
+        s.ended(K, A, VisibilityCause::GraceEnd);
+    }
+    let miss = s.begin_lookup(K, ClockSample::Seconds(1));
+    s.end_lookup(miss, MISSING, None);
+    s.close_custody(retry, timed_out);
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_restore_that_only_the_tenures_clock_orders_ahead_of_the_retry_rules_the_retry_out() {
+    let (served, hit) = restored_inside_a_retry(true);
+    let rows = served.rows();
+    let retry = (rows.iter())
+        .rfind(|row| row.kind == ActionKind::Publish)
+        .expect("the warm tenure's retry");
+    let restore = (rows.iter())
+        .find(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+        .expect("the restore inside the retry");
+    let ended = (rows.iter())
+        .find(|row| row.kind == ActionKind::VisibilityEnded)
+        .expect("the visibility end");
+    let miss = (rows.iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
+        .expect("the miss");
+    let capture = (rows.iter())
+        .rfind(|row| row.kind == ActionKind::Captured)
+        .expect("the capture behind the drop");
+    assert!(retry.pending_effect() && retry.deadline.is_none());
+    assert!(retry.invoked < restore.responded && restore.responded < ended.responded);
+    assert!(ended.responded < miss.invoked && miss.responded < retry.custody_end);
+    assert!(retry.custody_end < capture.responded);
+    assert_eq!((miss.sample(), retry.sample()), (Some(1), Some(2)));
+    assert_eq!((restore.sample(), ended.sample()), (None, None));
+    assert_eq!(ended.cause, Some(VisibilityCause::GraceEnd));
+    assert_eq!(
+        (restore.tenure, ended.tenure, retry.tenure),
+        (None, None, None)
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.kind == ActionKind::Invalidate || row.kind == ActionKind::Expire)
+    );
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let held = check(&restored_inside_a_retry(false).0);
+    assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
+}
+
+fn retried_ahead_of_two_lookups(later: Outcome, sample: u64) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let second = s.begin_publish(K, A, BODY, Some(3));
+    s.close_custody(second, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let open = s.begin_lookup(K, ClockSample::Seconds(sample));
+    let used = s.end_lookup(open, later, Some(A));
+    if later == HIT {
+        s.deliver(used, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    }
+    (s.finish(), hit)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    Alone,
+    BehindAMiss(u64),
+    AheadOfAMiss(u64),
+    BehindAnEviction,
+    BehindAnInvalidation,
+    InsideAPublication(Place),
+    Overlapping(Option<u64>),
+    InSequence,
+    BesideAnInvalidation(Invalidation),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Invalidation {
+    Refused,
+    TimedOut,
+    TimedOutAheadOfTheRetry,
+    AheadOfTheFirstFill,
+}
+
+fn retried_ahead_of_an_expiry_end(ended: Ended) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let miss = |s: &mut Script, second: u64| {
+        let open = s.begin_lookup(K, ClockSample::Seconds(second));
+        s.end_lookup(open, MISSING, None);
+    };
+    let mut s = Script::new();
+    if ended == Ended::BesideAnInvalidation(Invalidation::AheadOfTheFirstFill) {
+        s.invalidate(K, Outcome::Acknowledged);
+    }
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    if ended == Ended::BesideAnInvalidation(Invalidation::TimedOutAheadOfTheRetry) {
+        let pending = s.begin_invalidate(K);
+        s.close_custody(pending, timed_out);
+    }
+    let second = s.begin_publish(K, A, BODY, Some(3));
+    s.close_custody(second, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    match ended {
+        Ended::BehindAMiss(second) | Ended::Overlapping(Some(second)) => miss(&mut s, second),
+        Ended::BehindAnEviction => s.evict(K, A),
+        Ended::BehindAnInvalidation => {
+            s.invalidate(K, Outcome::Acknowledged);
+        }
+        Ended::BesideAnInvalidation(Invalidation::Refused) => {
+            s.invalidate(K, Outcome::NoInformation(NoInformation::Refused));
+        }
+        Ended::BesideAnInvalidation(Invalidation::TimedOut) => {
+            let pending = s.begin_invalidate(K);
+            s.close_custody(pending, timed_out);
+        }
+        Ended::Alone
+        | Ended::AheadOfAMiss(_)
+        | Ended::InsideAPublication(_)
+        | Ended::Overlapping(None)
+        | Ended::InSequence
+        | Ended::BesideAnInvalidation(_) => {}
+    }
+    let spanning = match ended {
+        Ended::InsideAPublication(target) => {
+            let mut other = s.begin_publish(K, B, BODY, None);
+            other.set_clock(ClockSample::Seconds(3));
+            other.set_target(target);
+            Some(other)
+        }
+        _ => None,
+    };
+    match ended {
+        Ended::Overlapping(_) => {
+            let first = s.begin_ended(K, A, VisibilityCause::Expiry);
+            let second = s.begin_ended(K, A, VisibilityCause::Expiry);
+            s.close(first, None);
+            s.close(second, None);
+        }
+        Ended::InSequence => {
+            s.ended(K, A, VisibilityCause::Expiry);
+            s.ended(K, A, VisibilityCause::Expiry);
+        }
+        _ => s.ended(K, A, VisibilityCause::Expiry),
+    }
+    if let Some(other) = spanning {
+        s.close_custody(other, timed_out);
+    }
+    if let Ended::AheadOfAMiss(second) = ended {
+        miss(&mut s, second);
+    }
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_sample_at_the_deadline_that_may_land_in_the_ends_tenure_excuses_the_expiry_end() {
+    let sampled = |target: Place| {
+        let (served, hit) = retried_ahead_of_an_expiry_end(Ended::InsideAPublication(target));
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish)
+            .nth(1)
+            .expect("the cold tenure's retry");
+        let other = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the publication of the other label");
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        assert_eq!((retry.key(), retry.label), (Some(K), Some(A)));
+        assert_eq!((other.key(), other.label), (Some(K), Some(B)));
+        assert_eq!((retry.deadline, other.sample()), (Some(3), Some(3)));
+        assert!(other.pending_effect() && other.target == Some(target));
+        assert!(other.invoked < ended.responded && ended.responded < other.custody_end);
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        assert_eq!(log.tag(ended), T1_SECOND);
+        let domain = (log.clock_domain(other), log.latest(other));
+        (served, hit, domain)
+    };
+    let (unbound, _, domain) = sampled(Place::AtLeast(Tenure::INITIAL));
+    assert_eq!(domain, (None, T1_SECOND));
+    let legal = check(&unbound);
+    assert!(matches!(legal, Verdict::Pass(_)), "{legal:?}");
+    let (elsewhere, hit, domain) = sampled(Place::In(Tenure::INITIAL));
+    assert_eq!(domain, (Some(Tenure::INITIAL), T1_SECOND));
+    assert!(revived_at(&elsewhere, hit), "{:?}", check(&elsewhere));
+}
+
+fn ended_across_an_unbound_sample(target: Place, later: Option<u64>) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let retry = s.begin_publish(K, A, BODY, Some(3));
+    s.close_custody(retry, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let mut other = s.begin_publish(K, B, BODY, None);
+    other.set_clock(ClockSample::Seconds(3));
+    other.set_target(target);
+    let ended = s.begin_ended(K, A, VisibilityCause::Expiry);
+    s.close_custody(other, timed_out);
+    if let Some(second) = later {
+        let miss = s.begin_lookup(K, ClockSample::Seconds(second));
+        s.end_lookup(miss, MISSING, None);
+    }
+    s.close(ended, None);
+    (s.finish(), hit)
+}
+
+#[test]
+fn an_unbound_sample_that_the_tenures_later_sample_refuses_excuses_no_expiry_end() {
+    let across = |target: Place, later: Option<u64>| {
+        let (served, hit) = ended_across_an_unbound_sample(target, later);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish)
+            .nth(1)
+            .expect("the cold tenure's retry");
+        let other = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the publication of the other label");
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        let miss = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING));
+        assert_eq!((retry.label, other.label), (Some(A), Some(B)));
+        assert_eq!((retry.deadline, other.sample()), (Some(3), Some(3)));
+        assert!(other.pending_effect() && other.target == Some(target));
+        assert!(other.invoked < ended.invoked && ended.invoked < other.custody_end);
+        assert!(other.custody_end < ended.responded);
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        assert_eq!((log.tag(ended), log.latest(other)), (T1_SECOND, T1_SECOND));
+        assert_eq!(miss.map(|miss| miss.sample()), later.map(Some));
+        if let Some(miss) = miss {
+            assert_eq!(log.tag(miss), T1_SECOND);
+            assert!(other.custody_end < miss.invoked && miss.responded < ended.responded);
+        }
+        (served, hit)
+    };
+    let unbound = Place::AtLeast(Tenure::INITIAL);
+    let mut unexpected = Vec::new();
+    for (target, later) in [(unbound, Some(2)), (Place::In(Tenure::INITIAL), Some(2))] {
+        let (served, hit) = across(target, later);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{target:?} {later:?}: {:?}", check(&served)));
+        }
+    }
+    for later in [None, Some(3)] {
+        let admitted = check(&across(unbound, later).0);
+        if !matches!(admitted, Verdict::Pass(_)) {
+            unexpected.push(format!("{later:?}: {admitted:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[test]
+fn of_two_visibility_ends_by_expiry_ahead_of_the_deadline_neither_excuses_the_other() {
+    let ends = |ended: Ended| {
+        let (served, hit) = retried_ahead_of_an_expiry_end(ended);
+        let ends: Vec<_> = (served.rows().iter())
+            .filter(|row| row.kind == ActionKind::VisibilityEnded)
+            .cloned()
+            .collect();
+        let [first, second] = <[_; 2]>::try_from(ends).expect("two visibility ends");
+        for end in [&first, &second] {
+            assert_eq!(end.cause, Some(VisibilityCause::Expiry), "{ended:?}");
+            assert_eq!((end.key(), end.label), (Some(K), Some(A)), "{ended:?}");
+            assert!(end.records_event() && !end.evidence.is_recovery());
+            assert_eq!(end.sample(), None, "{ended:?}");
+        }
+        (served, hit, first, second)
+    };
+    let mut unexpected = Vec::new();
+    for ended in [Ended::Overlapping(None), Ended::Overlapping(Some(2))] {
+        let (served, hit, first, second) = ends(ended);
+        assert!(first.invoked < second.invoked && second.invoked < first.responded);
+        assert!(first.responded < second.responded);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{ended:?}: {:?}", check(&served)));
+        }
+    }
+    let (sequential, hit, first, second) = ends(Ended::InSequence);
+    assert!(first.interval().1 < second.interval().0);
+    if !revived_at(&sequential, hit) {
+        unexpected.push(format!("in sequence: {:?}", check(&sequential)));
+    }
+    let (sampled, _, first, second) = ends(Ended::Overlapping(Some(3)));
+    let miss = (sampled.rows().iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
+        .expect("the miss");
+    assert_eq!(miss.sample(), Some(3));
+    assert!(miss.responded < first.invoked && miss.responded < second.invoked);
+    let reached = check(&sampled);
+    if !matches!(reached, Verdict::Pass(_)) {
+        unexpected.push(format!("behind a sample at the deadline: {reached:?}"));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[test]
+fn an_invalidation_that_cannot_cover_the_retry_ahead_of_the_expiry_end_excuses_no_end() {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let refused = Outcome::NoInformation(NoInformation::Refused);
+    let beside = |invalidation: Invalidation| {
+        let (served, hit) =
+            retried_ahead_of_an_expiry_end(Ended::BesideAnInvalidation(invalidation));
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let invalidated = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the invalidation");
+        let fills: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Fill)
+            .collect();
+        let [first, refill] = fills[..] else {
+            panic!("the first fill and the retry's: {fills:?}");
+        };
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's retry");
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        assert_eq!((retry.op, retry.deadline), (refill.op, Some(3)));
+        assert_eq!(invalidated.covers, None, "{invalidation:?}");
+        assert!(!invalidated.evidence.is_recovery(), "{invalidation:?}");
+        assert!(invalidated.interval().1 < ended.interval().0);
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        let outcome = match invalidation {
+            Invalidation::Refused => {
+                assert!(retry.custody_end < invalidated.invoked);
+                refused
+            }
+            Invalidation::TimedOut => {
+                assert!(retry.custody_end < invalidated.invoked);
+                timed_out
+            }
+            Invalidation::TimedOutAheadOfTheRetry => {
+                assert_eq!(log.tag(invalidated), T1_SECOND);
+                assert!(invalidated.custody_end < refill.invoked);
+                timed_out
+            }
+            Invalidation::AheadOfTheFirstFill => {
+                assert_eq!(log.tag(invalidated), Tenure::INITIAL);
+                assert!(invalidated.responded < first.invoked);
+                Outcome::Acknowledged
+            }
+        };
+        assert_eq!(invalidated.outcome, Some(outcome), "{invalidation:?}");
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    for invalidation in [
+        Invalidation::Refused,
+        Invalidation::TimedOutAheadOfTheRetry,
+        Invalidation::AheadOfTheFirstFill,
+    ] {
+        let (served, hit) = beside(invalidation);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{invalidation:?}: {:?}", check(&served)));
+        }
+    }
+    let landing = check(&beside(Invalidation::TimedOut).0);
+    if !matches!(landing, Verdict::Pass(_)) {
+        unexpected.push(format!("an invalidation that may land: {landing:?}"));
+    }
+    let acknowledged = check(&retried_ahead_of_an_expiry_end(Ended::BehindAnInvalidation).0);
+    if !matches!(acknowledged, Verdict::Pass(_)) {
+        unexpected.push(format!("an acknowledged invalidation: {acknowledged:?}"));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+fn retried_beside_a_pending_cover(covered: bool, evicted: bool) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, Some(1));
+    first.set_version(1);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let mut retry = s.begin_publish(K, A, BODY, Some(3));
+    retry.set_version(2);
+    s.close_custody(retry, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    if covered {
+        let mut pending = s.begin_invalidate(K);
+        pending.set_covers(Cover::Range { lo: 2, hi: 2 });
+        s.close_custody(pending, timed_out);
+    }
+    s.ended(K, A, VisibilityCause::Expiry);
+    if evicted {
+        s.activate(RECOVERED, Some(T1_THIRD), None);
+        s.evict(K, A);
+    }
+    (s.finish(), hit)
+}
+
+/// The timed-out invalidation can explain early expiry only if it and the retry can both land in the same
+/// history. The later eviction requires `A` to remain uncovered.
+#[test]
+fn a_pending_cover_that_lands_only_beside_another_publication_excuses_no_expiry_end() {
+    let beside = |covered: bool, evicted: bool| {
+        let (served, hit) = retried_beside_a_pending_cover(covered, evicted);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let publications: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish)
+            .collect();
+        let [first, retry] = publications[..] else {
+            panic!("the first publication and the retry: {publications:?}");
+        };
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        assert_eq!((first.version, retry.version), (Some(1), Some(2)));
+        assert_eq!((retry.deadline, lookup.sample()), (Some(3), Some(1)));
+        assert!(first.pending_effect() && retry.pending_effect());
+        assert_eq!(
+            (log.tag(first), log.tag(retry)),
+            (Tenure::INITIAL, T1_SECOND)
+        );
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        assert_eq!(log.tag(ended), T1_SECOND);
+        assert!(lookup.responded < ended.responded);
+        let cover = (rows.iter()).find(|row| row.kind == ActionKind::Invalidate);
+        assert_eq!(cover.is_some(), covered);
+        if let Some(cover) = cover {
+            assert_eq!(cover.covers, Some(Cover::Range { lo: 2, hi: 2 }));
+            assert!(cover.pending_effect() && !cover.evidence.is_recovery());
+            assert!(lookup.responded < cover.invoked && cover.custody_end < ended.responded);
+            assert_eq!(log.tag(cover), T1_SECOND);
+        }
+        let eviction = (rows.iter()).find(|row| row.kind == ActionKind::Evict);
+        assert_eq!(eviction.is_some(), evicted);
+        if let Some(eviction) = eviction {
+            assert!(eviction.records_event() && !eviction.evidence.is_recovery());
+            assert_eq!((eviction.key(), eviction.label), (Some(K), Some(A)));
+            assert_eq!(log.tag(eviction), T1_THIRD);
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    for (covered, evicted) in [(true, true), (false, true), (false, false)] {
+        let (served, hit) = beside(covered, evicted);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{covered} {evicted}: {:?}", check(&served)));
+        }
+    }
+    let landing = check(&beside(true, false).0);
+    if !matches!(landing, Verdict::Pass(_)) {
+        unexpected.push(format!(
+            "a cover that may land beside the retry: {landing:?}"
+        ));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Covered {
+    PendingAcrossTheRestore,
+    AcknowledgedAcrossTheRestore,
+    PendingAheadOfTheRestore,
+    Never,
+    PendingAcrossARestoreAheadOfTheEnd,
+}
+
+fn retried_beside_a_cover_across_a_restore(covered: Covered) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let close = |s: &mut Script, cover: Option<Open>| match cover {
+        Some(cover) if covered == Covered::AcknowledgedAcrossTheRestore => {
+            s.close(cover, Some(Outcome::Acknowledged));
+        }
+        Some(cover) => {
+            s.close_custody(cover, timed_out);
+        }
+        None => {}
+    };
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, Some(1));
+    first.set_version(1);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    let mut retry = s.begin_publish(K, A, BODY, Some(3));
+    retry.set_version(2);
+    s.close_custody(retry, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let mut cover = (covered != Covered::Never).then(|| {
+        let mut cover = s.begin_invalidate(K);
+        cover.set_covers(Cover::Range { lo: 2, hi: 2 });
+        cover
+    });
+    let ahead = covered == Covered::PendingAcrossARestoreAheadOfTheEnd;
+    if ahead {
+        s.restore(K, A, OTHER_CUT);
+    }
+    s.ended(K, A, VisibilityCause::Expiry);
+    if covered == Covered::PendingAheadOfTheRestore {
+        close(&mut s, cover.take());
+    }
+    if !ahead {
+        s.restore(K, A, OTHER_CUT);
+    }
+    close(&mut s, cover);
+    (s.finish(), hit)
+}
+
+/// A cover excuses a visibility end by expiry ahead of the retry's deadline only by taking effect before the
+/// end, and a restore selects its label uncovered.
+#[test]
+fn a_cover_open_around_a_restore_behind_the_expiry_end_excuses_no_end() {
+    let beside = |covered: Covered| {
+        let (served, hit) = retried_beside_a_cover_across_a_restore(covered);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let publications: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish)
+            .collect();
+        let [first, retry] = publications[..] else {
+            panic!("the first publication and the retry: {publications:?}");
+        };
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        let restore = (rows.iter())
+            .find(|row| row.kind == ActionKind::Restore)
+            .expect("the restore");
+        assert_eq!((first.version, retry.version), (Some(1), Some(2)));
+        assert_eq!((retry.deadline, lookup.sample()), (Some(3), Some(1)));
+        assert!(first.pending_effect() && retry.pending_effect());
+        assert_eq!(
+            (log.tag(first), log.tag(retry)),
+            (Tenure::INITIAL, T1_SECOND)
+        );
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        assert_eq!((log.tag(ended), log.tag(restore)), (T1_SECOND, T1_SECOND));
+        assert_eq!((restore.key(), restore.label), (Some(K), Some(A)));
+        assert!(restore.records_event() && restore.cut == Some(OTHER_CUT));
+        assert!(lookup.responded < ended.responded && lookup.responded < restore.responded);
+        assert_eq!(
+            restore.responded < ended.responded,
+            covered == Covered::PendingAcrossARestoreAheadOfTheEnd,
+            "{covered:?}"
+        );
+        let cover = (rows.iter()).find(|row| row.kind == ActionKind::Invalidate);
+        assert_eq!(cover.is_some(), covered != Covered::Never);
+        if let Some(cover) = cover {
+            assert_eq!(cover.covers, Some(Cover::Range { lo: 2, hi: 2 }));
+            assert!(!cover.evidence.is_recovery());
+            assert_eq!(log.tag(cover), T1_SECOND);
+            assert!(lookup.responded < cover.invoked && cover.invoked < ended.responded);
+            let acknowledged = covered == Covered::AcknowledgedAcrossTheRestore;
+            assert_eq!(cover.outcome == Some(Outcome::Acknowledged), acknowledged);
+            assert_eq!(cover.pending_effect(), !acknowledged, "{covered:?}");
+            let window = cover.interval().1;
+            assert!(ended.interval().1 < window, "{covered:?}");
+            assert_eq!(
+                restore.interval().1 < window,
+                covered != Covered::PendingAheadOfTheRestore,
+                "{covered:?}"
+            );
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    for covered in [
+        Covered::PendingAcrossTheRestore,
+        Covered::AcknowledgedAcrossTheRestore,
+        Covered::PendingAheadOfTheRestore,
+        Covered::Never,
+    ] {
+        let (served, hit) = beside(covered);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{covered:?}: {:?}", check(&served)));
+        }
+    }
+    let landing = check(&beside(Covered::PendingAcrossARestoreAheadOfTheEnd).0);
+    if !matches!(landing, Verdict::Pass(_)) {
+        unexpected.push(format!(
+            "a cover that may land behind the restore: {landing:?}"
+        ));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[test]
+fn a_use_behind_the_hit_that_the_retrys_deadline_contradicts_leaves_the_hit_unexplained() {
+    let mut unexpected = Vec::new();
+    for (later, sample) in [(Outcome::Expired, 2), (HIT, 3)] {
+        let (served, hit) = retried_ahead_of_two_lookups(later, sample);
+        let rows = served.rows();
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's publication");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the cold hit");
+        let used = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Lookup)
+            .expect("the later lookup");
+        assert_eq!((retry.deadline, lookup.sample()), (Some(3), Some(1)));
+        assert!(retry.custody_end < lookup.invoked && lookup.responded < used.invoked);
+        assert_eq!((used.outcome, used.sample()), (Some(later), Some(sample)));
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{later:?} {sample}: {:?}", check(&served)));
+        }
+    }
+    for (later, sample) in [(Outcome::Expired, 3), (HIT, 2)] {
+        let agreed = check(&retried_ahead_of_two_lookups(later, sample).0);
+        if !matches!(agreed, Verdict::Pass(_)) {
+            unexpected.push(format!("{later:?} {sample}: {agreed:?}"));
+        }
+    }
+    for early in [Ended::Alone, Ended::BehindAMiss(2), Ended::AheadOfAMiss(3)] {
+        let (served, hit) = retried_ahead_of_an_expiry_end(early);
+        let rows = served.rows();
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's publication");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the cold hit");
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        assert_eq!((retry.deadline, lookup.sample()), (Some(3), Some(1)));
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        assert!(lookup.responded < ended.responded && ended.records_event());
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{early:?}: {:?}", check(&served)));
+        }
+    }
+    for legal in [
+        Ended::BehindAMiss(3),
+        Ended::BehindAnEviction,
+        Ended::BehindAnInvalidation,
+    ] {
+        let reached = check(&retried_ahead_of_an_expiry_end(legal).0);
+        if !matches!(reached, Verdict::Pass(_)) {
+            unexpected.push(format!("{legal:?}: {reached:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Restored {
+    BehindTheEviction,
+    AheadOfTheEviction,
+    InsideTheEviction,
+    BehindTheEnd,
+    AheadOfASecondEviction,
+}
+
+fn evicted_ahead_of_an_expiry_end(restored: Restored) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    let second = s.begin_publish(K, A, BODY, Some(3));
+    s.close_custody(second, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    match restored {
+        Restored::BehindTheEviction | Restored::AheadOfASecondEviction => {
+            s.evict(K, A);
+            s.restore(K, A, OTHER_CUT);
+            if restored == Restored::AheadOfASecondEviction {
+                s.evict(K, A);
+            }
+        }
+        Restored::AheadOfTheEviction => {
+            s.restore(K, A, OTHER_CUT);
+            s.evict(K, A);
+        }
+        Restored::InsideTheEviction => {
+            let eviction = s.begin_evict(K, A);
+            s.restore(K, A, OTHER_CUT);
+            s.close(eviction, None);
+        }
+        Restored::BehindTheEnd => s.evict(K, A),
+    }
+    s.ended(K, A, VisibilityCause::Expiry);
+    if restored == Restored::BehindTheEnd {
+        s.restore(K, A, OTHER_CUT);
+    }
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_restore_behind_the_removal_leaves_an_expiry_end_ahead_of_the_deadline_unexcused() {
+    let restored = |restored: Restored| {
+        let (served, hit) = evicted_ahead_of_an_expiry_end(restored);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the warm tenure's retry");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        let evictions: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Evict)
+            .collect();
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore)
+            .collect();
+        let [restore] = restores[..] else {
+            panic!("one restore in the retry's tenure: {restores:?}");
+        };
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        let eviction = evictions[0];
+        assert_eq!((retry.deadline, lookup.sample()), (Some(3), Some(1)));
+        assert!(retry.pending_effect() && retry.custody_end < lookup.invoked);
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        assert_eq!((restore.cut, ended.sample()), (Some(OTHER_CUT), None));
+        for row in [retry, lookup, eviction, restore, ended] {
+            assert_eq!(log.tag(row), T1_SECOND, "{restored:?}");
+            assert!(!row.evidence.is_recovery(), "{restored:?}");
+        }
+        assert!(lookup.responded < restore.responded && lookup.responded < eviction.responded);
+        assert!(eviction.responded < ended.responded, "{restored:?}");
+        assert_eq!(
+            evictions.len(),
+            1 + usize::from(restored == Restored::AheadOfASecondEviction),
+            "{restored:?}"
+        );
+        assert_eq!(
+            eviction.responded < restore.responded && restore.responded < ended.responded,
+            matches!(
+                restored,
+                Restored::BehindTheEviction | Restored::AheadOfASecondEviction
+            ),
+            "{restored:?}"
+        );
+        if restored == Restored::InsideTheEviction {
+            assert!(eviction.invoked.is_some() && eviction.invoked < restore.responded);
+        }
+        if let [_, again] = evictions[..] {
+            assert!(restore.responded < again.responded && again.responded < ended.responded);
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    let (served, hit) = restored(Restored::BehindTheEviction);
+    if !revived_at(&served, hit) {
+        unexpected.push(format!("BehindTheEviction: {:?}", check(&served)));
+    }
+    for legal in [
+        Restored::AheadOfTheEviction,
+        Restored::InsideTheEviction,
+        Restored::BehindTheEnd,
+        Restored::AheadOfASecondEviction,
+    ] {
+        let reached = check(&restored(legal).0);
+        if !matches!(reached, Verdict::Pass(_)) {
+            unexpected.push(format!("{legal:?}: {reached:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Later {
+    Uncovered,
+    Covered(u64),
+    CoveredBehindTheUse,
+}
+
+fn retried_ahead_of_a_later_use(later: Later, evicted: bool) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let invalidate = |s: &mut Script, version: u64| {
+        let mut open = s.begin_invalidate(K);
+        open.set_covers(Cover::Range {
+            lo: version,
+            hi: version,
+        });
+        s.close(open, Some(Outcome::Acknowledged));
+    };
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, Some(1));
+    first.set_version(1);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let mut second = s.begin_publish(K, A, BODY, Some(3));
+    second.set_version(2);
+    s.close_custody(second, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    if let Later::Covered(version) = later {
+        invalidate(&mut s, version);
+    }
+    if evicted {
+        s.evict(K, A);
+    } else {
+        let open = s.begin_lookup(K, ClockSample::Seconds(3));
+        s.end_lookup(open, Outcome::Expired, Some(A));
+    }
+    if later == Later::CoveredBehindTheUse {
+        invalidate(&mut s, 2);
+    }
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_cover_ahead_of_a_later_use_that_selects_the_label_leaves_the_hit_unexplained() {
+    let mut unexpected = Vec::new();
+    for evicted in [false, true] {
+        let (served, hit) = retried_ahead_of_a_later_use(Later::Covered(2), evicted);
+        let rows = served.rows();
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's publication");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the cold hit");
+        let invalidation = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the invalidation");
+        let used = (rows.iter())
+            .rfind(|row| matches!(row.kind, ActionKind::Lookup | ActionKind::Evict))
+            .expect("the later use");
+        assert_eq!((retry.version, retry.deadline), (Some(2), Some(3)));
+        assert_eq!(lookup.sample(), Some(1));
+        assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+        assert_eq!(invalidation.covers, Some(Cover::Range { lo: 2, hi: 2 }));
+        assert!(lookup.responded < invalidation.invoked);
+        assert!(invalidation.responded < used.responded && used.records_event());
+        if evicted {
+            assert_eq!(used.kind, ActionKind::Evict);
+        } else {
+            assert!(invalidation.responded < used.invoked);
+            assert_eq!(
+                (used.outcome, used.sample()),
+                (Some(Outcome::Expired), Some(3))
+            );
+        }
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{evicted}: {:?}", check(&served)));
+        }
+        for later in [
+            Later::Uncovered,
+            Later::Covered(1),
+            Later::Covered(3),
+            Later::CoveredBehindTheUse,
+        ] {
+            let (served, _) = retried_ahead_of_a_later_use(later, evicted);
+            let covers: Vec<_> = (served.rows().iter())
+                .filter(|row| row.kind == ActionKind::Invalidate)
+                .collect();
+            assert_eq!(covers.len(), usize::from(later != Later::Uncovered));
+            if later == Later::CoveredBehindTheUse {
+                let used = (served.rows().iter())
+                    .rfind(|row| matches!(row.kind, ActionKind::Lookup | ActionKind::Evict))
+                    .expect("the later use");
+                assert_eq!(covers[0].covers, Some(Cover::Range { lo: 2, hi: 2 }));
+                assert!(used.responded < covers[0].invoked);
+            }
+            let agreed = check(&served);
+            if !matches!(agreed, Verdict::Pass(_)) {
+                unexpected.push(format!("{evicted} {later:?}: {agreed:?}"));
+            }
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+/// The retry publishes `A` at version 2. `AnotherVersion` leaves that version uncovered, `BehindTheHit` covers
+/// it after the hit responds, and `TimedOut` is an invalidation whose landing is unknown. Each other variant is
+/// an acknowledged invalidation that covers version 2 before the hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Covering {
+    BehindTheRetry,
+    AheadOfTheRetry,
+    InTheFirstTenure,
+    AnotherVersion,
+    BehindTheHit,
+    TimedOut,
+}
+
+fn retried_under_a_cover(covering: Covering) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let invalidate = |s: &mut Script| {
+        let mut open = s.begin_invalidate(K);
+        open.set_covers(match covering {
+            Covering::AnotherVersion => Cover::Range { lo: 3, hi: 3 },
+            _ => Cover::Range { lo: 2, hi: 2 },
+        });
+        if covering == Covering::TimedOut {
+            s.close_custody(open, timed_out);
+        } else {
+            s.close(open, Some(Outcome::Acknowledged));
+        }
+    };
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, None);
+    first.set_version(1);
+    s.close_custody(first, timed_out);
+    if covering == Covering::InTheFirstTenure {
+        invalidate(&mut s);
+    }
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    if covering == Covering::AheadOfTheRetry {
+        invalidate(&mut s);
+    }
+    let mut second = s.begin_publish(K, A, BODY, None);
+    second.set_version(2);
+    s.close_custody(second, timed_out);
+    let behind = !matches!(
+        covering,
+        Covering::AheadOfTheRetry | Covering::InTheFirstTenure | Covering::BehindTheHit
+    );
+    if behind {
+        invalidate(&mut s);
+    }
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    if covering == Covering::BehindTheHit {
+        invalidate(&mut s);
+    }
+    (s.finish(), hit)
+}
+
+/// An acknowledged invalidation that covers version 2 before the hit makes that version ineligible at the hit,
+/// whether the retry lands before the invalidation or after it, so the retry cannot account for the hit on
+/// `(K, A)`.
+#[test]
+fn a_retry_whose_version_an_acknowledged_invalidation_covers_before_the_hit_leaves_it_unexplained()
+{
+    let mut unexpected = Vec::new();
+    for covering in [
+        Covering::BehindTheRetry,
+        Covering::AheadOfTheRetry,
+        Covering::InTheFirstTenure,
+    ] {
+        let (served, hit) = retried_under_a_cover(covering);
+        let retry = (served.rows().iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's publication");
+        let invalidation = (served.rows().iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the invalidation");
+        let lookup = (served.rows().iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the cold hit");
+        assert_eq!(retry.version, Some(2), "{covering:?}");
+        assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+        assert!(
+            invalidation
+                .covers
+                .is_some_and(|cover| cover.contains(retry.version))
+        );
+        assert!(invalidation.responded < lookup.invoked, "{covering:?}");
+        assert!(!invalidation.evidence.is_recovery(), "{covering:?}");
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{covering:?}: {:?}", check(&served)));
+        }
+    }
+    for covering in [
+        Covering::AnotherVersion,
+        Covering::BehindTheHit,
+        Covering::TimedOut,
+    ] {
+        let explained = check(&retried_under_a_cover(covering).0);
+        if !matches!(explained, Verdict::Pass(_)) {
+            unexpected.push(format!("{covering:?}: {explained:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+fn retried_inside_the_hit(cover: Cover, across: bool) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, None);
+    first.set_version(1);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let mut covering = s.begin_invalidate(K);
+    covering.set_covers(cover);
+    let mut covering = Some(covering);
+    if !across {
+        let ahead = covering.take().expect("the open invalidation");
+        s.close(ahead, Some(Outcome::Acknowledged));
+    }
+    let mut second = s.begin_publish(K, A, BODY, None);
+    second.set_version(2);
+    s.close_custody(second, timed_out);
+    if let Some(spanning) = covering {
+        s.close(spanning, Some(Outcome::Acknowledged));
+    }
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_cover_ahead_of_the_retry_in_every_legal_order_leaves_an_overlapping_hit_unexplained() {
+    let mut unexpected = Vec::new();
+    for cover in [Cover::Range { lo: 2, hi: 2 }, Cover::All] {
+        let (served, hit) = retried_inside_the_hit(cover, false);
+        let rows = served.rows();
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the cold hit");
+        let invalidation = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the invalidation");
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's publication");
+        let fill = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Fill)
+            .expect("the cold tenure's fill");
+        assert_eq!(fill.op, retry.op);
+        assert!(lookup.invoked < invalidation.invoked && invalidation.responded < fill.invoked);
+        assert!(retry.custody_end < lookup.responded);
+        assert_eq!(invalidation.sample(), None);
+        assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+        assert_eq!((retry.version, invalidation.covers), (Some(2), Some(cover)));
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{cover:?}: {:?}", check(&served)));
+        }
+    }
+    let uncovered = check(&retried_inside_the_hit(Cover::Range { lo: 3, hi: 3 }, false).0);
+    if !matches!(uncovered, Verdict::Pass(_)) {
+        unexpected.push(format!("another version: {uncovered:?}"));
+    }
+    let (spanning, _) = retried_inside_the_hit(Cover::Range { lo: 2, hi: 2 }, true);
+    let rows = spanning.rows();
+    let invalidation = (rows.iter())
+        .find(|row| row.kind == ActionKind::Invalidate)
+        .expect("the invalidation");
+    let retry = (rows.iter())
+        .rfind(|row| row.kind == ActionKind::Publish)
+        .expect("the cold tenure's publication");
+    let fill = (rows.iter())
+        .rfind(|row| row.kind == ActionKind::Fill)
+        .expect("the cold tenure's fill");
+    assert!(invalidation.invoked < fill.invoked && retry.custody_end < invalidation.responded);
+    let unordered = check(&spanning);
+    if !matches!(unordered, Verdict::Pass(_)) {
+        unexpected.push(format!("across the retry: {unordered:?}"));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spanning {
+    Nothing,
+    TheFillAndTheRetry,
+    TheRetry,
+}
+
+fn captured_behind_an_unversioned_invalidation(spanning: Spanning) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, None);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let across = (spanning == Spanning::TheFillAndTheRetry).then(|| s.begin_invalidate(K));
+    let filled = s.fill(K, A, BODY);
+    let behind = (spanning == Spanning::TheRetry).then(|| s.begin_invalidate(K));
+    let earlier = s.open(filled, ActionKind::Publish, K, Some(A));
+    s.close_custody(earlier, timed_out);
+    let covering = (across.or(behind)).unwrap_or_else(|| s.begin_invalidate(K));
+    s.close(covering, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    let later = s.begin_publish(K, A, BODY, None);
+    s.close_custody(later, timed_out);
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn an_unversioned_invalidation_between_a_retry_and_the_capture_leaves_the_capture_unvouched() {
+    let (served, hit) = captured_behind_an_unversioned_invalidation(Spanning::Nothing);
+    let rows = served.rows();
+    let retries: Vec<_> = (rows.iter())
+        .filter(|row| row.kind == ActionKind::Publish)
+        .skip(1)
+        .collect();
+    let [earlier, later] = retries[..] else {
+        panic!("two retries behind the drop: {retries:?}");
+    };
+    let invalidation = (rows.iter())
+        .find(|row| row.kind == ActionKind::Invalidate)
+        .expect("the invalidation");
+    let capture = (rows.iter())
+        .rfind(|row| row.kind == ActionKind::Captured)
+        .expect("the capture behind the drop");
+    let refill = (rows.iter())
+        .rfind(|row| row.kind == ActionKind::Fill)
+        .expect("the second retry's fill");
+    assert_eq!(refill.op, later.op);
+    assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+    assert_eq!(invalidation.covers, None);
+    assert!(!invalidation.evidence.is_recovery());
+    assert!(earlier.custody_end < invalidation.invoked);
+    assert!(invalidation.responded < capture.responded && capture.responded < refill.invoked);
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let (spanning, _) = captured_behind_an_unversioned_invalidation(Spanning::TheFillAndTheRetry);
+    let rows = spanning.rows();
+    let invalidation = (rows.iter())
+        .find(|row| row.kind == ActionKind::Invalidate)
+        .expect("the invalidation");
+    let earlier = (rows.iter())
+        .filter(|row| row.kind == ActionKind::Publish)
+        .nth(1)
+        .expect("the first retry");
+    let filled = (rows.iter())
+        .find(|row| row.kind == ActionKind::Fill && row.op == earlier.op)
+        .expect("the first retry's fill");
+    assert!(invalidation.invoked < filled.invoked && earlier.custody_end < invalidation.responded);
+    let unordered = check(&spanning);
+    assert!(matches!(unordered, Verdict::Pass(_)), "{unordered:?}");
+}
+
+#[test]
+fn an_unversioned_invalidation_behind_the_retrys_fill_leaves_the_capture_unvouched_in_either_order()
+{
+    let (served, hit) = captured_behind_an_unversioned_invalidation(Spanning::TheRetry);
+    let rows = served.rows();
+    let retries: Vec<_> = (rows.iter())
+        .filter(|row| row.kind == ActionKind::Publish)
+        .skip(1)
+        .collect();
+    let [earlier, later] = retries[..] else {
+        panic!("two retries behind the drop: {retries:?}");
+    };
+    let fill_of = |retry: &super::row::Row| {
+        (rows.iter())
+            .find(|row| row.kind == ActionKind::Fill && row.op == retry.op)
+            .expect("the retry's fill")
+    };
+    let (filled, refill) = (fill_of(earlier), fill_of(later));
+    let invalidation = (rows.iter())
+        .find(|row| row.kind == ActionKind::Invalidate)
+        .expect("the invalidation");
+    let capture = (rows.iter())
+        .rfind(|row| row.kind == ActionKind::Captured)
+        .expect("the capture behind the drop");
+    assert_eq!(filled.outcome, Some(Outcome::Acknowledged));
+    assert_eq!(filled.tenure, earlier.tenure);
+    assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+    assert_eq!(invalidation.covers, None);
+    assert!(filled.responded < invalidation.invoked);
+    assert!(invalidation.invoked < earlier.invoked && earlier.custody_end < invalidation.responded);
+    assert!(invalidation.responded < capture.responded && capture.responded < refill.invoked);
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unversioned {
+    AboveTheLanding,
+    Absent,
+    BehindTheHit,
+    AheadOfTheServedCapture,
+}
+
+fn restored_above_an_unversioned_invalidation(unversioned: Unversioned) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, None);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let retry = s.begin_publish(K, A, BODY, None);
+    s.close_custody(retry, timed_out);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    if matches!(
+        unversioned,
+        Unversioned::AboveTheLanding | Unversioned::AheadOfTheServedCapture
+    ) {
+        s.invalidate(K, Outcome::Acknowledged);
+    }
+    let later = s.begin_publish(K, A, BODY, None);
+    s.close_custody(later, timed_out);
+    s.restore(K, A, OTHER_CUT);
+    let cut = if unversioned == Unversioned::AheadOfTheServedCapture {
+        s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+        THIRD_CUT
+    } else {
+        OTHER_CUT
+    };
+    s.activate(RECOVERED, Some(T1_FOURTH), Some(cut));
+    s.restore(K, A, cut);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    if unversioned == Unversioned::BehindTheHit {
+        s.invalidate(K, Outcome::Acknowledged);
+    }
+    (s.finish(), hit)
+}
+
+#[test]
+fn an_unversioned_invalidation_above_the_landing_tenure_leaves_the_capture_unvouched() {
+    let above = |unversioned: Unversioned| {
+        let (served, hit) = restored_above_an_unversioned_invalidation(unversioned);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let publications: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish)
+            .collect();
+        let [_, retry, later] = publications[..] else {
+            panic!("three publications of the member: {publications:?}");
+        };
+        let capture = (rows.iter())
+            .find(|row| row.kind == ActionKind::Captured && row.cut == Some(OTHER_CUT))
+            .expect("the capture behind the drop");
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore)
+            .collect();
+        let [middle, last] = restores[..] else {
+            panic!("a restore in each warm tenure: {restores:?}");
+        };
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        let invalidation = (rows.iter()).find(|row| row.kind == ActionKind::Invalidate);
+        for publication in &publications {
+            assert!(publication.pending_effect() && publication.version.is_none());
+            assert_eq!((publication.key(), publication.label), (Some(K), Some(A)));
+        }
+        assert_eq!((log.tag(retry), log.tag(capture)), (T1_SECOND, T1_SECOND));
+        assert!(retry.custody_end < capture.responded, "{unversioned:?}");
+        assert_eq!((log.tag(later), log.tag(middle)), (T1_THIRD, T1_THIRD));
+        assert!(later.custody_end < middle.responded, "{unversioned:?}");
+        assert_eq!((log.tag(last), log.tag(lookup)), (T1_FOURTH, T1_FOURTH));
+        assert!(last.responded < lookup.invoked, "{unversioned:?}");
+        assert_eq!(
+            last.cut,
+            Some(if unversioned == Unversioned::AheadOfTheServedCapture {
+                THIRD_CUT
+            } else {
+                OTHER_CUT
+            }),
+            "{unversioned:?}"
+        );
+        assert_eq!(
+            invalidation.is_some(),
+            unversioned != Unversioned::Absent,
+            "{unversioned:?}"
+        );
+        if let Some(invalidation) = invalidation {
+            assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+            assert_eq!(invalidation.covers, None, "{unversioned:?}");
+            assert!(!invalidation.evidence.is_recovery(), "{unversioned:?}");
+            let behind = unversioned == Unversioned::BehindTheHit;
+            let landed = if behind { T1_FOURTH } else { T1_THIRD };
+            assert_eq!(log.domain(invalidation), landed, "{unversioned:?}");
+            assert_eq!(lookup.responded < invalidation.invoked, behind);
+            assert_eq!(invalidation.responded < later.invoked, !behind);
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    let (served, hit) = above(Unversioned::AboveTheLanding);
+    if !revived_at(&served, hit) {
+        unexpected.push(format!("AboveTheLanding: {:?}", check(&served)));
+    }
+    for vouched in [
+        Unversioned::Absent,
+        Unversioned::BehindTheHit,
+        Unversioned::AheadOfTheServedCapture,
+    ] {
+        let held = check(&above(vouched).0);
+        if !matches!(held, Verdict::Pass(_)) {
+            unexpected.push(format!("{vouched:?}: {held:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Carried {
+    AheadOfTheCapture,
+    BehindTheCapture,
+    AheadOfTheRestore,
+    BehindTheRestore,
+    BehindTheHit,
+    AnotherVersion,
+    InsideTheHit,
+    InsideTheHitBehindTheRestore,
+}
+
+fn carried_under_a_cover(carried: Carried) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let invalidate = |s: &mut Script, at: Carried| {
+        let another = carried == Carried::AnotherVersion && at == Carried::BehindTheCapture;
+        if at == carried || another {
+            let version = if another { 3 } else { 2 };
+            let mut open = s.begin_invalidate(K);
+            open.set_covers(Cover::Range {
+                lo: version,
+                hi: version,
+            });
+            s.close(open, Some(Outcome::Acknowledged));
+        }
+    };
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, None);
+    first.set_version(1);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let mut second = s.begin_publish(K, A, BODY, None);
+    second.set_version(2);
+    s.close_custody(second, timed_out);
+    invalidate(&mut s, Carried::AheadOfTheCapture);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    invalidate(&mut s, Carried::BehindTheCapture);
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    invalidate(&mut s, Carried::AheadOfTheRestore);
+    let inside = matches!(
+        carried,
+        Carried::InsideTheHit | Carried::InsideTheHitBehindTheRestore
+    );
+    let open = inside.then(|| s.begin_lookup(K, ClockSample::Seconds(1)));
+    invalidate(&mut s, Carried::InsideTheHit);
+    s.restore(K, A, OTHER_CUT);
+    invalidate(&mut s, Carried::BehindTheRestore);
+    invalidate(&mut s, Carried::InsideTheHitBehindTheRestore);
+    let hit = match open {
+        Some(open) => s.end_lookup(open, HIT, Some(A)),
+        None => s.lookup(K, HIT, Some(A)),
+    };
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    invalidate(&mut s, Carried::BehindTheHit);
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_cover_between_the_carrying_capture_and_the_hit_leaves_the_hit_unexplained() {
+    let mut unexpected = Vec::new();
+    for carried in [
+        Carried::AheadOfTheCapture,
+        Carried::BehindTheCapture,
+        Carried::AheadOfTheRestore,
+        Carried::BehindTheRestore,
+    ] {
+        let (served, hit) = carried_under_a_cover(carried);
+        let rows = served.rows();
+        let invalidation = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the invalidation");
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let restore = (rows.iter())
+            .find(|row| row.kind == ActionKind::Restore)
+            .expect("the restore");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+        assert_eq!(invalidation.covers, Some(Cover::Range { lo: 2, hi: 2 }));
+        assert!(invalidation.responded < lookup.invoked, "{carried:?}");
+        assert_eq!(
+            invalidation.responded < capture.responded,
+            carried == Carried::AheadOfTheCapture,
+            "{carried:?}"
+        );
+        assert_eq!(
+            restore.responded < invalidation.invoked,
+            carried == Carried::BehindTheRestore,
+            "{carried:?}"
+        );
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{carried:?}: {:?}", check(&served)));
+        }
+    }
+    for carried in [Carried::BehindTheHit, Carried::AnotherVersion] {
+        let (served, hit) = carried_under_a_cover(carried);
+        let rows = served.rows();
+        let invalidation = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the invalidation");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        assert_eq!(
+            lookup.responded < invalidation.invoked,
+            carried == Carried::BehindTheHit,
+            "{carried:?}"
+        );
+        let explained = check(&served);
+        if !matches!(explained, Verdict::Pass(_)) {
+            unexpected.push(format!("{carried:?}: {explained:?}"));
+        }
+    }
+    for carried in [Carried::InsideTheHit, Carried::InsideTheHitBehindTheRestore] {
+        let (served, hit) = carried_under_a_cover(carried);
+        let rows = served.rows();
+        let invalidation = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the invalidation");
+        let restore = (rows.iter())
+            .find(|row| row.kind == ActionKind::Restore)
+            .expect("the restore");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        let ahead = carried == Carried::InsideTheHit;
+        assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+        assert_eq!(invalidation.covers, Some(Cover::Range { lo: 2, hi: 2 }));
+        assert!(
+            lookup.invoked < invalidation.invoked && invalidation.responded < lookup.responded,
+            "{carried:?}"
+        );
+        assert!(
+            lookup.invoked < restore.responded && restore.responded < lookup.responded,
+            "{carried:?}"
+        );
+        assert_eq!(
+            invalidation.responded < restore.responded,
+            ahead,
+            "{carried:?}"
+        );
+        let explained = check(&served);
+        let expected = if ahead {
+            revived_at(&served, hit)
+        } else {
+            matches!(explained, Verdict::Pass(_))
+        };
+        if !expected {
+            unexpected.push(format!("{carried:?}: {explained:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Twice {
+    Covered,
+    CoveredBehindTheSecondRestore,
+    AnotherVersion,
+    RemovedInsideTheHit,
+}
+
+fn restored_twice_under_a_cover(evicted: bool, twice: Twice) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let invalidate = |s: &mut Script, version: u64| {
+        let mut open = s.begin_invalidate(K);
+        open.set_covers(Cover::Range {
+            lo: version,
+            hi: version,
+        });
+        s.close(open, Some(Outcome::Acknowledged));
+    };
+    let remove = |s: &mut Script| {
+        if evicted {
+            s.evict(K, A);
+        } else {
+            s.expire(K, A, 1);
+        }
+    };
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, None);
+    first.set_version(1);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let mut second = s.begin_publish(K, A, BODY, None);
+    second.set_version(2);
+    s.close_custody(second, timed_out);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let inside = twice == Twice::RemovedInsideTheHit;
+    if !inside {
+        remove(&mut s);
+    }
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    if inside {
+        remove(&mut s);
+    }
+    match twice {
+        Twice::Covered | Twice::RemovedInsideTheHit => invalidate(&mut s, 2),
+        Twice::AnotherVersion => invalidate(&mut s, 3),
+        Twice::CoveredBehindTheSecondRestore => {}
+    }
+    if !inside {
+        s.restore(K, A, OTHER_CUT);
+    }
+    if twice == Twice::CoveredBehindTheSecondRestore {
+        invalidate(&mut s, 2);
+    }
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_cover_ahead_of_the_only_restore_the_hit_can_follow_leaves_the_hit_unexplained() {
+    let mut unexpected = Vec::new();
+    for evicted in [false, true] {
+        let (served, hit) = restored_twice_under_a_cover(evicted, Twice::Covered);
+        let rows = served.rows();
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore)
+            .collect();
+        let [first, second] = restores[..] else {
+            panic!("two restores in the hit's tenure: {restores:?}");
+        };
+        let removal = (rows.iter())
+            .find(|row| matches!(row.kind, ActionKind::Evict | ActionKind::Expire))
+            .expect("the removal");
+        let invalidation = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the invalidation");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        assert!(!removal.evidence.is_recovery() && removal.records_event());
+        assert!(first.responded < removal.responded && removal.responded < lookup.invoked);
+        assert!(lookup.invoked < invalidation.invoked);
+        assert!(invalidation.responded < second.responded && second.responded < lookup.responded);
+        assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+        assert_eq!(invalidation.covers, Some(Cover::Range { lo: 2, hi: 2 }));
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{evicted}: {:?}", check(&served)));
+        }
+        for twice in [
+            Twice::CoveredBehindTheSecondRestore,
+            Twice::AnotherVersion,
+            Twice::RemovedInsideTheHit,
+        ] {
+            let (served, hit) = restored_twice_under_a_cover(evicted, twice);
+            let rows = served.rows();
+            let removal = (rows.iter())
+                .find(|row| matches!(row.kind, ActionKind::Evict | ActionKind::Expire))
+                .expect("the removal");
+            let lookup = (rows.iter())
+                .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+                .expect("the hit");
+            assert_eq!(
+                lookup.invoked < removal.responded,
+                twice == Twice::RemovedInsideTheHit,
+                "{twice:?}"
+            );
+            let restores = (rows.iter())
+                .filter(|row| row.kind == ActionKind::Restore)
+                .count();
+            let expected = if twice == Twice::RemovedInsideTheHit {
+                1
+            } else {
+                2
+            };
+            assert_eq!(restores, expected, "{twice:?}");
+            let explained = check(&served);
+            if !matches!(explained, Verdict::Pass(_)) {
+                unexpected.push(format!("{evicted} {twice:?}: {explained:?}"));
+            }
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Above {
+    RestoredBehindTheCover,
+    RestoredAheadOfTheCover,
+    EvictedBehindTheCover,
+    EvictedAheadOfTheCover,
+    EvictedBehindAnotherVersion,
+}
+
+fn used_above_the_landing(above: Above) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let cover = |s: &mut Script, version: u64| {
+        let mut open = s.begin_invalidate(K);
+        open.set_covers(Cover::Range {
+            lo: version,
+            hi: version,
+        });
+        s.close(open, Some(Outcome::Acknowledged));
+    };
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, None);
+    first.set_version(1);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let mut second = s.begin_publish(K, A, BODY, None);
+    second.set_version(2);
+    s.close_custody(second, timed_out);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let hit = match above {
+        Above::RestoredBehindTheCover | Above::RestoredAheadOfTheCover => {
+            let open = s.begin_lookup(K, ClockSample::Seconds(1));
+            if above == Above::RestoredBehindTheCover {
+                cover(&mut s, 2);
+            }
+            s.restore(K, A, OTHER_CUT);
+            if above == Above::RestoredAheadOfTheCover {
+                cover(&mut s, 2);
+            }
+            s.end_lookup(open, HIT, Some(A))
+        }
+        _ => s.lookup(K, HIT, Some(A)),
+    };
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    match above {
+        Above::EvictedBehindTheCover => {
+            cover(&mut s, 2);
+            s.evict(K, A);
+        }
+        Above::EvictedBehindAnotherVersion => {
+            cover(&mut s, 3);
+            s.evict(K, A);
+        }
+        Above::EvictedAheadOfTheCover => {
+            s.evict(K, A);
+            cover(&mut s, 2);
+        }
+        Above::RestoredBehindTheCover | Above::RestoredAheadOfTheCover => {}
+    }
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_cover_ahead_of_a_use_above_the_landing_tenure_leaves_the_hit_unexplained() {
+    let mut unexpected = Vec::new();
+    for above in [Above::RestoredBehindTheCover, Above::EvictedBehindTheCover] {
+        let (served, hit) = used_above_the_landing(above);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's publication");
+        let invalidation = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the invalidation");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        let used = (rows.iter())
+            .rfind(|row| matches!(row.kind, ActionKind::Restore | ActionKind::Evict))
+            .expect("the use behind the cover");
+        assert_eq!(retry.version, Some(2), "{above:?}");
+        assert_eq!((log.tag(retry), log.tag(used)), (T1_SECOND, T1_THIRD));
+        assert_eq!(log.tag(invalidation), T1_THIRD, "{above:?}");
+        assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+        assert_eq!(invalidation.covers, Some(Cover::Range { lo: 2, hi: 2 }));
+        assert!(invalidation.responded < used.responded && used.records_event());
+        let restores = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore)
+            .count();
+        let removals = (rows.iter())
+            .filter(|row| matches!(row.kind, ActionKind::Evict | ActionKind::Expire))
+            .count();
+        if above == Above::RestoredBehindTheCover {
+            assert_eq!((restores, removals), (2, 0));
+            assert!(lookup.invoked < invalidation.invoked && used.responded < lookup.responded);
+        } else {
+            assert_eq!((restores, removals), (1, 1));
+            assert!(lookup.responded < invalidation.invoked);
+        }
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{above:?}: {:?}", check(&served)));
+        }
+    }
+    for above in [
+        Above::RestoredAheadOfTheCover,
+        Above::EvictedAheadOfTheCover,
+        Above::EvictedBehindAnotherVersion,
+    ] {
+        let (served, _) = used_above_the_landing(above);
+        let rows = served.rows();
+        let invalidation = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the invalidation");
+        let used = (rows.iter())
+            .rfind(|row| matches!(row.kind, ActionKind::Restore | ActionKind::Evict))
+            .expect("the use beside the cover");
+        assert_eq!(
+            invalidation.responded < used.responded,
+            above == Above::EvictedBehindAnotherVersion,
+            "{above:?}"
+        );
+        let explained = check(&served);
+        if !matches!(explained, Verdict::Pass(_)) {
+            unexpected.push(format!("{above:?}: {explained:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+/// The expiry overlaps the capture behind the drop in real time. With `sampled`, a miss that samples a later
+/// second than the expiry responds before the capture, so the tenure's clock orders the expiry before the capture.
+fn captured_across_an_expiry(sampled: bool) -> (History, OpId) {
+    let mut s = Script::new();
+    let pending = s.begin_publish(K, A, BODY, None);
+    s.close_custody(pending, Outcome::NoInformation(NoInformation::TimedOut));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    let expiry = s.begin_expire(K, A, 1);
+    if sampled {
+        let miss = s.begin_lookup(K, ClockSample::Seconds(2));
+        s.end_lookup(miss, MISSING, None);
+    }
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.close(expiry, None);
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+/// A removal ends the capturing tenure's hold when every legal order places it before the capture. An expiry
+/// the tenure's clock orders before the capture ends the hold although its response follows the capture.
+#[test]
+fn a_removal_the_tenures_clock_orders_ahead_of_an_overlapping_capture_ends_the_hold() {
+    let (served, hit) = captured_across_an_expiry(true);
+    let capture = (served.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Captured)
+        .expect("the capture behind the drop");
+    let expiry = (served.rows().iter())
+        .find(|row| row.kind == ActionKind::Expire)
+        .expect("the expiry");
+    let miss = (served.rows().iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
+        .expect("the miss");
+    assert!(expiry.invoked < capture.responded && capture.responded < expiry.responded);
+    assert!(expiry.invoked < miss.invoked && miss.responded < capture.responded);
+    assert_eq!((expiry.sample(), miss.sample()), (Some(1), Some(2)));
+    assert!(!expiry.evidence.is_recovery() && expiry.records_event());
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let unordered = check(&captured_across_an_expiry(false).0);
+    assert!(matches!(unordered, Verdict::Pass(_)), "{unordered:?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Again {
+    No,
+    AheadOfTheMiss,
+    BehindTheMiss,
+}
+
+/// The expiry overlaps the capture, and a miss that samples a later second responds before the capture, so the
+/// tenure's clock orders the expiry before the capture. A second restore behind the miss follows the expiry in
+/// every legal order. A second restore ahead of the miss overlaps the expiry; either can precede the other in a
+/// legal order.
+fn captured_across_an_expiry_of_a_restored_member(again: Again) -> (History, OpId) {
+    restored_across_an_expiry(true, again)
+}
+
+fn restored_across_an_expiry(first: bool, again: Again) -> (History, OpId) {
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    if first {
+        s.restore(K, A, OTHER_CUT);
+    }
+    let expiry = s.begin_expire(K, A, 1);
+    if again == Again::AheadOfTheMiss {
+        s.restore(K, A, OTHER_CUT);
+    }
+    let miss = s.begin_lookup(K, ClockSample::Seconds(2));
+    s.end_lookup(miss, MISSING, None);
+    if again == Again::BehindTheMiss {
+        s.restore(K, A, OTHER_CUT);
+    }
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.close(expiry, None);
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+/// A removal that every legal order places before a hold leaves that hold standing at the capture.
+#[test]
+fn a_hold_the_tenures_clock_orders_behind_the_removal_stands_at_the_capture() {
+    let (served, hit) = captured_across_an_expiry_of_a_restored_member(Again::No);
+    let expiry = (served.rows().iter())
+        .find(|row| row.kind == ActionKind::Expire)
+        .expect("the expiry");
+    let capture = (served.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Captured)
+        .expect("the capture behind the drop");
+    assert!(expiry.invoked < capture.responded && capture.responded < expiry.responded);
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let (again, _) = captured_across_an_expiry_of_a_restored_member(Again::BehindTheMiss);
+    let restore = (again.rows().iter())
+        .filter(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+        .nth(1)
+        .expect("the second restore");
+    let expiry = (again.rows().iter())
+        .find(|row| row.kind == ActionKind::Expire)
+        .expect("the expiry");
+    let miss = (again.rows().iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
+        .expect("the miss");
+    assert!(expiry.invoked < restore.responded && restore.responded < expiry.responded);
+    assert!(miss.responded < restore.responded);
+    assert_eq!((expiry.sample(), miss.sample()), (Some(1), Some(2)));
+    let held = check(&again);
+    assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
+    let (unordered, _) = captured_across_an_expiry_of_a_restored_member(Again::AheadOfTheMiss);
+    let restore = (unordered.rows().iter())
+        .filter(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+        .nth(1)
+        .expect("the second restore");
+    let expiry = (unordered.rows().iter())
+        .find(|row| row.kind == ActionKind::Expire)
+        .expect("the expiry");
+    let miss = (unordered.rows().iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
+        .expect("the miss");
+    assert!(expiry.invoked < restore.responded && restore.responded < miss.invoked);
+    assert_eq!((expiry.sample(), miss.sample()), (Some(1), Some(2)));
+    let held = check(&unordered);
+    assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
+}
+
+fn restored_inside_an_expiry_behind_a_retry(deadline: Option<u64>, used: bool) -> (History, OpId) {
+    restored_inside_an_expiry_behind_a_covered_retry(deadline, used, None)
+}
+
+fn restored_inside_an_expiry_behind_a_covered_retry(
+    deadline: Option<u64>,
+    used: bool,
+    cover: Option<u64>,
+) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, Some(1));
+    if cover.is_some() {
+        first.set_version(1);
+    }
+    s.close_custody(first, timed_out);
+    if used {
+        let open = s.begin_lookup(K, ClockSample::Seconds(0));
+        let early = s.end_lookup(open, HIT, Some(A));
+        s.deliver(early, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    }
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    if let Some(deadline) = deadline {
+        let mut retry = s.begin_publish(K, A, BODY, Some(deadline));
+        if cover.is_some() {
+            retry.set_version(2);
+        }
+        s.close_custody(retry, timed_out);
+    }
+    let expiry = s.begin_expire(K, A, 1);
+    s.restore(K, A, OTHER_CUT);
+    s.close(expiry, None);
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    if let Some(version) = cover {
+        let mut open = s.begin_invalidate(K);
+        open.set_covers(Cover::Range {
+            lo: version,
+            hi: version,
+        });
+        s.close(open, Some(Outcome::Acknowledged));
+    }
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_removal_ends_the_hold_of_the_only_restore_that_can_supply_it() {
+    let (served, hit) = restored_across_an_expiry(false, Again::AheadOfTheMiss);
+    let rows = served.rows();
+    let restores: Vec<_> = (rows.iter())
+        .filter(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+        .collect();
+    let [restore] = restores[..] else {
+        panic!("one restore in the capturing tenure: {restores:?}");
+    };
+    let expiry = (rows.iter())
+        .find(|row| row.kind == ActionKind::Expire)
+        .expect("the expiry");
+    let miss = (rows.iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
+        .expect("the miss");
+    let capture = (rows.iter())
+        .rfind(|row| row.kind == ActionKind::Captured)
+        .expect("the capture behind the drop");
+    assert!(expiry.invoked < restore.responded && restore.responded < miss.invoked);
+    assert!(miss.responded < capture.responded && capture.responded < expiry.responded);
+    assert_eq!((expiry.sample(), miss.sample()), (Some(1), Some(2)));
+    assert!(!expiry.evidence.is_recovery() && expiry.records_event());
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let (behind, _) = restored_across_an_expiry(false, Again::BehindTheMiss);
+    let restore = (behind.rows().iter())
+        .find(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+        .expect("the restore");
+    let miss = (behind.rows().iter())
+        .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
+        .expect("the miss");
+    assert!(miss.responded < restore.responded);
+    let held = check(&behind);
+    assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
+    let mut unexpected = Vec::new();
+    for (deadline, used) in [
+        (None, false),
+        (Some(9), false),
+        (Some(1), true),
+        (Some(0), false),
+    ] {
+        let (served, hit) = restored_inside_an_expiry_behind_a_retry(deadline, used);
+        let rows = served.rows();
+        let expiry = (rows.iter())
+            .find(|row| row.kind == ActionKind::Expire)
+            .expect("the expiry");
+        let restore = (rows.iter())
+            .find(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+            .expect("the restore");
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let retry = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish)
+            .nth(1);
+        assert!(expiry.invoked < restore.responded && restore.responded < expiry.responded);
+        assert!(expiry.responded < capture.responded);
+        assert_eq!(expiry.sample(), Some(1));
+        assert_eq!(retry.map(|retry| retry.deadline), deadline.map(Some));
+        assert!(retry.is_none_or(|retry| retry.custody_end < expiry.invoked));
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{deadline:?} {used}: {:?}", check(&served)));
+        }
+    }
+    let supplied = check(&restored_inside_an_expiry_behind_a_retry(Some(1), false).0);
+    if !matches!(supplied, Verdict::Pass(_)) {
+        unexpected.push(format!("a retry the expiry can remove: {supplied:?}"));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[test]
+fn a_cover_at_the_hit_rules_out_the_retry_that_would_supply_the_removal() {
+    let covered = |version: u64| {
+        let (served, hit) =
+            restored_inside_an_expiry_behind_a_covered_retry(Some(1), false, Some(version));
+        let rows = served.rows();
+        let retry = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish)
+            .nth(1)
+            .expect("the warm tenure's retry");
+        let expiry = (rows.iter())
+            .find(|row| row.kind == ActionKind::Expire)
+            .expect("the expiry");
+        let restore = (rows.iter())
+            .find(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+            .expect("the restore");
+        let invalidation = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the invalidation");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        assert_eq!((retry.version, retry.deadline), (Some(2), Some(1)));
+        assert!(retry.custody_end < expiry.invoked);
+        assert!(expiry.invoked < restore.responded && restore.responded < expiry.responded);
+        assert_eq!(expiry.sample(), Some(1));
+        assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+        let cover = Cover::Range {
+            lo: version,
+            hi: version,
+        };
+        assert_eq!(invalidation.covers, Some(cover));
+        assert!(!invalidation.evidence.is_recovery());
+        assert!(invalidation.responded < lookup.invoked);
+        assert_eq!(invalidation.tenure.or(lookup.tenure), None);
+        (served, hit)
+    };
+    let (served, hit) = covered(2);
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let supplied = check(&covered(3).0);
+    assert!(matches!(supplied, Verdict::Pass(_)), "{supplied:?}");
+}
+
+fn restored_twice_across_two_expiries(third: bool) -> (History, OpId) {
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    s.expire(K, A, 1);
+    let expiry = s.begin_expire(K, A, 2);
+    s.restore(K, A, OTHER_CUT);
+    s.close(expiry, None);
+    if third {
+        s.restore(K, A, OTHER_CUT);
+    }
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_restore_that_an_earlier_removal_took_out_supplies_no_later_removal() {
+    let (served, hit) = restored_twice_across_two_expiries(false);
+    let rows = served.rows();
+    let restores: Vec<_> = (rows.iter())
+        .filter(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+        .collect();
+    let [first, second] = restores[..] else {
+        panic!("two restores in the capturing tenure: {restores:?}");
+    };
+    let expiries: Vec<_> = (rows.iter())
+        .filter(|row| row.kind == ActionKind::Expire)
+        .collect();
+    let [earlier, later] = expiries[..] else {
+        panic!("two expiries in the capturing tenure: {expiries:?}");
+    };
+    let capture = (rows.iter())
+        .rfind(|row| row.kind == ActionKind::Captured)
+        .expect("the capture behind the drop");
+    assert!(first.responded < earlier.responded && earlier.responded < later.invoked);
+    assert!(later.invoked < second.responded && second.responded < later.responded);
+    assert!(later.responded < capture.responded);
+    assert_eq!((earlier.sample(), later.sample()), (Some(1), Some(2)));
+    for expiry in [earlier, later] {
+        assert!(!expiry.evidence.is_recovery() && expiry.records_event());
+    }
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let (again, _) = restored_twice_across_two_expiries(true);
+    let third = (again.rows().iter())
+        .filter(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+        .nth(2)
+        .expect("the third restore");
+    let later = (again.rows().iter())
+        .rfind(|row| row.kind == ActionKind::Expire)
+        .expect("the second expiry");
+    assert!(later.responded < third.responded);
+    let held = check(&again);
+    assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    AcrossOneRestore,
+    AroundACompletedExpiry,
+    BehindACompletedExpiry,
+    BehindTwoSuppliers,
+    AcrossTheRetry,
+    AroundAVisibilityEnd,
+    EachBehindARestore,
+    AcrossARestoreEach,
+    AheadOfALaterRestore,
+    AtTheTenuresStart,
+}
+
+fn restored_beside_removals(beside: Beside) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let across = |s: &mut Script| {
+        let expiry = s.begin_expire(K, A, 1);
+        s.restore(K, A, OTHER_CUT);
+        s.close(expiry, None);
+    };
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    if matches!(
+        beside,
+        Beside::AcrossOneRestore
+            | Beside::AroundACompletedExpiry
+            | Beside::BehindTwoSuppliers
+            | Beside::AroundAVisibilityEnd
+            | Beside::AcrossARestoreEach
+    ) {
+        let retry = s.begin_publish(K, A, BODY, Some(1));
+        s.close_custody(retry, timed_out);
+    }
+    match beside {
+        Beside::AcrossOneRestore | Beside::BehindTwoSuppliers | Beside::AtTheTenuresStart => {
+            if beside == Beside::BehindTwoSuppliers {
+                s.restore(K, A, OTHER_CUT);
+            }
+            let one = s.begin_expire(K, A, 1);
+            let two = s.begin_expire(K, A, 1);
+            s.restore(K, A, OTHER_CUT);
+            s.close(one, None);
+            s.close(two, None);
+            if beside == Beside::AtTheTenuresStart {
+                s.restore(K, A, OTHER_CUT);
+                across(&mut s);
+            }
+        }
+        Beside::AroundACompletedExpiry | Beside::AroundAVisibilityEnd => {
+            let one = s.begin_expire(K, A, 1);
+            if beside == Beside::AroundACompletedExpiry {
+                s.expire(K, A, 1);
+            } else {
+                s.ended(K, A, VisibilityCause::Expiry);
+            }
+            s.restore(K, A, OTHER_CUT);
+            s.close(one, None);
+        }
+        Beside::BehindACompletedExpiry | Beside::EachBehindARestore => {
+            s.restore(K, A, OTHER_CUT);
+            s.expire(K, A, 1);
+            if beside == Beside::EachBehindARestore {
+                s.restore(K, A, OTHER_CUT);
+            }
+            across(&mut s);
+        }
+        Beside::AcrossARestoreEach => {
+            across(&mut s);
+            across(&mut s);
+        }
+        Beside::AcrossTheRetry => {
+            let retry = s.begin_publish(K, A, BODY, Some(1));
+            s.restore(K, A, OTHER_CUT);
+            s.expire(K, A, 1);
+            s.close_custody(retry, timed_out);
+            across(&mut s);
+        }
+        Beside::AheadOfALaterRestore => {
+            across(&mut s);
+            s.expire(K, A, 1);
+            s.restore(K, A, OTHER_CUT);
+        }
+    }
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn each_removal_ahead_of_a_restore_takes_a_supply_no_other_removal_took() {
+    let mut unexpected = Vec::new();
+    let shapes = [
+        (Beside::AcrossOneRestore, 2, 1, 1, true),
+        (Beside::AroundACompletedExpiry, 2, 1, 1, true),
+        (Beside::BehindACompletedExpiry, 2, 2, 0, true),
+        (Beside::BehindTwoSuppliers, 2, 2, 1, true),
+        (Beside::AcrossTheRetry, 2, 2, 1, true),
+        (Beside::AroundAVisibilityEnd, 1, 1, 1, false),
+        (Beside::EachBehindARestore, 2, 3, 0, false),
+        (Beside::AcrossARestoreEach, 2, 2, 1, false),
+        (Beside::AheadOfALaterRestore, 2, 2, 0, false),
+        (Beside::AtTheTenuresStart, 3, 3, 0, false),
+    ];
+    for (beside, expiries, restores, retries, revived) in shapes {
+        let (served, hit) = restored_beside_removals(beside);
+        let rows = served.rows();
+        let of = |kind: ActionKind| -> Vec<&_> {
+            (rows.iter())
+                .filter(|row| row.kind == kind && row.cut.is_none_or(|cut| cut == OTHER_CUT))
+                .collect()
+        };
+        let expired = of(ActionKind::Expire);
+        let restored = of(ActionKind::Restore);
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let last = restored.last().expect("a restore in the capturing tenure");
+        let open = expired.last().expect("an expiry in the capturing tenure");
+        assert_eq!(
+            (expired.len(), restored.len(), of(ActionKind::Publish).len()),
+            (expiries, restores, retries + 1),
+            "{beside:?}"
+        );
+        assert_eq!(
+            open.invoked < last.responded && last.responded < open.responded,
+            beside != Beside::AheadOfALaterRestore,
+            "{beside:?}"
+        );
+        assert!(expired.iter().all(|expiry| {
+            expiry.records_event()
+                && expiry.sample() == Some(1)
+                && expiry.responded < capture.responded
+        }));
+        assert_eq!(capture.cut, Some(THIRD_CUT));
+        let ended = of(ActionKind::VisibilityEnded);
+        assert_eq!(
+            ended.len(),
+            usize::from(beside == Beside::AroundAVisibilityEnd)
+        );
+        assert!(
+            (ended.iter())
+                .all(|end| open.invoked < end.responded && end.responded < last.responded)
+        );
+        if beside == Beside::AcrossTheRetry {
+            let retry = of(ActionKind::Publish)[1];
+            let (inside, removed) = (restored[0], expired[0]);
+            assert!(retry.invoked < inside.responded && inside.responded < removed.responded);
+            assert!(removed.responded < retry.custody_end && retry.custody_end < open.invoked);
+        }
+        if beside == Beside::AtTheTenuresStart {
+            let (one, two) = (expired[0], expired[1]);
+            assert!(one.invoked < two.invoked && two.invoked < restored[0].responded);
+            assert!(restored[0].responded < one.responded && one.responded < two.responded);
+            assert!(two.responded < restored[1].responded && restored[1].responded < open.invoked);
+        }
+        let verdict = check(&served);
+        if revived != revived_at(&served, hit) || !(revived || matches!(verdict, Verdict::Pass(_)))
+        {
+            unexpected.push(format!("{beside:?}: {verdict:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[test]
+fn a_spent_order_search_reads_the_search_bound_and_ends_no_hold() {
+    let limit =
+        |spent: u32| super::retention::ORDER_SEARCH_LIMIT.with(|limit| limit.replace(spent));
+    let (served, hit) = restored_beside_removals(Beside::AcrossOneRestore);
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let default = limit(1);
+    assert_eq!(default, super::bounds::SEARCH_BOUND);
+    let bounded = check(&served);
+    let supplied = check(&restored_beside_removals(Beside::AcrossARestoreEach).0);
+    let unsearched = check(&restored_beside_removals(Beside::AheadOfALaterRestore).0);
+    limit(default);
+    let spent = Inconclusive::SearchBound { limit: 1 };
+    for (name, verdict) in [
+        ("a hold the search would end", bounded),
+        ("a hold", supplied),
+    ] {
+        assert!(
+            matches!(verdict, Verdict::Inconclusive(reason) if reason == spent),
+            "{name}: {verdict:?}"
+        );
+    }
+    assert!(matches!(unsearched, Verdict::Pass(_)), "{unsearched:?}");
+    let again = check(&restored_beside_removals(Beside::AcrossARestoreEach).0);
+    assert!(matches!(again, Verdict::Pass(_)), "{again:?}");
+    let (searched, _) = restored_across_an_expiry_ahead_of_a_cold_start(false);
+    let (lost, cold) = restored_across_an_expiry_ahead_of_a_cold_start(true);
+    limit(1);
+    let alone = check(&searched);
+    let unsearched = check_within(&searched, Geometry::GOLDEN, &mut SearchBudget::new(0));
+    let violated = check(&lost);
+    limit(default);
+    assert!(
+        matches!(alone, Verdict::Inconclusive(reason) if reason == spent),
+        "{alone:?}"
+    );
+    let key_search = Inconclusive::SearchBound { limit: 0 };
+    assert!(
+        matches!(unsearched, Verdict::Inconclusive(reason) if reason == key_search),
+        "{unsearched:?}"
+    );
+    let Verdict::Violation(failed) = violated else {
+        panic!("a cold start behind the spent search: {violated:?}");
+    };
+    assert_eq!(
+        (failed.obligation, failed.rule, failed.op),
+        (Obligation::Restart, COLD, cold)
+    );
+    let held = check(&searched);
+    assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
+}
+
+fn restored_across_an_expiry_ahead_of_a_cold_start(cold: bool) -> (History, OpId) {
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let expiry = s.begin_expire(K, A, 1);
+    s.restore(K, A, OTHER_CUT);
+    s.close(expiry, None);
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let last = if cold {
+        s.activate(RECOVERED, Some(T1_FOURTH), None)
+    } else {
+        hit
+    };
+    (s.finish(), last)
+}
+
+fn restored_behind_overlapping_restores(overlapping: u32, again: bool) -> (History, OpId) {
+    let first = 900;
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    let open: Vec<_> = (0..overlapping)
+        .map(|nth| s.open(OpId(first + nth), ActionKind::Restore, K, Some(A)))
+        .collect();
+    for restore in open {
+        s.close(restore, None);
+    }
+    s.expire(K, A, 1);
+    let expiry = s.begin_expire(K, A, 1);
+    s.restore(K, A, OTHER_CUT);
+    s.close(expiry, None);
+    if again {
+        s.restore(K, A, OTHER_CUT);
+    }
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let served = edited(&s.finish(), |rows| {
+        for row in rows.iter_mut().filter(|row| row.op.0 >= first) {
+            row.cut = Some(OTHER_CUT);
+        }
+    });
+    (served, hit)
+}
+
+#[test]
+fn a_restore_that_holds_with_no_search_stands_beside_a_restore_whose_search_is_spent() {
+    let behind = |overlapping: u32, again: bool| {
+        let (served, hit) = restored_behind_overlapping_restores(overlapping, again);
+        let rows = served.rows();
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+            .collect();
+        let (open, instant) = restores.split_at(overlapping as usize);
+        assert_eq!(instant.len(), 1 + usize::from(again));
+        let expiries: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Expire)
+            .collect();
+        let [earlier, around] = expiries[..] else {
+            panic!("two expiries in the capturing tenure: {expiries:?}");
+        };
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        for restore in open {
+            assert!(open.iter().all(|other| other.invoked < restore.responded));
+            assert!(restore.responded < earlier.responded);
+        }
+        assert!(earlier.responded < around.invoked);
+        assert!(around.invoked < instant[0].responded && instant[0].responded < around.responded);
+        if let Some(last) = instant.get(1) {
+            assert!(around.responded < last.responded && last.responded < capture.responded);
+        }
+        assert_eq!(capture.cut, Some(THIRD_CUT));
+        (served, hit)
+    };
+    let spent = Inconclusive::SearchBound {
+        limit: super::bounds::SEARCH_BOUND,
+    };
+    let mut unexpected = Vec::new();
+    for overlapping in [2, 13] {
+        let held = check(&behind(overlapping, true).0);
+        if !matches!(held, Verdict::Pass(_)) {
+            unexpected.push(format!("{overlapping} and a later restore: {held:?}"));
+        }
+    }
+    let (ended, hit) = behind(2, false);
+    if !revived_at(&ended, hit) {
+        unexpected.push(format!("2: {:?}", check(&ended)));
+    }
+    let unknown = check(&behind(13, false).0);
+    if !matches!(unknown, Verdict::Inconclusive(reason) if reason == spent) {
+        unexpected.push(format!("13: {unknown:?}"));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leading {
+    AheadOfAnEndAcrossARestore,
+    AheadOfARestore,
+    AnEndInsideARemoval,
+    InsideARemoval,
+}
+
+fn restored_behind_a_leading_removal(leading: Leading) -> (History, OpId) {
+    let across = |s: &mut Script| {
+        let expiry = s.begin_expire(K, A, 1);
+        s.restore(K, A, OTHER_CUT);
+        s.close(expiry, None);
+    };
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    match leading {
+        Leading::AheadOfAnEndAcrossARestore => {
+            s.expire(K, A, 1);
+            let ended = s.begin_ended(K, A, VisibilityCause::GraceEnd);
+            s.restore(K, A, OTHER_CUT);
+            s.close(ended, None);
+            across(&mut s);
+        }
+        Leading::AheadOfARestore => {
+            s.expire(K, A, 1);
+            s.restore(K, A, OTHER_CUT);
+            across(&mut s);
+        }
+        Leading::AnEndInsideARemoval | Leading::InsideARemoval => {
+            let around = s.begin_expire(K, A, 1);
+            if leading == Leading::AnEndInsideARemoval {
+                s.ended(K, A, VisibilityCause::GraceEnd);
+            }
+            s.restore(K, A, OTHER_CUT);
+            s.expire(K, A, 1);
+            s.restore(K, A, OTHER_CUT);
+            s.close(around, None);
+        }
+    }
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn a_removal_ahead_of_every_restore_is_placed_in_the_order_search() {
+    let behind = |leading: Leading| {
+        let (served, hit) = restored_behind_a_leading_removal(leading);
+        let rows = served.rows();
+        let of = |kind: ActionKind| -> Vec<&_> {
+            (rows.iter())
+                .filter(|row| row.kind == kind && row.cut.is_none_or(|cut| cut == OTHER_CUT))
+                .collect()
+        };
+        let restores = of(ActionKind::Restore);
+        let expiries = of(ActionKind::Expire);
+        let ends = of(ActionKind::VisibilityEnded);
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let ended = matches!(
+            leading,
+            Leading::AheadOfAnEndAcrossARestore | Leading::AnEndInsideARemoval
+        );
+        assert_eq!((restores.len(), expiries.len()), (2, 2), "{leading:?}");
+        assert_eq!(ends.len(), usize::from(ended), "{leading:?}");
+        assert!(restores[1].responded < capture.responded);
+        let (first, second) = (expiries[0], expiries[1]);
+        for removal in expiries.iter().chain(&ends) {
+            assert!(removal.records_event() && !removal.evidence.is_recovery());
+            assert!(removal.responded < capture.responded, "{leading:?}");
+        }
+        for end in &ends {
+            assert_eq!(end.cause, Some(VisibilityCause::GraceEnd));
+        }
+        match leading {
+            Leading::AheadOfAnEndAcrossARestore | Leading::AheadOfARestore => {
+                assert!(first.responded < restores[0].responded);
+                assert!(ends.iter().all(|end| {
+                    first.responded < end.invoked
+                        && end.invoked < restores[0].responded
+                        && restores[0].responded < end.responded
+                        && end.responded < second.invoked
+                }));
+                assert!(restores[0].responded < second.invoked);
+                assert!(second.invoked < restores[1].responded);
+                assert!(restores[1].responded < second.responded);
+            }
+            Leading::AnEndInsideARemoval | Leading::InsideARemoval => {
+                let (inner, around) = (first, second);
+                assert!(around.invoked < restores[0].responded);
+                assert!(ends.iter().all(|end| {
+                    around.invoked < end.responded && end.responded < restores[0].responded
+                }));
+                assert!(restores[0].responded < inner.responded);
+                assert!(inner.responded < restores[1].responded);
+                assert!(restores[1].responded < around.responded);
+            }
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    for leading in [
+        Leading::AheadOfAnEndAcrossARestore,
+        Leading::AheadOfARestore,
+        Leading::AnEndInsideARemoval,
+    ] {
+        let held = check(&behind(leading).0);
+        if !matches!(held, Verdict::Pass(_)) {
+            unexpected.push(format!("{leading:?}: {held:?}"));
+        }
+    }
+    let (supplied, hit) = behind(Leading::InsideARemoval);
+    if !revived_at(&supplied, hit) {
+        unexpected.push(format!("InsideARemoval: {:?}", check(&supplied)));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+fn restored_behind_the_capture(supplied: u32, later: u32) -> (History, OpId) {
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    for _ in 0..supplied {
+        s.restore(K, A, OTHER_CUT);
+    }
+    let expiry = s.begin_expire(K, A, 1);
+    s.restore(K, A, OTHER_CUT);
+    s.close(expiry, None);
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    for _ in 0..later {
+        s.restore(K, A, OTHER_CUT);
+    }
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn restores_behind_the_capture_take_no_width_of_the_order_search() {
+    let judged = |supplied: u32, later: u32| {
+        let (served, hit) = restored_behind_the_capture(supplied, later);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+            .collect();
+        let behind = (restores.iter())
+            .filter(|restore| capture.responded < restore.responded)
+            .count();
+        assert_eq!(behind, later as usize);
+        assert_eq!(restores.len() - behind, 1 + supplied as usize);
+        assert!(restores.iter().all(|restore| log.tag(restore) == T1_SECOND));
+        assert_eq!(
+            rows.len() > super::bounds::HISTORY_BOUND,
+            later + supplied > 1
+        );
+        let retained = retention_alone(&rows, &log);
+        (retained.map_err(|failed| (failed.rule, failed.op)), hit)
+    };
+    let revived = "a recovery-safe exclusion was revived after restart";
+    let wide = u128::BITS;
+    let mut unexpected = Vec::new();
+    for later in [0, wide] {
+        let (held, _) = judged(1, later);
+        if held != Ok(None) {
+            unexpected.push(format!("a supplied removal, {later}: {held:?}"));
+        }
+        let (ended, hit) = judged(0, later);
+        if ended != Err((revived, hit)) {
+            unexpected.push(format!("a removal of the only restore, {later}: {ended:?}"));
+        }
+    }
+    let limit = super::bounds::SEARCH_BOUND;
+    let (narrow, _) = judged(wide - 3, 0);
+    if narrow != Ok(None) {
+        unexpected.push(format!("127 steps and the capture: {narrow:?}"));
+    }
+    let (wider, _) = judged(wide - 2, 0);
+    if wider != Ok(Some(Inconclusive::SearchBound { limit })) {
+        unexpected.push(format!("128 steps and the capture: {wider:?}"));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+fn restored_around_lookups(outcome: Outcome, lookups: u32) -> (History, OpId) {
+    let around = OpId(900);
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    s.expire(K, A, 1);
+    let first = s.open(around, ActionKind::Restore, K, Some(A));
+    for _ in 0..lookups {
+        let lookup = s.begin_lookup(K, ClockSample::Seconds(1));
+        s.end_lookup(lookup, outcome, (outcome == Outcome::Expired).then_some(A));
+    }
+    s.restore(K, A, OTHER_CUT);
+    let expiry = s.begin_expire(K, A, 1);
+    s.close(first, None);
+    s.close(expiry, None);
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let served = edited(&s.finish(), |rows| {
+        for row in rows.iter_mut().filter(|row| row.op == around) {
+            row.cut = Some(OTHER_CUT);
+        }
+    });
+    (served, hit)
+}
+
+#[test]
+fn an_expired_lookup_orders_the_restore_it_needs_ahead_of_the_last_removal() {
+    let around = |outcome: Outcome| {
+        let (served, hit) = restored_around_lookups(outcome, 1);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+            .collect();
+        let [inner, outer] = restores[..] else {
+            panic!("two restores in the capturing tenure: {restores:?}");
+        };
+        let expiries: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Expire)
+            .collect();
+        let [leading, last] = expiries[..] else {
+            panic!("two expiries in the capturing tenure: {expiries:?}");
+        };
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op != hit)
+            .expect("the lookup inside the restore");
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        assert_eq!(lookup.outcome, Some(outcome));
+        assert_eq!(lookup.label, (outcome == Outcome::Expired).then_some(A));
+        assert_eq!(log.tag(lookup), T1_SECOND);
+        assert!(leading.responded < outer.invoked && outer.invoked < lookup.invoked);
+        assert!(lookup.responded < inner.responded && inner.responded < last.invoked);
+        assert!(last.invoked < outer.responded && outer.responded < last.responded);
+        assert!(last.responded < capture.responded);
+        assert_eq!(capture.cut, Some(THIRD_CUT));
+        (served, hit)
+    };
+    let (served, hit) = around(Outcome::Expired);
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let held = check(&around(MISSING).0);
+    assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
+}
+
+fn restored_behind_hits(restores: u32, hits: u32) -> (History, OpId) {
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    for _ in 0..restores {
+        s.restore(K, A, OTHER_CUT);
+    }
+    for _ in 0..hits {
+        s.lookup(K, HIT, Some(A));
+    }
+    let expiry = s.begin_expire(K, A, 1);
+    s.restore(K, A, OTHER_CUT);
+    s.close(expiry, None);
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+fn evicted_behind_two_hits_beside_a_fill() -> (History, OpId) {
+    let around = OpId(900);
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let fill = s.fill(K, B, BODY);
+    let eviction = s.begin_evict(K, A);
+    s.ended(K, A, VisibilityCause::GraceEnd);
+    let outer = s.open(around, ActionKind::Restore, K, Some(A));
+    let mut publication = s.open(fill, ActionKind::Publish, K, Some(B));
+    publication.set_clock(ClockSample::Seconds(2));
+    let unordered = s.begin_lookup(K, ClockSample::Seconds(2));
+    let ahead = s.begin_lookup(K, ClockSample::Seconds(1));
+    let unordered = s.end_lookup(unordered, HIT, Some(A));
+    let ahead = s.end_lookup(ahead, HIT, Some(A));
+    s.deliver(unordered, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    s.deliver(ahead, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    s.close(publication, Some(Outcome::Acknowledged));
+    s.close(outer, None);
+    s.close(eviction, None);
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let served = edited(&s.finish(), |rows| {
+        for row in rows.iter_mut().filter(|row| row.op == around) {
+            row.cut = Some(OTHER_CUT);
+        }
+    });
+    (served, hit)
+}
+
+/// The order search uses one step for the lookups that the same restores and removals precede and follow and
+/// that the same evictions wait for.
+#[test]
+fn lookups_ordered_alike_against_the_restores_and_removals_take_one_step_of_the_order_search() {
+    let revived = "a recovery-safe exclusion was revived after restart";
+    let judged = |(served, hit): (History, OpId)| {
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let lookups = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Lookup && log.tag(row) == T1_SECOND)
+            .count();
+        let retained = retention_alone(&rows, &log);
+        let wide = rows.len() > super::bounds::HISTORY_BOUND;
+        let judged = retained.map_err(|failed| (failed.rule, failed.op));
+        (judged, hit, lookups, wide)
+    };
+    let mut unexpected = Vec::new();
+    for hits in [0, 124, 125, 130] {
+        let (held, _, lookups, wide) = judged(restored_behind_hits(1, hits));
+        assert_eq!((lookups, wide), (hits as usize, hits > 0));
+        if held != Ok(None) {
+            unexpected.push(format!("{hits} hits behind a restore: {held:?}"));
+        }
+    }
+    let (spent, _, lookups, wide) = judged(restored_behind_hits(u128::BITS, 1));
+    assert_eq!((lookups, wide), (1, true));
+    let limit = super::bounds::SEARCH_BOUND;
+    if spent != Ok(Some(Inconclusive::SearchBound { limit })) {
+        unexpected.push(format!("a hit behind 128 restores: {spent:?}"));
+    }
+    for expired in [1, 130] {
+        let (ended, hit, lookups, wide) =
+            judged(restored_around_lookups(Outcome::Expired, expired));
+        assert_eq!((lookups, wide), (expired as usize, expired > 1));
+        if ended != Err((revived, hit)) {
+            unexpected.push(format!(
+                "{expired} expired lookups inside a restore: {ended:?}"
+            ));
+        }
+    }
+    let (held, _, lookups, wide) = judged(restored_around_lookups(MISSING, 130));
+    assert_eq!((lookups, wide), (130, true));
+    if held != Ok(None) {
+        unexpected.push(format!("130 misses inside a restore: {held:?}"));
+    }
+    let (served, hit) = evicted_behind_two_hits_beside_a_fill();
+    {
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let hits: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Lookup && log.tag(row) == T1_SECOND)
+            .collect();
+        let [unordered, ahead] = hits[..] else {
+            panic!("two hits in the capturing tenure: {hits:?}");
+        };
+        let publication = (rows.iter())
+            .find(|row| row.kind == ActionKind::Publish && row.label == Some(B))
+            .expect("the publication of the other label");
+        let eviction = (rows.iter())
+            .find(|row| row.kind == ActionKind::Evict)
+            .expect("the eviction");
+        let outer = (rows.iter())
+            .find(|row| row.kind == ActionKind::Restore && row.invoked.is_some())
+            .expect("the restore around the hits");
+        let fill = (rows.iter())
+            .find(|row| row.kind == ActionKind::Fill && row.op == publication.op)
+            .expect("the fill of the other label");
+        assert_eq!((unordered.sample(), ahead.sample()), (Some(2), Some(1)));
+        assert_eq!(publication.sample(), Some(2));
+        assert!(publication.invoked < unordered.invoked && unordered.invoked < ahead.invoked);
+        assert!(unordered.responded < ahead.responded);
+        assert!(ahead.responded < publication.responded);
+        assert!(fill.responded < eviction.invoked && eviction.invoked < outer.invoked);
+        assert!(outer.invoked < publication.invoked && publication.responded < outer.responded);
+        assert!(outer.responded < eviction.responded);
+    }
+    if !revived_at(&served, hit) {
+        unexpected.push(format!(
+            "a hit the eviction waits for beside one it does not wait for: {:?}",
+            check(&served)
+        ));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Filled {
+    AheadOfTheEviction,
+    RefusedInsideTheEviction,
+    PublishedAheadOfTheRestore,
+    InsideTheEviction,
+    AheadOfAnExpiry,
+    Never,
+}
+
+fn restored_inside_a_removal_beside_a_fill(filled: Filled) -> (History, OpId) {
+    let publish = |s: &mut Script, fill: Option<OpId>| {
+        if let Some(fill) = fill {
+            let open = s.open(fill, ActionKind::Publish, K, Some(B));
+            let refused = filled == Filled::RefusedInsideTheEviction;
+            s.close(open, Some(if refused { REFUSED } else { ACK }));
+        }
+    };
+    let mut s = Script::new();
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let ahead = !matches!(filled, Filled::InsideTheEviction | Filled::Never);
+    let mut fill = ahead.then(|| s.fill(K, B, BODY));
+    let removal = if filled == Filled::AheadOfAnExpiry {
+        s.begin_expire(K, A, 1)
+    } else {
+        s.begin_evict(K, A)
+    };
+    if filled == Filled::InsideTheEviction {
+        fill = Some(s.fill(K, B, BODY));
+    }
+    if filled == Filled::PublishedAheadOfTheRestore {
+        publish(&mut s, fill.take());
+    }
+    s.restore(K, A, OTHER_CUT);
+    publish(&mut s, fill);
+    s.close(removal, None);
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn an_eviction_that_waits_for_the_keys_current_fill_ends_the_hold_of_a_restore_ahead_of_it() {
+    let beside = |filled: Filled| {
+        let (served, hit) = restored_inside_a_removal_beside_a_fill(filled);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+            .collect();
+        let [first, second] = restores[..] else {
+            panic!("two restores in the capturing tenure: {restores:?}");
+        };
+        let removal = (rows.iter())
+            .find(|row| matches!(row.kind, ActionKind::Evict | ActionKind::Expire))
+            .expect("the removal");
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let fill = (rows.iter()).find(|row| row.kind == ActionKind::Fill && row.label == Some(B));
+        let publication =
+            (rows.iter()).find(|row| row.kind == ActionKind::Publish && row.label == Some(B));
+        assert_eq!(
+            removal.kind == ActionKind::Expire,
+            filled == Filled::AheadOfAnExpiry,
+            "{filled:?}"
+        );
+        assert!(removal.records_event() && !removal.evidence.is_recovery());
+        assert!(first.responded < removal.invoked, "{filled:?}");
+        assert!(removal.invoked < second.responded && second.responded < removal.responded);
+        assert!(removal.responded < capture.responded, "{filled:?}");
+        assert_eq!(capture.cut, Some(THIRD_CUT));
+        assert_eq!(
+            fill.is_some() && publication.is_some(),
+            filled != Filled::Never,
+            "{filled:?}"
+        );
+        if let (Some(fill), Some(publication)) = (fill, publication) {
+            assert_eq!(fill.op, publication.op, "{filled:?}");
+            assert_eq!((fill.key(), publication.key()), (Some(K), Some(K)));
+            assert_eq!(fill.outcome, Some(Outcome::Acknowledged), "{filled:?}");
+            let refused = filled == Filled::RefusedInsideTheEviction;
+            assert_eq!(publication.outcome == Some(REFUSED), refused, "{filled:?}");
+            assert_eq!(publication.outcome == Some(ACK), !refused, "{filled:?}");
+            assert_eq!(
+                (log.tag(fill), log.tag(publication)),
+                (T1_SECOND, T1_SECOND)
+            );
+            assert!(first.responded < fill.invoked && fill.responded < publication.invoked);
+            assert!(publication.responded < removal.responded, "{filled:?}");
+            assert_eq!(
+                fill.responded < removal.invoked,
+                filled != Filled::InsideTheEviction,
+                "{filled:?}"
+            );
+            assert_eq!(
+                second.responded < publication.invoked,
+                filled != Filled::PublishedAheadOfTheRestore,
+                "{filled:?}"
+            );
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    for waited in [Filled::AheadOfTheEviction, Filled::RefusedInsideTheEviction] {
+        let (served, hit) = beside(waited);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{waited:?}: {:?}", check(&served)));
+        }
+    }
+    for supplied in [
+        Filled::PublishedAheadOfTheRestore,
+        Filled::InsideTheEviction,
+        Filled::AheadOfAnExpiry,
+        Filled::Never,
+    ] {
+        let held = check(&beside(supplied).0);
+        if !matches!(held, Verdict::Pass(_)) {
+            unexpected.push(format!("{supplied:?}: {held:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cleared {
+    Never,
+    BehindTheRestore,
+    AheadOfTheRestore,
+}
+
+fn restored_inside_a_removal_beside_an_invalidation(cleared: Cleared) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let invalidate = |s: &mut Script| {
+        let pending = s.begin_invalidate(K);
+        s.close_custody(pending, timed_out);
+    };
+    let legal = cleared == Cleared::AheadOfTheRestore;
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, None);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    if !legal {
+        s.restore(K, A, OTHER_CUT);
+    }
+    let fill = s.fill(K, B, BODY);
+    if legal {
+        invalidate(&mut s);
+        s.publish(K, A, BODY);
+    }
+    let eviction = s.begin_evict(K, A);
+    s.restore(K, A, OTHER_CUT);
+    let publication = s.open(fill, ActionKind::Publish, K, Some(B));
+    s.close(publication, Some(if legal { REFUSED } else { ACK }));
+    if cleared == Cleared::BehindTheRestore {
+        invalidate(&mut s);
+    }
+    s.close(eviction, None);
+    if !legal {
+        let retry = s.begin_publish(K, A, BODY, None);
+        s.close_custody(retry, timed_out);
+    }
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn an_invalidation_behind_the_restore_leaves_the_eviction_waiting_for_the_keys_current_fill() {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let beside = |cleared: Cleared| {
+        let (served, hit) = restored_inside_a_removal_beside_an_invalidation(cleared);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let eviction = (rows.iter())
+            .find(|row| row.kind == ActionKind::Evict)
+            .expect("the eviction");
+        let restore = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Restore && row.cut == Some(OTHER_CUT))
+            .expect("the restore inside the eviction");
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let fill = (rows.iter())
+            .find(|row| row.kind == ActionKind::Fill && row.label == Some(B))
+            .expect("the fill of the other label");
+        let publication = (rows.iter())
+            .find(|row| row.kind == ActionKind::Publish && row.label == Some(B))
+            .expect("the fill's publication attempt");
+        let invalidation = (rows.iter()).find(|row| row.kind == ActionKind::Invalidate);
+        assert!(eviction.records_event() && !eviction.evidence.is_recovery());
+        assert_eq!(fill.op, publication.op, "{cleared:?}");
+        assert_eq!(fill.outcome, Some(Outcome::Acknowledged), "{cleared:?}");
+        let tags = [fill, publication, eviction, restore, capture].map(|row| log.tag(row));
+        assert_eq!(tags, [T1_SECOND; 5], "{cleared:?}");
+        assert!(fill.responded < eviction.invoked, "{cleared:?}");
+        assert!(eviction.invoked < restore.responded && restore.responded < publication.invoked);
+        assert!(publication.responded < eviction.responded, "{cleared:?}");
+        assert!(eviction.responded < capture.responded, "{cleared:?}");
+        assert_eq!(capture.cut, Some(THIRD_CUT));
+        assert_eq!(invalidation.is_some(), cleared != Cleared::Never);
+        if let Some(invalidation) = invalidation {
+            assert_eq!((invalidation.key(), invalidation.covers), (Some(K), None));
+            assert_eq!(invalidation.outcome, Some(timed_out), "{cleared:?}");
+            assert_eq!(log.tag(invalidation), T1_SECOND, "{cleared:?}");
+            assert!(fill.responded < invalidation.invoked, "{cleared:?}");
+            assert!(invalidation.responded < eviction.responded, "{cleared:?}");
+            assert_eq!(
+                restore.responded < invalidation.invoked,
+                cleared == Cleared::BehindTheRestore,
+                "{cleared:?}"
+            );
+            assert_eq!(
+                invalidation.responded < eviction.invoked,
+                cleared == Cleared::AheadOfTheRestore,
+                "{cleared:?}"
+            );
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    for waited in [Cleared::Never, Cleared::BehindTheRestore] {
+        let (served, hit) = beside(waited);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{waited:?}: {:?}", check(&served)));
+        }
+    }
+    let held = check(&beside(Cleared::AheadOfTheRestore).0);
+    if !matches!(held, Verdict::Pass(_)) {
+        unexpected.push(format!("AheadOfTheRestore: {held:?}"));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waiting {
+    FilledAheadOfTheCapture,
+    PublishedInsideTheEviction,
+    Unfilled,
+    Expired,
+}
+
+fn captured_inside_a_removal_beside_a_fill(waiting: Waiting) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let publish = |s: &mut Script, fill: Option<OpId>| {
+        if let Some(fill) = fill {
+            let open = s.open(fill, ActionKind::Publish, K, Some(B));
+            s.close(open, Some(Outcome::Acknowledged));
+        }
+    };
+    let mut s = Script::new();
+    let pending = s.begin_publish(K, A, BODY, None);
+    s.close_custody(pending, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let dated = s.begin_publish(K, A, BODY, Some(1));
+    s.close(dated, Some(Outcome::Acknowledged));
+    let removal = if waiting == Waiting::Expired {
+        s.begin_expire(K, A, 1)
+    } else {
+        s.begin_evict(K, A)
+    };
+    let mut fill = (waiting != Waiting::Unfilled).then(|| s.fill(K, B, BODY));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    if waiting == Waiting::PublishedInsideTheEviction {
+        publish(&mut s, fill.take());
+    }
+    s.close(removal, None);
+    publish(&mut s, fill);
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+#[test]
+fn an_eviction_that_a_current_fill_orders_ahead_of_the_capture_ends_the_hold() {
+    let beside = |waiting: Waiting| {
+        let (served, hit) = captured_inside_a_removal_beside_a_fill(waiting);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let removal = (rows.iter())
+            .find(|row| matches!(row.kind, ActionKind::Evict | ActionKind::Expire))
+            .expect("the removal");
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let held = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish && row.label == Some(A))
+            .nth(1)
+            .expect("the cold tenure's publication");
+        let fill = (rows.iter()).find(|row| row.kind == ActionKind::Fill && row.label == Some(B));
+        let publication =
+            (rows.iter()).find(|row| row.kind == ActionKind::Publish && row.label == Some(B));
+        assert_eq!(
+            removal.kind == ActionKind::Expire,
+            waiting == Waiting::Expired
+        );
+        assert!(removal.records_event() && !removal.evidence.is_recovery());
+        assert_eq!(held.outcome, Some(Outcome::Acknowledged));
+        assert_eq!((log.tag(held), log.tag(removal)), (T1_SECOND, T1_SECOND));
+        assert!(held.responded < removal.invoked, "{waiting:?}");
+        assert!(removal.invoked < capture.responded && capture.responded < removal.responded);
+        assert_eq!(capture.cut, Some(OTHER_CUT));
+        assert_eq!(
+            fill.is_some() && publication.is_some(),
+            waiting != Waiting::Unfilled
+        );
+        if let (Some(fill), Some(publication)) = (fill, publication) {
+            assert_eq!(fill.op, publication.op, "{waiting:?}");
+            assert_eq!((fill.key(), publication.key()), (Some(K), Some(K)));
+            assert_eq!(fill.outcome, Some(Outcome::Acknowledged), "{waiting:?}");
+            assert_eq!(log.tag(fill), T1_SECOND);
+            assert!(removal.invoked < fill.invoked && fill.responded < capture.responded);
+            assert!(capture.responded < publication.invoked, "{waiting:?}");
+            assert_eq!(
+                publication.responded < removal.responded,
+                waiting == Waiting::PublishedInsideTheEviction,
+                "{waiting:?}"
+            );
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    let (served, hit) = beside(Waiting::FilledAheadOfTheCapture);
+    if !revived_at(&served, hit) {
+        unexpected.push(format!("FilledAheadOfTheCapture: {:?}", check(&served)));
+    }
+    for following in [
+        Waiting::PublishedInsideTheEviction,
+        Waiting::Unfilled,
+        Waiting::Expired,
+    ] {
+        let held = check(&beside(following).0);
+        if !matches!(held, Verdict::Pass(_)) {
+            unexpected.push(format!("{following:?}: {held:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    FilledAheadOfTheCapture,
+    PublishedInsideTheEnd,
+    Unfilled,
+    ByGraceEnd,
+    InsideAnExpiry,
+    BehindARestoredExpiry,
+    InsideAnotherEnd,
+}
+
+fn captured_inside_an_end_beside_a_fill(ending: Ending) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let publish = |s: &mut Script, fill: Option<OpId>| {
+        if let Some(fill) = fill {
+            let open = s.open(fill, ActionKind::Publish, K, Some(B));
+            s.close(open, Some(Outcome::Acknowledged));
+        }
+    };
+    let restored = ending == Ending::BehindARestoredExpiry;
+    let cause = if ending == Ending::ByGraceEnd {
+        VisibilityCause::GraceEnd
+    } else {
+        VisibilityCause::Eviction
+    };
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    if restored {
+        s.close(first, Some(Outcome::Acknowledged));
+        s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    } else {
+        s.close_custody(first, timed_out);
+    }
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), restored.then_some(THIRD_CUT));
+    if restored {
+        s.restore(K, A, THIRD_CUT);
+        s.expire(K, A, 1);
+        s.restore(K, A, THIRD_CUT);
+    } else {
+        let dated = s.begin_publish(K, A, BODY, Some(1));
+        s.close(dated, Some(Outcome::Acknowledged));
+    }
+    let expiry = (ending == Ending::InsideAnExpiry).then(|| s.begin_expire(K, A, 1));
+    let outer = (ending == Ending::InsideAnotherEnd).then(|| s.begin_ended(K, A, cause));
+    let end = s.begin_ended(K, A, cause);
+    let mut fill = (ending != Ending::Unfilled).then(|| s.fill(K, B, BODY));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    if ending == Ending::PublishedInsideTheEnd {
+        publish(&mut s, fill.take());
+    }
+    s.close(end, None);
+    for around in [expiry, outer].into_iter().flatten() {
+        s.close(around, None);
+    }
+    publish(&mut s, fill);
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+/// The key model refuses a visibility end by eviction of a resident label while a fill of the key is current,
+/// and accepts one that observes an earlier removal.
+#[test]
+fn a_visibility_end_by_eviction_that_a_current_fill_orders_ahead_of_the_capture_ends_the_hold() {
+    let beside = |ending: Ending| {
+        let (served, hit) = captured_inside_an_end_beside_a_fill(ending);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let end = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        let ends = (rows.iter())
+            .filter(|row| row.kind == ActionKind::VisibilityEnded)
+            .count();
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let fill = (rows.iter()).find(|row| row.kind == ActionKind::Fill && row.label == Some(B));
+        let publication =
+            (rows.iter()).find(|row| row.kind == ActionKind::Publish && row.label == Some(B));
+        let expiries: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Expire)
+            .collect();
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore && log.tag(row) == T1_SECOND)
+            .collect();
+        assert_eq!(
+            end.is_logical_eviction(),
+            ending != Ending::ByGraceEnd,
+            "{ending:?}"
+        );
+        assert!(end.records_event() && !end.evidence.is_recovery());
+        assert_eq!((end.key(), end.label), (Some(K), Some(A)));
+        assert_eq!((log.tag(end), capture.cut), (T1_SECOND, Some(OTHER_CUT)));
+        assert!(end.invoked < capture.responded && capture.responded < end.responded);
+        assert!(!rows.iter().any(|row| row.kind == ActionKind::Evict));
+        assert_eq!(ends, 1 + usize::from(ending == Ending::InsideAnotherEnd));
+        assert_eq!(
+            fill.is_some() && publication.is_some(),
+            ending != Ending::Unfilled
+        );
+        if let (Some(fill), Some(publication)) = (fill, publication) {
+            assert_eq!(fill.op, publication.op, "{ending:?}");
+            assert_eq!((fill.key(), publication.key()), (Some(K), Some(K)));
+            assert_eq!(fill.outcome, Some(Outcome::Acknowledged), "{ending:?}");
+            assert_eq!(publication.outcome, Some(Outcome::Acknowledged));
+            assert_eq!(log.tag(fill), T1_SECOND);
+            assert!(end.invoked < fill.invoked && fill.responded < capture.responded);
+            assert!(capture.responded < publication.invoked, "{ending:?}");
+            assert_eq!(
+                publication.responded < end.responded,
+                ending == Ending::PublishedInsideTheEnd,
+                "{ending:?}"
+            );
+        }
+        match ending {
+            Ending::InsideAnExpiry => {
+                let [expiry] = expiries[..] else {
+                    panic!("one expiry around the end: {expiries:?}");
+                };
+                assert_eq!(log.tag(expiry), T1_SECOND);
+                assert!(expiry.invoked < end.invoked && end.responded < expiry.responded);
+                assert!(restores.is_empty());
+            }
+            Ending::BehindARestoredExpiry => {
+                let ([expiry], [supplied, again]) = (&expiries[..], &restores[..]) else {
+                    panic!("an expiry between two restores: {expiries:?} {restores:?}");
+                };
+                assert_eq!(log.tag(expiry), T1_SECOND);
+                assert!(supplied.responded < expiry.responded);
+                assert!(expiry.responded < again.responded && again.responded < end.invoked);
+            }
+            Ending::InsideAnotherEnd => {
+                let outer = (rows.iter())
+                    .rfind(|row| row.kind == ActionKind::VisibilityEnded)
+                    .expect("the visibility end around the other");
+                assert!(outer.is_logical_eviction() && outer.records_event());
+                assert_eq!((outer.key(), outer.label), (Some(K), Some(A)));
+                assert!(outer.invoked < end.invoked && end.responded < outer.responded);
+                assert!(expiries.is_empty() && restores.is_empty());
+            }
+            _ => assert!(expiries.is_empty() && restores.is_empty(), "{ending:?}"),
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    for selecting in [
+        Ending::FilledAheadOfTheCapture,
+        Ending::BehindARestoredExpiry,
+        Ending::InsideAnotherEnd,
+    ] {
+        let (served, hit) = beside(selecting);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{selecting:?}: {:?}", check(&served)));
+        }
+    }
+    for following in [
+        Ending::PublishedInsideTheEnd,
+        Ending::Unfilled,
+        Ending::ByGraceEnd,
+        Ending::InsideAnExpiry,
+    ] {
+        let held = check(&beside(following).0);
+        if !matches!(held, Verdict::Pass(_)) {
+            unexpected.push(format!("{following:?}: {held:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+/// `T1` retains the entries from its activation of `CUT`.
+#[test]
+fn an_earlier_activation_of_the_cut_that_recorded_no_drop_keeps_its_retained_set() {
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    let entry = s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.activate(RECOVERED, Some(T1_SECOND), Some(CUT));
+    s.dropped(RECOVERED, (T1_SECOND, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_THIRD), None);
+    s.lookup(K, MISSING, None);
+    let held = s.finish();
+    let Verdict::Violation(failed) = check(&held) else {
+        panic!("{:?}", check(&held));
+    };
+    assert_eq!(
+        (failed.obligation, failed.rule, failed.op),
+        (Obligation::Restart, LOST, entry)
+    );
 }
 
 const S1: Tenure = Tenure { g: 3, a: 10 };
@@ -1873,4 +5509,1265 @@ fn a_drop_step_of_a_tenure_with_no_fence_is_malformed() {
         );
         assert!(malformed, "{judged:?}");
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Across {
+    Covered,
+    CoveredAheadOfTheRestore,
+    Uncovered,
+    CoveredAlone,
+    Alone,
+}
+
+fn restored_across_the_hits_response(across: Across, refused: bool) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let invalidate = |s: &mut Script, at: Across| {
+        if at == across {
+            let mut cover = s.begin_invalidate(K);
+            cover.set_covers(Cover::Range { lo: 2, hi: 2 });
+            s.close(cover, Some(Outcome::Acknowledged));
+        }
+    };
+    let later = OpId(900);
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, None);
+    first.set_version(1);
+    if refused {
+        s.close(first, Some(REFUSED));
+    } else {
+        s.close_custody(first, timed_out);
+    }
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let mut second = s.begin_publish(K, A, BODY, None);
+    second.set_version(2);
+    s.close_custody(second, timed_out);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    s.evict(K, A);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    invalidate(&mut s, Across::CoveredAheadOfTheRestore);
+    let alone = matches!(across, Across::CoveredAlone | Across::Alone);
+    let again = (!alone).then(|| s.open(later, ActionKind::Restore, K, Some(A)));
+    invalidate(&mut s, Across::Covered);
+    invalidate(&mut s, Across::CoveredAlone);
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    if let Some(again) = again {
+        s.close(again, None);
+    }
+    let served = edited(&s.finish(), |rows| {
+        for row in rows.iter_mut().filter(|row| row.op == later) {
+            row.cut = Some(OTHER_CUT);
+        }
+    });
+    (served, hit)
+}
+
+#[test]
+fn a_cover_that_a_restore_across_the_hits_response_can_precede_leaves_the_hit_explained() {
+    let across = |across: Across, refused: bool| {
+        let (served, hit) = restored_across_the_hits_response(across, refused);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let publications: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish)
+            .collect();
+        let [first, retry] = publications[..] else {
+            panic!("the first publication and the retry: {publications:?}");
+        };
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore)
+            .collect();
+        let [removed, later] = restores[..] else {
+            panic!("two restores in the hit's tenure: {restores:?}");
+        };
+        let eviction = (rows.iter())
+            .find(|row| row.kind == ActionKind::Evict)
+            .expect("the eviction");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        let invalidation = (rows.iter()).find(|row| row.kind == ActionKind::Invalidate);
+        assert_eq!(first.pending_effect(), !refused, "{across:?}");
+        assert_eq!((first.version, retry.version), (Some(1), Some(2)));
+        assert!(retry.pending_effect() && log.tag(retry) == T1_SECOND);
+        for row in [removed, later, eviction, lookup] {
+            assert_eq!(log.tag(row), T1_THIRD, "{across:?}");
+            assert!(row.records_event() && !row.evidence.is_recovery());
+        }
+        assert_eq!((removed.cut, later.cut), (Some(OTHER_CUT), Some(OTHER_CUT)));
+        assert!(removed.responded < eviction.responded && eviction.responded < lookup.invoked);
+        assert!(later.invoked.is_some() && lookup.invoked < later.invoked);
+        assert!(later.invoked < lookup.responded && lookup.responded < later.responded);
+        assert_eq!(
+            invalidation.is_some(),
+            across != Across::Uncovered,
+            "{across:?}"
+        );
+        if let Some(invalidation) = invalidation {
+            assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+            assert_eq!(invalidation.covers, Some(Cover::Range { lo: 2, hi: 2 }));
+            assert_eq!(log.domain(invalidation), T1_THIRD, "{across:?}");
+            assert!(lookup.invoked < invalidation.invoked, "{across:?}");
+            assert!(invalidation.responded < lookup.responded, "{across:?}");
+            assert_eq!(
+                invalidation.responded < later.invoked,
+                across == Across::CoveredAheadOfTheRestore,
+                "{across:?}"
+            );
+        }
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    for (shape, refused) in [
+        (Across::Covered, false),
+        (Across::Covered, true),
+        (Across::Uncovered, false),
+        (Across::Uncovered, true),
+    ] {
+        let explained = check(&across(shape, refused).0);
+        if !matches!(explained, Verdict::Pass(_)) {
+            unexpected.push(format!("{shape:?} {refused}: {explained:?}"));
+        }
+    }
+    let (served, hit) = across(Across::CoveredAheadOfTheRestore, false);
+    if !revived_at(&served, hit) {
+        unexpected.push(format!("CoveredAheadOfTheRestore: {:?}", check(&served)));
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+#[test]
+fn a_cover_inside_the_hit_counts_where_a_removal_took_out_each_restore_the_hit_can_follow() {
+    let judged = |across: Across| {
+        let (served, hit) = restored_across_the_hits_response(across, false);
+        let rows = served.rows();
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore)
+            .collect();
+        let eviction = (rows.iter())
+            .find(|row| row.kind == ActionKind::Evict)
+            .expect("the eviction");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        let invalidation = (rows.iter()).find(|row| row.kind == ActionKind::Invalidate);
+        let alone = across != Across::Covered;
+        assert_eq!(restores.len(), if alone { 1 } else { 2 }, "{across:?}");
+        assert!(restores[0].responded < eviction.responded, "{across:?}");
+        assert!(eviction.responded < lookup.invoked, "{across:?}");
+        assert!(eviction.records_event() && !eviction.evidence.is_recovery());
+        assert_eq!(
+            invalidation.is_some(),
+            across != Across::Alone,
+            "{across:?}"
+        );
+        if let Some(invalidation) = invalidation {
+            assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+            assert_eq!(invalidation.covers, Some(Cover::Range { lo: 2, hi: 2 }));
+            assert!(lookup.invoked < invalidation.invoked, "{across:?}");
+            assert!(invalidation.responded < lookup.responded, "{across:?}");
+        }
+        let mut zero = SearchBudget::new(0);
+        let unsearched = check_within(&served, Geometry::GOLDEN, &mut zero);
+        (unsearched, check(&served), hit)
+    };
+    let spent = Verdict::Inconclusive(Inconclusive::SearchBound { limit: 0 });
+    let revived = "a recovery-safe exclusion was revived after restart";
+    let (unsearched, searched, hit) = judged(Across::CoveredAlone);
+    let Verdict::Violation(failed) = unsearched else {
+        panic!("a cover and no restore the hit can follow: {unsearched:?}");
+    };
+    assert_eq!(
+        (failed.obligation, failed.rule, failed.op),
+        (Obligation::Restart, revived, hit)
+    );
+    let refused = rule(&searched).map(|(obligation, _)| obligation);
+    assert_eq!(refused, Some(Obligation::History), "{searched:?}");
+    let (unsearched, searched, _) = judged(Across::Alone);
+    assert_eq!(unsearched, spent);
+    let refused = rule(&searched).map(|(obligation, _)| obligation);
+    assert_eq!(refused, Some(Obligation::History), "{searched:?}");
+    let (unsearched, searched, _) = judged(Across::Covered);
+    assert_eq!(unsearched, spent);
+    assert!(matches!(searched, Verdict::Pass(_)), "{searched:?}");
+}
+
+fn captured_behind_a_sampled_retry(later: u64) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, None);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let mut retry = s.begin_publish(K, A, BODY, None);
+    retry.set_clock(ClockSample::Seconds(2));
+    retry.set_target(Place::AtLeast(Tenure::INITIAL));
+    s.close_custody(retry, timed_out);
+    let miss = s.begin_lookup(K, ClockSample::Seconds(later));
+    s.end_lookup(miss, MISSING, None);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+/// One tenure's owner samples one monotonic timeline, so a retry that samples second 2 takes effect in no
+/// tenure where a later row samples second 1.
+#[test]
+fn a_retry_whose_sample_a_later_sample_of_its_tenure_refuses_vouches_for_no_capture() {
+    let behind = |later: u64| {
+        let (served, hit) = captured_behind_a_sampled_retry(later);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's retry");
+        let fill = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Fill)
+            .expect("the retry's fill");
+        let miss = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
+            .expect("the miss");
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        assert!(retry.pending_effect() && retry.op == fill.op);
+        assert_eq!((retry.sample(), miss.sample()), (Some(2), Some(later)));
+        assert_eq!(log.place(retry), Place::AtLeast(Tenure::INITIAL));
+        assert_eq!((log.tag(fill), log.latest(retry)), (T1_SECOND, T1_SECOND));
+        assert_eq!((log.tag(miss), log.tag(capture)), (T1_SECOND, T1_SECOND));
+        assert!(retry.custody_end < miss.invoked && miss.responded < capture.responded);
+        assert_eq!(capture.cut, Some(OTHER_CUT));
+        (served, hit)
+    };
+    let (refused, hit) = behind(1);
+    assert!(revived_at(&refused, hit), "{:?}", check(&refused));
+    let admitted = check(&behind(2).0);
+    assert!(matches!(admitted, Verdict::Pass(_)), "{admitted:?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Current {
+    UntilBehindTheExpiryEnd,
+    UntilBehindTheEviction,
+    UntilAnInvalidationBehindTheEviction,
+    Unpublished,
+    UntilAheadOfTheExpiryEnd,
+    Never,
+}
+
+pub(super) fn evicted_beside_a_fill_around_an_expiry_end(current: Current) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let publish = |s: &mut Script, fill: Option<OpId>| {
+        if let Some(fill) = fill {
+            let open = s.open(fill, ActionKind::Publish, K, Some(B));
+            s.close(open, Some(Outcome::Acknowledged));
+        }
+    };
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let retry = s.begin_publish(K, A, BODY, Some(3));
+    s.close_custody(retry, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let mut fill = (current != Current::Never).then(|| s.fill(K, B, BODY));
+    let evicting = s.begin_ended(K, A, VisibilityCause::Eviction);
+    if current == Current::UntilAheadOfTheExpiryEnd {
+        publish(&mut s, fill.take());
+    }
+    if current == Current::UntilBehindTheEviction {
+        let expiring = s.begin_ended(K, A, VisibilityCause::Expiry);
+        s.close(evicting, None);
+        publish(&mut s, fill.take());
+        s.close(expiring, None);
+    } else {
+        s.ended(K, A, VisibilityCause::Expiry);
+        s.close(evicting, None);
+    }
+    match current {
+        Current::UntilBehindTheExpiryEnd => publish(&mut s, fill),
+        Current::UntilAnInvalidationBehindTheEviction => {
+            s.invalidate(K, Outcome::Acknowledged);
+        }
+        _ => {}
+    }
+    (s.finish(), hit)
+}
+
+/// The key model refuses a logical eviction of a resident label while a fill of the key is current, so an
+/// eviction that such a fill orders behind the expiry end leaves that end ahead of the retry's deadline.
+/// A fill acknowledged before the eviction remains current at the eviction when every row that ends the
+/// fill follows the eviction.
+#[test]
+fn an_eviction_that_a_current_fill_orders_behind_the_expiry_end_excuses_no_end() {
+    let beside = |current: Current| {
+        let (served, hit) = evicted_beside_a_fill_around_an_expiry_end(current);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let ended = |cause: VisibilityCause| {
+            let mut ends = (rows.iter())
+                .filter(|row| row.kind == ActionKind::VisibilityEnded && row.cause == Some(cause));
+            let end = ends.next().expect("a visibility end of the cause");
+            assert!(ends.next().is_none(), "{current:?}: two ends by {cause:?}");
+            end
+        };
+        let (expired, evicting) = (
+            ended(VisibilityCause::Expiry),
+            ended(VisibilityCause::Eviction),
+        );
+        let retry = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish && row.label == Some(A))
+            .nth(1)
+            .expect("the cold tenure's retry");
+        let fill = (rows.iter()).find(|row| row.kind == ActionKind::Fill && row.label == Some(B));
+        let publication =
+            (rows.iter()).find(|row| row.kind == ActionKind::Publish && row.label == Some(B));
+        let invalidation = (rows.iter()).find(|row| row.kind == ActionKind::Invalidate);
+        assert_eq!((retry.deadline, log.tag(retry)), (Some(3), T1_SECOND));
+        assert!(evicting.is_logical_eviction() && evicting.records_event());
+        assert_eq!(
+            (log.tag(expired), log.tag(evicting)),
+            (T1_SECOND, T1_SECOND)
+        );
+        let (began, lapsed) = (evicting.interval(), expired.interval());
+        assert!(began.0 < lapsed.1 && lapsed.0 < began.1, "{current:?}");
+        assert_eq!(fill.is_some(), current != Current::Never, "{current:?}");
+        if let Some(fill) = fill {
+            assert_eq!(fill.outcome, Some(Outcome::Acknowledged), "{current:?}");
+            assert_eq!((log.tag(fill), fill.key()), (T1_SECOND, Some(K)));
+            assert!(fill.responded < evicting.invoked, "{current:?}");
+        }
+        let stands = publication.map(|publication| {
+            let fill = fill.expect("the publication's fill");
+            assert_eq!(fill.op, publication.op, "{current:?}");
+            assert_eq!(publication.outcome, Some(Outcome::Acknowledged));
+            let (opened, closed) = publication.interval();
+            (
+                evicting.interval().1 < opened,
+                expired.interval().1 < opened,
+                closed < expired.interval().0,
+            )
+        });
+        let published = match current {
+            Current::UntilBehindTheExpiryEnd => Some((true, true, false)),
+            Current::UntilBehindTheEviction => Some((true, false, false)),
+            Current::UntilAheadOfTheExpiryEnd => Some((false, false, true)),
+            Current::UntilAnInvalidationBehindTheEviction
+            | Current::Unpublished
+            | Current::Never => None,
+        };
+        assert_eq!(stands, published, "{current:?}");
+        assert_eq!(
+            invalidation.is_some(),
+            current == Current::UntilAnInvalidationBehindTheEviction
+        );
+        if let Some(invalidation) = invalidation {
+            assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+            assert_eq!((invalidation.key(), invalidation.covers), (Some(K), None));
+            assert_eq!(log.tag(invalidation), T1_SECOND);
+            assert!(evicting.responded < invalidation.invoked);
+        }
+        (served, hit)
+    };
+    let revived = "a recovery-safe exclusion was revived after restart";
+    let unsearched =
+        |served: &History| check_within(served, Geometry::GOLDEN, &mut SearchBudget::new(0));
+    for current in [
+        Current::UntilBehindTheExpiryEnd,
+        Current::UntilBehindTheEviction,
+        Current::UntilAnInvalidationBehindTheEviction,
+        Current::Unpublished,
+    ] {
+        let (served, hit) = beside(current);
+        let judged = check(&served);
+        assert!(revived_at(&served, hit), "{current:?}: {judged:?}");
+        let Verdict::Violation(failed) = unsearched(&served) else {
+            panic!("{current:?}: {:?}", unsearched(&served));
+        };
+        assert_eq!(
+            (failed.obligation, failed.rule, failed.op),
+            (Obligation::Restart, revived, hit),
+            "{current:?}"
+        );
+    }
+    let spent = Verdict::Inconclusive(Inconclusive::SearchBound { limit: 0 });
+    for excused in [Current::UntilAheadOfTheExpiryEnd, Current::Never] {
+        let (served, _) = beside(excused);
+        let legal = check(&served);
+        assert!(matches!(legal, Verdict::Pass(_)), "{excused:?}: {legal:?}");
+        assert_eq!(unsearched(&served), spent, "{excused:?}");
+    }
+}
+
+fn ended_across_a_sample_of_an_earlier_fill(served_other: bool) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    let mut other = s.begin_publish(K, B, BODY, None);
+    other.set_clock(ClockSample::Seconds(3));
+    other.set_target(Place::AtLeast(Tenure::INITIAL));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let retry = s.begin_publish(K, A, BODY, Some(3));
+    s.close_custody(retry, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    if served_other {
+        let open = s.begin_lookup(K, ClockSample::Seconds(2));
+        let used = s.end_lookup(open, HIT, Some(B));
+        s.deliver(used, K, B, BODY, Outcome::Complete, bytes(K, B, BODY));
+    }
+    s.ended(K, A, VisibilityCause::Expiry);
+    s.close_custody(other, timed_out);
+    (s.finish(), hit)
+}
+
+/// A hit needs a publication of its label to take hold, and a cancelled or timed-out publication lands only
+/// in its fill's segment, so the only publication of a served label samples the clock of its fill's tenure.
+#[test]
+fn a_sample_of_a_publication_that_its_labels_hit_lands_in_an_earlier_tenure_excuses_no_expiry_end()
+{
+    let across = |served_other: bool| {
+        let (served, hit) = ended_across_a_sample_of_an_earlier_fill(served_other);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish && row.label == Some(A))
+            .expect("the cold tenure's retry");
+        let other = (rows.iter())
+            .find(|row| row.kind == ActionKind::Publish && row.label == Some(B))
+            .expect("the publication of the other label");
+        let filled = (rows.iter())
+            .find(|row| row.kind == ActionKind::Fill && row.op == other.op)
+            .expect("the other label's fill");
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        let used = (rows.iter()).find(|row| {
+            row.kind == ActionKind::Lookup && row.outcome == Some(HIT) && row.label == Some(B)
+        });
+        assert_eq!((retry.deadline, other.sample()), (Some(3), Some(3)));
+        assert_eq!(
+            (log.tag(retry), log.tag(filled)),
+            (T1_SECOND, Tenure::INITIAL)
+        );
+        assert!(other.pending_effect());
+        assert_eq!(log.place(other), Place::AtLeast(Tenure::INITIAL));
+        assert_eq!(
+            (log.latest(other), log.clock_domain(other)),
+            (T1_SECOND, None)
+        );
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        assert_eq!(log.tag(ended), T1_SECOND);
+        assert!(other.invoked < ended.responded && ended.responded < other.custody_end);
+        assert_eq!(used.is_some(), served_other);
+        if let Some(used) = used {
+            assert_eq!((log.tag(used), used.sample()), (T1_SECOND, Some(2)));
+            assert!(other.invoked < used.invoked && used.responded < ended.responded);
+        }
+        (served, hit)
+    };
+    let (elsewhere, hit) = across(true);
+    assert!(revived_at(&elsewhere, hit), "{:?}", check(&elsewhere));
+    let unforced = check(&across(false).0);
+    assert!(matches!(unforced, Verdict::Pass(_)), "{unforced:?}");
+}
+
+fn ended_beside_a_lookup_of_another_key(across: bool) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let retry = s.begin_publish(K, A, BODY, Some(3));
+    s.close_custody(retry, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let ended = s.begin_ended(K, A, VisibilityCause::Expiry);
+    let sampled = s.begin_lookup(J, ClockSample::Seconds(3));
+    if across {
+        s.close(ended, None);
+        s.end_lookup(sampled, MISSING, None);
+    } else {
+        s.end_lookup(sampled, MISSING, None);
+        s.close(ended, None);
+    }
+    (s.finish(), hit)
+}
+
+/// The search of one key samples an expiry end at the latest sample of its tenure that ended before the
+/// end responded, so a lookup of another key that is still open at that response is no evidence for the end.
+#[test]
+fn a_sample_of_another_key_that_is_open_when_the_expiry_end_responds_excuses_no_end() {
+    let beside = |across: bool| {
+        let (served, hit) = ended_beside_a_lookup_of_another_key(across);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's retry");
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        let sampled = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.key() == Some(J))
+            .expect("the lookup of the other key");
+        assert_eq!((retry.deadline, sampled.sample()), (Some(3), Some(3)));
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        assert_eq!((ended.key(), sampled.acquired_key()), (Some(K), Some(J)));
+        assert_eq!((log.tag(ended), log.tag(sampled)), (T1_SECOND, T1_SECOND));
+        assert!(ended.invoked < sampled.invoked && sampled.invoked < ended.responded);
+        assert_eq!(ended.responded < sampled.responded, across);
+        (served, hit)
+    };
+    let (open, hit) = beside(true);
+    assert!(revived_at(&open, hit), "{:?}", check(&open));
+    let answered = check(&beside(false).0);
+    assert!(matches!(answered, Verdict::Pass(_)), "{answered:?}");
+}
+
+fn restored_around_the_hit(around: bool) -> (History, OpId) {
+    let later = OpId(900);
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    let restore = around.then(|| s.open(later, ActionKind::Restore, K, Some(A)));
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let restore = restore.unwrap_or_else(|| s.open(later, ActionKind::Restore, K, Some(A)));
+    s.close(restore, None);
+    let served = edited(&s.finish(), |rows| {
+        for row in rows.iter_mut().filter(|row| row.op == later) {
+            row.cut = Some(OTHER_CUT);
+        }
+    });
+    (served, hit)
+}
+
+/// A restore takes effect between its invocation and its response, so one that is open across the whole
+/// lookup can take effect before the hit.
+#[test]
+fn the_only_restore_of_a_warm_tenure_that_spans_its_hit_holds_the_member_before_the_hit() {
+    let spanning = |around: bool| {
+        let (served, hit) = restored_around_the_hit(around);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore)
+            .collect();
+        let [restore] = restores[..] else {
+            panic!("one restore in the warm tenure: {restores:?}");
+        };
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        assert!(restore.records_event() && !restore.evidence.is_recovery());
+        assert_eq!((restore.key(), restore.label), (Some(K), Some(A)));
+        assert_eq!(
+            (restore.cut, log.tag(restore)),
+            (Some(OTHER_CUT), T1_SECOND)
+        );
+        assert_eq!(log.tag(lookup), T1_SECOND);
+        assert!(restore.invoked.is_some() && lookup.responded < restore.responded);
+        assert_eq!(restore.invoked < lookup.invoked, around);
+        assert_eq!(lookup.responded < restore.invoked, !around);
+        (served, hit)
+    };
+    let held = check(&spanning(true).0);
+    assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
+    let (behind, hit) = spanning(false);
+    assert!(revived_at(&behind, hit), "{:?}", check(&behind));
+}
+
+fn captured_ahead_of_a_pending_publication(deadline: Option<u64>) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    let entry = s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    let other = s.begin_publish(K, B, BODY, deadline);
+    s.close_custody(other, timed_out);
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.lookup(K, MISSING, None);
+    (s.finish(), entry)
+}
+
+/// Every segment's clock starts at second 0, so the key model lands no publication whose deadline is second
+/// 0, and such a publication of another label takes no captured entry out of the retained set.
+#[test]
+fn a_pending_publication_whose_deadline_has_passed_at_second_0_leaves_the_captured_entry_retained()
+{
+    let judged = |deadline: Option<u64>| {
+        let (history, entry) = captured_ahead_of_a_pending_publication(deadline);
+        let rows: Vec<_> = history.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let other = (rows.iter())
+            .find(|row| row.kind == ActionKind::Publish && row.label == Some(B))
+            .expect("the publication of the other label");
+        let capture = (rows.iter())
+            .find(|row| row.kind == ActionKind::Captured)
+            .expect("the capture");
+        assert!(other.pending_effect() && !other.evidence.is_recovery());
+        assert_eq!((other.deadline, other.sample()), (deadline, None));
+        assert_eq!((other.key(), log.tag(other)), (Some(K), Tenure::INITIAL));
+        assert!(capture.responded < other.invoked);
+        assert!(!rows.iter().any(|row| row.kind == ActionKind::Restore));
+        (check(&history), entry)
+    };
+    let (lost, entry) = judged(Some(0));
+    let Verdict::Violation(failed) = lost else {
+        panic!("a publication that cannot land: {lost:?}");
+    };
+    assert_eq!(
+        (failed.obligation, failed.rule, failed.op),
+        (Obligation::Restart, LOST, entry)
+    );
+    for landing in [None, Some(1)] {
+        let (excused, _) = judged(landing);
+        assert!(
+            matches!(excused, Verdict::Pass(_)),
+            "{landing:?}: {excused:?}"
+        );
+    }
+}
+
+fn covered_around_an_expiry_end_of_another_label(ended: bool) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, None);
+    first.set_version(1);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let mut retry = s.begin_publish(K, A, BODY, None);
+    retry.set_version(2);
+    s.close_custody(retry, timed_out);
+    let mut other = s.begin_publish(K, B, BODY, Some(10));
+    other.set_version(3);
+    s.close(other, Some(Outcome::Acknowledged));
+    let mut cover = s.begin_invalidate(K);
+    cover.set_covers(Cover::Range { lo: 2, hi: 3 });
+    if ended {
+        s.ended(K, B, VisibilityCause::Expiry);
+    }
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    s.close(cover, Some(Outcome::Acknowledged));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+/// The key model accepts a visibility end by expiry ahead of its label's deadline only once the label is
+/// covered or removed, so a cover that alone excuses such an end of another label takes effect before it.
+#[test]
+fn a_cover_that_an_expiry_end_of_another_label_orders_ahead_of_the_hit_leaves_it_unexplained() {
+    let around = |ended: bool| {
+        let (served, hit) = covered_around_an_expiry_end_of_another_label(ended);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish && row.label == Some(A))
+            .expect("the cold tenure's retry");
+        let other = (rows.iter())
+            .find(|row| row.kind == ActionKind::Publish && row.label == Some(B))
+            .expect("the publication of the other label");
+        let cover = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the cover");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        let end = (rows.iter()).find(|row| row.kind == ActionKind::VisibilityEnded);
+        assert!(retry.pending_effect() && retry.version == Some(2));
+        assert_eq!(other.outcome, Some(Outcome::Acknowledged));
+        assert_eq!((other.version, other.deadline), (Some(3), Some(10)));
+        assert_eq!((log.tag(retry), log.tag(other)), (T1_SECOND, T1_SECOND));
+        assert_eq!(cover.outcome, Some(Outcome::Acknowledged));
+        assert_eq!(cover.covers, Some(Cover::Range { lo: 2, hi: 3 }));
+        assert_eq!((log.domain(cover), lookup.sample()), (T1_SECOND, Some(1)));
+        assert!(other.responded < cover.invoked && cover.invoked < lookup.invoked);
+        assert!(lookup.invoked < cover.responded && cover.responded < lookup.responded);
+        assert_eq!(end.is_some(), ended);
+        if let Some(end) = end {
+            assert_eq!(end.cause, Some(VisibilityCause::Expiry));
+            assert_eq!((end.key(), end.label), (Some(K), Some(B)));
+            assert!(end.records_event() && log.tag(end) == T1_SECOND);
+            assert!(cover.invoked < end.responded && end.responded < lookup.invoked);
+        }
+        (served, hit)
+    };
+    let (covered, hit) = around(true);
+    assert!(revived_at(&covered, hit), "{:?}", check(&covered));
+    let unordered = check(&around(false).0);
+    assert!(matches!(unordered, Verdict::Pass(_)), "{unordered:?}");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lapsed {
+    BehindTheRestore,
+    BehindTheRestoreOfAnAcknowledgedRetry,
+    AheadOfTheRestore,
+}
+
+fn restored_inside_an_expiry_end_ahead_of_its_sample(lapsed: Lapsed) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let acknowledged = lapsed == Lapsed::BehindTheRestoreOfAnAcknowledgedRetry;
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, None);
+    first.set_version(1);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(THIRD_CUT));
+    let mut retry = s.begin_publish(K, A, BODY, Some(3));
+    retry.set_version(2);
+    if acknowledged {
+        s.close(retry, Some(Outcome::Acknowledged));
+    } else {
+        s.close_custody(retry, timed_out);
+    }
+    let ended = s.begin_ended(K, A, VisibilityCause::Expiry);
+    if lapsed == Lapsed::AheadOfTheRestore {
+        let miss = s.begin_lookup(K, ClockSample::Seconds(3));
+        s.end_lookup(miss, MISSING, None);
+    }
+    s.restore(K, A, THIRD_CUT);
+    if lapsed == Lapsed::AheadOfTheRestore {
+        s.close(ended, None);
+    } else {
+        let miss = s.begin_lookup(K, ClockSample::Seconds(3));
+        s.close(ended, None);
+        s.end_lookup(miss, MISSING, None);
+    }
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    let mut cover = s.begin_invalidate(K);
+    cover.set_covers(Cover::Range { lo: 1, hi: 1 });
+    s.close(cover, Some(Outcome::Acknowledged));
+    s.restore(K, A, OTHER_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+/// A visibility end by expiry of a label published in its tenure takes effect at a sample at or past the
+/// deadline, so an end whose only such sample follows the restore takes out that restore's hold.
+#[test]
+fn an_expiry_end_whose_only_sample_follows_the_restore_ends_the_hold_of_that_restore() {
+    let across = |lapsed: Lapsed| {
+        let (served, hit) = restored_inside_an_expiry_end_ahead_of_its_sample(lapsed);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the retry");
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        let restore = (rows.iter())
+            .find(|row| row.kind == ActionKind::Restore)
+            .expect("the restore inside the end");
+        let miss = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
+            .expect("the miss");
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        let cover = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the cover of the first version");
+        let acknowledged = lapsed == Lapsed::BehindTheRestoreOfAnAcknowledgedRetry;
+        assert_eq!(retry.pending_effect(), !acknowledged, "{lapsed:?}");
+        assert_eq!((retry.version, retry.deadline), (Some(2), Some(3)));
+        assert_eq!((log.tag(retry), miss.sample()), (T1_SECOND, Some(3)));
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        for row in [ended, restore, miss, capture] {
+            assert_eq!(log.tag(row), T1_SECOND, "{lapsed:?}");
+        }
+        assert_eq!(
+            (restore.cut, capture.cut),
+            (Some(THIRD_CUT), Some(OTHER_CUT))
+        );
+        assert!(ended.invoked < restore.responded && restore.responded < ended.responded);
+        assert!(ended.invoked < miss.invoked && ended.responded < capture.responded);
+        assert_eq!(
+            miss.responded < restore.responded,
+            lapsed == Lapsed::AheadOfTheRestore,
+            "{lapsed:?}"
+        );
+        if lapsed != Lapsed::AheadOfTheRestore {
+            assert!(restore.responded < miss.invoked && miss.invoked < ended.responded);
+        }
+        assert_eq!(cover.covers, Some(Cover::Range { lo: 1, hi: 1 }));
+        assert_eq!(log.domain(cover), T1_THIRD);
+        (served, hit)
+    };
+    for behind in [
+        Lapsed::BehindTheRestore,
+        Lapsed::BehindTheRestoreOfAnAcknowledgedRetry,
+    ] {
+        let (served, hit) = across(behind);
+        assert!(revived_at(&served, hit), "{behind:?}: {:?}", check(&served));
+    }
+    let held = check(&across(Lapsed::AheadOfTheRestore).0);
+    assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
+}
+
+fn restored_behind_two_retries(carrying: bool, supplying: bool) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let retry = |s: &mut Script, retried: bool| {
+        if retried {
+            let retry = s.begin_publish(K, A, BODY, None);
+            s.close_custody(retry, timed_out);
+        }
+    };
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, None);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    retry(&mut s, carrying);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    retry(&mut s, supplying);
+    let ended = s.begin_ended(K, A, VisibilityCause::GraceEnd);
+    s.restore(K, A, OTHER_CUT);
+    s.close(ended, None);
+    s.captured(RECOVERED, (K, A), THIRD_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_FOURTH), Some(THIRD_CUT));
+    s.restore(K, A, THIRD_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+/// A label publishes once, so the retry that carries a capture of one tenure and the retry that supplies a
+/// removal of a later tenure cannot both take hold.
+#[test]
+fn a_capture_carried_by_one_retry_and_a_removal_supplied_by_another_are_not_credited_together() {
+    let behind = |carrying: bool, supplying: bool| {
+        let (served, hit) = restored_behind_two_retries(carrying, supplying);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retries: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish)
+            .skip(1)
+            .collect();
+        let tenures: Vec<_> = retries.iter().map(|retry| log.tag(retry)).collect();
+        let expected: Vec<_> = [(carrying, T1_SECOND), (supplying, T1_THIRD)]
+            .into_iter()
+            .filter_map(|(retried, tenure)| retried.then_some(tenure))
+            .collect();
+        assert_eq!(tenures, expected);
+        for retry in &retries {
+            assert!(retry.pending_effect() && !retry.evidence.is_recovery());
+            assert_eq!((retry.key(), retry.label), (Some(K), Some(A)));
+        }
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        let restore = (rows.iter())
+            .find(|row| row.kind == ActionKind::Restore)
+            .expect("the restore inside the end");
+        let captures: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Captured)
+            .collect();
+        let [_, carried, held] = captures[..] else {
+            panic!("a capture ahead of the drop and two behind it: {captures:?}");
+        };
+        assert_eq!(ended.cause, Some(VisibilityCause::GraceEnd));
+        assert_eq!((log.tag(ended), log.tag(restore)), (T1_THIRD, T1_THIRD));
+        assert!(ended.invoked < restore.responded && restore.responded < ended.responded);
+        assert_eq!(
+            (carried.cut, log.tag(carried)),
+            (Some(OTHER_CUT), T1_SECOND)
+        );
+        assert_eq!((held.cut, log.tag(held)), (Some(THIRD_CUT), T1_THIRD));
+        assert_eq!(restore.cut, Some(OTHER_CUT));
+        assert!(ended.responded < held.responded);
+        (served, hit)
+    };
+    let mut unexpected = Vec::new();
+    for (carrying, supplying) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (served, hit) = behind(carrying, supplying);
+        if !revived_at(&served, hit) {
+            unexpected.push(format!("{carrying} {supplying}: {:?}", check(&served)));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+}
+
+fn captured_behind_a_dated_retry(deadline: u64) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, None);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let retry = s.begin_publish(K, A, BODY, Some(deadline));
+    s.close_custody(retry, timed_out);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+/// The capturing tenure records no sample, so the retry's deadline alone decides whether the retry holds the
+/// member at the capture.
+#[test]
+fn a_retry_whose_deadline_has_passed_at_second_0_holds_no_member_at_the_capture() {
+    let behind = |deadline: u64| {
+        let (served, hit) = captured_behind_a_dated_retry(deadline);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's retry");
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        assert!(retry.pending_effect() && retry.deadline == Some(deadline));
+        assert_eq!((log.tag(retry), log.tag(capture)), (T1_SECOND, T1_SECOND));
+        assert!(retry.custody_end < capture.responded);
+        let sampled = (rows.iter()).any(|row| log.tag(row) == T1_SECOND && row.sample().is_some());
+        assert!(!sampled, "a sample in the capturing tenure");
+        (served, hit)
+    };
+    let (lapsed, hit) = behind(0);
+    assert!(revived_at(&lapsed, hit), "{:?}", check(&lapsed));
+    let dated = check(&behind(1).0);
+    assert!(matches!(dated, Verdict::Pass(_)), "{dated:?}");
+}
+
+/// The same history with its first publication refused, so that the retry is the only publication of the
+/// member's label the key search can land.
+fn retry_alone(served: &History) -> History {
+    edited(served, |rows| {
+        let first = (rows.iter_mut())
+            .find(|row| row.kind == ActionKind::Publish)
+            .expect("the first publication");
+        assert!(first.pending_effect() && first.label == Some(A));
+        first.outcome = Some(REFUSED);
+        first.custody_end = None;
+    })
+}
+
+/// The key search's own verdict on `history`, apart from every other judgment.
+fn key_search(history: &History) -> Result<Result<(), super::verdict::Violation>, Inconclusive> {
+    let all: Vec<_> = history.rows().iter().collect();
+    let log = super::tenure::ActivationLog::of(&all).expect("an activation log");
+    let live: Vec<_> = (all.iter().copied())
+        .filter(|row| !row.evidence.is_recovery())
+        .collect();
+    let mut budget = SearchBudget::per_key();
+    let mut activations = Activations::default();
+    super::candidates::judge_candidates(&live, &log, &mut activations, |_, ops, constrain, _| {
+        budget.start_key();
+        super::search::linearize(ops, &constrain(ops), &mut budget)
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unlandable {
+    BesideAPendingCover { published: bool, evicted: bool },
+    FilledInsideTheEvictionAheadOfTheRetry,
+    FilledInsideTheEvictionBehindTheRetry,
+    InvalidatedInsideTheRetry,
+}
+
+pub(super) fn retried_where_the_key_search_decides(shape: Unlandable) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let served_hit = |s: &mut Script| {
+        let open = s.begin_lookup(K, ClockSample::Seconds(1));
+        let hit = s.end_lookup(open, HIT, Some(A));
+        s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+        hit
+    };
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let hit = match shape {
+        Unlandable::BesideAPendingCover { published, evicted } => {
+            let retry = s.begin_publish(K, A, BODY, Some(3));
+            let hit = served_hit(&mut s);
+            let fill = s.fill(K, B, BODY);
+            let pending = s.begin_invalidate(K);
+            let evicting = s.begin_ended(K, A, VisibilityCause::Eviction);
+            s.ended(K, A, VisibilityCause::Expiry);
+            s.close(evicting, None);
+            if published {
+                let open = s.open(fill, ActionKind::Publish, K, Some(B));
+                s.close(open, Some(Outcome::Acknowledged));
+            }
+            s.close_custody(pending, timed_out);
+            s.close_custody(retry, timed_out);
+            if evicted {
+                s.activate(RECOVERED, Some(T1_THIRD), None);
+                s.evict(K, A);
+            }
+            hit
+        }
+        Unlandable::FilledInsideTheEvictionAheadOfTheRetry => {
+            let evicting = s.begin_ended(K, A, VisibilityCause::Eviction);
+            s.fill(K, B, BODY);
+            let retry = s.begin_publish(K, A, BODY, Some(3));
+            s.close_custody(retry, timed_out);
+            let hit = served_hit(&mut s);
+            s.ended(K, A, VisibilityCause::Expiry);
+            s.close(evicting, None);
+            hit
+        }
+        Unlandable::FilledInsideTheEvictionBehindTheRetry => {
+            let retry = s.begin_publish(K, A, BODY, Some(3));
+            s.close_custody(retry, timed_out);
+            let evicting = s.begin_ended(K, A, VisibilityCause::Eviction);
+            s.fill(K, B, BODY);
+            let hit = served_hit(&mut s);
+            s.ended(K, A, VisibilityCause::Expiry);
+            s.close(evicting, None);
+            hit
+        }
+        Unlandable::InvalidatedInsideTheRetry => {
+            s.fill(K, B, BODY);
+            let retry = s.begin_publish(K, A, BODY, Some(3));
+            let pending = s.begin_invalidate(K);
+            s.close_custody(pending, timed_out);
+            s.close_custody(retry, timed_out);
+            let hit = served_hit(&mut s);
+            let evicting = s.begin_ended(K, A, VisibilityCause::Eviction);
+            s.ended(K, A, VisibilityCause::Expiry);
+            s.close(evicting, None);
+            hit
+        }
+    };
+    (s.finish(), hit)
+}
+
+pub(super) const UNLANDABLE: [Unlandable; 6] = [
+    Unlandable::BesideAPendingCover {
+        published: true,
+        evicted: true,
+    },
+    Unlandable::BesideAPendingCover {
+        published: false,
+        evicted: true,
+    },
+    Unlandable::BesideAPendingCover {
+        published: true,
+        evicted: false,
+    },
+    Unlandable::FilledInsideTheEvictionAheadOfTheRetry,
+    Unlandable::FilledInsideTheEvictionBehindTheRetry,
+    Unlandable::InvalidatedInsideTheRetry,
+];
+
+pub(super) const LANDABLE: Unlandable = Unlandable::BesideAPendingCover {
+    published: false,
+    evicted: false,
+};
+
+#[test]
+fn a_retry_the_key_search_refuses_as_the_labels_one_publication_explains_no_hit() {
+    let spent = Verdict::Inconclusive(Inconclusive::SearchBound { limit: 0 });
+    let judged = |shape: Unlandable| {
+        let (served, hit) = retried_where_the_key_search_decides(shape);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish && row.label == Some(A))
+            .nth(1)
+            .expect("the cold tenure's retry");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        let ended = |cause: VisibilityCause| {
+            (rows.iter())
+                .find(|row| row.kind == ActionKind::VisibilityEnded && row.cause == Some(cause))
+                .expect("a visibility end of the cause")
+        };
+        let (expired, evicting) = (
+            ended(VisibilityCause::Expiry),
+            ended(VisibilityCause::Eviction),
+        );
+        let fill = (rows.iter())
+            .find(|row| row.kind == ActionKind::Fill && row.label == Some(B))
+            .expect("the fill of the other label");
+        let invalidation = (rows.iter()).find(|row| row.kind == ActionKind::Invalidate);
+        assert!(retry.pending_effect() && retry.deadline == Some(3));
+        assert_eq!((log.tag(retry), log.tag(lookup)), (T1_SECOND, T1_SECOND));
+        assert_eq!((lookup.outcome, lookup.sample()), (Some(HIT), Some(1)));
+        assert_eq!(
+            (log.tag(expired), log.tag(evicting)),
+            (T1_SECOND, T1_SECOND)
+        );
+        let (began, lapsed) = (evicting.interval(), expired.interval());
+        assert!(began.0 < lapsed.1 && lapsed.0 < began.1, "{shape:?}");
+        assert!(lookup.interval().1 < lapsed.0, "{shape:?}");
+        assert_eq!(fill.outcome, Some(Outcome::Acknowledged), "{shape:?}");
+        assert_eq!(
+            fill.interval().1 < began.0,
+            matches!(
+                shape,
+                Unlandable::BesideAPendingCover { .. } | Unlandable::InvalidatedInsideTheRetry
+            ),
+            "{shape:?}"
+        );
+        let inside = began.0 < fill.interval().0 && fill.interval().1 < began.1;
+        assert_ne!(inside, fill.interval().1 < began.0, "{shape:?}");
+        if let Some(invalidation) = invalidation {
+            assert!(invalidation.pending_effect() && invalidation.covers.is_none());
+            assert!(fill.interval().1 < invalidation.interval().0, "{shape:?}");
+            assert!(invalidation.interval().0 < retry.interval().1, "{shape:?}");
+        }
+        assert_eq!(
+            invalidation.is_some(),
+            !matches!(
+                shape,
+                Unlandable::FilledInsideTheEvictionAheadOfTheRetry
+                    | Unlandable::FilledInsideTheEvictionBehindTheRetry
+            ),
+            "{shape:?}"
+        );
+        let unsearched = check_within(&served, Geometry::GOLDEN, &mut SearchBudget::new(0));
+        let alone = key_search(&retry_alone(&served));
+        (served, hit, unsearched, alone)
+    };
+    for shape in UNLANDABLE {
+        let (served, hit, unsearched, alone) = judged(shape);
+        let refused = alone.map(|admitted| admitted.map_err(|refused| refused.obligation));
+        assert_eq!(refused, Ok(Err(Obligation::History)), "{shape:?}");
+        assert!(revived_at(&served, hit), "{shape:?}: {:?}", check(&served));
+        assert_eq!(unsearched, spent, "{shape:?}");
+    }
+    let (served, _, unsearched, alone) = judged(LANDABLE);
+    assert_eq!(alone, Ok(Ok(())));
+    let admitted = check(&served);
+    assert!(matches!(admitted, Verdict::Pass(_)), "{admitted:?}");
+    assert_eq!(unsearched, spent);
+}
+
+/// The expiry-end rules stand in for the key model's judgment of the retry: a hit fails as revived exactly
+/// where the key search does not admit the history once the retry is the label's only publication.
+#[test]
+fn the_expiry_end_rules_agree_with_the_key_search_of_the_retry_alone() {
+    let unbound = Place::AtLeast(Tenure::INITIAL);
+    let bound = Place::In(Tenure::INITIAL);
+    let mut histories: Vec<(String, (History, OpId))> = Vec::new();
+    let mut hold = |name: String, served: (History, OpId)| histories.push((name, served));
+    for ended in [
+        Ended::Alone,
+        Ended::BehindAMiss(2),
+        Ended::BehindAMiss(3),
+        Ended::AheadOfAMiss(3),
+        Ended::BehindAnEviction,
+        Ended::BehindAnInvalidation,
+        Ended::InsideAPublication(unbound),
+        Ended::InsideAPublication(bound),
+        Ended::Overlapping(None),
+        Ended::Overlapping(Some(3)),
+        Ended::InSequence,
+        Ended::BesideAnInvalidation(Invalidation::Refused),
+        Ended::BesideAnInvalidation(Invalidation::TimedOut),
+        Ended::BesideAnInvalidation(Invalidation::TimedOutAheadOfTheRetry),
+    ] {
+        hold(format!("{ended:?}"), retried_ahead_of_an_expiry_end(ended));
+    }
+    for (target, later) in [(unbound, Some(2)), (unbound, None), (unbound, Some(3))] {
+        let served = ended_across_an_unbound_sample(target, later);
+        hold(format!("an unbound sample, {later:?}"), served);
+    }
+    for (covered, evicted) in [(true, true), (false, true), (false, false), (true, false)] {
+        let served = retried_beside_a_pending_cover(covered, evicted);
+        hold(format!("a pending cover, {covered} {evicted}"), served);
+    }
+    for current in [
+        Current::UntilBehindTheExpiryEnd,
+        Current::UntilBehindTheEviction,
+        Current::UntilAnInvalidationBehindTheEviction,
+        Current::Unpublished,
+        Current::UntilAheadOfTheExpiryEnd,
+        Current::Never,
+    ] {
+        let served = evicted_beside_a_fill_around_an_expiry_end(current);
+        hold(format!("{current:?}"), served);
+    }
+    for served_other in [true, false] {
+        let served = ended_across_a_sample_of_an_earlier_fill(served_other);
+        hold(
+            format!("a sample of an earlier fill, {served_other}"),
+            served,
+        );
+    }
+    for across in [true, false] {
+        let served = ended_beside_a_lookup_of_another_key(across);
+        hold(format!("a lookup of another key, {across}"), served);
+    }
+    for shape in UNLANDABLE.into_iter().chain([LANDABLE]) {
+        let served = retried_where_the_key_search_decides(shape);
+        hold(format!("{shape:?}"), served);
+    }
+    let mut unexpected = Vec::new();
+    let mut unplaced = Vec::new();
+    for (name, (served, hit)) in &histories {
+        let judged = check(served);
+        let alone = key_search(&retry_alone(served));
+        let agreed = match (&judged, &alone) {
+            (Verdict::Pass(_), Ok(Ok(()))) => true,
+            (_, Ok(Err(refused))) => {
+                revived_at(served, *hit) && refused.obligation == Obligation::History
+            }
+            (_, Err(Inconclusive::UnplacedSample { .. })) => {
+                unplaced.push(name.as_str());
+                revived_at(served, *hit)
+            }
+            _ => false,
+        };
+        if !agreed {
+            unexpected.push(format!("{name}: {judged:?} beside {alone:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+    assert_eq!(unplaced, ["an unbound sample, Some(2)"]);
 }

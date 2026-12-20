@@ -326,7 +326,7 @@ fn restart_recovery_under_the_carried_hold(reach: crate::failover::records::Reac
     assert_eq!(ended(stopped), Exit::Rerun(Rerun::Unactivated));
     assert_eq!(shard_now(&store).attempts, 1, "{reach:?}: the fresh bump");
     assert!(
-        local.held.get(),
+        local.stands(),
         "{reach:?}: the fresh recovery's hold stands behind its stop"
     );
     let mut other = client(&store);
@@ -354,9 +354,15 @@ fn restart_recovery_under_the_carried_hold(reach: crate::failover::records::Reac
         Exit::Refused(super::Refusal::SingleReach(SingleReachCheck::Unconfirmed)),
         "{reach:?}: the incarnation parks"
     );
+    let unconfirmed = crate::storage::OpenReason::SingleReach(SingleReachCheck::Unconfirmed);
+    assert_eq!(
+        parked.cause,
+        Some(super::cause::Cause::Open(unconfirmed)),
+        "{reach:?}: the refusal's cause is the single-reach check"
+    );
     assert_eq!(shard_now(&store), named, "{reach:?}: no bump");
     assert_eq!(medium(&control), 0, "{reach:?}");
-    assert!(local.held.get(), "{reach:?}: the hold stands");
+    assert!(local.stands(), "{reach:?}: the hold stands");
 
     local.release_held(&fresh_tests::local_record()).unwrap();
     let (role, recovery, _, connected) = recover_over(&mut local, true);
@@ -465,6 +471,178 @@ fn an_unnamed_attach_error_is_the_single_reach_refusal_s_code() {
     );
     assert!(matches!(fencer.release(), Release::Unconnected));
     assert_eq!(shard_now(&store), record);
+}
+
+/// A single-reach restart whose connect returns an attach error ends with the sequence's check, which wraps the
+/// error, as its cause: the copy the fencer kept replaces no check that names the refusal.
+#[test]
+fn a_single_reach_restart_s_attach_error_stays_the_cause_its_check_wraps() {
+    let record = single(crate::failover::restart::tests::shard_record(3), instance());
+    let store = restart_store(record);
+    let arena = arena_with(16, 9);
+    let log = fresh_tests::Log::default();
+    let mut local = local_for(Role::Restart, &store, &log);
+    let connect = super::fencer::Admitted(|_| {
+        Err(crate::storage::device::connect::ConnectError::Attach(
+            crate::storage::SpdkAttachError::Config,
+        ))
+    });
+    let selected = (Role::Restart, record);
+    let recovery = recovered_over(&store, selected, (&inputs(), &mut local), connect, &arena);
+    let Recovery::Ended(ended) = recovery else {
+        panic!("the restart acquired a tenure or waits");
+    };
+    let check = SingleReachCheck::Attach(crate::storage::SpdkAttachError::Config);
+    assert_eq!(
+        ended.cause,
+        Some(super::cause::Cause::Open(
+            crate::storage::OpenReason::SingleReach(check)
+        ))
+    );
+    assert!(matches!(ended.device, Release::Unconnected));
+    assert_eq!(shard_now(&store), record);
+}
+
+/// A single-reach fencer whose connect returned an attach error that names no driver condition answers each later
+/// start with that error and runs its connect once. A restart that is given such a fencer refuses on the attach
+/// its check wraps, whichever error the fencer kept: `Config` parks, and a refused device lock holds at the
+/// record's tenure with no bump. A later start that read as success would end the restart on the ready step, with
+/// a cause that names nothing.
+#[test]
+fn a_refused_single_reach_fencer_answers_each_later_start_with_its_attach_error() {
+    use crate::failover::single_reach::{Device as _, Start};
+    use crate::storage::SpdkAttachError::{Config, DeviceLock};
+    for kept in [Config, DeviceLock(std::io::ErrorKind::PermissionDenied)] {
+        let record = single(crate::failover::restart::tests::shard_record(3), instance());
+        let store = restart_store(record);
+        let arena = arena_with(16, 9);
+        let log = fresh_tests::Log::default();
+        let mut local = local_for(Role::Restart, &store, &log);
+        let runs = std::cell::Cell::new(0);
+        let refusal = kept.clone();
+        let connect = super::fencer::Admitted(|_| {
+            runs.set(runs.get() + 1);
+            Err(crate::storage::device::connect::ConnectError::Attach(
+                refusal,
+            ))
+        });
+        let gate = HostGate::qualified();
+        let mapped = mapped_at(record.reach);
+        let mut fencer: Fencer<'_, TestPlatform, SimDisk, _> =
+            single_fencer(&gate, &mapped, (connect, admitted()), &arena)
+                .expect("nvme is recorded as single-reach");
+        for _ in 0..2 {
+            let started = fencer.start(record.reach);
+            assert_eq!(started, Err(Start::Attach(kept.clone())));
+        }
+        assert_eq!(fencer.refused_attach(), Some(&kept));
+        let recovery = recover(
+            &gate,
+            (Role::Restart, Reached::of(&record, execution_bytes())),
+            (&inputs(), &[]),
+            Sources {
+                client: &mut client(&store),
+                local: &mut local,
+                plane: &mut fresh_tests::plane(),
+                refusals: &mut Refusals::default(),
+            },
+            fencer,
+            Box::new(ZeroClock),
+            (
+                &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+                0,
+            ),
+        );
+        let Recovery::Ended(ended) = recovery else {
+            panic!("the restart acquired a tenure or waits");
+        };
+        assert_eq!(runs.get(), 1, "{kept:?}: the connect ran once");
+        let check = SingleReachCheck::Attach(kept.clone());
+        match kept {
+            Config => {
+                let parks = Exit::Refused(super::Refusal::SingleReach(check.clone()));
+                assert_eq!(ended.exit, parks);
+            }
+            _ => assert!(
+                matches!(ended.exit, Exit::Held { recovery } if recovery.attempts == record.attempts),
+                "{kept:?}: {:?}",
+                ended.exit
+            ),
+        }
+        assert_eq!(
+            ended.cause,
+            Some(super::cause::Cause::Open(
+                crate::storage::OpenReason::SingleReach(check)
+            )),
+            "{kept:?}"
+        );
+        assert!(matches!(ended.device, Release::Unconnected), "{kept:?}");
+        assert_eq!(shard_now(&store), record, "{kept:?}: no bump");
+    }
+}
+
+/// A fresh first acquisition admits ahead of its bump and connects behind it. Given a single-reach fencer whose
+/// connect already returned an attach error, it refuses at the admission with that error and commits no bump:
+/// the shard record stays as it was at `E = 0`, the connect ran once, and the cause is the attach error the
+/// fencer kept, whichever it is.
+#[test]
+fn a_refused_single_reach_fencer_refuses_a_fresh_admission_ahead_of_the_bump() {
+    use crate::failover::records::Reach;
+    use crate::failover::single_reach::{Device as _, Start};
+    use crate::storage::SpdkAttachError::{Config, DeviceLock};
+    for kept in [Config, DeviceLock(std::io::ErrorKind::PermissionDenied)] {
+        let record = single(fresh_tests::shard_record(0), Reach::Instance);
+        let store = fresh_store(record);
+        let arena = arena_with(16, 9);
+        let log = fresh_tests::Log::default();
+        let mut local = local_for(Role::Fresh, &store, &log);
+        let runs = std::cell::Cell::new(0);
+        let refusal = kept.clone();
+        let connect = super::fencer::Admitted(|_| {
+            runs.set(runs.get() + 1);
+            Err(crate::storage::device::connect::ConnectError::Attach(
+                refusal,
+            ))
+        });
+        let gate = HostGate::qualified();
+        let mapped = mapped_at(record.reach);
+        let mut fencer: Fencer<'_, TestPlatform, SimDisk, _> =
+            single_fencer(&gate, &mapped, (connect, admitted()), &arena)
+                .expect("nvme is recorded as single-reach");
+        let started = fencer.start(record.reach);
+        assert_eq!(started, Err(Start::Attach(kept.clone())));
+        let recovery = recover(
+            &gate,
+            (Role::Fresh, Reached::of(&record, execution_bytes())),
+            (&inputs(), &[]),
+            Sources {
+                client: &mut client(&store),
+                local: &mut local,
+                plane: &mut fresh_tests::plane(),
+                refusals: &mut Refusals::default(),
+            },
+            fencer,
+            Box::new(ZeroClock),
+            (
+                &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+                0,
+            ),
+        );
+        let Recovery::Ended(ended) = recovery else {
+            panic!("the fresh acquisition acquired a tenure or waits");
+        };
+        assert_eq!(runs.get(), 1, "{kept:?}: the connect ran once");
+        let check = SingleReachCheck::Attach(kept.clone());
+        assert_eq!(
+            ended.cause,
+            Some(super::cause::Cause::Open(
+                crate::storage::OpenReason::SingleReach(check)
+            )),
+            "{kept:?}"
+        );
+        assert!(matches!(ended.device, Release::Unconnected), "{kept:?}");
+        assert_eq!(shard_now(&store), record, "{kept:?}: no bump");
+    }
 }
 
 #[test]
@@ -2158,7 +2336,7 @@ fn parks_until_its_first_role_read(class: Withdraws) {
         let (store, _log, mut parked, refused, local) =
             reread_that_withdraws(class, Unjudged::Nothing);
         assert!(
-            local.held.get(),
+            local.stands(),
             "{class:?}: no confirming write was acknowledged, so the hold stands"
         );
         let withdrew = matches!(
@@ -2232,12 +2410,22 @@ fn a_role_read_that_still_reads_another_namespace_runs_no_sequence() {
 
 fn restarts_over_the_unjudged_record(raced: Unjudged) {
     use crate::failover::single_reach::tests::{Script, restart_for};
-    use crate::storage::store::Client;
+    use crate::storage::store::{Client, StoreError};
     let holder = fresh_tests::holder();
     {
-        let (store, log, parked, _, local) = reread_that_withdraws(Withdraws::Log, raced);
+        let (store, log, parked, fresh, local) = reread_that_withdraws(Withdraws::Log, raced);
+        assert!(
+            matches!(fresh.check, SingleReachCheck::Reread(StoreError::Log)),
+            "{raced:?}: the fresh run stops at its reread, whose raise the log refused: {:?}",
+            fresh.check
+        );
+        assert_eq!(
+            super::recover::single_exit(&fresh, Role::Fresh).0,
+            Exit::Refused(super::Refusal::SingleReach(fresh.check.clone())),
+            "{raced:?}: the fresh incarnation parks"
+        );
         assert_eq!(local.record, Some(fresh_tests::local_record()));
-        assert!(local.held.get(), "the fresh run's hold stands");
+        assert!(local.stands(), "the fresh run's hold stands");
         drop(parked);
         log.fail.set(false);
         let mut next = Client::open(store.clone(), log.clone()).unwrap();
@@ -2257,7 +2445,7 @@ fn restarts_over_the_unjudged_record(raced: Unjudged) {
             assert!(restarted.warm().is_none(), "a clean record opens cold");
             assert!(script.calls().contains(&"mint"), "{:?}", script.calls());
             assert_eq!(shard_now(&store).attempts, 2, "its own bump");
-            assert!(!local.held.get(), "released behind its own bump");
+            assert!(!local.stands(), "released behind its own bump");
             return;
         }
         let refused = run.map(drop).unwrap_err();
@@ -2271,7 +2459,7 @@ fn restarts_over_the_unjudged_record(raced: Unjudged) {
         );
         assert!(script.calls().is_empty(), "refused before the connect");
         assert_eq!(shard_now(&store).attempts, 1, "no bump");
-        assert!(local.held.get(), "the hold stands");
+        assert!(local.stands(), "the hold stands");
     }
 }
 

@@ -181,7 +181,7 @@ pub(crate) fn string(text: &str) -> Value {
 }
 
 pub(crate) fn command(cbmc: &[String], names: &[String]) -> Vec<String> {
-    let mut argv: Vec<String> = ["cargo", "kani", "-p", "kestrike", "--exact"]
+    let mut argv: Vec<String> = ["cargo", "kani", "-p", "kestrike", "--lib", "--exact"]
         .map(str::to_owned)
         .to_vec();
     for name in names {
@@ -326,7 +326,7 @@ type Plant = (&'static str, fn(&Path), &'static str);
 #[test]
 fn each_planted_fault_of_the_bound_files_the_listing_or_the_record_refuses_by_its_own_rule() {
     let top = checkout();
-    let plants: [Plant; 6] = [
+    let plants: [Plant; 7] = [
         (
             "pins absent",
             |evidence| fs::remove_file(evidence.join("pins.txt")).expect("removed"),
@@ -359,6 +359,16 @@ fn each_planted_fault_of_the_bound_files_the_listing_or_the_record_refuses_by_it
                 symlink("list.json", evidence.join("kani-list.json")).expect("linked");
             },
             "kani-list.json is a symbolic link in the evidence directory",
+        ),
+        (
+            "configuration a link to a shaping one",
+            |evidence| {
+                let shaping = r#"{"build": {"rustflags": ["-g"]}}"#;
+                fs::write(evidence.join("held.json"), shaping).expect("written");
+                fs::remove_file(evidence.join("cargo-config.json")).expect("removed");
+                symlink("held.json", evidence.join("cargo-config.json")).expect("linked");
+            },
+            "cargo-config.json is a symbolic link in the evidence directory",
         ),
         (
             "record incomplete",

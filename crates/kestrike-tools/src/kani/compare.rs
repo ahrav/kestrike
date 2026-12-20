@@ -10,18 +10,22 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs;
+use std::fmt::Display;
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::compared;
 use super::declaration::{Declaration, declaration_with_unlisted};
-use crate::genmc::refusal::{Error, read_json, tool_failure};
+use super::evidence::{Found, READ_BOUND, read_file};
+use crate::genmc::input::parse_json;
+use crate::genmc::refusal::{Error, tool_failure};
 use crate::json::{self, Integer, Object, Value};
+use crate::ownership::PathError;
 use crate::paths::pure_bytes;
 use crate::python::{int, int_text, repr, str_of, truthy, type_name};
-use crate::rust_text::utf8_text;
-use crate::text::Text;
+use crate::rust_text::utf8_decoded;
+use crate::text::{Text, newlines};
 
 /// One check of an export: function, category, description, file, line, column and status, each
 /// as the export holds it.
@@ -213,8 +217,23 @@ fn read_export(path: &Path, data: &Value) -> Result<Exported, Unread> {
 /// declared one or of another CBMC than [`super::COMPARED`] records for it, and for a file that
 /// reports a harness twice, holds an undeclared harness or holds none. A declared release that
 /// [`super::COMPARED`] does not record is [`Error::Key`].
+///
+/// `exported` also returns the tool failures `arm_file` gives for `path` under [`READ_BOUND`]:
+/// `<name> is a symbolic link in the evidence directory`, `<name> is no regular file`,
+/// `<name> is larger than <bound> bytes`, `<name> changed while it was read` and
+/// `<path> names no file of an evidence directory`.
+///
+/// A missing file or an open, read, or close error gives the tool failure
+/// `unreadable <path>: <error>`.
 pub fn exported(path: &Path, expected: &Declaration) -> Result<BTreeMap<String, Run>, Error> {
-    let data = read_json(path)?;
+    let unreadable =
+        |error: &dyn Display| tool_failure(format!("unreadable {}: {error}", path.display()));
+    let bytes = arm_file(path, READ_BOUND, |error| unreadable(&error))?;
+    let text = String::from_utf8(bytes).map_err(|error| unreadable(&error.utf8_error()))?;
+    let data = match parse_json(&newlines(text)) {
+        Err(Error::Value(error)) => return Err(unreadable(&error)),
+        parsed => parsed?,
+    };
     let (kani, cbmc, harnesses) = read_export(path, &data).map_err(|unread| match unread {
         Unread::Shape(error) => tool_failure(format!(
             "{} is no `cargo kani --export-json` file: {error}",
@@ -348,6 +367,35 @@ fn in_evidence(evidence: &Path, name: &str) -> PathBuf {
     )))
 }
 
+/// The 6 MiB cap reflects Linux's upper bound on the combined arguments and environment of one
+/// command.
+const ARGV_BOUND: u64 = 6 << 20;
+
+const EXIT_BOUND: u64 = 64;
+
+fn arm_file(
+    path: &Path,
+    bound: u64,
+    unread: impl FnOnce(io::Error) -> Error,
+) -> Result<Vec<u8>, Error> {
+    let (Some(name), Some(directory)) = (path.file_name(), path.parent()) else {
+        return Err(tool_failure(format!(
+            "{} names no file of an evidence directory",
+            path.display()
+        )));
+    };
+    match read_file(directory, name, bound) {
+        Ok(Found::Bytes(bytes)) => Ok(bytes),
+        Ok(Found::Absent) => Err(unread(io::Error::from_raw_os_error(libc::ENOENT))),
+        Ok(Found::Irregular) => Err(tool_failure(format!(
+            "{} is no regular file",
+            Text::from_os(name)
+        ))),
+        Err(Error::Os(error)) => Err(unread(error)),
+        Err(refused) => Err(refused),
+    }
+}
+
 /// `compared_runs` gives the harness names of a recorded comparison and the paths of its two
 /// exports, `compare-without.json` and `compare-with.json` in `evidence`.
 ///
@@ -357,6 +405,15 @@ fn in_evidence(evidence: &Path, name: &str) -> PathBuf {
 /// harnesses without the `cbmc` arguments or under them, where a run records no exit code or exits
 /// other than 0, and where the two argv name different harnesses. The run without the arguments is
 /// read first, so its refusal stands where both runs fail.
+///
+/// `compared_runs` also returns the tool failures `arm_file` gives for an argv under `ARGV_BOUND`
+/// and for an exit code under `EXIT_BOUND`: `<name> is a symbolic link in the evidence directory`,
+/// `<name> is no regular file`, `<name> is larger than <bound> bytes` and
+/// `<name> changed while it was read`.
+///
+/// A missing argv or an open, read, or close error of one gives the tool failure
+/// `<path>: <error>`. A missing exit code or such an error of one gives
+/// `the run <arm> the cbmc arguments records no exit code: <error>`.
 pub fn compared_runs(
     evidence: &Path,
     expected: &Declaration,
@@ -379,7 +436,10 @@ fn compared_run(
     arm: &str,
 ) -> Result<(Vec<String>, PathBuf), Error> {
     let named = in_evidence(evidence, &format!("compare-{arm}.argv"));
-    let text = utf8_text(&named).map_err(|error| tool_failure(error.to_string()))?;
+    let bytes = arm_file(&named, ARGV_BOUND, |error| {
+        tool_failure(PathError::new(&named, error).to_string())
+    })?;
+    let text = utf8_decoded(&named, bytes).map_err(|error| tool_failure(error.to_string()))?;
     let argv: Vec<String> = Text::from(text.as_str())
         .splitlines()
         .iter()
@@ -396,7 +456,11 @@ fn compared_run(
     let mut head: Vec<String> = ["cargo", "kani", "-p"]
         .iter()
         .map(|word| (*word).to_owned())
-        .chain([word.clone().unwrap_or_default(), "--exact".to_owned()])
+        .chain([
+            word.clone().unwrap_or_default(),
+            "--lib".to_owned(),
+            "--exact".to_owned(),
+        ])
         .collect();
     let mut names = Vec::new();
     while argv.get(head.len()).is_some_and(|word| word == "--harness")
@@ -444,26 +508,25 @@ fn compared_run(
             " and nothing after it".to_owned()
         };
         return Err(tool_failure(format!(
-            "compare-{arm}.argv is {}...{}, not cargo kani -p {} --exact with its harnesses, -j N, \
+            "compare-{arm}.argv is {}...{}, not cargo kani -p {} --lib --exact with its harnesses, -j N, \
              --output-format terse, --target-dir DIR, -Z unstable-options, --export-json {}{closing}",
-            shown(slice(0, 6)),
+            shown(slice(0, 7)),
             shown(slice(last, argv.len())),
             str_of(package),
             export.display()
         )));
     }
     let recorded = in_evidence(evidence, &format!("compare-{arm}.exit"));
-    let code = fs::read(&recorded)
-        .map_err(|error| error.to_string())
-        .and_then(|bytes| {
-            let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
-            int_text(&Text::from(text.as_str()).strip().to_string())
-        });
-    let code = code.map_err(|error| {
+    let no_code = |error: &dyn Display| {
         tool_failure(format!(
             "the run {arm} the cbmc arguments records no exit code: {error}"
         ))
-    })?;
+    };
+    let bytes = arm_file(&recorded, EXIT_BOUND, |error| no_code(&error))?;
+    let code = String::from_utf8(bytes)
+        .map_err(|error| error.to_string())
+        .and_then(|text| int_text(&Text::from(text.as_str()).strip().to_string()))
+        .map_err(|error| no_code(&error))?;
     if code != Integer::from(0u64) {
         return Err(tool_failure(format!(
             "the run {arm} the cbmc arguments exited {code}; a harness that runs out of memory or \

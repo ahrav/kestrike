@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -953,8 +953,7 @@ fn a_start_succeeds_where_the_null_signal_is_refused() {
     run(id, DEADLINE, || {
         let stalled = control("stall");
         refuses_signal_zero();
-        let probed =
-            send(descriptor(&stalled).as_raw_fd(), 0).map_err(|error| error.raw_os_error());
+        let probed = send(descriptor(&stalled).as_fd(), 0).map_err(|error| error.raw_os_error());
         assert_eq!(
             probed,
             Err(Some(libc::EPERM)),
@@ -1168,6 +1167,50 @@ fn a_start_fails_where_its_first_wait_is_refused() {
     );
 }
 
+/// A listener holds the start's first wait until the child has exited and
+/// answers it with `EPERM`. The handoff's wait runs in the kernel and
+/// reaps the child.
+#[test]
+fn a_start_whose_first_wait_fails_reaps_an_exited_child_at_its_handoff() {
+    let id = "child::tests::a_start_whose_first_wait_fails_reaps_an_exited_child_at_its_handoff";
+    run(id, DEADLINE, || {
+        let polled = u64::try_from(libc::WEXITED | libc::WNOHANG).unwrap();
+        let mut polls = 0;
+        let attended = attending(id, listened(libc::SYS_waitid), move |notice| {
+            if notice.data.args[3] != polled {
+                return Ok(continued());
+            }
+            polls += 1;
+            if polls > 1 {
+                return Ok(continued());
+            }
+            let record = format!("/proc/self/fdinfo/{}", notice.data.args[1]);
+            let record = fs::read_to_string(record)
+                .map_err(|error| format!("the waited descriptor's record is unread: {error}"))?;
+            let pid = record
+                .lines()
+                .find_map(|line| line.strip_prefix("Pid:"))
+                .and_then(|pid| pid.trim().parse().ok())
+                .ok_or_else(|| format!("the waited descriptor names no process: {record}"))?;
+            exits(pid);
+            Ok(failure(libc::EPERM))
+        });
+        let before = (open_descriptors(), signals_sent());
+        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
+        let after = (open_descriptors(), signals_sent());
+        let Err(error) = started else {
+            panic!("a start whose first wait fails returns a supervisor");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+        let text = error.to_string();
+        assert!(text.starts_with("make the first wait for child "), "{text}");
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(after, before, "{text}");
+        assert_eq!(unreaped(), 0, "the handoff's wait reaped the child");
+        assert!(childless(), "the start leaves its child unreaped: {text}");
+    });
+}
+
 fn placed_at_zero(held: RawFd) {
     // SAFETY: `dup2` takes both descriptors by value. It makes descriptor
     // 0 a duplicate of `held`, which stays open across the call.
@@ -1264,7 +1307,7 @@ fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
 
         let (child, release) = held_as("chatter");
         let pid = child.id();
-        let probed = send(descriptor(&child).as_raw_fd(), 0).map_err(|error| error.raw_os_error());
+        let probed = send(descriptor(&child).as_fd(), 0).map_err(|error| error.raw_os_error());
         assert_eq!(
             probed,
             Err(Some(libc::EPERM)),
@@ -1418,7 +1461,7 @@ fn a_cleanup_keeps_the_child_that_stands_behind_a_kill_answered_with_no_such_pro
 
         let (child, release) = held_child();
         let pid = child.id();
-        let probed = send(descriptor(&child).as_raw_fd(), libc::SIGKILL);
+        let probed = send(descriptor(&child).as_fd(), libc::SIGKILL);
         assert_eq!(
             probed.map_err(|error| error.raw_os_error()),
             Err(Some(libc::ESRCH)),
@@ -1470,18 +1513,40 @@ fn a_cleanup_keeps_the_child_that_stands_behind_a_kill_answered_with_no_such_pro
     });
 }
 
+/// The refused-sleep cleanup case waits for each held child's entry report
+/// before starting cleanup, and the child writes that report after both
+/// sleeps. When cleanup begins before an entry report, the first sleep
+/// widens the window for cleanup to drop the supervisor before the shell
+/// writes `late`, and the second widens the window for the reader that
+/// ends at `late` to close its pipe before the shell runs `exec "$@"`. The
+/// test program then starts with the read end of its standard output
+/// closed. The harness's first write fails, and the child exits before
+/// release.
+const LATE: &str = "sleep 0.2; echo late; sleep 0.2; exec \"$@\"";
+
 #[test]
 fn a_cleanup_whose_sleeps_are_refused_keeps_the_child_that_stands_behind_a_refused_kill() {
     let id = "child::tests::a_cleanup_whose_sleeps_are_refused_keeps_the_child_that_stands_behind_a_refused_kill";
     run(id, DEADLINE, || {
         let held_child = || {
-            let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")])
+            let late = ["-c", LATE, "sh"];
+            let env = [(SCENARIO, "release")];
+            let child = ExactChild::spawn_under_through(held, "/bin/sh", &late, CONTROL, &env)
                 .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
             let release = HELD.take().expect("the start made the child's pipe");
             (child, release)
         };
-        let (killed, release) = held_child();
-        let (finished, held_past) = held_child();
+        let (mut killed, release) = held_child();
+        let (mut finished, held_past) = held_child();
+        let until = Instant::now() + REAP;
+        for child in [&mut killed, &mut finished] {
+            assert_eq!(
+                child.next_report(until),
+                Some(entered(CONTROL)),
+                "premise: child {} reports its entry, its last write until its release, ahead of its cleanup",
+                child.id()
+            );
+        }
         let pids = [killed.id(), finished.id()];
         let sent = signals_sent();
         let cleanups = std::thread::spawn(move || {
@@ -1884,7 +1949,7 @@ fn a_kept_child_stopped_under_the_callers_trace_stays_in_the_list() {
         drop(child);
         assert_eq!(unreaped(), 1, "premise: the cleanup lists its child");
         let traced = Word::from(libc::pid_t::try_from(pid).unwrap());
-        let ptrace = |request: libc::c_uint| {
+        let ptrace = |request| {
             // SAFETY: each request of the case takes the process ID by
             // value. `PTRACE_SEIZE` requires a zero address and takes zero
             // as an empty option mask. `PTRACE_INTERRUPT` ignores both
@@ -2099,7 +2164,7 @@ fn an_exit_record_gives_the_status_a_wait_by_process_id_gives() {
 fn a_descriptor_signals_and_waits_for_its_child_until_the_kernel_releases_it() {
     let child = control("stall");
     let kept = descriptor(&child).try_clone().unwrap();
-    send(kept.as_raw_fd(), 0).unwrap();
+    send(kept.as_fd(), 0).unwrap();
     waits(kept.as_raw_fd()).unwrap();
     let own = opens(libc::pid_t::try_from(std::process::id()).unwrap());
     let own = RawFd::try_from(own).unwrap();
@@ -2111,7 +2176,7 @@ fn a_descriptor_signals_and_waits_for_its_child_until_the_kernel_releases_it() {
     // SAFETY: `own` is the new descriptor that the `pidfd_open` above
     // returned, and this value alone owns it.
     let own = unsafe { OwnedFd::from_raw_fd(own) };
-    send(own.as_raw_fd(), 0).unwrap();
+    send(own.as_fd(), 0).unwrap();
     let no_child = waits(own.as_raw_fd()).unwrap_err();
     assert_eq!(no_child.raw_os_error(), Some(libc::ECHILD), "{no_child}");
     let outcome = child.kill();
@@ -2125,7 +2190,7 @@ fn a_descriptor_signals_and_waits_for_its_child_until_the_kernel_releases_it() {
         ),
         "{outcome:?}"
     );
-    let released = send(kept.as_raw_fd(), 0).unwrap_err();
+    let released = send(kept.as_fd(), 0).unwrap_err();
     assert_eq!(released.raw_os_error(), Some(libc::ESRCH), "{released}");
     let reaped = waits(kept.as_raw_fd()).unwrap_err();
     assert_eq!(reaped.raw_os_error(), Some(libc::ECHILD), "{reaped}");
@@ -2747,6 +2812,31 @@ fn value(val: i64) -> libc::seccomp_notif_resp {
     }
 }
 
+/// `Thread::this` captures the calling thread's `pthread_t` so another
+/// thread in the process can signal the captured thread through
+/// [`Thread::interrupt`].
+#[derive(Clone, Copy)]
+struct Thread(libc::pthread_t);
+
+// SAFETY: a `pthread_t` names its thread to every thread of the process,
+// and each of them may pass it to `pthread_kill`.
+unsafe impl Send for Thread {}
+
+impl Thread {
+    fn this() -> Self {
+        // SAFETY: any thread may call `pthread_self` to obtain its own ID.
+        Self(unsafe { libc::pthread_self() })
+    }
+
+    /// # Safety
+    ///
+    /// The captured thread is live through the call.
+    unsafe fn interrupt(self) -> libc::c_int {
+        // SAFETY: the caller keeps the thread of `self.0` live.
+        unsafe { libc::pthread_kill(self.0, libc::SIGUSR1) }
+    }
+}
+
 /// A response that fails the reported call with `errno`.
 fn failure(errno: libc::c_int) -> libc::seccomp_notif_resp {
     libc::seccomp_notif_resp {
@@ -3214,8 +3304,7 @@ fn a_listener_answers_its_own_call_alone_and_holds_it_past_a_signal() {
         );
         assert_eq!((answered, errno), (-1, Some(libc::ENOSYS)));
 
-        // SAFETY: any thread may call `pthread_self` to obtain its own ID.
-        let this = unsafe { libc::pthread_self() };
+        let this = Thread::this();
         let holder = answering(
             id,
             listened(libc::SYS_getpgid),
@@ -3224,7 +3313,7 @@ fn a_listener_answers_its_own_call_alone_and_holds_it_past_a_signal() {
             move |_| {
                 // SAFETY: this case's thread joins the holder, so `this`
                 // names a live thread through `pthread_kill`.
-                let sent = unsafe { libc::pthread_kill(this, libc::SIGUSR1) };
+                let sent = unsafe { this.interrupt() };
                 if sent != 0 {
                     return Err(format!("the signal is refused: {sent}"));
                 }
@@ -3640,59 +3729,145 @@ const POLLS: &[libc::c_long] = &[libc::SYS_ppoll];
 
 const WAITS: &[libc::c_long] = &[libc::SYS_waitid];
 
-/// `interrupting` starts a thread that sends `SIGUSR1` to the calling
-/// thread each time `/proc` shows that thread blocked in one of `calls`,
-/// at most once every 100 ms, until the returned flag is set. After the
-/// `after`th signal it runs `then`. The thread returns the count of
-/// signals it sent, or an error once [`REAP`] passes before the flag.
-fn interrupting(
+const SLEEPS: &[libc::c_long] = &[libc::SYS_nanosleep, libc::SYS_clock_nanosleep];
+
+/// Runs `during` on the calling thread while a scoped sender signals the
+/// calling thread each time `/proc` shows that thread blocked in one of
+/// `calls`, at most once every 100 ms. After the `after`th signal the
+/// sender runs `then`. Returning or unwinding from `during` requests a
+/// stop, and [`joining`] joins the sender before `interrupting` returns or
+/// resumes the panic. Returns what `during` returned and the sender's count
+/// of signals or an error if the sender detects [`REAP`] expiry or
+/// `target.interrupt()` returns a nonzero value.
+fn interrupting<R>(
     calls: &'static [libc::c_long],
     after: usize,
-    then: impl FnOnce() + Send + 'static,
-) -> (
-    Arc<AtomicBool>,
-    std::thread::JoinHandle<Result<usize, String>>,
-) {
-    // SAFETY: any thread may call `pthread_self` to obtain its own ID.
-    let target = unsafe { libc::pthread_self() };
+    then: impl FnOnce() + Send,
+    during: impl FnOnce() -> R,
+) -> (R, Result<usize, String>) {
+    let target = Thread::this();
     let thread = caller();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopped = Arc::clone(&stop);
-    let sender = std::thread::spawn(move || {
-        let (mut then, mut sent) = (Some(then), 0);
-        let until = Instant::now() + REAP;
-        while !stopped.load(Ordering::SeqCst) {
-            if Instant::now() >= until {
-                return Err(format!(
-                    "the case's thread runs past {REAP:?} after {sent} signals"
-                ));
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let stopped = &stop;
+        let sender = scope.spawn(move || {
+            let (mut then, mut sent) = (Some(then), 0);
+            let until = Instant::now() + REAP;
+            while !stopped.load(Ordering::SeqCst) {
+                if Instant::now() >= until {
+                    return Err(format!(
+                        "the case's thread runs past {REAP:?} after {sent} signals"
+                    ));
+                }
+                let record = fs::read_to_string(format!("/proc/self/task/{thread}/syscall"));
+                let number = record.ok().and_then(|record| {
+                    let number = record.split_ascii_whitespace().next()?;
+                    number.parse::<libc::c_long>().ok()
+                });
+                if !number.is_some_and(|number| calls.contains(&number)) {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                // SAFETY: `joining` joins this thread before the calling
+                // thread leaves `interrupting`, on return and on unwind, so
+                // `target` names a live thread through `pthread_kill`.
+                let refused = unsafe { target.interrupt() };
+                if refused != 0 {
+                    return Err(format!("the signal is refused: {refused}"));
+                }
+                sent += 1;
+                if sent == after
+                    && let Some(then) = then.take()
+                {
+                    then();
+                }
+                std::thread::sleep(Duration::from_millis(100));
             }
-            let record = fs::read_to_string(format!("/proc/self/task/{thread}/syscall"));
-            let number = record.ok().and_then(|record| {
-                let number = record.split_ascii_whitespace().next()?;
-                number.parse::<libc::c_long>().ok()
-            });
-            if !number.is_some_and(|number| calls.contains(&number)) {
-                std::thread::sleep(Duration::from_millis(5));
-                continue;
-            }
-            // SAFETY: the case's thread joins this one, so `target` names
-            // a live thread through `pthread_kill`.
-            let refused = unsafe { libc::pthread_kill(target, libc::SIGUSR1) };
-            if refused != 0 {
-                return Err(format!("the signal is refused: {refused}"));
-            }
-            sent += 1;
-            if sent == after
-                && let Some(then) = then.take()
-            {
-                then();
-            }
-            std::thread::sleep(Duration::from_millis(100));
+            Ok(sent)
+        });
+        joining(sender, || {
+            let _stopping = Stopping(&stop);
+            during()
+        })
+    })
+}
+
+/// Runs `during` on the calling thread and then joins `worker`, on return
+/// and on unwind. A panic of `during` resumes behind the join, with a panic
+/// payload of `worker` forgotten; a panic of `worker` alone resumes with
+/// its payload.
+fn joining<R, W>(
+    worker: std::thread::ScopedJoinHandle<'_, W>,
+    during: impl FnOnce() -> R,
+) -> (R, W) {
+    let returned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(during));
+    match (returned, worker.join()) {
+        (Ok(returned), Ok(worked)) => (returned, worked),
+        (Err(panic), worked) => {
+            forget_payload(worked);
+            std::panic::resume_unwind(panic)
         }
-        Ok(sent)
+        (Ok(_), Err(panic)) => std::panic::resume_unwind(panic),
+    }
+}
+
+struct Stopping<'a>(&'a AtomicBool);
+
+impl Drop for Stopping<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn an_interrupting_sender_ends_before_a_panic_of_its_target_leaves_the_helper() {
+    let id =
+        "child::tests::an_interrupting_sender_ends_before_a_panic_of_its_target_leaves_the_helper";
+    run(id, DEADLINE, || {
+        handling(libc::SIGUSR1);
+        let threads = || fs::read_dir("/proc/self/task").map(Iterator::count).ok();
+        let before = threads();
+        let detached = detaches();
+        let ended = AtomicBool::new(false);
+        let guard = Stopping(&ended);
+        let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            interrupting(
+                SLEEPS,
+                0,
+                move || drop(guard),
+                || -> () {
+                    let until = Instant::now() + REAP;
+                    while INTERRUPTS.load(Ordering::SeqCst) == 0 && Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    std::panic::resume_unwind(Box::new("the target's own panic"))
+                },
+            )
+        }));
+        let ended = ended.load(Ordering::SeqCst);
+        let detached = detaches() - detached;
+        let until = Instant::now() + Duration::from_secs(1);
+        let mut after = threads();
+        while after != before && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+            after = threads();
+        }
+        let payload = left
+            .err()
+            .and_then(|payload| payload.downcast_ref::<&str>().copied());
+        assert_eq!(payload, Some("the target's own panic"));
+        assert!(
+            INTERRUPTS.load(Ordering::SeqCst) > 0,
+            "premise: the sender signals the target ahead of the panic"
+        );
+        assert!(ended, "the sender ended ahead of the panic");
+        assert_eq!(detached, 0, "the unwind detached no thread");
+        assert!(before.is_some(), "premise: the case lists its threads");
+        assert_eq!(
+            after, before,
+            "the sender's thread left the task list inside a second"
+        );
     });
-    (stop, sender)
 }
 
 /// Under a handler installed without `SA_RESTART`, a signal fails a blocked
@@ -3711,10 +3886,12 @@ fn a_wait_and_a_launch_repeat_a_call_that_a_signal_interrupts() {
         let mut launch = Launch::of("cat");
         launch.stdin(read);
         let mut reading = launch.spawn().expect("premise: `cat` starts");
-        let (stop, sender) = interrupting(WAITS, 2, move || drop(write));
-        let waited = reading.wait().map_err(|error| error.kind());
-        stop.store(true, Ordering::SeqCst);
-        let sent = sender.join().unwrap();
+        let (waited, sent) = interrupting(
+            WAITS,
+            2,
+            move || drop(write),
+            || reading.wait().map_err(|error| error.kind()),
+        );
         assert_eq!(waited.map(|status| status.code()), Ok(Some(0)));
         assert!(
             sent.as_ref().is_ok_and(|sent| *sent >= 2),
@@ -3725,12 +3902,16 @@ fn a_wait_and_a_launch_repeat_a_call_that_a_signal_interrupts() {
 
         let listener = listened(libc::SYS_execve);
         let bound = Duration::from_secs(1);
-        let (stop, sender) = interrupting(POLLS, 0, || {});
-        let began = Instant::now();
-        let held = Launch::of("/bin/sh").spawn_within(bound);
-        let took = began.elapsed();
-        stop.store(true, Ordering::SeqCst);
-        let sent = sender.join().unwrap();
+        let ((held, took), sent) = interrupting(
+            POLLS,
+            0,
+            || {},
+            || {
+                let began = Instant::now();
+                let held = Launch::of("/bin/sh").spawn_within(bound);
+                (held, began.elapsed())
+            },
+        );
         assert!(
             sent.as_ref().is_ok_and(|sent| *sent >= 2),
             "premise: the signals reach the blocked poll: {sent:?}"
@@ -4341,8 +4522,7 @@ fn misnamed_start(id: &'static str, refused_poll: bool, identity: Identity) {
         // wrote for the creation and that the refused start left unowned,
         // and this value alone owns it.
         let written = unsafe { OwnedFd::from_raw_fd(written) };
-        send(written.as_raw_fd(), libc::SIGKILL)
-            .expect("premise: the case kills the created child");
+        send(written.as_fd(), libc::SIGKILL).expect("premise: the case kills the created child");
         let mut left = Unreaped {
             case: id,
             pid: created,
@@ -5070,14 +5250,17 @@ fn a_launchers_call_that_returns_a_value_below_the_error_numbers_fails_with_its_
         let created = Launch::of("true").spawn();
         assert_eq!(created.map(|_| ()).map_err(told), Err(undecoded.clone()));
         stale();
-        assert_eq!(send(0, 0).map_err(told), Err(undecoded.clone()));
+        // SAFETY: The child must keep descriptor 0 open for the lifetime of
+        // `input`.
+        let input = unsafe { BorrowedFd::borrow_raw(0) };
+        assert_eq!(send(input, 0).map_err(told), Err(undecoded.clone()));
         piping.store(true, Ordering::SeqCst);
         stale();
         let piped = piped(&mut Vec::new());
         assert_eq!(piped.map(|_| ()).map_err(told), Err(undecoded));
         stale();
         assert_eq!(
-            send(0, libc::SIGUSR1).map_err(|error| error.raw_os_error()),
+            send(input, libc::SIGUSR1).map_err(|error| error.raw_os_error()),
             Err(Some(4095)),
             "a call that fails with the kernel's highest error number"
         );
@@ -6335,7 +6518,7 @@ fn unreported(id: &'static str, unset: bool) {
         // `execve`, so the released write can succeed and the child can
         // execute `cat`, which exits at the end of its input. The
         // `SIGKILL` can reach a child that has already exited.
-        let _ = send(written.as_raw_fd(), libc::SIGKILL);
+        let _ = send(written.as_fd(), libc::SIGKILL);
         let mut left = Unreaped {
             case: id,
             pid: created,
@@ -6570,5 +6753,8 @@ fn a_sweep_keeps_the_child_whose_wait_returns_a_value_below_the_error_numbers() 
     });
 }
 
+#[cfg(all(target_env = "gnu", not(target_feature = "crt-static")))]
+#[path = "child_clock_tests.rs"]
+mod clock;
 #[path = "descriptor_tests.rs"]
 mod descriptor;

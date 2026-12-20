@@ -3,7 +3,9 @@
 //! tree, so the lane runs the case's own build whenever it invokes `judge-kani`.
 
 mod batches;
+mod compare_outputs;
 mod fixture;
+mod left;
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -79,21 +81,30 @@ fn kani_toolchain(lane: &Lane) -> Vec<(&'static str, OsString)> {
     ]
 }
 
-fn kani_lane(
+fn kani_command(
     lane: &Lane,
     cwd: &Path,
+    options: &[&str],
     words: &[&str],
     env: &[(&str, &OsStr)],
-    removed: &[&str],
-) -> Run {
-    let mut command = lane.lane(cwd, Path::new(SCRIPT), words);
-    for name in removed {
+) -> Command {
+    let mut command = lane.command("bash");
+    command
+        .args(options)
+        .arg(SCRIPT)
+        .args(words)
+        .current_dir(cwd);
+    for name in ["CARGO_BUILD_JOBS", "KANI_JOBS", "KANI_TOTAL"] {
         command.env_remove(name);
     }
     command
         .env("GIT_CEILING_DIRECTORIES", lane.dir())
         .envs(env.iter().copied());
-    lane.run_within(command, LIMIT)
+    command
+}
+
+fn kani_lane(lane: &Lane, cwd: &Path, words: &[&str], env: &[(&str, &OsStr)]) -> Run {
+    lane.run_within(kani_command(lane, cwd, &[], words, env), LIMIT)
 }
 
 #[test]
@@ -104,6 +115,7 @@ fn cancelled_kani_step_leaves_no_process() {
     env.extend([
         ("CARGO_BUILD_JOBS", OsStr::new("")),
         ("KANI_JOBS", OsStr::new("")),
+        ("KANI_TOTAL", OsStr::new("")),
         ("GIT_CEILING_DIRECTORIES", lane.dir().as_os_str()),
     ]);
     let root = tools_in(private_top(&lane));
@@ -152,13 +164,7 @@ fn a_kani_setup_that_stopped_after_extracting_its_bundle_is_run_again() {
         let run = run_file(&lane, "installed\n");
         let mut env = borrowed(&env);
         env.push(("STUB_RUN", run.as_os_str()));
-        let step = kani_lane(
-            &lane,
-            &top,
-            &["kani", "pr"],
-            &env,
-            &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-        );
+        let step = kani_lane(&lane, &top, &["kani", "pr"], &env);
         assert_eq!(step.code, Some(1), "{broken}: {}", step.stderr);
         assert!(
             read_file(&log).lines().any(|line| line == "setup"),
@@ -199,13 +205,7 @@ fn a_cold_kani_provision_builds_cargo_kani_without_ambient_overrides() {
     );
     env.push(("STUB_RUN", run.as_os_str()));
     env.push(("STUB_ENV_DUMP", dump.as_os_str()));
-    let step = kani_lane(
-        &lane,
-        &tools_in(private_top(&lane)),
-        &["kani", "pr"],
-        &env,
-        &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-    );
+    let step = kani_lane(&lane, &tools_in(private_top(&lane)), &["kani", "pr"], &env);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let received = env_dump(&dump);
     let survived: Vec<&String> = received
@@ -329,7 +329,6 @@ fn the_kani_run_keeps_to_the_per_job_worker_bound() {
         ("STUB_RUN", run.as_os_str()),
         ("STUB_LISTING", listing.as_os_str()),
     ]);
-    let removed = ["CARGO_BUILD_JOBS", "KANI_JOBS"];
     let rows: [Row<'_>; 14] = [
         ("pr", &[("CARGO_BUILD_JOBS", "4")], "2"),
         ("pr", &[], "2"),
@@ -372,7 +371,7 @@ fn the_kani_run_keeps_to_the_per_job_worker_bound() {
         let mut env = base.clone();
         env.extend(set.iter().map(|(name, value)| (*name, OsStr::new(*value))));
         env.push(("STUB_ENV_DUMP", dump.as_os_str()));
-        let step = kani_lane(&lane, &fixture, &["kani", profile], &env, &removed);
+        let step = kani_lane(&lane, &fixture, &["kani", profile], &env);
         assert_eq!(step.code, Some(1), "{row}: {}{}", step.stdout, step.stderr);
         assert_eq!(
             read_file(&evidence.join("kani.txt")),
@@ -429,7 +428,7 @@ fn the_kani_run_keeps_to_the_per_job_worker_bound() {
     for (set, reason) in refusals {
         let mut env = base.clone();
         env.extend(set.iter().map(|(name, value)| (*name, OsStr::new(*value))));
-        let step = kani_lane(&lane, &fixture, &["kani", "pr"], &env, &removed);
+        let step = kani_lane(&lane, &fixture, &["kani", "pr"], &env);
         assert_eq!(
             step.code,
             Some(1),
@@ -468,13 +467,12 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
         ("RUNNER_TEMP", lane.dir().as_os_str()),
         ("STUB_RUN", run.as_os_str()),
     ]);
-    let removed = ["CARGO_BUILD_JOBS", "KANI_JOBS"];
     let mut words = vec!["kani-compare"];
     words.extend(harnesses.iter().map(String::as_str));
     let mut first = env.clone();
     first.push(("CARGO_BUILD_JOBS", OsStr::new("4")));
     let root = tools_in(private_top(&lane));
-    let step = kani_lane(&lane, &root, &words, &first, &removed);
+    let step = kani_lane(&lane, &root, &words, &first);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let target = lane.path("kani-target").display().to_string();
     let head: Vec<String> = [
@@ -482,6 +480,7 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
         "kani",
         "-p",
         "kestrike",
+        "--lib",
         "--exact",
         "--harness",
         &harnesses[0],
@@ -529,7 +528,7 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
     assert!(failure.contains("the comparison refused"), "{failure}");
     assert!(failure.contains("compare-without.json"), "{failure}");
     fs::remove_file(evidence.join("failure.txt")).expect("the failure is removed");
-    let step = kani_lane(&lane, &root, &["kani-compare"], &env, &removed);
+    let step = kani_lane(&lane, &root, &["kani-compare"], &env);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     assert!(
         read_file(&evidence.join("failure.txt"))
@@ -537,8 +536,72 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
     );
 }
 
+/// When the first arm exits with 125, 129, 130, 137 or 143, the lane goes on to the judgment with
+/// that arm alone, and the judge reports its status.
 #[test]
 fn a_comparison_arm_that_exits_125_starts_no_second_arm() {
+    for code in ["125", "129", "130", "137", "143"] {
+        assert_first_arm_ends_the_comparison(code);
+    }
+}
+
+fn assert_first_arm_ends_the_comparison(code: &str) {
+    let (_lane, evidence, step) = compared_at(code);
+    assert_eq!(step.code, Some(1), "{code}: {}", step.stderr);
+    assert_eq!(
+        (
+            read_file(&evidence.join("compare-without.txt")),
+            read_file(&evidence.join("compare-without.exit"))
+        ),
+        ("compared\n".to_owned(), format!("{code}\n"))
+    );
+    assert_eq!(
+        names(&evidence, "compare-with.", ""),
+        Vec::<String>::new(),
+        "the lane started the second arm behind {code}"
+    );
+    assert_refused_by_the_first_arm(&evidence, code);
+}
+
+/// When the first arm exits with 1 or 124, the lane runs both arms, and the judge cites the first
+/// arm's exit code as the reason for refusal.
+#[test]
+fn a_comparison_arm_that_exits_1_or_124_goes_on_to_the_second_arm() {
+    for code in ["1", "124"] {
+        assert_both_arms_ran(code);
+    }
+}
+
+#[test]
+fn a_comparison_arm_that_exits_beside_a_stop_code_goes_on_to_the_second_arm() {
+    for code in ["126", "128", "131", "136", "138", "142", "144"] {
+        assert_both_arms_ran(code);
+    }
+}
+
+fn assert_both_arms_ran(code: &str) {
+    let (_lane, evidence, step) = compared_at(code);
+    assert_eq!(step.code, Some(1), "{code}: {}", step.stderr);
+    for arm in ["without", "with"] {
+        assert_eq!(
+            (
+                read_file(&evidence.join(format!("compare-{arm}.txt"))),
+                read_file(&evidence.join(format!("compare-{arm}.exit")))
+            ),
+            ("compared\n".to_owned(), format!("{code}\n")),
+            "{code}: the {arm} arm"
+        );
+    }
+    assert_refused_by_the_first_arm(&evidence, code);
+}
+
+fn compared_at(code: &str) -> (Lane, PathBuf, Run) {
+    compared(&[("STUB_RUN_EXIT", OsStr::new(code))], true)
+}
+
+/// With `printing`, each arm's stand-in prints `compared` and exits; without it, the stand-in
+/// runs until `lane-supervise` stops it.
+fn compared(overrides: &[(&str, &OsStr)], printing: bool) -> (Lane, PathBuf, Run) {
     let lane = Lane::new();
     let toolchain = kani_toolchain(&lane);
     let run = run_file(&lane, "compared\n");
@@ -546,38 +609,52 @@ fn a_comparison_arm_that_exits_125_starts_no_second_arm() {
     let harness = string(&items(member(&declared, "compared"))[0]);
     let evidence = lane.path("evidence");
     let mut env = borrowed(&toolchain);
-    env.extend([
-        ("RUNNER_TEMP", lane.dir().as_os_str()),
-        ("STUB_RUN", run.as_os_str()),
-        ("STUB_RUN_EXIT", OsStr::new("125")),
-    ]);
+    env.push(("RUNNER_TEMP", lane.dir().as_os_str()));
+    if printing {
+        env.push(("STUB_RUN", run.as_os_str()));
+    }
+    env.extend(overrides.iter().copied());
     let root = tools_in(private_top(&lane));
     let words = ["kani-compare", harness.as_str()];
-    let step = kani_lane(
-        &lane,
-        &root,
-        &words,
-        &env,
-        &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-    );
-    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    let step = kani_lane(&lane, &root, &words, &env);
+    (lane, evidence, step)
+}
+
+/// With `KANI_TOTAL=1`, `lane-supervise` stops each arm's stand-in after its one-second deadline
+/// expires and exits 124.
+#[test]
+fn a_comparison_arm_runs_under_the_kani_total() {
+    let (lane, evidence, step) = compared(&[("KANI_TOTAL", OsStr::new("1"))], false);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    for arm in ["without", "with"] {
+        let log = read_file(&evidence.join(format!("compare-{arm}.txt")));
+        assert!(
+            log.lines()
+                .any(|line| line == "deadline: cargo passed 1; stopping it"),
+            "the {arm} arm's log names no limit of 1: {log}"
+        );
+        assert_eq!(
+            read_file(&evidence.join(format!("compare-{arm}.exit"))),
+            "124\n",
+            "the {arm} arm"
+        );
+    }
     assert_eq!(
-        (
-            read_file(&evidence.join("compare-without.txt")),
-            read_file(&evidence.join("compare-without.exit"))
-        ),
-        ("compared\n".to_owned(), "125\n".to_owned())
+        lane.read("pids").lines().count(),
+        2,
+        "each arm starts one stand-in that runs to its limit"
     );
-    assert_eq!(
-        names(&evidence, "compare-with.", ""),
-        Vec::<String>::new(),
-        "the lane started the second arm"
-    );
+    assert_refused_by_the_first_arm(&evidence, "124");
+}
+
+fn assert_refused_by_the_first_arm(evidence: &Path, code: &str) {
     let failure = read_file(&evidence.join("failure.txt"));
     assert!(
         failure.contains("the comparison refused: ")
-            && failure.contains("the run without the cbmc arguments exited 125"),
-        "{failure}"
+            && failure.contains(&format!(
+                "the run without the cbmc arguments exited {code};"
+            )),
+        "{code}: {failure}"
     );
 }
 
@@ -612,13 +689,7 @@ fn a_comparison_arm_reads_which_of_its_command_and_its_supervisor_sigkill_ended(
         ]);
         let root = tools_in(private_top(&lane));
         let words = ["kani-compare", harness.as_str()];
-        let step = kani_lane(
-            &lane,
-            &root,
-            &words,
-            &env,
-            &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-        );
+        let step = kani_lane(&lane, &root, &words, &env);
         assert_eq!(step.code, Some(1), "{killed}: {}", step.stderr);
         assert_eq!(
             (
@@ -628,15 +699,15 @@ fn a_comparison_arm_reads_which_of_its_command_and_its_supervisor_sigkill_ended(
             ("137\n", end),
             "{killed}"
         );
-        // The lane continues to `compare-with` and the judge after `compare-without` exits with
-        // 137.
         assert_eq!(
-            (
-                read_file(&evidence.join("compare-with.exit")).as_str(),
-                read_file(&evidence.join("exit.txt")).as_str()
-            ),
-            ("137\n", "2\n"),
-            "{killed}"
+            names(&evidence, "compare-with.", ""),
+            Vec::<String>::new(),
+            "{killed}: the lane started the second arm behind 137"
+        );
+        assert_eq!(
+            read_file(&evidence.join("exit.txt")),
+            "2\n",
+            "{killed}: the judge runs behind the stop"
         );
         let said: Vec<_> = step
             .stdout
@@ -690,13 +761,7 @@ fn the_kani_lane_clears_every_target_scoped_cargo_override() {
         ("STUB_RUN", run.as_os_str()),
         ("STUB_ENV_DUMP", dump.as_os_str()),
     ]);
-    let step = kani_lane(
-        &lane,
-        &tools_in(private_top(&lane)),
-        &["kani", "pr"],
-        &env,
-        &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-    );
+    let step = kani_lane(&lane, &tools_in(private_top(&lane)), &["kani", "pr"], &env);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     assert!(
         !step.stderr.contains("survived clearing") && !step.stdout.contains("survived clearing"),
@@ -746,17 +811,11 @@ fn a_token_and_a_credentialed_proxy_of_the_merged_configuration_reach_no_kani_ev
         ("STUB_CARGO_CONFIG", OsStr::new(&config)),
         ("STUB_CARGO_NOTE", OsStr::new(&note)),
     ]);
-    let step = kani_lane(
-        &lane,
-        &tools_in(private_top(&lane)),
-        &["kani", "pr"],
-        &env,
-        &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-    );
+    let step = kani_lane(&lane, &tools_in(private_top(&lane)), &["kani", "pr"], &env);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     assert_eq!(
         lane.read("evidence/failure.txt"),
-        "cargo kani list wrote no kani-list.json\n"
+        "cargo kani --lib list wrote no kani-list.json\n"
     );
     assert_eq!(lane.read("evidence/cargo-config.json"), PLANTED_RECORD);
     assert_eq!(holding(&lane.path("evidence"), WORD), Vec::<PathBuf>::new());
@@ -773,13 +832,7 @@ fn the_kani_lane_refuses_an_evidence_path_that_is_a_link_or_holds_a_parent_step(
     archive_kept(&lane, "kani", |evidence| {
         let mut env = borrowed(&env);
         env.extend([("STUB_RUN", run.as_os_str()), ("EVIDENCE", evidence)]);
-        kani_lane(
-            &lane,
-            &top,
-            &["kani", "pr"],
-            &env,
-            &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-        )
+        kani_lane(&lane, &top, &["kani", "pr"], &env)
     });
 }
 
@@ -834,13 +887,7 @@ fn the_kani_lane_refuses_a_host_or_unstable_override_that_its_unset_leaves_in_th
             ("STUB_RUN", run.as_os_str()),
             ("STUB_ENV", calls.as_os_str()),
         ]);
-        let step = kani_lane(
-            &lane,
-            &tools_in(private_top(&lane)),
-            &["kani", "pr"],
-            &env,
-            &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-        );
+        let step = kani_lane(&lane, &tools_in(private_top(&lane)), &["kani", "pr"], &env);
         assert_eq!(step.code, Some(1), "{name}: {}", step.stderr);
         assert_eq!(
             lane.read("evidence/failure.txt"),
@@ -871,13 +918,7 @@ fn the_kani_lane_ends_at_a_grep_that_exits_2_on_its_survivor_read() {
         ("STUB_RUN", run.as_os_str()),
         ("STUB_ENV", calls.as_os_str()),
     ]);
-    let step = kani_lane(
-        &lane,
-        &tools_in(private_top(&lane)),
-        &["kani", "pr"],
-        &env,
-        &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-    );
+    let step = kani_lane(&lane, &tools_in(private_top(&lane)), &["kani", "pr"], &env);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     assert_eq!(
         lane.read("evidence/failure.txt"),
@@ -907,18 +948,12 @@ fn a_recorded_configuration_that_shapes_the_build_reaches_the_judgment_ahead_of_
             ("STUB_ENV", calls.as_os_str()),
             ("STUB_CARGO_CONFIG", OsStr::new(config)),
         ]);
-        let step = kani_lane(
-            &lane,
-            &tools_in(private_top(&lane)),
-            &["kani", "pr"],
-            &env,
-            &["CARGO_BUILD_JOBS", "KANI_JOBS"],
-        );
+        let step = kani_lane(&lane, &tools_in(private_top(&lane)), &["kani", "pr"], &env);
         assert_eq!(step.code, Some(1), "{config}: {}", step.stderr);
         let started = read_file(&calls);
         assert!(started.contains(" config get "), "{config}: {started}");
         assert_eq!(
-            started.contains(" kani list "),
+            started.contains(" kani --lib list "),
             listed,
             "{config}: {started}"
         );
@@ -928,7 +963,7 @@ fn a_recorded_configuration_that_shapes_the_build_reaches_the_judgment_ahead_of_
         );
         let failure = lane.read("evidence/failure.txt");
         if listed {
-            assert_eq!(failure, "cargo kani list wrote no kani-list.json\n");
+            assert_eq!(failure, "cargo kani --lib list wrote no kani-list.json\n");
             assert_eq!(lane.read("evidence/config.txt"), "", "{config}");
             continue;
         }

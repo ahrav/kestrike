@@ -10,6 +10,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -25,8 +26,50 @@ use crate::net::MAX_PEERS;
 pub(crate) const MAPPINGS_NAME: &str = "mappings";
 
 /// [`Mappings::write_kept`] writes a record's bytes at the record's path plus this suffix and renames that file over
-/// the record. `FileLog::new` refuses a log name that ends in `.tmp`, so no log's path is another log's staging name.
+/// the record. [`check_record_name`] reserves each name that ends in the suffix, in any ASCII case, for staging, so
+/// a record's name differs from every record's staging name.
 pub(crate) const STAGING_SUFFIX: &str = ".tmp";
+
+/// A case-folding directory resolves every ASCII case variant of [`STAGING_SUFFIX`] to one entry, so
+/// `staged_record` matches the suffix case-insensitively.
+/// Inserting non-ASCII bytes within or after a matching suffix preserves the match.
+/// `staged_record` drops trailing periods before the match, as a FAT-family directory does: `record.tmp.` matches.
+/// A directory that equates names by a further rule can resolve another spelling to a staging entry.
+pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {
+    let mut tail = name
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, byte)| byte.is_ascii())
+        .skip_while(|(_, byte)| **byte == b'.');
+    let at = STAGING_SUFFIX
+        .bytes()
+        .rev()
+        .try_fold(name.len(), |_, expected| {
+            let (at, byte) = tail.next()?;
+            byte.eq_ignore_ascii_case(&expected).then_some(at)
+        })?;
+    Some(&name[..at])
+}
+
+/// `check_record_name` reserves names recognized by [`staged_record`] for staging entries.
+///
+/// # Errors
+///
+/// For a staging name, `check_record_name` returns `InvalidInput` with a message identifying `name` and
+/// [`STAGING_SUFFIX`].
+pub(crate) fn check_record_name(name: &OsStr) -> io::Result<()> {
+    if staged_record(name.as_bytes()).is_none() {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "the record name {name:?} ends in {STAGING_SUFFIX:?}, the staging suffix in any ASCII case, which is \
+             reserved for staging files"
+        ),
+    ))
+}
 
 /// One NVMe controller bound to `vfio-pci`, as identified while it was on its kernel driver.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,7 +148,7 @@ pub(crate) enum Unconfirmed {
 
 impl Unconfirmed {
     /// The cause `error` carries, if a record write built it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn of(error: &io::Error) -> Option<Self> {
         error.get_ref()?.downcast_ref::<Self>().copied()
     }
@@ -134,7 +177,7 @@ impl std::error::Error for Unconfirmed {}
 pub(crate) struct Unsynced(io::Error);
 
 impl Unsynced {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn of(error: &io::Error) -> bool {
         (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
     }
@@ -389,8 +432,10 @@ impl Mappings {
     /// # Errors
     ///
     /// The I/O error of the first failed step, or `InvalidInput` for a file
-    /// recording no device, a value that would forge a field, or a record
-    /// [`Mappings::read`] would refuse or read as another. A failure
+    /// recording no device, a value that would forge a field, a record
+    /// [`Mappings::read`] would refuse or read as another, or a `path`
+    /// whose last name ends in `.tmp` in any ASCII case, the suffix of a
+    /// staging name. A failure
     /// before the rename leaves `path` unchanged. If the write fails after
     /// creating its staging file and before its rename call succeeds, the
     /// writer compares the staging name's entry with the created file and,
@@ -410,6 +455,7 @@ impl Mappings {
     /// behind the rename, the write runs the directory sync and returns an
     /// error of kind `Other`.
     pub fn write(&self, path: &Path) -> io::Result<()> {
+        check_record_name(HeldDirectory::split(path)?.1)?;
         Self::write_bytes(path, self.encoded()?.as_bytes())
     }
 
@@ -421,6 +467,7 @@ impl Mappings {
     /// `write_in` returns `InvalidInput` for a record [`write`](Self::write) refuses, and the errors of
     /// [`write_bytes_in`](Self::write_bytes_in).
     pub(crate) fn write_in(&self, directory: &HeldDirectory, name: &OsStr) -> io::Result<()> {
+        check_record_name(name)?;
         Self::write_bytes_in(directory, name, self.encoded()?.as_bytes())
     }
 
@@ -471,7 +518,13 @@ impl Mappings {
         Self::read_opened(file, bound, accept)
     }
 
-    fn read_opened(
+    /// Reads the opened regular `file` in full when `accept` admits its metadata.
+    ///
+    /// # Errors
+    ///
+    /// The metadata and read errors, and `InvalidData` as [`read_bytes`](Self::read_bytes) returns it for the file
+    /// it opened.
+    pub(crate) fn read_opened(
         file: File,
         bound: u64,
         accept: impl FnOnce(&fs::Metadata) -> bool,
@@ -499,13 +552,16 @@ impl Mappings {
     ///
     /// # Errors
     ///
+    /// `write_kept` returns `InvalidInput` ahead of its first step for a name [`check_record_name`] refuses.
     /// Beside the errors of its steps, the write refuses with an error that carries [`Unconfirmed::Staging`]
     /// where the staging name links another file ahead of the rename, and one that carries
     /// [`Unconfirmed::Installed`] where the record's name links another file behind it. The second refusal follows
     /// the rename. After the rename succeeds, `write_kept` checks the record's name once. A confirmation error
     /// takes precedence even if the subsequent directory sync also fails.
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
-        let (directory, name) = HeldDirectory::containing(path)?;
+        let (parent, name) = HeldDirectory::split(path)?;
+        check_record_name(name)?;
+        let directory = HeldDirectory::open(parent)?;
         let file = Self::installed_in(&directory, name, bytes)?;
         let installed = directory.links(name, &file);
         let synced = Self::synced(step(RecordStep::DirectoryOpen, move || {
@@ -531,8 +587,14 @@ impl Mappings {
     /// Writes and syncs the staging file, matches the staging name to it through [`HeldDirectory::links`] and
     /// renames it onto `name`. The match and the rename are two calls: an entry that takes the staging name
     /// between them is installed by the rename, and the caller's look at `name` behind the rename refuses it.
+    ///
+    /// # Errors
+    ///
+    /// `installed_in` returns `InvalidInput` ahead of its first step for a `name` that [`HeldDirectory::admits`] or
+    /// [`check_record_name`] refuses.
     fn installed_in(directory: &HeldDirectory, name: &OsStr, bytes: &[u8]) -> io::Result<File> {
         HeldDirectory::admits(name)?;
+        check_record_name(name)?;
         let mut staging = name.to_owned();
         staging.push(STAGING_SUFFIX);
         // A fresh, unlinked-first temporary file gets this mode and follows no planted link.
@@ -572,7 +634,7 @@ impl Mappings {
     /// # Errors
     ///
     /// `discard` can return a [`HeldDirectory::readable`] or sync error after the unlink succeeds.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn discard(path: &Path) -> io::Result<()> {
         let (directory, name) = HeldDirectory::containing(path)?;
         Self::discard_in(&directory, name)
@@ -652,16 +714,38 @@ impl Mappings {
         Self::decoded(bytes)
     }
 
+    /// `parsed` applies the same parsing rules as [`read`](Self::read), including the conditions for `Version`
+    /// and `Format` errors.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn parsed(text: &str) -> Result<Self, MappingsError> {
+        Self::parse(text)
+    }
+
     /// `read_in` resolves `name` relative to the held directory even if its path now names a different
     /// directory.
     pub(crate) fn read_in(directory: &HeldDirectory, name: &OsStr) -> Result<Self, MappingsError> {
-        let bytes = Self::read_bytes_in(directory, name, MAPPINGS_BYTES, |_| true)
+        Self::read_in_where(directory, name, |_| true)
+    }
+
+    /// [`read_in`](Self::read_in) where `accept` admits the metadata of the file the read opened: the bytes
+    /// decoded are those of the descriptor `accept` judged, whatever file the entry names by then.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`read_in`](Self::read_in), and `Io` of kind `InvalidData` for metadata `accept` refuses.
+    pub(crate) fn read_in_where(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<Self, MappingsError> {
+        let bytes = Self::read_bytes_in(directory, name, MAPPINGS_BYTES, accept)
             .map_err(MappingsError::Io)?;
         Self::decoded(bytes)
     }
 
     /// [`read_bytes`](Self::read_bytes) for the entry `name` of `directory`, with the same open flags, checks,
     /// bound and errors.
+    /// Its open is [`HeldDirectory::entry`], which adds `Interrupted` once that open's retries are spent.
     pub(crate) fn read_bytes_in(
         directory: &HeldDirectory,
         name: &OsStr,

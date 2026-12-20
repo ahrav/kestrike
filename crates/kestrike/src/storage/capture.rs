@@ -19,7 +19,7 @@ use super::os::Platform;
 use super::owner::{Pool, Storage};
 use super::recovery::delta::{Cause, Change, Frame, Identity};
 use super::recovery::suffix::SuffixRefusal;
-use super::recovery::{Capture, CaptureEntry, CaptureError};
+use super::recovery::{Attachment, Capture, CaptureEntry, CaptureError};
 use super::tables::{SlotIndex, Tables};
 use super::word;
 use std::sync::atomic::Ordering;
@@ -84,26 +84,45 @@ impl Pool {
         }
         Ok(capture)
     }
-    /// One nonblocking try at the `capture` mutex for a membership change. A mutex whose holder called `Capture::poison` is poisoned here as well. A poisoned mutex yields its guard with the in-flight pass abandoned, that pass's [hold](super::recovery::suffix::SuffixLog::hold) of the suffix log ended and the log closed, its open block dropped and its sealed blocks still draining, and stays poisoned, so captures remain terminal while publication, removal and retirement continue; a log that a warm install, a proof or an open required stays required, so its FILLs and logical removals refuse `History` while an unrequired log's FILLs and removals proceed unrecorded, as they do with no suffix.
+    /// One nonblocking try at the `capture` mutex for a membership change and for the delta writer's drain. It takes the guard of a poisoned mutex too and returns with it whether the mutex is poisoned: its holder panicked, or a holder called `Capture::poison`. A poisoned mutex stays poisoned, and its guard is returned as it stands; the caller settles it through [`Capture::settle_poisoned`]. [`capture_membership_guard`](Self::capture_membership_guard) settles it at once for a membership change, and the delta writer settles it behind its test of the log's pair, so a log of another pair is left as the writer found it.
     ///
     /// # Errors
     ///
     /// `GateError::Contended` if another holder has the mutex.
-    pub(super) fn capture_membership_lock(&self) -> Result<MutexGuard<'_, Capture>, GateError> {
+    pub(super) fn capture_membership_lock(
+        &self,
+    ) -> Result<(MutexGuard<'_, Capture>, bool), GateError> {
         if crate::sim::chaos::chaos!(CaptureBusy) {
             return Err(GateError::Contended);
         }
-        let mut capture = match self.capture.try_lock() {
-            Ok(capture) if !capture.poisoned() => return Ok(capture),
-            Ok(capture) => capture,
-            Err(TryLockError::WouldBlock) => return Err(GateError::Contended),
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        };
-        capture.abandon();
-        capture.suffix.close();
-        // No pass starts or proves under a poisoned mutex, so no cut can omit a change the ended hold lets through.
-        capture.suffix.hold(false);
+        match self.capture.try_lock() {
+            Ok(capture) => {
+                let poisoned = capture.poisoned();
+                Ok((capture, poisoned))
+            }
+            Err(TryLockError::WouldBlock) => Err(GateError::Contended),
+            Err(TryLockError::Poisoned(poisoned)) => Ok((poisoned.into_inner(), true)),
+        }
+    }
+    /// [`capture_membership_lock`](Self::capture_membership_lock) for a membership change, with a poisoned mutex settled. A poisoned mutex yields its guard with the in-flight pass abandoned, that pass's [hold](super::recovery::suffix::SuffixLog::hold) of the suffix log ended and the log closed, its open block dropped and its sealed blocks still draining, and stays poisoned, so captures remain terminal while publication, removal and retirement continue; a log that a warm install, a proof or an open required stays required, so its FILLs and logical removals refuse `History` while an unrequired log's FILLs and removals proceed unrecorded, as they do with no suffix.
+    ///
+    /// # Errors
+    ///
+    /// `GateError::Contended` if another holder has the mutex.
+    pub(super) fn capture_membership_guard(&self) -> Result<MutexGuard<'_, Capture>, GateError> {
+        let (mut capture, poisoned) = self.capture_membership_lock()?;
+        if poisoned {
+            capture.settle_poisoned();
+        }
         Ok(capture)
+    }
+    /// Whether an attach published this pool's words and bound no layout over the pool's metadata units
+    /// ([`JournalWords::admits_none`](super::recovery::JournalWords::admits_none)): the attached volume then stages no
+    /// checkpoint unit and no suffix opens over it, so a capture pass could publish nothing and a proof would
+    /// require a log that never opens. `false` on a storage with no attached volume.
+    pub(super) fn admits_no_layout(&self) -> bool {
+        let units = self.descriptor().geometry.metadata_units();
+        self.journal_words().admits_none(units)
     }
     /// `slot`'s checkpoint entry, copied from the tables under the caller's pool hold.
     ///
@@ -336,6 +355,7 @@ impl<P: Platform> Storage<P> {
     ///
     /// - `SlotBoundExceeded` when the pool has more slots than `policy.slot_bound()`, checked before the mutex with `policy` unchanged.
     /// - `Unavailable` for contention on the `capture` mutex or while an attached volume's gate runs or its load is unfinished, `Poisoned` for a poisoned `capture` mutex, or `Closed` during finalization.
+    /// - `NoFreeCheckpointSlot`, behind those and with `policy` unchanged, no pass started and the suffix log as it stood, when the storage's attached volume bound no layout over the storage's metadata units: its attach carried none, or one over other units. That volume stages no checkpoint unit and opens no suffix, so the pass could publish nothing. A storage with no attached volume starts its pass.
     /// - Every `Capture::start` error: `Drained` once the close's drain ended a mapping, `InFlight`, `NoFreeCheckpointSlot`, `TooManyEntries` (`eligible > policy.n_max()`), `InvalidConfig`, `CounterExhausted`, `Allocation`.
     pub fn try_start_capture(
         &self,
@@ -361,7 +381,7 @@ impl<P: Platform> Storage<P> {
         policy.started(now)?;
         Ok(Some(counter))
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn start_capture(
         &self,
         n_max: usize,
@@ -394,6 +414,10 @@ impl<P: Platform> Storage<P> {
         if gate || state == super::readiness::State::Loading || pool.epoch() != epoch {
             return Err(CaptureError::Unavailable);
         }
+        // A pass here could publish no checkpoint, and its proof would require a log that never opens.
+        if pool.admits_no_layout() {
+            return Err(CaptureError::NoFreeCheckpointSlot);
+        }
         let t0 = pool.insert_step.load(Ordering::Relaxed);
         let counter = capture.start(
             (t0, epoch),
@@ -407,7 +431,7 @@ impl<P: Platform> Storage<P> {
         pool.suffix_wake(&capture.suffix);
         Ok(super::recovery::CaptureStarted { counter, t0 })
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub fn capture_next(&self, counter: u32) -> Result<Option<CaptureEntry>, CaptureError> {
         let mut found = None;
         self.capture_visit(counter, 1, |entry| found = Some(entry.clone()))?;
@@ -525,7 +549,7 @@ impl<P: Platform> Storage<P> {
     ///
     /// # Errors
     ///
-    /// Access reports `Unavailable`, `Poisoned` or `Closed`; pass checks report `Superseded`, then the refusals of `Capture::intact` under the current capture epoch.
+    /// Access reports `Unavailable`, `Poisoned` or `Closed`; pass checks report `Superseded`, then the refusals of `Capture::intact` under the current capture epoch; then `NoFreeCheckpointSlot` until an attach bound a layout over the storage's metadata units, which covers a storage with no attached volume and an attach that carried no layout or one over other units; that refusal returns no proof and leaves the suffix log's requirement as it stood, since a suffix opens behind such an attach alone.
     pub fn cut_intact(
         &self,
         tenure: (crate::net::ownership::Shard, u64),
@@ -535,6 +559,11 @@ impl<P: Platform> Storage<P> {
         let mut capture = pool.capture_lock()?;
         capture.check_counter(counter)?;
         let proof = capture.intact(tenure, pool.epoch())?;
+        // The proof requires the tenure's suffix, and no suffix opens on a volume whose attach bound no layout over
+        // the storage's metadata units, so no proof leaves here and the log stays as required as it was.
+        if pool.journal_words().block_write().is_none() || pool.admits_no_layout() {
+            return Err(CaptureError::NoFreeCheckpointSlot);
+        }
         // A published proof makes the membership recoverable from its checkpoint, so every later change to it is
         // recorded in the tenure's suffix or refused.
         capture.suffix.require();
@@ -585,8 +614,37 @@ impl<P: Platform> Storage<P> {
         Ok(())
     }
 
+    /// Whether `layout` is the layout this storage's attached volume writes its checkpoint units and suffix blocks
+    /// under, as the volume's `admits_layout`: the layout the attach bound, equal in every field, over the
+    /// storage's metadata prefix. `false` during finalization, until an attach stored its block-write verdict, and
+    /// after an attach that bound no layout.
+    pub(crate) fn admits_layout(&self, layout: &crate::failover::records::Layout) -> bool {
+        self.live_pool().is_some_and(|pool| {
+            let units = pool.descriptor().geometry.metadata_units();
+            pool.journal_words().admits(layout, units)
+        })
+    }
+
+    /// Records `layout` as the layout an attach bound, for a case whose storage has no attached volume or whose
+    /// fixture authority carries no layout. The attach stores its layout ahead of its verdict; a case that calls
+    /// this behind a verdict runs on one thread.
+    #[cfg(test)]
+    pub(crate) fn set_attached_layout(
+        &self,
+        layout: crate::failover::records::Layout,
+    ) -> Result<(), CaptureError> {
+        let pool = self.live_pool().ok_or(CaptureError::Closed)?;
+        pool.journal_words().set_layout(layout);
+        Ok(())
+    }
+
     /// Runs `f` over the tenure's suffix log under one try of the `capture` mutex, so no membership change or capture
     /// start interleaves with it, then publishes the log's next due time to the delta writer; `f` makes no store call.
+    /// Where the storage holds a block-write verdict, an unused log packs under it before `f` runs
+    /// ([`seals`](super::recovery::suffix::SuffixLog::seals)), which changes only a log that never opened. A caller
+    /// whose closure can refuse such a log for the storage's attached pair takes
+    /// [`with_suffix_attached`](Self::with_suffix_attached), which leaves the packer to it. A closure that compares
+    /// an opened log's pair alone runs here: a log that opened keeps its packer.
     ///
     /// # Errors
     ///
@@ -595,14 +653,21 @@ impl<P: Platform> Storage<P> {
         &self,
         f: impl FnOnce(&mut super::recovery::suffix::SuffixLog) -> T,
     ) -> Result<T, CaptureError> {
-        self.with_suffix_attached(|log, _| f(log))
+        self.with_suffix_attached(|log, attachment| {
+            if let Some((write, _)) = attachment {
+                log.seals(write);
+            }
+            f(log)
+        })
     }
 
-    /// `with_suffix_attached` holds the `capture` mutex while it reads the attached pair and runs `f` over the suffix
-    /// log and that pair. The block-write verdict is loaded once, with acquire, ahead of the pair's loads; the pair
-    /// reads `None` while the verdict does, as in [`attached_pair`](Self::attached_pair).
-    /// When `attachment()` returns `Some((write, pair))`, `with_suffix_attached` calls
-    /// [`seals(write)`](super::recovery::suffix::SuffixLog::seals) before `f`, even if `pair` is `None`.
+    /// `with_suffix_attached` holds the `capture` mutex while it reads the storage's attachment and runs `f` over
+    /// the suffix log and that attachment: the block-write verdict and the attached pair. The verdict is loaded
+    /// once, with acquire, ahead of the pair's loads; the attachment reads `None` while the verdict does, and its
+    /// pair reads `None` as in [`attached_pair`](Self::attached_pair).
+    /// `with_suffix_attached` changes nothing of the log ahead of `f`. A closure that goes on to use an unused log
+    /// sets its packer to the verdict ([`seals`](super::recovery::suffix::SuffixLog::seals)) behind its own test of
+    /// the pair, so a closure that refuses for the pair leaves the log as it found it.
     ///
     /// # Errors
     ///
@@ -610,18 +675,12 @@ impl<P: Platform> Storage<P> {
     /// from `capture_lock()`.
     pub(crate) fn with_suffix_attached<T>(
         &self,
-        f: impl FnOnce(
-            &mut super::recovery::suffix::SuffixLog,
-            Option<(crate::net::ownership::Shard, u64)>,
-        ) -> T,
+        f: impl FnOnce(&mut super::recovery::suffix::SuffixLog, Option<Attachment>) -> T,
     ) -> Result<T, CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock()?;
-        let attached = (pool.journal_words().attachment()).and_then(|(write, pair)| {
-            capture.suffix.seals(write);
-            pair
-        });
-        let result = f(&mut capture.suffix, attached);
+        let attachment = pool.journal_words().attachment();
+        let result = f(&mut capture.suffix, attachment);
         pool.suffix_wake(&capture.suffix);
         Ok(result)
     }

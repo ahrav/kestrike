@@ -17,10 +17,10 @@ use super::identity::{Host, check_identity, pin_lines, sha256};
 use super::output::{HarnessResult, judge_batch};
 use super::run::{check_batch_files, check_provenance, check_run, check_stop, read_batch};
 use super::surface::{
-    check_inventory, check_kani_config, check_manifests, check_surface, compiled_sources,
+    check_config, check_inventory, check_kani_config, check_manifests, check_surface,
+    compiled_sources,
 };
 use super::{EXPECTED, INVENTORY, MANIFESTS, RUN_RECORD, VERUS, located_batch};
-use crate::genmc::evidence::check_config;
 use crate::genmc::refusal::{Code, Error, Refusal, member, tool_failure};
 use crate::json::{Integer, Object, Value};
 use crate::judges;
@@ -121,7 +121,7 @@ pub fn judge(
     }
     check_manifests(top)?;
     check_surface(top, expected)?;
-    check_config(evidence.path())?;
+    check_config(evidence)?;
     check_kani_config(evidence)?;
     check_inventory(expected, &evidence.json("kani-list.json")?)?;
     let planned = batches(expected, profile)?;

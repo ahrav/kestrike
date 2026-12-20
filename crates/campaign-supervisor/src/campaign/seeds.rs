@@ -863,7 +863,7 @@ impl Block {
 fn archived(
     program: &Program,
     environment: &[(std::ffi::OsString, Option<std::ffi::OsString>)],
-) -> Command {
+) -> crate::sys::Passed {
     passing(program.path().as_os_str(), program, environment)
 }
 
@@ -875,7 +875,7 @@ fn gated(
     gate: &std::ffi::OsStr,
     program: &Program,
     environment: &[(std::ffi::OsString, Option<std::ffi::OsString>)],
-) -> Command {
+) -> crate::sys::Passed {
     let mut command = passing(gate, program, environment);
     command.arg("gate").arg("--").arg(program.path());
     command
@@ -887,9 +887,9 @@ fn passing(
     start: &std::ffi::OsStr,
     program: &Program,
     environment: &[(std::ffi::OsString, Option<std::ffi::OsString>)],
-) -> Command {
-    let mut command = Command::new(start);
-    program.pass(&mut command);
+) -> crate::sys::Passed {
+    let mut command = crate::sys::Passed::from(Command::new(start));
+    program.carry(&mut command);
     command.env_clear();
     for (key, value) in environment {
         match value {
@@ -1361,7 +1361,7 @@ impl Frozen<'_> {
     /// so a worker in a run does not outlive a sweep that a signal to its
     /// own group ended. A thread reaps each process it starts before it
     /// starts the next or returns.
-    fn tuned(&self, mut command: Command) -> Command {
+    fn tuned(&self, mut command: crate::sys::Passed) -> crate::sys::Passed {
         // A worker allocates each run's world anew. These settings keep
         // freed memory in the worker's heap, so later runs reuse its pages
         // without a page fault for each one. The mmap threshold is 32 MiB,
@@ -1388,7 +1388,7 @@ impl Frozen<'_> {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        crate::sys::spawn_leader(command)
+        crate::sys::spawn_leader(command, None).map_err(crate::sys::Unstarted::retained)
     }
 
     /// Counts one suspect under its class and failure identity, or under
@@ -1640,7 +1640,8 @@ impl Frozen<'_> {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = crate::sys::spawn_leader(gate).map_err(held)?;
+        let mut child =
+            crate::sys::spawn_leader(gate, None).map_err(|unstarted| held(unstarted.retained()))?;
         let errors = child.stderr.take().expect("its stderr is piped");
         // The thread reads standard error to its end while the worker
         // runs, so a worker that fills the pipe keeps running.
@@ -2513,9 +2514,9 @@ fn emptied(root: &Path) -> Result<(), Error> {
 /// [`Error::Held`] for a worker that cannot start, outlives `wait` or
 /// prints more than the archive's output bound, and for a listing that
 /// does not parse.
-fn listed(mut command: Command, wait: Duration) -> Result<Listing, Error> {
+fn listed(mut command: crate::sys::Passed, wait: Duration) -> Result<Listing, Error> {
     command.arg("--capabilities");
-    let output = crate::archive::output(command, wait)
+    let output = crate::archive::output(command, None, wait)
         .map_err(|failure| Error::Held(format!("the worker's listing: {failure}")))?;
     Listing::parse(&String::from_utf8_lossy(&output))
         .map_err(|error| Error::Held(format!("the worker's listing: {error:?}")))
@@ -2530,9 +2531,9 @@ fn listed(mut command: Command, wait: Duration) -> Result<Listing, Error> {
 /// [`Error::Held`] for a worker that cannot start, outlives `wait`, prints
 /// more than the archive's output bound or ends with another status than
 /// success, and for a catalog that does not parse.
-fn cataloged(mut command: Command, wait: Duration) -> Result<Vec<Rule>, Error> {
+fn cataloged(mut command: crate::sys::Passed, wait: Duration) -> Result<Vec<Rule>, Error> {
     command.arg("--rules");
-    let output = crate::archive::output(command, wait)
+    let output = crate::archive::output(command, None, wait)
         .map_err(|failure| Error::Held(format!("the worker's rule catalog: {failure}")))?;
     Rules::parse(&String::from_utf8_lossy(&output))
         .map(|catalog| catalog.rules)
@@ -2667,7 +2668,7 @@ pub(super) fn sweep(plan: &Plan) -> Result<Value, Error> {
     // A sweep killed during an append leaves a record without its newline
     // at the end of the list. It is cut here, under the root's lock, so
     // the next append starts a line; the reader passes it over until then.
-    crate::store::trim_host(&plan.root.join("suspects.jsonl")).map_err(held)?;
+    crate::store::trim_host(&plan.root.join("suspects.jsonl"), LINE_BOUND + 1).map_err(held)?;
     // A cgroup root another sweep holds is busy, as a held sweep root is.
     let cgroup = pen::claim(&plan.cgroup)
         .map_err(held)?
@@ -2686,9 +2687,9 @@ pub(super) fn sweep(plan: &Plan) -> Result<Value, Error> {
     let stored = stored(plan, &pins.build)?;
     let template = approved.command();
     let wait = READY_WAIT.min(plan.wall);
-    let listing = listed(approved.command(), wait)?;
+    let listing = listed(approved.carried(), wait)?;
     let catalog = if listing.capabilities >= RULE_CATALOG {
-        cataloged(approved.command(), wait)?
+        cataloged(approved.carried(), wait)?
     } else {
         Vec::new()
     };
@@ -3079,20 +3080,24 @@ const LINE_BOUND: u64 = 16 * BLOCK_BOUND;
 /// lines read. The list is read a line at a time, so its length has no
 /// bound and each line has [`LINE_BOUND`]. A record at the end of the
 /// list without its newline is not read and not counted.
+/// The list's shared `flock` ensures the reader sees only lines that have
+/// survived any append rollback.
 ///
 /// # Errors
 ///
 /// A `suspects.jsonl` that cannot be read, a line past the bound, or a
 /// line after `from` that is no suspect.
+/// [`Error::Held`] when an append still holds the list's lock after
+/// [`crate::store::LIST_WAIT`].
+/// `suspects` returns an error if `suspects.jsonl` resolves to a file
+/// other than the one the reader locked.
 pub(super) fn suspects(root: &Path, from: usize) -> Result<(Vec<Suspect>, usize), Error> {
-    let file = match crate::store::open_host(&root.join("suspects.jsonl")) {
-        Err(crate::store::Unreadable::Io(error))
-            if error.kind() == std::io::ErrorKind::NotFound =>
-        {
-            return Ok((Vec::new(), 0));
-        }
-        file => file?,
+    let path = root.join("suspects.jsonl");
+    let Some(file) = crate::store::opened_host(&path)? else {
+        return Ok((Vec::new(), 0));
     };
+    file.shared(crate::store::LIST_WAIT, &path)
+        .map_err(|error| Error::Held(format!("suspects.jsonl: {error}")))?;
     let mut file = BufReader::new(file);
     let mut suspects = Vec::new();
     let mut lines = 0;

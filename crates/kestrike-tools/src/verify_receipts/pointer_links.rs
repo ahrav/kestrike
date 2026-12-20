@@ -1,0 +1,329 @@
+//! The forms by which a ledger entry names a record of the obligation catalog. A row names its
+//! selection in its `judge`, a lane-backed property its record in its `intent.ref`, and a held
+//! property's `check` names the record with the commit its lane judged. A row may also name,
+//! among its `assumptions`, a record under which another lane holds its check. [`record`] finds
+//! the named record in a catalog. [`judge_of`] is the one reading of a judge's words and
+//! [`assumed`] the one reading of the records a row assumes: the pointer rule and the command
+//! `row` both take a row's judge and its assumed records through them.
+
+use std::collections::HashSet;
+
+use super::admit::CATALOG;
+use super::arguments::taken_as_values;
+use super::fault::Fault;
+use super::records::records_of;
+use super::row_receipt::absolute;
+use crate::classes::is_word;
+use crate::json::{Object, Text, Value};
+
+/// The forms of a row's judge.
+pub(super) const JUDGE_FORM: &str = "`scripts/tool.sh verify-receipts row --ledger <ledger path> [--project <project path>] --row <row id> --job <lane>` and a selection, `--record <record id>` or `--package <package> --target <target>` with `--test <test id>` once or more, each value a word of `[A-Za-z0-9_./:-]` that the command's reader takes as a value and each test an id of `[A-Za-z0-9_:]` named once; a mutant run takes the target `lib`, the package's library, or the name of one of its integration tests";
+/// The words every judge opens with.
+const OPENING: [&str; 3] = ["scripts/tool.sh", "verify-receipts", "row"];
+/// The opening of an `intent.ref` that links a property to a record.
+pub(super) const REF_FORM: &str = "verification/obligations.json, record ";
+/// The two statuses a lane-backed property reads.
+pub(super) const UNCHECKED: &str = "unchecked";
+pub(super) const HELD_BOUNDED: &str = "held-bounded";
+/// The members of a held property that its credit writes and its record file holds.
+pub(super) const KEPT: [&str; 3] = ["status", "bounds", "check"];
+
+/// `text` is the member `name` of `holder` where it is a text.
+pub(super) fn text<'a>(holder: &'a Object, name: &str) -> Option<&'a str> {
+    match holder.get(name) {
+        Some(Value::String(text)) => text.to_str(),
+        _ => None,
+    }
+}
+
+/// `texts` lends the items of `value` where it is an array of texts.
+pub(super) fn texts(value: Option<&Value>) -> Option<Vec<&str>> {
+    let Some(Value::Array(items)) = value else {
+        return None;
+    };
+    let texts = items.iter().map(|item| match item {
+        Value::String(text) => text.to_str(),
+        _ => None,
+    });
+    texts.collect()
+}
+
+/// `word` holds for a text that names one thing in one word: it holds a character and no white
+/// space or control character.
+fn word(word: &str) -> bool {
+    !(word.is_empty() || word.contains(|c: char| c.is_whitespace() || c.is_control()))
+}
+
+/// What a judge selects: one record of the obligation catalog, or exact tests of one cargo
+/// target, which the `workspace` lane alone reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Selection<'a> {
+    Record(&'a str),
+    Exact {
+        package: &'a str,
+        target: &'a str,
+        tests: Vec<&'a str>,
+    },
+}
+
+/// What a row's judge names. `project` is the project file the judge names, and `None` for the
+/// `project.yaml` beside the ledger.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Judge<'a> {
+    pub ledger: &'a str,
+    pub project: Option<&'a str>,
+    pub row: &'a str,
+    pub job: &'a str,
+    pub selection: Selection<'a>,
+}
+
+impl<'a> Judge<'a> {
+    /// The record the judge selects, and `None` for a selection of exact tests.
+    pub(super) fn record(&self) -> Option<&'a str> {
+        match self.selection {
+            Selection::Record(record) => Some(record),
+            Selection::Exact { .. } => None,
+        }
+    }
+
+    /// The selection as a detail line names it: the record, or `<package> <target>`.
+    pub(super) fn subject(&self) -> String {
+        match self.selection {
+            Selection::Record(record) => record.to_owned(),
+            Selection::Exact {
+                package, target, ..
+            } => format!("{package} {target}"),
+        }
+    }
+
+    /// `words` is the judge in the one order of [`JUDGE_FORM`], a word an item.
+    pub(super) fn words(&self) -> Vec<&'a str> {
+        let mut words = OPENING.to_vec();
+        words.extend(["--ledger", self.ledger]);
+        words.extend(
+            self.project
+                .iter()
+                .flat_map(|project| ["--project", *project]),
+        );
+        words.extend(["--row", self.row, "--job", self.job]);
+        match &self.selection {
+            Selection::Record(record) => words.extend(["--record", *record]),
+            Selection::Exact {
+                package,
+                target,
+                tests,
+            } => {
+                words.extend(["--package", *package, "--target", *target]);
+                words.extend(tests.iter().flat_map(|test| ["--test", *test]));
+            }
+        }
+        words
+    }
+
+    /// `whole` holds where each value is a word of `[A-Za-z0-9_./:-]+` that the command's own
+    /// reader takes as a value, by [`taken_as_values`], so that no value reads as an option or
+    /// as the syntax of a shell: an option, an unknown option, a prefix of two options and the
+    /// `--` that ends the options name nothing, and `-` or a negative number is a value. A
+    /// selection of exact tests holds a test, each an id of `[A-Za-z0-9_:]+` that it holds
+    /// once.
+    pub(super) fn whole(&self) -> bool {
+        let of = worded;
+        let mut values = vec![self.ledger, self.row, self.job];
+        values.extend(self.project);
+        let tests = match &self.selection {
+            Selection::Record(record) => {
+                values.push(record);
+                true
+            }
+            Selection::Exact {
+                package,
+                target,
+                tests,
+            } => {
+                values.extend([*package, *target]);
+                let mut seen = HashSet::new();
+                !tests.is_empty()
+                    && tests
+                        .iter()
+                        .all(|test| of(test, "_:") && seen.insert(*test))
+            }
+        };
+        tests && values.iter().all(|value| of(value, VALUE_MARKS)) && taken_as_values(&values)
+    }
+}
+
+/// The marks that a value of a judge may hold beside ASCII letters and digits.
+const VALUE_MARKS: &str = "_./:-";
+
+/// `worded` holds where `word` is one or more ASCII letters, digits and characters of `marks`.
+fn worded(word: &str, marks: &str) -> bool {
+    let named = |c: char| c.is_ascii_alphanumeric() || marks.contains(c);
+    !word.is_empty() && word.chars().all(named)
+}
+
+/// `valued` holds where `id` is a record's id in the form a judge names one by, a word of
+/// `[A-Za-z0-9_./:-]+`, that holds no absolute path as [`absolute`] reads one of a detail:
+/// neither the id nor a part of it behind a `:`, at which that reader cuts a word, opens with
+/// `/` and goes on. Such an id is one entry of a detail line, which parts its entries at
+/// `; ` and holds no control character, and a detail that ends in it holds no absolute path,
+/// which no key holds. The pointer rule and the command `row` both hold an
+/// assumed record's id to it, and both word its form by [`VALUED`].
+pub(super) fn valued(id: &str) -> bool {
+    worded(id, VALUE_MARKS) && !absolute(id)
+}
+
+/// The form of [`valued`], as a refusal names what an id is none of.
+pub(super) const VALUED: &str =
+    "word of [A-Za-z0-9_./:-] that holds no absolute path, at its start or behind a :";
+
+/// `sampled` holds where `row` is of strength `sampled`, the one strength under which a row
+/// may name a record among its `assumptions`. The pointer rule and the command `row` both ask
+/// it, so the two hold one rule.
+pub(super) fn sampled(row: &Object) -> bool {
+    text(row, "strength") == Some("sampled")
+}
+
+/// `judge_of` reads `written` where it has [`JUDGE_FORM`], its words one space apart, and is
+/// [`Judge::whole`]. It reads word by word and stops at the first that is none of the form's,
+/// so a text of many spaces costs the reader no more than a judge does; an option at the
+/// text's end with no value is none of the form's.
+pub(super) fn judge_of(written: &str) -> Option<Judge<'_>> {
+    let mut words = written.split(' ').peekable();
+    if !OPENING.iter().all(|word| words.next() == Some(*word)) {
+        return None;
+    }
+    let mut dangling = false;
+    let mut take = |option: &str| {
+        words.next_if_eq(&option)?;
+        let value = words.next();
+        dangling |= value.is_none();
+        value
+    };
+    let (ledger, project) = (take("--ledger")?, take("--project"));
+    let (row, job) = (take("--row")?, take("--job")?);
+    let selection = match take("--record") {
+        Some(record) => Selection::Record(record),
+        None => Selection::Exact {
+            package: take("--package")?,
+            target: take("--target")?,
+            tests: std::iter::from_fn(|| take("--test")).collect(),
+        },
+    };
+    let judge = Judge {
+        ledger,
+        project,
+        row,
+        job,
+        selection,
+    };
+    (!dangling && words.next().is_none() && judge.whole()).then_some(judge)
+}
+
+/// `judge` reads the `judge` of `row` through [`judge_of`].
+pub(super) fn judge(row: &Object) -> Option<Judge<'_>> {
+    judge_of(text(row, "judge")?)
+}
+
+/// `assumed` is each record that the `assumptions` of `row` name, in their order: the id
+/// behind [`REF_FORM`] of each assumption that opens with those words, by which a row names the
+/// record under which another lane holds its check. An assumption in other words names no
+/// record. A row with no such member assumes none, and `None` is a member that is no list of
+/// texts, of which no record is read. An id is taken as it is written, white space and control
+/// characters with it, so the pointer rule shows one quoted.
+pub(super) fn assumed(row: &Object) -> Option<Vec<&str>> {
+    let Some(listed) = row.get("assumptions") else {
+        return Some(Vec::new());
+    };
+    let assumptions = texts(Some(listed))?;
+    let ids = assumptions
+        .iter()
+        .filter_map(|named| named.strip_prefix(REF_FORM));
+    Some(ids.collect())
+}
+
+/// `reference` is the `intent.ref` of `property` where it is a text.
+pub(super) fn reference(property: &Object) -> Option<&Text> {
+    match property.get("intent") {
+        Some(Value::Object(intent)) => match intent.get("ref") {
+            Some(Value::String(named)) => Some(named),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `linked` is the record id that the `intent.ref` of `property` names behind [`REF_FORM`]: one
+/// [`word`], so that a refusal that names it is one line.
+pub(super) fn linked(property: &Object) -> Option<&str> {
+    let id = reference(property)?.to_str()?.strip_prefix(REF_FORM)?;
+    word(id).then_some(id)
+}
+
+/// `names_catalog` holds where `named`, an `intent.ref` that [`linked`] does not read, holds the
+/// catalog's path as a path of its own: no part of a longer path stands ahead of it but a run
+/// of `./` that opens the path, a `~`, a `+` or a `@` there joining it to a longer one, and none
+/// of a longer name behind it, an extension, a `~` and a `+`
+/// among them. A text that names another file whose path only holds the catalog's, a file of
+/// another directory or of an address among them, is none of the rule's. The path is found in
+/// the text's bytes, and only the characters beside a place it stands at are read, so a long
+/// text costs no copy of it; a surrogate beside the path joins it to nothing.
+pub(super) fn names_catalog(named: &Text) -> bool {
+    let (held, path) = (named.as_bytes(), CATALOG.as_bytes());
+    let joined =
+        |c: Option<char>, marks: &str| c.is_some_and(|c| c.is_alphanumeric() || marks.contains(c));
+    let stands = |at: usize| {
+        let rest = &held[at + path.len()..];
+        let rest = &rest[..rest.len().min(8)];
+        let read = rest.utf8_chunks().next().map_or("", |chunk| chunk.valid());
+        let mut behind = read.chars();
+        let (next, second) = (behind.next(), behind.next());
+        let longer = joined(next, "_-/~+") || (next == Some('.') && joined(second, "_-~+"));
+        let mut start = at;
+        while held[..start].ends_with(b"./") {
+            start -= 2;
+        }
+        let front = &held[start.saturating_sub(4)..start];
+        let read = front.utf8_chunks().last();
+        let read = read.filter(|chunk| chunk.invalid().is_empty());
+        let one = read.map_or("", |chunk| chunk.valid()).chars().next_back();
+        !longer && !joined(one, "._-/~+@")
+    };
+    let mut places = held.windows(path.len()).enumerate();
+    places.any(|(at, part)| part == path && stands(at))
+}
+
+/// What a held property's `check` names: `<job>:<record id>@<commit>`.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Check<'a> {
+    pub job: &'a str,
+    pub record: &'a str,
+    pub commit: &'a str,
+}
+
+/// `check` reads `value` where it is a text of the lane form: a job in the characters a
+/// workflow's job name holds, a record id of one [`word`], and the commit in 40 lower-case
+/// hexadecimal digits.
+pub(super) fn check(value: Option<&Value>) -> Option<Check<'_>> {
+    let Some(Value::String(written)) = value else {
+        return None;
+    };
+    let (named, commit) = written.to_str()?.rsplit_once('@')?;
+    let (job, record) = named.split_once(':')?;
+    let whole = commit.len() == 40 && crate::git::is_object_id(commit);
+    let lane = !job.is_empty() && job.chars().all(|c| is_word(c) || c == '-');
+    (whole && lane && word(record)).then_some(Check {
+        job,
+        record,
+        commit,
+    })
+}
+
+/// `record` returns the record of `catalog` whose `id` is `id`; a catalog that [`records_of`]
+/// refuses is its fault.
+pub(super) fn record<'a>(catalog: &'a Value, id: &str) -> Result<Option<&'a Value>, Fault> {
+    let named = |record: &&Value| match record {
+        Value::Object(record) => text(record, "id") == Some(id),
+        _ => false,
+    };
+    Ok(records_of(catalog)?.iter().find(named))
+}

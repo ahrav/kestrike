@@ -21,7 +21,7 @@ use super::device::limits;
 use super::inputs::{CLASSES, MAX_RECORD, Placed, Reader, SEED_LIMIT, node_name, placed};
 use super::measure::{PATTERN_BYTES, settled, share_ppm, state_rule, tagged};
 use super::owner::{CHUNK_LEN, ENGINE_BUDGET, FORM, Overlap};
-use super::phases::WORDS;
+use super::phases::PHASES;
 use super::record::{IDENTITY, RECORD, SAMPLES};
 use super::samples::{FILE_LIMIT, LINE_LIMIT, header_line};
 use super::shape::{DRY_BACKING, Values, arena_pages, budgeted, granted};
@@ -348,7 +348,7 @@ fn row(line: &str) -> Option<(&str, &str, u64)> {
         .try_for_each(|field| number(field).map(drop))?;
     let (op, outcome, bytes) = (quoted(op)?, quoted(outcome)?, number(bytes)?);
     let known = match op {
-        "get" => matches!(outcome, "hit" | "miss" | "refused" | "error"),
+        "get" => matches!(outcome, "hit" | "miss" | "refused" | "error" | "mismatched"),
         "fill" => matches!(outcome, "acked" | "refused" | "error"),
         _ => false,
     };
@@ -396,8 +396,8 @@ pub(crate) fn parts(text: &str, header: &str) -> Result<Vec<Part>, String> {
     if lines.next().map(|(_, line)| line) != Some(header) {
         return Err("the samples file lacks its record's header".to_owned());
     }
-    let mut parts = Vec::with_capacity(WORDS.len());
-    for phase in WORDS {
+    let mut parts = Vec::with_capacity(PHASES.len());
+    for phase in PHASES {
         let unread = || format!("the samples file holds no whole {phase} in its place");
         let (_, line) = lines.next().ok_or_else(unread)?;
         let (begin_us, command_us) = opening(line, phase).ok_or_else(unread)?;
@@ -975,7 +975,7 @@ impl Merged {
             None => why,
         });
         let closed = [passes(FILE_LIMIT), NO_MEMORY.to_owned()].into_iter();
-        let summed = WORDS.iter().map(|phase| unsummed(phase));
+        let summed = PHASES.iter().map(|phase| unsummed(phase));
         let whole = (unlikes.chain(paging).chain(closed).chain(summed)).any(|text| text == cause);
         let opened = loads.chain([NOT_IN_STEP.to_owned()]);
         whole
@@ -991,7 +991,7 @@ impl Merged {
             ended = phase.end_us;
             after && phase.formed(word, self.units.len())
         };
-        let formed = self.phases.len() == WORDS.len() && self.phases.iter().zip(WORDS).all(each);
+        let formed = self.phases.len() == PHASES.len() && self.phases.iter().zip(PHASES).all(each);
         let generated = |(Keyed(entry), Keyed(unit)): (&Keyed<Spanned>, &Keyed<MergedUnit>)| {
             let Keyed(generator) = &unit.generator;
             let span_us = entry.end_us.checked_sub(entry.begin_us);
@@ -1402,7 +1402,7 @@ pub(crate) fn read_units(
         let listed = heads.into_iter().map(|head| head.listed);
         return Err((why, listed.collect()));
     }
-    let lines = WORDS.len() as u64 * PHASE_LINES_MAX;
+    let lines = PHASES.len() as u64 * PHASE_LINES_MAX;
     let rows = |head: &Head| {
         head.len
             .saturating_sub(head.figures.header.len() as u64 + 1 + lines)
@@ -1584,7 +1584,7 @@ fn unsummed(phase: &str) -> String {
 
 pub(crate) fn in_step(units: &[Unit]) -> Result<(), String> {
     let first = units.first().ok_or(NO_UNIT)?;
-    for (k, pair) in WORDS.windows(2).enumerate() {
+    for (k, pair) in PHASES.windows(2).enumerate() {
         let ended = |unit: &&Unit| unit.parts[k].end_us;
         let begun = |unit: &&Unit| unit.parts[k + 1].begin_us;
         let late = units.iter().max_by_key(ended).unwrap_or(first);
@@ -1618,8 +1618,8 @@ pub(crate) fn merged(units: &[Unit], limit: u64) -> Result<String, String> {
     let first = units.first().ok_or(NO_UNIT)?;
     let text = &first.text;
     let header = &text[..text.find('\n').map_or(0, |end| end + 1)];
-    let mut lines = Vec::with_capacity(2 * WORDS.len());
-    for (k, phase) in WORDS.iter().enumerate() {
+    let mut lines = Vec::with_capacity(2 * PHASES.len());
+    for (k, phase) in PHASES.iter().enumerate() {
         let (begin_us, command_us, end_us) = span(first, units, k);
         let command = command_us.map_or(String::new(), |at| format!(",\"command_us\":{at}"));
         lines.push(format!(
@@ -1651,8 +1651,8 @@ pub(crate) fn merged(units: &[Unit], limit: u64) -> Result<String, String> {
 
 pub(crate) fn summed(units: &[Unit]) -> Result<Value, String> {
     let first = units.first().ok_or(NO_UNIT)?;
-    let mut phases = Vec::with_capacity(WORDS.len());
-    for (k, phase) in WORDS.iter().enumerate() {
+    let mut phases = Vec::with_capacity(PHASES.len());
+    for (k, phase) in PHASES.iter().enumerate() {
         let (mut rows, mut hit_bytes, mut fill_bytes) = (0u64, 0u64, 0u64);
         let mut each = Vec::with_capacity(units.len());
         for unit in units {
@@ -2149,6 +2149,10 @@ pub(crate) fn writable(descriptor: libc::c_int) -> Result<(), String> {
 #[test]
 #[ignore = "needs a cell's run: the state directories of its measure units and the KESTRIKE_CELL_* variables of the merge's usage text"]
 fn merge() {
+    run();
+}
+
+pub(crate) fn run() -> ! {
     super::said::entered();
     let ready = super::tools::limits_as_errors().and_then(|()| writable(libc::STDOUT_FILENO));
     if let Err(why) = ready {

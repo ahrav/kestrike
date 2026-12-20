@@ -16,7 +16,7 @@ use super::super::owner::Storage;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{Device, step};
 use super::checkpoint::{UnitDone, UnitRefused};
-use super::journal_tests::{published, storage_with};
+use super::journal_tests::{prefixed_storage_with, published};
 use super::placement_tests::{finish_for, test_layout};
 use crate::failover::serving::{Cause, Event, State};
 use crate::net::ownership::Shard;
@@ -25,8 +25,9 @@ const CAPTURE: u32 = 2;
 /// Ticks after the refusal, enough for any staged command to reach the device.
 const TICKS: usize = 32;
 
+/// A storage whose metadata prefix holds the units of [`test_layout`], the layout each case's attach binds.
 fn storage() -> Storage<TestPlatform> {
-    storage_with(|volume| volume.metadata_commands = 2)
+    prefixed_storage_with(|volume| volume.metadata_commands = 2)
 }
 
 fn buffers() -> BufferArena<TestPlatform> {
@@ -75,7 +76,7 @@ fn settle(dev: &mut Device<'_, '_>) {
 
 /// Device ranges of the commands the device accepted inside the metadata prefix since the capture was cleared.
 fn metadata_submissions(dev: &Device<'_, '_>) -> Vec<u64> {
-    let metadata = super::super::TEST_METADATA_UNITS * super::super::IO_UNIT as u64;
+    let metadata = test_layout().units * super::super::IO_UNIT as u64;
     let capture = dev.control.capture();
     assert!(
         !capture.overflow,
@@ -152,7 +153,7 @@ fn judge_nothing_staged(
 fn a_serving_tenure_stages_the_unit_write_and_the_read_back() {
     let storage = storage();
     let buffers = buffers();
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     settle(&mut dev);
     let (mut possible, mut stage) = reserved(dev.pair());
@@ -198,7 +199,7 @@ fn a_serving_tenure_stages_the_unit_write_and_the_read_back() {
 fn a_withdrawn_tenure_refuses_the_unit_write_unadmitted() {
     let storage = storage();
     let buffers = buffers();
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     settle(&mut dev);
     let (possible, mut stage) = reserved(dev.pair());
@@ -221,7 +222,7 @@ fn a_withdrawn_tenure_refuses_the_unit_write_unadmitted() {
 fn a_withdrawn_tenure_refuses_the_unit_read_unadmitted() {
     let storage = storage();
     let buffers = buffers();
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     settle(&mut dev);
     let (possible, stage) = reserved(dev.pair());
@@ -245,7 +246,7 @@ fn a_withdrawn_tenure_refuses_the_unit_read_unadmitted() {
 fn a_withdrawal_between_the_write_and_the_read_back_refuses_the_read_back() {
     let storage = storage();
     let buffers = buffers();
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = Device::laid_out(&storage, &buffers, test_layout());
     published(&storage, &mut dev, 1..=3);
     settle(&mut dev);
     let (possible, mut stage) = reserved(dev.pair());

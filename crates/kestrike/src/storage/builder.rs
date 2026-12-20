@@ -344,7 +344,11 @@ impl<'s, P: Platform> Builder<'s, P> {
             .map_err(|error| refused(ReserveError::Gate(error)))?
             .poison_on_unwind();
         let mut place = || {
-            // Readiness under the gate and before the hold's first write, as for the promise, so a placement after a close or a withdrawal claims nothing (ALLOCATION-READY).
+            // Readiness under the gate and before the hold's first table write, as for the promise
+            // (ALLOCATION-READY). A withdrawal and the volume's close move the readiness word, so a
+            // placement after either claims nothing. That word is the one admission state a
+            // placement reads; the head of the `writable` module says what a placement after
+            // `Storage::close` takes and which refusal its owner meets.
             if let Some(refusal) = self.storage.readiness.fill_refusal() {
                 return Err(refused(refusal));
             }

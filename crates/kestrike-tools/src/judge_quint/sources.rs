@@ -1,11 +1,11 @@
-//! [`sources`] checks that HEAD names the commit a Quint lane read and that every file under
-//! [`BUILT`] matches that commit. The byte check hashes each path's raw worktree bytes and compares
-//! the result with the blob ID for that path in the commit.
+//! [`sources`] checks that HEAD names the commit a Quint lane read, ahead of its scans and again
+//! behind them, and that every file under [`BUILT`] matches that commit. The byte check hashes each
+//! path's raw worktree bytes and compares the result with the blob ID for that path in the commit.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -68,10 +68,18 @@ const LEAD: [&str; 5] = [
 
 const NAMED: &str = "the sources the Quint lane builds";
 
+/// Under the C locale, `git show-ref --verify --hash HEAD` exits 128 with this one line on
+/// standard error and leaves standard output empty when `HEAD` is unborn.
+const UNRESOLVED: &[u8] = b"fatal: 'HEAD' - not a valid ref\n";
+
 pub fn sources(top: &Path, revision: &OsStr, environ: &Environ) -> Result<(), Error> {
     sources_within(top, revision, environ, GIT_LIMIT)
 }
 
+/// The check reads, in order: HEAD, Git's status, the index tags, the commit's tree with the bytes
+/// of each built file, and HEAD again. It refuses a HEAD that differs from `revision` at either
+/// read, even when both commits have the same tree. The HEAD checks pass if HEAD names `revision`
+/// at both reads, even if HEAD changes between them.
 pub(super) fn sources_within(
     top: &Path,
     revision: &OsStr,
@@ -87,25 +95,9 @@ pub(super) fn sources_within(
                 Text::from_os(revision).repr()
             ))
         })?;
-    let mut own = without_pathspec_modes(environ.clone());
-    for name in REPOSITORY_VARIABLES {
-        environ::remove(&mut own, name);
-    }
-    let git = Git {
-        top,
-        environ: &own,
-        ceiling: ceiling(top, &own).map_err(tool_failure)?,
-        limit,
-    };
-    let found = git.head()?;
-    if found != read {
-        let commit = |id: &str| if id.is_empty() { "none" } else { id }.to_owned();
-        return Err(tool_failure(format!(
-            "the checkout moved from the commit {} to the commit {} while the Quint lane ran",
-            commit(read),
-            commit(&found)
-        )));
-    }
+    let own = own(environ);
+    let git = Git::at(top, &own, limit)?;
+    git.unmoved(read)?;
     match std::fs::symlink_metadata(top.join(UNBOUND_CONFIG)) {
         Ok(_) => {
             return Err(tool_failure(format!(
@@ -152,7 +144,22 @@ pub(super) fn sources_within(
             shown(path.to_string().as_bytes())
         )));
     }
-    Ok(())
+    git.unmoved(read)
+}
+
+/// `head` returns the commit ID named by `HEAD` at `top`, or an empty string for an unborn `HEAD`.
+pub(super) fn head(top: &Path, environ: &Environ) -> Result<String, Error> {
+    Git::at(top, &own(environ), GIT_LIMIT)?.head()
+}
+
+/// A Git child that starts in `own(environ)` reads the repository it finds from its `-C` directory.
+fn own(environ: &Environ) -> Environ {
+    let mut own = without_pathspec_modes(environ.clone());
+    for name in REPOSITORY_VARIABLES {
+        environ::remove(&mut own, name);
+    }
+    environ::set(&mut own, "GIT_NO_LAZY_FETCH", "1".into());
+    own
 }
 
 fn missing(error: &io::Error) -> bool {
@@ -326,29 +333,108 @@ struct Git<'a> {
     limit: Duration,
 }
 
-impl Git<'_> {
-    /// Git exits 1 with both streams empty for an unborn HEAD, which `head` returns as the empty
-    /// text.
+impl<'a> Git<'a> {
+    fn at(top: &'a Path, environ: &'a Environ, limit: Duration) -> Result<Self, Error> {
+        Ok(Self {
+            top,
+            environ,
+            ceiling: ceiling(top, environ).map_err(tool_failure)?,
+            limit,
+        })
+    }
+
+    fn unmoved(&self, read: &str) -> Result<(), Error> {
+        let found = self.head()?;
+        if found == read {
+            return Ok(());
+        }
+        let commit = |id: &str| if id.is_empty() { "none" } else { id }.to_owned();
+        Err(tool_failure(format!(
+            "the checkout moved from the commit {} to the commit {} while the Quint lane ran",
+            commit(read),
+            commit(&found)
+        )))
+    }
+
+    /// `head` reads the exact ref `HEAD` because revision lookup can resolve `HEAD` to a tag such as
+    /// `refs/tags/HEAD` while HEAD is unborn. It returns the empty text for an unborn HEAD.
+    /// `head` checks with `unborn()` only when `show-ref` exits 128 with empty stdout and stderr
+    /// equal to [`UNRESOLVED`].
     fn head(&self) -> Result<String, Error> {
         let refused = |words: String| {
             tool_failure(format!(
-                "git rev-parse could not read the checkout's commit: {words}"
+                "git show-ref could not read the checkout's commit: {words}"
             ))
         };
+        let exact = ["show-ref", "--verify", "--hash", "HEAD"];
         let output = self
-            .ran(&[], &["rev-parse", "--verify", "--quiet", "HEAD"], &[])
+            .captured(|git| {
+                self.placed(git, &[], &exact, &[]);
+                git.env("LC_ALL", "C");
+            })
             .map_err(refused)?;
-        if output.status.code() == Some(1) && output.stdout.is_empty() && output.stderr.is_empty() {
-            return Ok(String::new());
-        }
         if !output.status.success() {
+            let unresolved = output.status.code() == Some(128)
+                && output.stdout.is_empty()
+                && output.stderr == UNRESOLVED;
+            if unresolved && self.unborn().map_err(refused)? {
+                return Ok(String::new());
+            }
             return Err(refused(self.above().unwrap_or_else(|| ended(&output))));
         }
         let printed = String::from_utf8_lossy(&output.stdout);
-        match printed.strip_suffix('\n') {
-            Some(id) if is_object_id(id) => Ok(id.to_owned()),
-            _ => Err(refused(format!("git printed {printed:?}"))),
+        let Some(id) = printed.strip_suffix('\n').filter(|id| is_object_id(id)) else {
+            return Err(refused(format!("git printed {printed:?}")));
+        };
+        // A ref can name a tag, a tree or a blob, and `show-ref` prints that object's ID.
+        let typed = self
+            .ran(&[], &["cat-file", "-t", id], &[])
+            .map_err(refused)?;
+        if !typed.status.success() {
+            let end = ended(&typed);
+            return Err(refused(format!(
+                "the type of the object could not be read: {end}"
+            )));
         }
+        match typed.stdout.as_slice() {
+            b"commit\n" => Ok(id.to_owned()),
+            kind => Err(refused(format!(
+                "HEAD names the {} {id}, and the Quint lane reads a commit",
+                shown(kind)
+            ))),
+        }
+    }
+
+    /// An unborn HEAD names a ref that `git show-ref --exists` reports as missing.
+    fn unborn(&self) -> Result<bool, String> {
+        let named = self.ran(&[], &["symbolic-ref", "--quiet", "HEAD"], &[])?;
+        let target = named
+            .stdout
+            .strip_suffix(b"\n")
+            .filter(|target| target.starts_with(b"refs/") && !target.contains(&b'\n'));
+        let Some(target) = target.filter(|_| named.status.success() && named.stderr.is_empty())
+        else {
+            return Ok(false);
+        };
+        let exists = self.about(&["show-ref", "--exists"], target)?;
+        if exists.status.code() != Some(2) || !exists.stdout.is_empty() {
+            return Ok(false);
+        }
+        let listed = self.about(&["for-each-ref", "--format=%(refname)"], target)?;
+        Ok(listed.status.success()
+            && listed.stderr.is_empty()
+            && listed
+                .stdout
+                .split(|byte| *byte == b'\n')
+                .all(|name| name != target))
+    }
+
+    /// Git ref names can contain non-UTF-8 bytes; `about` preserves the bytes Git printed.
+    fn about(&self, words: &[&str], name: &[u8]) -> Result<Output, String> {
+        self.captured(|git| {
+            self.placed(git, &[], words, &[]);
+            git.arg(OsStr::from_bytes(name));
+        })
     }
 
     fn listed(&self, words: &[&str]) -> Result<Vec<u8>, Error> {
@@ -385,17 +471,19 @@ impl Git<'_> {
     /// `-C top --work-tree=.` pins Git's work tree to `top`, overriding `core.worktree`, and the
     /// ceiling ends Git's search for the repository at `top`.
     fn ran(&self, lead: &[&str], words: &[&str], paths: &[&str]) -> Result<Output, String> {
-        self.captured(|git| {
-            git.args(lead)
-                .arg("-C")
-                .arg(self.top)
-                .arg("--work-tree=.")
-                .args(words)
-                .args(paths);
-            if let Some(ceiling) = &self.ceiling {
-                git.env(CEILING, ceiling);
-            }
-        })
+        self.captured(|git| self.placed(git, lead, words, paths))
+    }
+
+    fn placed(&self, git: &mut Command, lead: &[&str], words: &[&str], paths: &[&str]) {
+        git.args(lead)
+            .arg("-C")
+            .arg(self.top)
+            .arg("--work-tree=.")
+            .args(words)
+            .args(paths);
+        if let Some(ceiling) = &self.ceiling {
+            git.env(CEILING, ceiling);
+        }
     }
 
     /// `above` asks Git for the top level of the repository it finds from `top` in the checks'

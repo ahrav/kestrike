@@ -1385,7 +1385,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// the reader refuses the estimate, `Unloadable(Limits)` when the reader refuses the slot, and
     /// `MetadataFailed` when the storage has no index or the helpers cannot start.
     pub(super) fn begin_warm(&mut self, (source, planned): (WarmSource, Planned)) {
-        self.metadata.loaded = Some(source.layout);
         let Some(index) = self.storage.index() else {
             return self.end(MetadataOutcome::MetadataFailed);
         };
@@ -2050,7 +2049,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 #[path = "warm_cycle_tests.rs"]
 pub(crate) mod cycle_tests;
 #[cfg(test)]

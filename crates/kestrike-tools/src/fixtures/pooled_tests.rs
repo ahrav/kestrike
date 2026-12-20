@@ -119,7 +119,7 @@ fn corpus(document: &str) -> Object {
     );
     let options = array(field(&data, "options"));
     assert_eq!(options.len(), 18);
-    assert_eq!(array(field(&data, "binaries")).len(), 8);
+    assert_eq!(array(field(&data, "binaries")).len(), 9);
     data
 }
 
@@ -312,7 +312,8 @@ fn replay(document: &Object) -> Result<(), String> {
             jobs: 1,
             limit: (kind != "child").then_some(Duration::from_secs(300)),
         };
-        let actual = generate(&pool, &scratch.0, &options, || Ok(traces), accept);
+        let actual = generate(&pool, &scratch.0, &options, || Ok(traces), accept)
+            .map_err(|fault| fault.text);
         let code = Value::Integer(Integer::from(u64::from(actual.is_err())));
         if field(row, "exit") != &code {
             return Err(format!("{family}/{kind}: wrong exit, {actual:?}"));
@@ -396,7 +397,7 @@ fn replay(document: &Object) -> Result<(), String> {
 }
 
 #[test]
-fn pooled_option_and_executable_refusals_match_the_recording() {
+fn pooled_option_refusals_and_resolved_quint_paths_match_the_recording() {
     let data = corpus(DOCUMENT);
     for row in array(field(&data, "options")).iter().map(object) {
         let tool = word(row, "family");
@@ -421,68 +422,299 @@ fn pooled_option_and_executable_refusals_match_the_recording() {
         assert_eq!(word(row, "stdout"), "");
     }
     let scratch = Scratch::new("pooled-which");
-    for dir in ["one", "two", "two/directory"] {
-        fs::create_dir(scratch.0.join(dir)).unwrap();
-    }
-    super::super::tests::script(&scratch.0.join("one/q"), "#!/bin/sh\nexit 0\n");
-    std::os::unix::fs::symlink(scratch.0.join("one/q"), scratch.0.join("two/q")).unwrap();
-    fs::write(scratch.0.join("two/denied"), "").unwrap();
+    layout(&scratch.0);
+    let mut resolved = 0;
     for row in array(field(&data, "binaries")).iter().map(object) {
         let given = word(row, "given");
-        let named = if given.contains('/') {
-            scratch.0.join(given).into_os_string()
-        } else {
-            given.into()
-        };
+        if !given.contains('/') {
+            assert_eq!(program(OsStr::new(given)).unwrap(), given);
+            continue;
+        }
+        resolved += 1;
+        let named = scratch.0.join(given).into_os_string();
+        assert_eq!(
+            program(&named).unwrap(),
+            scratch.0.join(word(row, "found")).into_os_string()
+        );
+    }
+    assert_eq!(resolved, 2);
+}
+
+/// `layout` makes the files the `binaries` rows name under `root`. Each stand-in writes its
+/// label, so a row names the file that runs apart from the path the kernel started it by:
+/// `two/q` is a link to `one/q`, and `link/..` is `parent` for the kernel and `root` for a
+/// lexical reading.
+fn layout(root: &Path) {
+    for directory in ["one", "two", "two/directory", "parent", "parent/child"] {
+        fs::create_dir(root.join(directory)).unwrap();
+    }
+    standing(&root.join("one/q"), "one");
+    standing(&root.join("parent/q"), "parent");
+    standing(&root.join("q"), "lexical");
+    std::os::unix::fs::symlink(root.join("one/q"), root.join("two/q")).unwrap();
+    std::os::unix::fs::symlink(root.join("parent/child"), root.join("link")).unwrap();
+    fs::write(root.join("two/denied"), "").unwrap();
+}
+
+/// A trace of one state, which a trace of 0 steps accepts.
+const ONE_STATE: &str = r##"{"#meta":{"format":"ITF"},"states":[{}]}"##;
+
+/// `standing` writes at `path` a stand-in Quint. It appends `label` and the path the kernel
+/// started it by to `ran`, two directories above its working directory, and writes
+/// [`ONE_STATE`] as its job's trace.
+fn standing(path: &Path, label: &str) {
+    let body = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"{label} $0\" >> ../../ran\nprintf '%s' '{ONE_STATE}' > quint.itf.json\n"
+    );
+    super::super::tests::script(path, &body);
+}
+
+#[cfg(target_os = "linux")]
+const SEARCH_START: &str = "KESTRIKE_POOL_SEARCH_START";
+/// The variables that carry a search case to its role: the `--quint` value, and either the line
+/// the started stand-in writes or the error number both starts fail with.
+#[cfg(target_os = "linux")]
+const SEARCH_GIVEN: &str = "KESTRIKE_POOL_SEARCH_GIVEN";
+#[cfg(target_os = "linux")]
+const SEARCH_RAN: &str = "KESTRIKE_POOL_SEARCH_RAN";
+#[cfg(target_os = "linux")]
+const SEARCH_ERROR: &str = "KESTRIKE_POOL_SEARCH_ERROR";
+/// The bare Quint name of the cases with two `PATH` entries.
+#[cfg(target_os = "linux")]
+const PROBE: &str = "quint-pool-probe";
+
+/// What one `PATH` gives a bare Quint name: the line of the stand-in that starts, or the error
+/// number the start fails with.
+#[cfg(target_os = "linux")]
+enum Found {
+    Ran(String),
+    Error(i32),
+}
+
+/// `searched` runs the case `name` again with `root` as its working directory and `path` as its
+/// `PATH`. That role is [`search_role`], which holds a pooled writer and a serial start of
+/// `given` to `found`.
+#[cfg(target_os = "linux")]
+fn searched(name: &str, root: &Path, path: &OsStr, given: &str, found: &Found) {
+    let mut command =
+        std::process::Command::new(std::env::current_exe().expect("the test executable"));
+    command
+        .current_dir(root)
+        .env("PATH", path)
+        .env(SEARCH_GIVEN, given);
+    match found {
+        Found::Ran(line) => command.env(SEARCH_RAN, line).env_remove(SEARCH_ERROR),
+        Found::Error(code) => command
+            .env(SEARCH_ERROR, code.to_string())
+            .env_remove(SEARCH_RAN),
+    };
+    crate::restart::rerun(command, module_path!(), name, SEARCH_START);
+}
+
+/// `search_role` runs a pooled writer of one trace, whose job starts in `directory/out/job`, and
+/// then one serial start in `directory/serial/job`, both for the Quint name of [`SEARCH_GIVEN`]
+/// under the role's `PATH`. For [`SEARCH_RAN`], both start the stand-in that writes that line and
+/// the pooled writer publishes its trace. For [`SEARCH_ERROR`], both fail at the start with that
+/// error number and no stand-in runs.
+#[cfg(target_os = "linux")]
+fn search_role(directory: &Path) {
+    use super::super::quint::{Failure, run};
+
+    let given = std::env::var_os(SEARCH_GIVEN).expect("the case gives the Quint name");
+    let ran = std::env::var(SEARCH_RAN).ok();
+    let error = std::env::var(SEARCH_ERROR)
+        .ok()
+        .map(|code| code.parse::<i32>().expect("the case gives an error number"));
+    fs::create_dir(directory.join("quint")).unwrap();
+    fs::write(directory.join("quint/standbys.qnt"), "module standbys {}\n").unwrap();
+    let out = directory.join("out");
+    let limit = Some(Duration::from_secs(120));
+    let pool = Pooled {
+        model: &model("standbys"),
+        output: OutputPolicy::Existing,
+        style: PoolStyle::Standard,
+    };
+    let options = PooledOptions {
+        paths: super::super::args::Options {
+            quint: given.clone(),
+            output: out.clone().into_os_string(),
+        },
+        jobs: 1,
+        limit,
+    };
+    let traces = vec![Trace::new(
+        "job".into(),
+        0,
+        None,
+        0,
+        |_, _| String::new(),
+        Vec::new(),
+    )];
+    let pooled =
+        generate(&pool, directory, &options, || Ok(traces), accept).map_err(|fault| fault.text);
+    let beside = directory.join("serial/job");
+    fs::create_dir_all(&beside).unwrap();
+    let serial = run(&given, &[], &beside, Stdio::null, limit);
+    let marker = directory.join("ran");
+    match (ran, error) {
+        (Some(line), None) => {
+            assert_eq!(pooled, Ok(()), "the pooled writer starts Quint");
+            serial.expect("the serial writer starts Quint");
+            assert_eq!(
+                fs::read_to_string(&marker).expect("a stand-in started"),
+                format!("{line}\n{line}\n"),
+                "the pooled job and the serial start run one file by one path"
+            );
+            assert!(out.join("job.itf.json").is_file());
+        }
+        (None, Some(code)) => {
+            let refusal = io::Error::from_raw_os_error(code);
+            assert_eq!(
+                pooled,
+                Err(format!("job: Quint did not start: {refusal}")),
+                "the pooled job's start fails"
+            );
+            assert!(
+                matches!(&serial, Err(Failure::Start(error)) if error.raw_os_error() == Some(code)),
+                "the serial start fails with the same error: {serial:?}"
+            );
+            assert!(!marker.try_exists().unwrap(), "a stand-in started");
+        }
+        expectation => panic!("the case gives one expectation: {expectation:?}"),
+    }
+}
+
+/// Each `binaries` row with a bare name gives a `PATH` under the files of [`layout`]. A pooled
+/// writer's job and a serial start run the file the row names by the path the row names, or both
+/// fail with the row's error. The role's working directory holds a `q`, which the row of the
+/// empty `PATH` leaves unstarted: an empty entry names the trace directory.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_binaries_rows_hold_for_a_pooled_job_and_a_serial_start() {
+    use crate::restart::started_again;
+
+    if let Some(directory) = started_again(SEARCH_START) {
+        return search_role(&directory);
+    }
+    let data = corpus(DOCUMENT);
+    let scratch = Scratch::new("pooled-search");
+    layout(&scratch.0);
+    let mut searches = 0;
+    for row in array(field(&data, "binaries")).iter().map(object) {
+        let given = word(row, "given");
+        if given.contains('/') {
+            continue;
+        }
+        searches += 1;
         let search = word(row, "search");
-        let search = if search.is_empty() {
+        let path = if search.is_empty() {
             OsString::new()
         } else {
             std::env::join_paths(search.split(':').map(|part| scratch.0.join(part))).unwrap()
         };
-        let got = executable(&named, Some(&search));
-        match row.get("found") {
-            Some(found) => assert_eq!(got.unwrap(), scratch.0.join(text(found))),
-            None => assert_eq!(got.unwrap_err(), word(row, "refusal")),
-        }
+        let found = match row.get("started") {
+            Some(started) => Found::Ran(format!(
+                "{} {}",
+                word(row, "file"),
+                scratch.0.join(text(started)).display()
+            )),
+            None => Found::Error(match word(row, "error") {
+                "ENOENT" => libc::ENOENT,
+                "EACCES" => libc::EACCES,
+                other => panic!("a row names an error outside the table: {other}"),
+            }),
+        };
+        searched(
+            "the_binaries_rows_hold_for_a_pooled_job_and_a_serial_start",
+            &scratch.0,
+            &path,
+            given,
+            &found,
+        );
     }
+    assert_eq!(searches, 7);
 }
 
+/// `entries` makes the two `PATH` entries of a search case, `first` and `second`, and the
+/// stand-in of `second`. It returns them with the line that stand-in writes.
+#[cfg(target_os = "linux")]
+fn entries(label: &str) -> (Scratch, PathBuf, PathBuf, Found) {
+    let scratch = Scratch::new(label);
+    let (first, second) = (scratch.0.join("first"), scratch.0.join("second"));
+    for entry in [&first, &second] {
+        fs::create_dir(entry).unwrap();
+    }
+    standing(&second.join(PROBE), "second");
+    let line = format!("second {}", second.join(PROBE).display());
+    (scratch, first, second, Found::Ran(line))
+}
+
+/// `first` holds an executable script whose interpreter is missing, which `execve` refuses with
+/// `ENOENT`. The search passes on, and both writers start the Quint of `second`.
 #[cfg(target_os = "linux")]
 #[test]
-fn the_pool_lookup_passes_over_overlong_path_entries() {
-    let scratch = Scratch::new("pooled-overlong");
-    for directory in ["one", "two"] {
-        fs::create_dir(scratch.0.join(directory)).unwrap();
-        let program = scratch.0.join(directory).join("q");
-        super::super::tests::script(&program, "#!/bin/sh\nexit 0\n");
+fn a_pooled_job_passes_over_a_quint_whose_interpreter_is_missing() {
+    use crate::restart::started_again;
+
+    if let Some(directory) = started_again(SEARCH_START) {
+        return search_role(&directory);
     }
-    let one = scratch.0.join("one").into_os_string();
-    let two = scratch.0.join("two").into_os_string();
-    let long = OsString::from("x".repeat(libc::PATH_MAX as usize));
-    let other = scratch.0.join("missing").into_os_string();
-    let looked = |entries: &[&OsString]| {
-        let entries: Vec<&OsStr> = entries.iter().map(|entry| entry.as_os_str()).collect();
-        executable(OsStr::new("q"), Some(&entries.join(OsStr::new(":"))))
-    };
-    let rows: [(&str, &[&OsString], &str); 5] = [
-        ("behind", &[&one, &long, &other], "one/q"),
-        ("ahead", &[&long, &one, &two], "one/q"),
-        ("between", &[&two, &long, &one], "two/q"),
-        ("both ends", &[&long, &other, &two, &long], "two/q"),
-        ("last", &[&one, &other, &long], "one/q"),
-    ];
-    for (row, entries, found) in rows {
-        assert_eq!(looked(entries), Ok(scratch.0.join(found)), "{row}");
+    let (scratch, first, second, found) = entries("pool-search-interpreter");
+    super::super::tests::script(&first.join(PROBE), "#!/nonexistent/interpreter\n");
+    let path = std::env::join_paths([&first, &second]).unwrap();
+    searched(
+        "a_pooled_job_passes_over_a_quint_whose_interpreter_is_missing",
+        &scratch.0,
+        &path,
+        PROBE,
+        &found,
+    );
+}
+
+/// `first` holds a link to itself, which `execve` refuses with `ELOOP`. The search ends there:
+/// both writers fail with `ELOOP` and the Quint of `second` stays unstarted.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pooled_job_ends_its_search_at_a_quint_that_links_to_itself() {
+    use crate::restart::started_again;
+
+    if let Some(directory) = started_again(SEARCH_START) {
+        return search_role(&directory);
     }
-    for alone in [&[&long][..], &[&long, &long]] {
-        let refused = looked(alone);
-        let words = format!(
-            "q: {}",
-            std::io::Error::from_raw_os_error(libc::ENAMETOOLONG)
-        );
-        assert_eq!(refused, Err(words), "{} entries", alone.len());
+    let (scratch, first, second, _) = entries("pool-search-loop");
+    std::os::unix::fs::symlink(PROBE, first.join(PROBE)).unwrap();
+    let path = std::env::join_paths([&first, &second]).unwrap();
+    searched(
+        "a_pooled_job_ends_its_search_at_a_quint_that_links_to_itself",
+        &scratch.0,
+        &path,
+        PROBE,
+        &Found::Error(libc::ELOOP),
+    );
+}
+
+/// The `PATH` opens with the relative entry `first`, and the writer's working directory holds a
+/// Quint at `first`. A job's trace directory holds no `first`, so both writers pass on and start
+/// the Quint of `second`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pooled_job_reads_a_relative_path_entry_from_its_trace_directory() {
+    use crate::restart::started_again;
+
+    if let Some(directory) = started_again(SEARCH_START) {
+        return search_role(&directory);
     }
+    let (scratch, first, second, found) = entries("pool-search-relative");
+    standing(&first.join(PROBE), "first");
+    let mut path = OsString::from("first:");
+    path.push(&second);
+    searched(
+        "a_pooled_job_reads_a_relative_path_entry_from_its_trace_directory",
+        &scratch.0,
+        &path,
+        PROBE,
+        &found,
+    );
 }
 
 #[test]
@@ -533,20 +765,6 @@ fn accepted_pool_options_keep_seconds_and_explicit_width() {
 }
 
 #[test]
-fn a_path_parent_component_uses_the_kernel_destination() {
-    let scratch = Scratch::new("pool-which-parent");
-    fs::create_dir_all(scratch.0.join("parent/child")).unwrap();
-    std::os::unix::fs::symlink(scratch.0.join("parent/child"), scratch.0.join("link")).unwrap();
-    super::super::tests::script(&scratch.0.join("q"), "#!/bin/sh\necho lexical\n");
-    super::super::tests::script(&scratch.0.join("parent/q"), "#!/bin/sh\necho resolved\n");
-    let path = scratch.0.join("link/..");
-    let program = executable(OsStr::new("q"), Some(path.as_os_str())).unwrap();
-    let ran = std::process::Command::new(program).output().unwrap();
-    assert!(ran.status.success());
-    assert_eq!(ran.stdout, b"resolved\n");
-}
-
-#[test]
 fn the_model_read_and_output_size_use_the_binding_limit() {
     let scratch = Scratch::new("pooled-size");
     let model = scratch.0.join("model.qnt");
@@ -562,15 +780,14 @@ fn the_model_read_and_output_size_use_the_binding_limit() {
     let data = |len| {
         let mut object = Object::new();
         object.insert("p", Value::String("a".repeat(len).into()));
-        object
+        Value::Object(object)
     };
-    let overhead = json::dump(&Value::Object(data(0))).len();
-    assert_eq!(encoded(data(limit - overhead)).unwrap().len(), limit);
-    assert!(
-        encoded(data(limit - overhead + 1))
-            .unwrap_err()
-            .contains("exceeds")
-    );
+    let overhead = json::dump(&data(0)).len();
+    let most = data(limit - overhead);
+    assert_eq!(admitted(&most), Ok(()));
+    assert_eq!(json::dump(&most).len(), limit);
+    let past = admitted(&data(limit - overhead + 1));
+    assert_eq!(past, Err(format!("the file exceeds {FIXTURE_LIMIT} bytes")));
 }
 
 #[test]
@@ -583,6 +800,743 @@ fn an_unlimited_quint_exit_still_reports_the_child_status() {
     assert!(
         matches!(result, Err(super::super::quint::Failure::Exit(status)) if status.code() == Some(9))
     );
+}
+
+/// The variable that carries a case's token to the member its stand-in starts.
+#[cfg(target_os = "linux")]
+const MEMBER: &str = "KESTRIKE_POOL_MEMBER";
+
+/// `grouped` is the text of a stand-in whose shell starts one member of its process group and
+/// then runs `rest`. The member carries `token` in [`MEMBER`], ignores SIGTERM, writes its own
+/// stat record to the marker `member` of the job's directory behind that, and becomes
+/// `sleep 60`. Its standard streams are the null device, so a member that outlives its case
+/// holds none of the case's pipes.
+#[cfg(target_os = "linux")]
+fn grouped(token: &str, rest: &str) -> String {
+    format!(
+        "#!/bin/sh\n{MEMBER}={token} /bin/sh -c 'trap \"\" TERM; read -r s < /proc/$$/stat; \
+         printf \"%s\\n\" \"$s\" > member.tmp && mv member.tmp member; exec sleep 60' \
+         </dev/null >/dev/null 2>&1 &\n{rest}\n"
+    )
+}
+
+/// `member` waits up to ten seconds for `marker` and pins the one process it names through a
+/// process descriptor. The pin holds where the process carries `token`, runs, and still has the
+/// record it wrote, in the process group its parent leads. Every later read of the member, and
+/// the SIGKILL of the pin's drop, goes through that descriptor.
+///
+/// # Errors
+///
+/// A sentence that opens with `setup:` for a marker that stays away and for a process that is
+/// another than the case's running member. A refused process keeps running.
+#[cfg(target_os = "linux")]
+fn member(marker: &Path, token: &str) -> Result<crate::process_support::Pinned, String> {
+    use crate::process_support::{Pinned, records};
+
+    let begun = std::time::Instant::now();
+    while !marker.exists() {
+        if begun.elapsed() >= Duration::from_secs(10) {
+            return Err(format!("setup: no member published {}", marker.display()));
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let named = records(marker).map_err(|error| format!("setup: {error}"))?;
+    let [record] = named.as_slice() else {
+        return Err(format!("setup: the marker names {} processes", named.len()));
+    };
+    let pinned = Pinned::carrying(record.pid, MEMBER, OsStr::new(token))
+        .map_err(|error| format!("setup: the marker names no member of this case: {error}"))?;
+    let own = pinned
+        .wrote(record)
+        .map_err(|error| format!("setup: {error}"))?;
+    if !own || record.group != record.parent {
+        return Err(format!(
+            "setup: the member {record:?} left its record or the group its parent leads"
+        ));
+    }
+    Ok(pinned)
+}
+
+/// `ends_within` polls the pin of a member until the member has ended or `limit` passes.
+#[cfg(target_os = "linux")]
+fn ends_within(member: &crate::process_support::Pinned, limit: Duration) -> bool {
+    let begun = std::time::Instant::now();
+    while !member.ended() {
+        if begun.elapsed() >= limit {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    true
+}
+
+/// `leader` starts the stand-in `quint` in `directory` as the leader of a process group of its
+/// own, as a timed job of the pool runs.
+#[cfg(target_os = "linux")]
+fn leader(quint: &Path, directory: &Path) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+
+    std::process::Command::new(quint)
+        .current_dir(directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("the stand-in starts")
+}
+
+/// The marker names a running process of the case that carries no token. `member` refuses it
+/// and sends it no signal: the process still runs half a second behind the refusal, a pause
+/// inside which a SIGKILL sent ahead of the refusal would have ended it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_member_pin_refuses_a_process_without_the_token_and_leaves_it_running() {
+    let scratch = Scratch::new("pool-member-pin");
+    let marker = scratch.0.join("member");
+    let mut other = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "read -r s < /proc/$$/stat; printf '%s\\n' \"$s\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; \
+             exec sleep 60",
+            "sh",
+        ])
+        .arg(&marker)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("the process starts");
+    let refused = member(&marker, "absent-token");
+    thread::sleep(Duration::from_millis(500));
+    let running = other.try_wait();
+    other.kill().expect("the case ends its own child");
+    other.wait().expect("the case reaps its own child");
+    let refused = refused.expect_err("a process without the token is no member");
+    assert!(
+        refused.starts_with("setup: the marker names no member"),
+        "{refused}"
+    );
+    assert!(
+        matches!(running, Ok(None)),
+        "the refused process ended: {running:?}"
+    );
+}
+
+/// The stand-in's shell and its member make up the job's process group at the limit. The member
+/// ignores SIGTERM, so it ends by the group's SIGKILL. The case pins the member while the job
+/// runs and reads its end through that pin, well ahead of the end of the member's `sleep`.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_limit_stops_the_process_group_of_a_pooled_job() {
+    let scratch = Scratch::new("pool-limit-group");
+    let quint = scratch.0.join("quint");
+    let token = format!("limit-{}", std::process::id());
+    super::super::tests::script(&quint, &grouped(&token, "wait"));
+    let limit = Duration::from_secs(2);
+    let marker = scratch.0.join("member");
+    let (outcome, elapsed, pinned) = thread::scope(|scope| {
+        let pin = scope.spawn(|| member(&marker, &token));
+        let at = std::time::Instant::now();
+        let outcome = super::super::quint::run_with_limit(
+            quint.as_os_str(),
+            &[],
+            &scratch.0,
+            Stdio::null,
+            Some(limit),
+        );
+        let elapsed = at.elapsed();
+        (outcome, elapsed, pin.join().expect("the pin's thread ends"))
+    });
+    let pinned = pinned.expect("the member is pinned ahead of the limit");
+    assert!(
+        ends_within(&pinned, Duration::from_secs(10)),
+        "the member {} outlived the stop of its job's process group",
+        pinned.pid
+    );
+    let failure = outcome.expect_err("the job ran past its limit");
+    assert_eq!(
+        failure.to_string(),
+        "Quint ran past 2 seconds; its process group was stopped"
+    );
+    assert!(
+        elapsed >= limit && elapsed < Duration::from_secs(20),
+        "{elapsed:?}"
+    );
+}
+
+/// The role is a writer of two traces whose jobs have a limit. Its first job's stand-in starts
+/// a member that ignores SIGTERM and waits. A thread of the role pins that member and then
+/// sends the role SIGTERM. The writer records the signal, stops the job's process group, so the
+/// member ends by the group's SIGKILL well ahead of the end of its `sleep`, claims no second
+/// job, publishes no trace and returns 128 plus SIGTERM.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_signal_code() {
+    use crate::restart::{rerun, started_again};
+
+    const START: &str = "KESTRIKE_POOL_SIGNAL_START";
+    let Some(directory) = started_again(START) else {
+        let command =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"));
+        return rerun(
+            command,
+            module_path!(),
+            "a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_signal_code",
+            START,
+        );
+    };
+    fs::create_dir(directory.join("quint")).unwrap();
+    fs::write(directory.join("quint/standbys.qnt"), "module standbys {}\n").unwrap();
+    let quint = directory.join("stand-in");
+    let token = format!("signal-{}", std::process::id());
+    super::super::tests::script(&quint, &grouped(&token, "wait"));
+    let out = directory.join("out");
+    let marker = out.join("first/member");
+    let pool = Pooled {
+        model: &model("standbys"),
+        output: OutputPolicy::Existing,
+        style: PoolStyle::Standard,
+    };
+    let args = [
+        OsStr::new("--quint"),
+        quint.as_os_str(),
+        OsStr::new("--output"),
+        out.as_os_str(),
+        OsStr::new("--jobs"),
+        OsStr::new("1"),
+    ]
+    .map(OsString::from);
+    let traces = || {
+        Ok(["first", "second"]
+            .map(|name| Trace::new(name.into(), 0, None, 0, |_, _| String::new(), Vec::new()))
+            .into())
+    };
+    let (code, elapsed, pinned) = thread::scope(|scope| {
+        let pin = scope.spawn(|| {
+            let pinned = member(&marker, &token);
+            // SAFETY: `kill` takes two integers and touches no memory of the caller.
+            let sent = unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+            assert_eq!(sent, 0, "the role signals itself");
+            pinned
+        });
+        let at = std::time::Instant::now();
+        let code = write_pooled(&pool, &directory, &args, traces, accept);
+        let elapsed = at.elapsed();
+        (code, elapsed, pin.join().expect("the pin's thread ends"))
+    });
+    let pinned = pinned.expect("the member is pinned ahead of the signal");
+    assert!(
+        ends_within(&pinned, Duration::from_secs(10)),
+        "the member {} outlived the stop of its job's process group",
+        pinned.pid
+    );
+    assert!(
+        elapsed < Duration::from_secs(20),
+        "the writer waited {elapsed:?}, as long as the job's own end takes"
+    );
+    assert_eq!(i32::from(code), 128 + libc::SIGTERM);
+    assert!(out.join("first").is_dir(), "the first job started");
+    assert!(
+        !out.join("second").exists(),
+        "the pool started a job behind the recorded signal"
+    );
+    assert!(!out.join("first.itf.json").exists());
+}
+
+/// The leader ends on its own while its member runs, and the writer's signal is recorded
+/// between two reads of the leader: the first read of the record returns `None`, and the leader
+/// is waitable by the next read of it. `led` reads the leader and leaves it unreaped, finds the
+/// signal and stops the group the leader left. The member ends by the group's SIGKILL, and the
+/// failure names the signal and the leader's own status.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_signal_recorded_as_the_leader_ends_stops_the_group_the_leader_left() {
+    use super::super::quint::{Cause, Failure, led};
+    use crate::process::{self, Held};
+
+    let scratch = Scratch::new("pool-led-signal");
+    let quint = scratch.0.join("quint");
+    let token = format!("led-{}", std::process::id());
+    let rest = "while [ ! -e go ]; do sleep 0.01; done\nexit 0";
+    super::super::tests::script(&quint, &grouped(&token, rest));
+    let mut child = leader(&quint, &scratch.0);
+    let pinned = member(&scratch.0.join("member"), &token);
+    let (pid, go) = (child.id(), scratch.0.join("go"));
+    let reads = std::cell::Cell::new(0_u32);
+    let recorded = || {
+        reads.set(reads.get() + 1);
+        if reads.get() > 1 {
+            return Some(libc::SIGTERM);
+        }
+        let state = process::held(pid).ok();
+        assert_eq!(
+            state,
+            Some(Held::Running),
+            "the leader runs at the first read"
+        );
+        fs::write(&go, "").expect("the case releases the leader");
+        let begun = std::time::Instant::now();
+        while process::held(pid).ok() == Some(Held::Running) {
+            assert!(
+                begun.elapsed() < Duration::from_secs(10),
+                "the released leader ends"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        None
+    };
+    let outcome = if pinned.is_ok() {
+        led(
+            &mut child,
+            Duration::from_secs(60),
+            &recorded,
+            &mut process::pidfd,
+        )
+    } else {
+        Ok(())
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    let pinned = pinned.expect("the member is pinned while the leader runs");
+    assert!(
+        ends_within(&pinned, Duration::from_secs(10)),
+        "the member {} outlived the stop of the group its leader left: {outcome:?}",
+        pinned.pid
+    );
+    let Err(Failure::Group {
+        cause,
+        end: Ok(Some(status)),
+    }) = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(cause, Cause::Signal(libc::SIGTERM));
+    assert!(
+        status.success(),
+        "the reaped status is the leader's own: {status}"
+    );
+}
+
+/// The kernel refuses the process descriptor of the stop with `EPERM`, so the stop sends no
+/// signal. For a job at its limit and for one behind a recorded signal, `led` then holds the
+/// leader unreaped, ends it and its group by its id, reaps it and keeps the stop's error. The
+/// member ignores SIGTERM and ends by that SIGKILL.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_stop_ends_the_leader_and_its_group_by_the_leaders_id() {
+    use super::super::quint::{Cause, Failure, led};
+    use std::os::unix::process::ExitStatusExt;
+
+    let short = Duration::from_millis(300);
+    let long = Duration::from_secs(60);
+    for (row, limit, signal) in [("limit", short, None), ("signal", long, Some(libc::SIGHUP))] {
+        let scratch = Scratch::new("pool-refused-stop");
+        let quint = scratch.0.join("quint");
+        let token = format!("refused-{row}-{}", std::process::id());
+        super::super::tests::script(&quint, &grouped(&token, "wait"));
+        let mut child = leader(&quint, &scratch.0);
+        let pinned = member(&scratch.0.join("member"), &token);
+        let mut opens = 0;
+        let mut refuse = |_: u32| {
+            opens += 1;
+            Err(io::Error::from_raw_os_error(libc::EPERM))
+        };
+        let outcome = led(&mut child, limit, &|| signal, &mut refuse);
+        let left = child.try_wait();
+        let _ = child.kill();
+        let _ = child.wait();
+        let pinned = pinned.unwrap_or_else(|error| panic!("{row}: {error}"));
+        assert!(
+            ends_within(&pinned, Duration::from_secs(10)),
+            "{row}: the member {} outlived the refused stop: {outcome:?}",
+            pinned.pid
+        );
+        assert_eq!(opens, 1, "{row}: the stop opens its descriptor once");
+        let Err(Failure::Group {
+            cause,
+            end: Err(error),
+        }) = outcome
+        else {
+            panic!("{row}: {outcome:?}");
+        };
+        assert_eq!(cause, signal.map_or(Cause::Limit(limit), Cause::Signal));
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::PermissionDenied,
+            "{row}: {error}"
+        );
+        let status = left
+            .expect("the handle reads")
+            .unwrap_or_else(|| panic!("{row}: the refused stop left the leader running"));
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{row}: {status}");
+    }
+}
+
+/// The leader has ended on its own and waits unreaped while its member runs, and the kernel
+/// refuses the process descriptor of the stop. The refused stop made no wait, so `stopped` reads
+/// the leader through a read that leaves it unreaped, ends the group by the leader's id and
+/// reaps the leader with its own status.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_stop_ends_the_group_of_a_leader_that_has_ended() {
+    use super::super::quint::stopped;
+    use crate::process::{self, Held};
+
+    let scratch = Scratch::new("pool-refused-ended");
+    let quint = scratch.0.join("quint");
+    let token = format!("refused-ended-{}", std::process::id());
+    let rest = "while [ ! -e go ]; do sleep 0.01; done\nexit 0";
+    super::super::tests::script(&quint, &grouped(&token, rest));
+    let mut child = leader(&quint, &scratch.0);
+    let pinned = member(&scratch.0.join("member"), &token);
+    fs::write(scratch.0.join("go"), "").expect("the case releases the leader");
+    let begun = std::time::Instant::now();
+    while process::held(child.id()).ok() == Some(Held::Running)
+        && begun.elapsed() < Duration::from_secs(10)
+    {
+        thread::sleep(Duration::from_millis(1));
+    }
+    let ended = process::held(child.id()).ok();
+    let mut refuse = |_: u32| Err(io::Error::from_raw_os_error(libc::EPERM));
+    let outcome = stopped(&mut child, &mut refuse);
+    let left = child.try_wait();
+    let _ = child.kill();
+    let _ = child.wait();
+    let pinned = pinned.expect("the member is pinned while the leader runs");
+    assert_eq!(
+        ended,
+        Some(Held::Ended(0)),
+        "the leader ended ahead of the stop"
+    );
+    assert!(
+        ends_within(&pinned, Duration::from_secs(10)),
+        "the member {} outlived the refused stop: {outcome:?}",
+        pinned.pid
+    );
+    let error = outcome.expect_err("the refused stop is the result");
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+    let status = left
+        .expect("the handle reads")
+        .expect("the refused stop left the leader unreaped");
+    assert!(status.success(), "{status}");
+}
+
+/// `piped` is a pipe whose ends close at an `execve`: its read end and its write end.
+#[cfg(target_os = "linux")]
+fn piped() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
+    use std::os::fd::{FromRawFd, OwnedFd};
+
+    let mut ends = [0; 2];
+    // SAFETY: `pipe2` writes two descriptors into `ends`, which lives through the call.
+    let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) };
+    assert_eq!(made, 0, "{}", io::Error::last_os_error());
+    // SAFETY: `pipe2` returned two open descriptors that these two values alone own.
+    unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) }
+}
+
+/// `readable` polls the read end `end` for up to `wait` and returns whether it holds a byte.
+#[cfg(target_os = "linux")]
+fn readable(end: &std::os::fd::OwnedFd, wait: Duration) -> bool {
+    use std::os::fd::AsRawFd;
+
+    let mut polled = libc::pollfd {
+        fd: end.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let wait = libc::c_int::try_from(wait.as_millis()).expect("the wait fits an int");
+    // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
+    let found = unsafe { libc::poll(&raw mut polled, 1, wait) };
+    found == 1 && polled.revents & libc::POLLIN != 0
+}
+
+/// `stalled` starts a job through `launched` whose child blocks in a hook, behind its report
+/// and its own process group and ahead of its search, until the case writes to the hook's pipe.
+/// With `signal`, the writer's record returns it once the child has written that it reached the
+/// hook. The case writes to the pipe eight seconds in, so a start that waits for the child
+/// returns then with a running job. `stalled` returns the outcome, the time `launched` took and
+/// whether the stand-in ran.
+#[cfg(target_os = "linux")]
+fn stalled(
+    limit: Duration,
+    signal: Option<i32>,
+) -> (
+    Result<super::super::quint::Started, super::super::quint::Failure>,
+    Duration,
+    bool,
+) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    use std::sync::mpsc;
+
+    let scratch = Scratch::new("pool-stalled-start");
+    let quint = scratch.0.join("quint");
+    super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
+    let (gate, opened) = piped();
+    let (reached, arrived) = piped();
+    let (blocks, arrives) = (gate.as_raw_fd(), arrived.as_raw_fd());
+    let directory = scratch.0.clone();
+    let set = move |command: &mut std::process::Command| {
+        command.current_dir(&directory).stdout(Stdio::null());
+        // SAFETY: the hook runs in the forked child ahead of `execve` and calls `write` and
+        // `read` alone, both async-signal-safe, on descriptors the case holds open through the
+        // fork. It allocates nothing.
+        unsafe {
+            command.pre_exec(move || {
+                let mut byte = 0_u8;
+                libc::write(arrives, (&raw const byte).cast(), 1);
+                libc::read(blocks, (&raw mut byte).cast(), 1);
+                Ok(())
+            });
+        }
+    };
+    let at_hook = std::cell::Cell::new(false);
+    let recorded = || {
+        if !at_hook.get() && readable(&reached, Duration::ZERO) {
+            at_hook.set(true);
+        }
+        signal.filter(|_| at_hook.get())
+    };
+    let (done, ended) = mpsc::channel::<()>();
+    let opens = opened.as_raw_fd();
+    let (outcome, elapsed) = thread::scope(|scope| {
+        scope.spawn(move || {
+            if ended.recv_timeout(Duration::from_secs(8)).is_err() {
+                // SAFETY: `write` reads one byte of a live local through a descriptor the case
+                // holds open.
+                unsafe { libc::write(opens, [0_u8].as_ptr().cast(), 1) };
+            }
+        });
+        let at = std::time::Instant::now();
+        let outcome = super::super::quint::launched(quint.as_os_str(), set, limit, &recorded);
+        let elapsed = at.elapsed();
+        drop(done);
+        (outcome, elapsed)
+    });
+    let ran = scratch.0.join("ran").exists();
+    (outcome, elapsed, ran)
+}
+
+/// `cut` holds the outcome of a stalled start to a cut by `cause`: the start's child was reaped
+/// with SIGKILL as its end, inside five seconds and ahead of the case's release of the hook, and
+/// the stand-in stayed unstarted. A start that returned a running job is ended and reaped.
+#[cfg(target_os = "linux")]
+fn cut(
+    stalled: (
+        Result<super::super::quint::Started, super::super::quint::Failure>,
+        Duration,
+        bool,
+    ),
+    cause: super::super::quint::Cause,
+) {
+    use super::super::quint::Failure;
+    use std::os::unix::process::ExitStatusExt;
+
+    let (outcome, elapsed, ran) = stalled;
+    let failure = match outcome {
+        Ok(mut job) => {
+            let _ = job.child.kill();
+            let _ = job.child.wait();
+            panic!("the stalled start returned a job {elapsed:?} in");
+        }
+        Err(failure) => failure,
+    };
+    let Failure::Group {
+        cause: found,
+        end: Ok(Some(status)),
+    } = failure
+    else {
+        panic!("{failure:?}");
+    };
+    assert_eq!(found, cause);
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    assert!(!ran, "the cut start ran its program");
+}
+
+/// The child of a job's start blocks ahead of its search, and the writer records a signal
+/// while it blocks. `launched` ends the child through its process descriptor, reaps it and
+/// returns the signal as the cause, while the hook still blocks.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_signal_recorded_while_a_start_blocks_ends_the_starts_child() {
+    use super::super::quint::Cause;
+
+    let stalled = stalled(Duration::from_secs(60), Some(libc::SIGTERM));
+    cut(stalled, Cause::Signal(libc::SIGTERM));
+}
+
+/// The child of a job's start blocks ahead of its search past the job's limit. `launched` ends
+/// the child at that bound, reaps it and returns the bound as the cause.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_that_blocks_past_the_limit_ends_the_starts_child() {
+    use super::super::quint::Cause;
+
+    let limit = Duration::from_millis(500);
+    let stalled = stalled(limit, None);
+    assert!(stalled.1 >= limit, "{:?}", stalled.1);
+    cut(stalled, Cause::Start(limit));
+}
+
+/// The start blocks on its own thread ahead of its fork, so no child reports an id and the cut
+/// has no process to signal. `launched` returns ten seconds behind the cut with an error that
+/// says the start stayed out. Released, the start resumes with its worker gone: its child ends
+/// at the report it writes to the closed pipe, ahead of its search, and the start's thread
+/// reaps it. Five seconds behind the release the stand-in's first line has left no file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
+    use super::super::quint::{Cause, Failure, launched};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+
+    let scratch = Scratch::new("pool-late-start");
+    let quint = scratch.0.join("quint");
+    super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let resumed = Arc::new(AtomicBool::new(false));
+    let (directory, settled) = (scratch.0.clone(), Arc::clone(&resumed));
+    let set = move |command: &mut std::process::Command| {
+        let _ = held.lock().expect("the start's thread alone locks").recv();
+        command.current_dir(&directory).stdout(Stdio::null());
+        settled.store(true, Ordering::SeqCst);
+    };
+    let at = std::time::Instant::now();
+    let outcome = launched(quint.as_os_str(), set, Duration::from_secs(60), &|| {
+        Some(libc::SIGHUP)
+    });
+    let elapsed = at.elapsed();
+    release.send(()).expect("the start's thread waits");
+    if let Ok(mut job) = outcome {
+        let _ = job.child.kill();
+        let _ = job.child.wait();
+        panic!("the start returned a job");
+    }
+    let Err(Failure::Group {
+        cause,
+        end: Err(error),
+    }) = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(cause, Cause::Signal(libc::SIGHUP));
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
+    assert_eq!(
+        error.to_string(),
+        "the start stayed out 10 seconds behind its cut; its child could not be held, so Quint \
+         may start"
+    );
+    assert!(
+        elapsed >= Duration::from_secs(10) && elapsed < Duration::from_secs(20),
+        "{elapsed:?}"
+    );
+    thread::sleep(Duration::from_secs(5));
+    assert!(
+        resumed.load(Ordering::SeqCst),
+        "the released start stayed out"
+    );
+    assert!(
+        !scratch.0.join("ran").exists(),
+        "the start ran its program behind its worker's return"
+    );
+}
+
+/// `signalled_writer` runs a writer of the traces `names`, one job at a time under the model's
+/// limit, in `directory`. The writer's check of each job's trace sends the writer SIGTERM, so the
+/// signal is recorded behind the first job's end. It returns the writer's exit code.
+#[cfg(target_os = "linux")]
+fn signalled_writer(directory: &Path, names: &[&str]) -> u8 {
+    fn signalled(_: &Object, _: &Trace) -> Result<(), String> {
+        // SAFETY: `raise` takes one integer and touches no memory of the caller.
+        let raised = unsafe { libc::raise(libc::SIGTERM) };
+        assert_eq!(raised, 0, "the role signals itself");
+        Ok(())
+    }
+
+    fs::create_dir(directory.join("quint")).unwrap();
+    fs::write(directory.join("quint/standbys.qnt"), "module standbys {}\n").unwrap();
+    let quint = directory.join("stand-in");
+    standing(&quint, "stand-in");
+    let out = directory.join("out");
+    let pool = Pooled {
+        model: &model("standbys"),
+        output: OutputPolicy::Existing,
+        style: PoolStyle::Standard,
+    };
+    let args = [
+        OsStr::new("--quint"),
+        quint.as_os_str(),
+        OsStr::new("--output"),
+        out.as_os_str(),
+        OsStr::new("--jobs"),
+        OsStr::new("1"),
+    ]
+    .map(OsString::from);
+    let traces = || {
+        Ok(names
+            .iter()
+            .map(|&name| Trace::new(name.into(), 0, None, 0, |_, _| String::new(), Vec::new()))
+            .collect())
+    };
+    write_pooled(&pool, directory, &args, traces, signalled)
+}
+
+/// `signalled_role` starts the case `name` again, and gives that role its start directory.
+#[cfg(target_os = "linux")]
+fn signalled_role(name: &str, start: &str) -> Option<PathBuf> {
+    use crate::restart::{rerun, started_again};
+
+    let directory = started_again(start);
+    if directory.is_none() {
+        let command =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"));
+        rerun(command, module_path!(), name, start);
+    }
+    directory
+}
+
+/// The role's writer has one trace, so the signal is recorded behind its last job and ahead of
+/// publication. The writer publishes no trace, removes the staged one and returns 128 plus
+/// SIGTERM.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_signal_recorded_behind_the_last_job_leaves_its_trace_unpublished() {
+    let Some(directory) = signalled_role(
+        "a_signal_recorded_behind_the_last_job_leaves_its_trace_unpublished",
+        "KESTRIKE_POOL_PUBLISH_START",
+    ) else {
+        return;
+    };
+    let code = signalled_writer(&directory, &["job"]);
+    assert_eq!(i32::from(code), 128 + libc::SIGTERM);
+    let out = directory.join("out");
+    assert!(
+        out.join("job/quint.itf.json").is_file(),
+        "the job's Quint wrote its trace"
+    );
+    assert!(!out.join("job.itf.json").exists(), "the writer published");
+    assert!(!out.join("job/job.itf.json.new").exists());
+}
+
+/// The role's writer has two traces, so the signal is recorded between its jobs. The writer
+/// starts no Quint for the second trace, makes no directory for it and returns 128 plus SIGTERM.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_signal_recorded_between_two_jobs_starts_no_second_job() {
+    let Some(directory) = signalled_role(
+        "a_signal_recorded_between_two_jobs_starts_no_second_job",
+        "KESTRIKE_POOL_BETWEEN_START",
+    ) else {
+        return;
+    };
+    let code = signalled_writer(&directory, &["first", "second"]);
+    assert_eq!(i32::from(code), 128 + libc::SIGTERM);
+    let ran = fs::read_to_string(directory.join("ran")).expect("the first job's Quint ran");
+    assert_eq!(ran.lines().count(), 1, "a second Quint started: {ran}");
+    let out = directory.join("out");
+    assert!(!out.join("second").exists(), "the second job began");
+    assert!(!out.join("first.itf.json").exists(), "the writer published");
 }
 
 #[cfg(target_os = "linux")]
@@ -630,6 +1584,143 @@ fn pooled_children_close_inheritable_descriptors() {
     drop(held);
 }
 
+/// The signal is recorded while `publish` checks that the staged traces differ: the case's
+/// record returns it at its first read, which `publish` makes behind that check. Under each
+/// output policy the final paths stay as they were, the stages are removed, and the failure is
+/// one the writer reports with the signal's code. Two stages with equal states fail the check
+/// ahead of that read.
+#[test]
+fn a_signal_recorded_during_the_distinct_states_check_publishes_nothing() {
+    let staged = |directory: &Path, traces: &[Trace], states: [&str; 2]| -> Vec<Staged> {
+        let stage = |(trace, states): (&Trace, &str)| {
+            let path = directory.join(format!("{}.new", leaf(trace)));
+            fs::write(&path, b"new").unwrap();
+            Staged {
+                states: states.into(),
+                path: Some(path),
+            }
+        };
+        traces.iter().zip(states).map(stage).collect()
+    };
+    let declared =
+        || ["a", "b"].map(|name| Trace::new(name.into(), 0, None, 1, |_, _| String::new(), vec![]));
+    let reads = std::cell::Cell::new(0_u32);
+    let recorded = || {
+        reads.set(reads.get() + 1);
+        Some(libc::SIGTERM)
+    };
+    for policy in [
+        OutputPolicy::Existing,
+        OutputPolicy::Empty,
+        OutputPolicy::EmptyResolved,
+    ] {
+        let scratch = Scratch::new("pool-publish-signal");
+        let traces = declared();
+        let finals = traces.each_ref().map(|trace| scratch.0.join(leaf(trace)));
+        let replaces = matches!(policy, OutputPolicy::Existing);
+        if replaces {
+            fs::write(&finals[0], b"kept").unwrap();
+        }
+        let stages = staged(&scratch.0, &traces, ["[0]", "[1]"]);
+        let paths: Vec<_> = stages
+            .iter()
+            .filter_map(|stage| stage.path.clone())
+            .collect();
+        reads.set(0);
+        let fault = publish(policy, &scratch.0, &traces, stages, &recorded)
+            .expect_err("a recorded signal stops the publication");
+        assert_eq!(
+            fault,
+            Fault {
+                committed: false,
+                text: "the writer took signal 15 ahead of publication".into(),
+            }
+        );
+        assert_eq!(reads.get(), 1, "the record is read once");
+        if replaces {
+            assert_eq!(fs::read(&finals[0]).unwrap(), b"kept");
+        } else {
+            assert!(!finals[0].exists(), "the writer published a trace");
+        }
+        assert!(!finals[1].exists(), "the writer published a trace");
+        for path in paths {
+            assert!(!path.exists(), "{} outlived the run", path.display());
+        }
+    }
+    let scratch = Scratch::new("pool-publish-equal");
+    let traces = declared();
+    let stages = staged(&scratch.0, &traces, ["[0]", "[0]"]);
+    reads.set(0);
+    let fault = publish(
+        OutputPolicy::Existing,
+        &scratch.0,
+        &traces,
+        stages,
+        &recorded,
+    )
+    .expect_err("equal states fail the check");
+    assert_eq!(
+        fault,
+        Fault::from("b: its states equal those of a".to_owned())
+    );
+    assert_eq!(
+        reads.get(),
+        0,
+        "the check stands ahead of the record's read"
+    );
+}
+
+/// The writer's signal is recorded while a job prepares its directory: the case's record
+/// returns `None` at the job's first read and the signal at its second, which the job makes
+/// ahead of its start. The job fails with the signal behind its prepared directory, and the
+/// stand-in leaves no line in `ran`.
+#[test]
+fn a_signal_recorded_while_a_job_prepares_starts_no_quint() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let scratch = Scratch::new("pool-prepare-signal");
+    let out = scratch.0.join("out");
+    fs::create_dir(&out).unwrap();
+    let quint = scratch.0.join("stand-in");
+    standing(&quint, "stand-in");
+    let pool = Pooled {
+        model: &model("standbys"),
+        output: OutputPolicy::Existing,
+        style: PoolStyle::Standard,
+    };
+    let reads = AtomicU32::new(0);
+    let recorded = || (reads.fetch_add(1, Ordering::SeqCst) > 0).then_some(libc::SIGTERM);
+    let job = Job {
+        pool: &pool,
+        out: &out,
+        quint: quint.as_os_str(),
+        limit: Some(Duration::from_secs(60)),
+        text: "module standbys {}\n",
+        digest: String::new(),
+        validate: accept,
+        recorded: &recorded,
+    };
+    let trace = Trace::new("first".into(), 0, None, 0, |_, _| String::new(), Vec::new());
+    let failed = job
+        .one(&trace)
+        .map(|_| ())
+        .expect_err("the signal stops the job");
+    assert_eq!(failed, "first: the writer took signal 15");
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        2,
+        "one read stands ahead of the start"
+    );
+    assert!(
+        out.join("first/case.qnt").is_file(),
+        "the job prepared its directory ahead of the second read"
+    );
+    assert!(
+        !scratch.0.join("ran").exists(),
+        "the job started Quint behind the recorded signal"
+    );
+}
+
 #[test]
 fn empty_output_publication_preserves_a_file_created_after_preflight() {
     let scratch = Scratch::new("pool-collision");
@@ -646,8 +1737,14 @@ fn empty_output_publication_preserves_a_file_created_after_preflight() {
             states: "[]".into(),
             path: Some(staged.clone()),
         }],
+        &|| None,
     );
-    assert!(result.unwrap_err().contains("publishing after 0 traces"));
+    let fault = result.unwrap_err();
+    assert!(
+        fault.text.contains("publishing after 0 traces"),
+        "{fault:?}"
+    );
+    assert!(fault.committed, "a failed install is the run's own failure");
     assert_eq!(fs::read(final_path).unwrap(), b"sentinel");
     assert!(!staged.exists());
 }
@@ -719,4 +1816,169 @@ fn successful_pool_results_keep_declaration_order_after_out_of_order_completion(
     })
     .unwrap();
     assert_eq!(output, ["first", "second", "third"]);
+}
+
+/// A text of U+007F under the input cap: each code point takes one byte in a trace and the six
+/// bytes of `\u007f` in the writer's text, which passes `FIXTURE_LIMIT`.
+fn escaping() -> String {
+    let limit = usize::try_from(FIXTURE_LIMIT).unwrap();
+    let text = "\u{7f}".repeat(limit / 6 + 1);
+    assert!(text.len() < limit && 6 * text.len() > limit);
+    text
+}
+
+#[test]
+fn an_encoding_past_the_output_limit_is_the_size_refusal_and_asks_for_no_text() {
+    let mut data = Object::new();
+    data.insert("p", Value::String(escaping().into()));
+    let data = Value::Object(data);
+    let (text, asked) = crate::heap::asked(|| admitted(&data));
+    assert_eq!(text, Err(format!("the file exceeds {FIXTURE_LIMIT} bytes")));
+    assert!(asked < 1 << 10, "the refusal asked for {asked} bytes");
+}
+
+/// The stand-in Quint emits `raw`; `work` receives the job, the trace, and the trace's staging path.
+fn with_job<R>(raw: &str, work: impl FnOnce(&Job<'_>, &Trace, &Path) -> R) -> R {
+    let scratch = Scratch::new("pooled-escaped");
+    assert!((raw.len() as u64) < FIXTURE_LIMIT, "the input cap");
+    fs::write(scratch.0.join("raw.itf.json"), raw).unwrap();
+    let quint = scratch.0.join("quint");
+    // The stand-in runs in the trace's work directory, where the writer reads `quint.itf.json`.
+    let copy = "#!/bin/sh\ncp \"${0%/*}/raw.itf.json\" quint.itf.json\n";
+    super::super::tests::script(&quint, copy);
+    let out = scratch.0.join("out");
+    fs::create_dir(&out).unwrap();
+    let pool = Pooled {
+        model: &model("standbys"),
+        output: OutputPolicy::Existing,
+        style: PoolStyle::Standard,
+    };
+    let job = Job {
+        pool: &pool,
+        out: &out,
+        quint: quint.as_os_str(),
+        limit: Some(Duration::from_secs(300)),
+        text: "module standbys {}\n",
+        digest: String::new(),
+        validate: accept,
+        recorded: &|| None,
+    };
+    let trace = Trace::new("escaped".into(), 0, None, 0, |_, _| String::new(), vec![]);
+    work(&job, &trace, &out.join("escaped/escaped.itf.json.new"))
+}
+
+fn refused(stage: &Path, reason: &str) -> Result<(), String> {
+    Err(format!("{}: {reason}", stage.display()))
+}
+
+#[test]
+fn a_trace_under_the_input_cap_whose_escaped_text_passes_the_output_limit_gets_the_size_refusal() {
+    let raw = format!(
+        r##"{{"#meta":{{"format":"ITF"}},"states":[{{"p":"{}"}}]}}"##,
+        escaping()
+    );
+    with_job(&raw, |job, trace, stage| {
+        // The thread's heap limit refuses each request of more than `FIXTURE_LIMIT` bytes.
+        let limit = usize::try_from(FIXTURE_LIMIT).unwrap();
+        let staged = crate::heap::limited(limit, || job.one(trace).map(drop));
+        let size = format!("the file exceeds {FIXTURE_LIMIT} bytes");
+        assert_eq!(staged, refused(stage, &size));
+        assert!(!stage.exists(), "the writer stages no trace");
+    });
+}
+
+/// The escaped contents of `extra` occupy `6 * (limit / 6)` bytes; those of `p` occupy `6 * states` bytes.
+fn outside(states: usize, held: &str) -> String {
+    let limit = usize::try_from(FIXTURE_LIMIT).unwrap();
+    let (extra, p) = ("\u{7f}".repeat(limit / 6), "\u{7f}".repeat(states));
+    format!(r##"{{"#meta":{{"format":"ITF"}},"extra":"{extra}","states":[{{"p":"{p}"{held}}}]}}"##)
+}
+
+#[test]
+fn a_trace_past_the_output_limit_outside_its_states_is_refused_ahead_of_its_states_key() {
+    let states = 1 << 20;
+    with_job(&outside(states, ""), |job, trace, stage| {
+        let raw = Path::new(job.quint).with_file_name("raw.itf.json");
+        let (read, read_asked) = crate::heap::asked(|| read_trace(&raw).map(drop));
+        assert_eq!(read, Ok(()));
+        let (staged, asked) = crate::heap::asked(|| job.one(trace).map(drop));
+        let size = format!("the file exceeds {FIXTURE_LIMIT} bytes");
+        assert_eq!(staged, refused(stage, &size));
+        assert!(!stage.exists(), "the writer stages no trace");
+        // The escaped contents of `p` occupy `6 * states` bytes.
+        let past_read = asked.saturating_sub(read_asked);
+        assert!(
+            past_read < 6 * states,
+            "the job asked for {past_read} bytes past its read"
+        );
+    });
+}
+
+#[test]
+fn a_trace_past_the_output_limit_that_holds_a_non_finite_number_gets_the_non_finite_refusal() {
+    let limit = usize::try_from(FIXTURE_LIMIT).unwrap();
+    let inside = format!(
+        r##"{{"#meta":{{"format":"ITF"}},"states":[{{"p":"{}","q":NaN}}]}}"##,
+        escaping()
+    );
+    for raw in [outside(1, r#","q":NaN"#), inside] {
+        with_job(&raw, |job, trace, stage| {
+            let staged = crate::heap::limited(limit, || job.one(trace).map(drop));
+            let non_finite = "the trace contains a non-finite number";
+            assert_eq!(staged, refused(stage, non_finite));
+            assert!(!stage.exists(), "the writer stages no trace");
+        });
+    }
+}
+
+#[test]
+fn the_admission_walks_a_value_of_the_deepest_nesting_on_a_worker_s_stack() {
+    use crate::json::tests::{SHAPES, nested};
+    const WORKER_STACK: usize = 2 << 20;
+    for shape in SHAPES {
+        let text = nested(shape, json::MAX_DEPTH, "1");
+        let value = json::parse(&text).unwrap();
+        let walked = std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new().stack_size(WORKER_STACK);
+            let walk = || (admitted(&value), text_bytes(&value));
+            worker.spawn_scoped(scope, walk).unwrap().join()
+        });
+        let (admitted, bytes) = walked.expect("the walks return on a worker's stack");
+        assert_eq!(admitted, Ok(()), "{shape:?}");
+        assert_eq!(bytes, text.len(), "{shape:?}");
+    }
+}
+
+#[test]
+fn the_measure_of_a_value_is_the_length_of_its_compact_text() {
+    let measured = |value: &Value| {
+        let (bytes, asked) = crate::heap::asked(|| text_bytes(value));
+        assert_eq!(asked, 0, "the measure asks the allocator for nothing");
+        assert_eq!(bytes, json::text(value).len());
+        assert_eq!(bytes, json::text_sorted(value).len());
+    };
+    let values = [
+        r#"{"b":[1,-2.5,[],{}],"a":{"k\t":null,"\u00e9":"\u007f\ud83d\ude00\\\""},"c":"x y"}"#,
+        r#"[[[1e+16,-0.0001,5e-324],[true,false]],{"z":{"y":{"x":[NaN,Infinity,-Infinity]}}}]"#,
+        r#"[-1.7976931348623157e+308,123456789012345.67,100.0,0.0,-0.0,-12345678901234567890123]"#,
+        "[]",
+        "{}",
+        r#""""#,
+        "null",
+        "0",
+    ];
+    for text in values {
+        measured(&json::parse(text).unwrap());
+    }
+    // One string of every code point holds each width of the writers' ASCII form.
+    let every = Text::from_code_points(0..=0x10_ffff).unwrap();
+    measured(&Value::String(every));
+    for code in [0x8, 0x9, 0xa, 0xc, 0xd, 0x1f, 0x20, 0x22, 0x5c, 0x7e, 0x7f] {
+        let one = Text::from_code_points([code]).unwrap();
+        measured(&Value::String(one));
+    }
+    for code in [0x80, 0xd7ff, 0xd800, 0xdfff, 0xffff, 0x1_0000, 0x10_ffff] {
+        let one = Text::from_code_points([code]).unwrap();
+        measured(&Value::String(one));
+    }
 }

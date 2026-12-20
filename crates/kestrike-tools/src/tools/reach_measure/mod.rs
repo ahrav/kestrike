@@ -10,9 +10,13 @@ pub const NAME: &str = "reach-measure";
 
 mod batches;
 mod command;
+#[cfg(target_os = "linux")]
+mod hold;
 
 pub use batches::batches;
 pub use command::{USAGE, answer, campaign_executable, run};
+#[cfg(target_os = "linux")]
+use hold::hold;
 
 #[cfg(test)]
 mod tests;

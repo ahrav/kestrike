@@ -1,17 +1,23 @@
 #![cfg(target_os = "linux")]
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use kestrike_tools::python::hexdigest;
 use kestrike_tools::tools::native_install::USAGE;
+use kestrike_tools::tools::native_install::cleared::KEPT;
 use kestrike_tools::tools::native_install::prefix::LISTED;
 
 use crate::pre_push_checks::push::{fresh, top};
-use crate::restart::bounded;
+use crate::restart::{bounded, bounded_started, waitable};
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -32,11 +38,14 @@ impl Drop for Case {
     }
 }
 
+fn text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).expect("the tool writes UTF-8")
+}
+
 fn ran(words: &[&OsStr]) -> (Option<i32>, String, String) {
     let mut command = Command::new(BINARY);
     command.arg(top()).arg("native-install").args(words);
     let output = bounded(command, LIMIT);
-    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the tool writes UTF-8");
     (
         output.status.code(),
         text(output.stdout),
@@ -49,6 +58,75 @@ fn listed(path: &Path) -> bool {
     bytes.iter().all(|byte| LISTED.as_bytes().contains(byte))
 }
 
+/// `modules` reads a line that starts with `pub mod `, `pub(crate) mod ` or `mod ` and ends in
+/// `;` as a declaration. The first set holds the names declared on the line immediately following
+/// `#[cfg(target_os = "linux")]`; the second set includes all names `modules` recognizes.
+pub(crate) fn modules(text: &str) -> (BTreeSet<&str>, BTreeSet<&str>) {
+    let (mut linux, mut all) = (BTreeSet::new(), BTreeSet::new());
+    let mut gated = false;
+    for line in text.lines().map(str::trim) {
+        let declared = ["pub mod ", "pub(crate) mod ", "mod "]
+            .iter()
+            .find_map(|start| line.strip_prefix(start))
+            .and_then(|rest| rest.strip_suffix(';'));
+        if let Some(name) = declared {
+            all.insert(name);
+            if gated {
+                linux.insert(name);
+            }
+        }
+        gated = line == "#[cfg(target_os = \"linux\")]";
+    }
+    (linux, all)
+}
+
+/// The test treats a `crate::` reference to a Linux-only library module as requiring a Linux gate
+/// on the enclosing tool module.
+/// The test requires `tools/native_install/mod.rs` to declare a public `run` for non-Linux targets.
+#[test]
+fn a_module_that_names_a_linux_only_library_module_is_built_on_linux_alone() {
+    let source = top().join("crates/kestrike-tools/src");
+    let read = |path: PathBuf| {
+        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    };
+    let library = read(source.join("lib.rs"));
+    let (linux_only, _) = modules(&library);
+    assert!(
+        linux_only.contains("fis_controller") && !linux_only.contains("tools"),
+        "the reader finds the library's Linux gates: {linux_only:?}"
+    );
+    let tool = source.join("tools/native_install");
+    let root = read(tool.join("mod.rs"));
+    let (gated, declared) = modules(&root);
+    assert_eq!(
+        declared,
+        BTreeSet::from([
+            "apply", "cleared", "command", "digest", "prefix", "register", "scratch", "sums"
+        ])
+    );
+    for module in declared {
+        let text = read(tool.join(format!("{module}.rs")));
+        let named: BTreeSet<&str> = text
+            .split("crate::")
+            .skip(1)
+            .map(|rest| {
+                let end = rest.find(|at: char| !(at.is_ascii_alphanumeric() || at == '_'));
+                &rest[..end.unwrap_or(rest.len())]
+            })
+            .filter(|name| linux_only.contains(name))
+            .collect();
+        assert!(
+            named.is_empty() || gated.contains(module),
+            "{module}.rs names {named:?}, which the library builds on Linux alone, and mod.rs \
+             builds {module} on every system"
+        );
+    }
+    assert!(
+        root.contains("#[cfg(not(target_os = \"linux\"))]\npub fn run("),
+        "mod.rs holds no `run` for a system other than Linux:\n{root}"
+    );
+}
+
 #[test]
 fn a_command_line_of_another_form_exits_2_with_the_usage() {
     for words in [
@@ -57,6 +135,28 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         &["prefix"],
         &["arm-part", "/a", "/b"],
         &["prefix", "/a", "/b"],
+        &["patches"],
+        &["patches", "/a", "/b"],
+        &["archives"],
+        &["archives", "/a", "/b"],
+        &["apply", "/a", "/b"],
+        &["apply", "/a", "/b", "/c", "/d"],
+        &["digest-prefixes"],
+        &["digest-prefixes", "/a/include", "/a"],
+        &[
+            "digest-prefixes",
+            "/a/include",
+            "/a",
+            "-I/b/include",
+            "-Inative",
+        ],
+        &["identity"],
+        &["identity", "/a", "/b"],
+        &["cleared"],
+        &["cleared", "--"],
+        &["cleared", "true"],
+        &["cleared", "true", "--"],
+        &["scratch", "/a"],
         &["build", "/a"],
         &["--help"],
     ] {
@@ -94,8 +194,59 @@ fn arm_part_prints_the_pair_that_the_install_script_pins_for_neoverse_v3() {
     assert_eq!(ran(&words), (Some(1), String::new(), line));
 }
 
+/// `digest-prefixes` prints one line: `record ` and the record's prefix where the header digest
+/// is taken with the install's prefix replaced by it, and `raw` where it is taken of the raw
+/// bytes. A record whose include root is `/include` has the empty prefix, which the line holds
+/// behind its space, so no answer of the word is an empty one. A record's prefix that holds a
+/// line feed is no line, and the word refuses it with one line at exit 1.
 #[test]
-fn prefix_prints_the_resolved_path_and_refuses_with_one_line_at_exit_1() {
+fn digest_prefixes_prints_the_record_s_prefix_or_raw_on_one_line() {
+    let line = |flags: &str| format!("Target: x86_64-unknown-linux-gnu. Flags: {flags} -Inative");
+    let install = "/opt/spdk/include";
+    for (includedir, prefix, flags, printed) in [
+        (
+            install,
+            "/opt/spdk",
+            "-I/usr/local/include -mrtm",
+            "record /usr/local\n",
+        ),
+        (install, "/opt/spdk", "-I/include -mrtm", "record \n"),
+        (
+            "/include",
+            "",
+            "-I/usr/local/include -mrtm",
+            "record /usr/local\n",
+        ),
+        (install, "/opt/spdk", "-I/usr/local/INCLUDE -mrtm", "raw\n"),
+        (install, "/opt/spdk ", "-I/usr/local/include -mrtm", "raw\n"),
+        (install, "/opt/spdk", "-mrtm", "raw\n"),
+    ] {
+        let line = line(flags);
+        let words = ["digest-prefixes", includedir, prefix, &line].map(OsStr::new);
+        let expected = (Some(0), printed.to_owned(), String::new());
+        assert_eq!(ran(&words), expected, "{includedir:?} {prefix:?} {flags:?}");
+    }
+    let line = line("-I/usr\n/local/include");
+    let words = ["digest-prefixes", install, "/opt/spdk", &line].map(OsStr::new);
+    let refusal = "native-install: the record's prefix `/usr\\n/local` is no line of UTF-8 text\n";
+    assert_eq!(ran(&words), (Some(1), String::new(), refusal.to_owned()));
+}
+
+/// `build` of the install script refuses an answer of the word `prefix` that holds a byte outside
+/// its own `LISTED`, so the script's list is the tool's.
+#[test]
+fn the_install_script_holds_the_byte_list_of_the_tool() {
+    let script = fs::read_to_string(top().join("crates/spdk-sys/native/install.sh")).unwrap();
+    let lists: Vec<&str> = script
+        .lines()
+        .filter(|line| line.starts_with("LISTED="))
+        .collect();
+    assert_eq!(lists, [format!("LISTED={LISTED}")]);
+}
+
+#[test]
+fn prefix_prints_the_resolved_path_and_the_judged_directory_and_refuses_with_one_line_at_exit_1() {
+    use std::os::unix::fs::MetadataExt;
     let case = Case::new();
     let root = &case.0;
     fs::write(root.join("entry"), "").unwrap();
@@ -111,8 +262,34 @@ fn prefix_prints_the_resolved_path_and_refuses_with_one_line_at_exit_1() {
         );
         return;
     }
-    let printed = format!("{}/absent\n", root.display());
+    let numbers = |directory: &Path| {
+        let found = fs::metadata(directory).unwrap();
+        format!("{} {}", found.dev(), found.ino())
+    };
+    let printed = format!("{}/absent\nparent {}\n", root.display(), numbers(root));
     assert_eq!((code, stdout, stderr), (Some(0), printed, String::new()));
+    let empty = root.join("empty");
+    fs::create_dir(&empty).unwrap();
+    let printed = format!("{}\ndirectory {}\n", empty.display(), numbers(&empty));
+    let words = [OsStr::new("prefix"), empty.as_os_str()];
+    assert_eq!(ran(&words), (Some(0), printed, String::new()));
+    let stat = Command::new("stat")
+        .args(["-L", "-c", "%d %i", "--"])
+        .arg(&empty)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&stat.stdout),
+        format!("{}\n", numbers(&empty))
+    );
+    fs::remove_dir(&empty).unwrap();
+    let through = format!("/proc/self/root{}/absent", root.display());
+    let line = format!(
+        "native-install: {through} passes through /proc, a name the kernel resolves for each \
+         process on its own; name PREFIX by a path every process of the build resolves alike\n"
+    );
+    let words = [OsStr::new("prefix"), OsStr::new(&through)];
+    assert_eq!(ran(&words), (Some(1), String::new(), line));
     let line = format!(
         "native-install: {} is occupied; the controlled build installs into an empty PREFIX\n",
         root.display()
@@ -125,4 +302,596 @@ fn prefix_prints_the_resolved_path_and_refuses_with_one_line_at_exit_1() {
     let head = format!("native-install: {} holds the byte `$`; ", dollar.display());
     assert!(stderr.starts_with(&head), "{stderr}");
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
+}
+
+fn sums(directory: &Path, names: &[&OsStr]) -> String {
+    let mut command = Command::new("sha256sum");
+    command.arg("--").args(names).current_dir(directory);
+    let output = bounded(command, LIMIT);
+    assert!(output.status.success(), "sha256sum {names:?}");
+    String::from_utf8(output.stdout).expect("sha256sum writes UTF-8")
+}
+
+#[test]
+fn archives_and_patches_print_the_lines_and_the_digest_of_the_host_s_sha256sum() {
+    let case = Case::new();
+    let lib = case.0.join("lib");
+    let patches = case.0.join("root/patches");
+    fs::create_dir_all(&lib).unwrap();
+    fs::create_dir_all(&patches).unwrap();
+    let ordered = ["-lead.a", "a\nb.a", "a b.a", "a\\b.a", "libB.a", "liba.a"];
+    for (at, name) in ordered.iter().rev().enumerate() {
+        fs::write(lib.join(name), format!("archive {at}")).unwrap();
+    }
+    fs::write(lib.join(".hidden.a"), "hidden").unwrap();
+    fs::write(lib.join("liba.so"), "shared").unwrap();
+    let names: Vec<&OsStr> = ordered.iter().map(OsStr::new).collect();
+    let expected = sums(&lib, &names);
+    assert_eq!(expected.lines().count(), ordered.len(), "{expected}");
+    let printed = ran(&[OsStr::new("archives"), lib.as_os_str()]);
+    assert_eq!(printed, (Some(0), expected, String::new()));
+    let ordered = [
+        "patches/-lead.patch",
+        "patches/0001 a.patch",
+        "patches/0002-b.patch",
+    ];
+    for (at, name) in ordered.iter().rev().enumerate() {
+        fs::write(case.0.join("root").join(name), format!("patch {at}")).unwrap();
+    }
+    let names: Vec<&OsStr> = ordered.iter().map(OsStr::new).collect();
+    let lines = sums(&case.0.join("root"), &names);
+    assert_eq!(lines.lines().count(), ordered.len(), "{lines}");
+    let digest = format!("{}\n", hexdigest(lines.as_bytes()));
+    let root = case.0.join("root");
+    let printed = ran(&[OsStr::new("patches"), root.as_os_str()]);
+    assert_eq!(printed, (Some(0), digest, String::new()));
+}
+
+fn quiet(command: &mut Command) -> &mut Command {
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+}
+
+fn git(tree: &Path, words: &[&str]) {
+    let mut command = Command::new("git");
+    quiet(command.arg("-C").arg(tree).args(words));
+    let output = bounded(command, LIMIT);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "git {words:?}: {stderr}");
+}
+
+fn staged(tree: &Path, path: &str) -> String {
+    let mut command = Command::new("git");
+    quiet(
+        command
+            .arg("-C")
+            .arg(tree)
+            .arg("show")
+            .arg(format!(":{path}")),
+    );
+    let output = bounded(command, LIMIT);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "git show :{path}: {stderr}");
+    text(output.stdout)
+}
+
+fn applied(
+    directory: &Path,
+    root: &Path,
+    copy: &Path,
+    tree: &Path,
+) -> (Option<i32>, String, String) {
+    let mut command = Command::new(BINARY);
+    command.arg(top()).args(["native-install", "apply"]);
+    quiet(command.args([root, copy, tree]).current_dir(directory));
+    let output = bounded(command, LIMIT);
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+fn change(from: &str, to: &str) -> String {
+    format!("--- a/file\n+++ b/file\n@@ -1 +1 @@\n-{from}\n+{to}\n")
+}
+
+#[test]
+fn apply_applies_a_copy_of_each_patch_in_byte_order_and_prints_the_digest_of_the_copies() {
+    let case = Case::new();
+    let (root, tree) = (case.0.join("root"), case.0.join("tree"));
+    let file = tree.join("file");
+    fs::create_dir_all(root.join("patches")).unwrap();
+    fs::create_dir(&tree).unwrap();
+    git(&tree, &["init", "--quiet"]);
+    fs::write(&file, "one\n").unwrap();
+    git(&tree, &["add", "file"]);
+    let set = [
+        ("0002-second.patch", change("two", "three")),
+        ("0001-first.patch", change("one", "two")),
+    ];
+    for (name, patch) in &set {
+        fs::write(root.join("patches").join(name), patch).unwrap();
+    }
+    let (code, digest, stderr) = ran(&[OsStr::new("patches"), root.as_os_str()]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    let copy = case.0.join("copy");
+    let first = applied(&case.0, &root, &copy, &tree);
+    assert_eq!(first, (Some(0), digest.clone(), String::new()));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "three\n");
+    assert_eq!(
+        staged(&tree, "file"),
+        "one\n",
+        "the apply changed the index"
+    );
+    for (name, patch) in &set {
+        let copied = fs::read_to_string(copy.join("patches").join(name)).unwrap();
+        assert_eq!(&copied, patch, "{name}");
+    }
+    let again = applied(&case.0, &root, &copy, &tree);
+    let line = format!(
+        "native-install: {} cannot be made: File exists (os error 17)\n",
+        copy.display()
+    );
+    assert_eq!(again, (Some(1), String::new(), line));
+    let other = case.0.join("other");
+    let (code, stdout, stderr) = applied(&case.0, &root, &other, &tree);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
+    let head = format!("native-install: git -C {} apply ", tree.display());
+    assert!(stderr.starts_with(&head), "{stderr}");
+    assert!(!stderr.contains("--index"), "{stderr}");
+    assert!(
+        stderr.contains("/other/patches/0001-first.patch: "),
+        "{stderr}"
+    );
+    assert!(other.join("patches/0002-second.patch").is_file());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "three\n");
+    fs::remove_file(root.join("patches/0001-first.patch")).unwrap();
+    fs::write(
+        root.join("patches/0002-second.patch"),
+        change("three", "four"),
+    )
+    .unwrap();
+    let (code, later, stderr) = ran(&[OsStr::new("patches"), root.as_os_str()]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    assert_ne!(later, digest);
+    let relative = applied(&case.0, &root, Path::new("relative"), &tree);
+    assert_eq!(relative, (Some(0), later, String::new()));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "four\n");
+    assert!(case.0.join("relative/patches/0002-second.patch").is_file());
+}
+
+fn started(
+    directory: &Path,
+    variables: &[(&str, &OsStr)],
+    words: &[&OsStr],
+    input: Stdio,
+) -> (Option<i32>, String, String) {
+    waitable().expect("SIGCHLD keeps a child's status");
+    let mut command = Command::new(BINARY);
+    command
+        .arg(top())
+        .arg("native-install")
+        .args(words)
+        .current_dir(directory)
+        .env_clear()
+        .envs(variables.iter().copied())
+        .process_group(0)
+        .stdin(input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = bounded_started(command.spawn().expect("the binary starts"), LIMIT);
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the run writes UTF-8");
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+/// `identity` prints the device and inode of the entry its path resolves to, in the decimal form
+/// of `stat -c '%d %i'` and of the second line of `prefix`. If path resolution fails, `identity`
+/// writes one diagnostic line to stderr and exits with status 1.
+#[test]
+fn identity_prints_the_numbers_of_the_entry_its_path_resolves_to_as_prefix_and_stat_print_them() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let case = Case::new();
+    let root = &case.0;
+    let empty = root.join("empty");
+    fs::create_dir(&empty).unwrap();
+    symlink("empty", root.join("link")).unwrap();
+    symlink("absent", root.join("dangling")).unwrap();
+    let found = fs::metadata(&empty).unwrap();
+    let numbers = format!("{} {}\n", found.dev(), found.ino());
+    let above = fs::metadata(root).unwrap();
+    assert_ne!((found.dev(), found.ino()), (above.dev(), above.ino()));
+    let word = OsStr::new("identity");
+    let printed = (Some(0), numbers.clone(), String::new());
+    assert_eq!(ran(&[word, empty.as_os_str()]), printed);
+    assert_eq!(ran(&[word, root.join("link").as_os_str()]), printed);
+    let here = started(&empty, &[], &[word, OsStr::new(".")], Stdio::null());
+    assert_eq!(here, printed);
+    let stat = Command::new("stat")
+        .args(["-c", "%d %i", "--"])
+        .arg(&empty)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&stat.stdout), numbers);
+    if listed(root) {
+        let (code, stdout, stderr) = ran(&[OsStr::new("prefix"), empty.as_os_str()]);
+        assert_eq!(code, Some(0), "{stderr}");
+        let second = format!("directory {numbers}");
+        assert_eq!(stdout.split_once('\n').map(|lines| lines.1), Some(&*second));
+    }
+    for name in ["absent", "dangling"] {
+        let path = root.join(name);
+        let (code, stdout, stderr) = ran(&[word, path.as_os_str()]);
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{name}: {stderr}");
+        let head = format!("native-install: {} cannot be looked up: ", path.display());
+        assert!(stderr.starts_with(&head), "{name}: {stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{name}: {stderr}");
+    }
+}
+
+#[test]
+fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_alone() {
+    let case = Case::new();
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    let words = ["cleared", "--", "env"].map(OsStr::new);
+    let lines = |variables: &[(&str, &OsStr)]| {
+        let (code, stdout, stderr) = started(&case.0, variables, &words, Stdio::null());
+        assert_eq!((code, stderr.as_str()), (Some(0), ""));
+        stdout.lines().map(str::to_owned).collect::<BTreeSet<_>>()
+    };
+    let kept = [
+        ("PATH", path.as_os_str()),
+        ("HOME", OsStr::new("/home of the caller")),
+        ("TMPDIR", case.0.as_os_str()),
+        ("PIP_CONFIG_FILE", OsStr::new("/etc/pip of the caller.conf")),
+        ("CC", OsStr::new("cc -pipe")),
+        ("CFLAGS", OsStr::new("-O1 -g")),
+        ("LDFLAGS", OsStr::new("")),
+    ];
+    let names: Vec<&str> = kept.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, KEPT);
+    let beside = [
+        ("BASH_ENV", "/startup.sh"),
+        ("BASH_FUNC_cd%%", "() { echo elsewhere; }"),
+        ("CXX", "false"),
+        ("DESTDIR", "/elsewhere"),
+        ("LC_ALL", "C"),
+        ("MAKE", "false"),
+        ("MAKEFLAGS", "libdir=/elsewhere"),
+        ("PIP_INDEX_URL", "https://elsewhere.invalid/simple"),
+        ("PKG_CONFIG_PATH", "/elsewhere"),
+        ("prefix", "/elsewhere"),
+    ];
+    let mut variables = kept.to_vec();
+    variables.extend(
+        beside
+            .iter()
+            .map(|(name, value)| (*name, OsStr::new(*value))),
+    );
+    let line = |(name, value): &(&str, &OsStr)| format!("{name}={}", value.to_str().unwrap());
+    assert_eq!(lines(&variables), kept.iter().map(line).collect());
+    let two = [kept[0], kept[4]];
+    let mut variables = two.to_vec();
+    variables.extend(
+        beside
+            .iter()
+            .map(|(name, value)| (*name, OsStr::new(*value))),
+    );
+    assert_eq!(lines(&variables), two.iter().map(line).collect());
+}
+
+/// The command inherits the working directory of `cleared`. The first argument after `--` names
+/// the command; the remaining arguments go to the command.
+#[test]
+fn cleared_gives_its_command_its_arguments_its_directory_its_streams_and_its_exit_code() {
+    let case = Case::new();
+    let root = &case.0;
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    fs::write(root.join("input"), "from the input\n").unwrap();
+    let script = "cat; printf '%s|' \"$@\"; pwd -P; echo to the error stream >&2; exit 7";
+    let words = [
+        "cleared", "--", "sh", "-c", script, "sh", "a b", "", "--", "-x",
+    ]
+    .map(OsStr::new);
+    let input = Stdio::from(fs::File::open(root.join("input")).unwrap());
+    let ended = started(root, &[("PATH", path.as_os_str())], &words, input);
+    let printed = format!("from the input\na b||--|-x|{}\n", root.display());
+    let expected = (Some(7), printed, "to the error stream\n".to_owned());
+    assert_eq!(ended, expected);
+}
+
+#[test]
+fn cleared_exits_127_for_a_command_it_does_not_find_and_126_for_one_it_cannot_start() {
+    let case = Case::new();
+    let root = &case.0;
+    let plain = root.join("plain");
+    fs::write(&plain, "#!/bin/sh\n").unwrap();
+    let bare = root.join("bare");
+    fs::write(&bare, "exit 0\n").unwrap();
+    fs::set_permissions(&bare, fs::Permissions::from_mode(0o755)).unwrap();
+    let absent = root.join("absent");
+    let variables = [("PATH", root.as_os_str())];
+    for (command, code, error) in [
+        (
+            absent.as_os_str(),
+            127,
+            "No such file or directory (os error 2)",
+        ),
+        (
+            OsStr::new("absent"),
+            127,
+            "No such file or directory (os error 2)",
+        ),
+        (plain.as_os_str(), 126, "Permission denied (os error 13)"),
+        (root.as_os_str(), 126, "Permission denied (os error 13)"),
+        (OsStr::new("bare"), 126, "Exec format error (os error 8)"),
+    ] {
+        let words = [OsStr::new("cleared"), OsStr::new("--"), command];
+        let ended = started(root, &variables, &words, Stdio::null());
+        let shown = Path::new(command).display();
+        let line = format!("native-install: {shown} cannot be started: {error}\n");
+        assert_eq!(ended, (Some(code), String::new(), line));
+    }
+}
+
+#[test]
+fn cleared_starts_its_command_with_sigpipe_at_its_default_action() {
+    let case = Case::new();
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    let words = ["cleared", "--", "cat", "/proc/self/status"].map(OsStr::new);
+    let variables = [("PATH", path.as_os_str())];
+    let (code, stdout, stderr) = started(&case.0, &variables, &words, Stdio::null());
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    let ignored = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .expect("the status of a process names its ignored signals");
+    let ignored = u64::from_str_radix(ignored.trim(), 16).expect("the mask is hexadecimal");
+    assert_eq!(
+        ignored & (1 << (libc::SIGPIPE - 1)),
+        0,
+        "SigIgn: {ignored:#x}"
+    );
+}
+
+/// `started_as` starts the binary as [`started`] does with standard input from `/dev/null`, behind
+/// `before`, which runs in the child ahead of the binary's `execve`.
+fn started_as(
+    directory: &Path,
+    words: &[&OsStr],
+    before: fn() -> std::io::Result<()>,
+) -> (Option<i32>, String, String) {
+    waitable().expect("SIGCHLD keeps a child's status");
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    let mut command = Command::new(BINARY);
+    command
+        .arg(top())
+        .arg("native-install")
+        .args(words)
+        .current_dir(directory)
+        .env_clear()
+        .env("PATH", path)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: `before` calls `signal` or `close` alone, each async-signal-safe, between `fork`
+    // and `execve` in the child.
+    unsafe {
+        command.pre_exec(before);
+    }
+    let output = bounded_started(command.spawn().expect("the binary starts"), LIMIT);
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the run writes UTF-8");
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+/// The tool installs a SIGXFSZ handler for its own writes, and `execve` resets a caught signal
+/// to its default action. `cleared` starts its command ahead of that handler, so a command whose
+/// caller ignores SIGXFSZ starts with the signal ignored.
+#[test]
+fn cleared_starts_its_command_with_the_sigxfsz_action_its_caller_ignores() {
+    fn ignored() -> std::io::Result<()> {
+        // SAFETY: `signal` with `SIG_IGN` installs no handler and is async-signal-safe.
+        match unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) } {
+            libc::SIG_ERR => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    }
+    let case = Case::new();
+    let words = ["cleared", "--", "cat", "/proc/self/status"].map(OsStr::new);
+    let (code, stdout, stderr) = started_as(&case.0, &words, ignored);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    let mask = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .expect("the status of a process names its ignored signals");
+    let mask = u64::from_str_radix(mask.trim(), 16).expect("the mask is hexadecimal");
+    assert_ne!(
+        mask & (1 << (libc::SIGXFSZ - 1)),
+        0,
+        "the command lost the ignored SIGXFSZ of the tool's caller: SigIgn {mask:#x}"
+    );
+}
+
+/// The runtime of the tool's process opens `/dev/null` at each of the descriptors 0, 1 and 2 it
+/// finds closed at its start, so a standard input the caller closed reaches the command of
+/// `cleared` open on that file.
+#[test]
+fn cleared_gives_its_command_dev_null_at_a_standard_stream_its_caller_closed() {
+    fn closed() -> std::io::Result<()> {
+        // SAFETY: `close` is async-signal-safe, and descriptor 0 is the child's own.
+        match unsafe { libc::close(0) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    }
+    let case = Case::new();
+    let words = ["cleared", "--", "readlink", "/proc/self/fd/0"].map(OsStr::new);
+    let ended = started_as(&case.0, &words, closed);
+    assert_eq!(ended, (Some(0), "/dev/null\n".to_owned(), String::new()));
+}
+
+/// `scratch` judges the directory `mktemp -d` uses under the tool's own `TMPDIR`. It prints
+/// nothing at exit 0 for a directory of the user's own that only the user writes, and one line at
+/// exit 1 for the same directory once its group can write it without the sticky bit.
+#[test]
+fn scratch_admits_a_private_tmpdir_and_refuses_one_its_group_can_write_with_one_line_at_exit_1() {
+    let case = Case::new();
+    let scratch = case.0.join("scratch");
+    fs::create_dir(&scratch).unwrap();
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    let variables = [("PATH", path.as_os_str()), ("TMPDIR", scratch.as_os_str())];
+    let words = [OsStr::new("scratch")];
+    let judged = |mode: u32| {
+        fs::set_permissions(&scratch, fs::Permissions::from_mode(mode)).unwrap();
+        started(&case.0, &variables, &words, Stdio::null())
+    };
+    let line = format!(
+        "native-install: the scratch directory {} is writable by its group or by other users \
+         and has no sticky bit; set TMPDIR to a directory that you own and only you can write\n",
+        scratch.display()
+    );
+    assert_eq!(judged(0o700), (Some(0), String::new(), String::new()));
+    assert_eq!(judged(0o775), (Some(1), String::new(), line));
+    assert_eq!(judged(0o1775), (Some(0), String::new(), String::new()));
+    assert!(fs::read_dir(&scratch).unwrap().next().is_none());
+}
+
+/// A process in a user and mount namespace of its own, whose view alone holds a tmpfs with one
+/// entry over the directory it was started for. Dropping it kills and reaps the process.
+struct Guest(Child);
+
+impl Guest {
+    /// `over` returns `None` where the system gives this user no such namespace or no mount in it.
+    fn over(directory: &Path) -> Option<Self> {
+        let script =
+            "mount -t tmpfs tmpfs \"$1\" && : > \"$1/entry\" && echo ready && exec sleep 60";
+        let mut child = Command::new("unshare")
+            .args([
+                "--user",
+                "--map-root-user",
+                "--mount",
+                "sh",
+                "-c",
+                script,
+                "sh",
+            ])
+            .arg(directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let output = child.stdout.take();
+        let guest = Guest(child);
+        let mut line = String::new();
+        let read = BufReader::new(output?).read_line(&mut line);
+        (read.is_ok() && line == "ready\n").then_some(guest)
+    }
+}
+
+impl Drop for Guest {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The kernel follows a link of procfs into its target's view of the file system, while the link's
+/// text names a path of the caller's view. Through `/proc/<pid>/root` of a process whose view holds
+/// another directory at one path, a PREFIX names that process's directory and resolves by its text
+/// to the caller's, so the word refuses it for an existing PREFIX and for the parent of an absent one.
+#[test]
+fn prefix_refuses_a_spelling_that_the_kernel_resolves_to_another_directory_than_its_text() {
+    let case = Case::new();
+    let root = &case.0;
+    if !listed(root) {
+        eprintln!("skipped: the scratch root holds a byte outside the list");
+        return;
+    }
+    let directory = root.join("directory");
+    fs::create_dir(&directory).unwrap();
+    let Some(guest) = Guest::over(&directory) else {
+        eprintln!("skipped: this user starts no process with a mount namespace of its own");
+        return;
+    };
+    let through = format!("/proc/{}/root{}", guest.0.id(), directory.display());
+    for spelled in [PathBuf::from(&through), Path::new(&through).join("absent")] {
+        let (code, stdout, stderr) = ran(&[OsStr::new("prefix"), spelled.as_os_str()]);
+        let shown = spelled.display();
+        assert_eq!((code, stdout.as_str()), (Some(1), ""), "{shown}: {stderr}");
+        let line = format!("native-install: {shown} names another directory than ");
+        assert!(stderr.starts_with(&line), "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    }
+    assert!(fs::read_dir(&directory).unwrap().next().is_none());
+}
+
+/// Procfs resolves `self/cwd` and `self/root` for the accessing process at every mount point.
+#[test]
+fn prefix_refuses_a_spelling_through_a_procfs_under_another_mount_point() {
+    let case = Case::new();
+    let root = &case.0;
+    if !listed(root) {
+        eprintln!("skipped: the scratch root holds a byte outside the list");
+        return;
+    }
+    let (view, empty) = (root.join("view"), root.join("empty"));
+    for directory in [&view, &empty] {
+        fs::create_dir(directory).unwrap();
+    }
+    let script = "mount --rbind /proc \"$1\" || exit 77; cd \"$2\" && exec \"$3\" \"$4\" \
+                  native-install prefix \"$5\"";
+    let judged = |spelled: &Path| {
+        let mut command = Command::new("unshare");
+        command
+            .args([
+                "--user",
+                "--map-root-user",
+                "--mount",
+                "sh",
+                "-c",
+                script,
+                "sh",
+            ])
+            .args([&view, &empty, Path::new(BINARY), top(), spelled])
+            .stdin(Stdio::null());
+        let output = bounded(command, LIMIT);
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the tool writes UTF-8");
+        (
+            output.status.code(),
+            text(output.stdout),
+            text(output.stderr),
+        )
+    };
+    let through = format!("{}/self/root{}", view.display(), empty.display());
+    for spelled in [view.join("self/cwd/absent"), PathBuf::from(through)] {
+        let (code, stdout, stderr) = judged(&spelled);
+        // The shell exits 77 where its mount fails, and `unshare` names itself where the system
+        // gives this user no namespace. Every other ending is the tool's own.
+        if code == Some(77) || stderr.starts_with("unshare: ") {
+            eprintln!("skipped: this user mounts no procfs in a namespace of its own: {stderr}");
+            return;
+        }
+        let line = format!(
+            "native-install: {} passes through {}, a name the kernel resolves for each process \
+             on its own; name PREFIX by a path every process of the build resolves alike\n",
+            spelled.display(),
+            view.display()
+        );
+        assert_eq!(
+            (code, stdout.as_str(), stderr.as_str()),
+            (Some(1), "", &*line)
+        );
+    }
+    assert!(fs::read_dir(&empty).unwrap().next().is_none());
 }

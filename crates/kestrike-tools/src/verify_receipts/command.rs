@@ -17,8 +17,9 @@ use super::checker::{Checker, CheckerJudges, checker_inputs, derive_checker_rece
 use super::credit::{Lane, Refused, Workspace, blocked_lines, credit};
 use super::fault::Fault;
 use super::lane_evidence::lane_evidence;
-use super::receipt::{COMMITTED, LaneRun, build_receipt, ci_of};
-use super::report::{Output, TOOL};
+use super::receipt::{COMMITTED, LaneRun, Passed, ci_of, derived};
+use super::records::{MALFORMED, keyed, malformed, records_of};
+use super::report::{Output, Refusal, TOOL};
 use super::saved::{open_evidence, receipt_report, save_receipt};
 use super::shapes::receipt_shape_gap;
 use super::shared::{Crash, dict_of, read_json, same_json, spelled};
@@ -30,10 +31,14 @@ use crate::args::Values;
 use crate::classes::compiled;
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Text, Value};
-use crate::text::text;
+use crate::text::{no_memory, text};
 use crate::{hit_gate, python};
 
 const UNHELD: &str = "unheld.txt";
+
+const MALFORMED_LISTED: usize = 100;
+
+const ID_SHOWN: usize = 256;
 
 static CONTRACT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^CONTRACT_CASE=(\S+)$"));
 static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK_MIB=(\d+)$"));
@@ -294,10 +299,15 @@ fn relative(top: &Path, path: &Path) -> Text {
     Text::from_os(path.strip_prefix(top).unwrap_or(path).as_os_str())
 }
 
-struct Judged {
-    records: Vec<Value>,
-    refusals: Vec<Refused>,
-    receipt: Value,
+pub(super) struct Judged {
+    pub records: Vec<Value>,
+    pub refusals: Vec<Refused>,
+    pub receipt: Value,
+    /// The names the lane's run passed, each list under the target that reported it, as the
+    /// receipt derived from the evidence beside an imported one reads them. The receipt
+    /// itself lists the names under no target. Empty where the judgment derived no such
+    /// receipt: with no receipt path, for a checker's lane and for the barrier scan.
+    pub passed: Passed,
 }
 
 /// `judged` derives or imports the lane's receipt and credits the lane's records from it, in
@@ -313,7 +323,7 @@ struct Judged {
 /// 5. Otherwise it credits the records through [`credited`] over the receipt. Where the credit of
 ///    an imported receipt that differs from the derived one faults with a class other than
 ///    `Refusal`, it credits the derived receipt in its place.
-fn judged(
+pub(super) fn judged(
     checkout: &Checkout<'_>,
     lane: (&str, &Text, Option<&Text>, &Path, Option<&OsStr>, bool),
     admission: Vec<Refused>,
@@ -341,6 +351,7 @@ fn judged(
     let mut imported_refusals = Vec::new();
     let mut scanned = Vec::new();
     let mut fallback = None;
+    let mut passed = Passed::new();
     let receipt = match receipt_path {
         Some(path) => {
             let mut receipt = imported(path)?;
@@ -381,7 +392,11 @@ fn judged(
                         }
                         derived.into_receipt()
                     }
-                    None => build_receipt(&run, evidence)?,
+                    None => {
+                        let (receipt, by_target) = derived(&run, evidence)?;
+                        passed = by_target;
+                        receipt
+                    }
                 };
                 if !same_json(&without_ci(&receipt), &without_ci(&derived)) {
                     imported_refusals.push(unbound(
@@ -428,6 +443,7 @@ fn judged(
             records: Vec::new(),
             refusals: Vec::new(),
             receipt,
+            passed,
         });
     }
     let (records, refusals) = if !admission.is_empty() || word == "barriers" {
@@ -455,6 +471,7 @@ fn judged(
         records,
         refusals: all,
         receipt,
+        passed,
     })
 }
 
@@ -576,16 +593,77 @@ fn summarized(environ: &Environ, lines: &[Text]) -> Result<(), Fault> {
     Ok(())
 }
 
-fn admission_refusals(checkout: &Checkout<'_>) -> Result<Vec<Refused>, Fault> {
+fn lane_refusal(refusal: Refusal) -> Refused {
+    Refused {
+        code: refusal.code,
+        record: refusal.record,
+        reason: Value::String(refusal.reason),
+    }
+}
+
+pub(super) fn admission_refusals(checkout: &Checkout<'_>) -> Result<Vec<Refused>, Fault> {
     let (refusals, _) = checkout.admission()?;
-    Ok(refusals
-        .into_iter()
-        .map(|refusal| Refused {
-            code: refusal.code,
-            record: refusal.record,
-            reason: Value::String(refusal.reason),
-        })
-        .collect())
+    Ok(refusals.into_iter().map(lane_refusal).collect())
+}
+
+fn listed_refusal(refusal: Refusal) -> Refused {
+    let cut = {
+        let id = match &refusal.record {
+            Value::String(id) => Cow::Borrowed(id),
+            other => Cow::Owned(Text::from(json::line(other))),
+        };
+        let more = id.len().saturating_sub(ID_SHOWN);
+        (more > 0).then(|| (id.try_prefix(ID_SHOWN).unwrap_or_else(no_memory), more))
+    };
+    let Some((shown, more)) = cut else {
+        return lane_refusal(refusal);
+    };
+    let reason = text!(
+        refusal.reason,
+        "; the record is named by the first ",
+        ID_SHOWN,
+        " characters of its id, which holds ",
+        more,
+        " more"
+    );
+    Refused {
+        code: refusal.code,
+        record: Value::String(shown),
+        reason: Value::String(reason),
+    }
+}
+
+/// `malformed_records` returns the refusal [`malformed`] builds for each item of the catalog's
+/// `records` that the shape rule fails under the lanes of `fuzz`: the items of [`keyed`], then
+/// the items of a `records` list in its order.
+///
+/// # Errors
+///
+/// `malformed_records` returns the fault of [`records_of`].
+fn malformed_records(catalog: &Value, fuzz: &[Text]) -> Result<Vec<Refused>, Fault> {
+    let records = records_of(catalog)?.iter().enumerate();
+    let listed = records.filter_map(|(index, record)| malformed(index, record, fuzz));
+    let mut failing = keyed(catalog, fuzz).chain(listed);
+    let mut refusals: Vec<Refused> = failing
+        .by_ref()
+        .take(MALFORMED_LISTED)
+        .map(listed_refusal)
+        .collect();
+    let more = failing.count();
+    if more > 0 {
+        let reason = text!(
+            MALFORMED_LISTED,
+            " malformed records are listed; the catalog's shape rule fails ",
+            more,
+            " more"
+        );
+        refusals.push(Refused {
+            code: MALFORMED,
+            record: Value::Null,
+            reason: Value::String(reason),
+        });
+    }
+    Ok(refusals)
 }
 
 /// `lane_command` runs the `receipt` or `credit` command `values` selects. `credit --read-only`
@@ -698,10 +776,11 @@ pub(super) fn lane_command(top: &Path, values: &Values, environ: &Environ) -> Ou
     }
 }
 
-/// `Rejudges` answers the aggregate's second judgment of a lane from this checkout: a checker
-/// lane's receipt by its judge's `derive`, and the lane's credit by [`credit`] with an empty
-/// `LaneRun::ci` object. A checkout whose committed inputs cannot be read answers every credit
-/// with that fault.
+/// `Rejudges` answers the aggregate's second judgment of a lane from this checkout: the
+/// catalog's malformed records by [`malformed_records`] over the catalog that credit reads, a
+/// checker lane's receipt by its judge's `derive`, and the lane's credit by [`credit`] with an
+/// empty `LaneRun::ci` object. A checkout whose committed inputs cannot be read answers the
+/// malformed records and every credit with that fault.
 pub(super) struct Rejudges<'a> {
     checkout: Result<Checkout<'a>, Fault>,
     starts: Starts,
@@ -717,6 +796,11 @@ impl<'a> Rejudges<'a> {
 }
 
 impl super::rejudge::LaneJudges for Rejudges<'_> {
+    fn malformed_records(&self) -> Result<Vec<Refused>, Fault> {
+        let checkout = self.checkout.as_ref().map_err(Clone::clone)?;
+        malformed_records(&checkout.catalog, &checkout.fuzz)
+    }
+
     fn derive(
         &self,
         checker: &Checker,
@@ -768,3 +852,7 @@ pub fn child(top: &Path, args: &[OsString], out: &mut dyn std::io::Write) -> u8 
     let judges = Rejudges::new(top);
     super::children::serve_child(top, args, &Starts::own(top), &judges, out)
 }
+
+#[cfg(test)]
+#[path = "command_tests.rs"]
+mod tests;

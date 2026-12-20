@@ -33,7 +33,7 @@ const HELD: Duration = Duration::from_millis(200);
 /// child has run to its end.
 #[test]
 fn a_child_of_status_quiet_starts_only_after_the_last_membership_ends() {
-    let scratch = crate::scratch::own_dir(&std::env::temp_dir(), "status-quiet", 0o700);
+    let scratch = crate::scratch::own_dir(&super::fixture::temp_base(), "status-quiet", 0o700);
     let made = scratch.join("made");
     let live = Live::enter();
     let (calling, called) = mpsc::channel();

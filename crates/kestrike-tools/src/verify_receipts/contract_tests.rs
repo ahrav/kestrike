@@ -1,8 +1,11 @@
 //! Each test of the base's read builds a scratch Git repository and passes its top to the call.
+//! `record` writes a record the catalog's shape rule admits, and a case that feeds another shape
+//! writes it out.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 use super::contract::{
@@ -10,11 +13,16 @@ use super::contract::{
 };
 use super::register::Files;
 use super::report::Refusal;
-use crate::environ::{Environ, set};
+use super::shared::READ_LIMIT;
+use crate::environ::{Environ, get, set};
+use crate::fixtures::tests::script;
 use crate::json::{self, Object, Text, Value};
-use crate::measurement_frame::tracked_tree::{commit, environ, git, repository};
+use crate::measurement_frame::test_support::shell_word;
+use crate::measurement_frame::tracked_tree::{commit, environ, git, repository, starts};
+use crate::paths::tests::Scratch;
 
 const CATALOG: &str = "verification/obligations.json";
+const INVENTORY: &str = "scripts/test-inventory.json";
 
 fn object(text: &str) -> Object {
     match json::parse(text).unwrap_or_else(|error| panic!("{text}: {error}")) {
@@ -23,10 +31,18 @@ fn object(text: &str) -> Object {
     }
 }
 
+const NEEDS_FIELDS: &str = "needs the fields ['id', 'property', 'transition', 'invariant', 'job', 'tests', 'controls', 'reference']";
+
+fn record(id: &str, invariant: &str) -> String {
+    format!(
+        r#"{{"id": "{id}", "property": "p", "transition": "t", "invariant": "{invariant}", "job": "workspace", "tests": ["unit::one"], "controls": [], "reference": "r"}}"#
+    )
+}
+
 fn catalog(records: &[(&str, &str)]) -> String {
     let records: Vec<String> = records
         .iter()
-        .map(|(id, invariant)| format!(r#"{{"id": "{id}", "invariant": "{invariant}"}}"#))
+        .map(|(id, invariant)| record(id, invariant))
         .collect();
     format!(r#"{{"records": [{}]}}"#, records.join(", "))
 }
@@ -47,17 +63,52 @@ fn records(refusals: &[Refusal]) -> Vec<String> {
         .collect()
 }
 
+fn said(refusals: &[Refusal]) -> Vec<(&str, String, String)> {
+    let line = |refusal: &Refusal| {
+        let record = json::line(&refusal.record);
+        (refusal.code, record, refusal.reason.to_string())
+    };
+    refusals.iter().map(line).collect()
+}
+
 fn write(top: &Path, name: &str, text: &str) {
     let path = top.join(name);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
 }
 
-fn crash<T>(result: Result<T, super::fault::Fault>) -> String {
+pub(super) fn crash<T>(result: Result<T, super::fault::Fault>) -> String {
     match result {
         Ok(_) => panic!("the call returns a crash"),
         Err(crash) => crash.to_string(),
     }
+}
+
+/// Commands using the returned `Environ` resolve `git` to the stand-in first. The stand-in appends
+/// the space-joined arguments after `-C <top>` to `log` and executes the first `case` arm in
+/// `answers` that matches that text. If execution reaches `esac`, the stand-in restores `PATH`
+/// from [`environ`] and delegates to `git`.
+pub(super) fn stand_in(directory: &Path, log: &Path, answers: &str) -> Environ {
+    let mut environ = environ();
+    let path = get(&environ, "PATH").cloned().unwrap_or_default();
+    script(
+        &directory.join("git"),
+        &format!(
+            "#!/bin/sh\ntop=\"$2\"\nshift 2\nline=\"$*\"\nprintf '%s\\n' \"$line\" >> {}\ncase \"$line\" in\n{answers}\nesac\nPATH={}\nexport PATH\nexec git -C \"$top\" \"$@\"\n",
+            shell_word(log),
+            shell_word(&path),
+        ),
+    );
+    let mut first = directory.as_os_str().to_owned();
+    first.push(":");
+    first.push(&path);
+    set(&mut environ, "PATH", first);
+    environ
+}
+
+pub(super) fn blob_id(top: &Path, commit: &str, name: &str) -> String {
+    let id = git(top, &["rev-parse", &format!("{commit}:{name}")]).stdout;
+    String::from_utf8(id).unwrap().trim().to_owned()
 }
 
 #[test]
@@ -100,17 +151,17 @@ fn a_row_names_a_record_by_its_reference_or_its_whole_id() {
 
 #[test]
 fn each_changed_record_needs_a_row_that_names_it() {
-    let head = json::parse(
-        r#"{"records": [{"id": "same", "invariant": "one"}, {"id": "named", "invariant": "NEW"},
-            {"id": "unnamed", "invariant": "NEW"}, {"id": "fresh", "invariant": "new"},
-            {"id": "bare"}, {"id": 7, "invariant": "x"}, "text"]}"#,
-    )
+    let head = json::parse(&catalog(&[
+        ("same", "one"),
+        ("named", "NEW"),
+        ("unnamed", "NEW"),
+        ("fresh", "new"),
+    ]))
     .unwrap();
     let invariants: HashMap<Text, Value> = [
         ("same", Value::String("one".into())),
         ("named", Value::String("old".into())),
         ("unnamed", Value::String("old".into())),
-        ("bare", Value::Null),
     ]
     .into_iter()
     .map(|(id, invariant)| (Text::from(id), invariant))
@@ -128,7 +179,7 @@ fn each_changed_record_needs_a_row_that_names_it() {
         ("incident", r#"{"kind": "incident", "changed": "unnamed"}"#),
     ]);
     let held: HashSet<Text> = [Text::from("held")].into();
-    let (refusals, changes) = contract_judgment(&head, &rows, &invariants, &held).unwrap();
+    let (refusals, changes) = contract_judgment(&head, &rows, &invariants, &held, &[]).unwrap();
     let change = |record: &str, rows: &[&str]| Change {
         record: record.into(),
         rows: rows.iter().map(|row| Text::from(*row)).collect(),
@@ -143,9 +194,99 @@ fn each_changed_record_needs_a_row_that_names_it() {
         "the invariant of unnamed differs from the base's, and no contract-change row that the base lacks names the record: add one under verification/intake/ whose property_action holds the record's id as its reference or whose changed text holds it"
     );
     assert_eq!(
-        crash(contract_judgment(&Value::Null, &rows, &invariants, &held)),
+        crash(contract_judgment(
+            &Value::Null,
+            &rows,
+            &invariants,
+            &held,
+            &[]
+        )),
         "AttributeError: 'NoneType' object has no attribute 'get'"
     );
+}
+
+/// The judgment holds each record to the catalog's shape rule before it reads the record's `id` or
+/// `invariant`: a record the rule fails is refused with the rule's sentence under the name the
+/// catalog's own judgment gives it, and its invariant is compared with no base text.
+#[test]
+fn a_record_of_the_wrong_shape_is_refused_with_the_shape_rule_s_sentence_and_not_compared() {
+    let sound = record("sound", "NEW");
+    let tests = sound
+        .replace("sound", "tests-text")
+        .replace(r#"["unit::one"]"#, r#""unit::one""#);
+    let bare = sound
+        .replace("sound", "bare-lane")
+        .replace(r#"["unit::one"]"#, "[]");
+    let smoke = bare
+        .replace("bare-lane", "smoke")
+        .replace("workspace", "fuzz");
+    let head = format!(
+        r#"{{"records": [{sound}, {{"id": "few", "invariant": "NEW"}}, {tests}, "text",
+            {{"id": 7, "invariant": "NEW"}}, {{"invariant": "NEW"}}, {bare}, {smoke}]}}"#
+    );
+    let head = json::parse(&head).unwrap();
+    let old = || Value::String("old".into());
+    let invariants: HashMap<Text, Value> = ["sound", "few", "tests-text", "bare-lane", "smoke"]
+        .into_iter()
+        .map(|id| (Text::from(id), old()))
+        .collect();
+    let (rows, held) = (files(&[]), HashSet::new());
+    let fuzz = [Text::from("fuzz")];
+    let (refusals, changes) = contract_judgment(&head, &rows, &invariants, &held, &fuzz).unwrap();
+    let changed: Vec<String> = changes
+        .iter()
+        .map(|change| change.record.to_string())
+        .collect();
+    assert_eq!(changed, ["sound", "smoke"]);
+    let text = "id, property, transition, invariant and job need text";
+    let refused = |code: &'static str, record: &str, reason: &str| {
+        (code, record.to_owned(), reason.to_owned())
+    };
+    let differs = |id: &str| {
+        let words = "differs from the base's, and no contract-change row that the base lacks names the record: add one under verification/intake/ whose property_action holds the record's id as its reference or whose changed text holds it";
+        refused(
+            "contract-change",
+            &format!(r#""{id}""#),
+            &format!("the invariant of {id} {words}"),
+        )
+    };
+    assert_eq!(
+        said(&refusals),
+        [
+            differs("sound"),
+            refused("malformed-record", r#""few""#, NEEDS_FIELDS),
+            refused(
+                "malformed-record",
+                r#""tests-text""#,
+                "tests must be a list of names"
+            ),
+            refused("malformed-record", "3", NEEDS_FIELDS),
+            refused("malformed-record", "7", NEEDS_FIELDS),
+            refused("malformed-record", "null", NEEDS_FIELDS),
+            refused(
+                "malformed-record",
+                r#""bare-lane""#,
+                "needs a test or a control"
+            ),
+            differs("smoke"),
+        ]
+    );
+    // A record of a lane outside the caller's fuzz lanes needs a test or a control.
+    let (refusals, changes) = contract_judgment(&head, &rows, &invariants, &held, &[]).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        said(&refusals)[7],
+        refused(
+            "malformed-record",
+            r#""smoke""#,
+            "needs a test or a control"
+        )
+    );
+    let id = sound.replace(r#""id": "sound""#, r#""id": 7"#);
+    let head = json::parse(&format!(r#"{{"records": [{id}]}}"#)).unwrap();
+    let (refusals, changes) = contract_judgment(&head, &rows, &invariants, &held, &fuzz).unwrap();
+    assert!(changes.is_empty());
+    assert_eq!(said(&refusals), [refused("malformed-record", "7", text)]);
 }
 
 #[test]
@@ -155,6 +296,7 @@ fn no_base_compares_nothing_and_says_so() {
         &Value::Null,
         None,
         &Environ::new(),
+        &[],
     )
     .unwrap();
     assert!(compared.refusals.is_empty());
@@ -190,7 +332,8 @@ fn the_tree_is_judged_against_the_merge_base() {
     write(top, CATALOG, &now);
     commit(top, "head");
     let head = json::parse(&now).unwrap();
-    let compare = || contract_command(top, &head, Some(OsStr::new("side")), &environ()).unwrap();
+    let compare =
+        || contract_command(top, &head, Some(OsStr::new("side")), &environ(), &[]).unwrap();
     let compared = compare();
     assert_eq!(records(&compared.refusals), [r#""moved""#]);
     assert_eq!(
@@ -272,6 +415,248 @@ fn a_base_git_cannot_compare_is_a_crash() {
     );
 }
 
+/// The base's read holds each record of the base's catalog to the shape rule before it reads the
+/// record's `id` or `invariant`, so a base with a record of another shape is an unreadable base.
+#[test]
+fn a_base_record_of_the_wrong_shape_is_a_crash_with_the_shape_rule_s_sentence() {
+    let sound = record("moved", "one");
+    let tests = sound.replace(r#"["unit::one"]"#, r#""unit::one""#);
+    let few = r#"{"id": "few", "invariant": "one"}"#;
+    let scratch = repository(
+        "contract-shape",
+        &[(
+            CATALOG,
+            format!(r#"{{"records": [{sound}, {few}]}}"#).as_bytes(),
+        )],
+    );
+    let top = &scratch.0;
+    let lacking = commit(top, "lacking");
+    write(top, CATALOG, &format!(r#"{{"records": [{tests}]}}"#));
+    let text = commit(top, "text");
+    write(top, CATALOG, &format!(r#"{{"records": [{sound}, 7]}}"#));
+    let number = commit(top, "number");
+    write(top, CATALOG, &catalog(&[("moved", "TWO")]));
+    commit(top, "head");
+    let read = |base: &str| base_contract(top, OsStr::new(base), &environ());
+    let unreadable = |commit: &str, record: &str, reason: &str| {
+        format!("Crash: unreadable {CATALOG} at {commit}: record {record}: {reason}")
+    };
+    assert_eq!(
+        crash(read(&lacking)),
+        unreadable(&lacking, "'few'", NEEDS_FIELDS)
+    );
+    assert_eq!(
+        crash(read(&text)),
+        unreadable(&text, "'moved'", "tests must be a list of names")
+    );
+    assert_eq!(crash(read(&number)), unreadable(&number, "1", NEEDS_FIELDS));
+    // The command carries the base's crash and judges nothing against that base.
+    let head = json::parse(&catalog(&[("moved", "TWO")])).unwrap();
+    let compared = contract_command(top, &head, Some(OsStr::new(&lacking)), &environ(), &[]);
+    assert_eq!(crash(compared), unreadable(&lacking, "'few'", NEEDS_FIELDS));
+}
+
+/// The inventory text of a commit: each lane of `fuzz` as a fuzz lane and each of `tests` as a
+/// qualified test lane.
+fn lanes(fuzz: &[&str], tests: &[&str]) -> String {
+    let fuzz = fuzz
+        .iter()
+        .map(|lane| format!(r#""{lane}": {{"rows": []}}"#));
+    let tests = tests
+        .iter()
+        .map(|lane| format!(r#""{lane}": {{"target": "unit", "rows": []}}"#));
+    let lanes: Vec<String> = fuzz.chain(tests).collect();
+    format!(r#"{{"qualified": {{{}}}}}"#, lanes.join(", "))
+}
+
+/// A record of the job `lane` with no test and no control, which the shape rule admits for a fuzz
+/// lane alone.
+fn bare(id: &str, invariant: &str, lane: &str) -> String {
+    record(id, invariant)
+        .replace(r#"["unit::one"]"#, "[]")
+        .replace("workspace", lane)
+}
+
+/// The base's records are judged under the fuzz lanes of the base's own inventory. A tree that
+/// retires or renames a fuzz lane leaves the base's record of that lane, which holds no test and no
+/// control, readable: an unchanged invariant compares clean and a changed one needs its row.
+#[test]
+fn a_base_record_of_a_fuzz_lane_the_tree_retired_is_read_under_the_base_s_own_lanes() {
+    let old = format!(
+        r#"{{"records": [{}, {}]}}"#,
+        record("kept", "one"),
+        bare("smoke", "two", "fuzz-old")
+    );
+    let scratch = repository(
+        "contract-lanes",
+        &[
+            (CATALOG, old.as_bytes()),
+            (INVENTORY, lanes(&["fuzz-old"], &["search"]).as_bytes()),
+        ],
+    );
+    let top = &scratch.0;
+    let base = commit(top, "base");
+    let read = |base: &str| base_contract(top, OsStr::new(base), &environ());
+    let invariant = |text: &str| Value::String(text.into());
+    let both: HashMap<Text, Value> = [
+        (Text::from("kept"), invariant("one")),
+        (Text::from("smoke"), invariant("two")),
+    ]
+    .into();
+
+    // The tree retires the lane and its record.
+    write(top, INVENTORY, &lanes(&[], &["search"]));
+    write(top, CATALOG, &catalog(&[("kept", "one")]));
+    commit(top, "retired");
+    assert_eq!(read(&base).unwrap().invariants, both);
+    let head = json::parse(&catalog(&[("kept", "one")])).unwrap();
+    let compared = contract_command(top, &head, Some(OsStr::new(&base)), &environ(), &[]).unwrap();
+    assert!(
+        compared.refusals.is_empty(),
+        "{:?}",
+        said(&compared.refusals)
+    );
+    assert_eq!(
+        json::line(&Value::Object(compared.extra)),
+        format!(r#"{{"contract_base": "{base}", "contract_changes": []}}"#)
+    );
+
+    // The tree renames the lane: the record keeps its id under the new job.
+    let renamed = |invariant: &str| {
+        format!(
+            r#"{{"records": [{}, {}]}}"#,
+            record("kept", "one"),
+            bare("smoke", invariant, "fuzz-new")
+        )
+    };
+    write(top, INVENTORY, &lanes(&["fuzz-new"], &["search"]));
+    write(top, CATALOG, &renamed("two"));
+    commit(top, "renamed");
+    let fuzz = [Text::from("fuzz-new")];
+    let compare = |head: &str| {
+        let head = json::parse(head).unwrap();
+        contract_command(top, &head, Some(OsStr::new(&base)), &environ(), &fuzz).unwrap()
+    };
+    assert!(compare(&renamed("two")).refusals.is_empty());
+    assert_eq!(records(&compare(&renamed("TWO")).refusals), [r#""smoke""#]);
+    // The caller's lanes are the tree's: without them the tree's own record is refused.
+    let head = json::parse(&renamed("two")).unwrap();
+    let laneless = contract_command(top, &head, Some(OsStr::new(&base)), &environ(), &[]).unwrap();
+    let needs = "needs a test or a control".to_owned();
+    assert_eq!(
+        said(&laneless.refusals),
+        [("malformed-record", r#""smoke""#.to_owned(), needs)]
+    );
+
+    // A base lends its records the lanes its own inventory declares as fuzz lanes, and no other:
+    // a lane the base holds as a test lane, a lane only the tree declares, and every lane of a
+    // base without an inventory leave such a record a crash.
+    let needs = |commit: &str| {
+        format!(
+            "Crash: unreadable {CATALOG} at {commit}: record 'smoke': needs a test or a control"
+        )
+    };
+    write(top, INVENTORY, &lanes(&[], &["search", "fuzz-old"]));
+    write(top, CATALOG, &old);
+    let targeted = commit(top, "targeted");
+    assert_eq!(crash(read(&targeted)), needs(&targeted));
+    write(top, INVENTORY, &lanes(&["fuzz-new"], &["search"]));
+    let foreign = commit(top, "foreign");
+    assert_eq!(crash(read(&foreign)), needs(&foreign));
+    fs::remove_file(top.join(INVENTORY)).unwrap();
+    let absent = commit(top, "absent");
+    assert_eq!(crash(read(&absent)), needs(&absent));
+    // The base commit's inventory governs lane classification during comparison.
+    write(top, INVENTORY, &lanes(&["fuzz-old"], &["search"]));
+    commit(top, "current");
+    let tree = [Text::from("fuzz-old")];
+    let head = json::parse(&old).unwrap();
+    for base in [&targeted, &foreign, &absent] {
+        assert_eq!(crash(read(base)), needs(base));
+        let compared = contract_command(top, &head, Some(OsStr::new(base)), &environ(), &tree);
+        assert_eq!(crash(compared), needs(base));
+    }
+    for (inventory, reason) in [
+        ("{", "expected a key at byte 1"),
+        (
+            r#"{"qualified": {}, "qualified": {}}"#,
+            "repeats the member 'qualified'",
+        ),
+    ] {
+        write(top, INVENTORY, inventory);
+        let broken = commit(top, "broken");
+        assert_eq!(
+            crash(read(&broken)),
+            format!("Crash: unreadable {INVENTORY} at {broken}: {reason}")
+        );
+    }
+    // An inventory with no map of lanes declares no fuzz lane, and a base without a catalog reads
+    // no inventory.
+    write(top, INVENTORY, r#"{"qualified": []}"#);
+    let listed = commit(top, "listed");
+    assert_eq!(crash(read(&listed)), needs(&listed));
+    write(top, CATALOG, &catalog(&[("kept", "one")]));
+    let plain = commit(top, "plain");
+    assert_eq!(read(&plain).unwrap().invariants.len(), 1);
+    fs::remove_file(top.join(CATALOG)).unwrap();
+    write(top, INVENTORY, "{");
+    let bare_tree = commit(top, "no catalog");
+    assert!(read(&bare_tree).unwrap().invariants.is_empty());
+}
+
+/// A `records` object or text holds no record: each key or code point is an item the shape rule
+/// fails. The tree's judgment refuses each one, and a base with one is an unreadable base. An
+/// empty object, an empty text and an empty list hold no item.
+#[test]
+fn a_records_object_or_text_is_refused_item_by_item_and_is_no_empty_catalog() {
+    let (rows, held, invariants) = (files(&[]), HashSet::new(), HashMap::new());
+    let refused = |place: &str| {
+        (
+            "malformed-record",
+            place.to_owned(),
+            NEEDS_FIELDS.to_owned(),
+        )
+    };
+    for records in [r#"{"kept": 1, "moved": 2}"#, r#""é𝄞""#] {
+        let head = json::parse(&format!(r#"{{"records": {records}}}"#)).unwrap();
+        let (refusals, changes) = contract_judgment(&head, &rows, &invariants, &held, &[]).unwrap();
+        assert!(changes.is_empty(), "{records}");
+        assert_eq!(said(&refusals), [refused("0"), refused("1")], "{records}");
+    }
+    let scratch = repository(
+        "contract-keyed",
+        &[(CATALOG, br#"{"records": {"kept": {"id": "kept"}}}"#)],
+    );
+    let top = &scratch.0;
+    let object = commit(top, "object");
+    write(top, CATALOG, r#"{"records": "é𝄞"}"#);
+    let text = commit(top, "text");
+    let mut empty = Vec::new();
+    for records in ["{}", r#""""#, "[]"] {
+        write(top, CATALOG, &format!(r#"{{"records": {records}}}"#));
+        empty.push(commit(top, records));
+    }
+    write(top, CATALOG, &catalog(&[("kept", "NEW")]));
+    commit(top, "head");
+    let read = |base: &str| base_contract(top, OsStr::new(base), &environ());
+    for base in [&object, &text] {
+        assert_eq!(
+            crash(read(base)),
+            format!("Crash: unreadable {CATALOG} at {base}: record 0: {NEEDS_FIELDS}")
+        );
+    }
+    for base in &empty {
+        assert!(read(base).unwrap().invariants.is_empty(), "{base}");
+    }
+    // The command carries the crash, so the tree's changed record is compared with no such base.
+    let head = json::parse(&catalog(&[("kept", "NEW")])).unwrap();
+    let compared = contract_command(top, &head, Some(OsStr::new(&object)), &environ(), &[]);
+    assert_eq!(
+        crash(compared),
+        format!("Crash: unreadable {CATALOG} at {object}: record 0: {NEEDS_FIELDS}")
+    );
+}
+
 #[test]
 fn the_base_is_read_from_the_checkout_s_own_repository() {
     let scratch = repository(
@@ -302,8 +687,15 @@ fn the_base_is_read_from_the_checkout_s_own_repository() {
     }
 }
 
+/// The base is read by its stored objects, whatever the caller's replacement references say: a
+/// `refs/replace` entry of the caller's repository stands in for no commit of the base. The
+/// base's catalog and register are read as the repository stores them, and the history that
+/// `HEAD` shares with a base is the stored one, whatever the caller's environment holds under
+/// the variable that turns replacement off. Read through the entry, the base would hold the
+/// stand-in's invariant and row, and a commit behind the base would share no history with
+/// `HEAD`.
 #[test]
-fn the_base_is_read_with_the_caller_s_replace_refs() {
+fn the_base_is_read_as_the_repository_stores_it_whatever_replace_ref_it_holds() {
     let scratch = repository(
         "contract-replace",
         &[(CATALOG, catalog(&[("a", "one")]).as_bytes())],
@@ -319,25 +711,261 @@ fn the_base_is_read_with_the_caller_s_replace_refs() {
     let stand_in = commit(top, "stand-in");
     git(top, &["checkout", "--quiet", "--detach", &head]);
     git(top, &["replace", &base, &stand_in]);
-    let assert_base = |environ: &Environ, invariant: &str, rows: &[&str]| {
-        let read = base_contract(top, OsStr::new(&base), environ).unwrap();
-        assert_eq!(read.commit, Text::from(base.as_str()));
+    let replaced = git(top, &["show", "--no-patch", "--format=%s", &base]).stdout;
+    let read_through = replaced.trim_ascii() == b"stand-in";
+    assert!(read_through, "the repository reads the entry");
+    for value in [None, Some("1"), Some("0")] {
+        let mut environ = environ();
+        if let Some(value) = value {
+            set(&mut environ, "GIT_NO_REPLACE_OBJECTS", value.into());
+        }
+        let read = base_contract(top, OsStr::new(&base), &environ).unwrap();
+        assert_eq!(read.commit, Text::from(base.as_str()), "{value:?}");
         assert_eq!(
             read.invariants.get(&Text::from("a")),
-            Some(&Value::String(invariant.into()))
+            Some(&Value::String("one".into())),
+            "{value:?}"
         );
-        let rows: HashSet<Text> = rows.iter().map(|row| Text::from(*row)).collect();
-        assert_eq!(read.rows, rows);
-    };
-    let mut unreplaced = environ();
-    set(&mut unreplaced, "GIT_NO_REPLACE_OBJECTS", "1".into());
-    assert_base(&environ(), "replacement", &["row"]);
-    assert_base(&unreplaced, "one", &[]);
-    // The stand-in is a root commit, so with replace refs the ancestry of `HEAD` ends at `base`.
-    assert_eq!(
-        crash(base_contract(top, OsStr::new(&root), &environ())),
-        format!("Crash: --base '{root}' shares no history with HEAD")
+        assert_eq!(read.rows, HashSet::new(), "{value:?}");
+        // Through the entry the ancestry of `HEAD` would end at the stand-in, a root commit.
+        let read = base_contract(top, OsStr::new(&root), &environ).unwrap();
+        assert_eq!(read.commit, Text::from(root.as_str()), "{value:?}");
+    }
+}
+
+/// `base_contract` rejects symlinks at `INVENTORY` or `CATALOG` even when their target text is
+/// valid file content.
+#[test]
+fn a_base_file_that_is_a_link_is_an_unreadable_base() {
+    let old = format!(
+        r#"{{"records": [{}, {}]}}"#,
+        record("kept", "one"),
+        bare("smoke", "two", "fuzz-old")
     );
-    let read = base_contract(top, OsStr::new(&root), &unreplaced).unwrap();
-    assert_eq!(read.commit, Text::from(root.as_str()));
+    let declared = lanes(&["fuzz-old"], &["search"]);
+    let scratch = repository(
+        "contract-link",
+        &[(CATALOG, old.as_bytes()), (INVENTORY, declared.as_bytes())],
+    );
+    let top = &scratch.0;
+    let bin = Scratch::new("contract-link-bin");
+    let log = bin.0.join("git.log");
+    let logged = stand_in(&bin.0, &log, "");
+    let read = |base: &str| base_contract(top, OsStr::new(base), &logged);
+    let unread = |commit: &str, name: &str| {
+        let link = blob_id(top, commit, name);
+        let started = starts(&log);
+        fs::remove_file(&log).unwrap();
+        started.iter().all(|start| !start.contains(&link))
+    };
+    let mode = |commit: &str, name: &str| {
+        let listed = git(top, &["ls-tree", commit, "--", name]).stdout;
+        String::from_utf8(listed).unwrap()[..6].to_owned()
+    };
+    let regular = commit(top, "regular");
+    assert_eq!(read(&regular).unwrap().invariants.len(), 2);
+    assert!(!unread(&regular, INVENTORY));
+    let run = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(top.join(INVENTORY), run).unwrap();
+    let executable = commit(top, "executable");
+    assert_eq!(mode(&executable, INVENTORY), "100755");
+    assert_eq!(read(&executable).unwrap().invariants.len(), 2);
+
+    fs::remove_file(top.join(INVENTORY)).unwrap();
+    symlink(&declared, top.join(INVENTORY)).unwrap();
+    let linked = commit(top, "linked inventory");
+    assert_eq!(mode(&linked, INVENTORY), "120000");
+    fs::remove_file(&log).unwrap();
+    assert_eq!(
+        crash(read(&linked)),
+        format!("Crash: unreadable {INVENTORY} at {linked}: it is no regular file")
+    );
+    assert!(unread(&linked, INVENTORY));
+
+    fs::remove_file(top.join(INVENTORY)).unwrap();
+    write(top, INVENTORY, &declared);
+    fs::remove_file(top.join(CATALOG)).unwrap();
+    symlink(r#"{"records": []}"#, top.join(CATALOG)).unwrap();
+    let hollow = commit(top, "linked catalog");
+    assert_eq!(mode(&hollow, CATALOG), "120000");
+    assert_eq!(
+        crash(read(&hollow)),
+        format!("Crash: unreadable {CATALOG} at {hollow}: it is no regular file")
+    );
+    assert!(unread(&hollow, CATALOG));
+}
+
+/// `base_contract` runs `git cat-file` for a file only when the tree lists it at [`READ_LIMIT`]
+/// bytes or fewer.
+#[test]
+fn a_base_file_listed_past_the_read_limit_is_refused_ahead_of_its_read() {
+    let scratch = repository(
+        "contract-size",
+        &[
+            (CATALOG, catalog(&[("kept", "one")]).as_bytes()),
+            (INVENTORY, lanes(&[], &["search"]).as_bytes()),
+        ],
+    );
+    let top = &scratch.0;
+    let base = commit(top, "base");
+    let words = ["ls-tree", "-z", "-l", "--full-tree", &base, "--"];
+    let listing = git(top, &[&words[..], &[CATALOG, INVENTORY]].concat()).stdout;
+    let listing = String::from_utf8(listing).unwrap();
+    let bin = Scratch::new("contract-size-bin");
+    let (log, listed) = (bin.0.join("git.log"), bin.0.join("listing"));
+    let answer = format!(
+        "'ls-tree -z -l '*) exec /usr/bin/cat {};;",
+        shell_word(&listed)
+    );
+    let environ = stand_in(&bin.0, &log, &answer);
+    let read = |name: &str, size: &str| {
+        let sized = |record: &str| {
+            let (entry, path) = record.split_once('\t').unwrap();
+            let fields: Vec<&str> = entry.split_whitespace().collect();
+            let size = if path == name { size } else { fields[3] };
+            format!("{} {} {} {size}\t{path}\0", fields[0], fields[1], fields[2])
+        };
+        let records: String = listing.split_terminator('\0').map(sized).collect();
+        fs::write(&listed, records).unwrap();
+        let read = base_contract(top, OsStr::new(&base), &environ);
+        let started = starts(&log);
+        fs::remove_file(&log).unwrap();
+        (read, started)
+    };
+    let reads = |names: &[&str]| {
+        let mut expected = vec![
+            format!("rev-parse --verify --quiet --end-of-options {base}^{{commit}}"),
+            format!("merge-base {base} HEAD"),
+            format!("ls-tree -z -l --full-tree {base} -- {CATALOG} {INVENTORY}"),
+            format!("ls-tree -z --full-tree --name-only {base} -- verification/intake/"),
+        ];
+        for name in names {
+            let id = blob_id(top, &base, name);
+            let path = format!("{base}:{name}");
+            expected.push(format!(
+                "rev-parse --verify --quiet --end-of-options {path}"
+            ));
+            expected.push(format!("cat-file -t {id}"));
+            expected.push(format!("cat-file blob {id}"));
+        }
+        expected
+    };
+    let unreadable =
+        |name: &str, reason: &str| format!("Crash: unreadable {name} at {base}: {reason}");
+    let over = format!("it holds more than {READ_LIMIT} bytes");
+    let (limit, past) = (READ_LIMIT.to_string(), (READ_LIMIT + 1).to_string());
+
+    let (whole, started) = read("", "");
+    assert_eq!(whole.unwrap().invariants.len(), 1);
+    assert_eq!(started, reads(&[CATALOG, INVENTORY]));
+    let (bounded, started) = read(INVENTORY, &limit);
+    assert_eq!(bounded.unwrap().invariants.len(), 1);
+    assert_eq!(started, reads(&[CATALOG, INVENTORY]));
+
+    let (refused, started) = read(INVENTORY, &past);
+    assert_eq!(crash(refused), unreadable(INVENTORY, &over));
+    assert_eq!(started, reads(&[CATALOG]));
+    let (refused, started) = read(CATALOG, &past);
+    assert_eq!(crash(refused), unreadable(CATALOG, &over));
+    assert_eq!(started, reads(&[]));
+    let (refused, started) = read(INVENTORY, "BAD");
+    let sizeless = "its entry in the tree lists no size";
+    assert_eq!(crash(refused), unreadable(INVENTORY, sizeless));
+    assert_eq!(started, reads(&[CATALOG]));
+}
+
+#[test]
+fn a_base_file_is_read_only_as_the_one_blob_its_path_names() {
+    let scratch = repository(
+        "contract-bound",
+        &[
+            (CATALOG, catalog(&[("kept", "one")]).as_bytes()),
+            (INVENTORY, lanes(&[], &["search"]).as_bytes()),
+        ],
+    );
+    let top = &scratch.0;
+    let base = commit(top, "base");
+    let (held, declared) = (blob_id(top, &base, CATALOG), blob_id(top, &base, INVENTORY));
+    let author = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
+    let tagging = ["tag", "-a", "-m", "note", "tagged", declared.as_str()];
+    git(top, &[&author[..], &tagging[..]].concat());
+    let tag = String::from_utf8(git(top, &["rev-parse", "tagged"]).stdout).unwrap();
+    let tag = tag.trim();
+    let bin = Scratch::new("contract-bound-bin");
+    let (log, listed, named) = (
+        bin.0.join("git.log"),
+        bin.0.join("listing"),
+        bin.0.join("named"),
+    );
+    let path = format!("rev-parse --verify --quiet --end-of-options {base}:{INVENTORY}");
+    let answers = format!(
+        "'ls-tree -z -l '*) exec /usr/bin/cat {};;\n{}) if [ -s {named} ]; then exec /usr/bin/cat {named}; fi;;",
+        shell_word(&listed),
+        shell_word(&path),
+        named = shell_word(&named),
+    );
+    let environ = stand_in(&bin.0, &log, &answers);
+    let record = |id: &str, name: &str| format!("100644 blob {id} 9\t{name}\0");
+    let read = |inventory: &[&str], answer: &str| {
+        let entries = inventory.iter().map(|id| record(id, INVENTORY));
+        let listing: String = [record(&held, CATALOG)]
+            .into_iter()
+            .chain(entries)
+            .collect();
+        fs::write(&listed, listing).unwrap();
+        fs::write(&named, answer).unwrap();
+        let read = base_contract(top, OsStr::new(&base), &environ);
+        let started = starts(&log);
+        fs::remove_file(&log).unwrap();
+        (read, started)
+    };
+    let unreadable = |reason: &str| format!("Crash: unreadable {INVENTORY} at {base}: {reason}");
+
+    let (sound, started) = read(&[&declared], "");
+    assert_eq!(sound.unwrap().invariants.len(), 1);
+    assert_eq!(started.last(), Some(&format!("cat-file blob {declared}")));
+
+    let (twice, started) = read(&[&declared, &declared], "");
+    assert_eq!(crash(twice), unreadable("the tree lists it twice"));
+    assert!(!started.contains(&path), "{started:?}");
+
+    let (other, started) = read(&[&held], "");
+    let reason = "its path names another object than its listed entry";
+    assert_eq!(crash(other), unreadable(reason));
+    assert_eq!(started.last(), Some(&path));
+
+    let (tagged, started) = read(&[tag], tag);
+    assert_eq!(crash(tagged), unreadable("its listed object is no blob"));
+    assert_eq!(started.last(), Some(&format!("cat-file -t {tag}")));
+}
+
+#[test]
+fn a_failed_read_of_the_base_s_inventory_is_a_crash_where_an_absent_inventory_reads() {
+    let scratch = repository(
+        "contract-failed",
+        &[
+            (CATALOG, catalog(&[("kept", "one")]).as_bytes()),
+            (INVENTORY, lanes(&[], &["search"]).as_bytes()),
+        ],
+    );
+    let top = &scratch.0;
+    let held = commit(top, "held");
+    fs::remove_file(top.join(INVENTORY)).unwrap();
+    let absent = commit(top, "absent");
+    let bin = Scratch::new("contract-failed-bin");
+    let log = bin.0.join("git.log");
+    let inventory = blob_id(top, &held, INVENTORY);
+    let failing = stand_in(
+        &bin.0,
+        &log,
+        &format!("'cat-file blob {inventory}') exit 1;;"),
+    );
+    let read = |base: &str, environ: &Environ| base_contract(top, OsStr::new(base), environ);
+    assert_eq!(read(&held, &environ()).unwrap().invariants.len(), 1);
+    assert_eq!(
+        crash(read(&held, &failing)),
+        format!("Crash: unreadable {INVENTORY} at {held}")
+    );
+    assert!(starts(&log).contains(&format!("cat-file blob {inventory}")));
+    assert_eq!(read(&absent, &failing).unwrap().invariants.len(), 1);
 }

@@ -67,6 +67,8 @@ pub(super) fn case(name: &str, family: &str, members: &str) -> String {
         ("temporal", "null"),
         ("extra", "\"\""),
         ("mutations", "[]"),
+        ("recipe", "[]"),
+        ("step", "null"),
         ("inputs", "{}"),
         ("module", "null"),
     ];
@@ -135,6 +137,33 @@ fn the_runner_lists_its_cases_once_and_gives_each_its_outcome() {
 const TEXTS: &str =
     r#""extra": "  val x = y\n", "inputs": {"a.qnt": "module a {}\n"}, "module": "m""#;
 
+/// The runner reads each replacement a case declares as its old text with its new one, in the
+/// case's order, and none for a case that declares none. A replacement's texts are kept as
+/// the listing holds them, a line feed and a quote among them.
+#[test]
+fn the_runner_reads_each_replacement_a_case_declares_in_the_case_s_order() {
+    let scratch = Scratch::new("quint-cases");
+    let cases = [
+        case("kept", "a", ""),
+        case("once", "a", r#""mutations": [["keep(x)", "drop(x)"]]"#),
+        case(
+            "twice",
+            "a",
+            r#""mutations": [["b\n", "a \"b\""], ["keep(x)", "drop(x)"]]"#,
+        ),
+    ];
+    let runner = listing(&scratch, &format!("[{}]", cases.join(", ")));
+    let read: Vec<_> = runner.cases().unwrap().iter().collect();
+    let pair = |old: &str, new: &str| (old.to_owned(), new.to_owned());
+    assert!(read[0].replacements.is_empty());
+    assert_eq!(read[1].replacements, [pair("keep(x)", "drop(x)")]);
+    assert_eq!(
+        read[2].replacements,
+        [pair("b\n", "a \"b\""), pair("keep(x)", "drop(x)")]
+    );
+    assert_eq!(starts(&scratch), [start("--fields")]);
+}
+
 /// The five cases of one family: two that pass, then one that expects a violation, one that
 /// applies a mutation and one that runs another command.
 fn family() -> String {
@@ -161,8 +190,9 @@ fn family() -> String {
 }
 
 /// A case passes where it is a `tlc` or `simulate` case that expects `ok` and applies no
-/// mutation. The runner reads the texts of the passing cases it is given from one start that
-/// names each of them, in their order, and an empty selection starts nothing.
+/// mutation, and is an exhaustive check where it is the `tlc` case of those, follows no recipe
+/// and names no step. The runner reads the texts of the passing cases it is given from one
+/// start that names each of them, in their order, and an empty selection starts nothing.
 #[test]
 fn the_runner_reads_the_texts_of_the_passing_cases_it_names_in_one_start() {
     let scratch = Scratch::new("quint-cases");
@@ -170,14 +200,14 @@ fn the_runner_reads_the_texts_of_the_passing_cases_it_names_in_one_start() {
     let cases = runner.cases().unwrap();
     let passes: Vec<_> = cases
         .iter()
-        .map(|case| (case.name.as_str(), case.passes))
+        .map(|case| (case.name.as_str(), case.passes, case.exhaustive))
         .collect();
     let expected = [
-        ("kept", true),
-        ("simulated", true),
-        ("violated", false),
-        ("mutated", false),
-        ("typed", false),
+        ("kept", true, true),
+        ("simulated", true, false),
+        ("violated", false, false),
+        ("mutated", false, false),
+        ("typed", false, false),
     ];
     assert_eq!(passes, expected);
     assert!(runner.passing(&[]).unwrap().is_empty());
@@ -201,6 +231,80 @@ fn the_runner_reads_the_texts_of_the_passing_cases_it_names_in_one_start() {
             start("--fields"),
             start("--case kept --case simulated"),
             start("--case simulated")
+        ]
+    );
+}
+
+/// A `tlc` case that follows a recipe passes and is no exhaustive check: the runner checks it
+/// along the one trace its recipe scripts, so it stands for no check of every state within the
+/// case's bounds.
+#[test]
+fn a_case_that_follows_a_recipe_passes_and_is_no_exhaustive_check() {
+    let scratch = Scratch::new("quint-cases");
+    let scripted = format!(r#""recipe": ["seal", "open"], {TEXTS}"#);
+    let cases = format!(
+        "[{}, {}]",
+        case("kept", "a", TEXTS),
+        case("scripted", "a", &scripted)
+    );
+    let runner = listing(&scratch, &cases);
+    let read: Vec<_> = runner
+        .cases()
+        .unwrap()
+        .iter()
+        .map(|case| (case.name.as_str(), case.passes, case.exhaustive))
+        .collect();
+    assert_eq!(read, [("kept", true, true), ("scripted", true, false)]);
+}
+
+/// A `tlc` case that steps under an action its own text scripts passes and is no exhaustive
+/// check: the runner searches the states behind the one prefix that action admits, so it stands
+/// for no check of every state within the case's bounds.
+#[test]
+fn a_case_that_steps_under_a_scripted_prefix_passes_and_is_no_exhaustive_check() {
+    let scratch = Scratch::new("quint-cases");
+    let prefixed = r#""step": "prefixed", "extra": "  action prefix = all { turn == 0, seal }\n  action prefixed = any { prefix, all { turn >= 1, step } }\n", "inputs": {"a.qnt": "module a {}\n"}, "module": "m""#;
+    let cases = format!(
+        "[{}, {}]",
+        case("kept", "a", TEXTS),
+        case("prefixed", "a", prefixed)
+    );
+    let runner = listing(&scratch, &cases);
+    let read: Vec<_> = runner
+        .cases()
+        .unwrap()
+        .iter()
+        .map(|case| (case.name.as_str(), case.passes, case.exhaustive))
+        .collect();
+    assert_eq!(read, [("kept", true, true), ("prefixed", true, false)]);
+}
+
+/// A step that names an action of the model stands for no exhaustive check either: the reader
+/// takes a step by its name, and a name tells no action that scripts a prefix from one that
+/// admits every step of the model. A step that is the empty text is no step, as the runner
+/// takes it, and the case counts as the one beside it that names none.
+#[test]
+fn a_step_that_names_an_action_of_the_model_is_no_exhaustive_check_and_an_empty_one_no_step() {
+    let scratch = Scratch::new("quint-cases");
+    let cases = format!(
+        "[{}, {}, {}]",
+        case("kept", "a", TEXTS),
+        case("named", "a", &format!(r#""step": "restartStep", {TEXTS}"#)),
+        case("unset", "a", &format!(r#""step": "", {TEXTS}"#))
+    );
+    let runner = listing(&scratch, &cases);
+    let read: Vec<_> = runner
+        .cases()
+        .unwrap()
+        .iter()
+        .map(|case| (case.name.as_str(), case.passes, case.exhaustive))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("kept", true, true),
+            ("named", true, false),
+            ("unset", true, true)
         ]
     );
 }
@@ -297,8 +401,9 @@ fn a_listing_of_other_cases_than_the_ones_named_is_a_crash() {
 }
 
 /// An output that is no array of cases, and a case that lacks a member or holds it as another
-/// kind, ends the listing as a crash that names the command and the reason. A start that fails
-/// is the start's own crash, which names the start's words.
+/// kind, ends the listing as a crash that names the command and the reason. A case that holds
+/// no `step` member is such a crash and never reads as a case that names no step. A start that
+/// fails is the start's own crash, which names the start's words.
 #[test]
 fn an_output_that_lists_no_cases_is_a_crash() {
     let head = "Crash: quint-check cases printed no list of cases: ";
@@ -307,12 +412,41 @@ fn an_output_that_lists_no_cases_is_a_crash() {
         ("[7]", "a case is no object"),
         (r#"[{"name": "a"}]"#, "a case holds no mutations"),
         (
+            &case("a", "a", r#""recipe": 7"#),
+            "a case's recipe is no array",
+        ),
+        (
             &case("a", "a", r#""command": 7"#),
             "a case's command is no text",
+        ),
+        (&case("a", "a", r#""step": 7"#), "a case's step is no text"),
+        (
+            &case("a", "a", "").replace(r#", "step": null"#, ""),
+            "a case holds no step",
         ),
         (
             &case("a", "a", r#""inputs": {"a.qnt": 7}"#),
             "a case's inputs hold a value that is no text",
+        ),
+        (
+            &case("a", "a", r#""mutations": [["old"]]"#),
+            "a case's mutations hold a value that is no pair of texts",
+        ),
+        (
+            &case("a", "a", r#""mutations": [["old", "new"], ["old", 7]]"#),
+            "a case's mutations hold a value that is no pair of texts",
+        ),
+        (
+            &case("a", "a", r#""mutations": ["old", "new"]"#),
+            "a case's mutations hold a value that is no pair of texts",
+        ),
+        (
+            &case("a", "a", r#""mutations": [["old", "new", "newer"]]"#),
+            "a case's mutations hold a value that is no pair of texts",
+        ),
+        (
+            &case("a", "a", r#""mutations": [[]]"#),
+            "a case's mutations hold a value that is no pair of texts",
         ),
     ];
     for (cases, reason) in rows {

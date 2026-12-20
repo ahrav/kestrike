@@ -1,10 +1,24 @@
 //! Parallel Quint trace generation. Each trace records the model digest in `model_sha256`.
+//!
+//! Each job starts Quint in its trace directory through `quint::run_with_limit`. On Linux,
+//! `quint::run_with_limit` and `quint::run` use the same `PATH` search for a bare `--quint` name.
+//! The pool resolves a `--quint` value that holds a `/` once, against the writer's working
+//! directory.
+//!
+//! On Linux, each job with a `limit` leads its own process group and starts on a thread of its
+//! own. `quint::run_with_limit` cuts a start that is still out at the limit, stops the group
+//! when the limit of the run passes, and does either when `quint::recorded` returns a signal.
+//!
+//! A writer whose jobs have a limit records SIGINT, SIGTERM and SIGHUP. [`publish`] reads that
+//! record once, behind its check of the staged traces and ahead of its first install. A signal
+//! recorded by that read publishes nothing, and the writer exits with 128 plus the signal's
+//! number. A run that passed that read publishes every trace or fails by its own error.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -14,8 +28,9 @@ use std::time::Duration;
 
 use super::args::{PooledOptions, parse_pooled};
 use super::write::{self, Model, Trace, at, close};
-use crate::json::{self, Integer, Object, Value};
+use crate::json::{self, Integer, Object, Text, Value};
 use crate::paths;
+use crate::python::{FLOAT_TEXT_BYTES, with_float_text};
 use crate::quint_check::FIXTURE_LIMIT;
 
 #[derive(Clone, Copy)]
@@ -43,6 +58,15 @@ pub fn accept(_: &Object, _: &Trace) -> Result<(), String> {
     Ok(())
 }
 
+/// `write_pooled` runs one pooled writer and returns its exit code: 0 for a published batch and
+/// the code `write::options` gives a refused option list. A failure of the install loop of
+/// [`publish`] exits 1. Every other failure exits with 128 plus the number of a signal the
+/// handlers have recorded by then, and 1 where they recorded none. A report that cannot be
+/// written to standard error turns the code into 120.
+///
+/// On Linux, where the jobs have a limit, `write_pooled` installs the handlers of
+/// `process::install_handlers` for the whole process and leaves them installed at its return,
+/// with the signal they recorded. A process calls it once, as each writer's tool does.
 pub fn write_pooled(
     pool: &Pooled<'_>,
     top: &Path,
@@ -58,10 +82,54 @@ pub fn write_pooled(
         Ok(options) => options,
         Err(code) => return code,
     };
+    if let Err(error) = record_signals(opts.limit) {
+        return write::fail(model.tool, &format!("the signal handlers: {error}"), 1);
+    }
     match generate(pool, top, &opts, build, validate) {
         Ok(()) => 0,
-        Err(error) => write::fail(model.tool, &error, 1),
+        Err(fault) => {
+            let code = if fault.committed {
+                1
+            } else {
+                signal_code().unwrap_or(1)
+            };
+            write::fail(model.tool, &fault.text, code)
+        }
     }
+}
+
+/// A failed run of a pooled writer. `committed` marks a failure of the install loop of
+/// [`publish`], which runs after `recorded` has returned `None` there. The writer exits 1 for a
+/// committed failure and with 128 plus a recorded signal for every other failure.
+#[derive(Debug, PartialEq, Eq)]
+struct Fault {
+    committed: bool,
+    text: String,
+}
+
+impl From<String> for Fault {
+    fn from(text: String) -> Self {
+        Self {
+            committed: false,
+            text,
+        }
+    }
+}
+
+/// On Linux, each job with a `limit` leads its own process group, and a signal sent to the
+/// writer's process group targets that group's members.
+fn record_signals(limit: Option<Duration>) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if limit.is_some() {
+        return crate::process::install_handlers();
+    }
+    let _ = limit;
+    Ok(())
+}
+
+fn signal_code() -> Option<u8> {
+    let signal = u8::try_from(super::quint::recorded()?).ok()?;
+    signal.checked_add(128)
 }
 
 fn empty(path: &Path, resolved: bool) -> Result<(), String> {
@@ -89,50 +157,15 @@ fn output(policy: OutputPolicy, path: &Path) -> Result<PathBuf, String> {
     Ok(at)
 }
 
-fn executable(quint: &OsStr, path: Option<&OsStr>) -> Result<PathBuf, String> {
+/// The pool resolves a `quint` that holds a `/` against the writer's working directory before
+/// starting jobs.
+fn program(quint: &OsStr) -> Result<OsString, String> {
     if quint.as_bytes().contains(&b'/') {
-        return paths::resolve(Path::new(quint)).map_err(at(Path::new(quint)));
+        return paths::resolve(Path::new(quint))
+            .map(PathBuf::into_os_string)
+            .map_err(at(Path::new(quint)));
     }
-    let missing = || {
-        format!(
-            "{}: no executable of that name on PATH",
-            Path::new(quint).display()
-        )
-    };
-    if path.is_some_and(OsStr::is_empty) {
-        return Err(missing());
-    }
-    #[cfg(target_os = "linux")]
-    let candidates = crate::process::candidates(quint, path, crate::process::Overlong::Skipped)
-        .map_err(at(Path::new(quint)))?
-        .into_iter()
-        .map(|name| PathBuf::from(OsString::from_vec(name.into_bytes())));
-    #[cfg(not(target_os = "linux"))]
-    let path = path.unwrap_or_else(|| OsStr::new("/bin:/usr/bin"));
-    #[cfg(not(target_os = "linux"))]
-    let candidates = std::env::split_paths(path).map(|entry| entry.join(quint));
-    let found = if quint.is_empty() {
-        None
-    } else {
-        candidates.into_iter().find(|p| paths::executable(p))
-    };
-    let found = found.ok_or_else(missing)?;
-    let absolute = std::path::absolute(&found).map_err(at(&found))?;
-    if absolute
-        .components()
-        .any(|part| part == std::path::Component::ParentDir)
-    {
-        let parent = absolute.parent().expect("a PATH hit has a parent");
-        let leaf = absolute
-            .file_name()
-            .expect("an executable PATH hit names a file");
-        return fs::canonicalize(parent)
-            .map(|directory| directory.join(leaf))
-            .map_err(at(parent));
-    }
-    Ok(PathBuf::from(OsString::from_vec(paths::normalize(
-        absolute.as_os_str().as_bytes(),
-    ))))
+    Ok(quint.to_owned())
 }
 
 fn generate(
@@ -141,12 +174,27 @@ fn generate(
     options: &PooledOptions,
     build: impl FnOnce() -> Result<Vec<Trace>, String>,
     validate: Validate,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
+    let recorded = &super::quint::recorded;
+    let (out, traces, staged) = staged(pool, top, options, build, validate, recorded)?;
+    publish(pool.output, &out, &traces, staged, recorded)
+}
+
+/// On success, `staged` returns the output directory with the traces and their staged files,
+/// paired by declaration order.
+fn staged(
+    pool: &Pooled<'_>,
+    top: &Path,
+    options: &PooledOptions,
+    build: impl FnOnce() -> Result<Vec<Trace>, String>,
+    validate: Validate,
+    recorded: &(dyn Fn() -> Option<i32> + Sync),
+) -> Result<(PathBuf, Vec<Trace>, Vec<Staged>), String> {
     let out = output(pool.output, Path::new(&options.paths.output))?;
     if matches!(pool.output, OutputPolicy::EmptyResolved) {
         empty(&out, true)?;
     }
-    let quint = executable(&options.paths.quint, std::env::var_os("PATH").as_deref())?;
+    let quint = program(&options.paths.quint)?;
     let traces = build()?;
     if traces.is_empty() {
         return Err("the writer declares no traces".into());
@@ -185,6 +233,7 @@ fn generate(
         text,
         digest: crate::python::hexdigest(&bytes),
         validate,
+        recorded,
     };
     DirBuilder::new()
         .recursive(true)
@@ -192,7 +241,7 @@ fn generate(
         .create(&out)
         .map_err(at(&out))?;
     let staged = scheduled(&traces, options.jobs, |trace| job.one(trace))?;
-    publish(pool.output, &out, &traces, staged)
+    Ok((out, traces, staged))
 }
 
 struct Queue<'a, T> {
@@ -304,11 +353,14 @@ fn leaf(trace: &Trace) -> String {
 struct Job<'a> {
     pool: &'a Pooled<'a>,
     out: &'a Path,
-    quint: &'a Path,
+    quint: &'a OsStr,
     limit: Option<Duration>,
     text: &'a str,
     digest: String,
     validate: Validate,
+    /// The read of the writer's signal record. `one` calls it at its entry and again ahead of the
+    /// job's start, so a signal recorded while the job prepares its directory starts no Quint.
+    recorded: &'a (dyn Fn() -> Option<i32> + Sync),
 }
 
 struct Staged {
@@ -326,6 +378,11 @@ impl Drop for Staged {
 
 impl Job<'_> {
     fn one(&self, trace: &Trace) -> Result<Staged, String> {
+        let unsignalled = || match (self.recorded)() {
+            Some(signal) => Err(format!("{}: the writer took signal {signal}", trace.name())),
+            None => Ok(()),
+        };
+        unsignalled()?;
         let model = self.pool.model;
         let directory = self.out.join(trace.name());
         DirBuilder::new()
@@ -339,14 +396,9 @@ impl Job<'_> {
         };
         let raw = Path::new("quint.itf.json");
         let argv = write::arguments_with_frame(model, trace, raw, main, init);
-        super::quint::run_with_limit(
-            self.quint.as_os_str(),
-            &argv,
-            &directory,
-            Stdio::null,
-            self.limit,
-        )
-        .map_err(|error| format!("{}: {error}", trace.name()))?;
+        unsignalled()?;
+        super::quint::run_with_limit(self.quint, &argv, &directory, Stdio::null, self.limit)
+            .map_err(|error| format!("{}: {error}", trace.name()))?;
         let (mut data, format, mode) = read_trace(&directory.join(raw))
             .map_err(|error| format!("{}: Quint wrote no readable trace: {error}", trace.name()))?;
         let Some(Value::Array(states)) = data.get("states") else {
@@ -354,7 +406,7 @@ impl Job<'_> {
         };
         write::check_length(trace, states.len())?;
         (self.validate)(&data, trace).map_err(|error| format!("{}: {error}", trace.name()))?;
-        let states = json::line_sorted(data.get("states").expect("read_trace checked the states"));
+        let path = directory.join(format!("{}.new", leaf(trace)));
         let mut meta = Object::new();
         meta.insert("format", format);
         meta.insert(
@@ -362,8 +414,18 @@ impl Job<'_> {
             Value::Object(record(self.pool.style, &self.digest, trace)),
         );
         data.insert("#meta", Value::Object(meta));
-        let path = directory.join(format!("{}.new", leaf(trace)));
-        let text = encoded(data).map_err(at(&path))?;
+        let data = Value::Object(data);
+        // The trace's text embeds the text of `states`, and sorting members preserves its byte length.
+        // A trace within the limit therefore has a sorted states text within the limit.
+        admitted(&data).map_err(at(&path))?;
+        let states = match &data {
+            Value::Object(members) => members.get("states"),
+            _ => None,
+        };
+        let states = states.expect("read_trace checked the states");
+        let states = json::try_text_sorted(states).map_err(at(&path))?;
+        let text = json::dump(&data);
+        check_size(text.len()).map_err(at(&path))?;
         write::stage(&path, mode, &text)?;
         Ok(Staged {
             states,
@@ -372,7 +434,9 @@ impl Job<'_> {
     }
 }
 
-fn encoded(data: Object) -> Result<String, String> {
+/// `admitted` counts the trailing line feed toward `FIXTURE_LIMIT`.
+/// The finiteness check runs first, so a trace with both faults gets the non-finite refusal.
+fn admitted(data: &Value) -> Result<(), String> {
     fn finite(value: &Value) -> bool {
         match value {
             Value::Float(number) => number.is_finite(),
@@ -381,18 +445,65 @@ fn encoded(data: Object) -> Result<String, String> {
             _ => true,
         }
     }
-    let data = Value::Object(data);
-    if !finite(&data) {
+    if !finite(data) {
         return Err("the trace contains a non-finite number".into());
     }
-    let text = json::dump(&data);
-    check_size(text.len())?;
-    Ok(text)
+    check_size(text_bytes(data).saturating_add(1))
+}
+
+/// `text_bytes` returns the byte count of the text `json::text` and `json::text_sorted` write for `value`.
+/// The count saturates at `usize::MAX`, and the call allocates nothing.
+fn text_bytes(value: &Value) -> usize {
+    let listed = |count: usize, items: usize| items.saturating_add(count.max(1) + 1);
+    match value {
+        Value::Object(object) => {
+            let member = |(key, value): &(Text, Value)| {
+                let key = string_bytes(key).saturating_add(1);
+                key.saturating_add(text_bytes(value))
+            };
+            let members = object.iter().map(member);
+            listed(object.len(), members.fold(0, usize::saturating_add))
+        }
+        Value::Array(items) => {
+            let sum = items.iter().map(text_bytes);
+            listed(items.len(), sum.fold(0, usize::saturating_add))
+        }
+        Value::String(text) => string_bytes(text),
+        Value::Integer(integer) => {
+            let (negative, digits) = integer.parts();
+            digits.len() + usize::from(negative)
+        }
+        Value::Float(float) if float.is_finite() => {
+            with_float_text(*float, str::len).unwrap_or(FLOAT_TEXT_BYTES)
+        }
+        Value::Float(float) if float.is_nan() => "NaN".len(),
+        Value::Float(float) if *float > 0.0 => "Infinity".len(),
+        Value::Float(_) => "-Infinity".len(),
+        Value::Bool(false) => "false".len(),
+        Value::Bool(true) | Value::Null => "null".len(),
+    }
+}
+
+/// `string_bytes` counts the bytes in the writers' ASCII encoding of `text`, including both quotes.
+/// A quote, a backslash and the five short escapes take two bytes.
+/// Every other code point outside U+0020 to U+007E takes one `\uXXXX` escape of six bytes, or two from U+10000.
+fn string_bytes(text: &Text) -> usize {
+    let width = |code: u32| match code {
+        0x22 | 0x5c | 0x08 | 0x09 | 0x0a | 0x0c | 0x0d => 2,
+        0x20..=0x7e => 1,
+        ..0x1_0000 => 6,
+        _ => 12,
+    };
+    text.code_points().map(width).fold(2, usize::saturating_add)
+}
+
+fn oversize() -> String {
+    format!("the file exceeds {FIXTURE_LIMIT} bytes")
 }
 
 fn check_size(size: usize) -> Result<(), String> {
     if size as u64 > FIXTURE_LIMIT {
-        return Err(format!("the file exceeds {FIXTURE_LIMIT} bytes"));
+        return Err(oversize());
     }
     Ok(())
 }
@@ -409,7 +520,7 @@ fn bounded_file(path: &Path) -> Result<(Vec<u8>, u32), String> {
             return Err("the file is no regular file".into());
         }
         if status.len() > FIXTURE_LIMIT {
-            return Err(format!("the file exceeds {FIXTURE_LIMIT} bytes"));
+            return Err(oversize());
         }
         let mut bytes = Vec::new();
         (&mut opened)
@@ -470,37 +581,55 @@ pub(crate) fn trace_fields(record: &mut Object, style: PoolStyle, trace: &Trace)
     }
 }
 
+/// `publish` checks that the staged traces hold distinct states, then calls `recorded` once,
+/// then installs every trace. A signal that `recorded` returns publishes nothing and drops the
+/// stages. Once `recorded` has returned `None`, the install loop runs to its end whatever signal
+/// follows, so a batch is published whole or fails on its own error.
+///
+/// # Errors
+///
+/// Only install-loop errors set `committed` in the [`Fault`].
 fn publish(
     policy: OutputPolicy,
     output: &Path,
     traces: &[Trace],
     staged: Vec<Staged>,
-) -> Result<(), String> {
+    recorded: &dyn Fn() -> Option<i32>,
+) -> Result<(), Fault> {
     let mut seen = BTreeMap::new();
     for (trace, job) in traces.iter().zip(&staged) {
         if let Some(earlier) = seen.insert(&job.states, trace.name()) {
-            return Err(format!(
-                "{}: its states equal those of {earlier}",
-                trace.name()
-            ));
+            return Err(format!("{}: its states equal those of {earlier}", trace.name()).into());
         }
     }
+    if let Some(signal) = recorded() {
+        return Err(format!("the writer took signal {signal} ahead of publication").into());
+    }
+    let committed = |text| Fault {
+        committed: true,
+        text,
+    };
     for (at, (trace, mut job)) in traces.iter().zip(staged).enumerate() {
         let path = output.join(leaf(trace));
         let source = job
             .path
             .as_ref()
             .expect("staged path is owned until publication");
-        let publish = |error| format!("{}: publishing after {at} traces: {error}", path.display());
+        let publish = |error| {
+            committed(format!(
+                "{}: publishing after {at} traces: {error}",
+                path.display()
+            ))
+        };
         match policy {
             OutputPolicy::Existing => fs::rename(source, &path).map_err(publish)?,
             OutputPolicy::Empty | OutputPolicy::EmptyResolved => {
                 fs::hard_link(source, &path).map_err(publish)?;
                 fs::remove_file(source).map_err(|error| {
-                    format!(
+                    committed(format!(
                         "{}: published trace {at}, removing the stage: {error}",
                         path.display()
-                    )
+                    ))
                 })?;
             }
         }

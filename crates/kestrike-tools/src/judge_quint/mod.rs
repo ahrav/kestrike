@@ -19,6 +19,8 @@ mod view;
 #[cfg(test)]
 mod cases_tests;
 #[cfg(test)]
+mod command_tests;
+#[cfg(test)]
 mod derive_tests;
 #[cfg(test)]
 mod identity_tests;

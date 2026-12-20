@@ -1,0 +1,814 @@
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use super::super::children::tests::{HANG, released};
+use super::super::inputs::tests::{complete, read as environment};
+use super::*;
+use crate::paths::tests::Scratch;
+
+fn golden() -> Workload {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/measure/workload.json");
+    let bytes = fs::read(&path).expect("the golden workload reads");
+    Workload::read(&bytes).expect("the golden workload is taken")
+}
+
+fn admitted_in(scratch: &Scratch, reads: Duration, last: Duration) -> Run {
+    let (state, tools) = (scratch.0.join("state"), scratch.0.join("tools"));
+    fs::create_dir(&state).expect("the state directory is made");
+    let private = fs::Permissions::from_mode(0o700);
+    fs::set_permissions(&state, private.clone()).expect("the mode is set");
+    fs::write(&tools, b"\x7fELF the bytes of a tools binary").expect("the tools file is written");
+    fs::set_permissions(&tools, private).expect("the mode is set");
+    let read = golden();
+    let job = fio::job_file(&read).expect("the golden workload gives a job file");
+    let now = Instant::now();
+    let admitted = Admitted {
+        kind: read.kind().to_owned(),
+        workload_sha256: read.sha256().to_owned(),
+        job_sha256: sha256::hex(job.as_bytes()),
+        timed_s: timed_s(&read),
+        read,
+        workload: Vec::new(),
+        targets: None,
+        expected: fio::MEASURES.to_vec(),
+        image: Image::of(&tools).expect("the tools file is imaged"),
+        top: scratch.0.clone(),
+        state: State::admitted(&state, &|| Ok(())).expect("the state directory is admitted"),
+        bounds: Bounds {
+            fio: now,
+            judge: now,
+            close: now,
+            reads: now + reads,
+            last: now + last,
+            end: now + last + SAID,
+        },
+        starts: Starts::default(),
+    };
+    let inputs = environment(&complete()).expect("the environment is read");
+    Run {
+        inputs: Arc::new(inputs),
+        admitted: Arc::new(admitted),
+        err: standard_error,
+        synced: File::sync_all,
+    }
+}
+
+fn ungiven() -> Arc<Pair> {
+    Arc::new(Pair {
+        samples: Err("the samples were not given".to_owned()),
+        receipt: Err("the receipt was not given".to_owned()),
+    })
+}
+
+fn listed(state: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(state)
+        .expect("the state directory lists")
+        .map(|entry| entry.expect("an entry reads").file_name())
+        .map(|name| name.into_string().expect("UTF-8"))
+        .collect();
+    names.sort();
+    names
+}
+
+static SYNCS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// `first_fails` fails the first sync of the process's one case that counts in `SYNCS` and
+/// passes each later one to the kernel.
+fn first_fails(held: &File) -> io::Result<()> {
+    match SYNCS.fetch_add(1, std::sync::atomic::Ordering::AcqRel) {
+        0 => Err(io::Error::from_raw_os_error(libc::EIO)),
+        _ => held.sync_all(),
+    }
+}
+
+#[test]
+fn a_record_of_exit_0_withdrawn_with_no_signal_gives_way_to_the_record_of_exit_1() {
+    static HEARD: std::sync::OnceLock<Diagnostics> = std::sync::OnceLock::new();
+    fn heard() -> io::Result<OwnedFd> {
+        HEARD.get_or_init(Diagnostics::open).writer.try_clone()
+    }
+    let scratch = Scratch::new("measure-raw-run-withdrawn");
+    let far = Duration::from_secs(600);
+    let mut run = admitted_in(&scratch, far, far);
+    run.synced = first_fails;
+    run.err = heard;
+    let state = scratch.0.join("state");
+    let exit_0 = "{\"exit\": 0}\n".to_owned();
+    let code = run.recorded(exit_0, Collected::default(), ungiven(), quiet());
+    assert_eq!(code, Some(1), "the run is refused");
+    let failed = io::Error::from_raw_os_error(libc::EIO);
+    assert_eq!(
+        HEARD.get_or_init(Diagnostics::open).said(),
+        format!(
+            "measure-raw: {RECORD} of exit 0 is not published: {RECORD}: {failed}; the installed \
+             entry is removed again\n"
+        )
+    );
+    assert_eq!(listed(&state), [RECORD], "one record and no staging name");
+    let record = fs::read_to_string(state.join(RECORD)).expect("the record reads");
+    assert!(
+        record.ends_with("\"measures\": 0, \"exit\": 1}\n"),
+        "{record}"
+    );
+    assert_eq!(
+        SYNCS.load(std::sync::atomic::Ordering::Acquire),
+        3,
+        "the sync behind the link, the withdrawal's and the one behind the second record's link"
+    );
+}
+
+/// `Diagnostics` is a pipe that a case gives a run as its standard error.
+struct Diagnostics {
+    reader: File,
+    writer: OwnedFd,
+}
+
+impl Diagnostics {
+    fn open() -> Diagnostics {
+        let (reader, writer) = io::pipe().expect("a pipe opens");
+        let reader = File::from(OwnedFd::from(reader));
+        // SAFETY: `fcntl` with `F_SETFL` takes a descriptor and a flag word by value.
+        let set = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+        assert_eq!(set, 0, "the pipe's read end takes O_NONBLOCK");
+        Diagnostics {
+            reader,
+            writer: OwnedFd::from(writer),
+        }
+    }
+
+    /// `said` takes the bytes the pipe holds: each diagnostic a run has written and waited for.
+    fn said(&self) -> String {
+        let (mut text, mut block) = (Vec::new(), [0_u8; 4096]);
+        loop {
+            match (&self.reader).read(&mut block) {
+                Ok(count) => text.extend_from_slice(block.get(..count).unwrap_or_default()),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("the diagnostics do not read: {error}"),
+            }
+        }
+        String::from_utf8(text).expect("UTF-8")
+    }
+}
+
+static TAKEN: std::sync::OnceLock<Diagnostics> = std::sync::OnceLock::new();
+
+fn taken_err() -> io::Result<OwnedFd> {
+    TAKEN.get_or_init(Diagnostics::open).writer.try_clone()
+}
+
+#[test]
+fn a_refused_record_of_exit_0_that_leaves_an_entry_at_its_names_gets_no_second_record() {
+    let scratch = Scratch::new("measure-raw-run-taken");
+    let far = Duration::from_secs(600);
+    let mut run = admitted_in(&scratch, far, far);
+    run.err = taken_err;
+    let said = || TAKEN.get_or_init(Diagnostics::open).said();
+    let state = scratch.0.join("state");
+    let exit_0 = || "{\"exit\": 0}\n".to_owned();
+    let exists = io::Error::from_raw_os_error(libc::EEXIST);
+    for name in [RECORD, "cell-record.tmp"] {
+        fs::write(state.join(name), b"another writer's\n").expect("the entry is made");
+        let code = run.recorded(exit_0(), Collected::default(), ungiven(), quiet());
+        assert_eq!(code, Some(1), "{name}: the run is refused");
+        assert_eq!(
+            said(),
+            format!("measure-raw: cell-record is not published: {name}: {exists}\n"),
+            "{name}: the one diagnostic of one publication, with none of a second"
+        );
+        assert_eq!(listed(&state), [name], "{name}: no second record is made");
+        let kept = fs::read(state.join(name)).expect("the entry reads");
+        assert_eq!(kept, b"another writer's\n", "{name}");
+        fs::remove_file(state.join(name)).expect("the entry is removed");
+    }
+    let published = run.recorded(exit_0(), Collected::default(), ungiven(), quiet());
+    assert_eq!(published, None, "a record that is published is no refusal");
+    assert_eq!(said(), "", "a published record has no diagnostic");
+    let record = fs::read(state.join(RECORD)).expect("the record reads");
+    assert_eq!(record, b"{\"exit\": 0}\n");
+}
+
+fn unsynced(_: &File) -> io::Result<()> {
+    Err(io::Error::from_raw_os_error(libc::EIO))
+}
+
+#[test]
+fn a_record_of_exit_0_left_at_its_withdrawn_name_by_a_failed_unlink_gets_no_second_record() {
+    static HEARD: std::sync::OnceLock<Diagnostics> = std::sync::OnceLock::new();
+    fn heard() -> io::Result<OwnedFd> {
+        HEARD.get_or_init(Diagnostics::open).writer.try_clone()
+    }
+    let scratch = Scratch::new("measure-raw-run-withdrawn-kept");
+    let far = Duration::from_secs(600);
+    let mut run = admitted_in(&scratch, far, far);
+    run.synced = unsynced;
+    run.err = heard;
+    let admitted = Arc::get_mut(&mut run.admitted).expect("the case alone holds the admission");
+    admitted.state.keep_the_withdrawn_record();
+    let state = scratch.0.join("state");
+    let exit_0 = "{\"exit\": 0}\n";
+    let text = exit_0.to_owned();
+    let code = run.recorded(text, Collected::default(), ungiven(), quiet());
+    assert_eq!(code, Some(1), "the run is refused");
+    let failed = io::Error::from_raw_os_error(libc::EIO);
+    assert_eq!(
+        HEARD.get_or_init(Diagnostics::open).said(),
+        format!(
+            "measure-raw: {RECORD} is not published: {RECORD}: {failed}; the installed entry is \
+             not removed for certain: {RECORD}.withdrawn is not unlinked: {failed}; its move is \
+             not synced: {failed}, so {RECORD}.withdrawn may stand, and {RECORD} where the move \
+             did not reach the disk\n"
+        )
+    );
+    let entry = |name: String| {
+        let text = fs::read_to_string(state.join(&name)).expect("an entry reads");
+        (name, text)
+    };
+    let held: Vec<(String, String)> = listed(&state).into_iter().map(entry).collect();
+    assert_eq!(
+        held,
+        [("cell-record.withdrawn".to_owned(), exit_0.to_owned())],
+        "no record of exit 1 stands beside the record of exit 0"
+    );
+}
+
+static UNREAD: std::sync::OnceLock<(io::PipeReader, OwnedFd)> = std::sync::OnceLock::new();
+
+fn unread() -> io::Result<OwnedFd> {
+    UNREAD.get_or_init(full_pipe).1.try_clone()
+}
+
+#[test]
+fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnostic() {
+    static STATE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    static STOOD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    fn asked() -> io::Result<OwnedFd> {
+        STOOD.get_or_init(|| STATE.get().is_some_and(|state| state.join(RECORD).exists()));
+        unread()
+    }
+    let scratch = Scratch::new("measure-raw-run-superseded");
+    STATE
+        .set(scratch.0.join("state"))
+        .expect("the case runs once in its process");
+    let (reads, last) = (Duration::from_millis(200), Duration::from_secs(5));
+    let mut run = admitted_in(&scratch, reads, last);
+    run.err = asked;
+    let pair = Arc::new(Pair {
+        samples: Err("the samples were not given".to_owned()),
+        receipt: Err("the receipt was not given".to_owned()),
+    });
+    let begun = Instant::now();
+    let code = run.superseded("signal 15 arrived", Collected::default(), pair);
+    assert_eq!(code, 1);
+    assert!(
+        begun.elapsed() >= SAID,
+        "the diagnostic took the time a standard error that takes no byte leaves it"
+    );
+    assert_eq!(
+        STOOD.get(),
+        Some(&true),
+        "the record of exit 1 stands when the first diagnostic asks for standard error"
+    );
+    let record = fs::read_to_string(scratch.0.join("state").join(RECORD))
+        .expect("the record of exit 1 is published");
+    assert!(record.ends_with("\"exit\": 1}\n"), "{record}");
+}
+
+#[test]
+fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() {
+    static HEARD: std::sync::OnceLock<Diagnostics> = std::sync::OnceLock::new();
+    fn heard() -> io::Result<OwnedFd> {
+        HEARD.get_or_init(Diagnostics::open).writer.try_clone()
+    }
+    let scratch = Scratch::new("measure-raw-run-reads");
+    let (reads, last) = (Duration::from_millis(200), Duration::from_secs(600));
+    let mut run = admitted_in(&scratch, reads, last);
+    run.err = heard;
+    let cutoff = run.admitted.bounds.reads;
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let (leaves, left) = std::sync::mpsc::channel();
+    let held = move |_: &Admitted, _: &Inputs, watch: &Watch| {
+        let opened = released(&gate).map_err(|error| error.kind());
+        let _ = leaves.send((watch.cutoff(), watch.open().is_err(), opened));
+        Collected::default()
+    };
+    let code = run.refused_by(Left::Unread, held);
+    let ahead = cutoff.saturating_duration_since(Instant::now());
+    assert!(
+        ahead.is_zero(),
+        "the command leaves a read held at its gate at the bound of the reads: it returned \
+         {ahead:?} ahead of that bound"
+    );
+    assert_eq!(code, 1);
+    assert_eq!(
+        HEARD.get_or_init(Diagnostics::open).said(),
+        "measure-raw: the read of the refused run's files did not return by the bound the \
+         command holds it to, and the command left the call running\n"
+    );
+    let record = fs::read_to_string(scratch.0.join("state").join(RECORD))
+        .expect("the record of exit 1 is published");
+    assert!(
+        record.contains("\"samples_sha256\": null, ") && record.ends_with("\"exit\": 1}\n"),
+        "{record}"
+    );
+    assert_eq!(
+        left.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty),
+        "the read stays at its gate while the published record is read"
+    );
+    release.send(()).expect("the read holds its gate");
+    let (seen, shut, opened) = left.recv_timeout(HANG).expect("the read leaves its gate");
+    assert_eq!(
+        opened,
+        Ok(()),
+        "the read leaves its gate at the case's message"
+    );
+    assert_eq!(
+        seen, cutoff,
+        "the read's watch holds the bound of the reads"
+    );
+    assert!(shut, "the watch of a read the command left is shut");
+}
+
+#[test]
+fn an_admission_that_does_not_return_by_its_bound_or_ahead_of_a_signal_is_refused() {
+    let slow = |_: &Watch| {
+        std::thread::sleep(Duration::from_secs(5));
+        Ok(())
+    };
+    let begun = Instant::now();
+    let cutoff = begun + Duration::from_millis(200);
+    let late = held("the admission", cutoff, &|| false, slow).expect_err("the bound is passed");
+    assert_eq!(
+        late,
+        "the admission did not return by the bound the command holds it to, and the command \
+         left the call running"
+    );
+    let took = begun.elapsed();
+    assert!(
+        took >= Duration::from_millis(200) && took < Duration::from_secs(4),
+        "{took:?}"
+    );
+    let far = Instant::now() + Duration::from_secs(600);
+    let stopped = held("the admission", far, &|| true, slow).expect_err("a signal is recorded");
+    assert_eq!(
+        stopped,
+        "the admission did not return ahead of a recorded signal"
+    );
+    let quick = held("the admission", far, &|| false, |_| Ok(7_u8));
+    assert_eq!(quick, Ok(7));
+    let refusing = |_: &Watch| Err::<u8, _>("the workload is refused".to_owned());
+    let refused = held("the admission", far, &|| false, refusing);
+    assert_eq!(refused, Err("the workload is refused".to_owned()));
+}
+
+#[test]
+fn the_reserve_is_the_sum_of_its_parts_and_the_usage_text_states_it() {
+    assert_eq!(OVERHEAD_S, 120);
+    assert_eq!(STOP_S, 55);
+    assert_eq!(RESERVE_S, 365);
+    assert!(USAGE.contains("KESTRIKE_CELL_LIMIT_S of 365 or less"));
+    assert!(USAGE.contains("1 to 604800 and above 365 plus the workload's timed sections"));
+    assert!(USAGE.contains(
+        "120 for each step's supervisor beside its limit (its probe, launch, stop\ngrace and \
+         reap), 60 for the judge, 55 for one stop of a child by the command and 10 for the\n\
+         record, the lines and the command's last diagnostic"
+    ));
+    assert_eq!(SETTLE.as_secs(), 10);
+    assert!(USAGE.contains(
+        "at the latest at the limit's last 10 seconds or 10 seconds behind the command's\nfirst \
+         reading there of a recorded signal"
+    ));
+    assert_eq!(SAID.as_secs(), 1);
+    assert!(USAGE.contains("1 second for a diagnostic"));
+    assert_eq!(CLOSE_S - SAID.as_secs() - PUBLISH_S, 5);
+    assert!(USAGE.contains(
+        "the limit's last 5 seconds for a refused run's reads,\nwhich leaves that run's record \
+         4 seconds"
+    ));
+    assert!(USAGE.contains("So an exit 0 means that\nno process of the run lives."));
+}
+
+#[test]
+fn a_step_gets_the_whole_seconds_left_to_its_bound_less_the_overhead_and_at_most_its_cap() {
+    let seconds = Duration::from_secs;
+    assert_eq!(allowed(seconds(OVERHEAD_S + 9), u64::MAX), 9);
+    let nearly = Duration::from_millis((OVERHEAD_S + 9) * 1_000 + 999);
+    assert_eq!(allowed(nearly, u64::MAX), 9);
+    assert_eq!(allowed(seconds(OVERHEAD_S), u64::MAX), 0);
+    assert_eq!(allowed(Duration::ZERO, u64::MAX), 0);
+    assert_eq!(allowed(seconds(OVERHEAD_S + 600), JUDGE_S), JUDGE_S);
+    assert_eq!(allowed(seconds(OVERHEAD_S + 7), JUDGE_S), 7);
+    assert_eq!(allowed(Duration::MAX, u64::MAX), u64::MAX - OVERHEAD_S);
+    let spent = Duration::from_millis(2_500);
+    let split = budget(1_000, spent, 8).expect("the limit fits the run");
+    assert_eq!(allowed(split.fio - spent, u64::MAX), split.fio_s);
+    let later = spent + seconds(40);
+    assert_eq!(allowed(split.fio - later, u64::MAX), split.fio_s - 40);
+}
+
+#[test]
+fn the_timed_seconds_are_the_runtimes_of_the_job_file() {
+    let workload = golden();
+    let job = fio::job_file(&workload).expect("the golden workload fits");
+    let runtimes: Vec<u64> = job
+        .lines()
+        .filter_map(|line| line.strip_prefix("runtime="))
+        .map(|seconds| seconds.parse().expect("a runtime is a whole number"))
+        .collect();
+    assert_eq!(runtimes.len(), 5);
+    assert_eq!(timed_s(&workload), runtimes.iter().sum::<u64>());
+    assert_eq!(job.matches("stonewall=1\n").count(), 6);
+}
+
+#[test]
+fn a_budget_gives_fio_the_seconds_left_less_the_reserve_and_orders_its_bounds() {
+    let seconds = Duration::from_secs;
+    let spent = Duration::from_millis(2_500);
+    let split = budget(1_000, spent, 8).expect("the limit fits the run");
+    assert_eq!(split.fio_s, 1_000 - 3 - RESERVE_S);
+    assert_eq!(split.end, seconds(1_000));
+    assert_eq!(split.close + seconds(CLOSE_S), split.end);
+    assert_eq!(split.last + SAID, split.end);
+    assert_eq!(split.reads + seconds(PUBLISH_S), split.last);
+    assert!(split.close < split.reads, "{split:?}");
+    assert_eq!(split.judge + seconds(STOP_S), split.close);
+    assert_eq!(split.fio + seconds(JUDGE_S + OVERHEAD_S), split.judge);
+    assert!(spent + seconds(split.fio_s + OVERHEAD_S) <= split.fio);
+}
+
+#[test]
+fn a_limit_that_leaves_fio_no_second_above_the_timed_sections_is_refused() {
+    let none = Duration::ZERO;
+    let fits = budget(RESERVE_S + 9, none, 8).expect("one second above the timed sections");
+    assert_eq!(fits.fio_s, 9);
+    for (limit_s, spent, left) in [
+        (RESERVE_S + 8, none, 8),
+        (RESERVE_S + 9, Duration::from_millis(1), 8),
+        (RESERVE_S, none, 0),
+        (1, none, 0),
+        (RESERVE_S + 9, Duration::from_secs(u64::MAX), 0),
+    ] {
+        let reason = budget(limit_s, spent, 8).expect_err("the limit is refused");
+        let stated = format!(
+            "KESTRIKE_CELL_LIMIT_S of {limit_s} leaves fio-run {left} s, and the workload's \
+             timed sections alone take 8 s"
+        );
+        assert!(reason.starts_with(&stated), "{reason}");
+    }
+    let widest = budget(u64::MAX, none, u64::MAX - RESERVE_S).expect_err("no second is left");
+    assert!(widest.contains("timed sections alone take"), "{widest}");
+}
+
+/// `full_pipe` returns a pipe whose write end takes no further byte while the read end stays
+/// unread, with the write end blocking again.
+fn full_pipe() -> (io::PipeReader, OwnedFd) {
+    let (reader, writer) = io::pipe().expect("a pipe opens");
+    let mut writer = File::from(OwnedFd::from(writer));
+    let flags = |file: &File, flags: libc::c_int| {
+        // SAFETY: `fcntl` with `F_SETFL` takes a descriptor and a flag word by value.
+        assert_eq!(
+            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags) },
+            0
+        );
+    };
+    flags(&writer, libc::O_WRONLY | libc::O_NONBLOCK);
+    loop {
+        match writer.write(&[b'x'; 4096]) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+            Err(error) => panic!("the pipe is not filled: {error}"),
+        }
+    }
+    flags(&writer, libc::O_WRONLY);
+    (reader, OwnedFd::from(writer))
+}
+
+fn quiet() -> &'static Interrupt {
+    Box::leak(Box::new(Interrupt::new()))
+}
+
+#[test]
+fn the_lines_to_a_standard_output_that_takes_no_byte_end_at_their_bound_and_at_a_signal() {
+    let lines = b"MEASURE {\"target\": \"made.raw-read-p50\"}\n".to_vec();
+    let (reader, writer) = full_pipe();
+    let begun = Instant::now();
+    let last = begun + Duration::from_millis(300);
+    let reason = printed(Ok(writer), lines.clone(), last, quiet());
+    assert_eq!(
+        reason,
+        Err(
+            "standard output takes no byte ahead of the last 1 s of KESTRIKE_CELL_LIMIT_S"
+                .to_owned()
+        )
+    );
+    let took = begun.elapsed();
+    assert!(
+        took >= Duration::from_millis(300) && took < Duration::from_secs(30),
+        "{took:?}"
+    );
+    drop(reader);
+
+    let (reader, writer) = full_pipe();
+    let interrupt = quiet();
+    let begun = Instant::now();
+    let far = begun + Duration::from_secs(600);
+    let pause = Duration::from_millis(200);
+    let reason = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(pause);
+            interrupt.record(libc::SIGTERM);
+        });
+        printed(Ok(writer), lines.clone(), far, interrupt)
+    });
+    assert_eq!(reason, Err("signal 15 arrived".to_owned()));
+    let took = begun.elapsed();
+    assert!(took >= pause && took < Duration::from_secs(30), "{took:?}");
+    drop(reader);
+
+    let (mut reader, writer) = io::pipe().expect("a pipe opens");
+    let far = Instant::now() + Duration::from_secs(600);
+    let written = printed(Ok(OwnedFd::from(writer)), lines.clone(), far, quiet());
+    assert_eq!(written, Ok(()));
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).expect("the pipe reads");
+    assert_eq!(read, lines);
+
+    let (mut reader, writer) = io::pipe().expect("a pipe opens");
+    let past = Instant::now();
+    std::thread::sleep(Duration::from_millis(20));
+    let late = printed(Ok(OwnedFd::from(writer)), lines.clone(), past, quiet());
+    assert_eq!(
+        late,
+        Err(
+            "the write of the lines did not start ahead of the last 1 s of \
+             KESTRIKE_CELL_LIMIT_S"
+                .to_owned()
+        )
+    );
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).expect("the pipe reads");
+    assert_eq!(
+        read, b"",
+        "a write behind its bound puts a byte into the pipe"
+    );
+
+    let closed = printed(
+        Err(io::Error::from_raw_os_error(libc::EBADF)),
+        lines,
+        far,
+        quiet(),
+    );
+    assert!(closed.is_err());
+}
+
+#[test]
+fn a_step_with_no_second_or_too_few_left_at_its_start_is_refused_with_no_start() {
+    let scratch = Scratch::new("measure-raw-run-stepped");
+    let far = Duration::from_secs(600);
+    let run = admitted_in(&scratch, far, far);
+    let words = [OsStr::new("fio-run")];
+    let step = |bound: Instant, floor: u64| {
+        let range = (u64::MAX, floor);
+        run.admitted
+            .stepped("fio-run", range, bound, &words, Output::Passed)
+    };
+    assert_eq!(
+        step(Instant::now(), 0),
+        Err(
+            "fio-run is not started: no second of the limit is left for it at its start".to_owned()
+        )
+    );
+    let at_overhead = Instant::now() + Duration::from_secs(OVERHEAD_S);
+    assert!(step(at_overhead, 0).is_err(), "the overhead alone is left");
+    let ahead = Instant::now() + Duration::from_secs(OVERHEAD_S + 6);
+    assert_eq!(
+        step(ahead, 5),
+        Err(
+            "fio-run is not started: 5 s of the limit are left for it at its start, and the \
+             workload's timed sections alone take 5 s"
+                .to_owned()
+        )
+    );
+    let names = fs::read_dir(scratch.0.join("state")).expect("the state directory lists");
+    assert_eq!(names.count(), 0, "a refused step leaves no file");
+}
+
+#[test]
+fn a_write_whose_watch_refuses_between_two_writes_leaves_the_rest_unwritten() {
+    let (mut reader, writer) = io::pipe().expect("a pipe opens");
+    let mut out = File::from(OwnedFd::from(writer));
+    // The stop holds once the first write has returned, and the worker starts its second write
+    // once the case has sent its word, behind the return of `within`.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (told, heard) = std::sync::mpsc::channel();
+    let (word, returned) = std::sync::mpsc::channel::<()>();
+    let wrote = Arc::new(AtomicBool::new(false));
+    let first_returned = Arc::clone(&wrote);
+    let (far, patient) = (
+        Instant::now() + Duration::from_secs(600),
+        Duration::from_secs(30),
+    );
+    let stop = || wrote.load(Ordering::Acquire);
+    let written = within(far, &stop, None, move |watch| {
+        let text = |answer: io::Result<()>| answer.map_err(|error| error.to_string());
+        let first = text(written(&mut out, b"first\n", watch));
+        first_returned.store(true, Ordering::Release);
+        let second = returned
+            .recv_timeout(patient)
+            .map(|()| text(written(&mut out, b"second\n", watch)));
+        let _ = told.send((first, second));
+    });
+    assert!(matches!(written, Err(Unfinished::Stopped)), "{written:?}");
+    word.send(()).expect("the worker waits for the word");
+    let (first, second) = heard.recv_timeout(patient).expect("the worker answers");
+    assert_eq!(first, Ok(()));
+    assert_eq!(
+        second,
+        Ok(Err(
+            "the command left the call at its bound, ahead of the call's next step".to_owned()
+        ))
+    );
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).expect("the pipe reads");
+    assert_eq!(read, b"first\n");
+}
+
+/// The command leaves the read once the read has made its seventh reading, the one ahead of
+/// its sync, and the read goes on once the case has sent its word, behind the return of
+/// `within`. So the sync returns behind the command's leaving, whenever the read's thread
+/// starts, and the watch then refuses as it does behind the judge's bound.
+#[test]
+fn a_read_for_the_judge_that_returns_behind_its_bound_makes_no_memory_file() {
+    let scratch = Scratch::new("measure-raw-run-sealed");
+    let far = Duration::from_secs(600);
+    let run = admitted_in(&scratch, far, far);
+    let samples = scratch.0.join("state").join(SAMPLES);
+    fs::write(&samples, b"{\"jobs\": []}\n").expect("the samples are written");
+    let admitted = Arc::clone(&run.admitted);
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (told, heard) = std::sync::mpsc::channel();
+    let (word, returned) = std::sync::mpsc::channel::<()>();
+    let seventh = Arc::new(AtomicBool::new(false));
+    let made_seventh = Arc::clone(&seventh);
+    let (judge, patient) = (Instant::now() + far, Duration::from_secs(30));
+    let stop = || seventh.load(Ordering::Acquire);
+    let read = within(judge, &stop, None, move |watch| {
+        let (readings, made) = (std::cell::Cell::new(0_u32), std::cell::Cell::new(0_u32));
+        let go = || {
+            readings.set(readings.get() + 1);
+            let open = watch.open();
+            if readings.get() == 7 {
+                made_seventh.store(true, Ordering::Release);
+                let _ = returned.recv_timeout(patient);
+            }
+            open
+        };
+        let counted = |bytes: Vec<u8>| {
+            made.set(made.get() + 1);
+            Taken::of(bytes)
+        };
+        let sealed = admitted.sealed(SAMPLES, OUTPUT_MAX_BYTES, &go, &counted);
+        let sealed = sealed.map(|taken| taken.bytes().len());
+        let _ = told.send((sealed, readings.get(), made.get()));
+    });
+    assert!(matches!(read, Err(Unfinished::Stopped)), "{read:?}");
+    word.send(()).expect("the read waits for the word");
+    let (sealed, readings, made) = heard.recv_timeout(patient).expect("the worker answers");
+    assert_eq!(made, 0, "a memory file was made behind the judge's bound");
+    assert_eq!(
+        sealed,
+        Err(
+            "cell-samples: its sealed copy is not made: the command left the call at its \
+             bound, ahead of the call's next step"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        readings, 8,
+        "the read takes seven readings and the memory file one"
+    );
+}
+
+#[test]
+fn a_record_s_text_that_forms_past_the_publication_s_bound_leaves_the_command_at_that_bound() {
+    let scratch = Scratch::new("measure-raw-run-formed");
+    let (reads, last) = (Duration::from_millis(100), Duration::from_millis(400));
+    let run = admitted_in(&scratch, reads, last);
+    let formation = Duration::from_millis(1_500);
+    let slow = move |_: &Admitted, _: &Inputs| {
+        std::thread::sleep(formation);
+        Ok("{\"exit\": 1}\n".to_owned())
+    };
+    let begun = Instant::now();
+    let published = run.published(slow, None);
+    let (took, returned) = (begun.elapsed(), Instant::now());
+    assert!(
+        returned >= run.admitted.bounds.last,
+        "the command left the publication ahead of its bound"
+    );
+    assert!(
+        took < formation,
+        "the text's formation held the command for {took:?}"
+    );
+    let reason = match published {
+        Err(Unpublished::Unsure(reason)) => reason,
+        Err(Unpublished::Refused(reason) | Unpublished::Vacant(reason)) => {
+            panic!("the publication is refused: {reason}")
+        }
+        Ok(()) => panic!("the record is published behind its bound"),
+    };
+    assert_eq!(
+        reason,
+        "its publication did not return by the bound the command holds it to, and the command \
+         left the call running, so cell-record may stand"
+    );
+    std::thread::sleep(formation);
+    let names = fs::read_dir(scratch.0.join("state")).expect("the state directory lists");
+    assert_eq!(
+        names.count(),
+        0,
+        "the left thread wrote a file behind the publication's bound"
+    );
+
+    let far = Duration::from_secs(600);
+    let run = admitted_in(&Scratch::new("measure-raw-run-formed-refused"), far, far);
+    let refused = |_: &Admitted, _: &Inputs| Err("the record holds too many bytes".to_owned());
+    let reason = match run.published(refused, None) {
+        Err(Unpublished::Refused(reason)) => reason,
+        _ => panic!("a text that does not form is a refusal"),
+    };
+    assert_eq!(reason, "the record holds too many bytes");
+}
+
+#[test]
+fn a_signal_recorded_ahead_of_the_lines_or_by_their_write_s_return_refuses_them() {
+    let lines = b"MEASURE {\"target\": \"made.raw-read-p50\"}\n".to_vec();
+    let far = Instant::now() + Duration::from_secs(600);
+    let refused: Result<(), String> = Err("signal 15 arrived".to_owned());
+
+    let (mut reader, writer) = io::pipe().expect("a pipe opens");
+    let ahead = quiet();
+    ahead.record(libc::SIGTERM);
+    let writer = Ok(OwnedFd::from(writer));
+    assert_eq!(printed(writer, lines, far, ahead), refused);
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).expect("the pipe reads");
+    assert_eq!(read, b"", "the pipe holds a byte of a line");
+
+    static DURING: Interrupt = Interrupt::new();
+    let during = unsignalled(far, &DURING, |_| {
+        DURING.record(libc::SIGTERM);
+        Ok(())
+    });
+    assert_eq!(during, refused);
+    assert_eq!(unsignalled(far, quiet(), |_| Ok(())), Ok(()));
+}
+
+#[test]
+fn a_diagnostic_to_a_standard_error_that_takes_no_byte_is_left_behind_at_its_bound() {
+    let (reader, writer) = full_pipe();
+    let begun = Instant::now();
+    said_to(Ok(writer), "a line\n".to_owned(), None);
+    let took = begun.elapsed();
+    assert!(took >= SAID && took < Duration::from_secs(30), "{took:?}");
+    drop(reader);
+
+    let (reader, writer) = full_pipe();
+    let begun = Instant::now();
+    let end = begun + Duration::from_millis(200);
+    said_to(Ok(writer), "a line\n".to_owned(), Some(end));
+    let took = begun.elapsed();
+    assert!(
+        took >= Duration::from_millis(200) && took < SAID,
+        "{took:?}"
+    );
+    drop(reader);
+
+    let (mut reader, writer) = io::pipe().expect("a pipe opens");
+    said_to(Ok(OwnedFd::from(writer)), "a line\n".to_owned(), None);
+    let mut read = Vec::new();
+    reader.read_to_end(&mut read).expect("the pipe reads");
+    assert_eq!(read, b"a line\n");
+}
+
+/// The cases of `measure-raw` run in a child of the test executable, and the child's standard
+/// error stays empty.
+#[test]
+fn the_cases_of_measure_raw_leave_the_standard_error_of_their_process_empty() {
+    use crate::restart::case_id;
+    const NAME: &str = "the_cases_of_measure_raw_leave_the_standard_error_of_their_process_empty";
+    let refusals = [
+        "a_record_of_exit_0_withdrawn_with_no_signal_gives_way_to_the_record_of_exit_1",
+        "a_record_of_exit_0_left_at_its_withdrawn_name_by_a_failed_unlink_gets_no_second_record",
+        "a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication",
+    ]
+    .map(|name| case_id(module_path!(), name));
+    let cases: Vec<&str> = refusals.iter().map(String::as_str).collect();
+    crate::restart::quiet(
+        "tools::measure_raw::",
+        &case_id(module_path!(), NAME),
+        &cases,
+    );
+}

@@ -77,6 +77,12 @@ mod records_tests;
 mod scratch;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+use bind::local_fs;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod scratch_tests;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod seccomp;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -94,6 +100,9 @@ mod oracle;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod clients_closed_tests;
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod gates_closed_tests;
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[cfg_attr(test, warn(clippy::disallowed_methods))]

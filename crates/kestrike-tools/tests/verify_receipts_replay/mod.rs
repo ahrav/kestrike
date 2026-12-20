@@ -21,6 +21,8 @@ use kestrike_tools::{json, python};
 
 use crate::pre_push_checks::push::{BINARY, Tool, finished};
 
+mod pointer;
+mod row;
 mod runner;
 use runner::{Seam, control, document, escaping, planting, refusing, replayed};
 

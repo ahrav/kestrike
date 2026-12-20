@@ -18,12 +18,12 @@ use super::super::super::cell::binding::Host;
 use super::super::super::cell::commands::{Var, own_euid, stated_as};
 use super::super::super::cell::exercise::{Exercise, last_start, opening, record_name, reserved};
 use super::super::super::cell::inputs::{Base, Reader};
-use super::super::super::cell::measure::{clock_us, tagged};
+use super::super::super::cell::measure::{clock_us, inside, tagged};
 use super::super::super::cell::owner::FORM;
 use super::super::super::cell::state;
 use super::super::super::cell::tools::Printed;
 use super::super::commands::usage;
-use super::super::crash::{ASK_AGAIN, At, answer, failed, inside, window};
+use super::super::crash::{ASK_AGAIN, At, answer, failed, window};
 use super::super::instants::{self, Armed, Instant, Record};
 use super::delay::Delayed;
 use super::form::{Form, Settled, digest};
@@ -58,7 +58,7 @@ fn passed(waiting: &mut Waiting<'_>, until_us: u64, limit_us: u64) -> Result<u64
         if now_us >= until_us {
             return Ok(now_us);
         }
-        if !inside(waiting.clock, limit_us) {
+        if !inside((waiting.clock)(), limit_us) {
             return Err(format!(
                 "the wall clock reads {} microseconds short of the awaited instant at the limit",
                 until_us - now_us
@@ -92,35 +92,32 @@ pub(crate) fn settle_command(var: Var<'_>) -> i32 {
     }
 }
 
-/// The reason `settle` takes no record of start `last`'s owner, where the record is at odds with the start's
-/// open record or with itself: it states another session than the one the open record names, or it counts more
-/// acts owed than acknowledged. `check` refuses such a record as well, so `settle` states no form over one. A
-/// start whose open record names no session is held to the second alone.
+/// The session of start `last`'s open record, under which alone `settle` takes the owner's record, as every
+/// command that asks takes its answer.
 ///
 /// # Errors
 ///
-/// `disagreeing` returns the refusal of the open record.
-fn disagreeing(
-    dir: &std::path::Path,
-    base: &Base,
-    last: u64,
-    record: &Record,
-) -> Result<Option<String>, String> {
+/// `opened_under` returns the refusal of the open record, and an error for a start whose open record is absent
+/// or names no session: no owner of such a start answers an ask.
+fn opened_under(dir: &std::path::Path, base: &Base, last: u64) -> Result<u64, String> {
     let any_launch = Base {
         launch: None,
         ..base.clone()
     };
     let opened = opening(dir, last, &any_launch)?.and_then(|(opening, _)| opening.session);
-    Ok(match opened {
-        Some(session) if session != record.session => Some(format!(
-            "the record of start {last} states session {}, and its open record states {session}",
-            record.session
-        )),
-        _ if record.owed > record.acked => Some(format!(
+    opened.ok_or_else(|| format!("the open record of start {last} names no session"))
+}
+
+/// The reason `settle` takes no record of start `last`'s owner, where the record is at odds with itself: it
+/// counts more acts owed than acknowledged. `check` refuses such a record as well, so `settle` states no form
+/// over one. A record of another session than the open record's is refused where it is asked for, by
+/// [`answer`].
+fn disagreeing(last: u64, record: &Record) -> Option<String> {
+    (record.owed > record.acked).then(|| {
+        format!(
             "the record of start {last} counts {} acts owed of {} acknowledged",
             record.owed, record.acked
-        )),
-        _ => None,
+        )
     })
 }
 
@@ -138,8 +135,10 @@ fn disagreeing(
 /// start's armed record cannot be read, where that start was not armed with `late` and, in the form `settled`,
 /// where the delay's record is refused. It exits 1 where the
 /// cell's clock or the wall clock is unreadable, where the delay's end lies behind the command's limit, where
-/// the ask cannot be placed or the owner states no record that can be read, where a command stays outstanding
-/// at that limit, where the record it took is at odds with the start's open record or with itself
+/// the last start's open record names no session, where
+/// the ask cannot be placed or the owner states no record that can be read, where a record answers the ask
+/// under another session than the open record's, where a command stays outstanding
+/// at that limit, where the record it took is at odds with itself
 /// ([`disagreeing`]), and where the settle record or the line cannot be written. It exits 0 behind the printed
 /// line.
 pub(crate) fn settling(
@@ -170,18 +169,29 @@ pub(crate) fn settling(
         Err(why) => return usage(&why),
     };
     let at: At<'_> = (dir, base, last);
-    let taken = window(waiting.clock, base.limit_s).and_then(|limit_us| {
+    let taken = opened_under(dir, base, last).and_then(|session| {
+        let limit_us = window(waiting.clock, base.limit_s)?;
         let Some(delay) = delay else {
-            return answer(at, (&mut *waiting.clock, limit_us));
+            return answer(
+                at,
+                session,
+                (&mut *waiting.clock, limit_us),
+                &mut *waiting.pause,
+            );
         };
         passed(waiting, delay.end_us, limit_us)?;
         loop {
-            let record = answer(at, (&mut *waiting.clock, limit_us))?;
+            let record = answer(
+                at,
+                session,
+                (&mut *waiting.clock, limit_us),
+                &mut *waiting.pause,
+            )?;
             let left = record.outstanding.total();
             if left == 0 {
                 return Ok(record);
             }
-            if !inside(waiting.clock, limit_us) {
+            if !inside((waiting.clock)(), limit_us) {
                 return Err(format!(
                     "the owner's record names {left} commands outstanding at the limit"
                 ));
@@ -193,9 +203,8 @@ pub(crate) fn settling(
         Ok(record) => record,
         Err(why) => return failed(&why),
     };
-    match disagreeing(dir, base, last, &record) {
-        Ok(None) => {}
-        Ok(Some(why)) | Err(why) => return failed(&why),
+    if let Some(why) = disagreeing(last, &record) {
+        return failed(&why);
     }
     let settled = Settled {
         form: FORM,

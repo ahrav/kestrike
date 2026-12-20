@@ -3,20 +3,20 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 7 |
+| Revision | 23 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
-| Entry conditions | The volume is attached to `{bind_host}`, its controller is on the kernel's `nvme` driver, and every service that opens the volume's namespace on that host is stopped and stays stopped until step 3 returns. |
+| Entry conditions | The volume is attached to `{bind_host}`, its controller is on the kernel's `nvme` driver, and every service that opens the volume's namespace on that host is stopped and stays stopped until step 3 returns. For an owner's attach behind the bind, the volume, which this runbook binds under kind `ebs`, is a Multi-Attach io2 volume. The bind does not judge the volume type, and step 1 reads the volume's type and its Multi-Attach setting ahead of the bind: where its read prints anything but `io2` and `True`, or nothing, the procedure stops there. The owner's attach refuses a controller that reports bit 0 of CTRATT (support for a 128-bit host identifier) clear with `ExtendedReportUnsupported`, since that kind's ownership rests on NVMe reservations and its attach requires the extended form of the Reservation Report, which a controller offers where that bit is set. So the attach refuses a gp3 volume and an io2 volume without Multi-Attach, which the requirement takes to report that bit clear. A host prepared for a fault-injection profile whose attachment is `single` (`scripts/fis-profiles.json`) has a volume with Multi-Attach disabled: that volume is no Multi-Attach io2 volume, and step 1 stops there. A host bound by this runbook holds a volume with Multi-Attach enabled, and the target of a `single` profile is a volume without it: select no `single` profile on such a host (`docs/agents/ci.md`, under Hardware and FIS). |
 | Global abort | Step 2 prints a line behind its two headings. Step 2's script exits with another status than 0. A process that opens the namespace starts, or is started, between step 2 and the return of step 3. |
-| Required access | Root on `{bind_host}` with every capability, in the host's PID namespace and user namespace, and with the host's own `/proc` and `/sys`: the mount table of the shell names `/proc` once and as procfs with no `hidepid`, names `/sys` once and as sysfs, and names no mount at or inside a process's directory or the `block`, `class` or `devices` tree of `/sys` (steps 1, 2 and 3). The script of step 2 tests `CAP_SYS_PTRACE` and one of `CAP_SYS_ADMIN` and `CAP_CHECKPOINT_RESTORE`, and any other capability the kernel asks for shows as an error line of a scan; `{wc_manifest}`, `{bind_state_dir}` and each other owner's `{other_state_dir}` (step 3). |
+| Required access | Root on `{bind_host}` with every capability, in the host's PID namespace and user namespace, and with the host's own `/proc` and `/sys`: the mount table of the shell names `/proc` once and as procfs with no `hidepid`, names `/sys` once and as sysfs, and names no mount at or inside a process's directory or the `block`, `class` or `devices` tree of `/sys` (steps 1, 2 and 3). The script of step 2 tests `CAP_SYS_PTRACE` and one of `CAP_SYS_ADMIN` and `CAP_CHECKPOINT_RESTORE`, and any other capability the kernel asks for shows as an error line of a scan; `{wc_manifest}`, `{bind_state_dir}` and each other owner's `{other_state_dir}` (step 3); `{ec2_read_role}`, through the profile `{ec2_read_profile}`, for step 1's read of the volume's type and its Multi-Attach setting, which runs where the operator holds that profile. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | IRREVERSIBLE (step 3, where a process holds the namespace open and the tool's check and its count both miss it: what that process loses does not return; and where a process that holds the namespace open stores to it through a mapping while the tool's count sets the block size: the kernel can drop that store with no error, whatever the tool then answers); step 3 is otherwise REVERSIBLE by a release; steps 1 and 2 READ-ONLY |
 | Execution ownership | `{oncall}` executes, and makes step 2's read right before step 3. |
 | Verification | Step 2's last read, made right before the bind, printed no line behind its two headings and exited 0; the tool printed `bound` and exited 0; the controller's `driver` link names `vfio-pci`. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action: a bind of a volume. |
-| Evidence | Step 1's controller and namespace, each read of step 2 with its time, output and exit status, the tool's output and exit status, in `{evidence_store}`. |
+| Evidence | Step 1's read of the volume as run, with its line, step 1's controller and namespace, each read of step 2 with its time, output and exit status, the tool's output and exit status, in `{evidence_store}`. |
 
 ## The precondition
 
@@ -156,6 +156,15 @@ before v6.15. No stable branch was read for a backport of that lock. No run has 
 No bind has been made by this runbook, and nobody other than its author has executed it. What stands behind its
 statements, and what does not:
 
+- The volume type (Entry conditions): that the owner's attach refuses a controller that reports bit 0 of CTRATT
+  clear is the attach's code, which scripted cases of the storage tests hold. The repository records 0 attaches
+  and 0 device captures of a gp3 volume, an io2 volume without Multi-Attach or a Multi-Attach io2 volume: no
+  record shows what a volume of one of those types reports. Step 1's read of the type and the Multi-Attach
+  setting ran 2 times, on 2026-12-16, by the holder of the volumes and outside a run of this runbook, in the
+  form step 1 gives, with aws-cli 2.38.0. 1 run against a Multi-Attach io2 volume printed one line, `io2`, a
+  tab and `True`; 1 run against a gp3 volume printed one line, `gp3`, a tab and `False`. Each printed nothing
+  on standard error and exited 0. The read ran 0 times against an io2 volume without Multi-Attach, 0 times
+  against a volume the provider does not hold or under a profile it denies, and 0 times ahead of a bind.
 - What a miss costs: a reading of the kernel's source, as that section says. 0 runs on a controller.
 - What the count costs a holder: a reading of the kernel's source, as that section says. 0 runs: the count's
   one run as root, below, was on a device attached read-only, which takes no store.
@@ -163,6 +172,16 @@ statements, and what does not:
   mapping, and one run of the walk a bind makes ahead of the driver move, over a fixture file. Beside a process
   that held the file by a shared mapping and no descriptor the walk answered that no process holds it, after it
   had reported the same file held by a descriptor. 0 cases ran on a block device.
+- The readings' budget and labels (step 3): the bound of 300 windows is the check's code, which scripted cases
+  of the bind tests hold with the count of started tasks and the wait supplied by the case. The cause behind
+  each label is the check's code as well, which cases over scripted process tables and over fixture trees
+  shaped as `/proc` hold. 0 binds have run on a host that starts tasks through a reading, and no run has
+  measured a host's rate of task starts, so no run shows which label a loaded host prints or whether 300
+  windows hold a quiet one there. No run has measured the time of a closing pass on a host, so no figure
+  stands behind how long a bind can run beyond its waits. No run has shown the label a caller without
+  `CAP_SYS_PTRACE` prints on a
+  host: that it is `processes-capability` is the check's code, which tests the caller's capability and user
+  namespace ahead of its first reading of the rings, and which a case over a fixture tree holds.
 - The count: the tool's own sequence (`recount` in `bind/count.rs`, through the kernel's block device requests)
   ran as root on one loop device of 64 MiB with 512-byte blocks and one partition, attached read-only, on one
   aarch64 host (Linux 6.18.62): 31 steps, each with its expected line written ahead of it, 31 as expected.
@@ -178,7 +197,7 @@ statements, and what does not:
   controller's move.
 - Step 2's read: its scans ran on one aarch64 host (Linux 6.18.62) as an unprivileged user, against three scratch
   holders of `/dev/zero`, by descriptor, by mapping alone and by registered file alone, and printed all three;
-  step 1 ran against the sysfs of that host's own controller. Those scans dropped their errors. The scans as
+  step 1's block ran against the sysfs of that host's own controller. Those scans dropped their errors. The scans as
   they stand here, under the C locale, with the ring scan's suffix and with their errors printed, ran the same
   way under a German locale: they printed a holder by descriptor and a ring's unlinked registered file, and
   behind them 8,050 error lines, each a refusal the kernel gives an unprivileged user, the `map_files` follow
@@ -209,24 +228,47 @@ statements, and what does not:
   as an unprivileged user: it printed its two headings, 6,429 error lines and no holder's line, and exited 1.
   As it stands it ran once for that namespace as that user and exited 2 with `must run as root`. It ran 0 times
   as root and 0 times ahead of a bind.
+- The read of the lock file's descriptors (step 3's Deviation): it ran on one aarch64 host (Linux 6.12) as an
+  unprivileged user, against a scratch file of that user. Beside one process of that user that held the file
+  by a descriptor it printed that descriptor's line and no other, alone and at the head of a pipeline; with
+  no holder it printed no line. It ran 0 times as root, 0 times on the lock file of a state directory and 0
+  times beside a process of another user.
+- The read of the lock's holder (step 3's Deviation): its three commands ran on that host as an unprivileged
+  user, against a scratch file on XFS. Beside one process that held the file's lock it printed that
+  process's line, with the device's two numbers and the inode; with no holder it printed no line. It ran 0
+  times on the lock file of a state directory, 0 times beside a lock of a file with the same inode number
+  on another file system, and 0 times on a file system that lists its locks under another device number.
+  The reads of a client ran 0 times: no run has read a parked client's journal, a unit's `Result` behind a
+  stop, or a client's two records behind one.
 
-### Step 1: Name the controller and the namespace
+### Step 1: Read the volume's type and name the controller and the namespace
 
 - **Effect:** READ-ONLY
 - **Precondition:** the entry conditions.
 - **Target proof:** `{volume_id}` is the volume this bind is planned for, and `{bind_host}` the host it is attached
   to.
-- **Action:** as root on `{bind_host}`, run the block under these fields. It finds the controller whose serial
+- **Action:** first, where the operator holds the profile `{ec2_read_profile}`, read the volume's type and its
+  Multi-Attach setting:
+  `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids {volume_id} --query 'Volumes[0].[VolumeType,MultiAttachEnabled]' --output text`.
+  Then, as root on `{bind_host}`, run the block under these fields. It finds the controller whose serial
   is `{volume_id}` without its hyphen, as the tool does (`Host::resolve` in `bind/identity.rs`), and keeps its
   name, its namespace's name and its PCI address in `ctrl`, `ns` and `bdf` for steps 2 and 3.
-- **Expected invariant:** one controller name, one namespace name, one PCI address and a driver link that ends in
-  `/nvme`.
-- **Timeout:** none; the reads return at once.
-- **Deviation:** a name missing, more than one of a kind, or another driver: stop. The tool refuses such a volume
-  as well.
+- **Expected invariant:** the read prints one line: `io2`, a tab and `True`. The block prints one controller
+  name, one namespace name, one PCI address and a driver link that ends in `/nvme`.
+- **Timeout:** none; the block's reads return at once. No wait stands in for the line of the volume's read:
+  while that line is not printed, the Deviation holds.
+- **Deviation:** the read printed anything but that one line (another type, `False`, an error line, an empty
+  reply) or gave no reply: stop ahead of step 2 and make no bind for an owner's attach. The volume is not
+  shown to be a Multi-Attach io2 volume, and the bind does not refuse it. The volume of a host prepared for a
+  fault-injection profile whose attachment is `single` stops here: its Multi-Attach setting is disabled, and
+  on a host this runbook binds no `single` profile is to be selected (Entry conditions). The block: a name
+  missing, more than one of a kind, or another driver: stop. In those three cases the tool refuses the
+  volume as well.
 - **Retry or reconcile:** repeat freely.
-- **Rollback or roll-forward:** none; the step changes nothing.
-- **Evidence:** the printed line.
+- **Rollback or roll-forward:** none; the step changes nothing. The services stopped for an attempt that is
+  abandoned here are handed back once no bind is in progress and the controller is on `nvme`; for a retry
+  that is pending they stay stopped.
+- **Evidence:** the read's command as run with its line, and the block's printed line.
 
 ```sh
 serial=$(printf %s '{volume_id}' | tr -d -)
@@ -239,7 +281,8 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
 ### Step 2: Read the processes that hold the namespace
 
 - **Effect:** READ-ONLY
-- **Precondition:** step 1 named one controller and one namespace, in the same shell.
+- **Precondition:** step 1's block named one controller and one namespace, in the same shell, and step 1's
+  read printed `io2`, a tab and `True`.
 - **Target proof:** the first two lines the read prints: the device numbers and the names it looks for are those of
   step 1's namespace, its partitions and the two character devices.
 - **Action:** as root, in the host's PID namespace, in a checkout of the revision `kestrike-bind` was built
@@ -290,18 +333,22 @@ echo "controller: $ctrl namespace: $ns address: $bdf driver: $(readlink /sys/bus
   An error's line names what a scan could not read, and the read shows nothing for it: a process the read
   could not see into is not shown to hold nothing. Check the required access, root in the host's PID namespace
   with the host's own `/proc`, and run this step again from its start; where the line stays, escalate to
-  `{escalation_owner}` with the read's output. A line that ends `Permission denied` or `Operation not
-  permitted` is a refusal of the kernel that the script's tests do not name: the shell lacks a capability, or a
-  security module of the host denies the read. Take a root shell with every capability and run this step again.
+  `{escalation_owner}` with the read's output. A line that ends `Permission denied` or
+  `Operation not permitted` is a refusal of the kernel that the script's tests do not name: the shell lacks a
+  capability, or a security module of the host denies the read. Take a root shell with every capability and run
+  this step again.
   A holder that was stopped counts as gone once its `/proc/PID` is gone, or its `status` there reads a zombie
   (`State:` with `Z`) and `Threads:` 1: until then it can still hold the namespace open, a zombie leader whose
   other threads run included.
   Exit 2: the script read nothing, and its one line says why. For a line on the name or on the count of
-  namespaces, return to step 1. For `must run as root`, `must run in the host's PID namespace`, `must run in the host's
-  user namespace`, `must hold CAP_SYS_PTRACE` or `must hold CAP_SYS_ADMIN or CAP_CHECKPOINT_RESTORE`, take the required access and run this step again from its start. For a line on the mount table (`cannot read the mount table`,
-  `the mount table must name /proc once, as procfs`, `/proc must be mounted without hidepid`, `the mount table
-  must name /sys once, as sysfs`, or `no mount may stand at or inside a process's directory or the block, class
-  or devices tree of /sys`), the shell does not show the host's own `/proc` and `/sys`: run this step again from
+  namespaces, return to step 1. For `must run as root`, `must run in the host's PID namespace`,
+  `must run in the host's user namespace`, `must hold CAP_SYS_PTRACE` or
+  `must hold CAP_SYS_ADMIN or CAP_CHECKPOINT_RESTORE`, take the required access and run this step again from its
+  start. For a line on the mount table (`cannot read the mount table`,
+  `the mount table must name /proc once, as procfs`, `/proc must be mounted without hidepid`,
+  `the mount table must name /sys once, as sysfs`, or
+  `no mount may stand at or inside a process's directory or the block, class or devices tree of /sys`), the
+  shell does not show the host's own `/proc` and `/sys`: run this step again from
   a root shell in the host's own mount namespace; where the host itself mounts so, escalate to
   `{escalation_owner}` with the line and the mount table. For a device number that could not be read, run
   this step again from its start; where the line stays, escalate to `{escalation_owner}` with the line. Do
@@ -362,7 +409,13 @@ What the read does not see:
   parameter reads `Y`, with the option or without it (`Binder::vfio_ready` in `bind/binder.rs`).
 - **Expected invariant:** the tool prints `bound` with the mappings and exits 0, and
   `readlink /sys/bus/pci/devices/$bdf/driver` then ends in `/vfio-pci`.
-- **Timeout:** `{bind_wait}`.
+- **Timeout:** `{bind_wait}`, the point at which a bind that has printed no line is escalated, and no proof
+  that the tool has ended. Each of the second check's three
+  readings of the processes waits for a window in which the host starts no task, through 300 windows of one
+  pass over the process table and 100 ms each (`CLOSINGS` and `ENTRY` in `bind/walk.rs`): the waits alone are
+  30 seconds for a reading and 90 seconds for the three, and the time of up to 900 passes comes on top, which
+  the check's code does not bound and no run has measured. The tool prints nothing while its readings wait,
+  and it holds its owner lock, its device locks and its record that long.
 - **Deviation:** the tool prints `kestrike-bind: identity: in-use device=` and a device's name: it found a
   use, in its check or at the count's second exclusive open, and left the controller on `nvme`; run step 2
   again, and where it prints no line behind its headings the use is a kernel-side one or one the read does not
@@ -384,10 +437,78 @@ What the read does not see:
   as it does without `CAP_SYS_ADMIN`, and as a kernel that takes no block size above a page does for a
   namespace whose logical block size is the page size; nothing was set. Take the required access and run
   step 2 and this step again; where the refusal stays, escalate to
-  `{escalation_owner}` with the output. `kestrike-bind: identity: unverifiable what=processes`:
-  the check could
-  not finish its reading of the processes, as on a host that keeps starting tasks, and the controller is still
-  on `nvme`; run step 2 and this step again once the starts have stopped.
+  `{escalation_owner}` with the output. A line `kestrike-bind: identity: unverifiable what=` with a label that
+  starts with `processes-` or `rings-`: one of the check's readings of the processes had no answer, and the
+  controller is still on `nvme`. A `processes-` label names the reading of open descriptors or a cover of
+  `/proc`, a `rings-` label a reading of the files registered with rings, and the list of labels is closed.
+  The check reads the rings first, so a failure that both readings meet prints the `rings-` label, and the
+  line names no process. Ahead of its first reading the check tests the tool's capability and user
+  namespace, so a tool without them prints the capability's label and no reading's.
+  `kestrike-bind: identity: unverifiable what=processes-moving` and
+  `kestrike-bind: identity: unverifiable what=rings-moving`: the host started a task in every one of the
+  reading's 300 windows. Run step 2 and this step again once the starts have stopped; where the host's
+  ordinary load keeps starting tasks, escalate to `{escalation_owner}` with the output, the time the refused
+  command ran and a series of readings of the `processes` line of `/proc/stat` taken 100 ms apart, the wait
+  behind each pass, over a stated span. A window of the check is one pass and the wait behind it, so it lasts
+  100 ms and the pass's time: the share of the series' intervals with no start is an upper bound on the share
+  of the check's windows with no start, and the time the command ran, divided by the 300 windows of the
+  reading that refused, is an upper bound on a window's mean length. The check judges each window and ends
+  at the first with no start, so two readings a span apart, which give a mean rate alone, cannot tell a host
+  whose starts come in clusters, which passes, from a host with a start in every window, which never does.
+  `kestrike-bind: identity: unverifiable what=processes-listing` and
+  `kestrike-bind: identity: unverifiable what=rings-listing`: every listing of the process table the reading
+  allows found a process no earlier one listed, or, for the descriptors, followed a fall of the last task ID;
+  run step 2 and this step again once the starts have stopped.
+  `kestrike-bind: identity: unverifiable what=processes-threads` and
+  `kestrike-bind: identity: unverifiable what=rings-threads`: a process started or ended threads through
+  every listing of its threads the reading allows; run step 2 and this step again.
+  `kestrike-bind: identity: unverifiable what=processes-descriptors`,
+  `kestrike-bind: identity: unverifiable what=rings-reads` and
+  `kestrike-bind: identity: unverifiable what=rings-passes`: a process opened, closed or moved descriptors
+  through every listing of its table the reading allows; a ring showed no whole listing of its registered
+  files at every read, as a ring busy with submissions can; or a task's table showed a sign
+  of a moved ring in every pass, a descriptor that vanished, rings at other numbers, or a ring whose
+  `fdinfo` entry was missing while its descriptor stood. Run step 2 and this
+  step again. On a host whose release (`uname -r`) is a release candidate of Linux 6.15, the tool takes a
+  count of registered files with no slot line behind it for a listing that may be short, so a ring whose
+  table holds empty slots alone refuses each run under the reads label while it stands: escalate to
+  `{escalation_owner}` with the output and the release.
+  `kestrike-bind: identity: unverifiable what=processes-capability`: the tool lacks `CAP_SYS_PTRACE` or runs
+  outside the host's user namespace, or `/proc` does not show which; take the required access and run step 2
+  and this step again.
+  `kestrike-bind: identity: unverifiable what=processes-covered`: the shell's mount table names a mount at or
+  inside a process's directory, or over an entry of `/proc` the readings judge, or the tool could not tell
+  where `/proc` stands in that table; take the required access, a
+  shell with the host's own `/proc`, and run step 2 and this step again.
+  `kestrike-bind: identity: unverifiable what=processes-walker`: a thread of the reading failed to start or
+  panicked; escalate to `{escalation_owner}` with the output.
+  `kestrike-bind: identity: unverifiable what=processes-unread` and
+  `kestrike-bind: identity: unverifiable what=rings-unread`: another read of the process table failed, as an
+  unreadable count of entered tasks does;
+  take the required access, which step 2 tests, and run step 2 and this step again. These two lines also
+  stand for a wait between two passes that the host refused the tool, as a system call policy over it can,
+  and for a wait that eight interrupts in a row each left no shorter, as a policy that interrupts the
+  tool's sleep and runs none can. The rings' line of the two also stands for a ring's registered file
+  whose last path component is above 4,096 bytes as the kernel prints it, which a FUSE mount allows:
+  while that ring lives, each bind that meets it refuses.
+  Under each of these
+  labels, where the refusal stays, escalate to `{escalation_owner}` with the output.
+  `kestrike-bind: identity: unverifiable what=loops` behind a bind whose readings waited: the host may have
+  sent a device event between the check's two readings of the loop devices, which stand ahead of the three
+  readings of the processes and behind them. The tool prints the same line with no event where a read of the
+  loop devices failed: the host's count of device events was unreadable or moved across every pass over the
+  loop devices, the listing of block devices or a loop device's backing file was unreadable or stood under
+  a mount, or a loop device's backing path read as deleted or named no file that can back one. Under each
+  cause the line is a refusal: the check had no answer, the controller is still on `nvme`, and no later step
+  follows it. Run step 2 and this step again, and where the refusal stays escalate to
+  `{escalation_owner}` with the output.
+  The tool has printed no line by `{bind_wait}`: it can still be waiting in a reading, with its locks held,
+  and can still move the controller. Leave it running, signal no process, start no new bind and no release,
+  keep the services stopped and escalate to `{escalation_owner}` with the time waited.
+  A bind ended with no line, as one that a signal or a lost session ended: its record can stand with the
+  controller still on `nvme`, and a new bind then refuses for that record. Run no bind and no release on the
+  record alone: read `readlink /sys/bus/pci/devices/$bdf/driver`, confirm that no `kestrike-bind` process of
+  this owner runs, keep the services stopped and escalate to `{escalation_owner}` with both.
   `kestrike-bind: RecordChanged { state_dir: "<directory>" }`: a lookup of the mappings record of the other
   owner whose `--other-state-dir` is that directory found an entry and the tool's read of that record answered
   `NotFound`, as happens while that owner's bind or release runs, and the tool refused before any device write;
@@ -395,8 +516,118 @@ What the read does not see:
   and this step again, with the same `--other-state-dir` arguments, once the other owner's operation has
   ended, as that owner's operator confirms when its `kestrike-bind` command returns. Where no bind or release
   of that owner was running, where its end is not confirmed within `{bind_wait}`, or where the refusal stays,
-  escalate to `{escalation_owner}` with the output. Any other refusal, or a failed driver
+  escalate to `{escalation_owner}` with the output.
+  `kestrike-bind: Lock(Kind(WouldBlock))`:
+  another holder has a lock the tool takes. The first is the lock of `{bind_state_dir}`, the file
+  `bind.lock` in that directory, which a bind and a release take ahead of their checks of the devices and
+  of every driver write: a bind or a release of
+  this owner that still runs holds it, and so does a hosted client started with this directory's mappings
+  file, which keeps the lock until its process exits. Read its holder by the lock file's device and inode,
+  as `/proc/locks` lists a lock: first `lock={bind_state_dir}/bind.lock; dev=$(stat -c %d "$lock")`, then
+  `key=$(printf '%02x:%02x' $(( (dev >> 8 & 0xfff) | (dev >> 32 & ~0xfff) )) $(( (dev & 0xff) | (dev >> 12 & ~0xff) )))`
+  and `grep " $key:$(stat -c %i "$lock") " /proc/locks`. The read prints a line
+  `FLOCK  ADVISORY  WRITE <pid> <major>:<minor>:<inode> 0 EOF` for each lock on that file: the two
+  hexadecimal numbers are the major and minor numbers of the file's device, which the arithmetic takes
+  out of the device number `stat` prints, so the lock of a file with the same inode number on another
+  file system does not match. `<pid>` is the
+  process that took the lock, and an open file it passed to another process keeps the lock after it has
+  ended. Confirm the process ahead of any act on it: `ps -o pid,user,lstart,args -p <pid>` shows a bind or
+  a release as `kestrike-bind` with this `--state-dir`, and a client as `kestrike-client` with `serve` or
+  `start-fail` and `--mappings {bind_state_dir}/mappings`; `systemctl status <pid>` names the unit a
+  client runs under. A process that is neither is not shown to be this lock's holder: stop nothing, and
+  escalate to `{escalation_owner}` with the line and that output.
+  Where the holder is a bind or a release, wait for its return, then run step 2 and this step again.
+  Where it is a client, stop no process as a way to this bind. A hosted client keeps this directory's
+  lock only where the directory's mappings file stands: a start that finds none ends at once and gives
+  the lock back. And a bind of a directory whose mappings file stands refuses with
+  `kestrike-bind: AlreadyBound`, whoever holds the lock. So behind a stopped client this step would
+  refuse all the same: the directory records a bound device, and a new bind there follows a release of
+  that binding, whose retry behind a client the Rollback states. Leave the client as it is and escalate
+  to `{escalation_owner}` with the line, the reads
+  above and the output of `ls -ln {bind_state_dir}`. A client whose journal holds the line
+  `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`
+  is parked behind a stop its device did not prove: it keeps its memory and both its locks, so that no
+  other process takes memory the device may still write. Leave that process as it is, and do not stop
+  its unit: the unit's stop timeout would end the process and free the lock with the device
+  uncontained. Start nothing on `{bind_host}`, run no bind and no release, and escalate to
+  `{escalation_owner}` for the host's containment, with the journal's line and the reads above.
+  Where the lock is held with no client up and no
+  bind or release running, do not remove or replace `bind.lock`: the next command would then lock a new
+  file while the holder keeps the old one. Escalate to `{escalation_owner}` with the line and the output of
+  `ls -ln {bind_state_dir}/bind.lock` and `ps -o pid,user,lstart,args -p <pid>`. Where the read prints no
+  line, it settles nothing: the refused lock can be a device's, which the tool takes under
+  `/run/kestrike-bind` behind this one, the file system can list its locks under another device number
+  than `stat` reads, or the holder let go between the refusal and the read. Stop no process on it, and
+  escalate to `{escalation_owner}` with the output.
+  `kestrike-bind: Lock(Custom { kind: PermissionDenied, error: LockOwnerRefusal { owner: <n>, directory: <m> } })`:
+  the file `bind.lock` of `{bind_state_dir}` belongs to user `<n>` and the directory to user `<m>`. The
+  tool takes only a lock file that its directory's owner owns, whoever runs it; it took no lock, and the
+  refusal comes ahead of the checks of the devices and of every driver write. Escalate to `{escalation_owner}` with the output of
+  `ls -lnd {bind_state_dir} {bind_state_dir}/bind.lock`.
+  The tool makes `bind.lock` with mode `0600`, where the directory holds none and the tool runs as the
+  directory's owner. A lock file that an earlier build left at a wider mode, as
+  `-rw-r--r--`, refuses nothing: the first bind, release or client start that opens the lock file sets it to
+  `-rw-------`, ahead of its attempt at the lock, and goes on; one that finds the lock held has set the mode
+  too. That change keeps out later opens only. A process of another user that opened the file while it
+  stood at the wider mode keeps its descriptor, and through it can still take the lock for as long as it
+  runs: a bind, a release and a client's start are then refused with `Lock(Kind(WouldBlock))`, and a
+  client's `check` answers `check:running` with no start up. So where `ls -ln {bind_state_dir}/bind.lock`,
+  read ahead of the first bind, release or client start by this build, showed another mode than
+  `-rw-------`, or where the mode the file stood at is not known, show behind that first command that no
+  other process has the lock file open. As root, in the host's PID namespace, with no bind, release or
+  client of this directory running:
+  `set -- /proc/[0-9]*/task/[0-9]*/fd; find -L "$@" -maxdepth 1 -samefile {bind_state_dir}/bind.lock 2>/dev/null`
+  prints one line `/proc/<pid>/task/<tid>/fd/<n>` for each descriptor that a task holds on the lock file,
+  and no line where none does. The `set` expands the pattern ahead of the read's start, so the read's own
+  `find`, which holds the file while it runs, is not among the tasks it reads. For a line, read the process
+  with `ps -o pid,user,lstart,args -p <pid>`, stop it by the procedure of the service it belongs to, and
+  run the read again; where a line stays, or the process belongs to no service the operator can name,
+  escalate to `{escalation_owner}` with the lines and that output, and do not remove or replace `bind.lock`.
+  The read sees the descriptor tables of the tasks that stand at its instant, as step 2's read does: a
+  descriptor in flight between two processes, a task the host is still starting and a ring's registered
+  file it does not see.
+  `kestrike-bind: Lock(Custom { kind: PermissionDenied, error: ... })` with one of five texts, each ahead of
+  the checks of the devices and of every driver write, and each with no lock held behind it. The first is
+  `the directory of user <m> holds no lock file bind.lock, and user <n> makes none there`:
+  the directory holds no lock file and belongs to another user than the one the tool runs as, and the
+  tool made none; only the directory's owner makes the lock file, by a bind, a release or a client's
+  start of its own.
+  `the lock file bind.lock has <k> names, and a lock file has one`: `bind.lock` is a second name of another
+  file, whose mode the tool left as it stood.
+  `the lock file bind.lock stands on another mount than its directory`: a mount covers the entry.
+  `the lock file bind.lock reads mode <mode> behind its change to 600`:
+  the file system took the change of mode without an error and did not make it, and the tool gave the
+  lock back. A text that ends `is the kernel's overflow user ID`: the directory's owner reads as the ID
+  under which the kernel shows every user that the shell's user namespace does not map, and the tool
+  opened no lock file. For each of the
+  five, do not remove, replace or give away `bind.lock`: escalate to `{escalation_owner}` with the output
+  and that of `ls -lind {bind_state_dir} {bind_state_dir}/bind.lock`. Any other refusal, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
+  Behind a bind that printed `bound`, an owner's attach that refuses with `ExtendedReportUnsupported`: the
+  attach found bit 0 of CTRATT clear on the controller. The refusal is the attach's, and the bind stands:
+  the controller stays on `vfio-pci` until the release of this step's Rollback, with the same
+  `--other-state-dir` arguments as the bind, returns it to `nvme`. Where the owner also printed
+  `kestrike: the refused attach kept the controller attached; custody stays held until the host is contained`,
+  the attach's own detach failed: that process does not end by itself and keeps the controller. Leave the
+  process and the bind as they are, run no release, and escalate to `{escalation_owner}` at once, whatever
+  step 1's read had printed, with that read as recorded and the owner's lines. Where the owner printed no
+  such notice, the controller is not shown detached: the attach returns the same refusal where its own
+  detach failed, and only an owner that attaches through the wrapper that holds custody (`attach_or_hold`)
+  prints the notice, once, with a failed write dropped. Run that release only where the owner's operator
+  confirms both: that the refused attach returned through a path that detached the controller, as that
+  wrapper's return of the refusal to its caller shows, and that the owner's process then ended normally, by
+  its own exit: while that process runs, the release refuses and restores nothing. Where the owner's process
+  ended by a panic or was killed, where the owner recorded a stop as unproven, where the owner attaches
+  outside that wrapper, as a case of the hardware lane does, where the detach is not known, or where the two
+  are not confirmed within `{bind_wait}`: run no release, start no new bind, leave the bind and a process
+  that still runs as they are, and escalate to `{escalation_owner}` with the owner's full output and step 1's
+  read as recorded, whatever that read had printed; the services stay stopped. Where the release prints
+  anything but `released` or exits with another status than 0, leave the bind as it is, start no new bind
+  and escalate to `{escalation_owner}` with the output, whatever step 1's read had printed; a release that
+  prints `RecordChanged` follows the Rollback. Behind a release that printed `released` and exited 0: where
+  step 1's read had printed `io2` and `True`, escalate to `{escalation_owner}` with that read as recorded and
+  the attach's refusal. Where it had not, the bind was made past step 1's stop: the release ends the
+  procedure, and a new bind starts at step 1.
 - **Retry or reconcile:** each run of this step follows a fresh read of step 2.
 - **Rollback or roll-forward:** `kestrike-bind --release --state-dir {bind_state_dir}`, with
   `--other-state-dir {other_state_dir}` for each other owner as in the bind, returns the controller to `nvme`. A
@@ -406,5 +637,24 @@ What the read does not see:
   any restore, for the cause the Deviation states: run it again with the same `--other-state-dir` arguments
   once the other owner's operation has ended, as that owner's operator confirms when its `kestrike-bind`
   command returns. Where no bind or release of that owner was running, where its end is not confirmed within
-  `{bind_wait}`, or where the refusal stays, escalate to `{escalation_owner}` with the output.
+  `{bind_wait}`, or where the refusal stays, escalate to `{escalation_owner}` with the output. A release
+  that prints `Lock(Kind(WouldBlock))`, or one of the other refusals the Deviation states for the lock of
+  `{bind_state_dir}`, refused ahead of every restore. It follows the Deviation's reads of the holder and
+  its branches, with two differences. First, where the Deviation's retry is step 2 and this step again,
+  a release's retry is the release itself, run again with the same arguments. Step 2's read and this
+  step's bind belong to a bind, and a refused release runs neither. Second, a release needs the end of
+  a client that holds the lock, and reads that end ahead of its retry. A parked client is left as the
+  Deviation says, and no release runs beside it. A client that is not parked is stopped by its unit,
+  `systemctl stop {client_unit}`, by the procedure of the service it belongs to. Run the release again
+  only where both hold. One: the client's
+  process ended by its own exit inside the unit's stop timeout, so `systemctl show -p Result {client_unit}`
+  does not read `Result=timeout`. Two: the client's state directory holds an `end` record of the `ready`
+  record's run with nothing held, so `grep -x 'run=.*' {client_state_dir}/ready {client_state_dir}/end`
+  prints one line for each record with one value, and `grep -x 'held=.*' {client_state_dir}/end` prints
+  `held=none`. Where the stop did not return inside the stop timeout, the service manager ended the
+  process, the `end` record is absent or names another run, `held` reads another value, or the journal
+  holds the line of the park: the stop is unproven. The lock can be free by then, and the device is not
+  contained. Run no release and no bind, start no client on `{bind_host}`, leave a process that still
+  runs as it is, and escalate to `{escalation_owner}` for the host's containment, with the unit's journal
+  and the reads above.
 - **Evidence:** the tool's output and exit status, and the `driver` link read after it.

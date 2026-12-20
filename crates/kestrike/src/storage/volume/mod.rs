@@ -4,7 +4,7 @@
 //!
 //! - ONE-WRITER: a storage attaches one [`Volume`] over its life; attach claims the storage's set-once bit only after every check passed, so a refused attach builds nothing and leaves the bit, the budget and the driver as they were.
 //!   The volume is neither `Send` nor `Sync` and keeps its borrows of the storage and the arena to the end of its scope.
-//! - Tick bounds: one [`Volume::poll_storage`] call applies at most `terminal_burst` terminals and only while its output has two spare slots, folds at most `validate_bytes` bytes into checksums, submits at most `submit_burst` commands, never grows its output and allocates nothing outside the warm bootstrap, whose ticks start the attempt's recovery helpers and adopt at most `adopt` helper terminals, whose marks and allocator hold do whole-load work in one tick, whose install ticks take at most the `warm` module's run per lane and whose publication ticks that run per destination, and whose parallel stages start and join at most one scoped worker per lane within the tick; and outside a suffix log's delta stage, for an open log and for a closed one whose sealed blocks still drain, which encodes and checksums one sealed block into the buffer of each write attempt, whose sealed and written blocks grow the log's two block queues and its spare-payload list, each when its occupancy passes the capacity it holds, within the queue bound, and whose persisted write returns the block's payload to the log, where it serves a later block while the log is open.
+//! - Tick bounds: one [`Volume::poll_storage`] call applies at most `terminal_burst` terminals and only while its output has two spare slots, folds at most `validate_bytes` bytes of arrived reads into their running header and chunk checksums in `serve`, submits at most `submit_burst` commands, never grows its output and allocates nothing outside the warm bootstrap, whose ticks start the attempt's recovery helpers and adopt at most `adopt` helper terminals, whose marks and allocator hold do whole-load work in one tick, whose install ticks take at most the `warm` module's run per lane and whose publication ticks that run per destination, and whose parallel stages start and join at most one scoped worker per lane within the tick; and outside a suffix log's delta stage, for an open log and for a closed one whose sealed blocks still drain, which encodes and checksums one sealed block into the buffer of each write attempt, whose sealed and written blocks grow the log's two block queues and its spare-payload list, each when its occupancy passes the capacity it holds, within the queue bound, and whose persisted write returns the block's payload to the log, where it serves a later block while the log is open.
 //!   Attach allocates and charges every array, the ready set, the token map and the terminal scratch vector; the scratch vector holds `terminal_burst` terminals, which also bounds the terminals one `close` takes.
 //! - Exposure: a read hands off payload bytes only as a [`ValidatedChunk`] covering chunks that verified, after its header verified, with the verified checksum of each window it spans kept in the volume's row for its buffer ([`Volume::chunk_crcs`]) while the chunk lives; header bytes, a buffer with unverified chunks and the buffer of a failed, short or quiesced command are never exposed.
 //!   Each admitted read ends with exactly one `Done` once ticks apply its terminal, reach its deadline or follow a proven stop, and no `Chunk` follows it; releasing the volume drops outcomes no tick delivered.
@@ -16,7 +16,7 @@
 //! - Drain: `read_drained` is true for a handle once its record freed, which happens only after its `Done` was delivered and its last command reached its terminal, or, for a submit whose driver call unwound, at the first tick after the proven stop; a delivered `Done` alone proves no drain.
 //! - Custody: a submitted buffer, its token, and the read operation or write set it serves stay held until the command's terminal event or a proven stop; cancel detaches the command in the table, and the next tick with output room delivers `Done { Cancelled }` while the record waits for that terminal; a tick at or past a read's deadline does the same with `Done { TimedOut }`, and cancels the command only while the table holds it pending with admission open or lost; an unmapped terminal is counted stale and changes nothing.
 //!   Cancelled commands stay quarantined against the table's depth until their terminals; a table they fill with pending commands refuses submits `TableFull` with the abandoned count, and nothing waits.
-//! - Loss: a table admission of `Lost` or unwinding from a tick or `close` permanently loses the volume. A lost volume returns `Lost` from `read` and `receive`, and [`WritableFill::publish`](super::WritableFill::publish) refuses a fill's publication on it with `Lost`, whether or not the fill's writes ended. Operations end `Lost` at the next tick with output room when nothing is outstanding or bytes are under verification, including while a command ahead is outstanding. Operations awaiting their current command end `Lost` at that command's terminal. A read whose driver call unwound during submission stays held until a proven stop.
+//! - Loss: a table admission of `Lost` or unwinding from a tick or `close` permanently loses the volume. A lost volume returns `Lost` from `read` and `receive`, and [`WritableFill::publish`](super::WritableFill::publish) refuses a fill's publication on it with `Lost` at its precheck, whether or not the fill's writes ended, and with `Closed` for a loss it first reads inside the visibility bracket. Operations end `Lost` at the next tick with output room when nothing is outstanding or bytes are under verification, including while a command ahead is outstanding. Operations awaiting their current command end `Lost` at that command's terminal. A read whose driver call unwound during submission stays held until a proven stop.
 //!   A write whose submit's driver call unwound stays counted in its set, so the set keeps its right until the first tick or `release` after the proven stop fails the set and releases the right.
 //! - Early drop: dropping the volume before a proven quiesce frees nothing, so every buffer a command holds stays owned, the arena refuses release, and each operation's right stays counted, which keeps finalization blocked; a new storage, whose attach writes a new, higher tenure session, is the recovery.
 //!   Reads hold at most `read_commands` table slots together, one token each, and metadata commands at most `metadata_commands`, so `depth - read_commands - metadata_commands - report_commands` slots stay for writes, which also hold each metadata slot no metadata command claims (WRITE-ROOM, the `write` module); `read_ops` bounds the read records, which may outnumber the depth.
@@ -52,6 +52,8 @@ pub use authority::{
     AuthorityRefusal, AuthorityReport, BootClock, HoldState, PolledReport, RegistrantJudgment,
     ServingAuthority, ServingClock,
 };
+#[cfg(test)]
+mod bootstrap_deadline_tests;
 #[cfg(test)]
 mod bootstrap_tests;
 pub(crate) mod checkpoint;
@@ -91,7 +93,7 @@ pub(crate) use fence::gated;
 mod fenced_invalidation_tests;
 #[cfg(test)]
 mod gate_command_wait_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) mod gate_fixture;
 #[cfg(test)]
 mod generation_tests;
@@ -115,6 +117,8 @@ mod journal_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
+mod loss_grant_tests;
+#[cfg(test)]
 mod lost_volume_tests;
 #[cfg(test)]
 mod lost_waiting_read_tests;
@@ -128,7 +132,7 @@ mod metadata_submit_clock_tests;
 #[cfg(test)]
 mod metadata_tests;
 #[cfg(test)]
-pub(crate) use metadata::{PLANT, Plant};
+pub(crate) use metadata::{Forwarded, PLANT, Plant};
 #[cfg(test)]
 mod no_room_order_tests;
 mod open;
@@ -222,7 +226,7 @@ mod volume_tests;
 mod waiting_cursor_tests;
 mod warm;
 pub use warm::WarmSource;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) use warm::cycle_tests as warm_cycle;
 #[cfg(test)]
 pub(crate) use warm::sim_tests as warm_sim;
@@ -258,9 +262,9 @@ pub use config::{
     AttachError, GeometryRefusal, TickConfig, VolumeConfig, VolumeGeometry, VolumeWatermarks,
 };
 #[cfg(test)]
-pub(crate) use config::{
-    TEST_CLOCK, TEST_FEED, TEST_METADATA_UNITS, test_recovery, test_volume, test_volume_with,
-};
+pub(crate) use config::{TEST_CLOCK, TEST_FEED, TEST_METADATA_UNITS, test_recovery, test_volume};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use config::{test_volume_on, test_volume_with};
 pub use cpus::{CpuSet, MAX_CPUS};
 pub use fence::{Basis, Fenced, GateRefusal, GateStep};
 #[cfg(test)]

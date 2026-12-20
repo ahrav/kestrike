@@ -90,6 +90,53 @@ fn init_refuses_a_used_directory_without_a_watermark() {
     assert_eq!(fs::read(path.join("status.json")).unwrap(), b"{}");
 }
 
+#[test]
+fn the_exit_text_of_a_watermark_with_a_second_hard_link_names_the_link() {
+    let scratch = Scratch::new("linked");
+    let path = scratch.path().join("state");
+    let state = State::create(&path).unwrap();
+    state.init().unwrap();
+    let mut log = state.log().unwrap();
+    let text = |error| crate::run::Exit::State(StateError::Io(error)).to_string();
+    let second = scratch.path().join("second");
+    fs::hard_link(path.join(WATERMARK), &second).unwrap();
+    assert_eq!(
+        text(log.reload().unwrap_err()),
+        "state directory: the watermark file has more than one hard link"
+    );
+    fs::remove_file(&second).unwrap();
+    assert_eq!(
+        log.reload().unwrap(),
+        Watermark::default(),
+        "control: the watermark under one name reloads"
+    );
+    fs::write(path.join(WATERMARK), b"no watermark\n").unwrap();
+    assert_eq!(
+        text(log.reload().unwrap_err()),
+        "state directory: invalid data",
+        "control: a watermark under one name that does not decode"
+    );
+}
+
+#[test]
+fn unshared_refuses_a_watermark_with_a_second_hard_link_and_passes_it_under_one_name() {
+    let scratch = Scratch::new("linked-log");
+    let path = scratch.path().join("state");
+    State::create(&path).unwrap().init().unwrap();
+    let second = scratch.path().join("second");
+    fs::hard_link(path.join(WATERMARK), &second).unwrap();
+    let log = State::open(&path).unwrap().log().unwrap();
+    assert_eq!(
+        (log.unshared().err()).map(|error| crate::run::Exit::State(error).to_string()),
+        Some("state directory: the watermark file has more than one hard link".to_owned())
+    );
+    fs::remove_file(&second).unwrap();
+    assert!(
+        log.unshared().is_ok(),
+        "control: the watermark under one name"
+    );
+}
+
 /// `mkfs.ext4` creates `lost+found` in the file system's root, so a fresh ext4 mount point fails `init`'s
 /// empty-directory check.
 #[test]

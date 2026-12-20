@@ -1,6 +1,9 @@
 //! The bounded tick: apply terminals, verify arrived bytes, deliver outcomes, then submit the next commands of kept grants.
 //!
-//! One call applies at most `terminal_burst` terminals and only while the output has at least two spare slots, folds at most `validate_bytes` bytes into checksums, submits at most `submit_burst` commands, never grows the output and allocates nothing outside the warm bootstrap and an open suffix's delta stage, whose allocations and per-tick work the `volume` module's Tick bounds invariant states.
+//! One call applies at most `terminal_burst` terminals while the output has at least two spare slots and submits at most `submit_burst` commands.
+//! `serve` folds at most `validate_bytes` bytes of arrived reads per call into their running header and chunk checksums.
+//! The call preserves the output's capacity; the `volume` module's Tick bounds invariant states the stages that allocate and their per-tick work.
+//! The attach bootstrap folds root blocks into checksums outside that budget: the block of a root probe's terminal, the root positions of an atomic area's root area copy (`elsewhere` in `recovery::root`) and the RESET root the metadata step seals.
 //! After the terminals, the metadata step submits the bootstrap's staged command, also on a tick with no read and no terminal; reads take the rest of the submit burst.
 //! An unmapped terminal is counted stale and changes nothing.
 //!
@@ -58,8 +61,8 @@ fn spare<T>(out: &Vec<T>) -> usize {
 impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// Advances every operation by one bounded step and pushes its events into `out`.
     ///
-    /// The call applies at most `terminal_burst` terminals, folds at most `validate_bytes` bytes into checksums and submits at most `submit_burst` commands.
-    /// It works only while `out` has at least two spare slots and pushes at most one `Chunk` and one `Done` per operation, so `out` keeps its capacity; an `out` with fewer than two spare slots gets no events and no terminal applies.
+    /// The call applies at most `terminal_burst` terminals and submits at most `submit_burst` commands.
+    /// `validate_bytes` limits the bytes of arrived reads one call folds into their running header and chunk checksums.
     /// Operations share the byte budget in slot order, starting one slot later each call that serves: a call with at least two spare output slots, a live operation and work to do (a taken terminal, a ready read, a waiting read the share has room for, a sweep, the proven stop, or a metadata command the call submits).
     /// A call with fewer than two spare output slots, or with room and nothing to do, leaves the cursor, so every ready operation is visited within `read_ops` calls that have room, however many calls without room fall between them.
     /// The call visits the operations with work, and every live operation at or past `next_deadline`, after a proven stop or once the volume is lost; on a lost volume every call that serves visits the live operations in slot order while two output slots stay spare, so every live operation free to end, one with nothing outstanding or verifying arrived bytes, ends `Lost` within as many calls with room as operations are live.
@@ -175,11 +178,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
 
     /// [`observe_driver_loss`](Self::observe_driver_loss) for a caller outside a turn, for which an unwound tick or close counts as a loss.
     pub(crate) fn observe_loss_between_ticks(&mut self) -> bool {
-        if self.armed.get() && !self.lost {
+        if !self.lost && self.is_lost() {
             self.lost = true;
             self.halt_metadata();
         }
-        self.observe_driver_loss()
+        self.lost
     }
 
     /// `lose` records a submit refused for the device's loss and withdraws the attempt.
@@ -203,11 +206,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     fn tick(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
+        let mut drained = false;
         if room {
             let picked = self.table.poll(&mut self.scratch);
             self.report.stale += picked.stale as u64;
+            drained = picked.limit > 0 && picked.delivered + picked.stale == 0 && picked.drained;
             self.observe_recorded_loss();
         }
+        self.pick_drained.set(drained);
         // Only `close` moves the table toward `Stopped`, so an open volume skips the proof.
         if self.closed && !self.quiesced {
             let table = self.table.report();
@@ -296,7 +302,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// Serves the operations in slot order from `first`, wrapping once, while `out` has at least two spare slots: the ready set, or every live record when `now` reached `next_deadline`, so a `Reading` record, one waiting for a grant or one whose submit unwound can time out, when the volume was lost, so a read waiting for a grant can end, or when `stopped`, so a record whose submit unwound can end.
     /// Then, on an open volume with submit quota left, it submits waiting reads in slot order from the waiting pass's cursor while reads hold fewer than `read_commands` table slots, until a submit finds no room.
     ///
-    /// Each visited slot keeps its ready bit only while its stage still has work and moves to the waiting set when its granted command found no room or another read waits for a command of the read share; the call returns the commands it submitted and the bytes it folded.
+    /// Each visited slot keeps its ready bit only while its stage still has work and moves to the waiting set when its granted command found no room or another read waits for a command of the read share; the call returns the commands it submitted and the bytes its running header and chunk folds took from the budget.
     ///
     /// [`Submission::Busy`] ends submission attempts for the call while verification and outcome delivery continue.
     #[inline(always)]
@@ -880,7 +886,7 @@ enum Verdict {
     Mismatch { index: u32 },
 }
 
-/// Verifies the arrived bytes of one operation within `budget`: the header first, then each chunk in order, handing off the buffer's chunks once all of them verified or the first failing one ended the operation; an extent that hands off its last chunk with an extent following advances the read to it.
+/// Verifies the arrived bytes of one operation, folding at most `budget` bytes into its running header and chunk checksums: the header first, then each chunk in order, handing off the buffer's chunks once all of them verified or the first failing one ended the operation; an extent that hands off its last chunk with an extent following advances the read to it.
 ///
 /// The current extent's header fields name its layout, checked against the extent's index and units, any lengths an earlier extent verified, the extent's end, the read's extent count and `config` before its crc is folded over the span they derive; the layout is fixed only once that crc and the identity verified.
 fn verify<'a>(

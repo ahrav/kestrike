@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use kestrike_tools::json::{self, Integer, Object, Value};
 use kestrike_tools::python::hexdigest;
-use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::paths::tests::Scratch;
 use crate::restart::{bounded_started, executable, waitable};
 use crate::scratch_support::scratch_root;
 
@@ -33,22 +33,27 @@ pub(super) fn tree() -> PathBuf {
         .expect("the checkout's top resolves")
 }
 
-/// `Scratch` owns a directory made under the scratch root and removes its tree on drop.
-pub(super) struct Scratch(pub(super) PathBuf);
+const HEAD_READ: &str = concat!(
+    "if [ \"$#\" -eq 6 ] && [ \"$1 $3 $4 $5 $6\" = \"-C show-ref --verify --hash HEAD\" ]; then ",
+    "set -- -C \"$2/quint\" rev-parse HEAD; ",
+    "elif [ \"$#\" -eq 5 ] && [ \"$1 $3 $4 $5\" = \"-C status --porcelain --untracked-files=no\" ]; ",
+    "then set -- -C \"$2/quint\" \"$3\" \"$4\" \"$5\"; fi",
+);
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+/// Each recorded Git stand-in expects `git -C <source> rev-parse HEAD` and
+/// `git -C <source> status --porcelain --untracked-files=no`. `head_read` sets `<source>` to
+/// `$2/quint` for both calls and maps `show-ref --verify --hash HEAD` to `rev-parse HEAD`.
+pub(super) fn head_read(standin: &str) -> String {
+    let body = standin
+        .strip_prefix("#!/bin/sh\n")
+        .expect("a stand-in is a script of /bin/sh");
+    format!("#!/bin/sh\n{HEAD_READ}\n{body}")
 }
 
 /// `scratch` makes a directory that holds `quint` with the text `quint`, and `bin/java`, which prints
 /// `stub`, each at mode 0755.
 pub(super) fn scratch(quint: &str) -> Scratch {
-    let root = scratch_root()
-        .canonicalize()
-        .expect("the scratch root resolves");
-    let dir = Scratch(make_temp_dir("quint-check-", &root).expect("the scratch directory is made"));
+    let dir = Scratch::within(scratch_root(), "quint-check");
     fs::create_dir(dir.0.join("bin")).expect("bin is made");
     for (name, text) in [("quint", quint), ("bin/java", "#!/bin/sh\necho stub\n")] {
         executable(&dir.0.join(name), text);
@@ -62,22 +67,22 @@ pub(super) fn tool(top: &Path) -> Command {
     command
 }
 
-/// `start` runs `command` in `dir` with `dir/bin` prepended to the inherited `PATH`.
-fn start(command: Command, dir: &Path, workers: &str) -> Child {
+/// `start` runs `command` on `case` in `dir` with `dir/bin` prepended to the inherited `PATH`.
+pub(super) fn start(command: Command, dir: &Path, workers: &str, case: &str) -> Child {
     let mut searched = dir.join("bin").into_os_string();
     searched.push(":");
     searched.push(std::env::var_os("PATH").unwrap_or_default());
-    started(command, dir, workers, &searched)
+    started(command, dir, workers, case, &searched)
 }
 
 /// `started` runs `command` in `dir` with `PATH` set to `path`, as the leader of a new process group,
-/// with `--workers` set to `workers` and `--case` set to `typecheck`.
-fn started(mut command: Command, dir: &Path, workers: &str, path: &OsStr) -> Child {
+/// with `--workers` set to `workers` and `--case` set to `case`.
+fn started(mut command: Command, dir: &Path, workers: &str, case: &str, path: &OsStr) -> Child {
     waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
     command
         .arg("--quint")
         .arg(dir.join("quint"))
-        .args(["--workers", workers, "--case", "typecheck", "--output"])
+        .args(["--workers", workers, "--case", case, "--output"])
         .arg(dir.join("out"))
         .current_dir(dir)
         .env("PATH", path)
@@ -255,7 +260,7 @@ fn run_typecheck(
     let dir = scratch(quint);
     executable(
         &dir.0.join("bin/git"),
-        "#!/bin/sh\ncase \"$3\" in\nrev-parse) printf '%s\\n' 1111111111111111111111111111111111111111;;\nstatus) printf '%s\\n' ' M quint/model.qnt';;\n*) exit 9;;\nesac\n",
+        "#!/bin/sh\ncase \"$3\" in\nshow-ref) printf '%s\\n' 1111111111111111111111111111111111111111;;\nstatus) printf '%s\\n' ' M quint/model.qnt';;\n*) exit 9;;\nesac\n",
     );
     if top.is_relative() {
         std::os::unix::fs::symlink(tree(), dir.0.join(top)).expect("the link is made");
@@ -269,9 +274,15 @@ fn run_typecheck(
     let mut child = if alone {
         std::os::unix::fs::symlink("/usr/bin/echo", dir.0.join("bin/echo"))
             .expect("the link is made");
-        started(command, &dir.0, workers, dir.0.join("bin").as_os_str())
+        started(
+            command,
+            &dir.0,
+            workers,
+            "typecheck",
+            dir.0.join("bin").as_os_str(),
+        )
     } else {
-        start(command, &dir.0, workers)
+        start(command, &dir.0, workers, "typecheck")
     };
     stop(&mut child, &dir.0);
     ended(child, &dir.0)

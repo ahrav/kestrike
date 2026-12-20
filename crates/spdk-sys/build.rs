@@ -13,6 +13,9 @@
 //! and reruns when the metadata, a linked archive or an installed header
 //! changes.
 //!
+//! The build checks the installed NVMe and environment archives for
+//! patch-specific symbols.
+//!
 //! Each supported install has a record in `src/generated/installs`, named
 //! `<target triple>-<core>`, or `<target triple>-<core>-asan` for an install
 //! built with `--enable-asan`, where the core is the one the install's
@@ -22,7 +25,14 @@
 //! generate the same bindings and layout tables share one output. The build
 //! selects the record of the target, the sanitizer and the install's flags,
 //! with the install's include root normalized, and an install no record
-//! names fails the build.
+//! names fails the build. The header digest is taken with the install's
+//! prefix replaced by the record's in each quoted path that opens with it,
+//! so an install that holds the record's headers under another prefix passes
+//! this check, and one whose headers differ in a byte outside the quoted
+//! lead of such a path fails the build. A path that a header holds as a
+//! fixed literal under one of the two prefixes is read the same way, and
+//! "Prerequisite install" of `src/lib.rs` states which installs that refuses
+//! and which it accepts.
 //!
 //! Under an ASan install every shim and probe compiles with address
 //! sanitizer and frame pointers, the `asan` system library the install's
@@ -38,10 +48,10 @@
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
+use std::io::{self, Read as _};
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::thread::{self, JoinHandle};
 
 #[path = "native/metadata.rs"]
 mod metadata;
@@ -50,18 +60,23 @@ mod select;
 
 const DEFAULT_PKG_CONFIG_PATH: &str = "/usr/local/lib/pkgconfig";
 const PREREQUISITE: &str = "spdk-sys needs the SPDK v25.05.1 install with its bundled DPDK 25.03.0 \
-     static archives (with the Kestrike native patch applied), headers and pkg-config metadata \
+     static archives (with the Kestrike native patches applied), headers and pkg-config metadata \
      (see crates/spdk-sys/src/lib.rs)";
-const SPDK_MODULES: [&str; 2] = ["spdk_nvme", "spdk_env_dpdk"];
-/// SPDK's record of the system libraries its archives call.
-const SPDK_SYSTEM_MODULE: &str = "spdk_syslibs";
-const DPDK_MODULE: &str = "libdpdk";
 /// The install records and generated outputs, relative to the crate.
 const GENERATED: &str = "src/generated";
+/// The linker searches `OUT_DIR/archives` for the plan's checked archives.
+const COPIES: &str = "archives";
+const STAGED: &str = "archives.staged";
+
+struct Archive {
+    copy: PathBuf,
+    installed: PathBuf,
+}
 
 fn main() {
     println!("cargo::rerun-if-env-changed=SPDK_PKG_CONFIG_PATH");
     println!("cargo::rerun-if-env-changed=SPDK_SYS_BINDINGS_ONLY");
+    println!("cargo::rerun-if-env-changed=SPDK_SYS_ARCHIVES");
     for path in ["build.rs", "native", "regenerate.sh", GENERATED] {
         println!("cargo::rerun-if-changed={path}");
     }
@@ -71,40 +86,31 @@ fn main() {
     }
     let pc_path =
         env::var("SPDK_PKG_CONFIG_PATH").unwrap_or_else(|_| DEFAULT_PKG_CONFIG_PATH.into());
-    println!("cargo::rerun-if-changed={pc_path}");
+    for directory in env::split_paths(&pc_path) {
+        if !directory.is_absolute() {
+            fail(&format!(
+                "SPDK_PKG_CONFIG_PATH is `{pc_path}`, whose entry `{}` is no absolute path; name \
+                 each metadata directory by its absolute path",
+                directory.display()
+            ));
+        }
+        println!("cargo::rerun-if-changed={}", directory.display());
+    }
     let pc = PkgConfig { path: pc_path };
 
-    let [nvme, env_dpdk] = SPDK_MODULES;
-    let [
+    // `metadata::answers` holds which bytes of each answer the build keeps
+    // and which failure it reports; this function starts the processes.
+    let metadata::Answers {
         libdir,
         includedir,
+        prefix,
         cflags,
         spdk_libs,
         dpdk_libs,
-        nvme_dirs,
-        env_dirs,
-    ] = pc.outputs([
-        &["--variable=libdir", DPDK_MODULE],
-        &["--variable=includedir", DPDK_MODULE],
-        &["--cflags", DPDK_MODULE, nvme, env_dpdk],
-        &["--static", "--libs", nvme, env_dpdk, SPDK_SYSTEM_MODULE],
-        &["--static", "--libs", DPDK_MODULE],
-        &["--libs-only-L", nvme],
-        &["--libs-only-L", env_dpdk],
-    ]);
+        module_dirs,
+    } = metadata::answers(pc.answers(metadata::QUERIES)).unwrap_or_else(|reason| fail(&reason));
     let libdir = PathBuf::from(libdir);
-    for (module, dirs) in SPDK_MODULES.iter().zip([nvme_dirs, env_dirs]) {
-        if !dirs
-            .split_whitespace()
-            .any(|dir| dir.strip_prefix("-L").map(Path::new) == Some(libdir.as_path()))
-        {
-            fail(&format!(
-                "{module} does not link from libdpdk's libdir {}",
-                libdir.display()
-            ));
-        }
-    }
-    let cflags: Vec<String> = cflags.split_whitespace().map(str::to_owned).collect();
+    metadata::modules_link_from(&libdir, &module_dirs).unwrap_or_else(|reason| fail(&reason));
     select::include_root(&cflags, &includedir).unwrap_or_else(|reason| fail(&reason));
     let sanitizer =
         select::sanitizer(&dpdk_libs, &rustflags()).unwrap_or_else(|reason| fail(&reason));
@@ -128,45 +134,68 @@ fn main() {
         .unwrap_or_else(|e| fail(&format!("reading {}: {e}", version.display())));
     metadata::check_spdk_version(&version, &declared).unwrap_or_else(|reason| fail(&reason));
     println!("cargo::rerun-if-changed={includedir}");
+    // The digest is taken with the install's prefix replaced by the record's,
+    // so an install that holds the record's headers under another prefix has
+    // the record's digest.
     let headers = Digest::start(
         "native/header-digest.sh",
-        iter::once(includedir.as_str()).chain(cflags.iter().map(String::as_str)),
+        select::digest_words(&prefix, &includedir, &install.target)
+            .into_iter()
+            .chain(cflags.iter().map(String::as_str)),
     );
     let generator = Digest::start("native/generator-digest.sh", iter::empty::<&str>());
 
     let plan = metadata::link_plan(&spdk_libs, &dpdk_libs, &libdir, sanitizer)
         .unwrap_or_else(|reason| fail(&reason));
-    let nvme_archive = libdir.join("libspdk_nvme.a");
-    check_nvme_listener(&nvme_archive).unwrap_or_else(|reason| fail(&reason));
-    println!("cargo::rustc-link-search=native={}", libdir.display());
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| fail("OUT_DIR is unset")));
+    let staged = staged_archives(&libdir, &plan, &out);
+    let archive = |name: &str| Archive {
+        copy: staged.join(copy_file(name)),
+        installed: libdir.join(format!("lib{name}.a")),
+    };
+    check_nvme_listener(&archive("spdk_nvme")).unwrap_or_else(|reason| fail(&reason));
+    let env_archive = archive("spdk_env_dpdk");
+    archive_symbols(&env_archive)
+        .and_then(|symbols| metadata::check_env_init_log(&env_archive.installed, &symbols))
+        .unwrap_or_else(|reason| fail(&reason));
+    let linked = out.join(COPIES);
+    println!("cargo::rustc-link-search=native={}", linked.display());
     let mut recorded = String::new();
-    for archive in &plan.archives {
-        println!("cargo::rustc-link-lib=static:+whole-archive,-bundle={archive}");
-        let file = libdir.join(format!("lib{archive}.a"));
+    let tracked = |name: &str| {
+        let file = libdir.join(format!("lib{name}.a"));
         println!("cargo::rerun-if-changed={}", file.display());
-        let _ = writeln!(recorded, "archive {}", file.display());
+        let copy = linked.join(copy_file(name));
+        println!("cargo::rerun-if-changed={}", copy.display());
+        file
+    };
+    for archive in &plan.archives {
+        let name = metadata::checked_name(archive);
+        println!("cargo::rustc-link-lib=static:+whole-archive,-bundle={name}");
+        let _ = writeln!(recorded, "archive {}", tracked(archive).display());
     }
     for archive in &plan.bundled {
-        println!("cargo::rustc-link-lib=static:-bundle={archive}");
-        let file = libdir.join(format!("lib{archive}.a"));
-        println!("cargo::rerun-if-changed={}", file.display());
-        let _ = writeln!(recorded, "static {}", file.display());
+        let name = metadata::checked_name(archive);
+        println!("cargo::rustc-link-lib=static:-bundle={name}");
+        let _ = writeln!(recorded, "static {}", tracked(archive).display());
     }
     for lib in &plan.system {
         println!("cargo::rustc-link-lib=dylib={lib}");
         let _ = writeln!(recorded, "system {lib}");
     }
-    let lineage = LineageCheck::start(&install, &libdir, &plan);
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| fail("OUT_DIR is unset")));
-    fs::write(out.join("link-plan.txt"), recorded)
-        .unwrap_or_else(|e| fail(&format!("writing the link plan: {e}")));
-
-    let compiled = compile_shim(&out, &generated, &cflags, &libdir, sanitizer);
-    // A changed archive can also fail the shim compile's read of the PCI bus
-    // size from librte_bus_pci.a, so the lineage check reports first.
-    if let Some(lineage) = lineage {
-        lineage.finish();
+    if install.lineage.is_none() {
+        println!(
+            "cargo::warning={} records no lineage from a controlled native build",
+            install.record.display()
+        );
     }
+
+    let compiled = compile_shim(
+        &out,
+        &generated,
+        &cflags,
+        &archive("rte_bus_pci"),
+        sanitizer,
+    );
     // A header mismatch can also break the shim compile, so the
     // generation-input check reports before the compile error, naming the
     // installed headers' digest and the record it differs from, or the
@@ -175,11 +204,65 @@ fn main() {
     if let Err(e) = compiled {
         fail(&format!("compiling the native shim: {e}"));
     }
+    publish(&staged, &linked, &out.join("link-plan.txt"), &recorded);
     println!("cargo::rustc-link-search=native={}", out.display());
     println!("cargo::rustc-link-lib=static=spdk_sys_shim");
+    println!("cargo::rustc-link-search=native={}", libdir.display());
     // The registry tests link their probes with the rustc that builds this crate.
     let rustc = env::var("RUSTC").unwrap_or_else(|_| fail("RUSTC is unset"));
     println!("cargo::rustc-env=SPDK_SYS_RUSTC={rustc}");
+}
+
+fn copy_file(archive: &str) -> String {
+    format!("lib{}.a", metadata::checked_name(archive))
+}
+
+fn staged_archives(libdir: &Path, plan: &metadata::LinkPlan, out: &Path) -> PathBuf {
+    let staged = out.join(STAGED);
+    match fs::remove_dir_all(&staged) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            fail(&format!("emptying {}: {e}", staged.display()))
+        }
+        _ => {}
+    }
+    fs::create_dir(&staged).unwrap_or_else(|e| fail(&format!("making {}: {e}", staged.display())));
+    for archive in plan.archives.iter().chain(&plan.bundled) {
+        let installed = libdir.join(format!("lib{archive}.a"));
+        let copy = staged.join(copy_file(archive));
+        let copied = fs::metadata(&installed)
+            .and_then(|entry| entry.modified())
+            .and_then(|modified| fs::copy(&installed, &copy).map(|_| modified))
+            .and_then(|modified| {
+                let mut opening = [0; 8];
+                let mut file = fs::File::open(&copy)?;
+                file.read_exact(&mut opening)?;
+                // Cargo reruns the build script when a path listed by `rerun-if-changed` has a
+                // modification time later than the script's last start.
+                file.set_modified(modified).map(|()| opening)
+            });
+        let opening =
+            copied.unwrap_or_else(|e| fail(&format!("copying {}: {e}", installed.display())));
+        metadata::check_archive_members(&installed, &opening)
+            .unwrap_or_else(|reason| fail(&reason));
+    }
+    staged
+}
+
+/// The build script calls `publish` only after all checks pass, so a failed check leaves the previous
+/// successful run's archives and link plan intact.
+fn publish(staged: &Path, linked: &Path, plan: &Path, recorded: &str) {
+    match fs::remove_dir_all(linked) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            fail(&format!("emptying {}: {e}", linked.display()))
+        }
+        _ => {}
+    }
+    fs::rename(staged, linked)
+        .unwrap_or_else(|e| fail(&format!("moving the checked copies into place: {e}")));
+    let written = plan.with_extension("txt.staged");
+    fs::write(&written, recorded)
+        .and_then(|()| fs::rename(&written, plan))
+        .unwrap_or_else(|e| fail(&format!("writing the link plan: {e}")));
 }
 
 /// Emits the bindings of the install record `name` and no native build. The
@@ -235,14 +318,16 @@ fn compile_shim(
     out: &Path,
     generated: &Path,
     cflags: &[String],
-    libdir: &Path,
+    bus: &Archive,
     sanitizer: Option<&str>,
 ) -> Result<(), String> {
     let debug = env::var("DEBUG").as_deref() == Ok("true");
     let compile = |source: &'static str, define: Option<String>| {
         let object = out.join(source).with_extension("o");
         let mut cc = Command::new("cc");
-        cc.arg("-c")
+        cc.env_clear()
+            .envs(kept())
+            .arg("-c")
             .arg(Path::new("native").join(source))
             .args(["-Inative", "-O2", "-fPIC", "-pipe"])
             .arg(format!("-I{}", generated.display()))
@@ -270,7 +355,7 @@ fn compile_shim(
         .map(|source| compile(source, None))
         .collect();
     let mut failure = None;
-    match pci_bus_size(libdir) {
+    match pci_bus_size(bus) {
         Ok(size) => compiles.push(compile(
             REGISTRY_SOURCE,
             Some(format!("-DSPDK_SYS_PCI_BUS_SIZE={size}")),
@@ -322,10 +407,20 @@ struct Digest {
     child: Child,
 }
 
+/// The digest scripts and the shim compiler inherit the same filtered build environment.
+const KEPT: [&str; 3] = ["PATH", "HOME", "TMPDIR"];
+
+fn kept() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
+    KEPT.into_iter()
+        .filter_map(|name| env::var_os(name).map(|value| (name, value)))
+}
+
 impl Digest {
     fn start<'a>(script: &'static str, args: impl IntoIterator<Item = &'a str>) -> Self {
         Command::new(script)
             .args(args)
+            .env_clear()
+            .envs(kept())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -410,52 +505,6 @@ fn select_install(target: &str, sanitizer: Option<&str>, cflags: &[String]) -> s
     }
 }
 
-/// The archive lineage check, split so the linked archives hash on their
-/// own thread while the shim compiles.
-struct LineageCheck<'a> {
-    install: &'a select::Install,
-    lineage: &'a select::Lineage,
-    digests: JoinHandle<Result<Vec<(String, String)>, String>>,
-}
-
-impl<'a> LineageCheck<'a> {
-    fn start(
-        install: &'a select::Install,
-        libdir: &Path,
-        plan: &metadata::LinkPlan,
-    ) -> Option<Self> {
-        let Some(lineage) = &install.lineage else {
-            println!(
-                "cargo::warning={} records no archive lineage from a controlled native build",
-                install.record.display()
-            );
-            return None;
-        };
-        let files: Vec<PathBuf> = plan
-            .archives
-            .iter()
-            .chain(&plan.bundled)
-            .map(|archive| libdir.join(format!("lib{archive}.a")))
-            .collect();
-        let digests = thread::spawn(move || select::sha256sums(&files));
-        Some(Self {
-            install,
-            lineage,
-            digests,
-        })
-    }
-
-    fn finish(self) {
-        let linked = self
-            .digests
-            .join()
-            .unwrap_or_else(|_| fail("the thread hashing the linked archives panicked"))
-            .unwrap_or_else(|reason| fail(&reason));
-        select::check_archives(&self.install.record, self.lineage, &linked)
-            .unwrap_or_else(|reason| fail(&reason));
-    }
-}
-
 fn check_generation_inputs(
     headers: Digest,
     generator: Digest,
@@ -497,23 +546,9 @@ fn check_generation_inputs(
     );
 }
 
-fn check_nvme_listener(archive: &Path) -> Result<(), String> {
-    let output = Command::new("nm")
-        .arg(bfd_target())
-        .arg("--format=posix")
-        .arg(archive)
-        .output()
-        .map_err(|e| format!("running nm on {}: {e}", archive.display()))?;
-    if !output.status.success() || !output.stderr.is_empty() {
-        return Err(format!(
-            "reading symbols of {}: {}: {}",
-            archive.display(),
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim(),
-        ));
-    }
-    let symbols = std::str::from_utf8(&output.stdout)
-        .map_err(|e| format!("reading symbols of {}: {e}", archive.display()))?;
+fn check_nvme_listener(archive: &Archive) -> Result<(), String> {
+    let symbols = archive_symbols(archive)?;
+    let installed = archive.installed.display();
     let mut driver = false;
     for record in symbols.lines() {
         let mut fields = record.split_whitespace();
@@ -521,38 +556,65 @@ fn check_nvme_listener(archive: &Path) -> Result<(), String> {
             (Some("nvme_driver_init"), Some("T")) => driver = true,
             (Some("spdk_pci_event_listen"), Some(_)) => {
                 return Err(format!(
-                    "{} holds the PCI uevent listener symbol; rebuild with crates/spdk-sys/native/install.sh",
-                    archive.display(),
+                    "{installed} holds the PCI uevent listener symbol; rebuild with crates/spdk-sys/native/install.sh",
                 ));
             }
             _ => {}
         }
     }
     if !driver {
-        return Err(format!("{} defines no nvme_driver_init", archive.display()));
+        return Err(format!("{installed} defines no nvme_driver_init"));
     }
     Ok(())
 }
 
-/// The size of the exported `rte_pci_bus` object, which the registry
-/// query's view of the PCI bus must match.
-fn pci_bus_size(libdir: &Path) -> Result<String, String> {
-    let archive = libdir.join("librte_bus_pci.a");
+/// `archive_symbols` returns the UTF-8 `nm --format=posix` listing of
+/// `archive` on success. A failed run, nonempty stderr and a listing that is
+/// not UTF-8 are errors.
+fn archive_symbols(archive: &Archive) -> Result<String, String> {
+    nm_listing(archive, &["--format=posix"])
+}
+
+fn nm_listing(archive: &Archive, options: &[&str]) -> Result<String, String> {
+    let installed = archive.installed.display().to_string();
     let output = Command::new("nm")
         .arg(bfd_target())
-        .args(["-S", "--defined-only"])
-        .arg(&archive)
+        .args(options)
+        .arg(&archive.copy)
         .output()
-        .map_err(|e| format!("running nm on {}: {e}", archive.display()))?;
-    String::from_utf8_lossy(&output.stdout)
+        .map_err(|e| format!("running nm on {installed}: {e}"))?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        let said = String::from_utf8_lossy(&output.stderr)
+            .replace(&archive.copy.display().to_string(), &installed);
+        return Err(format!(
+            "reading symbols of {installed}: {}: {}",
+            output.status,
+            said.trim(),
+        ));
+    }
+    String::from_utf8(output.stdout).map_err(|e| format!("reading symbols of {installed}: {e}"))
+}
+
+/// The size of the exported `rte_pci_bus` object, which the registry
+/// query's view of the PCI bus must match.
+fn pci_bus_size(archive: &Archive) -> Result<String, String> {
+    let installed = archive.installed.display();
+    let listing = nm_listing(archive, &["-S", "--defined-only"])?;
+    let size = listing
         .lines()
         .find_map(|line| {
             let mut parts = line.split_whitespace();
             let (_, size, kind, name) =
                 (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-            (kind == "D" && name == "rte_pci_bus").then(|| format!("0x{size}"))
+            (kind == "D" && name == "rte_pci_bus").then_some(size)
         })
-        .ok_or_else(|| format!("{} defines no rte_pci_bus object", archive.display()))
+        .ok_or_else(|| format!("{installed} defines no rte_pci_bus object"))?;
+    match u64::from_str_radix(size, 16) {
+        Ok(_) => Ok(format!("0x{size}")),
+        Err(_) => Err(format!(
+            "{installed} gives rte_pci_bus the size `{size}`, which is no hexadecimal number"
+        )),
+    }
 }
 
 /// The `--target` option naming the target's object format for `ar` and
@@ -575,15 +637,15 @@ struct PkgConfig {
 }
 
 impl PkgConfig {
-    /// Runs independent queries concurrently and returns their outputs in
-    /// query order, failing on the first query, in that order, that fails.
-    fn outputs<const N: usize>(&self, queries: [&[&str]; N]) -> [String; N] {
+    /// Starts the queries side by side and returns what each gave, in query
+    /// order: the bytes it printed, or its failure.
+    fn answers<const N: usize>(&self, queries: [&[&str]; N]) -> [Result<Vec<u8>, String>; N] {
         queries
             .map(|args| (args, self.spawn(args)))
-            .map(|(args, child)| self.finish(args, child))
+            .map(|(args, child)| self.answer(args, child))
     }
 
-    fn spawn(&self, args: &[&str]) -> Child {
+    fn spawn(&self, args: &[&str]) -> io::Result<Child> {
         Command::new("pkg-config")
             .args(args)
             .env("PKG_CONFIG_PATH", &self.path)
@@ -591,22 +653,21 @@ impl PkgConfig {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .unwrap_or_else(|e| fail(&format!("running pkg-config: {e}")))
     }
 
-    fn finish(&self, args: &[&str], child: Child) -> String {
+    fn answer(&self, args: &[&str], child: io::Result<Child>) -> Result<Vec<u8>, String> {
         let out = child
-            .wait_with_output()
-            .unwrap_or_else(|e| fail(&format!("running pkg-config: {e}")));
+            .and_then(Child::wait_with_output)
+            .map_err(|e| format!("running pkg-config: {e}"))?;
         if !out.status.success() {
-            fail(&format!(
+            return Err(format!(
                 "no usable pkg-config metadata in {} (pkg-config {}: {})",
                 self.path,
                 args.join(" "),
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        Ok(out.stdout)
     }
 }
 

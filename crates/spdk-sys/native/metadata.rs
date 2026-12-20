@@ -1,5 +1,7 @@
-//! The install's static pkg-config link metadata and release header, read
-//! into the final link's plan or refused.
+//! The build derives the link plan from the install's static pkg-config
+//! metadata, checks the SPDK release against the installed header, and checks
+//! the environment archive's symbols for evidence that initialization bypasses
+//! SPDK's log.
 //!
 //! The plan links every SPDK and DPDK archive whole, from libdpdk's libdir,
 //! in the order the metadata reports, and links only system libraries
@@ -17,6 +19,150 @@ use std::vec::Vec;
 /// The SPDK release the checked-in bindings were generated from, as the
 /// major, minor and patch fields of `spdk/version.h`.
 pub const SPDK_VERSION: [&str; 3] = ["25", "5", "1"];
+
+/// The two SPDK modules the build asks `pkg-config` for, in the order
+/// [`Answers::module_dirs`] holds their library search paths.
+pub const SPDK_MODULES: [&str; 2] = ["spdk_nvme", "spdk_env_dpdk"];
+/// SPDK's record of the system libraries its archives call.
+const SPDK_SYSTEM_MODULE: &str = "spdk_syslibs";
+const DPDK_MODULE: &str = "libdpdk";
+
+/// The queries the build asks `pkg-config` of the install, in the order
+/// [`answers`] takes what each printed.
+pub const QUERIES: [&[&str]; 8] = [
+    &["--variable=libdir", DPDK_MODULE],
+    &["--variable=includedir", DPDK_MODULE],
+    &["--variable=prefix", DPDK_MODULE],
+    &["--cflags", DPDK_MODULE, SPDK_MODULES[0], SPDK_MODULES[1]],
+    &[
+        "--static",
+        "--libs",
+        SPDK_MODULES[0],
+        SPDK_MODULES[1],
+        SPDK_SYSTEM_MODULE,
+    ],
+    &["--static", "--libs", DPDK_MODULE],
+    &["--libs-only-L", SPDK_MODULES[0]],
+    &["--libs-only-L", SPDK_MODULES[1]],
+];
+
+/// What the build uses of the answers to [`QUERIES`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct Answers {
+    /// The library directory as printed, without its final line feeds.
+    pub libdir: String,
+    /// The include root as printed, without its final line feeds: the value
+    /// `native/install.sh record` compares with the install's flags and with
+    /// its prefix.
+    pub includedir: String,
+    /// The bytes the `prefix` query printed, which `select::digest_words`
+    /// reads.
+    pub prefix: Vec<u8>,
+    /// The install's compile flags, word by word.
+    pub cflags: Vec<String>,
+    pub spdk_libs: String,
+    /// libdpdk's static libraries as printed, without their final line
+    /// feeds, which `select::sanitizer` reads.
+    pub dpdk_libs: String,
+    /// The library search paths of each of [`SPDK_MODULES`].
+    pub module_dirs: [String; SPDK_MODULES.len()],
+}
+
+/// The values the build uses of what the eight [`QUERIES`] gave, each as the
+/// bytes its process printed or as the failure of that process. The include
+/// root and the prefix are the two values the prefix rule compares, so they
+/// are kept as printed, the include root without its final line feeds and
+/// the prefix as bytes. The libdir is one path as well and is kept as the
+/// include root is: printed with a space around it, it names another
+/// directory than the modules' search paths do, and the build's comparison
+/// of the two refuses the install. The flags are read by their words as
+/// `native/install.sh record` reads them in its shell: the words of the
+/// answer's first line, split at space and tab. A flag that holds any other
+/// white space, a no-break space among it, so stays one word for both, and a
+/// word on a later line is a flag for neither; `pkg-config` prints the flags
+/// on one line. libdpdk's libraries are kept as printed too, without their
+/// final line feeds, since `select::sanitizer` reads them as the shell's
+/// pattern does; SPDK's libraries and the modules' search paths are kept
+/// without the white space around them. Every answer but the
+/// prefix names paths the build goes on to read, so it is taken as the text
+/// it is and refused where it is no UTF-8: a decoding that replaced a byte
+/// would name another path than the install's metadata does.
+///
+/// # Errors
+///
+/// The failure of the first query, in the order of [`QUERIES`], that failed
+/// or whose answer, the prefix's apart, is no UTF-8.
+pub fn answers(printed: [Result<Vec<u8>, String>; 8]) -> Result<Answers, String> {
+    let [
+        libdir,
+        includedir,
+        prefix,
+        cflags,
+        spdk_libs,
+        dpdk_libs,
+        nvme_dirs,
+        env_dirs,
+    ] = printed;
+    let text = |query: usize, printed: Vec<u8>| {
+        String::from_utf8(printed).map_err(|_| {
+            std::format!(
+                "pkg-config {} printed bytes that are no UTF-8",
+                QUERIES[query].join(" ")
+            )
+        })
+    };
+    let whole =
+        |query, printed| Ok::<_, String>(text(query, printed)?.trim_end_matches('\n').to_string());
+    let trimmed = |query, printed| Ok::<_, String>(text(query, printed)?.trim().to_string());
+    let libdir = whole(0, libdir?)?;
+    let includedir = whole(1, includedir?)?;
+    let prefix = prefix?;
+    let cflags = text(3, cflags?)?
+        .split('\n')
+        .next()
+        .unwrap_or_default()
+        .split([' ', '\t'])
+        .filter(|word| !word.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    Ok(Answers {
+        libdir,
+        includedir,
+        prefix,
+        cflags,
+        spdk_libs: trimmed(4, spdk_libs?)?,
+        dpdk_libs: whole(5, dpdk_libs?)?,
+        module_dirs: [trimmed(6, nvme_dirs?)?, trimmed(7, env_dirs?)?],
+    })
+}
+
+/// Refuses an install one of whose [`SPDK_MODULES`] does not name `libdir`,
+/// libdpdk's, among its library search paths `module_dirs`: the plan links
+/// every archive from that one directory. A search path is a word that opens
+/// with `-L`, compared with `libdir` as a path, so a libdir printed with a
+/// space around it is another directory than the path without the space.
+///
+/// # Errors
+///
+/// The first module, in the order of [`SPDK_MODULES`], whose search paths do
+/// not name `libdir`.
+pub fn modules_link_from(
+    libdir: &Path,
+    module_dirs: &[String; SPDK_MODULES.len()],
+) -> Result<(), String> {
+    for (module, dirs) in SPDK_MODULES.iter().zip(module_dirs) {
+        if !dirs
+            .split_whitespace()
+            .any(|dir| dir.strip_prefix("-L").map(Path::new) == Some(libdir))
+        {
+            return Err(std::format!(
+                "{module} does not link from libdpdk's libdir {}",
+                libdir.display()
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// The archives and system libraries of the final link, in reported order.
 #[derive(Debug, PartialEq, Eq)]
@@ -39,14 +185,21 @@ pub struct LinkPlan {
 /// ISA-L's, links plainly from the same libdir, by its file name. Under
 /// `sanitizer`, the `asan` system library an ASan install's metadata names
 /// is left out: the Rust sanitizer runtime the final link carries supplies
-/// it, and a second runtime would conflict with it.
+/// it, and a second runtime would conflict with it. With no sanitizer, the
+/// plan refuses a `-lasan` among libdpdk's libraries outside the scope: the
+/// build selects its sanitizer from that text, where it finds the word
+/// between two spaces or at an end alone, and this plan splits the text at
+/// every white space, so the library would link beside shims compiled
+/// without the sanitizer. An `-lasan` that SPDK's libraries alone name
+/// links as a system library.
 ///
 /// # Errors
 ///
 /// Refuses a token in the whole-archive scope other than a search path or a
 /// `-l:lib<name>.a` archive of a library name, metadata that holds no
 /// archive in a whole-archive scope, whether the scope is absent or holds
-/// search paths alone, a token [`classify`] does not recognize, a DPDK
+/// search paths alone, a `-lasan` among libdpdk's libraries with no
+/// `sanitizer`, a token [`classify`] does not recognize, a DPDK
 /// library outside the scope, and an archive of the plan that is not a file
 /// in `libdir`.
 pub fn link_plan(
@@ -82,6 +235,15 @@ pub fn link_plan(
     if dpdk_archives.is_empty() {
         return Err(
             "libdpdk's static metadata holds no archive in a whole-archive scope".to_string(),
+        );
+    }
+    // The check reads libdpdk's own tokens: the system libraries below hold
+    // `asan` once, whichever metadata names it.
+    if sanitizer.is_none() && outside.contains(&"-lasan") {
+        return Err(
+            "libdpdk's libraries name -lasan, and the link has no sanitizer; the build reads \
+             an ASan install by that word between two spaces or at an end of libdpdk's libraries"
+                .to_string(),
         );
     }
 
@@ -136,8 +298,8 @@ enum Token<'a> {
 
 /// Classifies a token, refusing any the plan does not recognize.
 ///
-/// Library search paths come from libdpdk's libdir, so the plan ignores
-/// SPDK's `-L` entries, which also name its build tree. The Rust link supplies
+/// The plan resolves archive names against libdpdk's `libdir`. A `-L` entry
+/// classifies as [`Token::Ignored`]: SPDK's entries also name its build tree. The Rust link supplies
 /// `-lpthread` and `--as-needed`, and the binary resolves every DPDK symbol
 /// statically, so the plan ignores `-pthread`, `--as-needed` and
 /// `--export-dynamic`. Every other token names one library, as `-l<name>` or
@@ -216,4 +378,73 @@ pub fn check_spdk_version(header: &Path, text: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// A thin archive stores member paths, so relocating the archive can break relative paths.
+///
+/// # Errors
+///
+/// If `opening` differs from `b"!<arch>\n"`, the error reports `archive` and renders `opening` as lossy UTF-8.
+pub fn check_archive_members(archive: &Path, opening: &[u8]) -> Result<(), String> {
+    if opening == b"!<arch>\n" {
+        return Ok(());
+    }
+    Err(std::format!(
+        "{} opens with {:?}, not the `!<arch>` magic of an archive that holds its members; the \
+         build links a copy of each archive, so it refuses a thin archive",
+        archive.display(),
+        String::from_utf8_lossy(opening)
+    ))
+}
+
+/// The link name of the build script's checked copy of the install's archive
+/// `lib<archive>.a`.
+pub fn checked_name(archive: &str) -> String {
+    std::format!("spdk_sys_checked_{archive}")
+}
+
+/// Checks `symbols`, the `nm --format=posix` listing of the install's
+/// `libspdk_env_dpdk.a` at `archive`, member by member. The check requires
+/// at least one member with a `T` record for `spdk_env_init`, and it rejects
+/// the archive if any such member has an `ERR_print_errors_fp` record with a
+/// type field: in SPDK's environment init that call writes OpenSSL's error
+/// queue outside SPDK's log.
+///
+/// # Errors
+///
+/// Each error names `archive` and the rejected or missing symbol.
+pub fn check_env_init_log(archive: &Path, symbols: &str) -> Result<(), String> {
+    let mut init: Option<(&str, bool)> = None;
+    let (mut member, mut defines, mut names) = ("", false, false);
+    for record in symbols.lines().chain(core::iter::once("]:")) {
+        if let Some(header) = record.strip_suffix("]:") {
+            if defines {
+                init = match init {
+                    Some((_, true)) => init,
+                    _ => Some((member, names)),
+                };
+            }
+            let name = header.rsplit_once('[').map_or(header, |(_, name)| name);
+            (member, defines, names) = (name, false, false);
+            continue;
+        }
+        let mut fields = record.split_whitespace();
+        match (fields.next(), fields.next()) {
+            (Some("spdk_env_init"), Some("T")) => defines = true,
+            (Some("ERR_print_errors_fp"), Some(_)) => names = true,
+            _ => {}
+        }
+    }
+    match init {
+        None => Err(std::format!(
+            "{} defines no spdk_env_init",
+            archive.display()
+        )),
+        Some((member, true)) => Err(std::format!(
+            "{}'s member {member} defines spdk_env_init and names ERR_print_errors_fp, so the init \
+             writes OpenSSL's errors past SPDK's log; rebuild with crates/spdk-sys/native/install.sh",
+            archive.display()
+        )),
+        Some((_, false)) => Ok(()),
+    }
 }

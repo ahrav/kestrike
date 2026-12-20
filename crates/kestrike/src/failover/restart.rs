@@ -153,7 +153,7 @@ use crate::failover::evidence::{Holding, NotSole, Pair, Registrant, Report};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, Holder, contradiction, own_ended};
 use crate::failover::record::{LocalRecord, RecordError};
-use crate::failover::records::{ATTEMPTS_MAX, Reach, ShardRecord, VolumeRecord};
+use crate::failover::records::{ATTEMPTS_MAX, Layout, Reach, ShardRecord, VolumeRecord};
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::net::ownership::Shard;
 use crate::storage::page_coverage::{FenceRefused, Fencing};
@@ -407,22 +407,24 @@ pub struct Refused {
     pub recovery: Option<Target>,
 }
 
-/// What [`Restarted::into_parts`] moves into the serving authority: the session, the Report #2 value, the admitted
-/// pairs with the count of trailing ended-key pairs among them, the fencing, the warm source and the volume record's
-/// pairs for ended attaches.
+/// What [`Restarted::into_parts`] moves into the serving authority: the session, the fencing-boundary value, the
+/// admitted pairs with the count of trailing ended-key pairs among them, the fencing, the volume record's layout with
+/// the warm source built under it, and the volume record's pairs for ended attaches.
 pub(crate) type Parts = (
     Session,
     Fenced,
     (Vec<Pair>, usize),
     Fencing,
-    Option<WarmSource>,
+    (Layout, Option<WarmSource>),
     Vec<Pair>,
 );
 
 /// A restart that reached FB, or a takeover that reached its admission capability: the session of its acknowledged
-/// bump or CAS, the value its Report #2 minted, the recorded pairs of the volume record Report #2 was judged
-/// against, the fencing of the shard's coverage pages under the session, and the warm source the shard record names,
-/// which move together into the serving authority.
+/// bump or CAS, the fencing-boundary value, the recorded pairs of the volume record the sequence judged, the fencing
+/// of the shard's coverage pages under the session, that volume record's layout, and the warm source the shard
+/// record names under it, which move together into the serving authority. A shared-reach restart and a takeover
+/// mint the value from their Report #2, which they judge against that volume record, and a single-reach restart
+/// mints it from the attached driver's single-reach statement, behind its acknowledged bump.
 #[derive(Debug)]
 pub struct Restarted {
     pub(super) session: Session,
@@ -435,12 +437,16 @@ pub struct Restarted {
     /// attach ([`VolumeRecord::ended_pairs`]).
     pub(super) ended: Vec<Pair>,
     pub(super) fencing: Fencing,
+    /// The layout of the volume record `recorded` was read from. The sequence's record checks refuse a record
+    /// whose layout `Layout::check_floor` refuses. The tenure's attach binds this layout, warm or cold: a
+    /// checkpoint unit and a suffix block take their address from it alone.
+    pub(super) layout: Layout,
     pub(super) warm: Option<WarmSource>,
     /// The restart reached FB through its lineage arm.
     pub(super) lineage: bool,
     /// The number of the attach entry for which the admission's volume reads enroll the own pair.
     pub(super) attach: Option<u32>,
-    /// `fencing` and `warm` derive from the record in `read`.
+    /// `fencing` and `warm` derive from the record in `read`, and `warm` reads under `layout`.
     pub(super) read: Read<ShardRecord>,
 }
 
@@ -481,13 +487,19 @@ impl Restarted {
             self.fenced,
             (self.recorded, self.late),
             self.fencing,
-            self.warm,
+            (self.layout, self.warm),
             self.ended,
         )
     }
 
-    /// The restart's or takeover's step 9: fences `record`'s pages under `session` and builds the warm source
-    /// `record` names under `volume`'s layout.
+    /// The layout of the volume record the sequence judged, which the tenure's attach binds.
+    #[cfg(test)]
+    pub(crate) fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    /// The restart's or takeover's step 9: fences `record`'s pages under `session`, builds the warm source
+    /// `record` names under `volume`'s layout, and carries that layout for an attach with no warm source.
     pub(super) fn complete<S: Store, L: WatermarkLog>(
         client: &mut Client<S, L>,
         (read, volume): (&Read<ShardRecord>, &VolumeRecord),
@@ -508,6 +520,7 @@ impl Restarted {
             late,
             ended: volume.ended_attach_pairs().copied().collect(),
             fencing,
+            layout: volume.layout,
             warm,
             lineage: false,
             attach,
@@ -683,6 +696,10 @@ impl Restart<'_> {
                         .register(own)
                         .map_err(|failed| refuse(Check::Lineage(Lineage::Register(failed))))?;
                 }
+                #[cfg(test)]
+                if tests::planted(tests::Plant::ShardRereadBeforeVolume) {
+                    self.current(client, &session).map_err(refuse)?;
+                }
                 self.attached(client, pin).map_err(refuse)?;
                 self.current(client, &session).map_err(refuse)?;
                 device
@@ -785,7 +802,10 @@ impl Restart<'_> {
         if record.reach != Reach::Shared {
             return Err(Check::Reach(record.reach));
         }
-        if record.active != self.holder.volume || record.owner != self.holder.host {
+        let deposed = record.active != self.holder.volume || record.owner != self.holder.host;
+        #[cfg(test)]
+        let deposed = deposed && !tests::planted(tests::Plant::NoDeposition);
+        if deposed {
             return Err(Check::Deposed);
         }
         if record.attempts == 0 {
@@ -1181,28 +1201,39 @@ pub(crate) fn bound(
     source: &impl LocalSource,
     volume: &VolumeRecord,
 ) -> Result<Pair, Local> {
-    bound_record(holder, source, volume).map(|(_, own)| own)
+    bound_record(holder, source, volume).map(|record| record.pair())
 }
 
-/// Both checks use the same `source` read: `holder` must bind the record, and its pair must already be enrolled in
-/// `volume`.
+/// `bound_record` reads `source` once and returns the same record that passed both the binding check and the
+/// enrollment check of [`enrolled`].
+///
+/// # Errors
+///
+/// `bound_record` returns the error of `source.local()`, [`Local::Binding`] when `holder` does not bind the record,
+/// and the error of [`enrolled`] for the record's pair.
 pub(crate) fn bound_record(
     holder: &Holder,
     source: &impl LocalSource,
     volume: &VolumeRecord,
-) -> Result<(LocalRecord, Pair), Local> {
+) -> Result<LocalRecord, Local> {
     let record = source.local()?;
     if !holder.binds(record.binding()) {
         return Err(Local::Binding);
     }
-    let own = enrolled(holder, volume, record.pair())?;
-    Ok((record, own))
+    enrolled(holder, volume, record.pair())?;
+    Ok(record)
 }
 
-/// The pair `volume` enrolls for the holder's live attach when it is `pair`. INSTANCE-BOUND: an entry for that attach
-/// that binds an instance other than `holder.instance` refuses `Binding`, so a host whose attach another instance
-/// made takes no tenure from it; an entry that binds none passes.
-pub(crate) fn enrolled(holder: &Holder, volume: &VolumeRecord, pair: Pair) -> Result<Pair, Local> {
+/// `enrolled` checks the instance bound by the live attach entry for `holder.host` before checking the enrolled
+/// pair. INSTANCE-BOUND: `volume`'s live attach entry for `holder.host` passes the instance check when the entry
+/// binds `holder.instance` or no instance.
+///
+/// # Errors
+///
+/// `enrolled` returns [`Local::Binding`] when the live attach entry binds an instance other than `holder.instance`,
+/// [`Local::Unenrolled`] when `volume` enrolls no pair for `holder.host`, and [`Local::Altered`] when the enrolled
+/// pair differs from `pair`.
+pub(crate) fn enrolled(holder: &Holder, volume: &VolumeRecord, pair: Pair) -> Result<(), Local> {
     if volume
         .live(holder.host)
         .and_then(|live| volume.event(live))
@@ -1214,7 +1245,7 @@ pub(crate) fn enrolled(holder: &Holder, volume: &VolumeRecord, pair: Pair) -> Re
     match volume.enrolled(holder.host) {
         None => Err(Local::Unenrolled),
         Some(enrolled) if enrolled != pair => Err(Local::Altered),
-        Some(enrolled) => Ok(enrolled),
+        Some(_) => Ok(()),
     }
 }
 

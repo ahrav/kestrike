@@ -58,7 +58,8 @@
 //!   `tests::single_reach_check_unconfirmed_on_a_raced_name_under_the_hold`,
 //!   `tests::a_restart_under_the_hold_whose_bump_committed_a_named_record_refuses_unconfirmed_and_mints_nothing`,
 //!   `tests::negative_control_a_fresh_sequence_that_skips_the_hold_s_write`,
-//!   `tests::negative_control_a_restart_that_ignores_the_hold`).
+//!   `tests::negative_control_a_restart_that_ignores_the_hold`,
+//!   `tests::negative_control_a_restart_that_skips_the_check_of_its_committed_record_under_the_hold`).
 //! - PageCapAtStepOne: each sequence returns `SingleReachCheck::Coverage` with `FencingRefusal::PageCap` in its
 //!   record step when `ShardRecord::page_cap` is below the encoded length of an empty page. Both sequences return
 //!   the refusal before any write or device call
@@ -243,6 +244,35 @@ pub struct Restart<'a> {
 }
 
 impl Restart<'_> {
+    /// ```
+    /// use kestrike::failover::restart::LocalSource;
+    /// use kestrike::failover::single_reach::{Device, HoldSource, Restart};
+    /// use kestrike::storage::store::{Client, Store, WatermarkLog};
+    ///
+    /// fn run<S: Store, L: WatermarkLog>(
+    ///     restart: &Restart<'_>,
+    ///     client: &mut Client<S, L>,
+    ///     local: &(impl LocalSource + HoldSource),
+    ///     device: &mut impl Device,
+    /// ) {
+    ///     let _ = restart.run(client, local, device);
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// use kestrike::failover::restart::LocalSource;
+    /// use kestrike::failover::single_reach::{Device, HoldSource, Restart};
+    /// use kestrike::storage::store::{Client, Store, WatermarkLog};
+    ///
+    /// fn run<S: Store, L: WatermarkLog>(
+    ///     restart: &Restart<'_>,
+    ///     client: &mut Client<S, L>,
+    ///     local: &impl LocalSource,
+    ///     device: &mut impl Device,
+    /// ) {
+    ///     let _ = restart.run(client, local, device);
+    /// }
+    /// ```
     pub fn run<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
@@ -268,7 +298,8 @@ impl Restart<'_> {
         }
         page_cap(&record).map_err(refuse)?;
         let unbound = |local| refuse(SingleReachCheck::Local(local));
-        let (stored, own) = restart::bound_record(&self.holder, local, &volume).map_err(unbound)?;
+        let stored = restart::bound_record(&self.holder, local, &volume).map_err(unbound)?;
+        let own = stored.pair();
         let held = local.held(&stored).map_err(unbound)?;
         if held && unconfirmed(&record) {
             return Err(refuse(SingleReachCheck::Unconfirmed));
@@ -282,7 +313,7 @@ impl Restart<'_> {
             recovery: Some(target),
         };
         if held {
-            if !names_nothing(committed.read().value()) {
+            if committed_names(committed.read().value()) {
                 return Err(bumped(SingleReachCheck::Unconfirmed));
             }
             local
@@ -306,10 +337,20 @@ impl Restart<'_> {
 
 fn unconfirmed(record: &ShardRecord) -> bool {
     #[cfg(test)]
-    if tests::planted(tests::Plant::IgnoresHold) {
+    if tests::planted(tests::Plant::IgnoresHold)
+        || tests::planted(tests::Plant::IgnoresHoldAndCommittedCheck)
+    {
         return false;
     }
     record.checkpoint.is_some()
+}
+
+fn committed_names(committed: &ShardRecord) -> bool {
+    #[cfg(test)]
+    if tests::planted(tests::Plant::IgnoresHoldAndCommittedCheck) {
+        return false;
+    }
+    !names_nothing(committed)
 }
 
 fn hold(local: &mut impl HoldRecords, persisted: &LocalRecord) -> Result<(), SingleReachCheck> {
@@ -598,6 +639,7 @@ impl Fresh {
             recorded: volume.recorded_pairs(),
             ended: volume.ended_attach_pairs().copied().collect(),
             attach: volume.pinned_attach(self.holder.host, own),
+            layout: volume.layout,
         };
         Ok((Acquired::new(activated), confirmed))
     }

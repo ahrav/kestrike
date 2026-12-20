@@ -25,6 +25,12 @@
 //! comparison applies the normalization `normalize` lists to the ENI's
 //! entries alone, renewing lifetimes in the snapshot before the capture
 //! only; every other interface's entries compare raw.
+//! The case of several addresses and routes on an up link then makes a
+//! second round trip in its namespace, beside a second dummy that holds
+//! routes under the keys of two of the ENI's recorded routes
+//! ([`round_trip_beside_same_key_routes`]): the other device gains them
+//! behind the rebind, as a returned device meets them, and a snapshot of
+//! its own behind that gain holds what the replay must leave unchanged.
 //! Namespace evidence covers the capture and the replay; PCI and VFIO
 //! hardware lie outside it.
 //!
@@ -39,6 +45,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::net::Ipv4Addr;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -53,8 +60,8 @@ use super::binder_tests::{
 };
 use super::eni::{Eni, EniError, NetState};
 use super::fixture::{
-    BDF, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, VOLUME, output_quiet,
-    status_quiet, tmpfs_or_temp_dir,
+    BDF, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME,
+    output_quiet, status_quiet, temp_base, tmpfs_or_temp_dir,
 };
 use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
 use super::kind::DeviceRequest;
@@ -414,7 +421,7 @@ const CASES: [Case; 35] = [
 fn witness(case: &Case) {
     let run = case.run;
     if let Run::Namespace(id) = run {
-        spawn_namespace(id, case.deadline);
+        spawn_namespace(id, case.deadline, &handed_base());
         return;
     }
     let (done, finished) = mpsc::channel();
@@ -664,7 +671,8 @@ fn refused_between_captures(attribute: &'static Attribute) {
 /// A supported configuration binds with its derived words dropped and its
 /// lifetimes renewed, and release replays exactly that projection, each
 /// command naming the device by its interface index after the link listing
-/// that guards that word.
+/// that guards that word, with the route read between the addresses and the
+/// routes.
 fn supported_bind_and_release() {
     let fixture = scripted_fixture();
     let binder = new_binder(&fixture);
@@ -711,6 +719,9 @@ fn supported_bind_and_release() {
             "ip link set dev if6 up",
             "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
             "ip addr replace 10.0.1.6/24 brd 10.0.1.255 noprefixroute dev if6",
+            ROUTE_READ[0],
+            ROUTE_READ[1],
+            ROUTE_READ[2],
             "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
             "ip route replace 10.9.0.0/16 via 10.0.1.1 metric 50 dev if6",
         ]
@@ -722,9 +733,14 @@ fn supported_bind_and_release() {
 /// shows one attribute admission refuses: the addresses a custom label, the
 /// IPv4 routes another table, the IPv4 rules one naming `10.0.1.5`, the IPv6
 /// routes another table, and the IPv6 address table a site-local address.
-/// Release replays every recorded address and route and shows no address,
-/// route or rule; the one listing it runs is the link listing that guards
-/// the device's index word.
+/// The route read's own listings show refused state as well: the listing by
+/// the device's index a route of another table, and the complete listing a
+/// multipath route with a next hop on the device and a route that names no
+/// device. Release replays every recorded address and route and shows no
+/// address and no rule: of its commands, each one that holds `show` is,
+/// by its whole words and in this order, the link listing that guards the
+/// device's index word or one of the three listings of the route read,
+/// which refuses none of that state.
 fn release_restores_what_the_record_holds() {
     let fixture = scripted_fixture();
     let binder = new_binder(&fixture);
@@ -749,12 +765,34 @@ fn release_restores_what_the_record_holds() {
         "proc/thread-self/net/if_inet6",
         &format!("{LINK_LOCAL}fec00000000000000000000000000005 03 40 40 80     ens6\n"),
     );
+    let other_table = ATTRIBUTES.iter().find(|a| a.name == "other-table").unwrap();
+    let mut outputs = binder.kernel.outputs.borrow_mut();
+    outputs.insert(ROUTE_READ[0].into(), Some(other_table.outputs[0].1.into()));
+    outputs.insert(
+        ROUTE_READ[1].into(),
+        Some(
+            "10.30.0.0/16 \\\tnexthop via 10.0.1.1 dev ens6 weight 1 \\\tnexthop via 10.0.2.1 dev ens5 weight 1 \n\
+             10.40.0.0/16 nhid 7 via 10.0.2.1 \n"
+                .into(),
+        ),
+    );
+    drop(outputs);
     binder.kernel.runs.borrow_mut().clear();
     binder.release(&[]).unwrap();
     let runs = binder.kernel.runs.borrow();
-    assert!(
-        runs.iter()
-            .all(|run| run == "ip -o link show" || !run.contains(" show")),
+    let shown: Vec<&str> = runs
+        .iter()
+        .map(String::as_str)
+        .filter(|run| run.contains("show"))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "ip -o link show",
+            ROUTE_READ[0],
+            ROUTE_READ[1],
+            ROUTE_READ[2]
+        ],
         "{runs:?}"
     );
     for replayed in [
@@ -785,8 +823,9 @@ pub(super) fn guest_namespace_campaign() {
         run(program, args);
     }
     println!("guest-binder: namespace tools ready");
+    let base = temp_base();
     for (id, deadline) in guest_namespace_cases() {
-        spawn_namespace(&id, deadline);
+        spawn_namespace(&id, deadline, &base);
         println!("guest-binder: namespace {id} passed");
     }
 }
@@ -903,6 +942,9 @@ fn the_guest_campaign_requires_each_namespace_tool() {
 /// user, network and mount namespaces, mapped to root inside.
 const UNSHARE: [&str; 4] = ["--user", "--map-root-user", "--net", "--mount"];
 
+/// [`NAMESPACE_BASE`] names the base directory for the namespace child's sysfs mount point.
+const NAMESPACE_BASE: &str = "KESTRIKE_NAMESPACE_BASE";
+
 /// The report a namespace child writes once its case's checks passed.
 fn passed(id: &str) -> String {
     format!("passed {id}")
@@ -910,8 +952,11 @@ fn passed(id: &str) -> String {
 
 /// Runs namespace case `id` in a fresh child under `unshare` [`UNSHARE`] and panics
 /// unless that child enters and passes it before `deadline`.
-fn spawn_namespace(id: &str, deadline: Duration) {
-    let outcome = ExactChild::spawn_under("unshare", &UNSHARE, id, &[])
+///
+/// The child mounts its sysfs under `base`, which it reads from [`NAMESPACE_BASE`].
+fn spawn_namespace(id: &str, deadline: Duration, base: &Path) {
+    let handed = encode_base(base);
+    let outcome = ExactChild::spawn_under("unshare", &UNSHARE, id, &[(NAMESPACE_BASE, &handed)])
         .unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"))
         .finish(Instant::now() + deadline);
     assert!(
@@ -921,11 +966,72 @@ fn spawn_namespace(id: &str, deadline: Duration) {
     );
 }
 
+fn encode_base(base: &Path) -> String {
+    base.as_os_str()
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn decode_base(handed: Option<&std::ffi::OsStr>) -> Result<PathBuf, String> {
+    let text = handed
+        .and_then(std::ffi::OsStr::to_str)
+        .filter(|text| !text.is_empty() && text.len() % 2 == 0)
+        .filter(|text| {
+            text.bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
+        .ok_or_else(|| format!("{NAMESPACE_BASE} holds no hexadecimal path: {handed:?}"))?;
+    let bytes: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+        .collect();
+    let base = PathBuf::from(std::ffi::OsString::from_vec(bytes));
+    if base.is_absolute() {
+        Ok(base)
+    } else {
+        Err(format!(
+            "{NAMESPACE_BASE} names a relative path: {}",
+            base.display()
+        ))
+    }
+}
+
+fn handed_base() -> PathBuf {
+    decode_base(std::env::var_os(NAMESPACE_BASE).as_deref())
+        .unwrap_or_else(|refusal| panic!("{refusal}"))
+}
+
+#[test]
+fn a_namespace_base_hand_off_keeps_the_path_s_bytes_and_refuses_a_malformed_one() {
+    let base = Path::new(std::ffi::OsStr::from_bytes(b"/scratch-\xff/base"));
+    assert_eq!(
+        decode_base(Some(encode_base(base).as_ref())),
+        Ok(base.to_owned())
+    );
+    for handed in [
+        None,
+        Some(""),
+        Some("2f6"),
+        Some("2F61"),
+        Some("2fzz"),
+        Some("61"),
+    ] {
+        let refusal = decode_base(handed.map(std::ffi::OsStr::new))
+            .expect_err("a malformed or relative hand-off is refused");
+        assert!(
+            !refusal.contains('\n') && refusal.contains(NAMESPACE_BASE),
+            "{refusal}"
+        );
+    }
+}
+
 /// Runs `body` as namespace case `id`: inside the child it mounts the
 /// namespace's sysfs and runs `body`; elsewhere it spawns that child.
 fn in_namespace(id: &str, body: fn(&Namespace)) {
     if !exact_child::is_child(id) {
-        spawn_namespace(id, NAMESPACE);
+        spawn_namespace(id, NAMESPACE, &temp_base());
         return;
     }
     exact_child::report(&exact_child::entered(id));
@@ -942,8 +1048,19 @@ struct Namespace {
 
 impl Namespace {
     fn enter() -> Self {
-        let sys = crate::scratch::own_dir(&std::env::temp_dir(), "bind-namespace-sys", 0o700);
-        run("mount", &["-t", "sysfs", "sysfs", sys.to_str().unwrap()]);
+        let sys = crate::scratch::own_dir(&handed_base(), "bind-namespace-sys", 0o700);
+        let mounted = output_quiet(
+            Command::new("mount")
+                .args(["-t", "sysfs", "sysfs"])
+                .arg(&sys),
+        )
+        .unwrap();
+        assert!(
+            mounted.status.success(),
+            "mount sysfs on {}: {}",
+            sys.display(),
+            String::from_utf8_lossy(&mounted.stderr)
+        );
         assert!(
             sys.join("class/net/lo").exists(),
             "the namespace's sysfs lists its own devices"
@@ -1189,13 +1306,174 @@ fn round_trip(namespace: &Namespace, setup: &str, renamed: &str) -> NetState {
     net
 }
 
+/// The entries of a [`snapshot`] that are the ENI's, which [`normalize`]
+/// named `ENI`, and those of every other device.
+fn split_eni(entries: Vec<String>) -> (Vec<String>, Vec<String>) {
+    entries.into_iter().partition(|entry| {
+        [r#""ifname":"ENI""#, r#""dev":"ENI""#]
+            .iter()
+            .any(|named| entry.contains(named))
+    })
+}
+
+/// The main-table IPv4 routes to `destination` under `metric`, 0 for a
+/// route that lists none, and no type of service, in the order the kernel
+/// lists them, the routes of one key first to last: each one's device and
+/// its gateway, where it has one. `routes` is one `ip -j` dump of the main
+/// table ([`main_routes`]).
+fn holders(routes: &[Value], destination: &str, metric: u64) -> Vec<(String, Option<String>)> {
+    let under_the_key = |route: &&Value| {
+        route.get("dst").and_then(Value::as_str) == Some(destination)
+            && route.get("metric").map_or(Some(0), Value::as_u64) == Some(metric)
+            && route.get("tos").is_none()
+    };
+    let word = |route: &Value, key: &str| route.get(key).and_then(Value::as_str).map(str::to_owned);
+    (routes.iter().filter(under_the_key))
+        .map(|route| {
+            (
+                word(route, "dev").unwrap_or_default(),
+                word(route, "gateway"),
+            )
+        })
+        .collect()
+}
+
+/// The namespace's main-table IPv4 routes, as one `ip -j` dump prints them.
+fn main_routes() -> Vec<Value> {
+    let output = run("ip", &["-j", "-4", "route", "show", "table", "main"]);
+    let Ok(Value::Array(routes)) = serde_json::from_str(&output) else {
+        panic!("ip prints a JSON array: {output}");
+    };
+    routes
+}
+
+/// What `ip` prints on standard error for `command`, which must fail.
+fn ip_refuses(command: &str) -> String {
+    let output = output_quiet(Command::new("ip").args(command.split_whitespace())).unwrap();
+    assert!(!output.status.success(), "ip takes {command}");
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// A second round trip of the ENI `d0` in the namespace [`round_trip`]
+/// left, whose replay recorded `first`, beside routes another device holds
+/// under the keys of two of the ENI's recorded routes.
+///
+/// The ENI is captured again and rebound. A second dummy, `s0`, then gains
+/// an address in the ENI's first subnet at the metric of the ENI's address
+/// there, whose prefix route stands under the key of the ENI's, and a route
+/// through that subnet's router under the key of the ENI's route to
+/// `10.9.0.0/16`. The other device gains them behind the rebind, where the
+/// ENI's own routes are gone: that is the order a returned device meets,
+/// and a capture refuses a host route under the key of a route of the ENI.
+/// A snapshot behind that gain holds every other device's state. The
+/// replay must end `Ok`, leave the ENI's entries as the snapshot before the
+/// capture holds them, and leave every other device's entries, the second
+/// dummy's two routes among them, as the snapshot behind the gain holds
+/// them. The kernel refuses a `route replace` of the ENI's prefix route in
+/// that state, and a replace of its route to `10.9.0.0/16` would write
+/// over the second dummy's. A second replay of the record then finds the
+/// appended route on the ENI and must end `Ok` over the same two
+/// comparisons, as a release that runs again does.
+///
+/// The routes of each of the two keys are read by their parsed destination
+/// and metric, in the kernel's order: the second dummy's alone ahead of the
+/// replay, and behind each replay the second dummy's ahead of the ENI's.
+/// Behind the replays the kernel answers `File exists` to a replace of the
+/// ENI's prefix route and to an append of its route to `10.9.0.0/16`, the
+/// two answers the scripted cases of a release take from their fake
+/// kernel, and the routes of both keys stand as they stood.
+fn round_trip_beside_same_key_routes(namespace: &Namespace, first: &NetState) {
+    // The two keys, each with the gateway of its routes: the prefix routes have none.
+    const KEYS: [(&str, u64, Option<&str>); 2] = [
+        ("10.0.1.0/24", 1003, None),
+        ("10.9.0.0/16", 0, Some("10.0.1.1")),
+    ];
+    // The routes of each key as `devices` hold them, in the kernel's order.
+    let held = |devices: &[&str]| {
+        let routes = main_routes();
+        KEYS.map(|(destination, metric, gateway)| {
+            let expected: Vec<_> = (devices.iter())
+                .map(|device| ((*device).to_owned(), gateway.map(str::to_owned)))
+                .collect();
+            (holders(&routes, destination, metric), expected)
+        })
+    };
+    let captured = snapshot("d0", true);
+    let net = namespace.capture("d0").unwrap();
+    assert!(
+        net.same_configuration(first),
+        "the replayed state captures as the record it was replayed from: {net:?} against {first:?}"
+    );
+    for recorded in [
+        "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003",
+        "10.9.0.0/16 via 10.0.1.1",
+    ] {
+        assert!(
+            net.routes.iter().any(|route| route == recorded),
+            "premise: the record holds {recorded}: {:?}",
+            net.routes
+        );
+    }
+    rebind("d0", "d0");
+    ip("link add s0 type dummy
+        link set s0 up
+        addr add 10.0.1.7/24 metric 1003 dev s0
+        route add 10.9.0.0/16 via 10.0.1.1 dev s0");
+    let (_, beside) = split_eni(snapshot("d0", false));
+    for (found, expected) in held(&["s0"]) {
+        assert_eq!(
+            found, expected,
+            "premise: the second dummy alone holds a route of each key, the gateway route through \
+             the subnet's router: {beside:?}"
+        );
+    }
+    let captured = split_eni(captured).0;
+    for replay in ["the replay", "a second replay"] {
+        namespace.replay(SysfsKernel, &net, "d0").unwrap();
+        let (ours, others) = split_eni(snapshot("d0", false));
+        assert_eq!(
+            captured, ours,
+            "the ENI's state as captured, behind {replay}"
+        );
+        assert_eq!(
+            beside, others,
+            "every other device's state as it stood, behind {replay}"
+        );
+        for (found, expected) in held(&["s0", "d0"]) {
+            assert_eq!(
+                found, expected,
+                "the ENI's route of each key behind the second dummy's, behind {replay}"
+            );
+        }
+    }
+    for refused in [
+        "route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev d0",
+        "route append 10.9.0.0/16 via 10.0.1.1 dev d0",
+    ] {
+        let answer = ip_refuses(refused);
+        assert!(
+            answer.contains("File exists"),
+            "premise of the scripted cases: the kernel answers `File exists` to ip {refused}: {answer}"
+        );
+    }
+    for (found, expected) in held(&["s0", "d0"]) {
+        assert_eq!(
+            found, expected,
+            "a refused command changes no route of a key"
+        );
+    }
+}
+
 /// Several addresses in two subnets, primary and secondary, with `metric`,
 /// `noprefixroute`, a finite lifetime and a broadcast, and several routes,
 /// round-trip on an up link at MTU 9001. Three of the routes form a chain
 /// the kernel lists in the reverse of the order release replays: a route
 /// through a gateway that only a link-scope route reaches, that link-scope
 /// route, through a gateway that only a host-scope route reaches, and the
-/// host-scope route. Two more carry metrics release replays.
+/// host-scope route. Two more carry metrics release replays. The replayed
+/// state then round-trips a second time beside another device's routes
+/// under the keys of the ENI's prefix route and of one of its gateway
+/// routes, with that device's routes left as they stood.
 #[test]
 #[ignore = "needs the disposable QEMU guest namespace campaign with ip, unshare, mount and umount"]
 fn a_namespace_round_trips_addresses_and_routes_on_an_up_link() {
@@ -1252,6 +1530,7 @@ fn a_namespace_round_trips_addresses_and_routes_on_an_up_link() {
                 "the listing puts the route through each gateway ahead of the gateway's route: {:?}",
                 net.routes
             );
+            round_trip_beside_same_key_routes(namespace, &net);
         },
     );
 }
@@ -1379,6 +1658,17 @@ impl Kernel for Partial {
             Some(keep) => Ok(Box::new(Cut { started, keep })),
             None => Ok(started),
         }
+    }
+
+    /// A listing run is the real kernel's listing run, which fails on a
+    /// listing `ip` flags as interrupted: no batch that writes is one.
+    fn start_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        stdout: Option<usize>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.real.start_listing(program, args, stdout)
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
@@ -1751,6 +2041,6 @@ fn every_namespace_replay_case_is_witnessed() {
         witness_kind(true);
         exact_child::report(&passed(id));
     } else {
-        spawn_namespace(id, every_namespace());
+        spawn_namespace(id, every_namespace(), &temp_base());
     }
 }

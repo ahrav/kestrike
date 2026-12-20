@@ -1,10 +1,10 @@
-//! The network GET and PUT endpoints' substrate: one endpoint's fixed memory over the arena's packet pools, charged once, and the one datagram seam it drives.
+//! The network GET and PUT endpoints' substrate: one endpoint's fixed memory over the arena's packet pools, each request table charged when it is built, and the one datagram seam it drives.
 //!
 //! Invariants owned by this module:
 //!
-//! - BOUNDED: packet buffers are the [`BufferArena`](crate::storage::BufferArena)'s packet kinds, whose backing, padding, records and device reference counts the arena charges once; every request slot and census entry is allocated at initialization from a validated [`EndpointConfig`] and charged once to the caller's [`EngineBudget`](crate::storage::EngineBudget), and the transport's constructors charge their own retained state, the payload descriptor memory included, to that budget; a refused initialization leaves the caller's budget and configuration unchanged. Steady-state lease, admit, drain, release and send calls allocate nothing.
+//! - BOUNDED: packet buffers are the [`BufferArena`](crate::storage::BufferArena)'s packet kinds, whose backing, padding, records and device reference counts the arena charges once; every request slot and census entry is allocated with its request table, a client's built from a validated [`EndpointConfig`] and an owner's at its start from its own checked configuration, and each table is charged to the caller's [`EngineBudget`](crate::storage::EngineBudget) when it is built, with nothing returned when it drops; of the native transport, [`PacketMempool`](crate::native::PacketMempool)'s constructors, [`Wire::new`](crate::native::Wire::new) and [`Burst::over`](crate::native::Burst::over) charge the heap state they allocate, the payload descriptor memory included, to that budget; from the host's hugepage reservation under [`EnvConfig::hugepage_dir`](crate::native::EnvConfig::hugepage_dir), outside that budget, DPDK allocates each mempool's native pool structure and the host-side queue allocations of an [`EnaPort`](crate::native::EnaPort) when it starts, which leave out the transmit submission ring: under the low-latency placement an `EnaPort` requires, that ring lives in the device's memory, and the host allocates its bookkeeping, its bounce buffers and a header staging buffer; [`crate::native`] states the accounts; a refused build or initialization leaves the caller's budget and configuration unchanged. Steady-state lease, admit, drain, release and send calls allocate nothing.
 //! - A [`PacketLease`] holds one arena buffer exclusively, stays on its pool's thread, cannot outlive its pool and returns its buffer to that pool when dropped, so leases outlive an endpoint's polling and close safely. Data leases never take the receive pool's control reserve.
-//! - A [`RequestId`] names a 16-bit slot and a 48-bit generation; a released request's handle never names its successor, and a slot whose generation is exhausted retires. Live requests are active or draining, and both count against their peer's share and the table's total until released.
+//! - A [`RequestId`] names a 16-bit slot and a 48-bit generation; within one table a released request's handle never names its successor, and a slot whose generation is exhausted retires. Live requests are active or draining, and both count against their peer's share and the table's total until released.
 //! - A [`FragmentGeometry`] exists only for a storage geometry under which every 8192-byte fragment intersects at most two consecutive backing buffers.
 //! - A [`Datagrams`] implementation handles bounded, nonblocking batches and reports a send's accepted prefix. It copies a datagram's header and inline pieces before the call returns; for a [`Payload::Retained`] piece it takes a [`NicHold`](crate::storage::NicHold) on the source's buffer incarnation before publishing the datagram to a device and releases every hold of a datagram it refused before returning, so a retained buffer returns to its free stack only after the device's last reference. A receive yields leases over buffers the device finished writing.
 //! - Every received frame is authenticated per principal by a [`KeyRing`] before [`Sessions`] or any request state reads it; sessions bootstrap through HELLO, CHALLENGE, CONFIRM and READY, drop replays per direction, and re-key only while quiescent.
@@ -20,6 +20,8 @@
 //! An owner starts from a [`Bundle`] of one storage's cache facade, registration and attached volume, its peers' [`Keys`] with their PUT grant, a [`Datagrams`] transport and a receive [`PacketPool`]; [`Owner::start`] checks the bundle and charges every structure once, and a refusal returns the bundle whole in [`Refused`]. The caller then calls [`Owner::poll`] each turn; when the bootstrap reads `Unformatted`, it calls [`Owner::format`] once and, on `Ok`, keeps polling while the RESET writes land; on `Err` the bootstrap is withheld, and the caller closes the owner, polls until [`Owner::blockers`] returns `None` and shuts it down. Once [`Owner::readiness`] reads `Loaded`, the caller calls [`Owner::begin_replay`], and over restored bindings [`Owner::complete_replay`]; PUT reservations refuse `Bootstrapping` until readiness reads `Live`. Between turns it may stream local fills through [`Owner::receive_fill`] and [`Owner::publish_fill`], invalidate through [`Owner::invalidate`], or, with a fencing installed by [`Owner::install_coverage`], through [`Owner::invalidate_interval`] with [`Owner::cover_pending`] writing the coverage pages that acknowledge it, or [`Owner::cover_begin`] and [`Owner::cover_end`] around store requests the caller runs, and re-key with [`Owner::rekey`] while no request is live. [`Owner::close`] stops admission and sends and closes the volume; the caller keeps polling until [`Owner::blockers`] returns `None`, then [`Owner::shutdown`] returns the facade, the registration, the quiesce proof, the volume's driver, the transport and the counters in a [`Shutdown`], or the owner whole with its blockers. A turn that unwound poisons admission, reported by [`Owner::poisoned`], while every read keeps its custody until it drains.
 //!
 //! A client initializes from a [`ClientConfig`], its [`ClientMemory`] and one peer key with [`Client::initialize`]. The application builds one [`ShardRoutes`] table, whose capacity covers every shard its clients route over the table's life, charges it to its budget, and gives each client's memory a clone of the table's `Arc`. A client opens a session with [`Client::session`], and calls [`Client::poll`] in its own loop, sleeping no later than [`Client::next_deadline_us`] when it has nothing else to do. Under an active session, [`Client::get`] starts a GET or refuses it with a [`GetRefused`]; [`Client::take`] hands out its fragments in order as [`FragmentLease`]s, [`Client::outcome`] reports its one [`Outcome`], [`Client::cancel`] ends it early, and [`Client::retire`] frees its slot once its outcome is decided and any CANCEL went out. Taken leases stay readable after a timeout, a cancel or the client's close, and return their buffers when they drop. [`Client::put`] starts a PUT or refuses it with a [`PutRefused`]; [`Client::prepare`] declares its metadata and body lengths and TTL, [`Client::supply`] copies in one fragment's bytes, [`Client::put_outcome`] reports its one [`UploadOutcome`], and [`Client::abandon`] lets [`Client::retire`] free a PUT whose outcome is `Unknown`. GETs and PUTs share each endpoint's one request table, peer shares and wire generations, so a client's own uploads can fill its session slot cap and refuse its GET locally with [`GetRefused::RequestPressure`], while the owner's GET reserves keep slots of the owner's table for GETs and the application bounds its concurrent uploads to keep its own slots free for GETs. [`Client::close`] cancels every undecided GET, decides each live PUT `Unknown` or `NotStarted` as its possible send makes it, and sends the GETs' CANCELs, a batch per turn, until every one went out or the transport refuses a send, then returns the transport, whose device the caller stops before undoing its registration.
+//!
+//! An application that hands requests over with their deadlines builds a [`driver::Driver`] in place of calling the client itself. The driver owns one client for one owner endpoint, keeps each get, put and invalidate in a bounded table, is turned by its caller on passed-in time, and writes exactly one terminal for every operation by the first turn at or after its deadline. It opens the client's session itself, at its first turn and again by its session policy: after a failed or lost session, after an unrouted refusal, and when the owner stays silent, each inside the bounds of [`driver::SessionPolicy`].
 //!
 //! # Transport
 //!
@@ -160,6 +162,9 @@ mod data_receipt_window_tests;
 #[cfg(test)]
 mod data_tag_digest_tests;
 mod datagram;
+pub mod driver;
+#[cfg(test)]
+pub(crate) mod driver_tests;
 #[cfg(test)]
 pub(crate) mod entropy_tests;
 pub mod envelope;
@@ -226,6 +231,8 @@ mod lost_link_close_tests;
 #[cfg(test)]
 mod manifest_grant_tests;
 mod memory;
+#[cfg(test)]
+mod memory_rebuild_tests;
 #[cfg(test)]
 mod memory_tests;
 #[cfg(test)]
@@ -505,8 +512,9 @@ pub use datagram::{
     MAX_PAYLOAD_SLICES, MAX_PEERS, Outgoing, Payload, PeerId, Received,
 };
 pub use fetch::{
-    Ask, Decider, FIRST_SEND_BUCKETS, Fetch, FetchConfig, FetchCore, FetchCoreError, FetchLimits,
-    FetchPressure, FetchReport, FragmentLease, Outcome, OutcomeCounts, Releases, Terminal, Wanted,
+    Ask, Decider, FIRST_SEND_BUCKETS, Fetch, FetchConfig, FetchCore, FetchCoreError,
+    FetchLadderError, FetchLimits, FetchPressure, FetchReport, FragmentLease, Outcome,
+    OutcomeCounts, Releases, Terminal, Wanted,
 };
 pub use frame::{
     AUTHENTICATED_LEN, BOOTSTRAP_BODY_LEN, Direction, Field, Frame, FrameError, Header, Kind,
@@ -536,6 +544,7 @@ pub use packet::{
     PacketExhausted, PacketLease, PacketPool, PacketPoolError, PacketPoolReport, PacketUse,
 };
 pub use parked::{FollowConfig, ParkedReport};
+pub(crate) use permit::PutPermits;
 pub use put::{PutConfig, PutReport};
 pub use requests::{
     GENERATION_LIMIT, MAX_REQUEST_SLOTS, PeerCensus, RequestCensus, RequestId, RequestPressure,

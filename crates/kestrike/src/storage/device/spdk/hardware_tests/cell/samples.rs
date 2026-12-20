@@ -18,7 +18,7 @@ pub(crate) const FILE_LIMIT: u64 = 8 << 30;
 pub(crate) const LINE_LIMIT: usize = 4096;
 
 /// `ROW_MAX` allows 20 digits for each timestamp, key, and byte count, the longest `Op` and `Outcome` words, and 13 bytes for punctuation and the line feed.
-const ROW_MAX: usize = 5 * 20 + "invalidate".len() + "refused".len() + 13;
+const ROW_MAX: usize = 5 * 20 + "invalidate".len() + "mismatched".len() + 13;
 const _: () = assert!(ROW_MAX <= LINE_LIMIT);
 
 const OPENING_MAX: usize =
@@ -53,20 +53,21 @@ pub(crate) struct Spanned {
     pub(crate) compared_bytes: Option<u64>,
 }
 
-/// `Sized` returns the byte count the read path compares on a hit for the given key, or `None` if the size is unknown.
-pub(crate) type Sized<'s> = &'s dyn Fn(u64) -> Option<u64>;
+/// `HitSize` returns the byte count the read path compares on a hit for the given key, or `None` if the size is unknown.
+pub(crate) type HitSize<'s> = &'s dyn Fn(u64) -> Option<u64>;
 
 enum Hits<'s> {
     Kept,
-    Sized(Sized<'s>),
+    Sized(HitSize<'s>),
     Passed,
 }
 
+/// The rows the samples form holds: a get of `steady`, `saturation` or `restart` that ended `hit`, `miss`, `refused`, `error` or `mismatched`, and a fill of any phase that ended `acked`, `refused` or `error`.
 fn listed(phase: Option<&str>, op: Op, outcome: Outcome) -> bool {
-    use Outcome::{Acked, Error, Hit, Miss, Refused};
+    use Outcome::{Acked, Error, Hit, Mismatched, Miss, Refused};
     match (phase, op, outcome) {
         (None, ..) | (Some("load" | "refill"), Op::Get, _) => false,
-        (_, Op::Get, Hit | Miss | Refused | Error) => true,
+        (_, Op::Get, Hit | Miss | Refused | Error | Mismatched) => true,
         (_, Op::Fill, Acked | Refused | Error) => true,
         _ => false,
     }
@@ -210,14 +211,17 @@ impl Samples {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn text_capacity(&self) -> usize {
         self.text.capacity()
     }
 
+    #[cfg(test)]
     pub(crate) fn staged_bytes(&self) -> usize {
         self.staged.capacity() * std::mem::size_of::<Sample>()
     }
 
+    #[cfg(test)]
     pub(crate) fn kept_keys_capacity(&self) -> usize {
         self.flushed.capacity()
     }
@@ -278,12 +282,12 @@ impl Samples {
         self.ended(end_us, None)
     }
 
-    /// Like [`Samples::end`], `end_compared` closes the phase. It sets `compared_bytes` to the sum of `size(key)` over every get hit of the phase: the staged hits and the hits that [`Samples::rows`] wrote while the phase was open, whose keys `flushed` holds. If a flush could not retain its hit keys, the close records no compared sum.
-    pub(crate) fn end_compared(&mut self, end_us: u64, size: Sized<'_>) -> Result<(), Cut> {
+    /// `end_compared` pushes a [`Spanned`] only when it successfully closes an open phase. Under the conditions [`Spanned`] specifies, `compared_bytes` is `Some` of the sum of `size(key)` over all get hits in that phase, including staged hits and hits [`Samples::rows`] wrote during the phase. Otherwise, `compared_bytes` is `None`. Between phases, `end_compared` flushes staged rows through [`Samples::rows`].
+    pub(crate) fn end_compared(&mut self, end_us: u64, size: HitSize<'_>) -> Result<(), Cut> {
         self.ended(end_us, Some(size))
     }
 
-    fn ended(&mut self, end_us: u64, size: Option<Sized<'_>>) -> Result<(), Cut> {
+    fn ended(&mut self, end_us: u64, size: Option<HitSize<'_>>) -> Result<(), Cut> {
         let Some(phase) = self.open else {
             return self.rows();
         };

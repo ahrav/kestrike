@@ -8,7 +8,7 @@
 mod client;
 pub mod contract;
 pub mod dynamo;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) mod sim;
 #[cfg(test)]
 mod sim_tests;
@@ -31,4 +31,5 @@ pub use contract::{ITEM_LIMIT, Item, Key, Outcome, Refusal, Store, Unavailable, 
 pub(crate) use watermark::FORMAT as WATERMARK_FORMAT;
 #[cfg(test)]
 pub(crate) use watermark::LOAD_LIMIT;
+pub(crate) use watermark::Linked;
 pub use watermark::{FileLog, Regression, Watermark, WatermarkLog};

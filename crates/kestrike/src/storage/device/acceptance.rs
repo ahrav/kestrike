@@ -36,13 +36,21 @@
 //!   [`Mechanism::SingleReach`], which reads
 //!   [`SupplyRefusal::SharedNamespace`] when NMIC bit 0 of the mapped
 //!   namespace's Identify data is set. S4 uses [`Mechanism::LabelAtOpen`]
-//!   only when [`assume_supplies`] selects the kind in a crate test; every
-//!   other build reads [`SupplyRefusal::NoMechanism`] for S4, so the
-//!   driver's attach of a single-reach kind ends unsupplied before Get
-//!   Features and the I/O queue.
+//!   only when [`assume_supplies`] or [`assume_label`] selects the kind in a
+//!   crate test. With no such selection S4 reads
+//!   [`SupplyRefusal::NoMechanism`], so the driver's attach of a
+//!   single-reach kind ends unsupplied before Get Features and the I/O
+//!   queue. Under [`assume_label`] S1 and S2 read the verdicts their
+//!   mechanisms judge.
 //! - On a kind whose S1 or S2 has a mechanism, both slots take their
 //!   verdicts from one call of [`PersistenceProfile::derive`] over the facts
 //!   the volume later reads.
+//! - [`OpenReport`] is formed from the result of one attach of the driver and
+//!   states that attach's end on one line: the mapped device, the verdict
+//!   and each reason. The verdict is `accepted` exactly when the attach
+//!   returned a driver and [`DeviceAcceptance::accepted`] holds for its
+//!   record. A report whose attach formed a record names the device that
+//!   record was formed for.
 //!
 //! Field names follow the NVM Express Base and NVM Command Set
 //! specifications (<https://nvmexpress.org/specifications/>).
@@ -51,10 +59,17 @@ use std::fmt;
 
 use super::identify::{AttachFacts, BlockWrite, IdentifyFacts, IdentifyMalformed};
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
+use super::{SpdkAttachError, recorded_identity};
 
-use crate::bind::{DeviceKind, format_pci};
+use crate::bind::{
+    DeviceKind, MappingsError, NvmeBinding, SERIAL_MAX, SerialRule, format_pci, identity_row,
+    is_volume_id,
+};
+use crate::failover::admission::AdmissionError;
+use crate::failover::identity::{MAX_VOLUME_LEN, is_volume};
 use crate::failover::records::Reach;
 use crate::storage::recovery::UNIT_BYTES;
+use crate::storage::volume::Coded;
 
 /// The four supplies, in the order S1 to S4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -316,39 +331,84 @@ impl LossState {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Assumption {
+    /// `Supplies` accepts S1, S2 and S4 unjudged.
+    Supplies,
+    Label,
+}
+
+#[cfg(any(test, feature = "measure"))]
 thread_local! {
-    static ASSUMED: std::cell::Cell<Option<DeviceKind>> = const { std::cell::Cell::new(None) };
+    static ASSUMED: std::cell::Cell<Option<(DeviceKind, Assumption)>> =
+        const { std::cell::Cell::new(None) };
 }
 
-#[cfg(test)]
+/// Returns `true` when the calling thread holds either [`Assumption`] for `kind`.
+#[cfg(any(test, feature = "measure"))]
 fn assumed(kind: DeviceKind) -> bool {
-    ASSUMED.get() == Some(kind)
+    ASSUMED.get().is_some_and(|(selected, _)| selected == kind)
 }
 
-#[cfg(not(test))]
+#[cfg(any(test, feature = "measure"))]
+fn unjudged(kind: DeviceKind) -> bool {
+    ASSUMED.get() == Some((kind, Assumption::Supplies))
+}
+
+#[cfg(not(any(test, feature = "measure")))]
 const fn assumed(_: DeviceKind) -> bool {
     false
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "measure")))]
+const fn unjudged(_: DeviceKind) -> bool {
+    false
+}
+
+#[cfg(not(any(test, feature = "measure")))]
 const _: () = assert!(
-    !assumed(DeviceKind::Ebs) && !assumed(DeviceKind::Nvme) && !assumed(DeviceKind::Hdd),
-    "only the crate's tests select a kind whose supplies are assumed"
+    !assumed(DeviceKind::Ebs)
+        && !assumed(DeviceKind::Nvme)
+        && !assumed(DeviceKind::Hdd)
+        && !unjudged(DeviceKind::Ebs)
+        && !unjudged(DeviceKind::Nvme)
+        && !unjudged(DeviceKind::Hdd),
+    "only the crate's tests and the measure build select a kind whose supplies are assumed"
 );
 
 /// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread.
 #[cfg(test)]
 #[must_use]
 pub(crate) fn assume_supplies(kind: DeviceKind) -> Assumed {
-    Assumed(ASSUMED.replace(Some(kind)), std::marker::PhantomData)
+    Assumed::selecting(kind, Assumption::Supplies)
+}
+
+/// [`Assumption::Label`] selects `kind` for S4's label at open on a single-reach identity, on the calling thread.
+#[cfg(any(test, feature = "measure"))]
+#[must_use]
+pub(crate) fn assume_label(kind: DeviceKind) -> Assumed {
+    Assumed::selecting(kind, Assumption::Label)
 }
 
 /// `Assumed` restores the selection its thread held before the call, on drop. The guard stays on that thread.
-#[cfg(test)]
-pub(crate) struct Assumed(Option<DeviceKind>, std::marker::PhantomData<*const ()>);
+#[cfg(any(test, feature = "measure"))]
+pub(crate) struct Assumed(
+    Option<(DeviceKind, Assumption)>,
+    std::marker::PhantomData<*const ()>,
+);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
+impl Assumed {
+    fn selecting(kind: DeviceKind, assumption: Assumption) -> Self {
+        Self(
+            ASSUMED.replace(Some((kind, assumption))),
+            std::marker::PhantomData,
+        )
+    }
+}
+
+#[cfg(any(test, feature = "measure"))]
 impl Drop for Assumed {
     fn drop(&mut self) {
         ASSUMED.set(self.0);
@@ -356,7 +416,7 @@ impl Drop for Assumed {
 }
 
 /// If [`Assumed`] implements `Send`, two `AmbiguousIfSend` implementations apply and the lookup becomes ambiguous.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 const _: () = {
     trait AmbiguousIfSend<A> {
         fn item() {}
@@ -510,7 +570,7 @@ impl DeviceAcceptance {
         let refusal = derived.err();
         let shared_namespace = shared_namespace(facts.identify.raw());
         let verdict = |supply: Supply| {
-            let assumed = assumed(kind) && supply != Supply::Ownership;
+            let unjudged = unjudged(kind) && supply != Supply::Ownership;
             let mechanism = row[supply.index()].map(|mechanism| match (mechanism, small) {
                 (Mechanism::IdentifyAtomicUnit, Some(sealed)) => sealed,
                 (mechanism, _) => mechanism,
@@ -520,7 +580,7 @@ impl DeviceAcceptance {
                 Some(Mechanism::SingleReach) if shared_namespace => {
                     SupplyVerdict::Refused(SupplyRefusal::SharedNamespace)
                 }
-                Some(mechanism) if assumed => SupplyVerdict::Accepted(mechanism),
+                Some(mechanism) if unjudged => SupplyVerdict::Accepted(mechanism),
                 Some(mechanism) => mechanism.judge(refusal),
             }
         };
@@ -624,6 +684,22 @@ impl DeviceAcceptance {
         (self.verdicts().iter()).all(|verdict| matches!(verdict, SupplyVerdict::Accepted(_)))
     }
 
+    /// On a row whose serial is the volume ID, [`recorded_identity`] refuses a binding whose volume has another serial.
+    pub(crate) fn formed_for(&self, binding: &NvmeBinding) -> bool {
+        self.kind == binding.kind
+            && recorded_identity(binding).is_ok_and(|identity| identity == self.identity)
+    }
+
+    /// The report prints slots in this order.
+    fn slots(&self) -> [(&'static str, SupplyVerdict, &dyn fmt::Display); 4] {
+        [
+            ("S1", self.durable.verdict, &self.durable),
+            ("S2", self.atomic.verdict, &self.atomic),
+            ("S3", self.ownership.verdict, &self.ownership),
+            ("S4", self.loss.verdict, &self.loss),
+        ]
+    }
+
     pub fn report<'r>(&'r self, provenance: Provenance<'r>) -> AcceptanceReport<'r> {
         AcceptanceReport {
             record: self,
@@ -664,14 +740,17 @@ impl fmt::Display for AcceptanceReport<'_> {
             write!(
                 f,
                 "instance={} boot={} ",
-                provenance.instance.escape_default(),
-                provenance.boot.escape_default()
+                Word(provenance.instance),
+                Word(provenance.boot)
             )?;
         }
         writeln!(
             f,
             "address={} kind={} serial={} nsid={}",
-            identity.address, record.kind, identity.serial, identity.nsid
+            identity.address,
+            record.kind,
+            Word(&identity.serial),
+            identity.nsid
         )?;
         writeln!(
             f,
@@ -684,24 +763,171 @@ impl fmt::Display for AcceptanceReport<'_> {
         if self.provenance.is_some() {
             writeln!(f, "host_id=unset")?;
         }
-        let slot = |f: &mut fmt::Formatter<'_>, name, verdict, reading: &dyn fmt::Display| {
-            writeln!(f, "{name} {verdict} {reading}")
-        };
-        slot(f, "S1", record.durable.verdict, &record.durable.reading)?;
-        slot(f, "S2", record.atomic.verdict, &record.atomic.reading)?;
-        if record.ownership.verdict == SupplyVerdict::Accepted(Mechanism::SingleReach) {
-            let (verdict, reading) = (record.ownership.verdict, &record.ownership.reading);
-            writeln!(f, "S3 {verdict} {reading} {REACH_FACTS}")?;
-        } else {
-            slot(f, "S3", record.ownership.verdict, &record.ownership.reading)?;
+        for (name, _, slot) in record.slots() {
+            writeln!(f, "{name} {slot}")?;
         }
-        slot(f, "S4", record.loss.verdict, &record.loss.reading)?;
-        let verdict = if record.accepted() {
-            "accepted"
-        } else {
-            "refused"
+        write!(f, "verdict={}", verdict_word(record.accepted()))
+    }
+}
+
+const fn verdict_word(accepted: bool) -> &'static str {
+    if accepted { "accepted" } else { "refused" }
+}
+
+impl<R: fmt::Display> fmt::Display for SupplySlot<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.verdict, self.reading)?;
+        if self.verdict == SupplyVerdict::Accepted(Mechanism::SingleReach) {
+            write!(f, " {REACH_FACTS}")?;
+        }
+        Ok(())
+    }
+}
+
+/// `Display` keeps the text one word of a `name=value` line: it writes a backslash, `=` and each character outside
+/// `!` to `~` as `\u{...}` with the code in hexadecimal, and every other character as it stands.
+struct Word<'r>(&'r str);
+
+impl fmt::Display for Word<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for character in self.0.chars() {
+            if character.is_ascii_graphic() && !matches!(character, '\\' | '=') {
+                fmt::Write::write_char(f, character)?;
+            } else {
+                write!(f, "{}", character.escape_unicode())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A mappings entry whose serial and volume fit a device line.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Named<'r>(&'r NvmeBinding);
+
+impl<'r> Named<'r> {
+    /// # Errors
+    ///
+    /// `Named::of` returns `Format("nvme.serial")` when `serial` is empty or exceeds [`SERIAL_MAX`] bytes.
+    pub(crate) fn of(device: &'r NvmeBinding) -> Result<Self, MappingsError> {
+        let volume = device.volume.as_str();
+        let named = match identity_row(device.kind, device.pci).map(|row| row.serial) {
+            Some(SerialRule::VolumeId) => {
+                volume.len() <= MAX_VOLUME_LEN && volume.starts_with("vol-") && is_volume_id(volume)
+            }
+            Some(SerialRule::Stated) | None => is_volume(volume),
         };
-        write!(f, "verdict={verdict}")
+        if !named {
+            return Err(MappingsError::Format("nvme.volume"));
+        }
+        if !(1..=SERIAL_MAX).contains(&device.serial.len()) {
+            return Err(MappingsError::Format("nvme.serial"));
+        }
+        Ok(Self(device))
+    }
+
+    pub(crate) fn entry(self) -> &'r NvmeBinding {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unreported<'r> {
+    Unread,
+    Changed,
+    Moved(&'r DeviceAcceptance),
+}
+
+/// The report of one open of a mapped device: how the driver's attach of the device ended, and why.
+///
+/// `Display` writes the record's own report first, where the attach formed a record, and ends with the device line,
+/// which carries no line feed:
+///
+/// ```text
+/// device kind=<kind> serial=<serial> volume=<volume> verdict=<accepted|refused> <reasons>
+/// ```
+///
+/// `kind`, `serial` and `volume` are the mappings record's, the serial and the volume each written as one word,
+/// so the first `verdict=` of the line is the report's. A reason is ` supply=S<n> reason=<code> <reading>` for a
+/// slot of the record, with the text the record's slot line holds behind its name, or ` reason=<code>` with the
+/// code of the attach's refusal. An accepted report holds the four slots. A refused report holds each refused slot
+/// of its record, then the refusal's code. An `Unsupplied` refusal whose record refuses a slot adds no code.
+/// A serial or a model the attach read from the controller stands in the code between double quotes, blanks included.
+pub(crate) struct OpenReport<'r> {
+    device: Named<'r>,
+    provenance: Provenance<'r>,
+    attached: Result<&'r DeviceAcceptance, &'r SpdkAttachError>,
+}
+
+impl<'r> OpenReport<'r> {
+    /// An inspection connects with a zero host identifier, which the record's line `host_id=unset` states.
+    pub(crate) fn of(
+        device: Named<'r>,
+        provenance: Provenance<'r>,
+        attached: Result<&'r DeviceAcceptance, &'r SpdkAttachError>,
+    ) -> Result<Self, Unreported<'r>> {
+        let report = Self {
+            device,
+            provenance,
+            attached,
+        };
+        match (attached, report.record()) {
+            (Err(SpdkAttachError::Mappings), _) => Err(Unreported::Unread),
+            (Err(SpdkAttachError::Authority(AdmissionError::Binding)), _) => {
+                Err(Unreported::Changed)
+            }
+            (_, Some(record)) if !record.formed_for(device.0) => Err(Unreported::Moved(record)),
+            _ => Ok(report),
+        }
+    }
+
+    fn record(&self) -> Option<&'r DeviceAcceptance> {
+        match self.attached {
+            Ok(record) => Some(record),
+            Err(SpdkAttachError::Unsupplied(record) | SpdkAttachError::Qpair(record)) => {
+                Some(&**record)
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// Whether the open accepted the device: the attach returned a driver whose record accepts every supply.
+    pub(crate) fn accepted(&self) -> bool {
+        self.attached.is_ok_and(DeviceAcceptance::accepted)
+    }
+}
+
+impl fmt::Display for OpenReport<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let record = self.record();
+        if let Some(record) = record {
+            writeln!(f, "{}", record.report(self.provenance))?;
+        }
+        let accepted = self.accepted();
+        let device = self.device.0;
+        write!(
+            f,
+            "device kind={} serial={} volume={} verdict={}",
+            device.kind,
+            Word(&device.serial),
+            device.volume,
+            verdict_word(accepted)
+        )?;
+        let mut stated = false;
+        for (name, verdict, slot) in record.into_iter().flat_map(DeviceAcceptance::slots) {
+            if matches!(verdict, SupplyVerdict::Accepted(_)) == accepted {
+                write!(f, " supply={name} reason={slot}")?;
+                stated = true;
+            }
+        }
+        match self.attached {
+            Ok(_) => Ok(()),
+            Err(SpdkAttachError::Unsupplied(_)) if stated => Ok(()),
+            Err(refusal) => {
+                f.write_str(" reason=")?;
+                Coded::write_code(refusal, f)
+            }
+        }
     }
 }
 

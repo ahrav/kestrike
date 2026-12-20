@@ -139,7 +139,7 @@ pub struct TickConfig {
     pub submit_burst: u32,
     /// Terminals the tick may apply; also the capacity of the terminal scratch vector.
     pub terminal_burst: u32,
-    /// Bytes the tick may fold into checksums.
+    /// Bytes of arrived reads one `Volume::poll_storage` call may fold into their running header and chunk checksums.
     pub validate_bytes: usize,
 }
 
@@ -209,7 +209,7 @@ pub enum AttachError {
 }
 
 /// The clock contract of [`test_volume`]: smeared UTC, readings up to 4 ms wide, no rate error.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) const TEST_CLOCK: super::super::portable::ClockContract =
     super::super::portable::ClockContract {
         scale: super::super::portable::ClockScale::UtcSmeared,
@@ -219,7 +219,7 @@ pub(crate) const TEST_CLOCK: super::super::portable::ClockContract =
     };
 
 /// The feed contract of [`test_volume`].
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) const TEST_FEED: super::super::coverage::FeedContract =
     super::super::coverage::FeedContract {
         authority: [0xFE; 16],
@@ -237,8 +237,19 @@ pub(crate) fn test_volume(payload_bytes: usize, slot_count: usize) -> VolumeConf
     test_volume_with(payload_bytes, TEST_METADATA_UNITS, slot_count)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) fn test_volume_with(
+    payload_bytes: usize,
+    metadata_units: u64,
+    slot_count: usize,
+) -> VolumeConfig {
+    let cpus = super::CpuSet::current().expect("the thread's affinity mask");
+    test_volume_on(cpus, payload_bytes, metadata_units, slot_count)
+}
+
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn test_volume_on(
+    cpus: super::CpuSet,
     payload_bytes: usize,
     metadata_units: u64,
     slot_count: usize,
@@ -264,15 +275,20 @@ pub(crate) fn test_volume_with(
         record: super::super::record::RecordConfig { chunk_len: 8192 },
         nodes: super::super::placement::NodeMask::from_nodes(&[0]).expect("node zero fits"),
         maintenance: None,
-        recovery: test_recovery(),
+        recovery: test_recovery_on(cpus),
     }
 }
 
 /// The recovery limits of [`test_volume`]: two helpers on the calling thread's CPUs, four live jobs, room for four 4 KiB blocks, and a recovery I/O share of 1 TiB per tick for one owner.
 #[cfg(test)]
 pub(crate) fn test_recovery() -> super::helpers::RecoveryLimits {
+    test_recovery_on(super::CpuSet::current().expect("the thread's affinity mask"))
+}
+
+#[cfg(any(test, feature = "measure"))]
+fn test_recovery_on(cpus: super::CpuSet) -> super::helpers::RecoveryLimits {
     super::helpers::RecoveryLimits {
-        cpus: super::CpuSet::current().expect("the thread's affinity mask"),
+        cpus,
         helpers: 2,
         jobs: 4,
         input_bytes: 4 * 4096,

@@ -71,7 +71,7 @@ mod deposition_tests;
 mod disk;
 #[cfg(test)]
 mod disk_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 mod hardware_tests;
 #[cfg(test)]
 mod inline_refusal_tests;
@@ -107,9 +107,7 @@ mod stop_tests;
 #[cfg(test)]
 pub(crate) use attach_tests::{Live, bind_driver, on_detach, recorded_attach};
 pub use checks::IdentityPart;
-pub(crate) use checks::{
-    attaches_binding, recorded_geometry, recorded_identity, recorded_namespace,
-};
+pub(crate) use checks::{Unattached, attaches_binding, recorded_identity, unattached};
 #[cfg(test)]
 pub(crate) use connect_tests::isolated;
 #[cfg(test)]
@@ -121,6 +119,9 @@ pub use disk::{DeviceClaim, HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk
 pub(crate) use disk_tests::{Call, Scripted, calls};
 #[cfg(test)]
 pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
+#[cfg(all(feature = "measure", not(test)))]
+#[doc(hidden)]
+pub use hardware_tests::measure;
 pub use limits::LimitsError;
 #[cfg(test)]
 pub(super) use limits::MAX_COMMAND;
@@ -128,7 +129,7 @@ pub(crate) use native::{Native, Spdk};
 #[cfg(test)]
 pub(crate) use outstanding_tests::{
     scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_silent,
-    scripted_silent_at, scripted_table,
+    scripted_silent_over, scripted_table,
 };
 #[cfg(test)]
 pub(crate) use reservation_tests::{scripted_reserving, withdraw_with};

@@ -4,8 +4,9 @@
 //! [`Started`] starts a child through [`Starts`], under the limit the aggregate gives it, and
 //! reads the document with [`child_value`].
 //!
-//! A judging child reads the lane's `receipt.json` itself and judges it only where its digest is
-//! the digest of the receipt the aggregate read, so both processes judge one receipt.
+//! A judging child rereads the lane's `receipt.json`. It runs judges only if the receipt's
+//! digest matches the digest of the receipt the aggregate read and the receipt passes
+//! [`receipt_shape_gap`], so the child judges the same receipt the aggregate read.
 
 use std::ffi::OsString;
 use std::fs;
@@ -21,7 +22,7 @@ use super::evidence::named;
 use super::fault::Fault;
 use super::ingest::{Reading, ingest};
 use super::rejudge::{Expectation, LaneJudges, recredit};
-use super::shapes::Expected;
+use super::shapes::{Expected, receipt_shape_gap};
 use super::shared::{Crash, read_json};
 use super::starts::{Limit, SLACK, Starts};
 use crate::json::{self, Object, Text, Value};
@@ -201,6 +202,12 @@ fn rows(refusals: &[Refused]) -> Value {
 
 /// `judged` is the result of the child that `words` name: the artifact's document for
 /// [`READ`], and the lane's refusals as a list of rows for [`JUDGE`].
+///
+/// # Errors
+///
+/// For [`JUDGE`], `judged` returns a `Crash` fault before any judge runs if the read of
+/// `receipt.json`, the digest check or the shape check fails. The shape check's fault holds the
+/// message returned by [`receipt_shape_gap`].
 fn judged(
     top: &Path,
     words: &[OsString],
@@ -238,8 +245,11 @@ fn judged(
             "receipt.json holds another receipt than the aggregate read",
         ));
     }
+    if let Some(gap) = receipt_shape_gap(&saved) {
+        return Err(Fault::new("Crash", gap));
+    }
     let Value::Object(saved) = saved else {
-        return Err(Fault::new("Crash", "receipt.json holds no JSON object"));
+        unreachable!("`receipt_shape_gap` passes an object alone");
     };
     let inventory = read_json(&top.join(selector::INVENTORY))?;
     let expected = Expectation {
@@ -253,7 +263,7 @@ fn judged(
 }
 
 /// `is_child` holds where the first of `words` is [`READ`] or [`JUDGE`], the words of the
-/// aggregate's children, which stand outside the tool's five commands and their options.
+/// aggregate's children, which stand outside the tool's six commands and their options.
 pub fn is_child(words: &[OsString]) -> bool {
     words
         .first()

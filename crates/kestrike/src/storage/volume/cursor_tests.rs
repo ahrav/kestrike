@@ -13,8 +13,8 @@ use super::super::volume_fixture::open_stepping;
 use super::gate_fixture::{arena, attach_reserving, bounds_of, limits, ticks};
 use super::lifecycle_tests::dones;
 use super::volume_tests::{
-    CHUNK, Record, SESSION, TICK, TestVolume, arena_with, attach, last_submitted, place,
-    queue_full, record, refused, storage, storage_shared,
+    CHUNK, Record, SESSION, TICK, TestVolume, arena_with, attach, attach_laid_out, last_submitted,
+    place, queue_full, record, refused, storage, storage_shared,
 };
 use super::{
     ReadEvent, ReadOp, ReadStatus, ServingAuthority, ServingClock, TickConfig, TickReport,
@@ -582,7 +582,7 @@ fn calls_beside_a_staged_unit(expired: bool, calls: usize) -> Vec<(TickReport, u
     use super::super::checkpoint::PossiblyNamed;
     let storage = storage(2);
     let arena = arena_with(4, 1);
-    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (mut volume, control) = attach_laid_out(&storage, &arena, TICK);
     let placed = record(0, 0, CHUNK, SESSION, 93);
     place(&storage, &control, &placed);
     let op = volume.read_raw(&placed.read, u64::MAX).expect("admitted");
@@ -590,7 +590,7 @@ fn calls_beside_a_staged_unit(expired: bool, calls: usize) -> Vec<(TickReport, u
     control.hold(last_submitted(&control));
     let possible = PossiblyNamed::new(
         (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        super::placement_tests::test_layout(),
+        super::placement_tests::default_prefix_layout(),
         None,
     );
     volume.stage_unit_read(&possible, (0, 0)).expect("staged");

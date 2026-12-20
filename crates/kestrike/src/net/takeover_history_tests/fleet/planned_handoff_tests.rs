@@ -6,6 +6,7 @@ use super::oracles::REFUSED;
 use super::volume_tests::{passing, passing_and_replayed};
 use super::*;
 use crate::failover::rollout::State;
+use crate::failover::zone_loop::directory::DirectoryState;
 
 const H0: u64 = 1001;
 const H5: u64 = 1006;
@@ -30,6 +31,22 @@ pub(super) fn a_planned_handoff_moves_one_of_h0_s_shards_to_its_named_standby_wh
     root: u64,
 ) {
     let report = passing(&Config::planned_handoff(root));
+    moved_to_its_named_standby(&report);
+    // The plain run's directory lists every host active, and the admission's row reads the target so.
+    let read = report.waves.transfers[0].target_state;
+    assert_eq!(read, Some(DirectoryState::Active));
+    // The target recovers from the checkpoint the outgoing duties published, which the World records as a cut of
+    // its own, so F3 judges its retained set: the seeded objects outside the INVALIDATE, and the boot tenure's fill.
+    assert_eq!(report.verdicts.retained, Verdict::Pass);
+    let target = report.shards[HANDED].recoveries.last().unwrap();
+    assert_eq!(target.sweep, Some((8, 8)));
+}
+
+/// The readings of a planned handoff that lands, over `report`, a run of the planned handoff whose credit passed,
+/// read from the report alone, so a prepared run of the same scenario is held to them too. Three readings stay with
+/// each history: the directory state its admission's row reads for the target, the verdict on the retained set,
+/// which this scenario's credit reads only where it fails, and its own count of the target's sweep.
+fn moved_to_its_named_standby(report: &Report) {
     let log = &report.waves;
     assert_eq!(report.verdicts.untouched, Verdict::Pass);
     assert_eq!(report.crashes, 0);
@@ -59,7 +76,7 @@ pub(super) fn a_planned_handoff_moves_one_of_h0_s_shards_to_its_named_standby_wh
     assert_eq!(exits, [(S3, boot, crate::host::Exit::Stopped)]);
     // The stop is scripted for the tenure the transfer stopped: the same exit by the target's tenure fails the
     // duty-exit rule.
-    assert_eq!(hosts::unscripted_exit(&report), None);
+    assert_eq!(hosts::unscripted_exit(report), None);
     let mut successor = report.clone();
     successor.duties.exits[0].1 = shard.recoveries.last().unwrap().tenure;
     assert_ne!(successor.duties.exits[0].1, boot);
@@ -184,10 +201,12 @@ pub(super) fn a_planned_handoff_moves_one_of_h0_s_shards_to_its_named_standby_wh
             other + 1
         );
     }
-    assert!(
-        (log.states.iter()).any(|&(round, zone, state, _)| {
-            zone == 1 && round > transfer.round && state == State::Idle
-        }),
+    // The gate ends `Idle`: the zone's last logged state, so a halt behind the `Idle` the designation precedes fails
+    // here.
+    let last = (log.states.iter()).rfind(|(_, zone, ..)| *zone == 1);
+    assert_eq!(
+        last.map(|(_, _, state, _)| *state),
+        Some(State::Idle),
         "{log:?}"
     );
     assert!(report.hosts.takeovers.is_empty() && report.hosts.parks.is_empty());
@@ -201,10 +220,6 @@ pub(super) fn a_planned_handoff_moves_one_of_h0_s_shards_to_its_named_standby_wh
         ),
         (0, 0)
     );
-    // The target recovers from the checkpoint the outgoing duties published, which the World records as a cut of
-    // its own, so F3 judges its retained set: the seeded objects outside the INVALIDATE, and the boot tenure's fill.
-    assert_eq!(report.verdicts.retained, Verdict::Pass);
-    assert_eq!(shard.recoveries.last().unwrap().sweep, Some((8, 8)));
 }
 
 /// Control of fleet oracle F7 over the planned exit: under `Plant::NeighborRefusal` at H0 the neighbour that the
@@ -253,6 +268,478 @@ pub(super) fn a_planned_handoff_whose_request_is_removed_halts_and_reads_unrun_b
     assert_eq!(
         (last.2, last.3.as_deref()),
         (State::Halted, Some("ProgressUnverified"))
+    );
+}
+
+/// The plain handoff's run on root 1 over a directory that lists H5, shard 3's named standby and the transfer's
+/// target, `Draining` from the loop's first tick ([`Fleet::draining`]): the scenario's seeded fleet under its own
+/// script, played under the guards a fleet run holds. The run marks its alarm log `scripted`, as the sibling host
+/// tests mark a fleet they prepare by hand, so `alarms::verdict` reads it as a run with no expected set: the
+/// scenario's expected set is stated for the plain run, and the alarm oracle is not judged here. Its report bears
+/// the plain scenario's configuration and identity, which do not encode the named host: the test's name reproduces
+/// the run, and a replay of its tape plays the plain scenario. The history and its controls read one run of the
+/// test process, a run that stopped included, and each control alters a copy of the report this returns. The
+/// calling thread's armed controls are refused ahead of the lookup, as a run refuses them.
+///
+/// # Panics
+///
+/// Where the seeding or the run returned a `Stopped`, and unless the run admitted one transfer whose row reads the
+/// target `Draining` in the survey of the admitting tick: the witness that the run is a handoff to a draining
+/// target, held here at each call for every reader of the report.
+fn handed_to_a_draining_target() -> &'static Report {
+    static RUN: DrainingRun = DrainingRun::new();
+    read_through(&RUN)
+}
+
+/// The cache of the draining handoff's one run: its report, or how it stopped.
+type DrainingRun = std::sync::OnceLock<Result<Report, Stopped>>;
+
+/// [`handed_to_a_draining_target`] over `cache`: the calling thread's armed controls are refused first, a run fills
+/// the cache only where it is empty, and the witness is held on the report the cache then holds. A refused caller
+/// neither reads a filled cache nor fills an empty one.
+fn read_through(cache: &DrainingRun) -> &Report {
+    refuse_armed_controls();
+    let run = cache.get_or_init(|| {
+        let config = Config::planned_handoff(1);
+        let mut draws = Draws::record(config.root);
+        let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS)?;
+        fleet.draining = vec![H5];
+        fleet.alarms.scripted = true;
+        let _guards = super::guards(&config);
+        fleet.play_script(draws)
+    });
+    let report = run.as_ref().expect("a run inside the limits");
+    let transfers = &report.waves.transfers;
+    let read: Vec<_> = transfers.iter().map(|row| row.target_state).collect();
+    assert_eq!(read, [Some(DirectoryState::Draining)], "{transfers:?}");
+    report
+}
+
+/// The draining run refuses a caller that armed a plant of the planned exit machine, which the outgoing owner's
+/// serving duties drive in the run, or of the restart, whose lineage arm the target runs, by the guard's words for
+/// each and ahead of the cache. Each plant of the machine and the restart's `NoLineage` are refused on an empty
+/// cache, which the refusal leaves empty, and on a cache that holds the run's report. The test makes both caches,
+/// so the order of the tests decides nothing, and it catches each refusal inside the plant's closure, so the plant
+/// is cleared behind it. An unarmed caller reads the filled cache's report.
+#[test]
+fn the_draining_run_refuses_an_armed_plant_of_the_planned_machine_or_the_restart_on_an_empty_and_on_a_filled_cache()
+ {
+    use crate::failover::planned::machine::tests as machine;
+    use crate::failover::restart::tests as restart;
+    // What a caller reads through `cache`: the report's summary, or the words it is refused by.
+    let read = |cache: &DrainingRun| {
+        let read = std::panic::AssertUnwindSafe(|| read_through(cache).summary());
+        std::panic::catch_unwind(read).map_err(|refused| refused.downcast_ref::<String>().cloned())
+    };
+    type Read = Result<String, Option<String>>;
+    type Caller = Box<dyn Fn(&DrainingRun) -> Read>;
+    let mut callers: Vec<(String, Caller, &str)> = [
+        machine::Plant::TransferBeforeCertify,
+        machine::Plant::WaitOnBlockers,
+        machine::Plant::OwnSuffixRequired,
+        machine::Plant::StandbyIgnored,
+    ]
+    .into_iter()
+    .map(|plant| {
+        let caller: Caller = Box::new(move |cache| machine::with_plant(plant, || read(cache)));
+        let refusal = "a planned exit machine plant is armed: true";
+        (format!("the machine's {plant:?}"), caller, refusal)
+    })
+    .collect();
+    let lineage = restart::Plant::NoLineage;
+    callers.push((
+        format!("the restart's {lineage:?}"),
+        Box::new(move |cache| restart::with_plant(lineage, || read(cache))),
+        "a restart plant is armed: true",
+    ));
+    let clean = handed_to_a_draining_target();
+    for (plant, caller, refusal) in &callers {
+        let named = Err(Some(refusal.to_string()));
+        let empty = DrainingRun::new();
+        assert_eq!(caller(&empty), named, "{plant}, an empty cache");
+        assert_eq!(empty.get(), None, "{plant}: the refusal fills no cache");
+        let filled = DrainingRun::from(Ok(clean.clone()));
+        assert_eq!(caller(&filled), named, "{plant}, a filled cache");
+        assert!(!machine::armed() && !restart::armed(), "{plant} is cleared");
+        assert_eq!(read_through(&filled), clean);
+    }
+}
+
+/// A planned handoff whose target the directory lists `Draining` is admitted, and the target serves exactly the
+/// membership the outgoing tenure acknowledged at its withdrawal: every acknowledged FILL in full (fleet oracle F3)
+/// and no object an acknowledged INVALIDATE covers. A sweep's GET that served such an object would count as a stale
+/// hit in the host log and enter the shard's history as a hit, which the verdict on the retained set judges; the
+/// history holds that count at zero and that verdict to a pass. The deploy gate's view of a tick leaves out a
+/// retired host alone, so the zone loop's tick over the fleet's directory admits the handoff of shard 3 to H5 as it
+/// admits the plain one, and the admission's row holds the witness: the state `Draining` that the admitting tick's
+/// survey read for H5. Every reading of a handoff that lands (`moved_to_its_named_standby`) holds on this run, the
+/// standby the loop enrolls again and the gate's last state, `Idle`, included.
+///
+/// The membership is counted from the outgoing tenure's acknowledged mutations and from no sweep
+/// ([`held_to_the_acknowledged_membership`]): the seeded objects, less the one its acknowledged INVALIDATE covers,
+/// plus its acknowledged FILL. The fleet's own sweep sends a GET of every object of the shard's world, the
+/// invalidated one included, and counts the filled object eligible only where the cut the recovering tenure names
+/// holds it, so a target whose cut lacks the FILL counts one object fewer eligible and still serves all it counts;
+/// holding H5's sweep to that count fails such a target.
+///
+/// The outgoing tenure's cycle ends ahead of H5's fence. The fleet tears the tenure down with its owner shut, which
+/// `Owner::shutdown` grants only over a quiesced volume, in a round before the one in which H5's wait reads its
+/// role, and H5's restart with the preempt of its lineage arm follows that read. No command of the outgoing tenure
+/// waits on its device when the preempt lands, and a tenure that is torn down issues none behind it.
+///
+/// The admission is shown at the zone loop's tick over the fleet's directory. The history does not show that the
+/// gate reads the directory state.
+#[test]
+fn a_planned_handoff_to_a_target_the_directory_lists_draining_is_admitted_and_the_target_serves_exactly_the_acknowledged_membership()
+ {
+    let report = handed_to_a_draining_target();
+    let lines = || report.lines().join("\n");
+    assert_eq!(report.credit(), Verdict::Pass, "{}", lines());
+    moved_to_its_named_standby(report);
+    let [transfer] = report.waves.transfers[..] else {
+        panic!("one admitted transfer: {:?}", report.waves);
+    };
+    let shard = &report.shards[HANDED];
+    let (stopped, boot) = transfer.stopped.expect("the outgoing tenure's end");
+    assert_eq!(boot, shard.recoveries[0].tenure, "the boot tenure's end");
+    assert_eq!(report.duties.torn, [(S3, boot, true)]);
+    let [wait] = &shard.wait_exits[..] else {
+        panic!("one ended period of H5's wait: {:?}", shard.wait_exits);
+    };
+    assert!(stopped < wait.round, "{transfer:?} against {wait:?}");
+    assert_eq!(report.hosts.stale_hits, 0, "{}", lines());
+    assert_eq!(report.verdicts.retained, Verdict::Pass);
+    let held = held_to_the_acknowledged_membership(report);
+    assert_eq!(held, Verdict::Pass, "{}", lines());
+}
+
+/// The rule [`held_to_the_acknowledged_membership`] fails a report by. It states invariant I3 for a transfer that
+/// lands (the direction's item E5, recovery event R7): after a planned handoff, the successor serves exactly the
+/// membership that was eligible at the withdrawal. The fleet's judgment holds no rule of this text: its sweep counts
+/// from the cut the recovering tenure names, so it passes a sweep that agrees with a cut that lacks a FILL.
+const OFF_MEMBERSHIP: &str =
+    "the target's sweep is not the membership the outgoing tenure acknowledged at its withdrawal";
+
+/// Holds the target's sweep in `report` to the membership the outgoing tenure acknowledged at its withdrawal. The
+/// target's sweep is that of the handed shard's last recovery where the host of that recovery is the one the
+/// report's one transfer names its target; a report whose last recovery is another host's holds no sweep of the
+/// target, whatever that recovery swept. The count is taken from the report's configuration and acknowledged
+/// mutations and from no sweep: the seeded objects, less the one the acknowledged INVALIDATE covers, plus the
+/// acknowledged FILL. The verdict fails by [`OFF_MEMBERSHIP`], with the sweep and that count, where the target
+/// swept nothing, counted another number of objects eligible or served another number of them with their exact
+/// bytes.
+///
+/// # Panics
+///
+/// Unless every boot tenure acknowledged its workload, one FILL of a new object and the INVALIDATE of its first
+/// seeded object, and the report lists no other INVALIDATE of the shard. The boot workload ran before the hosts
+/// started, and so before the controller queued the handoff.
+fn held_to_the_acknowledged_membership(report: &Report) -> Verdict {
+    let shard = &report.shards[HANDED];
+    assert_eq!(report.duties.acknowledged as usize, report.shards.len());
+    assert_eq!(shard.invalidated, BTreeSet::from([BOOT_INVALIDATE]));
+    let seeded = u32::from(report.config.shape.objects);
+    let expected = seeded - shard.invalidated.len() as u32 + 1;
+    let target = match report.waves.transfers[..] {
+        [transfer] => Some(transfer.to),
+        _ => None,
+    };
+    let sweep = (shard.recoveries.last())
+        .filter(|recovery| Some(recovery.host.get()) == target)
+        .and_then(|recovery| recovery.sweep);
+    match sweep == Some((expected, expected)) {
+        true => Verdict::Pass,
+        false => Verdict::Fail(OFF_MEMBERSHIP, off_membership(sweep, expected)),
+    }
+}
+
+/// Where [`OFF_MEMBERSHIP`] fails: the handed shard, the target's sweep and the acknowledged count.
+fn off_membership(sweep: Option<(u32, u32)>, expected: u32) -> String {
+    format!("shard {S3} swept {sweep:?} against {expected} acknowledged")
+}
+
+/// A copy of `report`, the draining handoff's, with the target's sweep set to `altered` of its count in the two
+/// places the report holds it, the retention evidence and the shard's recovery row, and with its verdicts judged
+/// again as the run judges them; beside it, the count, which the unaltered sweep reads in both members of its pair.
+/// The copy keeps the run's own per-shard history judgment, so a control on it shows the report-level rule and
+/// the credit, and not the cell's account check on an altered sweep.
+///
+/// # Panics
+///
+/// Unless the handed shard's last recovery is H5's, the two places hold one sweep, and H5 served its whole sweep.
+fn with_the_target_s_sweep(report: &Report, altered: fn(u32) -> (u32, u32)) -> (Report, u32) {
+    let mut copy = report.clone();
+    let target = (copy.shards[HANDED].recoveries.last_mut()).expect("H5's load");
+    assert_eq!(target.host.get(), H5);
+    let sweeps = &mut copy.evidence.retention[HANDED].sweeps;
+    let Some(Some(sweep)) = sweeps.last_mut() else {
+        panic!("the target's sweep: {sweeps:?}");
+    };
+    assert_eq!(target.sweep, Some(*sweep), "one sweep");
+    let (count, served) = *sweep;
+    assert_eq!(count, served, "the target served its whole sweep");
+    *sweep = altered(count);
+    target.sweep = Some(*sweep);
+    copy.verdicts = copy.judged();
+    (copy, count)
+}
+
+/// Control of the history's own count of the membership, on the draining handoff's own report: a copy that holds the
+/// target's sweep one object below that count in both members of its pair, as the sweep of a target whose cut lacks
+/// the acknowledged FILL leaves it, since such a sweep counts the filled object out and serves all it counts. The
+/// fleet's verdict on the retained set and its credit pass the copy, and its target-served witness holds on it;
+/// [`held_to_the_acknowledged_membership`] fails the copy by its rule, with the lowered sweep and the count, where
+/// it passes the unaltered report. The copy alters a report and plants no defect in a run. It keeps the run's own
+/// per-shard history judgment, so the control shows the report-level rule and the credit, and not the cell's
+/// account check on a lowered sweep.
+#[test]
+fn control_a_draining_target_s_sweep_one_below_the_acknowledged_membership_passes_the_fleet_s_judgment_and_fails_the_count()
+ {
+    let report = handed_to_a_draining_target();
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    assert_eq!(report.judged(), report.verdicts);
+    assert_eq!(held_to_the_acknowledged_membership(report), Verdict::Pass);
+    let (lacking, count) = with_the_target_s_sweep(report, |count| (count - 1, count - 1));
+    let summary = lacking.summary();
+    assert_eq!(lacking.verdicts.retained, Verdict::Pass, "{summary}");
+    assert_eq!(lacking.credit(), Verdict::Pass, "{summary}");
+    let witnesses = waves::handoff_witnesses(&lacking);
+    let served = (true, hosts::HANDOFF_TARGET_SERVED);
+    assert!(witnesses.contains(&served), "{witnesses:?}");
+    let lowered = Some((count - 1, count - 1));
+    assert_eq!(
+        held_to_the_acknowledged_membership(&lacking),
+        Verdict::Fail(OFF_MEMBERSHIP, off_membership(lowered, count)),
+        "{summary}"
+    );
+    assert_eq!(
+        OFF_MEMBERSHIP,
+        "the target's sweep is not the membership the outgoing tenure acknowledged at its withdrawal"
+    );
+}
+
+/// The count reads the sweep of the transfer's target and of no other recovery: a copy of the draining handoff's
+/// report whose handed shard keeps its boot row alone, the outgoing owner's recovery, whose sweep reads the pair
+/// the target's reads, fails the count by its rule with no sweep of the target, where the unaltered report
+/// passes.
+#[test]
+fn a_report_cut_back_to_the_boot_row_holds_no_sweep_of_the_target_and_fails_the_count() {
+    let report = handed_to_a_draining_target();
+    assert_eq!(held_to_the_acknowledged_membership(report), Verdict::Pass);
+    let mut cut = report.clone();
+    let recoveries = &mut cut.shards[HANDED].recoveries;
+    let (boot, target) = (recoveries[0], *recoveries.last().expect("H5's load"));
+    assert_eq!((boot.host.get(), target.host.get()), (H0, H5));
+    assert_eq!(boot.sweep, target.sweep, "one pair in both rows");
+    let (count, _) = target.sweep.expect("the target's sweep");
+    recoveries.truncate(1);
+    assert_eq!(
+        held_to_the_acknowledged_membership(&cut),
+        Verdict::Fail(OFF_MEMBERSHIP, off_membership(None, count))
+    );
+}
+
+/// Control of the stale-hit side of "exactly", on the draining handoff's own report: a copy with one stale hit
+/// planted in its host log, the count of a sweep's GET that served an object an acknowledged INVALIDATE covers,
+/// fails the fleet's judgment by the stale-hit rule, where the unaltered report passes it.
+#[test]
+fn control_a_stale_hit_planted_in_the_draining_handoff_s_report_fails_the_stale_hit_rule() {
+    let report = handed_to_a_draining_target();
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    let mut stale = report.clone();
+    stale.hosts.stale_hits += 1;
+    assert_eq!(
+        stale.credit().rule(),
+        Some(hosts::STALE_HIT),
+        "{}",
+        stale.summary()
+    );
+    assert_eq!(
+        hosts::STALE_HIT,
+        "a later tenure served an object an acknowledged INVALIDATE covered"
+    );
+}
+
+/// Control of the retained side of "exactly", on the draining handoff's own report: a copy that holds the target's
+/// sweep one object short, in its retention evidence and in the shard's recovery row as a short sweep leaves both,
+/// with its verdicts judged again as the run judges them, fails the fleet's judgment by the rule on a retained entry
+/// that was not served. The unaltered report passes the verdict on the retained set and, judged again, holds the
+/// run's own verdicts. The copy's credit names that rule ahead of the target-served witness, which its recovery row
+/// no longer gives.
+#[test]
+fn control_the_draining_target_s_sweep_one_short_fails_the_retained_rule_when_the_verdicts_are_judged_again()
+ {
+    let report = handed_to_a_draining_target();
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    // The scenario's credit reads the verdict on the retained set only where it fails, so the unaltered report's
+    // pass is held here by hand.
+    assert_eq!(
+        report.verdicts.retained,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+    assert_eq!(report.judged(), report.verdicts);
+    let (short, count) = with_the_target_s_sweep(report, |count| (count, count - 1));
+    let at = format!("shard {S3} served {} of {count}", count - 1);
+    let witnesses = waves::handoff_witnesses(&short);
+    let unserved = (false, hosts::HANDOFF_TARGET_SERVED);
+    assert!(witnesses.contains(&unserved), "{witnesses:?}");
+    assert_eq!(
+        short.verdicts.retained,
+        Verdict::Fail(oracles::UNSERVED, at)
+    );
+    assert_eq!(
+        short.credit().rule(),
+        Some(oracles::UNSERVED),
+        "{}",
+        short.summary()
+    );
+    assert_eq!(
+        oracles::UNSERVED,
+        "a retained entry was not served its exact bytes at the recovered tenure"
+    );
+}
+
+/// The id of the catalog's record of the draining handoff.
+const DRAINING_RECORD: &str = "planned-handoff-to-a-draining-target-is-admitted-and-the-target-serves-exactly-the-acknowledged-membership";
+
+/// The catalog's record of the draining handoff, by [`DRAINING_RECORD`].
+fn draining_record() -> &'static serde_json::Value {
+    use crate::net::terminal_tests::OBLIGATIONS;
+    let records = (OBLIGATIONS["records"].as_array()).expect("the catalog's records");
+    (records.iter())
+        .find(|record| record["id"] == DRAINING_RECORD)
+        .expect("the record")
+}
+
+/// The `invariant` of the catalog's record of the draining handoff.
+fn draining_invariant() -> &'static str {
+    (draining_record()["invariant"].as_str()).expect("the record's invariant")
+}
+
+/// The words the record's class opens with.
+const CLASS: &str = "CLASS: a simulation result of one fleet history on its named root, root 1 of the small layout, serial";
+
+/// The headings of the clauses behind the class, in the record's order.
+const CLAUSES: [&str; 3] = ["READS:", "FAILS:", "LIMITS:"];
+
+/// The words that open the clause naming the assumptions, which stands last.
+const ASSUMPTIONS: &str = " ASSUMPTIONS, none read as established: ";
+
+/// The assumptions the record names: the two premises of the fence, the durability of the checkpoint and the
+/// suffix, and the two gates of the deployment assumption.
+const ASSUMED: [&str; 5] = [
+    "END-foreign",
+    "NEW-EXCLUSION",
+    "DURABLE",
+    "HOST-GATE",
+    "STANDBY-GATE",
+];
+
+/// Reads the `invariant` of the draining handoff's record and says what it lacks, the first lack it meets. The text
+/// opens with [`CLASS`]. Each heading of [`CLAUSES`] follows as a whole word, in order, and each clause holds a word
+/// or more between its heading and the next heading, the last one before the assumptions clause. That clause names
+/// each of [`ASSUMED`] as a whole identifier, a run of letters, digits, hyphens and underscores: `HOLD-UNTIL-DURABLE`
+/// holds the letters of `DURABLE` and names another rule.
+fn holds_its_class_clauses_and_assumptions(invariant: &str) -> Result<(), String> {
+    let (stated, assumed) = invariant
+        .split_once(ASSUMPTIONS)
+        .ok_or("no clause names the assumptions")?;
+    if !stated.starts_with(CLASS) {
+        return Err("the text does not open with the class's words".to_string());
+    }
+    let words: Vec<&str> = stated.split_whitespace().collect();
+    let (mut open, mut rest) = ("CLASS:", words.as_slice());
+    for heading in CLAUSES {
+        let at = (rest.iter().position(|word| *word == heading))
+            .ok_or_else(|| format!("the heading {heading} does not follow {open}"))?;
+        if at == 0 {
+            return Err(format!("the clause {open} holds no text"));
+        }
+        (open, rest) = (heading, &rest[at + 1..]);
+    }
+    if rest.is_empty() {
+        return Err(format!("the clause {open} holds no text"));
+    }
+    let part_of_a_name = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
+    for name in ASSUMED {
+        if !assumed
+            .split(|c| !part_of_a_name(c))
+            .any(|word| word == name)
+        {
+            return Err(format!("the assumptions clause does not name {name}"));
+        }
+    }
+    Ok(())
+}
+
+/// The catalog's record of the draining handoff cites that history as its one test and its three controls, each
+/// with its rule's text, the control of the count as its third row, and its `invariant` states its class, its
+/// readings, how it fails and its limits, each clause with text, and then names its assumptions under one clause
+/// that reads none as established: END-foreign, NEW-EXCLUSION, DURABLE and the deployment assumption with its two
+/// gates, each as a whole name. The catalog's own checks pass a record that cites no test and one whose
+/// `invariant` names no assumption, so both are held here.
+#[test]
+fn the_draining_handoff_s_record_cites_its_history_and_controls_and_names_its_class_and_its_assumptions()
+ {
+    use crate::net::terminal_tests::{OBLIGATIONS, record_controls, record_tests};
+    const HISTORY: &str = "net::takeover_history_tests::fleet::planned_handoff_tests::a_planned_handoff_to_a_target_the_directory_lists_draining_is_admitted_and_the_target_serves_exactly_the_acknowledged_membership";
+    const STALE: &str = "net::takeover_history_tests::fleet::planned_handoff_tests::control_a_stale_hit_planted_in_the_draining_handoff_s_report_fails_the_stale_hit_rule";
+    const SHORT: &str = "net::takeover_history_tests::fleet::planned_handoff_tests::control_the_draining_target_s_sweep_one_short_fails_the_retained_rule_when_the_verdicts_are_judged_again";
+    const COUNT: &str = "net::takeover_history_tests::fleet::planned_handoff_tests::control_a_draining_target_s_sweep_one_below_the_acknowledged_membership_passes_the_fleet_s_judgment_and_fails_the_count";
+    assert_eq!(
+        record_tests(&OBLIGATIONS, DRAINING_RECORD),
+        BTreeSet::from([HISTORY])
+    );
+    assert_eq!(
+        record_controls(&OBLIGATIONS, DRAINING_RECORD),
+        BTreeSet::from([
+            (STALE, hosts::STALE_HIT),
+            (SHORT, oracles::UNSERVED),
+            (COUNT, OFF_MEMBERSHIP)
+        ])
+    );
+    let record = draining_record();
+    assert_eq!(record["job"], "workspace");
+    // The record's text counts three controls and names the count control last, and a set passes a repeated row and
+    // another order, so the count of the rows and the last row are held beside the set.
+    let rows = (record["controls"].as_array()).expect("the record's controls");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(rows[2]["test"], COUNT, "the count control");
+    assert_eq!(rows[2]["violation"], OFF_MEMBERSHIP, "the count control");
+    let invariant = draining_invariant();
+    assert_eq!(
+        holds_its_class_clauses_and_assumptions(invariant),
+        Ok(()),
+        "{invariant}"
+    );
+}
+
+/// The reading of the record's `invariant` fails two alterations of the record's own text, each by its own words.
+/// The first replaces `DURABLE` with `HOLD-UNTIL-DURABLE`, the name of another rule, so the clause still holds the
+/// letters of the assumption and no longer names it. The second removes the body of the FAILS clause and keeps the
+/// three headings in their order. The unaltered text passes the reading.
+#[test]
+fn a_record_that_names_another_rule_for_durable_or_leaves_a_clause_with_no_text_fails_the_reading_of_its_invariant()
+ {
+    let invariant = draining_invariant();
+    assert_eq!(holds_its_class_clauses_and_assumptions(invariant), Ok(()));
+    // The record names DURABLE once, in its assumptions clause, so the replacement alters that one name.
+    assert_eq!(invariant.matches("DURABLE").count(), 1, "{invariant}");
+    let renamed = invariant.replace("DURABLE", "HOLD-UNTIL-DURABLE");
+    assert_eq!(
+        holds_its_class_clauses_and_assumptions(&renamed),
+        Err("the assumptions clause does not name DURABLE".to_string())
+    );
+    let (before, behind) = (invariant.split_once(" FAILS: ")).expect("the clause FAILS");
+    let (body, behind) = (behind.split_once(" LIMITS: ")).expect("the clause LIMITS");
+    // The removed body held text, and the altered text keeps the heading of LIMITS a whole word behind FAILS.
+    assert!(body.split_whitespace().next().is_some(), "{invariant}");
+    let emptied = format!("{before} FAILS: LIMITS: {behind}");
+    assert_eq!(
+        holds_its_class_clauses_and_assumptions(&emptied),
+        Err("the clause FAILS: holds no text".to_string())
     );
 }
 
@@ -881,6 +1368,66 @@ fn a_planned_handoff_whose_target_dies_ends_as_its_cell_states_on_roots_8_12_and
             root,
             super::handoff_faults::HandoffFault::TargetDies,
         );
+    }
+}
+
+/// A crash of the outgoing process at a boundary of the planned handoff ends that process for its supervisor
+/// at the crash, as a kill does: under no label and with no final status. On root 1, H0's supervisor for the
+/// handed shard holds its boot child when the crash drops the tenure. In the cell that crashes behind the
+/// publish the record still names H0, and H0's rerun takes the next start, under a greater incarnation and no
+/// label, behind that end. In the cell that crashes behind the sent transfer the record names the target and
+/// no rerun is queued: the boot child's end stands in the log all the same, and the process H0 next runs for
+/// the cell, a wait, takes a start of its own behind it and publishes no `Starting` status. No entry of H0's
+/// behind the end carries the boot child's incarnation.
+#[test]
+fn a_crash_at_a_handoff_boundary_ends_the_outgoing_process_for_its_supervisor_under_no_label() {
+    use super::handoff_faults::{Boundary, HandoffFault};
+    use super::supervised::{Supervised, starting_order};
+    for boundary in [Boundary::Published, Boundary::TransferSent] {
+        let report = passing(&Config::handoff_fault(1, HandoffFault::Crash(boundary)));
+        assert_eq!(report.crashes, 1, "{boundary:?}");
+        assert_eq!(starting_order(&report), None, "{}", report.summary());
+        let shard = &report.shards[HANDED];
+        let own: Vec<Supervised> = (shard.supervised.iter())
+            .filter(|entry| entry.host().get() == H0)
+            .copied()
+            .collect();
+        let [
+            Supervised::Start {
+                incarnation: boot, ..
+            },
+            Supervised::Starting { .. },
+            Supervised::Recovered { .. },
+            Supervised::End {
+                incarnation: ended,
+                label: None,
+                unpublished: false,
+                ..
+            },
+            behind @ ..,
+        ] = &own[..]
+        else {
+            panic!("{boundary:?}: the boot child's end under no label: {own:?}");
+        };
+        assert_eq!(ended, boot, "{boundary:?}");
+        let later = |entry: &Supervised| match *entry {
+            Supervised::Start { incarnation, .. }
+            | Supervised::End { incarnation, .. }
+            | Supervised::HandedOver { incarnation, .. } => incarnation > *boot,
+            Supervised::Starting { run, .. } | Supervised::Recovered { run, .. } => run.1 > *boot,
+        };
+        assert!(behind.iter().all(later), "{boundary:?}: {own:?}");
+        // H0's own restart announces behind the end; under the target's record H0 runs a wait alone.
+        let announces = behind
+            .iter()
+            .any(|entry| matches!(entry, Supervised::Starting { .. }));
+        assert_eq!(
+            announces,
+            boundary == Boundary::Published,
+            "{boundary:?}: {own:?}"
+        );
+        let next = matches!(behind.first(), Some(Supervised::Start { ended: None, .. }));
+        assert!(next, "{boundary:?}: {own:?}");
     }
 }
 

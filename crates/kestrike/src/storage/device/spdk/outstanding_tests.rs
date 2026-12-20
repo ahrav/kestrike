@@ -13,7 +13,8 @@ use super::super::{
     PoolSpec, QuiesceProgress, Quiesced, Refusal, Terminal,
 };
 use super::disk::{CanaryError, SpdkDisk};
-use super::disk_tests::{Call, SCRIPT, Scripted, calls, limits};
+use super::disk_tests::{Call, SCRIPT, Scripted, calls, facts, limits};
+use super::limits::{Limits, NamespaceFacts};
 use crate::native::{DeviceStopped, Environment, registration_tests};
 
 const LEN: u32 = 4096;
@@ -444,10 +445,16 @@ fn a_canary_timeout_turns_the_driver_gone_and_holds_its_buffer() {
     SCRIPT.with_borrow_mut(|script| script.poll.extend(std::iter::repeat_n((0, false), 1 << 22)));
     let before = arena.report(PoolKind::ReceiveWrite).application;
     let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let word = (disk.loss_word()).expect("a driver hands out its loss handle");
+    assert!(!word.is_lost(), "a driver before its canary reads no loss");
     assert_eq!(
         disk.canary(&registration, buffer, Duration::from_millis(1))
             .unwrap_err(),
         CanaryError::Timeout
+    );
+    assert!(
+        word.is_lost(),
+        "the handle taken before the canary reads its loss"
     );
     assert_eq!(
         arena.report(PoolKind::ReceiveWrite).application,
@@ -480,6 +487,8 @@ fn stop_history(address: &str, reset: bool, registers: &[(u32, u32)]) {
     let mut table = CommandTable::new(disk, &arena, 2, &mut EngineBudget::new(usize::MAX))
         .map_err(|(error, _)| error)
         .unwrap();
+    let word = (table.loss_word()).expect("an open table forwards the driver's loss handle");
+    assert!(!word.is_lost(), "a running driver's handle reads no loss");
     let read = table
         .submit_read(
             arena.acquire(PoolKind::ReadResponse).unwrap(),
@@ -522,6 +531,11 @@ fn stop_history(address: &str, reset: bool, registers: &[(u32, u32)]) {
     if reset {
         assert_eq!(table.poll(&mut out).delivered, 0);
     }
+    assert_eq!(
+        word.is_lost(),
+        reset,
+        "ahead of the first quiesce the handle reads the loss exactly when the poll failed the controller"
+    );
     for call in 0..=registers.len() {
         let progress = table.quiesce(&mut out);
         assert!(
@@ -560,6 +574,20 @@ fn stop_history(address: &str, reset: bool, registers: &[(u32, u32)]) {
         table.quiesce(&mut out),
         QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
         "valid disabled registers prove the stop"
+    );
+    let earlier = word.is_lost();
+    let native = super::disk_tests::calls().len();
+    let stopped = (table.loss_word()).expect("a stopped table forwards the driver's loss handle");
+    assert_eq!(
+        super::disk_tests::calls().len(),
+        native,
+        "the stopped table's handle takes no native call"
+    );
+    assert_eq!(
+        (earlier, stopped.is_lost(), table.driver().lost()),
+        (reset, reset, false),
+        "the handle reads the loss exactly when the controller failed before the stop, and lost() answers false \
+         behind the stop"
     );
     assert_eq!(out.len(), 2, "valid disabled registers end both commands");
     let mut ended: Vec<u64> = out
@@ -924,18 +952,34 @@ pub(crate) fn scripted_silent(
     registration: &mut crate::native::ArenaRegistration<'_>,
     polls: usize,
 ) -> SpdkDisk<'static, Scripted> {
-    scripted_silent_at(address, registration, polls, 2)
+    scripted_silent_from(address, registration, polls, limits(2))
 }
 
-/// [`scripted_silent`] over a device of queue depth `depth`.
-pub(crate) fn scripted_silent_at(
+/// The namespace advertises `entries` as its maximum I/O queue size and `max_transfer` as its largest transfer, and
+/// the driver asks for `requested` commands.
+pub(crate) fn scripted_silent_over(
     address: &str,
     registration: &mut crate::native::ArenaRegistration<'_>,
     polls: usize,
-    depth: u32,
+    (requested, entries, max_transfer): (u32, u32, u32),
+) -> SpdkDisk<'static, Scripted> {
+    let facts = NamespaceFacts {
+        max_queue_size: entries,
+        max_transfer,
+        ..facts()
+    };
+    let limits = facts.limits(requested).expect("limits the driver accepts");
+    scripted_silent_from(address, registration, polls, limits)
+}
+
+fn scripted_silent_from(
+    address: &str,
+    registration: &mut crate::native::ArenaRegistration<'_>,
+    polls: usize,
+    limits: Limits,
 ) -> SpdkDisk<'static, Scripted> {
     SCRIPT.take();
-    let disk = SpdkDisk::<Scripted>::scripted_leased(address, limits(depth), registration);
+    let disk = SpdkDisk::<Scripted>::scripted_leased(address, limits, registration);
     SCRIPT.with_borrow_mut(|script| script.poll.extend(std::iter::repeat_n((0, false), polls)));
     disk
 }

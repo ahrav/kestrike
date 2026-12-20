@@ -10,10 +10,14 @@
 //! its payload for the next stage, which encodes the same bytes (UNIQUE-BLOCK), and only its `Written` terminal,
 //! which the persistence profile makes the block's persistence, advances the log's durable prefix, which the tick
 //! then publishes to the journal words' prefix word (HOLD-UNTIL-DURABLE).
-//! `stage_delta` gives a block's result and its next stage to a log whose `tenure()` is `None` or the volume's `tenure_pair()`; for a log opened under a different pair it ends the metadata `MetadataFailed` ahead of both.
+//! `stage_delta` tests the log's pair once, ahead of every use of the log: it gives a block's result and its next stage to a log whose `tenure()` is the volume's `tenure_pair()`, or `None` with no record held, and whose `layout()` is `None` or a layout the volume admits. For a log opened under a different pair or over another layout, and for a log that holds a record and no pair, it ends the metadata `MetadataFailed` ahead of both and ahead of the cleanup of a poisoned capture mutex, which closes the log.
 //!
 //! Prefix unit `u` lies at byte `u * UNIT_LEN` of the metadata area, and the possibly-named set's recorded layout
-//! maps unit `j` of slot `k` to prefix unit `9 + k * S + j` (`FIRST_SLOT_UNIT + k * S + j`).
+//! maps unit `j` of slot `k` to prefix unit `9 + k * S + j` (`FIRST_SLOT_UNIT + k * S + j`). A unit command and a
+//! suffix block take their address only from the layout [`Volume::admits_layout`] admits: the one layout the
+//! attach bound, which is the layout of the volume record the tenure's restart, takeover or fresh activation
+//! judged, and the layout a warm load reads under. A volume whose attach bound no layout stages no unit command
+//! and drains no suffix block.
 //!
 //! A capture's whole-cut encode runs as one recovery-helper job ([`Volume::encode`]). The owner thread reserves the
 //! stage's slot in the tenure's possibly-named set before the dispatch, and the job carries that reservation and
@@ -141,6 +145,9 @@ pub(crate) enum UnitRefused {
     Encoding,
     /// The stage and the volume's attached authority differ in shard, session, or both.
     Tenure,
+    /// The set's layout is not the layout the volume admits ([`Volume::admits_layout`]), the layout its attach
+    /// bound over the volume's metadata units; a volume whose attach bound no layout refuses every set so.
+    Layout,
 }
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
@@ -179,7 +186,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// `Unadmitted`, `Busy`, `Range` or `Buffer`, in that order.
+    /// `Unadmitted`, `Busy`, `Layout` when the volume does not admit `possible`'s layout
+    /// ([`admits_layout`](Self::admits_layout)), `Range` or `Buffer`, in that order.
     pub(crate) fn stage_unit_read(
         &mut self,
         possible: &PossiblyNamed,
@@ -316,19 +324,33 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// Whether `layout` is the layout the volume's checkpoint and suffix writes may use: after a warm load, the
-    /// layout the load read under, equal in every field; otherwise a layout over the attached metadata prefix.
+    /// Whether `layout` is the layout the volume's checkpoint and suffix writes use: the layout its attach bound,
+    /// equal in every field, where that layout spans the attached metadata prefix. The attach binds the layout of
+    /// the volume record its restart, takeover or fresh activation judged, which is the layout a warm source reads
+    /// the named slot and the suffix blocks under and the layout a later recovery reads this tenure's writes
+    /// under. A volume whose attach bound no layout admits none.
+    ///
+    /// Every checkpoint-unit command and every suffix block write lands at an address of the layout this admits. A
+    /// unit's address comes from a layout alone, and a reservation holds a slot number, so a write under another
+    /// layout can land on a unit of the named checkpoint or of a suffix block a replay still reads. The staging of
+    /// a unit command, the suffix log's open ([`open_suffix`](super::super::checkpoint::open_suffix)) and the delta
+    /// writer each refuse a layout this does not admit before they take an address from it.
     pub(crate) fn admits_layout(&self, layout: &Layout) -> bool {
-        match self.metadata.loaded {
-            Some(loaded) => loaded == *layout,
-            None => layout.units == self.storage.pool().descriptor().geometry.metadata_units(),
-        }
+        let units = self.descriptor.geometry.metadata_units();
+        self.journal_words.admits(layout, units)
     }
 
     /// The admission a capture's unit command and encode share: the volume is neither lost nor closed, its
     /// readiness admits metadata work, and its metadata is open.
     fn metadata_admits(&self) -> bool {
-        !self.lost && !self.closed && !self.readiness().stops_metadata() && self.metadata.is_open()
+        !self.is_lost()
+            && !self.closed
+            && !self.readiness().stops_metadata()
+            && self.metadata.is_open()
+    }
+
+    pub(crate) fn loss_word(&self) -> Option<crate::storage::LossWord> {
+        self.table.loss_word()
     }
 
     /// Records `UnitDone::Failed` for a staged, unsubmitted unit command or one whose submit unwound in the driver. A
@@ -355,7 +377,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// The result of the last unit command, once it ended.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn take_unit(&mut self) -> Option<UnitDone> {
         self.metadata.unit.take()
     }
@@ -408,15 +430,27 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(pool) = self.storage.live_pool() else {
             return;
         };
-        let Ok(mut capture) = pool.capture_membership_lock() else {
+        let Ok((mut capture, poisoned)) = pool.capture_membership_lock() else {
             return;
         };
         #[cfg(test)]
         DELTA_TRIES.with(|tries| tries.set(tries.get() + 1));
-        if (capture.suffix.tenure()).is_some_and(|pair| pair != self.tenure_pair()) {
+        // The one test of the log's pair, ahead of every use of the log, the cleanup of a poisoned mutex included.
+        // A log opened under another pair, or over a layout the volume does not admit, maps its blocks for another
+        // volume. A log with no pair never opened, so it holds no record; one that holds a record maps it for no
+        // tenure. The metadata ends before the log is closed, a block's result reaches it or a block is taken.
+        let of_another = match capture.suffix.tenure() {
+            Some(pair) => pair != self.tenure_pair(),
+            None => !capture.suffix.idle(),
+        };
+        let layout = capture.suffix.layout();
+        if of_another || layout.is_some_and(|layout| !self.admits_layout(&layout)) {
             drop(capture);
             self.end(super::super::recovery::MetadataOutcome::MetadataFailed);
             return;
+        }
+        if poisoned {
+            capture.settle_poisoned();
         }
         let log = &mut capture.suffix;
         let mut failures = self.metadata.delta_retry.1;
@@ -441,10 +475,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             None => self.metadata.delta_retry.0,
         };
-        let attached = Some(self.tenure_pair());
-        // A block past its retries is not taken again, so the end below drops no outstanding write.
-        let mismatched = log.pending()
-            && (log.block_write() != self.metadata.area.block_write() || log.tenure() != attached);
+        // A block past its retries is not taken again, so the end below drops no outstanding write. The pair was
+        // tested above, so a pending block is of the volume's own log, and its encoding alone is compared here.
+        let mismatched = log.pending() && log.block_write() != self.metadata.area.block_write();
         let mut fatal = failures > u64::from(self.metadata.retries) || mismatched;
         let staging =
             now.filter(|_| !fatal && self.metadata.commands[JOURNAL].is_none() && log.pending());
@@ -469,6 +502,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                             let command = Command::unit(Target::Delta(lsn), unit, range, buffer);
                             self.metadata.stage(JOURNAL, command);
                         }
+                        // The log's layout is one the volume admits, so the block's unit lies inside the metadata
+                        // area: the range is absent where the area's profile qualifies no write of one unit there.
                         None => {
                             log.failed(lsn);
                             fatal = true;
@@ -491,14 +526,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         (session.shard(), session.get())
     }
 
-    /// Stages unit `unit` of slot `slot`: a write of `bytes`, or a read-back when `bytes` is `None`.
+    /// Stages unit `unit` of slot `slot` under `layout`: a write of `bytes`, or a read-back when `bytes` is `None`.
+    /// The unit's prefix address is taken from `layout` only once the volume admits it.
     fn stage_unit(
         &mut self,
         layout: &Layout,
         (slot, unit): (u32, u32),
         bytes: Option<&[u8; UNIT_LEN]>,
     ) -> Result<(), UnitRefused> {
-        if !self.metadata_admits() || !self.metadata_authorized(MetadataKind::CheckpointUnit) {
+        // The authority's clock reading precedes the loss read, so `metadata_admits` reads a loss latched at that reading.
+        let authorized = self.metadata_authorized(MetadataKind::CheckpointUnit);
+        if !authorized || !self.metadata_admits() {
             return Err(UnitRefused::Unadmitted);
         }
         if self.metadata.commands[JOURNAL].is_some()
@@ -506,6 +544,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             || self.delta_due()
         {
             return Err(UnitRefused::Busy);
+        }
+        if !self.admits_layout(layout) {
+            return Err(UnitRefused::Layout);
         }
         let prefix = layout.prefix_unit(slot, unit).ok_or(UnitRefused::Range)?;
         let range = self

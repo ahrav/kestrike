@@ -25,7 +25,7 @@ use kestrike_tools::text::Text;
 
 use crate::pre_push_checks::push::{Run, signal, top, which};
 use crate::process_support::{Pinned, Stat};
-use crate::restart::{executable, waitable};
+use crate::restart::{executable, own_proc, waitable};
 use crate::rust_lane::{Lane, scanned};
 
 /// A single monotonic timeout bounds a stopped shell's run, [`await_untracked`], the timer
@@ -959,6 +959,7 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
 
 #[test]
 fn a_stop_signals_and_waits_for_no_number_that_names_no_child_of_the_shell() {
+    own_proc();
     let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
     let rows = [
         (
@@ -974,12 +975,19 @@ fn a_stop_signals_and_waits_for_no_number_that_names_no_child_of_the_shell() {
     for (name, named) in rows {
         let lane = Lane::new();
         let text = format!(
-            "{}{named}kill -TERM $$\nsleep 60\n",
+            "{}kill() {{ echo \"$*\" >> \"$EVIDENCE/signalled\"; return 1; }}\n\
+             {named}builtin kill -TERM $$\nsleep 60\n",
             prelude(&lane, &bodies)
         );
         let ran = waited(bash(&lane, &text), Streams::Piped, PAUSED, name);
         assert_eq!((ran.code, ran.stderr.as_str()), (Some(143), ""), "{name}");
         assert_eq!(lane.read("exit.txt"), "143\n", "{name}");
+        let signalled = match fs::read_to_string(lane.path("signalled")) {
+            Ok(words) => Some(words),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => panic!("{name}: signalled: {error}"),
+        };
+        assert_eq!(signalled, None, "{name}: the handler called kill");
         let other = lane.read("other");
         let stands = Path::new("/proc").join(other.trim()).exists();
         assert_eq!(stands, name == "a process of another parent", "{name}");
@@ -988,11 +996,27 @@ fn a_stop_signals_and_waits_for_no_number_that_names_no_child_of_the_shell() {
 
 #[test]
 fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_record() {
+    own_proc();
     let script = lane_script();
     let (head, _) = script
         .split_once("\nset -Eeuo pipefail\n")
         .expect("the lane script sets its options");
     let bodies = cut(&script, &["on_signal", "deadline"]);
+    let unread = bodies
+        .replace("/proc/self/status", "/dev/null")
+        .replace("/proc/$CHILD/stat", "/dev/null");
+    assert_eq!(
+        (
+            bodies.matches("/proc/").count(),
+            unread.matches("/proc/").count()
+        ),
+        (2, 0),
+        "{bodies}"
+    );
+    let views = [
+        ("the host's /proc", &bodies),
+        ("records that read empty", &unread),
+    ];
     let rows = [
         ("a tool that exits 125", "", 125, 125, false, false),
         (
@@ -1022,14 +1046,18 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
         ),
         (
             "a tool that exits 125 behind a second child of the shell that ends first",
-            "sleep 0.5; ",
+            "",
             125,
             125,
             false,
             true,
         ),
     ];
-    for (name, pause, code, ended, monitor, second) in rows {
+    let passes = views
+        .iter()
+        .flat_map(|view| rows.iter().map(move |row| (view, row)));
+    for (&(view, bodies), &(row, pause, code, ended, monitor, second)) in passes {
+        let name = &format!("{row}, on {view}");
         let lane = Lane::new();
         let launcher = lane.path("launcher.sh");
         let ready = lane.path("ready");
@@ -1037,7 +1065,7 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
         let (beat, ahead) = (lane.path("beat"), lane.path("ahead"));
         let held = if second {
             format!(
-                "until [ -e {} ]; do sleep 0.01; : > {} || exit; done; ",
+                "until [ -e {} ] && [ ! -e \"/proc/$SECOND\" ]; do sleep 0.01; : > {} || exit; done; ",
                 quoted_path(&ahead),
                 quoted_path(&beat)
             )
@@ -1056,12 +1084,15 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
         fs::write(&launcher, standing).expect("the stand-in launcher is written");
         let text = format!(
             "{head}\nset -Eeuo pipefail\nEVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{bodies}\
-             trap on_signal TERM INT\n{}deadline 600 sleep 600\n",
+             trap on_signal TERM INT\n{}\
+             leaving() {{ for marker in termed finished; do [ ! -e \"$EVIDENCE/$marker\" ] || echo \"$marker\"; done > \"$EVIDENCE/leaving\"; }}\n\
+             trap leaving EXIT\ndeadline 600 sleep 600\n",
             quoted_path(lane.dir()),
             quoted_path(&launcher),
             if second {
                 format!(
-                    "( until [ -e {} ]; do sleep 0.01; [ -d \"$EVIDENCE\" ] || exit; done; : > {} ) &\n",
+                    "( until [ -e {} ]; do sleep 0.01; [ -d \"$EVIDENCE\" ] || exit; done; : > {} ) &\n\
+                     export SECOND=$!\n[ -e \"/proc/$SECOND\" ]\n",
                     quoted_path(&termed),
                     quoted_path(&ahead)
                 )
@@ -1078,10 +1109,10 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
         };
         assert_eq!((ran.code, ran.stderr.as_str()), (Some(ended), ""), "{name}");
         assert_eq!(lane.read("exit.txt"), "143\n", "{name}");
-        assert!(present(&termed), "{name}: the tool got no TERM");
-        assert!(
-            present(&finished),
-            "{name}: the lane ended ahead of the tool"
+        assert_eq!(
+            lane.read("leaving"),
+            "termed\nfinished\n",
+            "{name}: the tool's markers at the lane's exit"
         );
         await_untracked(&lane, 0);
         assert_eq!(tracked(&lane), Vec::new(), "{name}");
@@ -1118,6 +1149,9 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
     let two =
         r#"printf "Name:\tbash\nNStgid:\t$BASHPID\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#;
     let other = r#"printf "Name:\tbash\nNStgid:\t1\nNSpgid:\t1\n" > "$FIX/self/status""#;
+    let first = r#"printf "Name:\tbash\nNStgid:\t$BASHPID\t1\nNSpgid:\t1\n" > "$FIX/self/status""#;
+    let last = r#"printf "Name:\tbash\nNStgid:\t1\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#;
+    let lineless = r#"printf "Name:\tbash\nNSpid:\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#;
     let planted = |plant: &str| format!(r#"mkdir -m 700 "$FIX/$$" && {plant} || exit 3"#);
     let record = |parent: &str| {
         planted(&format!(
@@ -1194,14 +1228,26 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
         ),
         (
             "two entries that differ, the shell's first",
-            r#"printf "Name:\tbash\nNStgid:\t$BASHPID\t1\nNSpgid:\t1\n" > "$FIX/self/status""#,
+            first,
             String::new(),
             Some(143),
         ),
         (
+            "two entries that differ, the shell's first, a record of another parent",
+            first,
+            record("1"),
+            Some(143),
+        ),
+        (
             "two entries that differ, the shell's last",
-            r#"printf "Name:\tbash\nNStgid:\t1\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#,
+            last,
             String::new(),
+            Some(143),
+        ),
+        (
+            "two entries that differ, the shell's last, a record of another parent",
+            last,
+            record("1"),
             Some(143),
         ),
         (
@@ -1230,8 +1276,14 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
         ),
         (
             "a readable status record with no NStgid line",
-            r#"printf "Name:\tbash\nNSpid:\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#,
+            lineless,
             String::new(),
+            Some(143),
+        ),
+        (
+            "a readable status record with no NStgid line, a record of another parent",
+            lineless,
+            record("1"),
             Some(143),
         ),
         (
@@ -1521,5 +1573,334 @@ fn a_failed_step_whose_log_is_a_fifo_or_whose_tail_fails_ends_with_one_line() {
     ];
     for (row, body, line) in rows {
         unshown(row, body, line);
+    }
+}
+
+const LAB_LINE: &str = "owner: a lab build";
+
+/// The message the stand-in builds of the probe cases state.
+const GUARD: &str = "the guard [refuses] a.c";
+
+/// A stand-in for the start of the lab-built owner binary: the lab line first, a second line, a line on
+/// standard output and exit status 2.
+const OWNER: &str = "echo \"$LAB_LINE\" >&2; echo refused >&2; echo out; exit 2";
+
+/// A stand-in for a build the lab guard refuses: the line `env!` gives where the lane's marker is unset and the
+/// assertion's line where it is set, behind a line of progress and ahead of a quoted line and Cargo's closing
+/// error, and Cargo's status for a failed build.
+const BUILD: &str = "line=\"error: $GUARD\"\n\
+     [ \"${LANE_MARKER+set}\" != set ] || line=\"error[E0080]: evaluation panicked: $GUARD\"\n\
+     echo Compiling >&2; echo \"$line\" >&2; echo \"  | $line\" >&2; echo \"error: could not compile\" >&2; exit 101";
+
+/// `probes` runs the four probes of the workspace lane's lane case, the lines from the one that turns
+/// `noclobber` on ahead of them to the one that turns it off, taken from the lane's text, behind the lane's
+/// `fail` and `step` and `before`. The lane's `deadline` is `deadline`, a function's text. The launcher is a
+/// stand-in that starts the tools' binary Cargo built for this test executable. The start of the owner binary
+/// runs `owner` and each build `build`, as programs of `bash`, in place of Cargo, with `KEPT` as the path of a
+/// file that holds `kept`. It returns the run, the lane and that path.
+fn probes(
+    deadline: &str,
+    before: &str,
+    owner: &str,
+    build: &str,
+    kept: &str,
+) -> (Run, Lane, PathBuf) {
+    let script = lane_script();
+    let opening = "  set -o noclobber\n  rm -f -- \"$EVIDENCE/lab-line.txt\" ";
+    let closing = "  set +o noclobber\n  unheld_kept\n";
+    let (_, rest) = script
+        .split_once(&format!("\n{opening}"))
+        .expect("the lane turns noclobber on ahead of the lane case's probes");
+    let (lines, _) = rest
+        .split_once(closing)
+        .expect("the lane turns noclobber off behind the lane case's probes");
+    let functions = cut(&script, &["fail", "step"]);
+    let program = format!(
+        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n{functions}{deadline}\nRUNNER=LANE_RUNNER\n\
+         lab_flags='--cfg lab'\nlab_marker=LANE_MARKER=lane\nlab_line=$LAB_LINE\nlab_guard=$GUARD\n\
+         lab_encoded=encoded\nlab=(bash -c \"$OWNER\" owner)\nlab_cargo=(bash -c \"$BUILD\" build)\n\
+         {before}{opening}{lines}"
+    );
+    let lane = Lane::new();
+    let path = lane.path("kept.txt");
+    fs::write(&path, kept).expect("the kept file is written");
+    let launcher = directory(&lane, "scripts").join("tool.sh");
+    let binary = quoted_path(Path::new(env!("CARGO_BIN_EXE_kestrike-tools")));
+    executable(&launcher, &format!("#!/bin/bash\nexec {binary} . \"$@\"\n"));
+    let mut command = bash(&lane, &program);
+    command
+        .current_dir(lane.dir())
+        .env("LAB_LINE", LAB_LINE)
+        .env("GUARD", GUARD)
+        .env("OWNER", owner)
+        .env("BUILD", build)
+        .env("KEPT", &path);
+    let ran = waited(command, Streams::Piped, PAUSED, "the probes' shell");
+    (ran, lane, path)
+}
+
+/// A `deadline` that runs its command and returns the command's status.
+const RUNS: &str = "deadline() { shift; \"$@\"; }";
+
+/// The four probes of the lane case pass over a start that ends with status 2 behind the lab line and over
+/// builds that end with status 101 and state the guard's line as their first error, each build its own line:
+/// the lane prints one `took` line a probe, and each log holds its command's standard error alone. A start or a
+/// build that ends another way fails its step with the tool's line last in the step's log. A probe that its
+/// deadline stopped leaves 124 in exit.txt, over an exit.txt left there as well, and fails its step.
+#[test]
+fn the_lane_case_s_probes_pass_the_lab_line_and_the_guard_s_refusals_and_fail_every_other_ending() {
+    let names = [
+        "lab-line",
+        "lab-refused-flags",
+        "lab-refused-encoded",
+        "lab-refused-empty",
+    ];
+    let took = |line: &str, name: &str| {
+        line.starts_with(&format!("{name} took ")) && line.ends_with(" s of its 1m deadline")
+    };
+    let (ran, lane, _) = probes(RUNS, "", OWNER, BUILD, "");
+    assert_eq!(ran.code, Some(0), "{}{}", ran.stdout, ran.stderr);
+    let lines = lines_of(&ran.stdout);
+    assert_eq!(lines.len(), names.len(), "{}", ran.stdout);
+    for (line, name) in lines.iter().zip(names) {
+        assert!(took(line, name), "{}", ran.stdout);
+    }
+    let unset = format!("error: {GUARD}");
+    let empty = format!("error[E0080]: evaluation panicked: {GUARD}");
+    let stated = |line: &str| format!("Compiling\n{line}\n  | {line}\nerror: could not compile\n");
+    let logs = [
+        format!("{LAB_LINE}\nrefused\n"),
+        stated(&unset),
+        stated(&unset),
+        stated(&empty),
+    ];
+    for (name, log) in names.iter().zip(logs) {
+        assert_eq!(lane.read(&format!("evidence/{name}.txt")), log, "{name}");
+    }
+    assert!(!lane.path("evidence/exit.txt").exists());
+    let failing = [
+        (
+            "a binary that prints the line first and exits 0",
+            "echo \"$LAB_LINE\" >&2",
+            BUILD,
+            0,
+            "lane-probe: the command exited 0, where it exits 2".to_owned(),
+        ),
+        (
+            "a binary that prints another line first",
+            "echo refused >&2; echo \"$LAB_LINE\" >&2; exit 2",
+            BUILD,
+            0,
+            format!("lane-probe: the first line of its standard error is not '{LAB_LINE}'"),
+        ),
+        (
+            "a build that passes",
+            OWNER,
+            "echo Compiling >&2",
+            1,
+            format!(
+                "lane-probe: the command exited 0, where it exits 101, and its standard error holds no line \
+                 that starts with 'error', where the first is '{unset}'"
+            ),
+        ),
+        (
+            "a build that states another error ahead of the guard's",
+            OWNER,
+            "echo \"error[E0308]: mismatched types\" >&2; echo \"error: $GUARD\" >&2; exit 101",
+            1,
+            format!(
+                "lane-probe: the first line of its standard error that starts with 'error' is not '{unset}'"
+            ),
+        ),
+        (
+            "a build that states the unset marker's line for an empty marker",
+            OWNER,
+            "echo \"error: $GUARD\" >&2; exit 101",
+            3,
+            format!(
+                "lane-probe: the first line of its standard error that starts with 'error' is not '{empty}'"
+            ),
+        ),
+    ];
+    for (row, owner, build, at, said) in failing {
+        let (ran, lane, _) = probes(RUNS, "", owner, build, "");
+        assert_eq!(ran.code, Some(1), "{row}: {}{}", ran.stdout, ran.stderr);
+        let lines = lines_of(&ran.stdout);
+        let name = names[at];
+        for (line, name) in lines.iter().zip(&names[..=at]) {
+            assert!(took(line, name), "{row}: {}", ran.stdout);
+        }
+        let failure = format!("::error::{name} failed; see {name}.txt in the evidence");
+        assert_eq!(
+            lines[lines.len() - 2..],
+            [said, failure],
+            "{row}: {}",
+            ran.stdout
+        );
+        assert!(!lane.path("evidence/exit.txt").exists(), "{row}");
+    }
+    for before in ["", ": > \"$EVIDENCE/exit.txt\"\n"] {
+        let (ran, lane, _) = probes("deadline() { return 124; }", before, OWNER, BUILD, "");
+        assert_eq!(ran.code, Some(1), "{}{}", ran.stdout, ran.stderr);
+        let lines = lines_of(&ran.stdout);
+        assert!(took(&lines[0], names[0]), "{}", ran.stdout);
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("::error::lab-line failed; see lab-line.txt in the evidence"),
+            "{}",
+            ran.stdout
+        );
+        assert_eq!(lane.read("evidence/exit.txt"), "124\n");
+    }
+}
+
+/// A probe's log is the step's, opened under `noclobber` behind a removal of its name, and the tool's verdict
+/// rests on the bytes its command wrote and on no file. A link or a FIFO left at the name is removed ahead of
+/// the open, so the link's target keeps its bytes and the open waits on no reader. A command that states
+/// another line and puts a link at the name fails its step, though the link's target holds the expected line,
+/// and the lane prints no line of the target. A command that states the expected line and then puts a link at
+/// the name passes: the tool judged what the command wrote. Where the step cannot create its log, a directory at
+/// the name here, the step fails and its command does not run.
+#[test]
+fn a_probe_s_verdict_rests_on_what_its_command_wrote_and_on_no_file_at_its_log_s_name() {
+    let kept = format!("{LAB_LINE}\n{TOKEN}\n");
+    let rows = [
+        (
+            "a symbolic link left at the name",
+            "ln -s \"$KEPT\" \"$EVIDENCE/lab-line.txt\"\n",
+        ),
+        (
+            "a hard link left at the name",
+            "ln \"$KEPT\" \"$EVIDENCE/lab-line.txt\"\n",
+        ),
+        (
+            "a FIFO left at the name",
+            "mkfifo \"$EVIDENCE/lab-line.txt\"\n",
+        ),
+    ];
+    for (row, left) in rows {
+        let (ran, lane, path) = probes(RUNS, left, OWNER, BUILD, &kept);
+        assert_eq!(ran.code, Some(0), "{row}: {}{}", ran.stdout, ran.stderr);
+        let target = fs::read_to_string(&path).expect("the kept file reads");
+        assert_eq!(target, kept, "{row}: the probe wrote the link's target");
+        let log = lane.path("evidence/lab-line.txt");
+        let kind = fs::symlink_metadata(&log).expect("the log's name stands");
+        assert!(kind.file_type().is_file(), "{row}");
+        let written = fs::read_to_string(&log).expect("the probe's log reads");
+        assert_eq!(written, format!("{LAB_LINE}\nrefused\n"), "{row}");
+    }
+    let linked =
+        "rm -f \"$EVIDENCE/lab-line.txt\"; ln -s \"$KEPT\" \"$EVIDENCE/lab-line.txt\"; exit 2";
+    for (wrote, code) in [("wrong", 1), (LAB_LINE, 0)] {
+        let owner = format!("echo \"{wrote}\" >&2; {linked}");
+        let (ran, _lane, path) = probes(RUNS, "", &owner, BUILD, &kept);
+        assert_eq!(
+            ran.code,
+            Some(code),
+            "{wrote}: {}{}",
+            ran.stdout,
+            ran.stderr
+        );
+        assert!(
+            !ran.stdout.contains(TOKEN) && !ran.stderr.contains(TOKEN),
+            "{wrote}: {}{}",
+            ran.stdout,
+            ran.stderr
+        );
+        let target = fs::read_to_string(&path).expect("the kept file reads");
+        assert_eq!(target, kept, "{wrote}: the probe wrote the link's target");
+        if code == 1 {
+            assert_eq!(
+                lines_of(&ran.stdout)[1..],
+                [
+                    "lab-line: lab-line.txt in the evidence is a link or a file this step did not create; the lane prints none of its lines",
+                    "::error::lab-line failed; see lab-line.txt in the evidence",
+                ],
+                "{wrote}: {}",
+                ran.stdout
+            );
+        }
+    }
+    let before = "mkdir \"$EVIDENCE/lab-line.txt\"\n";
+    let owner = ": > \"$EVIDENCE/ran\"; exit 2";
+    let (ran, lane, _) = probes(RUNS, before, owner, BUILD, &kept);
+    assert_eq!(ran.code, Some(1), "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        lines_of(&ran.stdout)[1..],
+        [
+            "lab-line: lab-line.txt in the evidence is a link or a file this step did not create; the lane prints none of its lines",
+            "::error::lab-line failed; see lab-line.txt in the evidence",
+        ],
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        !lane.path("evidence/ran").exists(),
+        "the step ran its command with no log"
+    );
+}
+
+/// The workspace lane builds the owner binary under the lab step's environment through `step` under
+/// `noclobber`, behind a removal of the log's name: the lines from that removal to the line that turns
+/// `noclobber` off, taken from the lane's text. Over a stand-in build that prints a line and fails, a link or a
+/// FIFO left at the log's name is removed ahead of the open, the link's target keeps its bytes, and the lane
+/// prints the build's own line.
+#[test]
+fn the_owner_binary_s_lab_build_writes_a_log_of_its_own_and_no_file_that_a_link_at_its_name_reaches()
+ {
+    let script = lane_script();
+    let opening = "  rm -f -- \"$EVIDENCE/lab-owner.txt\" ";
+    let closing = "  set +o noclobber\n";
+    let (_, rest) = script
+        .split_once(&format!("\n{opening}"))
+        .expect("the lane removes the name of the owner build's log");
+    let (lines, _) = rest
+        .split_once(closing)
+        .expect("the lane turns noclobber off behind the owner build");
+    let functions = cut(&script, &["fail", "step"]);
+    let kept = format!("{TOKEN}\n");
+    let rows = [
+        (
+            "a symbolic link left at the name",
+            "ln -s \"$KEPT\" \"$EVIDENCE/lab-owner.txt\"\n",
+        ),
+        (
+            "a hard link left at the name",
+            "ln \"$KEPT\" \"$EVIDENCE/lab-owner.txt\"\n",
+        ),
+        (
+            "a FIFO left at the name",
+            "mkfifo \"$EVIDENCE/lab-owner.txt\"\n",
+        ),
+    ];
+    for (row, left) in rows {
+        let program = format!(
+            "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n{functions}deadline() {{ shift; \"$@\"; }}\n\
+             lab=(bash -c 'echo built; exit 3' bash)\n{left}{opening}{lines}{closing}"
+        );
+        let lane = Lane::new();
+        let path = lane.path("kept.txt");
+        fs::write(&path, &kept).expect("the kept file is written");
+        let mut command = bash(&lane, &program);
+        command.env("KEPT", &path);
+        let ran = waited(command, Streams::Piped, PAUSED, "the owner build's shell");
+        assert_eq!(ran.code, Some(1), "{row}: {}{}", ran.stdout, ran.stderr);
+        let shown = lines_of(&ran.stdout);
+        assert_eq!(
+            shown[1..],
+            [
+                "built",
+                "::error::lab-owner failed; see lab-owner.txt in the evidence"
+            ],
+            "{row}: {}",
+            ran.stdout
+        );
+        let target = fs::read_to_string(&path).expect("the kept file reads");
+        assert_eq!(target, kept, "{row}: the build wrote the link's target");
+        let log = lane.path("evidence/lab-owner.txt");
+        let kind = fs::symlink_metadata(&log).expect("the log's name stands");
+        assert!(kind.file_type().is_file(), "{row}");
+        let written = fs::read_to_string(&log).expect("the build's log reads");
+        assert_eq!(written, "built\n", "{row}");
     }
 }

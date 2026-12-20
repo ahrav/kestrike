@@ -12,7 +12,7 @@ use super::evidence::{Decision, DurableFact, Evidence};
 use super::history::History;
 use super::ids::{
     ClientId, ClockSample, CutId, Episode, Incarnation, KeyId, Label, OpId, ResourceId,
-    ResourceKind, SessionId, Subject, Tenure,
+    ResourceKind, SessionId, Subject, Tenure, UntrustedReading,
 };
 use super::outcome::{LoadCause, NoInformation, Outcome, VisibilityCause};
 use super::row::Row;
@@ -73,6 +73,9 @@ pub(crate) struct Script {
     high_water: HashMap<ClientId, Tenure>,
     reject: bool,
     uninformed: bool,
+    /// The key whose next publication or replacement carries the provider
+    /// witness.
+    untrusted: Option<KeyId>,
     observed: Option<Acceptance>,
 }
 
@@ -86,11 +89,23 @@ impl Script {
             high_water: HashMap::new(),
             reject: false,
             uninformed: false,
+            untrusted: None,
             observed: None,
         }
     }
 
+    /// The sealed history of the rows recorded so far.
+    ///
+    /// # Panics
+    ///
+    /// When a provider witness still waits for its key's publication
+    /// ([`Script::untrusted_next`]): the history would hold no witness.
     pub(crate) fn finish(mut self) -> History {
+        assert!(
+            self.untrusted.is_none(),
+            "a provider witness waits for a publication of {:?} that the script never opened",
+            self.untrusted
+        );
         self.history.seal();
         self.history
     }
@@ -133,6 +148,24 @@ impl Script {
     /// information, in place of the one its builder sets.
     pub(crate) fn without_information_next(&mut self) {
         self.uninformed = true;
+    }
+
+    /// The next publication or replacement of `key` the script opens carries
+    /// the witness that the provider the script gave its tenure read
+    /// untrusted there. A publication of another key leaves the witness
+    /// waiting.
+    ///
+    /// # Panics
+    ///
+    /// When an earlier witness still waits for its publication: the script
+    /// holds one waiting witness, and a refused call leaves that one waiting.
+    pub(crate) fn untrusted_next(&mut self, key: KeyId) {
+        assert!(
+            self.untrusted.is_none(),
+            "a provider witness for {:?} still waits for its publication",
+            self.untrusted
+        );
+        self.untrusted = Some(key);
     }
 
     /// The current client rejects its next tagged answer, which leaves its
@@ -187,6 +220,11 @@ impl Script {
     ) -> Open {
         let mut row = Self::row(op, kind, key, label);
         self.stamp(&mut row);
+        if matches!(kind, ActionKind::Publish | ActionKind::Replace) && self.untrusted == Some(key)
+        {
+            self.untrusted = None;
+            row.provider = Some(UntrustedReading);
+        }
         row.invoked = Some(self.history.tick());
         Open(row)
     }
@@ -478,11 +516,29 @@ impl Script {
         self.instant(row);
     }
 
+    /// The visibility end's interval spans the rows recorded between this call and the close of the returned
+    /// `Open`.
+    pub(crate) fn begin_ended(&mut self, key: KeyId, label: Label, cause: VisibilityCause) -> Open {
+        let op = self.fresh();
+        let mut open = self.open(op, ActionKind::VisibilityEnded, key, Some(label));
+        open.0.cause = Some(cause);
+        open
+    }
+
     pub(crate) fn expire(&mut self, key: KeyId, label: Label, seconds: u64) {
         let op = self.fresh();
         let mut row = Self::row(op, ActionKind::Expire, key, Some(label));
         row.clock = Some(ClockSample::Seconds(seconds));
         self.instant(row);
+    }
+
+    /// Closing the returned `Open` records the expiry's response, so the expiry's interval spans the rows recorded
+    /// between its invocation and that close.
+    pub(crate) fn begin_expire(&mut self, key: KeyId, label: Label, seconds: u64) -> Open {
+        let op = self.fresh();
+        let mut open = self.open(op, ActionKind::Expire, key, Some(label));
+        open.0.clock = Some(ClockSample::Seconds(seconds));
+        open
     }
 
     fn evidence(

@@ -64,7 +64,7 @@ pub(crate) fn new_arena() -> BufferArena<TestPlatform> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Call {
+pub(super) enum Call {
     ExtmemRegister { pages: usize },
     ExtmemUnregister,
     SpdkRegister,
@@ -127,6 +127,8 @@ struct State {
     dpdk_missing_page: Option<usize>,
     /// Expires the watchdog inside the named call.
     stall: Option<(Call, Expiry)>,
+    /// The first matching `Call` invokes the callback before returning.
+    inside: Option<(Call, Box<dyn FnOnce()>)>,
     /// Inside the stalled call: whether the containment request arrived, and
     /// whether the watchdog read expired before the call went on.
     stalled: Option<(bool, bool)>,
@@ -162,6 +164,7 @@ impl Fake {
             spdk_wrong_page: None,
             dpdk_missing_page: None,
             stall: None,
+            inside: None,
             stalled: None,
             calls: Vec::new(),
             extmem: None,
@@ -187,7 +190,7 @@ impl Fake {
         fake
     }
 
-    fn fail(&self, call: Call, code: i32) -> &Self {
+    pub(super) fn fail(&self, call: Call, code: i32) -> &Self {
         self.0.borrow_mut().fail.push((call, code));
         self
     }
@@ -230,6 +233,19 @@ impl Fake {
             let contained = expiry.gate.recv_timeout(CONTAIN_WAIT).is_ok();
             let expired = super::watchdog::expired(&expiry.shared);
             self.0.borrow_mut().stalled = Some((contained, expired));
+        }
+        let inside = {
+            let mut s = self.0.borrow_mut();
+            match s.inside.take() {
+                Some((at, inside)) if at == call => Some(inside),
+                other => {
+                    s.inside = other;
+                    None
+                }
+            }
+        };
+        if let Some(inside) = inside {
+            inside();
         }
         let s = self.0.borrow();
         s.fail
@@ -447,6 +463,17 @@ pub(crate) fn registered<'a>(
     register(env, arena, &Fake::iommu(), IOMMU).unwrap()
 }
 
+/// `memlock` sets the fake's locked-memory limit in bytes.
+pub(crate) fn registered_within<'a>(
+    env: &'a Environment,
+    arena: &'a BufferArena<TestPlatform>,
+    memlock: u64,
+) -> Result<ArenaRegistration<'a>, RegistrationStep> {
+    let fake = Fake::iommu();
+    fake.0.borrow_mut().memlock = memlock;
+    register(env, arena, &fake, IOMMU).map_err(|refused| refused.step)
+}
+
 pub(crate) fn registered_counted<'a>(
     env: &'a Environment,
     arena: &'a BufferArena<TestPlatform>,
@@ -493,8 +520,28 @@ pub(crate) fn unregister_refused<'a>(
     env: &'a Environment,
     arena: &'a BufferArena<TestPlatform>,
 ) -> ArenaRegistration<'a> {
+    unregister_refused_behind(env, arena, Box::new(|| {}))
+}
+
+/// The refused `SpdkUnregister` call invokes `inside` before returning `libc::EIO`.
+pub(crate) fn unregister_refused_behind<'a>(
+    env: &'a Environment,
+    arena: &'a BufferArena<TestPlatform>,
+    inside: Box<dyn FnOnce()>,
+) -> ArenaRegistration<'a> {
     let fake = Fake::iommu();
     fake.fail(Call::SpdkUnregister, libc::EIO);
+    fake.0.borrow_mut().inside = Some((Call::SpdkUnregister, inside));
+    register(env, arena, &fake, IOMMU).unwrap()
+}
+
+pub(crate) fn unregistering_behind<'a>(
+    env: &'a Environment,
+    arena: &'a BufferArena<TestPlatform>,
+    inside: Box<dyn FnOnce()>,
+) -> ArenaRegistration<'a> {
+    let fake = Fake::iommu();
+    fake.0.borrow_mut().inside = Some((Call::SpdkUnregister, inside));
     register(env, arena, &fake, IOMMU).unwrap()
 }
 
@@ -1376,6 +1423,37 @@ fn watchdog_expiry_requests_containment_and_retains_mapped_custody() {
         fake.calls(),
         [FULL[0], FULL[1], Call::Map, Call::SpdkUnregister]
     );
+    drop(retained);
+    assert_eq!(release(arena), Err(1));
+}
+
+#[test]
+fn an_undo_step_that_returns_at_the_deadline_stops_the_undo_before_its_next_step() {
+    let (env, arena) = (Environment::detached(), new_arena());
+    let fake = Fake::iommu();
+    let mut registration = register(&env, &arena, &fake, IOMMU).unwrap();
+    registration.map().unwrap();
+    registration.verify().unwrap();
+    let supervisor = Arc::new(Recorder::new());
+    let (watchdog, deadline) = super::watchdog_tests::scripted(supervisor.clone());
+    let shared = watchdog.shared();
+    let crossing = Box::new(move || {
+        deadline.cross();
+        assert!(
+            !super::watchdog::expired(&shared),
+            "the worker published no expiry"
+        );
+    });
+    fake.0.borrow_mut().inside = Some((Call::SpdkUnregister, crossing));
+    let retained = registration.unregister(&watchdog).unwrap_err();
+    assert_eq!(retained.error.step, RegistrationStep::Watchdog);
+    assert_eq!(retained.report().mappings, 1, "the unmap stayed unrun");
+    assert_eq!(
+        fake.calls(),
+        [FULL[0], FULL[1], Call::Map, Call::SpdkUnregister]
+    );
+    drop(watchdog);
+    assert_eq!(supervisor.requests(), 1);
     drop(retained);
     assert_eq!(release(arena), Err(1));
 }

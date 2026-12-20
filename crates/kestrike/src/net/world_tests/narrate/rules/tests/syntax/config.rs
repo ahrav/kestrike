@@ -1,3 +1,6 @@
+//! A node's attributes determine whether the rule scan includes the node.
+//! A module declaration's `path` attribute names its source file.
+//!
 //! Unknown configuration predicates keep code in the rule scan.
 
 use syn::ext::IdentExt;
@@ -26,10 +29,11 @@ fn args(meta: &Meta) -> syn::Result<Punctuated<Meta, Token![,]>> {
         })
 }
 
-fn truth(meta: &Meta) -> syn::Result<Option<bool>> {
+fn truth(meta: &Meta, test: Option<bool>) -> syn::Result<Option<bool>> {
     match meta {
         Meta::Path(path) if path.is_ident("true") => Ok(Some(true)),
         Meta::Path(path) if path.is_ident("false") => Ok(Some(false)),
+        Meta::Path(path) if path.is_ident("test") => Ok(test),
         Meta::Path(_) => Ok(None),
         Meta::NameValue(value) if matches!(&value.value, Expr::Lit(lit) if matches!(lit.lit, Lit::Str(_))) => {
             Ok(None)
@@ -39,13 +43,13 @@ fn truth(meta: &Meta) -> syn::Result<Option<bool>> {
             if terms.len() != 1 {
                 return Err(syn::Error::new_spanned(meta, "not takes one cfg predicate"));
             }
-            Ok(truth(&terms[0])?.map(|value| !value))
+            Ok(truth(&terms[0], test)?.map(|value| !value))
         }
         Meta::List(list) if key(&list.path, "all") || key(&list.path, "any") => {
             let neutral = key(&list.path, "all");
             let mut value = Some(neutral);
             for term in args(meta)? {
-                match truth(&term)? {
+                match truth(&term, test)? {
                     Some(term) if term != neutral => value = Some(term),
                     None if value == Some(neutral) => value = None,
                     _ => {}
@@ -55,6 +59,27 @@ fn truth(meta: &Meta) -> syn::Result<Option<bool>> {
         }
         _ => Err(syn::Error::new_spanned(meta, "unsupported cfg predicate")),
     }
+}
+
+pub(super) fn cfg_attr(meta: &Meta) -> syn::Result<(Option<bool>, Punctuated<Meta, Token![,]>)> {
+    cfg_attr_under(meta, None)
+}
+
+/// The `test` argument is the value of the `test` predicate in the
+/// `cfg_attr` condition. A `None` argument leaves the predicate unknown.
+fn cfg_attr_under(
+    meta: &Meta,
+    test: Option<bool>,
+) -> syn::Result<(Option<bool>, Punctuated<Meta, Token![,]>)> {
+    meta.require_list()?
+        .parse_args_with(|input: ParseStream<'_>| {
+            let value = truth(&predicate(input)?, test)?;
+            if input.is_empty() {
+                return Ok((value, Punctuated::new()));
+            }
+            input.parse::<Token![,]>()?;
+            Ok((value, Punctuated::parse_terminated(input)?))
+        })
 }
 
 fn path_value(meta: &Meta) -> syn::Result<String> {
@@ -73,14 +98,31 @@ fn path_value(meta: &Meta) -> syn::Result<String> {
 
 pub(super) struct Attributes {
     pub(super) active: bool,
+    pub(super) conditional: bool,
     path: Option<syn::Result<String>>,
+    /// `apply` evaluates the `test` predicate to this value. A `None`
+    /// value leaves the predicate unknown.
+    test: Option<bool>,
 }
 
 impl Attributes {
     pub(super) fn read(attrs: &[Attribute]) -> syn::Result<Self> {
+        Self::read_under(attrs, None)
+    }
+
+    /// `test_only` returns true where `attrs` remove their node from every
+    /// build whose `test` predicate is false. An attribute error yields
+    /// false.
+    pub(super) fn test_only(attrs: &[Attribute]) -> bool {
+        Self::read_under(attrs, Some(false)).is_ok_and(|attrs| !attrs.active)
+    }
+
+    fn read_under(attrs: &[Attribute], test: Option<bool>) -> syn::Result<Self> {
         let mut policy = Self {
             active: true,
+            conditional: false,
             path: None,
+            test,
         };
         for attr in attrs {
             policy.apply(&attr.meta, true)?;
@@ -95,8 +137,13 @@ impl Attributes {
     fn apply(&mut self, meta: &Meta, applied: bool) -> syn::Result<()> {
         let path = meta.path();
         if key(path, "cfg") {
-            let value = truth(&meta.require_list()?.parse_args_with(predicate)?)?;
+            let terms = args(meta)?;
+            if terms.len() != 1 {
+                return Err(syn::Error::new_spanned(meta, "cfg takes one predicate"));
+            }
+            let value = truth(&terms[0], self.test)?;
             self.active &= !applied || value != Some(false);
+            self.conditional |= value.is_none() || !applied && value == Some(false);
         } else if key(path, "test")
             || path.segments.len() == 4
                 && ["core", "prelude", "v1", "test"]
@@ -105,6 +152,7 @@ impl Attributes {
                     .all(|(name, seg)| seg.ident == name)
         {
             self.active &= !applied;
+            self.conditional |= !applied;
         } else if key(path, "path") {
             self.path = Some(if self.path.is_some() {
                 Err(syn::Error::new_spanned(meta, "duplicate module path"))
@@ -114,14 +162,9 @@ impl Attributes {
                 Err(syn::Error::new_spanned(meta, "conditional module path"))
             });
         } else if key(path, "cfg_attr") {
-            let terms = args(meta)?;
-            let mut terms = terms.iter();
-            let predicate = terms
-                .next()
-                .ok_or_else(|| syn::Error::new_spanned(meta, "cfg_attr requires a predicate"))?;
-            let value = truth(predicate)?;
+            let (value, attrs) = cfg_attr_under(meta, self.test)?;
             if value != Some(false) {
-                for attr in terms {
+                for attr in &attrs {
                     self.apply(attr, applied && value == Some(true))?;
                 }
             }

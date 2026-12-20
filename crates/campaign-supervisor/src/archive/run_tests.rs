@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::run::{Failure, OUTPUT_BOUND, Stderr, run};
+use super::run::{Failure, OUTPUT_BOUND, Stderr, execute_by, run};
 use crate::store::fixture::{Case, processes};
 
 fn shell(script: &str) -> Command {
@@ -125,4 +125,81 @@ fn inherited_stderr_overrides_a_preconfigured_pipe() {
         .expect("the quick child finishes");
     assert_eq!(ran.stdout, b"done\n");
     assert!(ran.stderr.is_empty());
+}
+
+#[test]
+fn a_deadline_past_the_clock_s_range_is_refused_before_the_child_starts() {
+    let _processes = processes();
+    let starts = std::cell::Cell::new(0);
+    let start = |command: crate::sys::Passed| {
+        starts.set(starts.get() + 1);
+        Ok(command.spawn()?)
+    };
+    let deadline = Some(Duration::MAX);
+    let refused = execute_by(
+        start,
+        shell("exit 0").into(),
+        Stderr::Capture,
+        deadline,
+        None,
+    );
+    assert!(
+        matches!(&refused, Err(Failure::Io(error)) if error.kind() == std::io::ErrorKind::InvalidInput),
+        "{refused:?}"
+    );
+    assert_eq!(starts.get(), 0, "the refusal reaches no start");
+    let deadline = Some(Duration::from_secs(10));
+    let ran = execute_by(
+        start,
+        shell("exit 0").into(),
+        Stderr::Capture,
+        deadline,
+        None,
+    );
+    assert!(ran.is_ok_and(|ran| ran.status.success()));
+    assert_eq!(
+        starts.get(),
+        1,
+        "a deadline inside the range starts its child"
+    );
+}
+
+#[test]
+fn a_handed_back_child_s_unread_output_is_closed_ahead_of_the_stop_s_wait() {
+    const ID: &str = "archive::run_tests::\
+        a_handed_back_child_s_unread_output_is_closed_ahead_of_the_stop_s_wait";
+    let _processes = processes();
+    if !crate::store::fixture::enters_alone(ID, Duration::from_secs(60)) {
+        return;
+    }
+    crate::sys::tests::answered(libc::SYS_kill, |_| Some(-i64::from(libc::EPERM)));
+    let start = |command: crate::sys::Passed| {
+        let child = command.spawn()?;
+        Err(crate::sys::Unstarted {
+            error: std::io::Error::from_raw_os_error(libc::EIO),
+            unreaped: Some(child),
+        })
+    };
+    let began = Instant::now();
+    let failed = execute_by(
+        start,
+        shell("while echo full; do :; done").into(),
+        Stderr::Capture,
+        None,
+        None,
+    );
+    let stopped = began.elapsed();
+    assert!(
+        matches!(&failed, Err(Failure::Io(error)) if error.raw_os_error() == Some(libc::EIO)),
+        "{failed:?}"
+    );
+    assert!(
+        stopped < Duration::from_secs(10),
+        "the child at its full pipe outlives the stop's wait: {stopped:?}"
+    );
+    assert_eq!(
+        crate::sys::tests::retained(),
+        [0; 0],
+        "the stopped child is reaped"
+    );
 }

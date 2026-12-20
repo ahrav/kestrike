@@ -6,6 +6,7 @@ use std::rc::Rc;
 use serde_json::Value;
 
 use super::channel::{Call, Desk, Replied, Reply, Stamp, parse_reply, request_line};
+use super::commands_tests::state_scratch;
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, check, clean, end_record, end_status, fill, in_host_time,
     last_start, open_record, opening, record_name, serial_held, start_reading, start_record,
@@ -22,7 +23,7 @@ use super::rules_tests::{KEYS, SEED, classes, pattern};
 use super::sim::Sim;
 use super::state;
 use crate::storage::device::sim::QuiesceMode;
-use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::test_platform::TestPlatform;
 
 const BOOT: &str = "boot-a";
 const STEP_US: u64 = 1_000;
@@ -127,17 +128,29 @@ struct Cycle {
 
 impl Cycle {
     fn new() -> Self {
+        Self::under(Scratch::new())
+    }
+
+    fn under(scratch: Scratch) -> Self {
         Self {
             _quiet: Some(super::binding::spawn_quiet()),
-            ..Self::beside()
+            ..Self::made(scratch)
         }
     }
 
     fn beside() -> Self {
-        let scratch = Scratch::new();
+        Self::made(Scratch::new())
+    }
+
+    fn made(scratch: Scratch) -> Self {
         let base = base(scratch.path());
         let line = super::record::identity(&base, super::sim::SERIAL, "nvme1n1");
-        state::publish(scratch.path(), super::record::IDENTITY, line.as_bytes()).unwrap();
+        state::publish(
+            &scratch.anchored(),
+            super::record::IDENTITY,
+            line.as_bytes(),
+        )
+        .unwrap();
         Self {
             scratch,
             base,
@@ -159,17 +172,17 @@ impl Cycle {
         self.scratch.path()
     }
 
+    fn held(&self) -> std::path::PathBuf {
+        self.scratch.anchored()
+    }
+
     fn publish(&self, kind: &str, ordinal: u64, line: &str) {
+        let held = self.held();
         if kind == "open" {
             let entry = tenure_record(&self.base, ordinal);
-            state::publish(
-                self.dir(),
-                &record_name("tenure", ordinal),
-                entry.as_bytes(),
-            )
-            .unwrap();
+            state::publish(&held, &record_name("tenure", ordinal), entry.as_bytes()).unwrap();
         }
-        state::publish(self.dir(), &record_name(kind, ordinal), line.as_bytes()).unwrap();
+        state::publish(&held, &record_name(kind, ordinal), line.as_bytes()).unwrap();
     }
 
     fn tenure<'a, T>(
@@ -1089,8 +1102,7 @@ fn serial_held_refuses_a_mappings_record_of_another_serial() {
     let cycle = Cycle::new();
     let (dir, base) = (cycle.dir(), &cycle.base);
     let mappings = super::binding::Record::sample();
-    let path = super::binding::mappings_path(dir);
-    mappings.write(dir);
+    mappings.write(&cycle.held());
     assert!(
         serial_held(dir, base).unwrap_err().contains("mappings"),
         "the identity record's serial is another device's"
@@ -1098,18 +1110,19 @@ fn serial_held_refuses_a_mappings_record_of_another_serial() {
     let (recorded, _) = mappings.standing(super::binding::Check::Current).unwrap();
     let serial = recorded.serial();
     let line = super::record::identity(base, serial, "nvme1n1");
-    state::publish(dir, super::record::IDENTITY, line.as_bytes()).unwrap();
+    state::publish(&cycle.held(), super::record::IDENTITY, line.as_bytes()).unwrap();
     assert_eq!(serial_held(dir, base).as_deref(), Ok(serial));
     let other = mappings.swapped("vol0123456789abcdef1", recorded.bdf());
     if let Some(forged) = other.restated(serial) {
-        forged.write(dir);
+        forged.write(&cycle.held());
         let refused = serial_held(dir, base).unwrap_err();
         assert!(
             refused.contains("a serial of another volume ID"),
             "{refused}"
         );
     }
-    std::fs::write(&path, "format=4\n").unwrap();
+    let held = super::binding::mappings_path(&cycle.held());
+    std::fs::write(held, "format=4\n").unwrap();
     assert!(serial_held(dir, base).is_err(), "an unreadable record");
 }
 
@@ -1256,24 +1269,102 @@ fn the_kind_word_comes_with_the_pattern_and_shape_of_the_same_bytes() {
     };
     exercise.base.bytes = 1 << 30;
     let text = include_str!("fixtures/workload.json");
-    let (word, pattern, shape) = exercise.kinded(text.as_bytes()).unwrap();
+    let (word, pattern, shape) = exercise.kinded(text.as_bytes(), None).unwrap();
     assert_eq!(word, "made-warm");
     assert_eq!(pattern, self::pattern());
     assert_eq!(
         (shape.bytes, shape.keys, shape.concurrency, &shape.classes),
         (1 << 30, 2 * KEYS, 1, &self::shape().classes)
     );
-    assert_eq!(exercise.shaped(text.as_bytes()), Ok((pattern, shape)));
+    let set = crate::storage::CpuSet::from_cpus(&[3, 7, 11]).unwrap();
+    let pair = super::owner::cpus_of(Ok(set), Ok(7)).unwrap();
+    let paired = exercise.kinded(text.as_bytes(), Some(pair)).unwrap();
+    let placed = Shape {
+        cpus: Some(pair),
+        ..shape.clone()
+    };
+    assert_eq!((&paired.0, &paired.1), (&word, &pattern));
+    assert_eq!(paired.2, placed, "the shape holds the pair it is given");
+    let both = exercise.shaped(text.as_bytes(), Some(pair));
+    assert_eq!(both, Ok((paired.1, placed)));
+    assert_eq!(exercise.shaped(text.as_bytes(), None), Ok((pattern, shape)));
     let other = text.replace("\"made-warm\"", "\"made-cold\"");
-    let (word, _, _) = exercise.kinded(other.as_bytes()).unwrap();
+    let (word, _, _) = exercise.kinded(other.as_bytes(), None).unwrap();
     assert_eq!(word, "made-cold", "the word of the bytes given");
     let unnamed = text.replace("\"made-warm\"", "\"Made\"");
-    let refused = exercise.kinded(unnamed.as_bytes()).unwrap_err();
+    let refused = exercise.kinded(unnamed.as_bytes(), None).unwrap_err();
     assert!(refused.starts_with("KESTRIKE_CELL_WORKLOAD: "), "{refused}");
-    assert_eq!(exercise.shaped(unnamed.as_bytes()), Err(refused));
+    assert_eq!(exercise.shaped(unnamed.as_bytes(), None), Err(refused));
     exercise.base.bytes = 1;
-    let sized = exercise.kinded(text.as_bytes()).map(|(word, _, _)| word);
+    let sized = exercise
+        .kinded(text.as_bytes(), None)
+        .map(|(word, _, _)| word);
     assert_eq!(sized, Err("KESTRIKE_CELL_BYTES".to_owned()));
+}
+
+/// `kinded` plans the shape using the supplied CPU pair. In the `UNPAIRED` control, the fixture calls `sched_getaffinity`, and the filter terminates the child with `SIGSYS`.
+#[test]
+fn a_kinded_shape_that_holds_a_pair_is_planned_on_that_pair() {
+    const CASE: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::exercise_tests::",
+        "a_kinded_shape_that_holds_a_pair_is_planned_on_that_pair",
+    );
+    const UNPAIRED: &str = "KESTRIKE_CELL_CASE_UNPAIRED";
+    const HELD: &str = "KESTRIKE_CELL_CASE_HELD_SCRATCH";
+    if crate::exact_child::is_child(CASE) {
+        super::tools_tests::coreless();
+        let held = std::env::var_os(HELD).expect("the parent's scratch");
+        let scratch = Scratch::under(Path::new(&held));
+        let mut exercise = Exercise {
+            base: base(scratch.path()),
+            workload: scratch.path().join("absent.json"),
+            seed: SEED,
+            keys: KEYS,
+            event: Event::Plain,
+            arm: super::rules::Arm::Event,
+            peer: None,
+        };
+        exercise.base.bytes = 1 << 30;
+        let text = include_str!("fixtures/workload.json");
+        let set = crate::storage::CpuSet::from_cpus(&[3, 7, 11]).unwrap();
+        let pair = super::owner::cpus_of(Ok(set), Ok(7)).unwrap();
+        let cpus = std::env::var_os(UNPAIRED).is_none().then_some(pair);
+        let kinded = || {
+            super::tools_tests::end_at_calls(&[libc::SYS_sched_getaffinity]);
+            let (_, _, shape) = exercise.kinded(text.as_bytes(), cpus)?;
+            let (_, config, _) = shape.plan(false)?;
+            exercise.keys = 1 << 20;
+            let crowded = exercise.kinded(text.as_bytes(), cpus).map(drop);
+            Ok((shape.cpus, config.volume().recovery.cpus, crowded))
+        };
+        let planned: Result<_, String> =
+            std::thread::scope(|scope| scope.spawn(kinded).join().unwrap());
+        let refused = "KESTRIKE_CELL_KEYS: bytes: the metadata prefix fills the volume";
+        let held = (Some(pair), pair.recovery(), Err(refused.to_owned()));
+        assert_eq!(planned, Ok(held));
+        return;
+    }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let limit = std::time::Duration::from_secs(super::commands_tests::CHILD_LIMIT_S);
+    if let Err(premise) = super::tools_tests::filter_premise(limit) {
+        eprintln!("skipped: {premise}");
+        return;
+    }
+    let held = Scratch::new();
+    let ended = |env: &[(&str, &str)]| {
+        let env = [&[(HELD, held.path().to_str().unwrap())], env].concat();
+        let ended = super::tools_tests::ended_by(CASE, &env, limit);
+        let left = std::fs::read_dir(held.path()).map_err(|error| error.kind());
+        (ended, left.map(Iterator::count))
+    };
+    assert_eq!(ended(&[]), (Ok(None), Ok(0)), "a shape that holds a pair");
+    let unpaired = ended(&[(UNPAIRED, "1")]);
+    let read = (Ok(Some(libc::SIGSYS)), Ok(1));
+    assert_eq!(unpaired, read, "the fixture's read, and its scratch");
+    let path = held.path().to_owned();
+    drop(held);
+    let stands = path.try_exists().map_err(|error| error.kind());
+    assert_eq!(stands, Ok(false), "the case removes its children's scratch");
 }
 
 #[test]
@@ -1292,12 +1383,19 @@ fn the_usage_text_says_which_commands_refuse_noncharacters_in_state_paths() {
             "Commands other than stop refuse Unicode noncharacters in the state path, and"
         )
     );
-    assert!(USAGE.contains("start refuses one in any value that it passes to its unit."));
+    let words = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
+    let passed =
+        "start refuses one, and a control character, in any value that it passes to its unit.";
+    assert_eq!(words.matches(passed).count(), 1, "{passed}");
 }
 
 #[test]
 fn the_usage_text_says_a_failed_open_write_exits_one() {
     assert!(USAGE.contains("start exits 1 if writing or flushing its OPEN line fails."));
+    let unwrapped = USAGE.replace('\n', " ");
+    assert!(unwrapped.contains(
+        "start waits one limit for standard output to take that line, and a line that standard output has not taken at that limit is a failed write: start ends its unit and releases the device as behind a failed wait, and waits one limit as well for that release's RELEASE line."
+    ));
 }
 
 #[test]
@@ -1319,7 +1417,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "A clean stop publishes cell-owner-scope, one line that holds the run, the cycle, KESTRIKE_CELL_BYTES and the SHA-256 of the owner line, ahead of the owner file cell-owner.",
         "A shape has a warm guard where the bitmaps a warm load keeps take at most 2^26 bytes",
         "For an owner file that is not canonical or names another device, an open goes on to a cold attach and removes the file ahead of it.",
-        "An open refuses a canonical owner file naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file) or names another digest, run, cycle or byte count (owner-scope), with nothing attached and both files kept.",
+        "An open refuses a canonical owner file naming this device whose cell-owner-scope is absent or not canonical (owner-unbound), cannot be read (owner-file) or names another digest, run, cycle or byte count (owner-scope), with nothing attached, the owner file kept and cell-owner-scope kept where it stands.",
         "A zeroing removes the owner file, and the measure command zeroes ahead of its serve stretch and its refill.",
         "No command here zeroes: such a file stands, and each later start is refused the same way, until the operator empties the state directory.",
         "a cycle's pattern is written once, and a cut fill leaves its cycle to check",
@@ -1329,13 +1427,26 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "Every command exits 2 for this text, a refused input or a state directory of another identity",
         "stop exits 1 while a custody mark of this boot stands",
         "and while any mark stands where the boot id is unreadable",
-        "behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it",
+        "behind an unproven driver stop, a registration that failed with its error retained or a registration's undo that failed, on every host, and a proven stop of the cycle's last start removes it behind its read of the start history and its removal of its took record",
         "Where the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and writes the mark again each second, and ending it there is a killed owner",
         "From an unproven stop until its mark stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each second, or each quarter of that timeout where that is shorter.",
         "While the manager takes the asks, a stop of the unit by stop or by a failed start reaches that command's limit with the owner running: the command releases nothing and exits 1.",
         "A reload of the service manager during that stop can end the owner at its unit's own stop timeout, which is a killed owner.",
-        "Over a state directory of another identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's end failed, and 2 where it ended none and no custody mark holds it at 1",
-        "While another command holds the state directory's lifecycle lock, stop tries to end the cycle's units and retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and releases nothing.",
+        "Over a state directory of another identity stop ends its units of the cycle and releases nothing: it exits 1 where it ended a unit now, a unit's end failed or it left a unit running, and 2 where it ended none and no custody mark holds it at 1",
+        "The measure command takes that lock ahead of its admission and keeps it until its tenure holds the owner lock, or until it has handed the device back where no tenure does.",
+        "A stop beside it ends no unit and releases nothing while the measure command keeps the lock, and its release is refused at the owner lock while the tenure runs.",
+        "stop opens the state directory once: it takes its lock, reads its records and releases in that directory, whatever the path names later.",
+        "stop ends a listed unit of the cycle only where the unit's environment holds exactly one KESTRIKE_CELL_STATE_ID and that entry names the directory stop opened.",
+        "Every other listed unit stays running: a unit that names another state directory, a unit that states no such entry or more than one, and a unit whose environment stop could not read.",
+        "stop names each such unit that its last listing may still show, with its reason, makes its release where the state directory's identity admits one, and exits 1.",
+        "End such a unit with a stop over its own state directory, or by its name through the service manager.",
+        "stop's read of a unit and its stop request are two calls: a unit that ends between them, and whose name a start over another state directory takes in that interval, receives the request.",
+        "while a start, a stop, a fill, a check or a measure command holds the lock",
+        "While another command holds the state directory's lifecycle lock, stop ends no unit and retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and releases nothing.",
+        "stop makes that read when it begins, where a refusal takes no lock, and again under the lifecycle lock.",
+        "A command that keeps the lock holds each stop at exit 1 with its unit running until that command returns or is ended.",
+        "Under that lock, which a start holds from ahead of its bind through its wait for its owner's open, stop reads its kind's standing record ahead of its first unit's stop.",
+        "stop waits one limit for standard output to take its RELEASE line, and start does so for the RELEASE line of a release ahead of its unit's launch: a line that standard output has not taken at that limit is a failed write, and the command exits 1.",
         "appends each acknowledged refill to the ledger and reads those keys again",
         "An owner whose session is below the ledger's last row's gets no refill, and a check with no event, of a cut or of a replace then exits 1.",
         "answers an accepted open under another session than its open record's",
@@ -1374,7 +1485,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "A record that stop reads and refuses ends stop with 1 behind the unit's end and the release, a refused release included: stop reads the names of the start, open, end, tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's start, open and end records",
         "start refuses a state directory that does not exist with exit 2 and creates none",
         "2 if a unit of the cycle is still active or the state directory's lifecycle lock is held",
-        "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, where an identity record that start wrote stays behind a failed sync of the state directory, and where the entry at the identity's name is unread behind start's link; a failed sync behind a standing identity record is a refused state directory, exit 2, and so is an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync",
+        "start exits 1 too where the units' listing, the start record, the bind, the custody check, the launch or the wait for the open record fails, where an identity record that start wrote stays behind a failed sync of the state directory, where the entry at the identity's name is unread behind start's link, and where the claim's mark cell-identity.tmp held start's line under a second link (an earlier claim that ended unresolved or stopped before the mark's removal), stood as no regular file or unread, or had an unproven removal behind a claimed verdict or by the admission; a refusal of the identity record comes first, exit 2. Where the state directory's sync for a standing identity record of start's line fails, the state directory is refused, exit 2, and so it is for a mark under a second link that holds another line and for an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync. While cell-identity.tmp holds start's line under a second link, each later start of that run, cycle, size and device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the entry of the mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A cell-identity of another device or inode number stays, and where a mappings record of this boot stands the operator removes the mark alone: a start that finds a bound volume and no identity record exits 2.",
         "its path spelled as its components, with no parent step, no final link",
         "/var/run as spelled and as resolved",
         "An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or passes through an entry of it is refused with exit 2 by each command that reads it",
@@ -2006,7 +2117,7 @@ fn a_refilled_key_that_misses_on_the_read_after_its_refill_leaves_refill_s_null(
 #[test]
 fn a_read_the_owner_refuses_or_fails_ends_check_with_an_error_that_names_its_key_ahead_of_any_refill()
  {
-    for answer in [Replied::Refused, Replied::Error] {
+    for answer in [Replied::Refused, Replied::Error, Replied::Mismatched] {
         let (cycle, arena) = (Cycle::new(), arena());
         let mut rig = rig(&arena);
         dropped_then_admitted(&cycle, &mut rig);
@@ -2100,7 +2211,7 @@ fn a_refused_refill_or_a_ledger_off_the_pattern_ends_check_with_no_result() {
 
 #[test]
 fn a_class_the_storage_refuses_ends_serve_with_the_reader_cut() {
-    let (scratch, arena) = (Scratch::new(), arena());
+    let (scratch, arena) = (state_scratch(), arena());
     let mut rig = rig(&arena);
     let storages = Storages::default();
     let (_, tenure) = open(
@@ -2485,7 +2596,7 @@ fn a_start_or_open_record_of_another_run_cycle_form_or_ordinal_is_refused() {
     let open: Value = serde_json::from_str("{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"fallback\":null,\"form\":1,\"format_version\":32772,\"generation\":3,\"open\":\"cold\",\"ordinal\":1,\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890}").unwrap();
     let write = |kind: &str, value: &Value| {
         let line = format!("{value}\n");
-        state::publish(dir, &record_name(kind, 1), line.as_bytes()).unwrap();
+        state::publish(&scratch.anchored(), &record_name(kind, 1), line.as_bytes()).unwrap();
     };
     write("start", &start);
     write("open", &open);
@@ -2586,7 +2697,7 @@ fn one_request(dir: &Path, request: Request) -> impl FnMut() -> bool {
 
 #[test]
 fn a_stop_with_a_fill_in_flight_drains_it_into_a_clean_stop() {
-    let (scratch, arena) = (Scratch::new(), arena());
+    let (scratch, arena) = (state_scratch(), arena());
     let mut rig = rig(&arena);
     let (dir, shape, key) = (scratch.path(), shape(), key_of(Fate::Once));
     let storages = Storages::default();
@@ -2613,7 +2724,7 @@ fn a_stop_with_a_fill_in_flight_drains_it_into_a_clean_stop() {
 
 #[test]
 fn a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unproven_stop() {
-    let (scratch, arena) = (Scratch::new(), arena());
+    let (scratch, arena) = (state_scratch(), arena());
     let mut rig = rig(&arena);
     let (dir, shape) = (scratch.path(), shape());
     let storages = Storages::default();
@@ -2689,7 +2800,7 @@ fn a_checkpoint_at_its_deadline_on_an_unreadable_clock_or_past_the_clock_s_range
         (None, Some(0), 60, undrained),
         (Some(0), Some(0), u64::MAX, undrained),
     ] {
-        let (scratch, arena) = (Scratch::new(), arena());
+        let (scratch, arena) = (state_scratch(), arena());
         let mut rig = rig(&arena);
         let (dir, shape) = (scratch.path(), shape());
         let storages = Storages::default();
@@ -2711,7 +2822,7 @@ fn a_checkpoint_at_its_deadline_on_an_unreadable_clock_or_past_the_clock_s_range
         assert_eq!(checkpointed, what.is_none(), "{seen:?} then {later:?}");
     }
     let admitted = |last: Option<u32>| {
-        let (scratch, arena) = (Scratch::new(), arena());
+        let (scratch, arena) = (state_scratch(), arena());
         let mut rig = rig(&arena);
         let (dir, shape) = (scratch.path(), shape());
         let storages = Storages::default();
@@ -2766,7 +2877,7 @@ fn the_checkpoint_s_deadline_is_22_5_s_behind_the_stop_s_reading_under_a_limit_o
             Some("the checkpoint's deadline passed"),
         ),
     ] {
-        let (scratch, arena) = (Scratch::new(), arena());
+        let (scratch, arena) = (state_scratch(), arena());
         let mut rig = rig(&arena);
         let (dir, shape) = (scratch.path(), shape());
         let storages = Storages::default();
@@ -2800,7 +2911,7 @@ fn the_checkpoint_s_deadline_is_22_5_s_behind_the_stop_s_reading_under_a_limit_o
 fn a_turn_that_settles_the_last_operation_past_the_drain_s_deadline_ends_as_a_drain_cut() {
     let quarter = 15_000_000;
     let served = |last: Option<(u32, u64)>| {
-        let (scratch, arena) = (Scratch::new(), arena());
+        let (scratch, arena) = (state_scratch(), arena());
         let mut rig = rig(&arena);
         let (dir, shape, key) = (scratch.path(), shape(), key_of(Fate::Once));
         let storages = Storages::default();
@@ -2865,7 +2976,7 @@ fn a_fill_in_flight_under_an_unreadable_clock_or_a_deadline_past_the_clock_s_ran
         (Some(u64::MAX - quarter + 1), Some(0), 60),
         (Some(0), Some(0), u64::MAX),
     ] {
-        let (scratch, arena) = (Scratch::new(), arena());
+        let (scratch, arena) = (state_scratch(), arena());
         let mut rig = rig(&arena);
         let (dir, shape) = (scratch.path(), shape());
         let storages = Storages::default();
@@ -2910,19 +3021,20 @@ fn a_fill_in_flight_under_an_unreadable_clock_or_a_deadline_past_the_clock_s_ran
 
 #[test]
 fn a_listener_error_cuts_serve_behind_its_stop() {
-    let (scratch, arena) = (Scratch::new(), arena());
+    let (scratch, arena) = (state_scratch(), arena());
     let mut rig = rig(&arena);
     let (dir, shape) = (scratch.path(), shape());
     let storages = Storages::default();
     let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
     let socket = dir.join(super::channel::SOCKET);
-    let mut asked = 0u32;
+    let asked = Rc::new(Cell::new(0u32));
+    let counted = Rc::clone(&asked);
     let requested = move || {
-        asked += 1;
-        if asked == 1 {
+        counted.set(counted.get() + 1);
+        if counted.get() == 1 {
             super::channel_tests::unlistened(&socket);
         }
-        asked > 64
+        counted.get() > 64
     };
     assert_eq!((rig.stops, rig.attached()), (0, true));
     let served = super::exercise::serve(
@@ -2938,6 +3050,10 @@ fn a_listener_error_cuts_serve_behind_its_stop() {
     assert!(
         cut.as_ref().is_some_and(|what| what.starts_with("socket ")),
         "{cut:?}"
+    );
+    assert!(
+        asked.get() > 0,
+        "serve bound its listener and asked: {cut:?}"
     );
     assert_eq!((rig.stops, rig.attached()), (1, false));
     assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
@@ -3046,12 +3162,13 @@ fn an_owner_keeping_hits_answers_a_read_of_other_bytes_with_the_bytes_it_read() 
     let mut tenure = tenure.unwrap();
     let mut ops = Local::new(&mut rig, &mut tenure, SEED + 1, &shape.classes).unwrap();
     let (outcome, _) = read(&mut ops, key, pattern.class(key));
-    assert_eq!((outcome, ops.verified.is_none()), (Outcome::Error, true));
+    let mismatched = (Outcome::Mismatched, true);
+    assert_eq!((outcome, ops.verified.is_none()), mismatched);
     ops.keep_hits = true;
     let (outcome, _) = read(&mut ops, key, pattern.class(key));
     assert_eq!(
         outcome,
-        Outcome::Error,
+        Outcome::Mismatched,
         "the owner's own judgment is unchanged"
     );
     let kept = ops.verified.take().unwrap();
@@ -3198,7 +3315,7 @@ fn a_read_past_the_requested_class_keeps_no_bytes() {
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
     ops.keep_hits = true;
     let (outcome, _) = read(&mut ops, key, 0);
-    assert_eq!(outcome, Outcome::Error);
+    assert_eq!(outcome, Outcome::Mismatched);
     let kept = ops.verified.take().unwrap();
     assert!(kept.bytes.is_empty(), "{} bytes kept", kept.bytes.len());
     assert!(!pattern.intact(key, kept.version, &kept.bytes));
@@ -3602,7 +3719,7 @@ fn a_record_of_another_split_and_the_same_total_keeps_no_bytes_and_is_no_intact_
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
     ops.keep_hits = true;
     let (outcome, _) = read(&mut ops, key, 0);
-    assert_eq!(outcome, Outcome::Error);
+    assert_eq!(outcome, Outcome::Mismatched);
     let kept = ops.verified.take().unwrap();
     assert_eq!(kept.version, pattern.issued(key));
     assert!(kept.bytes.is_empty(), "{} bytes kept", kept.bytes.len());
@@ -3661,7 +3778,7 @@ fn an_identity_serial_that_is_empty_or_holds_a_space_or_a_line_feed_is_refused()
     );
     for serial in ["", "vol 0", "vol0\n", "vol=0", "vol0\u{e9}"] {
         let line = super::record::identity(base, serial, "nvme1n1");
-        state::publish(dir, super::record::IDENTITY, line.as_bytes()).unwrap();
+        state::publish(&cycle.held(), super::record::IDENTITY, line.as_bytes()).unwrap();
         let refused = serial_held(dir, base);
         assert!(
             refused
@@ -3671,7 +3788,7 @@ fn an_identity_serial_that_is_empty_or_holds_a_space_or_a_line_feed_is_refused()
         );
     }
     let line = super::record::identity(base, "vol-0Ab", "nvme1n1");
-    state::publish(dir, super::record::IDENTITY, line.as_bytes()).unwrap();
+    state::publish(&cycle.held(), super::record::IDENTITY, line.as_bytes()).unwrap();
     assert_eq!(serial_held(dir, base).as_deref(), Ok("vol-0Ab"));
 }
 
@@ -4246,7 +4363,7 @@ fn an_owner_s_class_of_no_byte_is_refused_by_local_new() {
 
 #[test]
 fn a_read_that_ends_in_the_drain_keeps_no_bytes_for_its_discarded_reply() {
-    let (cycle, arena) = (Cycle::new(), arena());
+    let (cycle, arena) = (Cycle::under(state_scratch()), arena());
     let mut rig = rig(&arena);
     cycle.filled(&mut rig, End::Clean);
     let pattern = pattern();
@@ -4293,7 +4410,7 @@ fn drawn_names() -> Vec<String> {
     use super::binding::{OwnerLock, Record};
     let scratch = super::device_tests::BuildScratch::new();
     let dir = scratch.path();
-    Record::sample().write(dir);
+    Record::sample().write(&scratch.anchored());
     let mut lock = OwnerLock::acquire(dir).unwrap();
     let names = || -> std::collections::BTreeSet<String> {
         let entries = std::fs::read_dir(dir).unwrap();
@@ -4315,11 +4432,16 @@ fn an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists() {
     use std::collections::BTreeSet;
     const BOOT: &str = super::binding::BOOT;
     let _quiet = super::binding::spawn_quiet();
-    let (scratch, arena) = (Scratch::new(), arena());
+    let (scratch, arena) = (state_scratch(), arena());
     let mut rig = rig(&arena);
     let (dir, shape, base) = (scratch.path(), shape(), base(scratch.path()));
     let start = start_record(&base, 1, BOOT, (1, None, None), true);
-    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    state::publish(
+        &scratch.anchored(),
+        &record_name("start", 1),
+        start.as_bytes(),
+    )
+    .unwrap();
     let names = || -> BTreeSet<String> {
         let entries = std::fs::read_dir(dir).unwrap();
         let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
@@ -4402,4 +4524,16 @@ fn an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists() {
     let behind = wrote.len() - 1 + release + store.len() + 1;
     assert_eq!(behind, OWNER_REMAINDER, "behind the attach");
     assert_eq!(behind + 2, OWNER_RESERVE, "with the tenure record");
+}
+
+#[test]
+fn a_cycle_whose_root_names_another_directory_publishes_its_records_into_the_directory_it_holds() {
+    let cycle = Cycle::beside();
+    let root = cycle.dir().to_owned();
+    let held = super::device_tests::beside_a_substitute(&root, Path::new(""), || {
+        cycle.publish("open", 1, "{}\n");
+    });
+    for name in [record_name("open", 1), record_name("tenure", 1)] {
+        assert!(held.contains(&name.clone().into()), "{name}: {held:?}");
+    }
 }

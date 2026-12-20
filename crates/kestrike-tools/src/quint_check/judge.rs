@@ -3,6 +3,7 @@
 //! dispatch, the case, the log, the status and the session model of one load.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -11,6 +12,7 @@ use super::case::property_repr;
 use super::session_argv::{SAMPLES, STEPS};
 use super::{Case, Command, Dispatch, Expected, Refusal, forms};
 use crate::json::{Integer, Object, Value};
+use crate::text::newlines;
 use crate::tla_check::outcomes;
 use crate::{classes, python};
 
@@ -20,6 +22,10 @@ mod tests;
 
 /// The traces the Connect replay runs: 50 of the replay model's `step` and 10 of its reopen recipe.
 pub const REPLAY_TRACES: u64 = 60;
+
+/// `LISTED` caps the action and witness counts separately in each [`SessionModel`].
+/// A [`SessionModel`] holds an owned copy of each listed name, and the cap limits the count of those copies.
+const LISTED: usize = 1 << 12;
 
 /// The Quint judge reads `Mismatch` and `Incomplete` as an outcome mismatch.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -43,14 +49,17 @@ pub struct SessionModel {
 }
 
 impl SessionModel {
+    #[cfg(target_os = "linux")]
     pub(crate) fn actions(&self) -> &[String] {
         &self.actions
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn witnesses(&self) -> &[String] {
         &self.witnesses
     }
 
+    #[cfg(any(target_os = "linux", test))]
     pub(super) fn no_session() -> Self {
         Self {
             actions: Vec::new(),
@@ -59,16 +68,44 @@ impl SessionModel {
     }
 
     /// `new` takes the actions and witness names from `text`, the session model's text with normalized
-    /// line endings, from the same load that lists the cases.
+    /// line endings, from the same load that lists the cases. `path` names that model in a refusal of a list.
     ///
     /// # Errors
     ///
-    /// `new` returns the refusal of [`model_actions`] where `text` holds no `step` block.
-    pub fn new(text: &str) -> Result<Self, Refusal> {
-        let witnesses = forms::witnesses(text).map(str::to_owned).collect();
-        let actions = model_actions(text)?;
+    /// A refusal from [`model_actions`] takes precedence over a witness-list refusal from `copied`.
+    pub fn new(text: &str, path: &Path) -> Result<Self, Refusal> {
+        let actions = model_actions(text, path)?;
+        let witnesses = copied(path, "witnesses", forms::witnesses(text))?;
         Ok(Self { actions, witnesses })
     }
+}
+
+/// `copied` returns an owned copy of each name of `names`, in order, duplicates included.
+///
+/// # Errors
+///
+/// `copied` returns `<path>: the model lists more than <LISTED> <what>` when `names` yields more than [`LISTED`] names.
+/// `copied` returns `<path>: out of memory for the model's <what>` if reserving capacity for a name or the result vector fails.
+fn copied<'t>(
+    path: &Path,
+    what: &str,
+    names: impl Iterator<Item = &'t str>,
+) -> Result<Vec<String>, Refusal> {
+    let refused = |reason: String| Refusal(format!("{}: {reason}", path.display()));
+    let mut held = Vec::new();
+    for name in names {
+        if held.len() == LISTED {
+            let reason = format!("the model lists more than {LISTED} {what}");
+            return Err(refused(reason));
+        }
+        let mut copy = String::new();
+        let reserved = copy.try_reserve_exact(name.len());
+        let reserved = reserved.and_then(|()| held.try_reserve(1));
+        reserved.map_err(|_| refused(format!("out of memory for the model's {what}")))?;
+        copy.push_str(name);
+        held.push(copy);
+    }
+    Ok(held)
 }
 
 /// `pattern` with `\w`, `\d` and `\s` read as the classes of a `str` pattern of Python 3.9.
@@ -98,9 +135,11 @@ patterns! {
     CONNECT = r"(?m)^q1 connect replay: traces=(\d+) actions=(\d+) longest=(\d+) per_action=([\w:,]+) agreement=all$";
     LENGTHS = r"Trace length statistics: max=(\d+), min=(\d+), average=([\d.]+)";
     WITNESSED = r"(?m)^(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored";
-    STATES = r"(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue";
-    DEPTH = r"The depth of the complete state graph search is (\d+)";
+    STATES = r"(?m)^(\d+) states generated, (\d+) distinct states found, (\d+) states left on queue\.?$";
+    SUMMARY = r"(?m)^[ \t]*[^\s]* states generated";
+    DEPTH = r"\A\nThe depth of the complete state graph search is (\d+)\.?(?:\n|\z)";
     LABEL = r"(?m)^State ([^\s:]+): ";
+    HEADING = r"(?m)^[ \t]*State[ \t]+(?:[^\s:]+[ \t]*:.?|:(?:[ \t]|$)|\d+(?:[^\n:]|$))";
 }
 
 macro_rules! refuse {
@@ -109,22 +148,31 @@ macro_rules! refuse {
     };
 }
 
+/// `step_block` returns the lines between a line `  action step = any {` and the next line `  }`.
+///
+/// # Errors
+///
+/// `step_block` returns a `Refusal` when `text` holds no such block.
+pub(super) fn step_block(text: &str) -> Result<&str, Refusal> {
+    let refusal = || Refusal("the model has no `step` action".into());
+    let block = STEP.captures(text).ok_or_else(refusal)?;
+    Ok(block.get(1).map_or("", |lines| lines.as_str()))
+}
+
 /// `model_actions` returns `init` followed by the words of the `step` block in order, duplicates
 /// included. It removes the block's `nondet` lines, then each innermost parenthesized group in one pass,
 /// and skips the word `any`.
 ///
 /// # Errors
 ///
-/// `model_actions` returns a `Refusal` when no block runs from a line `  action step = any {` to a line
-/// `  }`.
-pub fn model_actions(text: &str) -> Result<Vec<String>, Refusal> {
-    let refusal = || Refusal("the model has no `step` action".into());
-    let block = STEP.captures(text).ok_or_else(refusal)?;
-    let lines = NONDET.replace_all(&block[1], "");
+/// `model_actions` returns a `Refusal` when `text` lacks the block described by [`step_block`].
+/// `model_actions` returns the refusal of `copied`, which names `path`, for the list of actions.
+pub fn model_actions(text: &str, path: &Path) -> Result<Vec<String>, Refusal> {
+    let lines = NONDET.replace_all(step_block(text)?, "");
     let choices = CALL.replace_all(&lines, "");
     let words = NAME.find_iter(&choices).map(|m| m.as_str());
-    let words = words.filter(|&name| name != "any").map(str::to_owned);
-    Ok(std::iter::once("init".to_owned()).chain(words).collect())
+    let words = words.filter(|&name| name != "any");
+    copied(path, "actions", std::iter::once("init").chain(words))
 }
 
 fn number(digits: &str) -> Result<Integer, Refused> {
@@ -158,6 +206,50 @@ fn blocks(log: &str) -> Result<BTreeMap<Integer, &str>, Refused> {
         states.insert(number(&header[1])?, &log[header.get_match().end()..end]);
     }
     Ok(states)
+}
+
+/// `summary` returns the counts of the search's state-count summary. The summary is the last line of `log`
+/// that opens as one: spaces or tabs or none, characters other than white space or none, and
+/// ` states generated`. Its counts read where the whole line is `<count> states generated, <count>
+/// distinct states found, <count> states left on queue`, with or without a final period. A line that
+/// holds those words behind other words, as `note: 9 states generated` does, opens as no summary: it
+/// names no counts, and the line behind it names no depth. `summary` returns `Ok(None)` where no line
+/// opens as a summary.
+///
+/// # Errors
+///
+/// `summary` returns the last line that opens as a summary where that line is not of the whole form: a
+/// count that is no number, an indented line, a line cut short or one with more behind its last word. No
+/// earlier summary stands in for it: the counts and the depth behind an earlier summary are not those
+/// the log ends on, so reading them would credit a search whose own end does not read.
+fn summary(log: &str) -> Result<Option<regex::Captures<'_>>, &str> {
+    let Some(opening) = SUMMARY.find_iter(log).last() else {
+        return Ok(None);
+    };
+    let at = opening.start();
+    let whole = STATES.captures_at(log, at);
+    let whole = whole.filter(|whole| whole.get_match().start() == at);
+    whole
+        .map(Some)
+        .ok_or_else(|| log[at..].split('\n').next().unwrap_or_default())
+}
+
+/// `stray_header` returns the first line of `log` that opens as a state header does in another form than
+/// `State <label>: ` at the line's start. A line opens as one where, behind spaces or tabs or none,
+/// `State` and spaces or tabs stand ahead of one of three: a label and a colon, with spaces or tabs
+/// between them or none; a colon with no label, where a space, a tab or the line's end follows it; or a
+/// number with no colon behind it. So the strays are an indented header, a header with no label, a
+/// header that lost its colon, a header whose colon no space follows, and a header whose label stands
+/// behind a tab or a second space or ahead of either. A line that opens with `State = ` or `State :>`
+/// opens as no header. `stray_header` returns the line through the character behind the colon, or behind
+/// the number where no colon follows the number. Neither [`blocks`] nor the labels of [`violated`] count
+/// such a line, so a trace that holds one would be read as shorter than it is.
+fn stray_header(log: &str) -> Option<&str> {
+    let label = |at: usize| LABEL.find_at(log, at);
+    let canonical = |at: usize| label(at).is_some_and(|label| label.start() == at);
+    let mut headings = HEADING.find_iter(log);
+    let stray = headings.find(|heading| !canonical(heading.start()));
+    stray.map(|heading| heading.as_str())
 }
 
 /// `events` collects the event of each consecutive state number from `from` while `within` holds. The
@@ -225,17 +317,27 @@ fn lasso(log: &str) -> Result<Value, Refused> {
 
 /// `judge` returns the facts of `case`'s run, which `log` and `status` record, as [`Value`] members in
 /// their order: the counts of a replay, the traces, lengths and witnesses of a simulation, and for a TLC
-/// case its state counts, its depth (null where the log names none), a violation's trace length and the
-/// broken variant's loop. A passing typecheck returns an empty object. Only the TLC arm reads the
-/// case's `expected`; a typecheck, a replay or a simulation passes on status 0 and its log checks.
-/// `session` comes from the load that lists `case`.
+/// case its state counts, its depth, a violation's trace length and the broken variant's loop. The
+/// counts are those of the log's last line that opens as a state-count summary, read as a whole line: a
+/// line that quotes a summary behind other words is none. The depth is the one the line directly behind
+/// that summary states as a whole line, null where that line states none: a depth sentence behind an
+/// earlier summary, inside another line or with more than a number names no depth of the search. A
+/// passing typecheck returns an empty object. Only the TLC arm reads the case's `expected`; a typecheck,
+/// a replay or a simulation passes on status 0 and its log checks. `session` comes from the load that
+/// lists `case`. `log` ends its lines with a line feed, with a carriage return and a line feed or with a
+/// carriage return alone, in any mix: `judge` reads the three forms alike, each as [`newlines`] gives
+/// it, so every check of a line reads line feeds alone.
 ///
 /// # Errors
 ///
 /// `judge` first returns [`Refused::Mismatch`] for a status that is no integer, then
 /// [`Refused::Incomplete`] for an integer outside `0..=255` or equal to 124, 130, 137 or 143, then
-/// [`Refused::Value`] for a family the dispatch refuses, all before reading `log`. The command's checks
-/// follow; only the lasso's walk over the trace's states returns [`Refused::Key`].
+/// [`Refused::Value`] for a family the dispatch refuses, all ahead of its checks of `log`. The command's
+/// checks follow. Among them, a TLC log is refused as a mismatch where its last line that opens as a
+/// state-count summary is no whole summary, with no earlier summary read in its place, and a violation's
+/// log is refused as a mismatch where a line opens as a state header in another form than
+/// `State <label>: `, ahead of the count of the trace's states. Only the lasso's walk over the trace's
+/// states returns [`Refused::Key`].
 pub fn judge(
     dispatch: &Dispatch,
     case: &Case,
@@ -243,6 +345,8 @@ pub fn judge(
     status: &Value,
     session: &SessionModel,
 ) -> Result<Object, Refused> {
+    let normalized = log.contains('\r').then(|| newlines(log.to_owned()));
+    let log = normalized.as_deref().unwrap_or(log);
     let constants = dispatch.constants(case).unwrap_or_default();
     let bound = constants.entries().iter().find(|(name, _)| name == "BOUND");
     let bound = bound.map(|(_, text)| text.as_str());
@@ -445,15 +549,20 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
             refuse! { Mismatch, name, "expected '{want}' (exit {code})" }
         }
     }
-    let depth = DEPTH.captures_iter(log).last();
-    let Some(states) = STATES.captures_iter(log).last() else {
-        refuse! { Mismatch, name, "TLC reports no explored state" }
+    let states = match summary(log) {
+        Ok(Some(states)) => states,
+        Ok(None) => refuse! { Mismatch, name, "TLC reports no explored state" },
+        Err(line) => {
+            let line = python::repr(&Value::String(line.into()));
+            refuse! { Mismatch, name, "the log's last state-count summary is {line}, not one of the form '<count> states generated, <count> distinct states found, <count> states left on queue'" }
+        }
     };
     if number(&states[2])? == Integer::from(0u64) {
         refuse! { Mismatch, name, "TLC reports no explored state" }
     }
     let read = |at| number(&states[at]);
     let counts = [read(1)?, read(2)?, read(3)?];
+    let depth = DEPTH.captures(&log[states.get_match().end()..]);
     let depth = depth.map(|found| number(&found[1])).transpose()?;
     let shown = depth.as_ref().map(Integer::to_string);
     let shown = shown.unwrap_or_else(|| "None".into());
@@ -470,6 +579,10 @@ fn checked(case: &Case, log: &str, code: &Integer, bound: Option<&str>) -> Facts
     let depth = depth.map_or(Value::Null, Value::Integer);
     let mut facts = members([("states", counts), ("depth", depth)]);
     if !ok {
+        if let Some(header) = stray_header(log) {
+            let header = python::repr(&Value::String(header.into()));
+            refuse! { Mismatch, name, "the violation's trace holds the state header {header}, not one of the form 'State <label>: '" }
+        }
         let trace = blocks(log)?.len();
         facts.insert("trace", Value::Integer(Integer::from(trace)));
         violated(case, log, trace, bound)?;

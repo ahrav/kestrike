@@ -49,8 +49,7 @@ impl Pattern {
 
 /// # Errors
 ///
-/// Sizing fails if a class exceeds `EXTENT_PAYLOAD`, a capacity calculation overflows, the prefix leaves too little
-/// payload, or the coverage page exceeds `ITEM_LIMIT`.
+/// `sized` returns the first sizing error. Class sizing requires at least one class; each `metadata + body` sum must fit in `usize` and be at most `EXTENT_PAYLOAD`. The sum `pattern.fills + pattern.invalidations` must fit in `u64` and be at most `retired_slots(shape)`. The pool requires `max(shape.keys * EXTENTS, object_slots(shape)) <= CAPTURE_SLOTS`. Other errors include overflow in slot, entry-cap, or layout calculations, a `shape.bytes` off the unit, insufficient payload after the prefix, and a coverage page larger than `ITEM_LIMIT`.
 pub(crate) fn sized(
     shape: &Shape,
     pattern: Pattern,
@@ -173,7 +172,7 @@ pub(crate) fn storage(
         ));
     }
     let slots = usize::try_from(layout.entries).map_err(|_| "keys: past usize")?;
-    let mut volume = crate::storage::test_volume_with(payload, layout.units, slots);
+    let mut volume = shape.fixture(payload, layout.units, slots);
     let record_units = record_units(shape)?;
     volume.alloc_search_words =
         crate::storage::work_bound((payload / IO_UNIT) as u64, slots, record_units.min(64));
@@ -185,9 +184,6 @@ pub(crate) fn storage(
     volume.block_roots = 0;
     let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
     (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
-    if let Some(cpus) = shape.cpus {
-        volume.recovery.cpus = cpus.recovery();
-    }
     let recovery = &mut volume.recovery;
     let window = (values.buffer_bytes as usize).min(crate::storage::checkpoint::READ_LEN as usize);
     let output = window.saturating_mul(recovery.output_bytes / recovery.input_bytes);

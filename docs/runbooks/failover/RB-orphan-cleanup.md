@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 26 |
+| Revision | 31 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -51,7 +51,10 @@
   none of the zone's `replacements_inflight_max` units and takes no host's attachment headroom (LAYOUT-LISTED,
   same file), so the loop replaces the zone's other shards beside it. A volume created under
   an earlier spec passes the check while its own capacity and tag hold its layout, whatever the adapter's
-  present spec admits. A complete listing with no volume under the token moves the
+  present spec admits. A direct `Reconciler::create_replacement` judges the volume it records the same way, on
+  the capacity and tag of one `DescribeVolumes` of that volume (`read_volume` in
+  `crates/kestrike-aws/src/ec2/actions.rs`), and refuses `Unlisted` where that read fails, with the volume
+  recorded in the receipt either way. A complete listing with no volume under the token moves the
   receipt to its next attempt at `Open`; the loop does so only on a second empty listing of the attempt,
   `create_settle_us` or more after the first, while a direct `Reconciler::create_replacement` acts on the one
   listing its provider returns. Two or more volumes under the token, one volume that differs in a compared
@@ -242,9 +245,37 @@
     stop.
   - A retired volume that a pending receipt still records as created: stop. It is a replacement spare the loop
     rejected (`reject` in `failover/zone_loop/replace.rs` retires the record, keeps the receipt and leaves the shard
-    waiting for the operator), or a lost replacement the loop retired before it moved the receipt (`abandon` there
-    retires the volume, then moves the receipt by a second write). It becomes a candidate only once the receipt has
-    moved past it, by `Reconciler::abandon` for that receipt, for which no production command exists:
+    waiting for the operator), or a lost replacement that an abandon retired before it moved the receipt (`abandon`
+    there retires the volume, then moves the receipt by a second write). A running loop keeps an entry in memory
+    for an abandon it started, from the abandon's write spend (ABANDON-OWED, same file). The entry holds the
+    retirement's witness once a retirement step of this loop has returned it, and the loop then sends the
+    receipt's write alone on each later step of the shard, whatever the volume then reads, until the write lands.
+    An entry with no witness stays behind a retired-state write that returned unknown, and behind a settling
+    shard write that failed over a record that read retired, a refused write included. That record can hold
+    another reconciler's rejection, so the loop that keeps such an entry may have sent no retired-state write.
+    On a survey that reads the volume's record retired and paired with the shard (the shard record names the
+    volume spare, or the volume's record names the shard), a loop that keeps an entry with no witness settles the
+    shard record, takes the witness and moves the receipt, whichever writer retired the volume and whatever the
+    volume then reads. An entry ends when the receipt's write lands, with a retirement call of the loop that
+    failed over a record short of retired, ahead of its retired-state write or on an error of that write that
+    shows it did not commit, and at the loop's actuation of a survey it admits (`ZoneLoop::actuate`) whose
+    records show another receipt, or the volume's record short of retired or unpaired under an entry with no
+    witness, or whose directory omits the shard. A survey the loop
+    discards ends no entry. One retirement leaves the running loop no entry: a retired-state write that returned
+    unknown and committed behind the read of a survey that the loop then actuated. That survey read the record
+    short of
+    retired and its actuation ended the loop's entry, so the loop sends no receipt write for it. Where the write
+    commits behind a survey the loop discarded, the entry is judged by the surveys the loop actuates, as above:
+    it stands on one that reads the record retired and paired under the same receipt, where the shard's
+    `Replace` step, behind the receipt's hold and a due latch, resumes the abandon, and it ends at one whose
+    read the write commits behind as well. A loop with no entry, that one or a restarted loop, reads the
+    receipt as a rejection's, and the shard waits for the operator. Such a loop moves the receipt only by the
+    abandon of a volume that reads lost again on a complete view over the loss run, and only where the retired
+    record is paired with the shard: over an unpaired record that abandon raises `Step(ForeignVolume)` with no
+    store write. The records show neither the retirement's writer
+    nor an entry in a loop's memory, so this step reads these cases the same way. The volume becomes a candidate
+    only once the receipt has
+    moved past it, by the loop or by `Reconciler::abandon` for that receipt, for which no production command exists:
     `TBD - BLOCKS EXECUTION`. Until then escalate to `{escalation_owner}`; the volume stays attached or billed
     meanwhile.
   - A retired volume that a superseded receipt records: no stop; record the receipt and its version in the evidence.

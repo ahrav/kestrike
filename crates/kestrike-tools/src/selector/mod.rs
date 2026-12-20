@@ -4,16 +4,21 @@
 //! the policy gaps of its `flaky-quarantine` rows on a given [`Day`], and the judgment of an `--ignored`
 //! listing's tests against the rows, or an error: a refusal with its code and reason, or a fault with
 //! its sentence. [`Pattern`] compiles a test inventory row's pattern and searches one output line with
-//! it.
+//! it. [`form_problem`] gives the first reason the obligation catalog's text stands outside its form:
+//! its records in the order of their ids, in the one layout of the crate's in-order writer.
 //!
 //! [`read`] reads one file, [`load_registry`] reads the registry's file through [`read`], and
-//! [`load_inventory`] reads the inventory's, the registry's and the catalog's files through [`read`].
+//! [`load_inventory`] and [`read_committed`] read the inventory's, the registry's and the catalog's
+//! files through [`read`].
 //! [`run`] and [`serve`] read the checkout under the supplied root, standard input for `summaries`
 //! without `--output`, the clock for a default `--today`, and, for `check`, the output of
-//! `git ls-files`; [`read_stream`] reads one stream; [`custom_harnesses`], [`libtest_lane`] and
+//! `git ls-files`; [`judged_through`] reads the committed inventory, registry and catalog under the
+//! supplied root and the clock for a default `--today`, and takes its three inputs' texts from its
+//! caller; [`read_stream`] reads one stream; [`custom_harnesses`], [`libtest_lane`] and
 //! [`judge_rows`] read a crate's manifest under the supplied root. Each other function computes its
 //! result from its arguments alone.
 
+mod catalog_form;
 mod check;
 mod command;
 mod day;
@@ -32,13 +37,17 @@ mod samples;
 mod sections;
 mod summaries;
 
+pub use catalog_form::form_problem;
 pub use command::{CATALOG, INVENTORY, REGISTRY, run, serve};
 pub use day::Day;
+pub use documents::judged_through;
 pub use fleet_scenarios::judge_fleet_scenarios;
-pub use input::{READ_BYTES, read, read_stream};
+#[cfg(target_os = "linux")]
+pub(crate) use input::read_within;
+pub use input::{Inputs, READ_BYTES, read, read_bytes, read_stream};
 pub use inventory::{
-    FLEET_JUDGE_IDS, FUZZ_TARGETS, ISA_ARCHES, TEST_KINDS, check_inventory, cited_tests, declare,
-    load_inventory,
+    Committed, FLEET_JUDGE_IDS, FUZZ_TARGETS, ISA_ARCHES, Lanes, TEST_KINDS, check_inventory,
+    cited_tests, declare, load_inventory, qualified_lanes, read_committed,
 };
 pub use judges::{
     MIRI_SELECTIONS, SCOPED, check_scoped_filter, judge_asan, judge_loom, judge_miri,

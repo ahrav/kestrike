@@ -22,7 +22,7 @@ use super::super::super::MIN_FIS_TIMEOUT_US;
 use super::super::super::cell::commands::Var;
 use crate::storage::{
     AttachFacts, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk,
-    DmaRange, Fenced, QuiesceStatus, ReportError, ReservationCommand, ReservationLimits,
+    DmaRange, Fenced, LossWord, QuiesceStatus, ReportError, ReservationCommand, ReservationLimits,
     SingleReach, SubmitRefusal, contain,
 };
 
@@ -35,8 +35,8 @@ pub(crate) const TIMEOUT: &str = "KESTRIKE_FIS_TIMEOUT_US";
 pub(crate) const CEILING_US: u64 = 30_000_000;
 
 /// `timeout` reads [`TIMEOUT`] for a `start` and its owner. An unset or empty variable gives no timeout: a
-/// gated owner that was not given `late` then runs the cell's own rig, and one that was given `late` is refused
-/// by its launch.
+/// gated owner that was not given `late` then starts its driver through the device rig's own adapter, and one
+/// that was given `late` is refused by its launch.
 ///
 /// # Errors
 ///
@@ -315,6 +315,12 @@ unsafe impl<D: Disk> Disk for Timed<D> {
         self.sampled();
     }
 
+    /// The driver's own statement of its latest pick: the wrapper hands that pick the room of the caller's sink
+    /// and the caller every completion of it, so the statement holds for the caller's pick as it stands.
+    fn drained(&self) -> bool {
+        self.disk.drained()
+    }
+
     fn admit_medium(&mut self, gate: &Fenced) {
         self.disk.admit_medium(gate);
     }
@@ -329,6 +335,10 @@ unsafe impl<D: Disk> Disk for Timed<D> {
 
     fn lost(&self) -> bool {
         self.disk.lost()
+    }
+
+    fn loss_word(&self) -> Option<LossWord> {
+        self.disk.loss_word()
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {

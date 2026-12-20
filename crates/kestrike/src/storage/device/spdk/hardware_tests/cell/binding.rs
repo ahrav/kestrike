@@ -1,6 +1,6 @@
 //! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.
 //!
-//! A release runs the product's release on a copy of the admitted record in a handoff directory of the state directory. One tenure of the state directory's owner lock spans the admission, the product's release and the removal of the cell's record, so the record the product restores and unlinks is the one that tenure admitted. `Restoring` carries that release's writes. It limits them to the admitted record's address and to that record's `driver_override` values, and writes the `driver_override` of a controller found on the kernel driver only when the admitted serial resolves to the recorded address and namespace.
+//! A release runs the product's release on a copy of the admitted record in a handoff directory of the state directory. One tenure of the state directory's owner lock spans the admission, the product's release and the removal of the cell's record, so the record the product restores and unlinks is the one that tenure admitted. `Restoring` carries that release's writes. It limits them to the admitted record's address and to that record's `driver_override` values, and writes the saved `driver_override` of a controller on the kernel driver only when the admitted serial resolves to the recorded address and namespace: at one read for a controller it found there; for a controller it bound itself, at a first read whatever time its caller gives, and at a later read inside that time.
 //!
 //! - HANDOFF-DIRECTORY: `handed` opens the created `HANDOFF` directory once. The copy write, product release, and cleanup resolve file names relative to that descriptor.
 
@@ -17,21 +17,23 @@ use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
-use super::measure::marked;
+use super::measure::{Ahead, Left, MODEL, NO_END, NODE_POLL, PAIR, Unlocated, marked};
 use super::owner::{Refused, mount_root};
 use super::record::Binding;
 use super::tools::sha256_of;
 use crate::bind::{
-    self, BindError, BindRequest, Controller, DeviceKind, DeviceRequest, IdentityError, Kernel,
-    Mappings, MappingsError, NvmeBinding, Started, SysfsKernel, VfioPosture, WcManifest, serial_of,
+    self, BindError, BindRequest, Controller, DeviceKind, DeviceRequest, IdentityError, Mappings,
+    MappingsError, NvmeBinding, VfioPosture, WcManifest, serial_of,
 };
+pub(crate) use crate::bind::{Kernel, Started, SysfsKernel};
 use crate::failover::evidence::Pair;
 use crate::native::ArenaRegistration;
-use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::{Area, AreaRefusal};
+use crate::storage::test_platform::TestPlatform;
 use crate::storage::{AttachFacts, Crc32c, PersistenceProfile, ReservationLimits, Storage};
 
 mod kinds;
+pub(crate) use kinds::kinds_subcommand;
 
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
@@ -150,16 +152,44 @@ impl Host {
     }
 
     pub(crate) fn resolved(&self, serial: &str) -> Result<Resolved, String> {
-        (self.0.resolve(&DeviceRequest::ebs(serial)))
+        (self.0.resolve(&DeviceRequest::stated(None, serial, None)))
             .map(Resolved)
             .map_err(|error| format!("{error:?}"))
     }
 
+    pub(crate) fn untyped_identity(&self) -> Option<(&'static str, (u16, u16))> {
+        None
+    }
+
+    pub(crate) fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
+        self.0
+            .resolve(&DeviceRequest::stated(None, serial, None))
+            .map(Resolved)
+            .map_err(unlocated)
+    }
+
     fn shown(&self, serial: &str) -> Result<Option<Resolved>, IdentityError> {
-        match self.0.resolve(&DeviceRequest::ebs(serial)) {
+        match self.0.resolve(&DeviceRequest::stated(None, serial, None)) {
             Err(IdentityError::NotFound) => Ok(None),
             found => found.map(|controller| Some(Resolved(controller))),
         }
+    }
+}
+
+fn unlocated(error: IdentityError) -> Unlocated {
+    let unread = match &error {
+        IdentityError::Attribute(name) => Some(*name),
+        IdentityError::KindModel { read: None, .. } => Some(MODEL),
+        IdentityError::KindPci { read: None, .. } => Some(PAIR),
+        _ => None,
+    };
+    Unlocated {
+        answer: format!("{error:?}"),
+        absent: matches!(
+            error,
+            IdentityError::NotFound | IdentityError::Namespaces(0)
+        ),
+        unread: unread.map(str::to_owned),
     }
 }
 
@@ -193,6 +223,22 @@ pub(crate) fn area(
     Area::new(profile, units, facts.block_write)
 }
 
+/// The authority a cold open attaches under, which carries `layout` to the attach in a tree whose attach binds a layout.
+pub(crate) fn cold_authority(
+    authority: crate::storage::ServingAuthority,
+    layout: crate::failover::records::Layout,
+) -> crate::storage::ServingAuthority {
+    authority.laid_out(layout)
+}
+
+/// One try at the capture mutex for a membership change, with a poisoned mutex settled.
+pub(crate) fn membership(
+    storage: &Storage<TestPlatform>,
+) -> Result<MutexGuard<'_, crate::storage::recovery::Capture>, crate::storage::GateError> {
+    storage.pool().capture_membership_guard()
+}
+
+#[cfg(test)]
 mod verdict_tests {
     use super::super::ops::{Op, Outcome};
     use super::super::owner::{CellRig, Opened, Storages, stop};
@@ -206,8 +252,8 @@ mod verdict_tests {
     use crate::storage::Disk;
     use crate::storage::PersistenceProfile;
     use crate::storage::device::BlockWrite;
-    use crate::storage::owner_fixture::TestPlatform;
     use crate::storage::recovery::AreaRefusal;
+    use crate::storage::test_platform::TestPlatform;
     use crate::storage::volume_fixture::OneBlock;
 
     #[test]
@@ -276,36 +322,32 @@ mod verdict_tests {
     }
 }
 
-/// `Capped` preserves the inner driver's single-reach statement.
+/// `Capped`'s `Disk` impl in `cell/cap.rs` invokes `forward_single_reach!`.
 macro_rules! forward_single_reach {
     () => {
         fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
             self.disk.single_reach()
         }
+
+        fn drained(&self) -> bool {
+            self.disk.drained()
+        }
+
+        fn lost(&self) -> bool {
+            self.disk.lost()
+        }
+
+        fn loss_word(&self) -> Option<crate::storage::LossWord> {
+            self.disk.loss_word()
+        }
     };
 }
 pub(crate) use forward_single_reach;
 
-mod reach_tests {
-    use super::super::cap::Capped;
-    use crate::storage::volume_fixture::{attached, config_for};
-    use crate::storage::{Disk, IO_UNIT, gate_fixture};
+#[cfg(test)]
+mod forward_tests;
 
-    #[test]
-    fn the_capped_driver_returns_the_single_reach_statement_of_the_inner_driver() {
-        let (disk, control) = attached(config_for(7));
-        let cap = disk.geometry().capacity - IO_UNIT as u64;
-        let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
-        assert!(capped.single_reach().is_none());
-        control.state_single_reach(
-            gate_fixture::own(),
-            crate::failover::records::Reach::Instance,
-        );
-        let reach = capped.single_reach().map(|reach| reach.own());
-        assert_eq!(reach, Some(gate_fixture::own()));
-    }
-}
-
+#[cfg(test)]
 macro_rules! refusal_cases {
     ($($case:item)*) => {
         $(
@@ -314,6 +356,7 @@ macro_rules! refusal_cases {
         )*
     };
 }
+#[cfg(test)]
 pub(crate) use refusal_cases;
 
 /// `volume_alone` returns the volume entry of a record that holds one, holds no ENI entry, and was bound from the kernel driver `nvme`.
@@ -391,10 +434,12 @@ pub(crate) fn admitted_volume(
     admitted_record(lock, pair, serial, whole).map(|(_, nvme)| nvme)
 }
 
-/// `Handing` names the two points at which `handed` runs its test hook.
+/// `Handing` identifies the release's test-hook checkpoints.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Handing {
+    /// `release_under` reaches `Checked` after its check of the owner lock's path and before its read of the stop mark.
+    Checked,
     /// `handed` reaches `Created` after creating `HANDOFF` and before opening it.
     Created,
     /// `handed` reaches `Held` before writing the mappings file.
@@ -406,7 +451,6 @@ type HandingHook = Box<dyn FnMut(Handing)>;
 
 #[cfg(test)]
 thread_local! {
-    /// `handed` calls the `HANDING` hook at each point of `Handing`.
     pub(crate) static HANDING: std::cell::RefCell<Option<HandingHook>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -721,8 +765,8 @@ fn mappings_serial(
     }
 }
 
-/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
-/// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.
+/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state`, and `Err` for a record whose stored boot ID fails `boot_id` or whose stored instance ID fails `instance_id`.
+/// It returns `Ok(Some(serial))` for a format 4 record that `standing` admits or a valid format 3 record, and `Err` for every other record.
 pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, |mappings| {
         if !boot_id(&mappings.boot) {
@@ -735,7 +779,7 @@ pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
     })
 }
 
-/// `exercised` returns the serial of a format 4 record that `volume_alone` admits under a stored boot ID `boot_id` accepts. A record of kind `ebs` or `hdd` holds the serial of its volume ID. A record of kind `nvme` holds a serial of the form `bind::is_serial` accepts, the one an entry of that kind takes its stated serial in, under any cache name.
+/// `exercised` returns `Err` if the stored boot ID fails `boot_id` or the stored instance ID fails `instance_id`. When both IDs pass, `exercised` returns the serial of a format 4 record that `volume_alone` admits. An `ebs` or `hdd` record holds the serial of its volume ID. For any cache name, an `nvme` record holds its stated serial in the form `bind::is_serial` accepts.
 fn exercised(mappings: &Mappings) -> Result<String, String> {
     if !boot_id(&mappings.boot) {
         return Err("the mappings record: a stored boot ID that is empty or malformed".to_owned());
@@ -765,11 +809,53 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, exercised)
 }
 
-pub(crate) fn standing_whole(state: &Path) -> Result<(), String> {
-    match Mappings::read_regular(&bind::mappings_path(state)) {
-        Ok(mappings) => standing(&mappings, Ok(())).map(drop),
-        Err(_) => Ok(()),
+fn parsed(text: &str) -> Result<Mappings, MappingsError> {
+    Mappings::parsed(text)
+}
+
+const EBS_PCI: &str = "1d0f:8061";
+const NO_VOLUME_ID: &str = "no-volume-id";
+
+fn format_4_of(text: &str) -> Option<String> {
+    let format = text.lines().find(|line| *line == "format=3")?;
+    let version = format.as_ptr().addr() - text.as_ptr().addr() + "format=".len();
+    let mut restated = String::new();
+    if text.lines().any(|line| line.starts_with("nvme.")) {
+        let volume = (text.lines()).find_map(|line| line.strip_prefix("nvme.volume="));
+        let serial = volume.and_then(serial_of);
+        let serial = serial.as_deref().unwrap_or(NO_VOLUME_ID);
+        restated = format!("nvme.kind=ebs\nnvme.serial={serial}\nnvme.pci={EBS_PCI}\n");
     }
+    // The conversion preserves the original line endings, including a bare final CR and trailing blank lines.
+    restated.push_str(&text[..version]);
+    restated.push('4');
+    restated.push_str(&text[version + 1..]);
+    Some(restated)
+}
+
+fn restated(text: &str) -> Result<Option<Mappings>, String> {
+    Ok(format_4_of(text).and_then(|text| parsed(&text).ok()))
+}
+
+fn read_whole(path: &Path) -> Result<Option<Mappings>, String> {
+    let Ok(bytes) = Mappings::read_bytes(path, FORMAT_3_BYTES, |_| true) else {
+        return Ok(None);
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Ok(None);
+    };
+    match parsed(&text) {
+        Err(MappingsError::Version) => restated(&text),
+        read => Ok(read.ok()),
+    }
+}
+
+pub(crate) fn stop_serial(state: &Path) -> Result<Option<String>, String> {
+    let Some(mappings) = read_whole(&bind::mappings_path(state))? else {
+        return Ok(None);
+    };
+    let (recorded, _) = standing(&mappings, Ok(()))?;
+    Ok(Some(recorded.serial().to_owned()))
 }
 
 pub(crate) fn read_bytes(
@@ -863,26 +949,117 @@ impl Manifest {
     }
 }
 
-pub(crate) struct Restoring<'r> {
+/// `Unshown` records why `shown_by` refused a read or stopped reading.
+enum Unshown {
+    /// `ahead` returned `false` after `sighted` returned.
+    Ended,
+    /// `linked` returned `false` after `sighted` returned.
+    Unlinked,
+    /// The read's answer where `sighted` marked it as final or `waits` is `false`. After a retry, the time waited was under the window's length.
+    Answered(String),
+    /// `(within, waited)` from the check that found `waited >= within`, and the last read's answer.
+    Past((Duration, Duration), String),
+    /// `(within, waited)` from a retry whose match came with `waited >= within`.
+    Late((Duration, Duration)),
+}
+
+/// Each read's `Ahead` checks `ahead()`. When `waits` is true, every call except the first call of the first read also requires `waited < within`. After each read, `shown_by` requires `ahead()` and then `linked()` to accept the result. An initial match succeeds regardless of elapsed time; a retry match requires `waited < within`. For a retryable error with `waits` true and time remaining, `kernel.settle` waits for the smaller of `NODE_POLL` and `within - waited`. `shown_by` retries only if the next `spent()` check finds `waited < within`.
+///
+/// # Errors
+///
+/// After a read, `shown_by` returns `Unshown::Ended` if `ahead()` is false, then `Unshown::Unlinked` if `linked()` is false. A retry match returns `Unshown::Late` if `waited >= within`. A retryable answer with `waits` true returns `Unshown::Past` if the final check before retry finds `waited >= within`. For any other answer, `shown_by` returns `Unshown::Past` if the read was a retry and `waited >= within`; otherwise it returns `Unshown::Answered`.
+fn shown_by(
+    kernel: &impl Kernel,
+    waits: bool,
+    ahead: Ahead<'_>,
+    spent: impl Fn() -> (Duration, Duration),
+    sighted: impl Fn(Ahead<'_>) -> Result<(), (String, bool)>,
+    linked: impl Fn() -> bool,
+) -> Result<(), Unshown> {
+    let mut retry = false;
+    loop {
+        let first = Cell::new(true);
+        let window = || {
+            ahead()
+                && (first.replace(false) && !retry || !waits || {
+                    let (within, waited) = spent();
+                    waited < within
+                })
+        };
+        let read = sighted(&window);
+        if !ahead() {
+            return Err(Unshown::Ended);
+        }
+        if !linked() {
+            return Err(Unshown::Unlinked);
+        }
+        let (answer, listing) = match read {
+            Ok(()) if !retry => return Ok(()),
+            Ok(()) => {
+                let (within, waited) = spent();
+                return match waited < within {
+                    true => Ok(()),
+                    false => Err(Unshown::Late((within, waited))),
+                };
+            }
+            Err(unsighted) => unsighted,
+        };
+        if !(waits && listing) {
+            let late = retry.then(&spent);
+            return Err(match late.filter(|(within, waited)| waited >= within) {
+                Some(late) => Unshown::Past(late, answer),
+                None => Unshown::Answered(answer),
+            });
+        }
+        let (within, waited) = spent();
+        if waited < within {
+            kernel.settle((within - waited).min(NODE_POLL));
+        }
+        let (within, waited) = spent();
+        if waited >= within {
+            return Err(Unshown::Past((within, waited), answer));
+        }
+        retry = true;
+    }
+}
+
+fn past(unshown: &str, (within, waited): (Duration, Duration), last: &str) -> String {
+    let (ms, spent) = (within.as_millis(), waited.as_millis());
+    format!(
+        "{unshown} inside the {ms} ms its caller had left behind the release's own bind, in {spent} ms of waiting: {last}"
+    )
+}
+
+pub(crate) struct Restoring<'r, K = SysfsKernel> {
     host: &'r Host,
     record: &'r Recorded,
-    kernel: SysfsKernel,
+    kernel: K,
+    left: Left<'r>,
+    window: Cell<Option<(Instant, Option<Instant>)>>,
     bound: Cell<bool>,
     unbound: Cell<bool>,
 }
 
 impl<'r> Restoring<'r> {
-    pub(crate) fn of(host: &'r Host, record: &'r Recorded) -> Self {
+    pub(crate) fn of(host: &'r Host, record: &'r Recorded, left: Left<'r>) -> Self {
+        Self::through(host, record, SysfsKernel, left)
+    }
+}
+
+impl<'r, K: Kernel> Restoring<'r, K> {
+    pub(crate) fn through(host: &'r Host, record: &'r Recorded, kernel: K, left: Left<'r>) -> Self {
         Self {
             host,
             record,
-            kernel: SysfsKernel,
+            kernel,
+            left,
+            window: Cell::new(None),
             bound: Cell::new(false),
             unbound: Cell::new(false),
         }
     }
 
-    /// `written` accepts the recorded address for the `vfio-pci` unbind file or the kernel driver's bind file. For the recorded controller's `driver_override`, `written` accepts `KERNEL_DRIVER` when the driver link shows an unbound controller and `self` has yet to bind it. When the link shows the kernel driver, `written` accepts the saved override (`"\n"` if absent) if `self` previously bound the controller or `self.host.holds(self.record)` returns `true`. All other override requests return an error. When `self` previously bound the controller and the link shows the kernel driver, `written` writes the saved override before it returns that error. When `self` forwarded the `vfio-pci` unbind, has yet to bind the controller and the link shows an unbound controller, `written` writes `KERNEL_DRIVER` as the override and the recorded address to the kernel driver's bind file before it returns that error. If a fresh read of the link then shows the kernel driver, `written` also writes the saved override.
+    /// `written` accepts the recorded address for the `vfio-pci` unbind file or the kernel driver's bind file. For the recorded controller's `driver_override`, `written` accepts `KERNEL_DRIVER` when the driver link shows an unbound controller and `self` has yet to bind it. When the link shows the kernel driver, `written` accepts the saved override (`"\n"` if absent) once `shown` returns `Ok` if `self` previously bound the controller, and if `self.host.holds(self.record)` returns `true` otherwise. All other override requests return an error. When `self` previously bound the controller and the link shows the kernel driver, `written` writes the saved override once `shown` returns `Ok`, before it returns that error. When `self` forwarded the `vfio-pci` unbind, has yet to bind the controller and the link shows an unbound controller, `written` writes `KERNEL_DRIVER` as the override and the recorded address to the kernel driver's bind file before it returns that error. If a fresh read of the link then shows the kernel driver and `shown` returns `Ok`, `written` also writes the saved override. When `shown` returns `Err`, the saved override stays unwritten and the error carries the words of `shown`.
     pub(crate) fn written(&self, path: &Path, value: &str) -> io::Result<()> {
         let bdf = self.record.bdf();
         let overrides = path == self.host.0.pci(bdf).join("driver_override");
@@ -907,26 +1084,39 @@ impl<'r> Restoring<'r> {
             _ => (false, false),
         };
         if overrides && !fits {
-            let mut why = "the override does not fit the driver link of the recorded address";
-            if on_kernel && self.bound.get() {
-                self.kernel.write(path, saved)?;
+            let unfit = "the override does not fit the driver link of the recorded address";
+            let taken = if on_kernel && self.bound.get() {
+                Some(self.shown())
             } else if link == Some(None) && self.unbound.get() && !self.bound.get() {
                 self.kernel.write(path, KERNEL_DRIVER)?;
                 self.kernel.write(&controls[1], bdf)?;
                 self.bound.set(true);
-                match self.host.0.driver_link(bdf).flatten().as_deref() {
-                    Some(KERNEL_DRIVER) => self.kernel.write(path, saved)?,
-                    _ => {
-                        why = "the override does not fit the driver link of the recorded address; the kernel driver's bind behind the guard's unbind does not show on the driver link, and the saved override stays unwritten"
-                    }
+                Some(match self.host.0.driver_link(bdf).flatten().as_deref() {
+                    Some(KERNEL_DRIVER) => self.shown(),
+                    _ => Err(UNTAKEN.to_owned()),
+                })
+            } else {
+                None
+            };
+            let why = match taken {
+                Some(Ok(())) => {
+                    self.kernel.write(path, saved)?;
+                    unfit.to_owned()
                 }
-            }
+                Some(Err(unshown)) => {
+                    format!("{unfit}; {unshown}, and the saved override stays unwritten")
+                }
+                None => unfit.to_owned(),
+            };
             return Err(io::Error::new(io::ErrorKind::InvalidData, why));
         }
-        let standing = overrides && !self.bound.get() && on_kernel;
-        if standing && !self.host.holds(self.record) {
-            let why = "the recorded address holds another volume than the recorded one";
-            return Err(io::Error::new(io::ErrorKind::InvalidData, why));
+        if overrides && on_kernel {
+            let unshown = |why: String| io::Error::new(io::ErrorKind::InvalidData, why);
+            match self.bound.get() {
+                true => self.shown().map_err(unshown)?,
+                false if self.host.holds(self.record) => {}
+                false => return Err(unshown(UNHELD.to_owned())),
+            }
         }
         self.kernel.write(path, value)?;
         if path == self.host.0.bind_file(KERNEL_DRIVER) && value == bdf {
@@ -937,9 +1127,73 @@ impl<'r> Restoring<'r> {
         }
         Ok(())
     }
+
+    /// `window` returns the window that its first call opens: the kernel seam's reading, and that reading plus `left.remaining()`, or `None` where the sum overflows.
+    fn window(&self) -> (Instant, Option<Instant>) {
+        let opened = || {
+            let now = self.kernel.now();
+            let window = (now, now.checked_add(self.left.remaining()));
+            self.window.set(Some(window));
+            window
+        };
+        self.window.get().unwrap_or_else(opened)
+    }
+
+    fn spent(&self) -> (Duration, Duration) {
+        let (opened, end) = self.window();
+        let within = end.map_or(Duration::ZERO, |end| end.saturating_duration_since(opened));
+        (within, self.kernel.now().saturating_duration_since(opened))
+    }
+
+    fn sighted(&self, ahead: Ahead<'_>) -> Result<(), (String, bool)> {
+        if !ahead() {
+            let ended = "the read's window ended ahead of resolution";
+            return Err((ended.to_owned(), false));
+        }
+        match self.host.shown(self.record.serial()) {
+            Ok(Some(live)) if live.sits_at(self.record) => Ok(()),
+            Ok(Some(live)) if live.bdf() != self.record.bdf() => {
+                Err(("another address".to_owned(), false))
+            }
+            Ok(Some(_)) => Err(("another namespace or geometry".to_owned(), true)),
+            Ok(None) => Err(("no controller of the admitted serial".to_owned(), true)),
+            Err(error) => Err((format!("{error:?}"), true)),
+        }
+    }
+
+    fn shown(&self) -> Result<(), String> {
+        let linked = || self.host.on_kernel(self.record.bdf());
+        let read = shown_by(
+            &self.kernel,
+            self.bound.get(),
+            NO_END,
+            || self.spent(),
+            |ahead| self.sighted(ahead),
+            linked,
+        );
+        read.map_err(|unshown| match unshown {
+            Unshown::Ended => ENDED.to_owned(),
+            Unshown::Unlinked => UNLINKED.to_owned(),
+            Unshown::Answered(answer) => format!("{UNSHOWN}: the read answered {answer}"),
+            Unshown::Past(span, answer) => {
+                past(UNSHOWN, span, &format!("the last read answered {answer}"))
+            }
+            Unshown::Late(span) => past(UNSHOWN, span, LATE_SHOWN),
+        })
+    }
 }
 
-impl Kernel for Restoring<'_> {
+const UNHELD: &str = "the recorded address holds another volume than the recorded one";
+const UNSHOWN: &str = "the recorded address does not show the admitted volume";
+const UNLINKED: &str =
+    "the driver link of the recorded address shows no kernel driver behind the identity's read";
+const UNTAKEN: &str =
+    "the kernel driver's bind behind the guard's unbind does not show on the driver link";
+const ENDED: &str = "the caller's end has passed behind the release's own bind";
+const LATE_SHOWN: &str =
+    "the read that showed the admitted volume returned at or past the window's end";
+
+impl<K: Kernel> Kernel for Restoring<'_, K> {
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
         self.written(path, value)
     }
@@ -991,7 +1245,7 @@ impl Kernel for Restoring<'_> {
 
 fn request<'r>(serial: &'r str, wc: &'r WcManifest, allow_no_iommu: bool) -> BindRequest<'r> {
     BindRequest {
-        device: Some(DeviceRequest::ebs(serial)),
+        device: Some(DeviceRequest::stated(None, serial, None)),
         eni: None,
         posture: VfioPosture { allow_no_iommu },
         wc,
@@ -999,6 +1253,7 @@ fn request<'r>(serial: &'r str, wc: &'r WcManifest, allow_no_iommu: bool) -> Bin
     }
 }
 
+#[cfg(test)]
 pub(crate) fn requests_a_volume_alone(serial: &str, manifest: &Manifest) -> bool {
     let request = request(serial, &manifest.wc, false);
     let named = DeviceRequest {
@@ -1047,7 +1302,7 @@ impl Binder {
         }
     }
 
-    /// `release` acquires the state directory's owner lock, checks the stop mark through `marked`, and admits the mappings record for `serial` and optional `whole`. Resolution of `serial` must return `IdentityError::NotFound`, which means no controller listed for `serial`, or a controller matching the admitted record's address and namespace. `release` runs the product's release on a handoff copy and removes the cell's record only if that record still matches the admitted record.
+    /// `release` acquires the state directory's owner lock, checks the stop mark through `marked`, and admits the mappings record for `serial` and optional `whole`. Resolution of `serial` must return `IdentityError::NotFound`, which means no controller listed for `serial`, or a controller matching the admitted record's address and namespace. `release` runs the product's release on a handoff copy and removes the cell's record only if that record still matches the admitted record. After its check of the owner lock's path, `release_under` reads the stop mark and clears, creates and fills the handoff directory in the directory that `held_state` names for the lock.
     ///
     /// # Errors
     ///
@@ -1056,10 +1311,11 @@ impl Binder {
         &self,
         serial: &str,
         whole: Option<&Recorded>,
+        left: Left<'_>,
     ) -> Result<Recorded, String> {
         let lock = OwnerLock::acquire(&self.state_dir)
             .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))?;
-        self.release_under(lock, serial, whole)
+        self.release_under(lock, serial, whole, left)
     }
 
     pub(crate) fn release_under(
@@ -1067,11 +1323,14 @@ impl Binder {
         lock: OwnerLock,
         serial: &str,
         whole: Option<&Recorded>,
+        left: Left<'_>,
     ) -> Result<Recorded, String> {
         let state = held_state(&lock);
         if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == lock.0.state_dir()) {
             return Err("release: the owner lock is of another state directory".to_owned());
         }
+        #[cfg(test)]
+        handing(Handing::Checked);
         let (instance, boot) =
             (self.host.instance_and_boot()).ok_or("release: the host's identity")?;
         marked(&state, &boot).map_err(|blocked| format!("release: {blocked}"))?;
@@ -1087,7 +1346,7 @@ impl Binder {
             .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
         let dir = handoff.anchored();
         let copy = bind::mappings_path(&dir);
-        let restoring = Restoring::of(&self.host, &admitted);
+        let restoring = Restoring::of(&self.host, &admitted, left);
         let released = self.product_at(dir.clone(), restoring).release(&[]);
         // The product reaches the `mappings` removal step after restoring every recorded device. If that step fails, `release` uses the handoff copy's absence to decide whether to discard the matching cell record.
         let gone = matches!(fs::symlink_metadata(&copy), Err(error) if error.kind() == io::ErrorKind::NotFound);
@@ -1163,8 +1422,10 @@ impl Resolved {
     }
 }
 
+#[cfg(test)]
 pub(crate) use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 
+#[cfg(test)]
 pub(crate) fn eio_on(dir: &Path) -> Scripted {
     let meta = fs::metadata(dir).unwrap();
     Scripted::ErrnoOn {
@@ -1174,20 +1435,25 @@ pub(crate) fn eio_on(dir: &Path) -> Scripted {
     }
 }
 
+#[cfg(test)]
 pub(crate) const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
+#[cfg(test)]
 pub(crate) const INSTANCE: &str = "i-0123456789abcdef0";
 
+#[cfg(test)]
 pub(crate) fn output_quiet(
     command: &mut std::process::Command,
 ) -> io::Result<std::process::Output> {
     bind::fixture::output_quiet(command)
 }
 
+#[cfg(test)]
 pub(crate) fn mappings_path(state: &Path) -> PathBuf {
     bind::mappings_path(state)
 }
 
 impl Host {
+    #[cfg(test)]
     pub(crate) fn rooted(root: &Path, instance: &str, boot: &str) -> Self {
         let (sys, proc) = (root.join("sys"), root.join("proc"));
         let identity = sys.join("devices/virtual/dmi/id");
@@ -1208,6 +1474,7 @@ impl Host {
         host
     }
 
+    #[cfg(test)]
     pub(crate) fn mounts(&self, table: &str) {
         let records = bind::fixture::mountinfo(table, "/");
         let task = self.0.proc.join("thread-self");
@@ -1215,12 +1482,14 @@ impl Host {
         fs::write(task.join("mountinfo"), records).unwrap();
     }
 
+    #[cfg(test)]
     pub(crate) fn proc(&self) -> &Path {
         &self.0.proc
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) enum Check {
     Current,
     Boot,
@@ -1228,9 +1497,11 @@ pub(crate) enum Check {
     Version,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) struct Record(Mappings);
 
+#[cfg(test)]
 impl Record {
     pub(crate) fn sample() -> Self {
         Self(bind::mappings_tests::sample(None))
@@ -1361,12 +1632,14 @@ impl Record {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn moved(recorded: &Recorded, bdf: &str) -> Recorded {
     let mut moved = recorded.clone();
     moved.0.bdf = bdf.to_owned();
     moved
 }
 
+#[cfg(test)]
 pub(crate) fn controller_of(recorded: &Recorded, (nsid, capacity): (u32, u64)) -> Resolved {
     let held = &recorded.0;
     Resolved(Controller {
@@ -1386,10 +1659,21 @@ pub(crate) fn detached(disk: SpdkDisk<'_>, undone: &crate::native::Unregistered)
 }
 
 /// `filtered` installs `filter` on the calling thread, which keeps it for the rest of its life.
+#[cfg(test)]
 pub(crate) fn filtered(filter: &[libc::sock_filter]) {
     crate::seccomp::install(filter, 0);
 }
 
+pub(crate) fn volume_on(
+    cpus: crate::storage::CpuSet,
+    payload: usize,
+    units: u64,
+    slots: usize,
+) -> crate::storage::VolumeConfig {
+    crate::storage::test_volume_on(cpus, payload, units, slots)
+}
+
+#[cfg(test)]
 pub(crate) use crate::failover::records::Reach;
 use crate::soak::{CLOSED_READS, SoakFailure, Step};
 pub(crate) use crate::soak::{Draw, Records, Tenancy, begin_replay, draw, format, window_open};
@@ -1422,11 +1706,13 @@ pub(crate) fn read_step<P: crate::storage::Platform, D: crate::storage::Disk>(
     }
 }
 
+#[cfg(test)]
 macro_rules! head_form {
     ($($tokens:tt)*) => {
         $($tokens)*
     };
 }
+#[cfg(test)]
 pub(crate) use head_form;
 
 pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {
@@ -1436,3 +1722,60 @@ pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {
 
 mod held_log;
 pub(crate) use held_log::HeldLog;
+
+pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
+    use std::num::{NonZeroU16, NonZeroU32};
+
+    use crate::failover::records::{Ancestry, Host, Reach, ShardRecord, VolumeId};
+    use crate::net::ownership::{Shard, ShardGeneration};
+    ShardRecord {
+        shard: Shard::new(7).expect("nonzero shard"),
+        generation: ShardGeneration::new(3).expect("a generation above zero"),
+        active: VolumeId::new("vol-0a").expect("a volume ID"),
+        owner: Host::new(PLANNED_OWNER).expect("nonzero host"),
+        attempts: 0,
+        spare: Some((
+            VolumeId::new("vol-0b").expect("a volume ID"),
+            Host::new(PLANNED_OWNER + 1).expect("nonzero host"),
+        )),
+        checkpoint: None,
+        cut: 0,
+        pages: NonZeroU16::new(2).expect("nonzero pages"),
+        page_cap: NonZeroU32::new(4096).expect("a nonzero page cap"),
+        namespace: crate::storage::store::sim::NAMESPACE,
+        ancestry: Ancestry::default(),
+        standby: None,
+        reach: Reach::Shared,
+        label: None,
+        binding: None,
+    }
+}
+
+const PLANNED_OWNER: u64 = 11;
+
+/// The acknowledged bump activates a session at `generation` with attempt number `attempts + 1`.
+pub(crate) fn session_at(generation: u64, attempts: u32) -> crate::storage::recovery::Session {
+    use crate::failover::records::ShardRecord;
+    use crate::net::ownership::ShardGeneration;
+    use crate::storage::recovery::Session;
+    use crate::storage::store::sim::{MemLog, Shared};
+    use crate::storage::store::{Client, Key};
+    let store = Shared::new();
+    let record = ShardRecord {
+        generation: ShardGeneration::new(generation).expect("a generation above zero"),
+        attempts,
+        ..planned_record()
+    };
+    let shard = record.shard;
+    let created = Client::open(store.clone(), MemLog::default())
+        .map(|mut client| client.create_shard(record));
+    assert!(
+        matches!(created, Ok(Ok(_))),
+        "the simulated store takes the record"
+    );
+    let mut client =
+        Client::open(store, MemLog::default()).expect("a client over the simulated store");
+    let read = (client.read::<ShardRecord>(Key::Shard(shard))).expect("the record reads");
+    let bumped = client.bump(&read).expect("the bump is acknowledged");
+    Session::activate(bumped).expect("the bump activates a session")
+}

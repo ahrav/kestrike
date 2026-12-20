@@ -9,6 +9,7 @@
 //! and its 1-based line in the comment-blanked view, which keeps every newline of the source.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -20,17 +21,18 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use super::declaration::Declaration;
-use super::evidence::Evidence;
+use super::evidence::{Entry, Evidence};
 use super::top::{CEILING, LEVEL, below, ceiling, unredirected};
 use crate::classes::{SPACE, WORD, captures_bounded, compiled, is_word};
 use crate::environ::Environ;
+use crate::genmc::evidence::config_held;
 use crate::genmc::refusal::{Error, tool_failure};
 use crate::git::git_spawned;
 use crate::json::{self, Value};
 use crate::process::{self, INTERRUPT, Interrupt, Interrupted};
 use crate::python::{iterated, repr, returncode, sorted, truthy, type_name};
 use crate::rust_text::{Unreadable, code_text, lexemes, source_text, utf8_text};
-use crate::text::{Text, strip_str};
+use crate::text::{Text, newlines, strip_str};
 
 /// The manifests that configure a build of `kestrike`: the workspace's and those of the two
 /// packages it compiles.
@@ -571,6 +573,22 @@ fn check_spellings(source: &Text, text: &str, declared: bool) -> Result<(), Erro
         }
     }
     Ok(())
+}
+
+pub fn check_config(evidence: &Evidence) -> Result<(), Error> {
+    let name = "cargo-config.json";
+    let entry = evidence.entry(OsStr::new(name))?;
+    config_held(match &*entry {
+        Entry::File { bytes, .. } => Some(
+            std::str::from_utf8(bytes)
+                .map(|text| newlines(text.to_owned()))
+                .map_err(|_| Error::Value("stream did not contain valid UTF-8".to_owned())),
+        ),
+        Entry::Digest { .. } => Some(Err(Error::Runtime(format!(
+            "the bytes of {name} were taken"
+        )))),
+        Entry::Absent | Entry::Irregular => None,
+    })
 }
 
 /// `check_kani_config` refuses a recorded cargo configuration, `evidence/cargo-config.json`, that

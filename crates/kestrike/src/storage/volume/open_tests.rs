@@ -53,6 +53,23 @@ fn attach_error_torn_down() {
     );
 }
 
+/// A storage that closed and still holds its root refuses an attach as `Closed`, behind the torn-down check.
+#[test]
+fn attach_error_closed() {
+    let storage = plain(2);
+    storage.close();
+    assert!(
+        storage.is_closed() && storage.root_descriptor().is_some(),
+        "premise: the storage is closed and not torn down"
+    );
+    let refused = attach_refusal(&storage, &arena());
+    assert_eq!(refused, Some(AttachError::Closed));
+    assert_eq!(
+        OpenReason::Attach(refused.unwrap()).to_string(),
+        "AttachError::Closed"
+    );
+}
+
 #[test]
 fn attach_error_missing_kind() {
     let pools = [
@@ -270,14 +287,14 @@ const ROWS: &[(&str, &str)] = &[
     ("SpdkAttachError::Authority", "production_attach_refuses_keyless_and_invalid_config_without_publication"),
     ("SpdkAttachError::ExtendedReportUnsupported", "a_controller_without_eds_detaches_before_qpair_or_reservation_commands"),
     ("SpdkAttachError::ReservationLimits", "attach_refuses_reservation_depth_and_report_transfer_limits_before_allocating_a_qpair"),
-    ("SpdkAttachError::Mappings", "spdk_attach_error_mappings"),
-    ("SpdkAttachError::Stale", "spdk_attach_error_stale"),
+    ("SpdkAttachError::Mappings", "a_restart_attach_over_a_removed_mappings_file_refuses_mappings_before_any_native_call"),
+    ("SpdkAttachError::Stale", "a_restart_attach_over_mappings_of_another_boot_behind_its_admission_refuses_stale"),
     ("SpdkAttachError::AlreadyAttached", "duplicate_production_attach_preserves_the_live_pair_before_authentication"),
     ("SpdkAttachError::DeviceLock", "attach_refuses_a_held_device_lock_before_connecting"),
     ("SpdkAttachError::OverflowUser", "the_attach_s_error_tells_an_overflow_user_id_refusal_from_another_owner_s_directory"),
     ("SpdkAttachError::Connect", "spdk_attach_error_connect"),
     ("SpdkAttachError::Identity", "each_attach_refusal_detaches_the_controller_and_frees_its_address"),
-    ("SpdkAttachError::Limits", "a_refusal_ahead_of_the_record_keeps_its_error_and_s3_checks_only_read_on_nvme_and_hdd"),
+    ("SpdkAttachError::Limits", "a_restart_attach_over_a_namespace_formatted_with_metadata_refuses_limits_and_frees_the_lock"),
     ("SpdkAttachError::Geometry", "each_attach_refusal_detaches_the_controller_and_frees_its_address"),
     ("SpdkAttachError::Capture", "a_refused_detach_after_a_capture_failure_keeps_the_address_reserved"),
     ("SpdkAttachError::Qpair", "each_attach_refusal_detaches_the_controller_and_frees_its_address"),
@@ -288,7 +305,7 @@ const ROWS: &[(&str, &str)] = &[
     ("AttachError::AuthorityBounds", "driver_limits_that_disagree_with_the_serving_bounds_refuse_attach"),
     ("AttachError::AuthoritySession", "a_machine_from_another_session_refuses_attach"),
     ("AttachError::TornDown", "attach_error_torn_down"),
-    ("AttachError::Closed", "a_clean_inspection_is_never_followed_by_a_warm_install_it_misses"),
+    ("AttachError::Closed", "attach_error_closed"),
     ("AttachError::MissingKind", "attach_error_missing_kind"),
     ("AttachError::ZeroTickField", "attach_refuses_each_invalid_input_distinctly_and_attaches_once"),
     ("AttachError::BurstAboveDepth", "attach_refuses_each_invalid_input_distinctly_and_attaches_once"),
@@ -323,7 +340,7 @@ const ROWS: &[(&str, &str)] = &[
     ("AtomicsRefusal::UnitsDisagree", "disagreeing_unit_sources_refuse_and_agreeing_ones_take_the_vendor_granularity"),
     ("AtomicsRefusal::BoundaryOffset", "a_boundary_offset_past_its_period_refuses"),
     ("AtomicsRefusal::SectorSize", "inconsistent_geometry_refuses_by_name"),
-    ("AtomicsRefusal::UnitExceedsCommand", "inconsistent_geometry_refuses_by_name"),
+    ("AtomicsRefusal::UnitExceedsCommand", "a_unit_above_the_command_the_driver_forms_from_mdts_refuses_unit_exceeds_command"),
     ("AtomicsRefusal::UnitNotGranularityPower", "inconsistent_geometry_refuses_by_name"),
     ("AtomicsRefusal::StripeNotPowerOfTwo", "inconsistent_geometry_refuses_by_name"),
     ("AtomicsRefusal::NoQualifyingRange", "inconsistent_geometry_refuses_by_name"),
@@ -601,6 +618,20 @@ fn no_two_codes_print_one_name() {
     let codes = codes();
     assert_unique(&codes);
     assert_eq!(codes.len(), ROWS.len());
+}
+
+/// The checks of the three ownership sequences print with their module, since the enums share the name `Check`:
+/// no two of their codes print one name, among themselves or beside a code of an open reason.
+#[test]
+fn no_two_codes_print_one_name_beside_the_sequences_checks() {
+    use crate::failover::{fresh, restart, takeover};
+    let mut names = codes();
+    let open = names.len();
+    names.extend(listed::<restart::Check>());
+    names.extend(listed::<fresh::Check>());
+    names.extend(listed::<takeover::Check>());
+    assert!(names.len() > open + 60, "the three tables list their codes");
+    assert_unique(&names);
 }
 
 mod planted {

@@ -10,7 +10,8 @@ use kestrike_tools::json::{self, Object, Value};
 
 use super::super::judges::now;
 use super::super::limits::{
-    AddressSpace, Observation, Room, compare, eligible, environment, image, listed_locales, whole,
+    AddressSpace, Observation, Room, compare, eligible, environment, image, listed_locales,
+    readelf, whole,
 };
 use super::super::support::{COMMIT, Document, PYTHON, document, object, text_of};
 use super::{CASES, NAME, TEMPLATE, listed, row};
@@ -81,13 +82,7 @@ fn loader_refusal(doc: &Document, observed: &Observation, input: &Object, start:
     }
     let binary = env!("CARGO_BIN_EXE_kestrike-tools");
     let failed_mapping = |seen: &Observation| {
-        let dynamic = std::process::Command::new("readelf")
-            .args(["-dW", binary])
-            .env("LC_ALL", "C")
-            .output()
-            .expect("read the dynamic section");
-        assert!(dynamic.status.success(), "{dynamic:?}");
-        let listing = String::from_utf8(dynamic.stdout).expect("readelf writes text");
+        let listing = readelf("-dW");
         listing.lines().filter(|line| line.contains("(NEEDED)"))
             .filter_map(|line| line.split_once("Shared library: [")?.1.strip_suffix(']'))
             .any(|library| {
@@ -257,11 +252,15 @@ struct Lost {
     spare: u64,
     /// The exit status of the reduced start.
     exit: u8,
+    /// Whether both output streams of the reduced start are files beside the tree, the start
+    /// wrote nothing to either, and the tree's files stand as before the start.
     silent: bool,
     differs: String,
 }
 
 impl Lost {
+    /// `at_execve` treats a [`Lost::silent`] exit with status 139 as an `execve` mapping failure
+    /// where `owed`, the exit the start's row records, is another status.
     fn at_execve(&self, owed: u8) -> bool {
         self.exit == 139 && self.silent && owed != 139
     }
@@ -277,6 +276,9 @@ impl std::fmt::Display for Lost {
     }
 }
 
+/// `outgrown` records in `unheld` each start of [`TIGHTEST`] that has no class under its limit,
+/// and reruns each remaining start after reducing its limit by
+/// `less(limit - image().sizes.kept_kib)`.
 fn outgrown(doc: &Document, since: &str, less: impl Fn(u64) -> u64) -> Outgrown {
     let room = Room::of(doc);
     let mapped = image().sizes.kept_kib;

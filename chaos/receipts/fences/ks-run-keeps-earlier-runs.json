@@ -7,6 +7,6 @@
     "output": "unix user tsw; aws role <role>; github app installation (ahrav/kestrike)"
   },
   "output": "run_scenario: run id fences names an earlier run: chaos/receipts/fences exists\n",
-  "ran": "2026-12-13T17:22:35Z",
+  "ran": "2026-12-17T20:51:40Z",
   "refused": true
 }

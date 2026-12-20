@@ -608,11 +608,17 @@ struct Core {
     footprint: Footprint,
     /// The next driver call of this kind unwinds.
     unwind: Option<Unwind>,
+    /// The calls of the scripted kind that pass before the one that unwinds.
+    unwind_skips: usize,
     halted: bool,
     gone: bool,
+    /// [`Core::turn_gone`] publishes the device's `gone` transition through the word returned by [`Disk::loss_word`].
+    loss: super::disk::LossLatch,
     latch: bool,
     latch_pick: bool,
     latch_read: Option<usize>,
+    /// The last pick delivered every open posted completion.
+    drained: bool,
     quiesce: QuiesceMode,
     /// The block size the geometry reports.
     block_size: u32,
@@ -900,11 +906,14 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         injected: 0,
         footprint,
         unwind: None,
+        unwind_skips: 0,
         halted: false,
         gone: false,
+        loss: super::disk::LossLatch::default(),
         latch: false,
         latch_pick: false,
         latch_read: None,
+        drained: false,
         // EBS's block size, so reads end at a record's last sector rather than its last unit.
         block_size: SECTOR as u32,
         quiesce: QuiesceMode::AllReturned,
@@ -1015,6 +1024,10 @@ impl Drop for Restore {
 }
 
 impl Core {
+    fn turn_gone(&mut self) {
+        self.gone = true;
+        self.loss.latch();
+    }
     /// Captures `event`, or flags the capture's overflow once it holds its bound.
     fn capture(&mut self, event: Captured) {
         if self.capture.events.len() < self.capture_bound {
@@ -1270,7 +1283,9 @@ impl Core {
         } else if matches!(self.reach, Reach::Withheld(..) | Reach::Lapsed) {
             Some(model(RefusalReason::NotVerified))
         } else if let Some(scripted) = self.refusals.pop_front() {
-            self.gone = scripted.reason == RefusalReason::DeviceGone;
+            if scripted.reason == RefusalReason::DeviceGone {
+                self.turn_gone();
+            }
             Some((scripted, Origin::Script))
         } else if device.end() > self.config.capacity
             || device.byte_len() > self.config.max_transfer
@@ -1312,14 +1327,21 @@ impl Core {
         });
         self.ordinals += 1;
         self.accepted[slot(op)] += 1;
-        self.gone |= std::mem::take(&mut self.latch);
+        if std::mem::take(&mut self.latch) {
+            self.turn_gone();
+        }
         self.mark();
         self.log(Event::Submitted(token, op));
         Ok(())
     }
 
-    /// Unwinds when the next call of kind `at` was scripted to; `resume_unwind` skips the panic hook, so the test output stays clean.
+    /// Unwinds when the next call of kind `at` was scripted to, behind the calls of that kind it was scripted to let
+    /// pass; `resume_unwind` skips the panic hook, so the test output stays clean.
     fn unwind_at(&mut self, at: Unwind) {
+        if self.unwind == Some(at) && self.unwind_skips > 0 {
+            self.unwind_skips -= 1;
+            return;
+        }
         if self.unwind.take_if(|scripted| *scripted == at).is_some() {
             std::panic::resume_unwind(Box::new("the driver unwound"));
         }
@@ -1531,7 +1553,7 @@ impl Core {
         self.pending.clear();
         self.posted.clear();
         self.injected = 0;
-        self.gone = true;
+        self.turn_gone();
     }
 
     /// Drops every outstanding command and posted completion, writes the write cache back and logs
@@ -1917,8 +1939,10 @@ unsafe impl Disk for SimDisk {
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         let mut core = self.0.borrow_mut();
         core.calls += 1;
+        core.drained = false;
         core.unwind_at(Unwind::Pick);
         let mut at = 0;
+        let mut left = false;
         while at < core.posted.len() {
             let posted = core.posted[at];
             if !core.open(&posted) {
@@ -1926,6 +1950,7 @@ unsafe impl Disk for SimDisk {
                 continue;
             }
             if sink.push(posted.completion).is_err() {
+                left = true;
                 break;
             }
             core.posted.remove(at);
@@ -1935,7 +1960,7 @@ unsafe impl Disk for SimDisk {
                     let reads = core.delivered[slot(Operation::Read)];
                     let latched = |nth: &mut usize| op == Operation::Read && *nth == reads;
                     if core.latch_read.take_if(latched).is_some() {
-                        core.gone = true;
+                        core.turn_gone();
                     }
                     core.capture(Captured::Delivered {
                         token: posted.completion.token,
@@ -1948,8 +1973,16 @@ unsafe impl Disk for SimDisk {
                 }
             }
             core.log(Event::Delivered(posted.completion.token));
-            core.gone |= std::mem::take(&mut core.latch_pick);
+            if std::mem::take(&mut core.latch_pick) {
+                core.turn_gone();
+            }
         }
+        core.drained = !left;
+    }
+
+    /// Returns `true` if the last pick delivered every open posted completion, even where closed completions remain posted.
+    fn drained(&self) -> bool {
+        self.0.borrow().drained
     }
 
     fn service(&mut self) {
@@ -1961,6 +1994,10 @@ unsafe impl Disk for SimDisk {
         core.loss_queries += 1;
         core.unwind_at(Unwind::LossQuery);
         core.gone
+    }
+
+    fn loss_word(&self) -> Option<super::disk::LossWord> {
+        Some(self.0.borrow().loss.word())
     }
 
     fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
@@ -2164,6 +2201,11 @@ impl SimControl {
     /// Commands accepted and not yet posted, executed or not.
     pub(crate) fn pending(&self) -> usize {
         self.0.borrow().pending.len()
+    }
+
+    /// Drops every pending command and posted completion and marks the device gone; for a scene's end, ahead of the unmap of the memory those commands name.
+    pub(crate) fn drop_pending(&self) {
+        self.0.borrow_mut().drop_all();
     }
 
     /// The returned media shares the device's backing store.
@@ -2561,7 +2603,14 @@ impl SimControl {
 
     /// Makes the next driver call of kind `at` unwind; `None` disarms a scripted unwind.
     pub(crate) fn unwind_next(&self, at: Option<Unwind>) {
-        self.0.borrow_mut().unwind = at;
+        self.unwind_after(0, at);
+    }
+
+    /// Makes a driver call of kind `at` unwind once `skips` calls of that kind passed; `None` disarms a scripted
+    /// unwind.
+    pub(crate) fn unwind_after(&self, skips: usize, at: Option<Unwind>) {
+        let mut core = self.0.borrow_mut();
+        (core.unwind, core.unwind_skips) = (at, skips);
     }
 
     /// Sets the block size the geometry reports, for a table built afterwards.
@@ -2599,7 +2648,7 @@ impl SimControl {
 
     /// Makes every later submit fail `DeviceGone`; commands already accepted stay outstanding.
     pub(crate) fn set_gone(&self) {
-        self.0.borrow_mut().gone = true;
+        self.0.borrow_mut().turn_gone();
     }
 
     pub(crate) fn gone(&self) -> bool {

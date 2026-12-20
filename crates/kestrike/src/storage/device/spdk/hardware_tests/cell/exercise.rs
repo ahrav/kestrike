@@ -8,7 +8,7 @@ use super::inputs::{Base, Reader, Workload};
 use super::ledger::{Book, Header, Ledger};
 use super::ops::{Local, Op, Ops, Request};
 use super::owner::{
-    CellRig, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
+    CellRig, Cpus, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
 };
 use super::pattern::{DEFAULT_KEYS, Pattern};
 use super::rules::{
@@ -54,8 +54,19 @@ start with no clean stop on record; a check whose report cannot be published exi
 The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
 which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
 limit for the unit's end. The owner's release of the device behind its stop has no deadline of its own: it
-starts once the driver has stopped, whatever that timeout leaves. An owner that fails ahead of its serve
-hands the device back by the same release. A release the owner left undone is the stop case's,
+starts once the driver has stopped, whatever that timeout leaves. The owner's parting behind its stop has an
+end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the
+stop request while it serves. The end has no time left where the owner reads the stop request first ahead of
+its serve or behind it, and is unread where the clock cannot be read. Behind its release the owner reads the
+returned block node until that end. The owner attempts to publish status 1 and exits 1 where the clock is
+unread, time runs out before a whole read, or the read returns fewer than 4096 bytes or fails. The end entry
+can be missing or belong to another writer if publication fails. A resolution already in flight can delay
+the owner past that end. An open or read still held by the kernel stays on a thread of its own; the owner
+stops waiting at the end and attempts to publish status 1. An owner that fails ahead of its serve
+hands the device back by the same release. The hand-back opens a node-read window of one whole limit
+when release returns and requires a whole read inside it. A resolution already in flight can delay
+hand-back past the window. If the service manager ends the owner before it publishes, no end record
+is written. A release the owner left undone is the stop case's,
 storage::device::spdk::hardware_tests::cell::commands::stop.
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
@@ -92,7 +103,8 @@ Required variables:
                              stop accepts control characters that are not white space in the state path
                              for recovery; other commands refuse them.
                              Commands other than stop refuse Unicode noncharacters in the state path, and
-                             start refuses one in any value that it passes to its unit.
+                             start refuses one, and a control character, in any value that it passes to
+                             its unit.
                              start opens the state directory once and, from its lifecycle lock on, reads
                              and writes its records in that directory, whatever the path names later.
                              It hands its owner two more variables: KESTRIKE_CELL_LAUNCH, 32 hexadecimal
@@ -128,7 +140,14 @@ Optional:
                              the peer's open record and ledger, with the event successor and no other;
                              fill and check refuse a peer whose open record names another run or
                              cycle than this cell's open record;
-                             a successor reads check:6 until a runner supplies the takeover boundary
+                             under the fixture owner a successor's event arm reads check:6 wherever its
+                             check reaches rule 6, until a runner supplies the takeover boundary; under
+                             the gated owner a successor is an unsupported input until the gated
+                             successor is built: the gated cases, and fill and check behind a gated
+                             open record, exit 2 with
+                             `KESTRIKE_CELL_EVENT: unsupported: successor under the gated owner`,
+                             the gated start ahead of its launch, the gated owner ahead of its tenure
+                             record and every custody step, and fill and check ahead of any connect
   KESTRIKE_ALLOW_NO_IOMMU=1  on a host with no guest IOMMU. Behind a stop that exits 1 there, reboot the
                              host before the next bind.
 Set by start for the owner alone:
@@ -156,7 +175,8 @@ is refused, ends with `warm-envelope` and the refusal named, writing and publish
 that is not canonical or names another device, an open goes on to a cold attach and removes the file ahead of
 it. An open refuses a canonical owner file naming this device whose cell-owner-scope is absent or not canonical
 (owner-unbound), cannot be read (owner-file) or names another digest, run, cycle or byte count (owner-scope),
-with nothing attached and both files kept. A zeroing removes the owner file, and the measure command zeroes
+with nothing attached, the owner file kept and cell-owner-scope kept where it stands. A zeroing removes the owner
+file, and the measure command zeroes
 ahead of its serve stretch and its refill. No command here zeroes: such a file stands, and each later start is
 refused the same way, until the operator empties the state directory.
 A clean stop also publishes, ahead of cell-owner-scope, the device's authorization of its warm open: one line in
@@ -205,19 +225,33 @@ with no open record, 2 if a unit of the cycle is still active or the state direc
 One rule holds the lifecycle lock for fill and check. fill, behind its connect, and a check that finds no
 ledger take that lock without waiting, count their reserve again under it and hold it through the writes that
 add their entries: fill's ledger and pattern record, check's ledger. A check over a standing ledger takes no
-lock. Each exits 2, with no ledger and no pattern record added, while a start, a stop, a fill or a check holds
-the lock and where the entries and its reserve then pass 16384, and exits 1 where the lock file cannot be
-opened or locked for another reason, an open that would block included. check reads the ledger's absence again
+lock. Each exits 2, with no ledger and no pattern record added, while a start, a stop, a fill, a check or a
+measure command holds the lock and where the entries and its reserve then pass 16384, and exits 1 where the
+lock file cannot be opened or locked for another reason, an open that would block included. check reads the
+ledger's absence again
 under the lock and exits 2 where an entry took the ledger's name behind its first read. Where check's creation
+fails ahead of the link of the ledger's name, or at that link, check exits 2 and has added no ledger. Where it
 fails behind the link of the ledger's name, its outcome is unknown: check exits 1 and names the entry, which
 may stand. Ahead of a refusal fill may have repaired a torn tail of a standing ledger, and each may have
 created the lock file.
-start exits 1 if writing or flushing its OPEN line fails. start exits 1 too where the units' listing,
+start exits 1 if writing or flushing its OPEN line fails. start waits one limit for standard output to take
+that line, and a line that standard output has not taken at that limit is a failed write: start ends its unit
+and releases the device as behind a failed wait, and waits one limit as well for that release's RELEASE line.
+start exits 1 too where the units' listing,
 the start record, the bind, the custody check, the launch or the wait for the
 open record fails, where an identity record that start wrote stays behind a failed sync of the state
-directory, and where the entry at the identity's name is unread behind start's link; a failed sync behind a
-standing identity record is a refused state directory, exit 2, and so is
+directory, where the entry at the identity's name is unread behind start's link, and where the claim's mark
+cell-identity.tmp held start's line under a second link (an earlier claim that ended unresolved or stopped
+before the mark's removal), stood as no regular file or unread, or had an unproven removal behind a claimed
+verdict or by the admission; a refusal of the identity record comes first, exit 2. Where the state directory's
+sync for a standing identity record of start's line fails, the state directory is refused, exit 2, and so it is
+for a mark under a second link that holds another line and for
 an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync.
+While cell-identity.tmp holds start's line under a second link, each later start of that run, cycle, size and
+device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the entry of the
+mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A cell-identity
+of another device or inode number stays, and where a mappings record of this boot stands the operator removes the
+mark alone: a start that finds a bound volume and no identity record exits 2.
 start exits 1 where the test executable's path is unreadable or not UTF-8.
 start's wait for the open record fails where the owner's confirmed ready record holds another digest than the
 SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.
@@ -239,7 +273,9 @@ stop ended the unit now and the last start's end record reads status 0; it found
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. stop exits 1
 while a custody mark of this boot stands, and while any mark stands where the boot id is unreadable: the
 owner writes it ahead of its attach on a host with no IOMMU and
-behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it. Where
+behind an unproven driver stop, a registration that failed with its error retained or a registration's undo
+that failed, on every host, and a proven stop of the cycle's last start removes it behind its read of the
+start history and its removal of its took record. Where
 the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and
 writes the mark again each second, and ending it there is a killed owner. From an unproven stop until its mark
 stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each
@@ -262,15 +298,35 @@ refuses ends stop with 1 behind the unit's end and the release, a refused releas
 names of the start, open, end,
 tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's
 start, open and end records. Over a state directory of another
-identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's
-end failed, and 2 where it ended none and no custody mark holds it at 1.
+identity stop ends its units of the cycle and releases nothing: it exits 1 where it ended a unit now, a unit's
+end failed or it left a unit running, and 2 where it ended none and no custody mark holds it at 1.
 Over a mappings file that reads whole and that the kind's read of a standing record refuses, such as one that
 records an ENI, another original driver than nvme or a device of another kind than ebs,
 or that records an ebs volume of another serial than the identity record's, stop exits 2 and ends no unit, a
-standing custody mark included.
-While another command holds the state directory's lifecycle lock, stop tries to end the cycle's units and
-retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and
-releases nothing. stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
+standing custody mark included. stop makes that read when it begins, where a refusal takes no lock, and again
+under the lifecycle lock.
+While another command holds the state directory's lifecycle lock, stop ends no unit and retries taking the
+lock within one limit. If stop cannot take the lock within that limit, it exits 1 and releases nothing. A
+command that keeps the lock holds each stop at exit 1 with its unit running until that command returns or is
+ended. Under
+that lock, which a start holds from ahead of its bind through its wait for its owner's open, stop reads its
+kind's standing record ahead of its first unit's stop.
+The measure command takes that lock ahead of its admission and keeps it until its tenure holds the owner lock,
+or until it has handed the device back where no tenure does. A stop beside it ends no unit and releases nothing
+while the measure command keeps the lock, and its release is refused at the owner lock while the tenure runs.
+stop opens the state directory once: it takes its lock, reads its records and releases in that directory,
+whatever the path names later. stop ends a listed unit of the cycle only where the unit's environment holds
+exactly one KESTRIKE_CELL_STATE_ID and that entry names the directory stop opened. Every other listed unit stays
+running: a unit that names another state directory, a unit that states no such entry or more than one, and a
+unit whose environment stop could not read. stop names each such unit that its last listing may still show, with
+its reason, makes its release where the state directory's identity admits one, and exits 1. End such a unit with
+a stop over its own state directory, or by its name through the service manager. stop's read of a unit and its
+stop request are two calls: a unit that ends between them, and whose name a start over another state
+directory takes in that interval, receives the request.
+stop waits one limit for standard output to take its RELEASE line, and start does so for the RELEASE line of
+a release ahead of its unit's launch: a line that standard output has not taken at that limit is a failed
+write, and the command exits 1.
+stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
 quarter of the limit and admits each step of its checkpoint ahead of three eighths of it; that deadline bounds
 the admission of a step, and a step admitted ahead of it may complete behind it.
 A status-0 end record counts toward stop's exit 0 only beside a warm or cold open record of the last start. Where
@@ -313,6 +369,18 @@ thread_local! {
 }
 
 pub(crate) const WORKLOAD_BYTES: u64 = 1 << 20;
+
+pub(crate) const GATED_SUCCESSOR: &str =
+    "KESTRIKE_CELL_EVENT: unsupported: successor under the gated owner";
+
+pub(crate) fn supported(composition: Composition, event: Event, peer: bool) -> Result<(), String> {
+    match composition {
+        Composition::Cache { .. } if event == Event::Successor || peer => {
+            Err(GATED_SUCCESSOR.to_owned())
+        }
+        Composition::Cache { .. } | Composition::Fixture => Ok(()),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Exercise {
@@ -371,6 +439,11 @@ impl Exercise {
         Header::new(&self.base.run, self.base.cycle, self.seed, self.keys)
     }
 
+    /// A successor's version-0 hit can come from the former's fill.
+    pub(crate) fn supported_under(&self, composition: Composition) -> Result<(), String> {
+        supported(composition, self.event, self.peer.is_some())
+    }
+
     pub(crate) fn snapshot(&self) -> Result<Vec<u8>, String> {
         #[cfg(test)]
         SNAPSHOTS.set(SNAPSHOTS.get() + 1);
@@ -378,16 +451,25 @@ impl Exercise {
             .map_err(|_| Reader::name("WORKLOAD"))
     }
 
+    #[cfg(test)]
     pub(crate) fn loaded(&self) -> Result<(Pattern, Shape), String> {
-        self.shaped(&self.snapshot()?)
+        self.shaped(&self.snapshot()?, None)
     }
 
-    pub(crate) fn shaped(&self, bytes: &[u8]) -> Result<(Pattern, Shape), String> {
-        (self.kinded(bytes)).map(|(_, pattern, shape)| (pattern, shape))
+    pub(crate) fn shaped(
+        &self,
+        bytes: &[u8],
+        cpus: Option<Cpus>,
+    ) -> Result<(Pattern, Shape), String> {
+        (self.kinded(bytes, cpus)).map(|(_, pattern, shape)| (pattern, shape))
     }
 
     /// `kinded` returns the workload's kind word with the pattern and shape, all from one parse of `bytes`.
-    pub(crate) fn kinded(&self, bytes: &[u8]) -> Result<(String, Pattern, Shape), String> {
+    pub(crate) fn kinded(
+        &self,
+        bytes: &[u8],
+        cpus: Option<Cpus>,
+    ) -> Result<(String, Pattern, Shape), String> {
         let workload = Workload::parse(bytes)
             .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
         let classes = workload.classes();
@@ -399,7 +481,7 @@ impl Exercise {
             classes,
             concurrency: 1,
             record: None,
-            cpus: None,
+            cpus,
         };
         if self.base.bytes != workload.volume_bytes() {
             return Err(Reader::name("BYTES"));
@@ -683,14 +765,17 @@ thread_local! {
 
 /// `Composed` restores the earlier composition of its thread at its drop, on return and on unwind.
 #[must_use = "the earlier composition is restored when this guard drops"]
+#[cfg(test)]
 pub(crate) struct Composed(Composition, std::marker::PhantomData<*const ()>);
 
+#[cfg(test)]
 impl Drop for Composed {
     fn drop(&mut self) {
         COMPOSED.set(self.0);
     }
 }
 
+#[cfg(test)]
 pub(crate) fn composing(composition: Composition) -> Composed {
     Composed(COMPOSED.replace(composition), std::marker::PhantomData)
 }
@@ -1213,6 +1298,7 @@ fn pinned(session: Option<u64>, reply: &Reply) -> Result<(), String> {
 }
 
 /// `fill` records acknowledgments for the caller-supplied `session`. A session mismatch returns an error before `fill` appends the act's ledger row.
+#[cfg(test)]
 pub(crate) fn fill(
     call: &mut dyn Call,
     dir: &Path,
@@ -1303,6 +1389,7 @@ fn rises(tail: Option<u64>, session: u64) -> bool {
     tail.is_none_or(|tail| session >= tail)
 }
 
+#[cfg(test)]
 pub(crate) fn check(
     scene: &Scene<'_>,
     held: (Ledger, &mut Book),
@@ -1347,6 +1434,7 @@ pub(crate) fn resolved(
 /// `judged` is `check` with the count of keys whose last ledger line is a fill and whose first read answered a
 /// miss when `scene.clean` is false. For `Composition::Cache`, `judged` resolves a version-0 hit to the first
 /// version of its key's `issued` list whose content equals its bytes, and keeps version 0 where none does.
+#[cfg(test)]
 pub(crate) fn judged(
     scene: &Scene<'_>,
     held: (Ledger, &mut Book),
@@ -1366,6 +1454,7 @@ pub(crate) fn judged_under(
     arm: Arm,
 ) -> Result<(Value, u64), String> {
     let (pattern, open) = (scene.pattern, scene.open);
+    supported(open.composition, scene.event, scene.peer.is_some())?;
     if open.unread() {
         return Err(UNREAD.to_owned());
     }
@@ -1424,7 +1513,7 @@ pub(crate) fn judged_under(
                 Replied::Miss => Answer::Miss,
                 Replied::Foreign => return Err("the owner is of another run or cycle".to_owned()),
                 Replied::Acked => return Err("the owner acknowledged a read".to_owned()),
-                Replied::Refused | Replied::Error => {
+                Replied::Refused | Replied::Error | Replied::Mismatched => {
                     return Err(format!(
                         "the owner answered {:?} to the read of key {key}",
                         reply.replied

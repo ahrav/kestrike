@@ -20,10 +20,10 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::io::{self, ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -32,8 +32,10 @@ use super::test_support::checkout;
 use crate::environ::Environ;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
-use crate::process::{Interrupt, captured_within};
+use crate::process::{Interrupt, captured_within, refuse_ignored_sigchld};
 use crate::python::hexdigest;
+use crate::restart::{Holder, Start, install_beside, passes_under, rerun, started_again};
+use crate::stand_in::{assert_written, install};
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     match json::parse_unique(include_str!("replay_recorded.json"))
@@ -272,14 +274,36 @@ fn overlay(tree: &mut Tree, edits: &Object, places: &Places) {
     }
 }
 
-/// `place` creates entries under `root`. It creates files exclusively with mode `0o644` subject to
-/// the umask, then applies any recorded mode after writing.
+/// A `Writer` writes a new file with an execute bit: it takes the file's path, bytes and mode.
+type Writer<'a> = &'a mut dyn FnMut(&Path, &[u8], u32) -> io::Result<()>;
+
+/// `place` is [`place_with`] with the stand-in writer as its writer.
+fn place(root: &Path, tree: &Tree) {
+    place_with(root, tree, &mut |path, bytes, mode| {
+        install(path, bytes, mode, |_| {})
+    });
+}
+
+/// `place_with` creates entries under `root`. It hands each file whose recorded mode holds an
+/// execute bit to `writer`, which leaves the file with that mode. It writes every other file
+/// itself: it creates the file exclusively, asking for mode `0o644`, then applies any recorded
+/// mode after writing.
+///
+/// A row can start an executable it places. A child that another thread of this process forks
+/// keeps each descriptor this process holds until the child's own `exec`, and the kernel refuses
+/// the start of a file that is open for writing with `ETXTBSY`. The stand-in writer's child holds
+/// the only descriptor for writing the file it stages, so this process holds none at any fork.
+///
+/// The stand-in writer publishes by a rename, which replaces an entry. `place_with` therefore
+/// looks for an entry at the path ahead of the writer. The look and the rename are two steps, so
+/// the caller keeps `root` to itself.
 ///
 /// # Panics
 ///
-/// `place` panics if `Path::components()` yields a component other than `Component::Normal` for a
-/// name.
-fn place(root: &Path, tree: &Tree) {
+/// `place_with` panics if `Path::components()` yields a component other than
+/// `Component::Normal` for a name, if an entry stands at the path of a file with an execute bit, or
+/// if `writer` returns an error.
+fn place_with(root: &Path, tree: &Tree, writer: Writer<'_>) {
     for (name, (entry, mode)) in tree {
         let inside = Path::new(name)
             .components()
@@ -295,17 +319,29 @@ fn place(root: &Path, tree: &Tree) {
             .mode(0o700)
             .create(directory)
             .expect("the directories are made");
-        if let Entry::File(bytes) = entry {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o644)
-                .open(&path)
-                .expect("the file is created");
-            file.write_all(bytes).expect("the file is written");
-            if let Some(mode) = mode {
-                let mode = std::os::unix::fs::PermissionsExt::from_mode(*mode);
-                file.set_permissions(mode).expect("the mode is set");
+        let Entry::File(bytes) = entry else { continue };
+        match mode {
+            Some(mode) if mode & 0o111 != 0 => {
+                let found = fs::symlink_metadata(&path).map_err(|error| error.kind());
+                assert_eq!(
+                    found.err(),
+                    Some(ErrorKind::NotFound),
+                    "the recorded name {name} is new under its root"
+                );
+                assert_written(&path, writer(&path, bytes, *mode));
+            }
+            _ => {
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o644)
+                    .open(&path)
+                    .expect("the file is created");
+                file.write_all(bytes).expect("the file is written");
+                if let Some(mode) = mode {
+                    let mode = fs::Permissions::from_mode(*mode);
+                    file.set_permissions(mode).expect("the mode is set");
+                }
             }
         }
     }
@@ -978,4 +1014,273 @@ fn a_path_with_a_space_is_plain() {
     assert_eq!(plain(Path::new("/scratch dir/top")), "/scratch dir/top");
     let quoted = std::panic::catch_unwind(|| plain(Path::new("/scratch'dir/top")).len());
     assert!(quoted.is_err(), "a quote is outside the alphabet");
+}
+
+/// The stand-in of the cases below, which ends with status 7.
+const STAND_IN: &str = "#!/bin/sh\nexit 7\n";
+
+/// `started` starts `file` with an empty environment and without the caller's streams, so a shell
+/// option or a variable of the runner reaches no stand-in.
+fn started(file: &Path) -> io::Result<ExitStatus> {
+    Command::new(file)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+}
+
+fn planted(text: &str, mode: Option<u32>) -> (Entry, Option<u32>) {
+    (Entry::File(text.as_bytes().to_vec()), mode)
+}
+
+/// The permission bits of the regular file at `path`.
+fn mode_of(path: &Path) -> u32 {
+    let found = fs::symlink_metadata(path).expect("the entry stands");
+    assert!(found.is_file(), "{}", path.display());
+    found.permissions().mode() & 0o7777
+}
+
+const WINDOW: &str = "a_placed_executable_starts_while_a_child_forked_during_its_write_lives";
+const WINDOW_START: &str = "KESTRIKE_TOOLS_RC11_REPLAY_WINDOW";
+
+/// The body of the window case, in a process that runs this case alone on one test thread.
+fn window() {
+    assert_eq!(
+        std::env::var("SHELLOPTS").as_deref(),
+        Ok("noexec"),
+        "the role carries a shell option under which a shell that inherits it runs no command"
+    );
+    let scratch = Scratch::new("rc11-replay-window");
+    let shown = |started: io::Result<ExitStatus>| {
+        started
+            .map(|status| status.code())
+            .map_err(|error| error.raw_os_error())
+    };
+
+    let here = scratch.0.join("written-here");
+    let mut file = fs::File::create_new(&here).expect("the file is created");
+    file.write_all(STAND_IN.as_bytes())
+        .expect("the file is written");
+    let holder = Holder::forked();
+    drop(file);
+    fs::set_permissions(&here, fs::Permissions::from_mode(0o755)).expect("the mode is set");
+    let busy = shown(started(&here));
+    holder.released();
+    assert_ne!(
+        busy,
+        Ok(Some(7)),
+        "this kernel starts a file that is held open for writing, so the case cannot show the \
+         window"
+    );
+    assert_eq!(busy, Err(Some(libc::ETXTBSY)));
+    assert_eq!(
+        shown(started(&here)),
+        Ok(Some(7)),
+        "the same file starts once the holder has ended"
+    );
+
+    let root = scratch.0.join("placed");
+    let tree = Tree::from([
+        ("bin/kept".to_owned(), planted("kept", Some(0o640))),
+        ("bin/stand-in".to_owned(), planted(STAND_IN, Some(0o755))),
+        ("text".to_owned(), planted("text", None)),
+    ]);
+    let stand_in = root.join("bin/stand-in");
+    let (mut handed, mut held) = (Vec::new(), Vec::new());
+    place_with(&root, &tree, &mut |path, bytes, mode| {
+        handed.push((path.to_owned(), mode));
+        install_beside(path, bytes, mode, || held.push(Holder::forked()))
+    });
+    let free = started(&stand_in);
+    assert_eq!(
+        handed,
+        [(stand_in.clone(), 0o755)],
+        "the writer takes the one file with an execute bit"
+    );
+    assert_eq!(held.len(), 1, "the writer's one file forks one holder");
+    for holder in held {
+        holder.released();
+    }
+    let status = free.expect("the placed file starts while the holder lives");
+    assert_eq!(status.code(), Some(7));
+    assert_eq!(mode_of(&stand_in), 0o755);
+    assert_eq!(
+        fs::read(&stand_in).expect("the file reads"),
+        STAND_IN.as_bytes()
+    );
+    assert_eq!(mode_of(&root.join("bin/kept")), 0o640);
+    assert_eq!(
+        fs::read(root.join("bin/kept")).expect("the file reads"),
+        b"kept"
+    );
+    assert_eq!(mode_of(&root.join("text")) & 0o111, 0);
+    assert_eq!(
+        fs::read(root.join("text")).expect("the file reads"),
+        b"text"
+    );
+}
+
+/// A child that this process forks while it holds a file open for writing keeps that descriptor
+/// until the child ends, and the kernel refuses the start of a file that is open for writing with
+/// `ETXTBSY`. The case shows that refusal on a file it writes itself, and then starts a file with
+/// an execute bit that `place_with` handed to the stand-in writer, while a child lives that was
+/// forked during that file's write.
+///
+/// The case's holders keep every descriptor of the process that forks them, so the body runs in a
+/// process that holds this case alone. That process carries `SHELLOPTS=noexec`, and each stand-in
+/// starts with an empty environment.
+#[test]
+fn a_placed_executable_starts_while_a_child_forked_during_its_write_lives() {
+    if started_again(WINDOW_START).is_some() {
+        return window();
+    }
+    let mut launcher = Command::new("/usr/bin/env");
+    launcher
+        .arg("SHELLOPTS=noexec")
+        .arg(std::env::current_exe().expect("the test executable"));
+    rerun(launcher, module_path!(), WINDOW, WINDOW_START);
+}
+
+const WRITER_CASE: &str = "place_writes_a_file_with_an_execute_bit_through_the_stand_in_writer";
+const WRITER_ROLE: &str = "KESTRIKE_TOOLS_RC11_REPLAY_SIGCHLD";
+
+/// `place`, which the rows call, hands a file with an execute bit to the stand-in writer. That
+/// writer starts no child where SIGCHLD is ignored, since the kernel would reap the child, and a
+/// write in this process would succeed there. With SIGCHLD at its default the file stands with
+/// its recorded mode and starts. As the role of the case below, with SIGCHLD ignored, `place`
+/// panics with the writer's refusal and leaves no file at the path.
+#[test]
+fn place_writes_a_file_with_an_execute_bit_through_the_stand_in_writer() {
+    let ignored = started_again(WRITER_ROLE).is_some();
+    assert_eq!(refuse_ignored_sigchld().is_err(), ignored);
+    let scratch = Scratch::new("rc11-replay-place");
+    let tree = Tree::from([
+        ("kept".to_owned(), planted("kept", Some(0o640))),
+        ("stand-in".to_owned(), planted(STAND_IN, Some(0o700))),
+    ]);
+    let stand_in = scratch.0.join("stand-in");
+    let placed = std::panic::catch_unwind(|| place(&scratch.0, &tree));
+    assert_eq!(mode_of(&scratch.0.join("kept")), 0o640);
+    assert_eq!(
+        fs::read(scratch.0.join("kept")).expect("the file reads"),
+        b"kept"
+    );
+    if ignored {
+        let refused = placed.expect_err("the stand-in writer refuses under an ignored SIGCHLD");
+        let message = refused.downcast_ref::<String>();
+        assert_eq!(
+            message.expect("the panic carries a formatted message"),
+            &format!(
+                "{} is not written: SIGCHLD is ignored, so the kernel reaps the child",
+                stand_in.display()
+            )
+        );
+        let found = fs::symlink_metadata(&stand_in).map_err(|error| error.kind());
+        assert_eq!(
+            found.err(),
+            Some(ErrorKind::NotFound),
+            "the refused writer published no file"
+        );
+        return;
+    }
+    placed.expect("the stand-in is placed");
+    assert_eq!(mode_of(&stand_in), 0o700);
+    assert_eq!(
+        fs::read(&stand_in).expect("the file reads"),
+        STAND_IN.as_bytes()
+    );
+    let status = started(&stand_in).expect("the placed file starts");
+    assert_eq!(status.code(), Some(7));
+}
+
+#[test]
+fn the_place_case_meets_the_stand_in_writer_s_refusal_where_its_runner_ignores_sigchld() {
+    let start = Start::new(WRITER_ROLE);
+    let named = format!("{WRITER_ROLE}={}", start.place().display());
+    passes_under(
+        module_path!(),
+        WRITER_CASE,
+        &["--ignore-signal=CHLD", named.as_str()],
+    );
+    assert!(start.taken(), "the role claimed its start");
+}
+
+/// Each recorded mode that holds an execute bit of the owner, the group or the others reaches
+/// the writer with the file's path, bytes and mode, and `place_with` writes every other file
+/// itself, with its recorded mode. An entry at the path of a file with an execute bit, a link
+/// without a target included, refuses the placement ahead of the writer and stays.
+#[test]
+fn a_file_reaches_the_writer_by_any_execute_bit_and_only_at_a_vacant_path() {
+    let scratch = Scratch::new("rc11-replay-routing");
+    let rows: [(&str, Option<u32>); 8] = [
+        ("by-all", Some(0o755)),
+        ("by-group", Some(0o010)),
+        ("by-others", Some(0o001)),
+        ("by-owner", Some(0o100)),
+        ("denied", Some(0)),
+        ("read", Some(0o640)),
+        ("unread", Some(0o200)),
+        ("unrecorded", None),
+    ];
+    let (by_writer, by_place) = rows.split_at(4);
+    let tree: Tree = rows
+        .iter()
+        .map(|(name, mode)| ((*name).to_owned(), planted(name, *mode)))
+        .collect();
+    let mut handed = Vec::new();
+    place_with(&scratch.0, &tree, &mut |path, bytes, mode| {
+        handed.push((path.to_owned(), bytes.to_vec(), Some(mode)));
+        Ok(())
+    });
+    let expected: Vec<_> = by_writer
+        .iter()
+        .map(|(name, mode)| (scratch.0.join(name), name.as_bytes().to_vec(), *mode))
+        .collect();
+    assert_eq!(handed, expected);
+    for (name, _) in by_writer {
+        let found = fs::symlink_metadata(scratch.0.join(name)).map_err(|error| error.kind());
+        assert_eq!(
+            found.err(),
+            Some(ErrorKind::NotFound),
+            "{name}: the writer alone writes a file with an execute bit"
+        );
+    }
+    for (name, mode) in by_place {
+        let path = scratch.0.join(name);
+        match mode {
+            Some(mode) => assert_eq!(mode_of(&path), *mode, "{name}"),
+            None => assert_eq!(mode_of(&path) & 0o111, 0, "{name}"),
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("the mode is set");
+        assert_eq!(
+            fs::read(&path).expect("the file reads"),
+            name.as_bytes(),
+            "{name}"
+        );
+    }
+
+    let occupied = scratch.0.join("occupied");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&occupied)
+        .expect("the directory is made");
+    symlink("absent", occupied.join("by-owner")).expect("the link is made");
+    let tree = Tree::from([("by-owner".to_owned(), planted("by-owner", Some(0o100)))]);
+    let refused = std::panic::catch_unwind(|| {
+        place_with(&occupied, &tree, &mut |path, _, _| {
+            panic!("the writer is called for the occupied {}", path.display())
+        });
+    })
+    .expect_err("an entry at the path refuses the placement");
+    let message = refused.downcast_ref::<String>();
+    let message = message.expect("the panic carries a formatted message");
+    assert!(
+        message.contains("the recorded name by-owner is new under its root"),
+        "{message}"
+    );
+    assert_eq!(
+        fs::read_link(occupied.join("by-owner")).expect("the link stands"),
+        Path::new("absent")
+    );
 }

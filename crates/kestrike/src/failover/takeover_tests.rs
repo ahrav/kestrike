@@ -14,11 +14,15 @@ use crate::failover::restart::tests::{
     volume_id,
 };
 use crate::failover::retire::{Retirement, Role, Stale};
-use crate::storage::DeviceStatus;
-use crate::storage::gate_fixture::{encode_report, limits};
+use crate::host::HostGate;
+use crate::host::fencer::{Fencer, Release};
+use crate::host::fencer_tests::{commands, fencer_of, host as host_double};
+use crate::storage::device::connect::ConnectError;
+use crate::storage::gate_fixture::{Reserving, Ticking, encode_report, limits};
 use crate::storage::store::sim::{Arm, Request, Shared};
 use crate::storage::store::{Outcome, Write};
 use crate::storage::store_tests::{UNKNOWN, client, committed, shard, stored};
+use crate::storage::{DeviceStatus, SpdkAttachError};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -1468,6 +1472,130 @@ fn device_refusals_after_the_cas_name_the_own_tenure() {
     }
 }
 
+/// C's takeover as a revalidated nomination of `store`'s shard record starts it.
+fn nominated(store: &Shared) -> Takeover<'static> {
+    let witness = Revalidated {
+        shard: shard(),
+        target: Target::of(&shard_now(store)),
+        until_us: 50,
+    };
+    Takeover::nominated(standby_c(), &witness, 49)
+        .expect("an unexpired witness of this shard starts the takeover")
+}
+
+/// A takeover whose connect meets a held device lock refuses `Driver(LiveQueues)` behind its compare-and-swap. The
+/// nominated takeover runs through the product fencer in reserving mode, whose connect returns the attach refusal
+/// of a device lock held elsewhere. The connect runs once and reads the committed takeover, the refusal names the
+/// own tenure as its recovery, and the fencer holds no driver.
+#[test]
+fn a_takeover_whose_connect_meets_a_held_device_lock_refuses_live_queues_behind_its_cas() {
+    let store = restart_tests::store(shard_record(), with_c());
+    let arena = crate::storage::gate_fixture::arena();
+    let clock = Ticking::default();
+    let connects = std::cell::Cell::new(0);
+    let mut fencer = Fencer::new(
+        &HostGate::qualified(),
+        || {
+            connects.set(connects.get() + 1);
+            assert_eq!(
+                shard_now(&store),
+                taken(&shard_record(), c_host()),
+                "the connect follows the committed takeover"
+            );
+            let held = SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock);
+            Err::<(Reserving, Pair), _>(ConnectError::Attach(held))
+        },
+        limits(),
+        &arena,
+        &clock,
+    );
+    let run = nominated(&store).run(&mut client(&store), &stored_c(), &mut fencer);
+    assert_eq!(
+        run.map(drop),
+        Err(Refused {
+            check: Check::Driver(Driver::LiveQueues),
+            recovery: Some(own_target()),
+        })
+    );
+    assert_eq!(connects.get(), 1, "one connect");
+    assert!(matches!(fencer.release(), Release::Unconnected));
+    assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+}
+
+/// A reservation type value NVMe reserves. The Report parser reads the types 0 and 2 and refuses every other, and a
+/// reserved value is no observation of the reservation.
+const RESERVED_TYPE: u8 = 7;
+
+/// Runs C's nominated takeover over the fixture's records through the product fencer in reserving mode, connected
+/// to the gate fixture's reserving driver on `registry` as C's pair. Returns the run's refusal, or `Ok` for a
+/// takeover that acquired its tenure, and the store. The helper asserts that the fencer's release returns the
+/// driver: it is for a registry that delivers every completion, so the table has ended every command by then.
+fn nominated_through_the_fencer(
+    registry: &Rc<RefCell<Reservation>>,
+) -> (Result<(), Refused>, Shared) {
+    let store = restart_tests::store(shard_record(), with_c());
+    let arena = crate::storage::gate_fixture::arena();
+    let clock = Ticking::default();
+    let (disk, _control) = host_double(registry, c_pair(), 9);
+    let mut fencer = fencer_of(disk, c_pair(), &arena, &clock);
+    let run = nominated(&store).run(&mut client(&store), &stored_c(), &mut fencer);
+    let run = run.map(drop);
+    assert!(matches!(fencer.release(), Release::Driver(_)), "{run:?}");
+    (run, store)
+}
+
+/// A Report #1 whose reservation type is a value NVMe reserves refuses `Unparsed(Unreadable)`. A holds and C is
+/// registered, so the Report is whole and passes the driver's identity check, which reads no type; the takeover's
+/// own parse refuses it. The takeover issues that one Report and no preempt, names its tenure as the recovery and
+/// leaves the registrations as they were.
+#[test]
+fn a_first_report_of_a_reserved_type_refuses_unparsed_after_one_report_and_no_preempt() {
+    let registry = a_holds_c_registered();
+    registry.borrow_mut().rtype = RESERVED_TYPE;
+    let (run, store) = nominated_through_the_fencer(&registry);
+    assert_eq!(
+        run,
+        Err(Refused {
+            check: Check::Unparsed(NotSole::Unreadable),
+            recovery: Some(own_target()),
+        })
+    );
+    assert_eq!(commands(&registry), ["report"], "one Report and no preempt");
+    assert_eq!(
+        registry.borrow().entries,
+        [
+            registrant(owner_pair(), 1, true),
+            registrant(c_pair(), 2, false)
+        ]
+    );
+    assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+}
+
+/// A Report #2 whose reservation type is a value NVMe reserves refuses `SecondUnparsed(Unreadable)`. Report #1
+/// shows A holding a type-2 reservation with C registered and the preempt of A's key succeeds, so the reserved
+/// type stands in Report #2 alone. The takeover issues three commands, names its tenure as the recovery and leaves
+/// C the one registrant, holding.
+#[test]
+fn a_second_report_of_a_reserved_type_refuses_second_unparsed_after_three_commands() {
+    let registry = a_holds_c_registered();
+    registry.borrow_mut().preempted_rtype = RESERVED_TYPE;
+    let (run, store) = nominated_through_the_fencer(&registry);
+    assert_eq!(
+        run,
+        Err(Refused {
+            check: Check::SecondUnparsed(NotSole::Unreadable),
+            recovery: Some(own_target()),
+        })
+    );
+    assert_eq!(
+        commands(&registry),
+        ["report", "lineage", "report"],
+        "Report #1, the preempt and Report #2"
+    );
+    assert_eq!(registry.borrow().entries, [registrant(c_pair(), 2, true)]);
+    assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+}
+
 /// A takeover whose holder is another volume's refuses `Stale` at step 1 with no write and no device call.
 #[test]
 fn a_takeover_of_another_volume_refuses_stale() {
@@ -1877,6 +2005,42 @@ fn a_takeover_value_passes_the_attach_gate_without_a_gate_command() {
     assert_eq!((token.generation, token.epoch), expected);
     let r = registry.borrow();
     assert!(!r.log.is_empty() && r.log.iter().all(|c| c.is_report()));
+}
+
+/// A takeover carries its volume record's layout to the attach: the serving authority built from it binds that
+/// layout beside the warm source that reads under it, and binds it still once the source is taken and the attach
+/// starts cold.
+#[test]
+fn a_takeover_carries_its_volume_records_layout_to_its_attach() {
+    use crate::storage::gate_fixture::ZeroClock;
+    let store = restart_tests::store(shard_record(), with_c());
+    let stored = with_c().layout;
+    let path = takeover_of(&store, c_host());
+    let taken = path
+        .run(
+            &mut client(&store),
+            &stored_c(),
+            &mut Card::new(c_pair(), &a_holds_c_registered()),
+        )
+        .unwrap();
+    assert_eq!(
+        taken.warm().map(|source| *source.layout()),
+        Some(stored),
+        "premise: the record names a checkpoint"
+    );
+    assert_eq!(taken.layout(), stored, "the capability's layout");
+    let (mut authority, _) = crate::storage::ServingAuthority::restarted(
+        path.restart.bounds,
+        Box::new(ZeroClock),
+        taken,
+    );
+    assert_eq!(authority.bound_layout(), Some(stored), "beside the source");
+    drop(authority.take_warm());
+    assert_eq!(
+        authority.bound_layout(),
+        Some(stored),
+        "with the source taken, for an attach that starts cold"
+    );
 }
 
 /// ENDED-GRANTS-NOTHING at the serving poll of a takeover's authority.

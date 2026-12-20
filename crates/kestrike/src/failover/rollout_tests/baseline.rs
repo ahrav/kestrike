@@ -1,4 +1,4 @@
-//! The gate retains takeover baselines for the `MAX_SLOTS` lowest-numbered omitted shards.
+//! The gate keeps the takeover baseline of a shard its view omits until a tick compares the shard's owner with it.
 
 use super::gate::{admitted_pairs, solo, tick};
 use super::rules::{gate_with, handoff, logged};
@@ -93,7 +93,9 @@ fn a_rebuilt_row_s_baseline_stands_while_the_view_omits_its_shard() {
     record.attempts += 1;
     record.standby = None;
     let mut restarted = Gate::new(bounds());
-    restarted.rebuild([logged], [], world.now_us).unwrap();
+    restarted
+        .rebuild([logged], [], [], None, world.now_us)
+        .unwrap();
     world.omitted.push(shard(1));
     let omitted = tick(&mut restarted, &mut world, Vec::new());
     assert_ne!(omitted.state, State::Halted);
@@ -104,7 +106,7 @@ fn a_rebuilt_row_s_baseline_stands_while_the_view_omits_its_shard() {
 }
 
 #[test]
-fn a_gate_with_no_wave_and_no_action_keeps_no_baseline_of_an_omitted_shard() {
+fn a_gate_with_no_wave_and_no_action_keeps_the_baseline_of_an_omitted_shard() {
     let mut world = World::new();
     world.put(ShardRecord {
         active: volume(SIXTH),
@@ -114,21 +116,17 @@ fn a_gate_with_no_wave_and_no_action_keeps_no_baseline_of_an_omitted_shard() {
     tick(&mut gate, &mut world, Vec::new());
     world.later(1);
     world.omitted.push(shard(2));
-    tick(&mut gate, &mut world, Vec::new());
+    let idle = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&idle), (State::Idle, Some(Reason::NoWave)));
     world.later(1);
     take(&mut world, 2);
-    let command = handoff(&world, 1, 7);
-    let admitted = tick(&mut gate, &mut world, vec![command]);
-    assert_eq!(admitted_pairs(&admitted), [(1, 1)]);
-    world.later(1);
     world.omitted.clear();
     let listed = tick(&mut gate, &mut world, Vec::new());
-    assert_ne!(listed.state, State::Halted);
-    assert_eq!(gate.halt(), None);
+    assert_eq!(read(&listed), TAKEOVER);
 }
 
 #[test]
-fn the_install_of_another_wave_ends_the_baseline_of_an_omitted_shard() {
+fn the_install_of_another_wave_keeps_the_baseline_of_an_omitted_shard() {
     let Command::Start {
         release: installed,
         mut authorization,
@@ -142,12 +140,12 @@ fn the_install_of_another_wave_ends_the_baseline_of_an_omitted_shard() {
         authorization,
     };
     let rows = [
-        ("no command", None, true),
-        ("a renewed authorization", Some(renewal), true),
-        ("the next color", Some(start(B, release(1, NEW))), false),
-        ("another release id", Some(start(A, release(2, NEW))), false),
+        ("no command", None),
+        ("a renewed authorization", Some(renewal)),
+        ("the next color", Some(start(B, release(1, NEW)))),
+        ("another release id", Some(start(A, release(2, NEW)))),
     ];
-    for (name, command, halted) in rows {
+    for (name, command) in rows {
         let (mut gate, mut world) = unfinished();
         world.later(1);
         world.omitted.push(shard(2));
@@ -160,7 +158,7 @@ fn the_install_of_another_wave_ends_the_baseline_of_an_omitted_shard() {
         world.later(1);
         world.omitted.clear();
         let listed = tick(&mut gate, &mut world, Vec::new());
-        assert_eq!(read(&listed) == TAKEOVER, halted, "{name}: {listed:?}");
+        assert_eq!(read(&listed), TAKEOVER, "{name}");
     }
 }
 
@@ -169,7 +167,8 @@ fn the_first_wave_a_gate_installs_keeps_the_baseline_of_an_omitted_shard() {
     let mut world = solo();
     let restored = logged(&world, 7, 1);
     let mut gate = Gate::new(bounds());
-    gate.rebuild([restored], [], world.now_us).unwrap();
+    gate.rebuild([restored], [], [], None, world.now_us)
+        .unwrap();
     tick(&mut gate, &mut world, Vec::new());
     world.later(1);
     world.omitted.push(shard(2));
@@ -185,13 +184,14 @@ fn the_first_wave_a_gate_installs_keeps_the_baseline_of_an_omitted_shard() {
 }
 
 #[test]
-fn the_gate_keeps_the_baselines_of_the_max_slots_lowest_omitted_shards() {
+fn the_gate_refuses_a_tick_whose_view_omits_more_than_max_slots_baselines() {
     let extra: Vec<Shard> = (0..=MAX_SLOTS as u32).map(|at| shard(6 + at)).collect();
+    let refused = (State::Held, Some(Reason::Inventory));
     let rows = [
-        ("the last shard inside the bound", MAX_SLOTS - 1, true),
-        ("the shard past the bound", MAX_SLOTS, false),
+        ("the bound", MAX_SLOTS, false),
+        ("one past the bound", MAX_SLOTS + 1, true),
     ];
-    for (name, moved, halted) in rows {
+    for (name, omitted, refuses) in rows {
         let mut world = solo();
         for at in &extra {
             world.put(shard_record(at.get(), 3, Some(4)));
@@ -200,13 +200,21 @@ fn the_gate_keeps_the_baselines_of_the_max_slots_lowest_omitted_shards() {
         let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
         assert_eq!(admitted_pairs(&first), [(1, 1)]);
         world.later(1);
-        world.omitted.clone_from(&extra);
-        tick(&mut gate, &mut world, Vec::new());
+        world.omitted.extend(&extra[..omitted]);
+        let over = tick(&mut gate, &mut world, vec![Command::Resume]);
+        assert_eq!(read(&over) == refused, refuses, "{name}: {over:?}");
+        let answer = match refuses {
+            true => Decision::Refused(Reason::Inventory),
+            false => Decision::Accepted,
+        };
+        assert_eq!(over.decisions, [answer], "{name}");
+        let kept = gate.kept().filter(|kept| kept.marked).count();
+        assert_eq!(kept, omitted, "{name}");
         world.later(1);
-        take(&mut world, extra[moved].get());
+        take(&mut world, extra[omitted - 1].get());
         world.omitted.clear();
         let listed = tick(&mut gate, &mut world, Vec::new());
-        assert_eq!(read(&listed) == TAKEOVER, halted, "{name}: {listed:?}");
+        assert_eq!(read(&listed), TAKEOVER, "{name}: {listed:?}");
     }
 }
 
@@ -251,7 +259,7 @@ fn a_shard_listed_again_under_another_halt_keeps_its_baseline_for_the_resume() {
 }
 
 #[test]
-fn a_start_that_replaces_the_wave_is_refused_while_a_kept_baseline_s_shard_is_listed_unread() {
+fn a_start_that_replaces_the_wave_keeps_the_kept_baseline_of_a_shard_listed_unread() {
     let Command::Start {
         release: installed,
         mut authorization,
@@ -275,19 +283,13 @@ fn a_start_that_replaces_the_wave_is_refused_while_a_kept_baseline_s_shard_is_li
         release: rolled,
         authorization,
     };
-    let refused = Decision::Refused(Reason::Store);
     let rows = [
-        ("a renewed authorization", renewal, Decision::Accepted, true),
-        ("the next color", start(B, release(1, NEW)), refused, true),
-        (
-            "another release id",
-            start(A, release(2, NEW)),
-            refused,
-            true,
-        ),
-        ("a rollback", rollback, Decision::Accepted, true),
+        ("a renewed authorization", renewal),
+        ("the next color", start(B, release(1, NEW))),
+        ("another release id", start(A, release(2, NEW))),
+        ("a rollback", rollback),
     ];
-    for (name, command, decision, halted) in rows {
+    for (name, command) in rows {
         let (mut gate, mut world) = unfinished();
         world.later(1);
         world.omitted.push(shard(2));
@@ -297,12 +299,12 @@ fn a_start_that_replaces_the_wave_is_refused_while_a_kept_baseline_s_shard_is_li
         world.omitted.clear();
         world.unread.push(shard(2));
         let sent = tick(&mut gate, &mut world, vec![command]);
-        assert_eq!(sent.decisions, [decision], "{name}");
+        assert_eq!(sent.decisions, [Decision::Accepted], "{name}");
+        assert_eq!(gate.halt(), None, "{name}");
         world.later(1);
         world.unread.clear();
         let listed = tick(&mut gate, &mut world, Vec::new());
-        assert_eq!(read(&listed) == TAKEOVER, halted, "{name}: {listed:?}");
-        assert_eq!(gate.halt().is_some(), halted, "{name}");
+        assert_eq!(read(&listed), TAKEOVER, "{name}: {listed:?}");
     }
 }
 
@@ -882,7 +884,9 @@ fn a_rebuilt_row_s_baseline_stands_behind_a_halt_the_tick_reads_ahead_of_its_sha
     record.attempts += 1;
     record.standby = None;
     let mut restarted = Gate::new(bounds());
-    restarted.rebuild([logged], [], world.now_us).unwrap();
+    restarted
+        .rebuild([logged], [], [], None, world.now_us)
+        .unwrap();
     held_at(&mut world, 1, true);
     let ahead = tick(&mut restarted, &mut world, Vec::new());
     assert_eq!(read(&ahead), (State::Halted, Some(Reason::ReplacementHeld)));
@@ -897,7 +901,8 @@ fn a_rebuilt_row_s_baseline_stands_through_the_install_of_another_wave() {
     let mut world = solo();
     let restored = logged(&world, 7, 1);
     let mut gate = Gate::new(bounds());
-    gate.rebuild([restored], [], world.now_us).unwrap();
+    gate.rebuild([restored], [], [], None, world.now_us)
+        .unwrap();
     world.omitted.push(shard(1));
     let started = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     assert_eq!(started.decisions, [Decision::Accepted]);
@@ -1043,7 +1048,7 @@ fn a_handoff_verified_under_a_halt_reads_as_no_takeover_behind_the_resume() {
 }
 
 #[test]
-fn a_halted_tick_that_releases_the_last_action_keeps_no_baseline_of_an_omitted_shard() {
+fn a_halted_tick_that_releases_the_last_action_keeps_the_baseline_of_an_omitted_shard() {
     let mut world = World::new();
     let mut gate = gate();
     let command = handoff(&world, 3, 7);
@@ -1064,7 +1069,7 @@ fn a_halted_tick_that_releases_the_last_action_keeps_no_baseline_of_an_omitted_s
     world.omitted.clear();
     let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
     assert_eq!(resumed.decisions, [Decision::Accepted]);
-    assert_eq!(gate.halt(), None, "{resumed:?}");
+    assert_eq!(read(&resumed), TAKEOVER);
 }
 
 #[test]
@@ -1190,4 +1195,134 @@ fn a_refused_handoff_s_target_named_owner_of_a_listed_shard_halts_as_a_takeover(
         assert_eq!(resumed.decisions, [Decision::Accepted]);
         assert_ne!(gate.halt(), Some(Reason::Takeover), "{resumed:?}");
     }
+}
+
+#[test]
+fn a_copy_of_the_replaced_gate_s_rollback_leaves_the_carried_halt_on_the_gate_of_a_reopen() {
+    let rollback = |id: u64| Command::Rollback {
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: NEW,
+            until_us: u64::MAX,
+        },
+        release: release(id, NEW),
+    };
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![rollback(1)]);
+    assert_eq!(first.decisions, [Decision::Accepted]);
+    world.later(1);
+    take(&mut world, 2);
+    let halted = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&halted), TAKEOVER);
+    world.later(1);
+    let again = tick(&mut gate, &mut world, vec![rollback(1)]);
+    assert_eq!(
+        (read(&again), again.decisions),
+        (TAKEOVER, vec![Decision::Accepted]),
+        "the gate that latched the halt keeps it under a copy of its installed rollback"
+    );
+    let mut reopened = Gate::succeeding(bounds(), &gate);
+    reopened.rebuild([], [], [], None, 0).unwrap();
+    world.later(1);
+    let copy = tick(&mut reopened, &mut world, vec![rollback(1)]);
+    assert_eq!(
+        (read(&copy), copy.decisions),
+        (TAKEOVER, vec![Decision::Accepted]),
+        "the reopened gate keeps the carried halt under the same copy"
+    );
+    assert_eq!(reopened.halt(), Some(Reason::Takeover));
+    world.later(1);
+    let resumed = tick(&mut reopened, &mut world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    assert_eq!(reopened.halt(), None);
+    assert_ne!(resumed.state, State::Halted);
+}
+
+#[test]
+fn a_rollback_that_is_no_copy_of_the_replaced_gate_s_installs_on_the_gate_of_a_reopen_and_ends_the_carried_halt()
+ {
+    let rollback = |id: u64, until_us: u64| Command::Rollback {
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: NEW,
+            until_us,
+        },
+        release: release(id, NEW),
+    };
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![rollback(1, u64::MAX)]);
+    assert_eq!(first.decisions, [Decision::Accepted]);
+    world.later(1);
+    take(&mut world, 2);
+    let halted = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&halted), TAKEOVER);
+    let rows = [
+        ("a renewed authorization", 1, u64::MAX - 1),
+        ("another release id", 2, u64::MAX),
+    ];
+    for (name, id, until_us) in rows {
+        let mut world = world.clone();
+        let mut reopened = Gate::succeeding(bounds(), &gate);
+        reopened.rebuild([], [], [], None, 0).unwrap();
+        world.later(1);
+        let carried = tick(&mut reopened, &mut world, Vec::new());
+        assert_eq!(read(&carried), TAKEOVER, "{name}");
+        world.later(1);
+        let installed = tick(&mut reopened, &mut world, vec![rollback(id, until_us)]);
+        assert_eq!(installed.decisions, [Decision::Accepted], "{name}");
+        assert_eq!(reopened.halt(), None, "{name}: {installed:?}");
+        let releases: Vec<Option<u64>> = (installed.admitted.iter())
+            .map(|action| action.release())
+            .collect();
+        assert_eq!(
+            (admitted_pairs(&installed), releases),
+            (vec![(1, 1)], vec![Some(id)]),
+            "{name}: the installed wave admits its release's first restart"
+        );
+    }
+}
+
+#[test]
+fn a_rollback_of_an_earlier_color_of_the_replaced_gate_s_release_leaves_the_carried_halt_on_the_gate_of_a_reopen()
+ {
+    let rollback = |color: Color| Command::Rollback {
+        authorization: Authorization {
+            wave: Wave { zone: ZONE, color },
+            target: NEW,
+            until_us: u64::MAX,
+        },
+        release: release(1, NEW),
+    };
+    let standing = (State::Halted, Some(Reason::StoreRegression));
+    let (mut gate, mut world) = unfinished();
+    world.later(1);
+    let second = tick(&mut gate, &mut world, vec![rollback(B)]);
+    assert_eq!(second.decisions, [Decision::Accepted]);
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let alarmed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&alarmed), standing);
+    world.inputs.store_alarm = false;
+    let mut reopened = Gate::succeeding(bounds(), &gate);
+    reopened.rebuild([], [], [], None, 0).unwrap();
+    world.later(1);
+    let earlier = tick(&mut reopened, &mut world, vec![rollback(A)]);
+    assert_eq!(
+        (read(&earlier), earlier.decisions, earlier.admitted.len()),
+        (standing, vec![Decision::Accepted], 0),
+        "the reopened gate keeps the carried halt under the first color of the release it carries"
+    );
+    assert_eq!(reopened.halt(), Some(Reason::StoreRegression));
+    world.later(1);
+    let resumed = tick(&mut reopened, &mut world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    assert_eq!(reopened.halt(), None, "{resumed:?}");
 }
