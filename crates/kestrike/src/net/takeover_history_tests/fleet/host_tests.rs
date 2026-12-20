@@ -1901,18 +1901,17 @@ fn printed(log: &hosts::HostLog) -> Vec<(String, String)> {
 }
 
 /// The digest of a host run covers every field of its host log but the dropped targets: the drawn boot order and
-/// arrivals, the round each episode fired at, the exempt shards by name and the store class of a held entry's
-/// recovery, beside each count and list the host line already held. Each field the log's `Debug` form prints has a
-/// case that edits it alone ([`printed`]), so a field the form stops printing fails its case, and a field it starts
-/// printing fails the comparison of the two sets until a case edits it. A report that lists a dropped target
-/// differs from the run's and keeps its host log's `Debug` form and its digest. The form leaves out two more lists,
-/// which the witnesses of the two branches behind a hold read: the stale refusals and the tenures deposed unopened
-/// (`HostLog::stale_refusals`, `HostLog::deposed_unopened`). The form leaves out [`HostLog::held_volume`] as well.
+/// arrivals, the round each episode fired at, the exempt shards by name, the store class of a held entry's
+/// recovery and the entry's volume, the stale refusals and the tenures deposed unopened, beside each count and
+/// list the host line already held. Each field the log's `Debug` form prints has a case that edits it alone
+/// ([`printed`]), so a field the form stops printing fails its case, and a field it starts printing fails the
+/// comparison of the two sets until a case edits it. A report that lists a dropped target differs from the run's
+/// and keeps its host log's `Debug` form and its digest.
 #[test]
 fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dropped_targets() {
     let report = passing(&Config::host_loss(1));
     type Edit = fn(&mut hosts::HostLog);
-    let edits: [(&str, Edit); 45] = [
+    let edits: [(&str, Edit); 48] = [
         ("nominations", |log| log.nominations += 1),
         ("addressed", |log| log.addressed += 1),
         ("unmatched probes", |log| log.unmatched_probes += 1),
@@ -1997,6 +1996,15 @@ fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dro
             log.parked_published.push((1, H0, 1))
         }),
         ("a role change", |log| log.role_changes.push((1, 1, H0))),
+        ("a stale refusal", |log| log.stale_refusals.push((1, H0, 1))),
+        ("a tenure deposed unopened", |log| {
+            let tenure = crate::oracle::Tenure { g: 1, a: 2 };
+            log.deposed_unopened.push((1, tenure))
+        }),
+        ("a held entry's volume", |log| {
+            let volume = crate::failover::records::VolumeId::new("vol-0f000000000000bbb");
+            log.held_volume.push(volume.expect("a volume ID"))
+        }),
     ];
     let before = printed(&report.hosts);
     let mut covered = BTreeSet::new();

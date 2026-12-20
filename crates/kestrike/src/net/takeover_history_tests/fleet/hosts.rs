@@ -1542,11 +1542,10 @@ pub(crate) struct HostLog {
     pub(crate) held_volume: Vec<VolumeId>,
 }
 
-/// The derived form less [`HostLog::dropped_targets`], [`HostLog::stale_refusals`] and
-/// [`HostLog::deposed_unopened`]: no report line and no digest reads the three, and a report's equality, which a
-/// replay is compared by, covers them. A report's hash line reads the report's `Debug` form, so a field printed
-/// here is part of every run's digest, and the host run's digest test edits each printed field in turn: a field
-/// this impl stops printing fails its case there. The form leaves out [`HostLog::held_volume`] as well.
+/// The derived form less [`HostLog::dropped_targets`]: no report line and no digest reads that list, and a
+/// report's equality, which a replay is compared by, covers it. A report's hash line reads the report's `Debug`
+/// form, so a field printed here is part of every run's digest, and the host run's digest test edits each printed
+/// field in turn: a field this impl stops printing fails its case there.
 impl core::fmt::Debug for HostLog {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let Self {
@@ -1595,9 +1594,9 @@ impl core::fmt::Debug for HostLog {
             parked_published,
             role_changes,
             dropped_targets: _,
-            stale_refusals: _,
-            deposed_unopened: _,
-            held_volume: _,
+            stale_refusals,
+            deposed_unopened,
+            held_volume,
         } = self;
         f.debug_struct("HostLog")
             .field("nominations", nominations)
@@ -1620,6 +1619,8 @@ impl core::fmt::Debug for HostLog {
             .field("gray_readings", gray_readings)
             .field("gray", gray)
             .field("takeovers", takeovers)
+            .field("stale_refusals", stale_refusals)
+            .field("deposed_unopened", deposed_unopened)
             .field("reports", reports)
             .field("refused", refused)
             .field("stale_replies", stale_replies)
@@ -1640,6 +1641,7 @@ impl core::fmt::Debug for HostLog {
             .field("headrooms", headrooms)
             .field("held", held)
             .field("held_recovery", held_recovery)
+            .field("held_volume", held_volume)
             .field("handoffs", handoffs)
             .field("parks", parks)
             .field("parked_published", parked_published)
