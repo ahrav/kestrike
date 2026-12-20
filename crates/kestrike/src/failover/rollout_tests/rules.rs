@@ -4024,7 +4024,7 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
     use Withdrawal::{Flipped, Planned, RecordedHolder, Report, Unheld, Unverified};
     let [planned, flipped, unverified, unheld, held, report] =
         [Planned, Flipped, Unverified, Unheld, RecordedHolder, Report].map(Some);
-    let [ahead, behind] = [true, false].map(Some);
+    let [ahead, behind] = [0, 1].map(Some);
     let cases = [
         ("another operation's exit", 9, Exited, planned, None, 1),
         ("the request received", 7, Received, planned, None, 1),
@@ -4056,15 +4056,14 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
             world.complete(&action);
             let left = &mut world.departed[0].1;
             (left.exit, left.withdrawal) = (exit(operation(id), status), cause);
-            if let Some(ahead) = beside {
-                let mut other = VolumeEntry {
-                    exit: None,
-                    withdrawal: planned,
+            if let Some(at) = beside {
+                let other = VolumeEntry {
+                    volume: volume("vol-0f"),
                     ..*left
                 };
-                let moved = if ahead { left } else { &mut other };
-                moved.volume = volume("vol-0f");
-                world.departed.insert(usize::from(!ahead), (host(1), other));
+                world.departed.push((host(1), other));
+                let entry = &mut world.departed[at].1;
+                (entry.exit, entry.withdrawal) = (None, planned);
             }
             world.records.get_mut(&shard(1)).unwrap().standby = Some(host(2));
             tick(&mut gate, &mut world, Vec::new());

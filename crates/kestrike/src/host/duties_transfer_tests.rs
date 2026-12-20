@@ -5070,13 +5070,13 @@ fn a_slot_read_that_runs_out_of_the_slot_area_at_either_edge_reports_every_unit_
 }
 
 /// The record a transfer request was sealed for and the last status its tenure published, where a no-holder hold
-/// withdrew the tenure while the request was pending. The tenure is a linked one of the warm volume, built as
-/// [`requested_with`] builds it, that publishes on every turn and takes no client request. On the turn its open
-/// settles, every registrant of the reservation table stops holding, the inline lane starts to hold its
-/// completions and the request is delivered, so the request reads `received` when a Report of the authority finds
-/// nobody holding and withdraws the tenure for `Cause::Unheld`. The lane lets its completions go on the first turn
-/// that finds the authority withdrawn, so the owner observes the shard record again. The tenure is stopped on the
-/// first status whose entry reads the request `waiting`, or at round `CAP`.
+/// withdrew the tenure while the request was pending. The tenure is a linked one of the warm volume, with a
+/// capture policy, a roll cap and the request intake, that publishes on every turn and takes no client request. On
+/// the turn its open settles, every registrant of the reservation table stops holding, the inline lane starts to
+/// hold its completions and the request is delivered, so the request reads `received` when a Report of the
+/// authority finds nobody holding and withdraws the tenure for `Cause::Unheld`. The lane lets its completions go
+/// from the first turn that finds the authority withdrawn, so the owner observes the shard record again. The
+/// tenure is stopped on the first status whose entry reads the request `waiting`, or at round `CAP`.
 pub(crate) fn pending_at_a_no_holder_hold() -> (ShardRecord, crate::host::link::Status) {
     use super::step_tests::{NEVER, step_duties};
     use crate::failover::report::ExitStatus;
@@ -5102,7 +5102,7 @@ pub(crate) fn pending_at_a_no_holder_hold() -> (ShardRecord, crate::host::link::
                 });
             let storage = stage.storage;
             let waiting = Cell::new(false);
-            let (mut sealed_for, mut last, mut released) = (None, None, false);
+            let (mut sealed_for, mut last) = (None, None);
             stage.serve_until(
                 |_, round, stop| {
                     if waiting.get() || round >= CAP {
@@ -5125,10 +5125,8 @@ pub(crate) fn pending_at_a_no_holder_hold() -> (ShardRecord, crate::host::link::
                         sealed_for = Some(record);
                     }
                     let state = owner.authority_report().state;
-                    let withdrawn = matches!(state, State::Withdrawn | State::Closed);
-                    if withdrawn && sealed_for.is_some() && !released {
+                    if matches!(state, State::Withdrawn | State::Closed) {
                         duties.lane.inline_mut().release_all();
-                        released = true;
                     }
                     let exit = duties.turn(owner, now);
                     let published = link.status.take();
