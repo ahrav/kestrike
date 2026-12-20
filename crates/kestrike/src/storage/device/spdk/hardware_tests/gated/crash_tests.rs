@@ -10669,6 +10669,70 @@ impl<C: Call> Call for Strayed<'_, C> {
     }
 }
 
+/// A connection that wraps another hands the hook of the call seam on to it, so under the wrapper the fill's
+/// flag `sent` and its note of a failed call tell what they tell on the wrapped connection alone. `Strayed`
+/// passes each call through to an [`Ending`], which runs the hook behind its own write. A first refill that
+/// ends ahead of its write leaves the flag unset and is noted as one that wrote no request; one that ends
+/// behind its write has raised the flag and is noted as written; and a second refill that ends ahead of its
+/// write is noted as one that wrote no request, behind the flag that the first raised. A wrapper that ran the
+/// hook ahead of a plain call, as the seam's provided body does, would raise the flag and note a written
+/// request in all three rows. `Late`, `Halting`, `Losing` and `Asking` hand the hook on in the same form, a
+/// call of the wrapped connection's `call_noting` with the hook they were given, and are held by that form
+/// and by no case of their own.
+#[test]
+fn a_connection_that_wraps_another_hands_the_seam_s_hook_on_so_a_call_that_ends_unwritten_raises_no_flag()
+ {
+    let given = Given {
+        instant: Some(Instant::Streaming),
+        rounds: 2,
+        pace_ms: 0,
+    };
+    let why = "the channel ended";
+    for (at, written) in [(1, false), (1, true), (2, false)] {
+        let cycle = Cycle::new();
+        let (exercise, acts, dir) = (&cycle.exercise, &cycle.acts, cycle.dir());
+        let mut book = Book::create(dir, &exercise.header()).unwrap();
+        for act in acts.steps() {
+            book.append(act.op, act.key, act.version, SESSION).unwrap();
+        }
+        drop(book);
+        let (sent, acked) = (Cell::new(0), Cell::new(0));
+        let call = Strayed {
+            call: Ending {
+                sent: &sent,
+                session: SESSION,
+                at,
+                written,
+                why,
+            },
+            acked: &acked,
+            at: None,
+        };
+        let noted = Noted::connected(call, acts.clone(), SESSION);
+        let streamed = streamed(exercise, &given, &noted, &mut |_| ());
+        assert_eq!(streamed, Err(why.to_owned()));
+        let unreplied = noted.failed.borrow().clone();
+        let closing = Unreplied {
+            why: why.to_owned(),
+            written,
+            taken: false,
+        };
+        let raised = noted.sent.load(Ordering::Acquire);
+        assert_eq!(
+            (unreplied.as_ref(), sent.get(), acked.get(), raised),
+            (
+                Some(&closing),
+                at - 1 + u64::from(written),
+                at - 1,
+                at > 1 || written
+            ),
+            "refill {at}, written {written}: under the wrapper the hook runs where the wrapped connection \
+             runs it, behind a written request alone, so the relay notes whether the request was written \
+             and raises its flag behind a written request alone"
+        );
+    }
+}
+
 #[test]
 fn a_streaming_fill_publishes_no_ask_behind_an_acknowledgment_under_another_session_than_it_connected_under()
  {
