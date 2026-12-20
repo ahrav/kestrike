@@ -793,36 +793,49 @@ fn a_namespace_notice_at_a_statistics_poll_turns_an_installed_driver_gone_ahead_
 /// under a format no attach takes. The next read and the next write are refused ahead of the native layer.
 /// Behind a poll whose notice changes nothing the driver runs on, and its next read goes through the handle the
 /// poll's lookup returned: the scripted layer answers each lookup with a handle of its own, so a driver that kept
-/// the install's handle would submit through an older one.
+/// the install's handle would submit through an older one. It runs on the same way behind a notice whose refresh
+/// changed the namespace's count of used blocks alone, with no controller event: that count moves while a volume
+/// is written and no command is sized from it, so a driver that held the whole Identify pages would end its
+/// incarnation over a device that kept every fact the attach accepted.
 #[test]
 fn a_statistics_poll_holds_every_accepted_namespace_fact_and_keeps_the_handle_it_validated() {
     use super::disk_tests::{Script, namespace_handle};
     use crate::storage::device::ControllerEvent;
     type Change = fn(&mut Script);
-    let rows: [(&str, &str, Option<Change>); 5] = [
+    let rows: [(&str, &str, Change, bool); 6] = [
         (
             "0000:b8:11.0",
             "a metadata size",
-            Some(|script| script.facts.as_mut().unwrap().metadata_size = 8),
+            |script| script.facts.as_mut().unwrap().metadata_size = 8,
+            false,
         ),
         (
             "0000:b8:12.0",
             "a protection type",
-            Some(|script| script.facts.as_mut().unwrap().protection_type = 1),
+            |script| script.facts.as_mut().unwrap().protection_type = 1,
+            false,
         ),
         (
             "0000:b8:13.0",
             "an inactive namespace",
-            Some(|script| script.facts.as_mut().unwrap().active = false),
+            |script| script.facts.as_mut().unwrap().active = false,
+            false,
         ),
         (
             "0000:b8:14.0",
             "another queue size",
-            Some(|script| script.facts.as_mut().unwrap().max_queue_size /= 2),
+            |script| script.facts.as_mut().unwrap().max_queue_size /= 2,
+            false,
         ),
-        ("0000:b8:15.0", "no change", None),
+        ("0000:b8:15.0", "no change", |_| {}, true),
+        (
+            "0000:b8:17.0",
+            "the count of used blocks alone",
+            |script| script.namespace_data.as_mut().unwrap().nuse += 8,
+            true,
+        ),
     ];
-    for (bdf, what, change) in rows {
+    for (bdf, what, change, serves_on) in rows {
         let rig = rig(bdf);
         let record = rig.local();
         let mut registration = registration_tests::registered(&rig.env, &rig.arena);
@@ -841,7 +854,7 @@ fn a_statistics_poll_holds_every_accepted_namespace_fact_and_keeps_the_handle_it
         );
         let lookups = || SCRIPT.with_borrow(|script| script.lookups.clone());
         let installed = lookups();
-        super::disk_tests::notice_at_next_admin_poll(change.unwrap_or(|_| {}));
+        super::disk_tests::notice_at_next_admin_poll(change);
         disk.service();
         assert!(
             SCRIPT.with_borrow(|script| script.failed.is_empty()),
@@ -853,8 +866,9 @@ fn a_statistics_poll_holds_every_accepted_namespace_fact_and_keeps_the_handle_it
             polled.len() > installed.len(),
             "{what}: premise: the poll looked the namespace up again"
         );
-        if change.is_none() {
+        if serves_on {
             assert!(!disk.lost(), "{what}: the driver runs on");
+            assert_eq!(disk.controller_event(), None, "{what}");
             assert_eq!(read(&mut disk, reading), Ok(()), "{what}");
             let last = polled.iter().filter(|looked| **looked == nsid).count() - 1;
             assert_eq!(

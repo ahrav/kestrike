@@ -160,55 +160,56 @@ fn a_null_namespace_structure_captures_nothing() {
     assert!(unsafe { IdentifyRaw::capture(&c, std::ptr::null(), 1) }.is_none());
 }
 
-/// Flips every bit of the byte at `at` of an Identify structure, in place.
-fn flip<T>(page: &mut T, at: usize) {
-    assert!(at < size_of::<T>());
-    // SAFETY: both Identify bindings are plain data whose fields tile their bytes, and `at` lies inside the
-    // structure the exclusive reference names.
-    unsafe { *std::ptr::from_mut(page).cast::<u8>().add(at) ^= 0xFF };
-}
-
-/// `holds` compares the live structures with a capture in place and answers as a comparison of a fresh capture
-/// answers: true over equal pages, and false over a controller page that differs in its first or in its last
-/// byte, over a namespace page that differs alone, over a null namespace and under another namespace ID.
+/// The comparison in place holds every bit [`IdentifyFacts::decode`] reads and no other: over a capture, each
+/// single bit of either structure whose flip changes what the decode returns also ends the hold, so no decoded
+/// fact can change behind it, and the bits it holds are the 699 of the controller's spans and the 216 of the
+/// namespace's, counted by hand from the fields' sizes. The namespace's count of used blocks is none of them.
+/// The live structures read as the bytes a capture of them holds, and a null namespace reads as none.
 #[test]
-fn holds_answers_for_the_live_pages_as_a_comparison_of_a_fresh_capture_answers() {
+fn the_comparison_in_place_holds_every_bit_the_decode_reads_and_no_other() {
     let (c, n) = (controller(SERIAL), namespace(1 << 21, 9));
     let kept = captured(&c, &n);
-    let agrees = |c: &sys::spdk_nvme_ctrlr_data, n: &sys::spdk_nvme_ns_data| {
-        // SAFETY: both references are readable structures that nothing writes during the two calls.
-        let (held, fresh) = unsafe { (kept.holds(c, n, 1), IdentifyRaw::capture(c, n, 1)) };
-        assert_eq!(
-            held,
-            fresh.as_ref() == Some(&kept),
-            "the comparison in place and a fresh capture's answer differ"
-        );
-        held
-    };
-    assert!(agrees(&c, &n), "equal pages");
-    let rows = [
-        ("the controller page's first byte", true, 0),
-        ("the controller page's last byte", true, IDENTIFY_LEN - 1),
-        ("the namespace page's first byte alone", false, 0),
+    // SAFETY: both references are readable structures that nothing writes during the calls, and a null namespace
+    // pointer is never read.
+    let (live, null) = unsafe {
         (
-            "the namespace page's last byte alone",
-            false,
-            IDENTIFY_LEN - 1,
-        ),
-    ];
-    for (name, of_controller, at) in rows {
-        let (mut c, mut n) = (controller(SERIAL), namespace(1 << 21, 9));
-        if of_controller {
-            flip(&mut *c, at);
-        } else {
-            flip(&mut *n, at);
+            IdentifyRaw::live(&c, &*n),
+            IdentifyRaw::live(&c, std::ptr::null()),
+        )
+    };
+    assert_eq!(live, Some((kept.controller(), kept.namespace())));
+    assert!(null.is_none(), "a null namespace structure");
+    let facts = IdentifyFacts::decode(&kept).unwrap();
+    let mut held = [0usize; 2];
+    for of_controller in [true, false] {
+        for at in 0..IDENTIFY_LEN {
+            for bit in 0..8 {
+                let (mut controller, mut namespace) = (*kept.controller(), *kept.namespace());
+                let page = if of_controller {
+                    &mut controller
+                } else {
+                    &mut namespace
+                };
+                page[at] ^= 1 << bit;
+                let holds = kept.decoded_bytes_hold(facts.lba_format, &controller, &namespace);
+                let changed = IdentifyRaw::from_parts(1, Box::new(controller), Box::new(namespace));
+                assert!(
+                    !holds || IdentifyFacts::decode(&changed).as_ref() == Ok(&facts),
+                    "bit {bit} of byte {at} changes the decode and is not held (controller: {of_controller})"
+                );
+                held[usize::from(of_controller)] += usize::from(!holds);
+            }
         }
-        assert!(!agrees(&c, &n), "{name}");
     }
-    // SAFETY: a null namespace pointer is never read, and the second call reads two readable structures.
-    let (null, other) = unsafe { (kept.holds(&c, std::ptr::null(), 1), kept.holds(&c, &*n, 2)) };
-    assert!(!null, "a null namespace structure");
-    assert!(!other, "another namespace ID");
+    // The controller's spans: 87 whole bytes and the three bits of VWC. The namespace's: 26 whole bytes, with the
+    // active format's three, the two bits of NSFEAT and the six of the format index.
+    assert_eq!(held, [26 * 8 + 2 + 6, 87 * 8 + 3]);
+    let mut used = *kept.namespace();
+    used[16] ^= 0xFF;
+    assert!(
+        kept.decoded_bytes_hold(facts.lba_format, kept.controller(), &used),
+        "the count of used blocks is no decoded fact"
+    );
 }
 
 #[test]

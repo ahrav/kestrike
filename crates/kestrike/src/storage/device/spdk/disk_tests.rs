@@ -1117,8 +1117,8 @@ pub(super) fn script_accepted() {
     });
 }
 
-/// The namespace check behind a statistics admin poll compares SPDK's cached Identify pages with the attach's
-/// capture in place: a service call that polls an outstanding statistics command allocates nothing. The
+/// The namespace check behind a statistics admin poll holds the accepted facts of SPDK's cached Identify pages to
+/// the attach's capture in place: a service call that polls an outstanding statistics command allocates nothing. The
 /// fixture's call log can grow under a measured call, so the case holds the least of eight calls to zero.
 #[test]
 fn a_service_call_that_polls_an_outstanding_statistics_command_allocates_nothing() {

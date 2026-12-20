@@ -20,7 +20,8 @@ use sys::{
 };
 
 use super::super::acceptance::{
-    AcceptedIdentity, DeviceAcceptance, Mechanism, Provenance, Supply, SupplyVerdict, mechanism,
+    AcceptedIdentity, DeviceAcceptance, Mechanism, Provenance, Supply, SupplyVerdict, facts_hold,
+    mechanism,
 };
 use super::super::disk::LossLatch;
 use super::super::disk::{
@@ -1991,10 +1992,15 @@ impl<N: Native> SpdkDisk<'_, N> {
     }
 
     /// Whether SPDK's cache still holds the namespace the attach accepted: the recorded namespace on the active
-    /// list, its Identify capture, compared in place, and every member of the facts SPDK reports for it: that it
-    /// is active, with no metadata and no protection information, as every accepted namespace is, its sector size
-    /// and capacity, its largest transfer and boundary, and the controller's queue size the driver's limits were
-    /// formed from. An admin
+    /// list, the facts of its Identify structures that [`facts_hold`] lists (every fact the attach decodes and
+    /// reads, with NMIC bit 0, the torn-write fields and RESCAP), and every member of the facts SPDK reports for
+    /// it: that it is active, with no metadata and no protection information, as every accepted namespace is, its
+    /// sector size and capacity, its largest transfer and boundary, and the controller's queue size the driver's
+    /// limits were formed from. The two whole structures stay in the attach's capture as its evidence and are not
+    /// held byte for byte here: the fields this compare leaves out are the namespace's allocation counts, which
+    /// move while a volume is written, and the fields that neither the acceptance, the limits nor the profile
+    /// reads, so a refresh in which those alone changed is no loss. The compare reads the live structures in
+    /// place and allocates nothing. An admin
     /// poll can serve a Namespace Attribute Changed notice, behind which SPDK reads the namespace again in
     /// place; the driver's commands are sized from the geometry the attach accepted, and the attach refuses a
     /// namespace that carries metadata or protection information, so a driver whose
@@ -2015,7 +2021,10 @@ impl<N: Native> SpdkDisk<'_, N> {
                 return false;
             };
             let namespace = N::namespace_data(ns.as_ptr());
-            if !self.facts.identify.raw().holds(identity, namespace, nsid) {
+            let Some((controller, namespace)) = IdentifyRaw::live(identity, namespace) else {
+                return false;
+            };
+            if !facts_hold(&self.facts.identify, controller, namespace) {
                 return false;
             }
             let mut opts = sys::spdk_nvme_io_qpair_opts::default();

@@ -57,8 +57,12 @@
 
 use std::fmt;
 
-use super::identify::{AttachFacts, BlockWrite, IdentifyFacts, IdentifyMalformed, ReadShare};
+use super::identify::{
+    AttachFacts, BlockWrite, IDENTIFY_LEN, IdentifyFacts, IdentifyMalformed, IdentifySnapshot,
+    ReadShare,
+};
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
+use super::torn_write::TornWriteFields;
 use super::{SpdkAttachError, recorded_identity};
 
 use crate::bind::{
@@ -471,9 +475,41 @@ pub(crate) fn attaches_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
     crate::bind::identity_row(kind, pci).is_some() && attaches_row(mechanisms(kind, pci))
 }
 
-/// `shared_namespace` tests NMIC bit 0 at byte 30 of the Identify Namespace structure in `raw`.
-fn shared_namespace(raw: &super::identify::IdentifyRaw) -> bool {
-    raw.namespace()[std::mem::offset_of!(spdk_sys::spdk_nvme_ns_data, nmic)] & 1 == 1
+/// `shared_namespace` tests NMIC bit 0 at byte 30 of the Identify Namespace structure `page`.
+fn shared_namespace(page: &[u8; IDENTIFY_LEN]) -> bool {
+    page[std::mem::offset_of!(spdk_sys::spdk_nvme_ns_data, nmic)] & 1 == 1
+}
+
+/// Whether `controller` and `namespace`, later bytes of the two Identify structures `accepted` holds, still
+/// report what a driver holds of them while it runs: every fact the attach decodes and reads, with NMIC bit 0,
+/// the torn-write fields and the reservation capabilities.
+///
+/// - Every fact [`IdentifyFacts::decode`] reads: the controller's vendor, serial, model, firmware, version,
+///   volatile write cache, ONCS, CTRATT, MDTS, AWUN, AWUPF and ACWU, and the namespace's size (NSZE), active
+///   format with its block size and metadata size, NSFEAT bits 1 and 6, NAWUN, NAWUPF, NACWU, NABSN, NABO,
+///   NABSPF and NOIOB.
+/// - NMIC bit 0, which S3 reads, and the torn-write fields the profile reads.
+/// - RESCAP, the namespace's reservation capabilities: a driver that fences by reservations rests on the
+///   reservation types the namespace takes and on whether a reservation persists through a power loss.
+///
+/// The fields no longer held are the namespace's allocation counts (NCAP, NUSE, NVMCAP) and the fields that
+/// neither the acceptance, the driver's limits nor the persistence profile reads, so bytes that differ in those
+/// alone answer `true`. A snapshot that did not decode has no facts to hold: it is held byte for byte. The
+/// comparison reads the bytes in place and allocates nothing.
+pub(crate) fn facts_hold(
+    accepted: &IdentifySnapshot,
+    controller: &[u8; IDENTIFY_LEN],
+    namespace: &[u8; IDENTIFY_LEN],
+) -> bool {
+    let raw = accepted.raw();
+    let Ok(facts) = accepted.decoded() else {
+        return controller == raw.controller() && namespace == raw.namespace();
+    };
+    let rescap = std::mem::offset_of!(spdk_sys::spdk_nvme_ns_data, nsrescap);
+    raw.decoded_bytes_hold(facts.lba_format, controller, namespace)
+        && shared_namespace(namespace) == shared_namespace(raw.namespace())
+        && TornWriteFields::of_page(namespace, facts) == TornWriteFields::decode(raw, facts)
+        && namespace[rescap] == raw.namespace()[rescap]
 }
 
 fn observe<T>(
@@ -569,7 +605,7 @@ impl DeviceAcceptance {
             below_unit(kind).filter(|_| unit_bytes < UNIT_BYTES)
         });
         let refusal = derived.err();
-        let shared_namespace = shared_namespace(facts.identify.raw());
+        let shared_namespace = shared_namespace(facts.identify.raw().namespace());
         let verdict = |supply: Supply| {
             let unjudged = unjudged(kind) && supply != Supply::Ownership;
             let mechanism = row[supply.index()].map(|mechanism| match (mechanism, small) {
