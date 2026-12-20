@@ -2242,14 +2242,14 @@ fn a_second_driver_of_the_tenure_neither_ends_nor_trips_a_landed_write_s_hold() 
 /// and each ahead of the park: the sync of the directory behind the mark's install, the trip record's
 /// file sync, its rename and its directory's sync, and the unlink and the directory's sync of the mark's
 /// removal. The mark stands at the rename, and at the park no entry stands at its name. A step that
-/// fails leaves no park, whichever step it is. Where the mark is not proven durable, no rename is
+/// fails ahead of the mark's removal leaves no park. Where the mark is not proven durable, no rename is
 /// reached and no trip record is installed. Where a step of the trip record's own publish fails, no
-/// trip record stands and the mark does. Where the mark's removal fails behind a publish that returned,
-/// the mark has left its name, and the trip record is withdrawn: no entry stands at its name, and no
-/// reader takes one. A hold's line that does not append, here over a
+/// trip record stands and the mark does. Where a step of the mark's removal fails behind a publish that
+/// returned, the mark has left its name and a reader takes the trip record: the owner has parked
+/// behind it. A hold's line that does not append, here over a
 /// record that left its name, leaves no line of a hold, no mark and no trip record.
 #[test]
-fn the_trip_record_is_synced_and_installed_ahead_of_the_park_and_no_failed_step_parks() {
+fn the_trip_record_is_synced_and_installed_ahead_of_the_park_which_stands_only_beside_no_mark() {
     let arena = arena();
     let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
     let memory = buffer.range(UNIT as u32).unwrap();
@@ -2320,7 +2320,10 @@ fn the_trip_record_is_synced_and_installed_ahead_of_the_park_and_no_failed_step_
             Some(at) => {
                 let failed = (steps[at], Some(eio));
                 assert!(met.contains(&&failed), "premise: {reached:?}");
-                assert_eq!(stands.0, (true, false, 0), "{failing:?}");
+                // A step of the mark's removal fails behind the mark's leaving its name.
+                let parked = at > 3;
+                let stood = (true, parked, u32::from(parked));
+                assert_eq!(stands.0, stood, "{failing:?}");
                 // The trip record's rename is reached only behind a mark that is proven durable.
                 assert_eq!(renamed, at > 1, "{failing:?}: {reached:?}");
                 match at {
@@ -2334,13 +2337,9 @@ fn the_trip_record_is_synced_and_installed_ahead_of_the_park_and_no_failed_step_
                     }
                     _ => {
                         // The cell's removal moved the mark from its name ahead of the step that
-                        // failed, so a trip record left there is one a reader would take.
+                        // failed, so the trip record is one a reader takes, behind the park.
                         assert_eq!(stands.1, Ok(false), "{failing:?}: the mark left its name");
-                        let taken = Trip::standing(&dir);
-                        assert_eq!(taken, Ok(None), "{failing:?}: no reader takes a record");
-                        let entry = std::fs::symlink_metadata(dir.join(TRIP));
-                        let gone = entry.map_err(|error| error.kind());
-                        assert_eq!(gone.err(), Some(io::ErrorKind::NotFound), "{failing:?}");
+                        assert!(case.trip().is_some(), "{failing:?}: a reader takes it");
                     }
                 }
             }
@@ -2361,6 +2360,102 @@ fn the_trip_record_is_synced_and_installed_ahead_of_the_park_and_no_failed_step_
     let left = std::fs::read_to_string(dir.join("moved")).unwrap();
     assert!(!left.contains("\"held\""), "{left}");
     case.stopped();
+}
+
+/// A trip record that a reader takes has a park behind it, whatever the mark's removal and the
+/// withdrawal give. Behind a publish that returned, the mark's removal is failed behind the step that
+/// takes the mark from its name: at the unlink of the entry it moved aside, and at the directory's sync
+/// behind that unlink. The withdrawal of the trip record is kept from both of its steps: another name
+/// holds the record's file, as where an operator kept it by a hard link, so the cut refuses it, and the
+/// unlink of the record's name fails. No entry then stands at the mark's name and the whole trip record
+/// stands, so a reader takes it: the owner has parked. Where another writer's entry stands at the
+/// mark's name when the removal is reached, the removal leaves it, the owner does not park, and the
+/// whole trip record that the failed withdrawal left is refused by a reader beside that entry.
+#[test]
+fn a_trip_record_that_a_reader_takes_has_a_park_behind_it_whatever_the_mark_s_removal_gives() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Row {
+        Unlink,
+        Sync,
+        Replaced,
+    }
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let eio = Scripted::Errno(libc::EIO);
+    let (unlink, sync) = (RecordStep::Unlink, RecordStep::DirectorySync);
+    let other = b"another writer's\n";
+    for row in [Row::Unlink, Row::Sync, Row::Replaced] {
+        let mut case = holding(Instant::ActivationWrite);
+        let dir = case.scratch.path().to_path_buf();
+        let (trip, kept_at, mark) = (dir.join(TRIP), dir.join("kept"), dir.join(PENDING));
+        // The directory syncs ahead of the removal's are the mark's install and the trip record's
+        // publish. An unlink is the removal's own of the entry it moved aside, or the withdrawal's of
+        // the trip record's name.
+        let outcomes = match row {
+            Row::Unlink => vec![(unlink, eio), (unlink, eio)],
+            Row::Sync => {
+                let passed = Scripted::Pass;
+                let syncs = [(sync, passed), (sync, passed), (sync, eio)];
+                let unlinks = [(unlink, passed), (unlink, eio)];
+                [&syncs[..], &unlinks[..]].concat()
+            }
+            Row::Replaced => vec![(unlink, eio)],
+        };
+        let linked = Cell::new(false);
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                // Behind the trip record's own publish: another name takes the record's file, and in
+                // the last row another writer's file takes the mark's name.
+                if step == sync && trip.exists() && !linked.replace(true) {
+                    std::fs::hard_link(&trip, &kept_at).unwrap();
+                    if row == Row::Replaced {
+                        std::fs::remove_file(&mark).unwrap();
+                        std::fs::write(&mark, other).unwrap();
+                    }
+                }
+            }),
+        }));
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
+        let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
+        let reached = SCRIPT.take().expect("the script this case set").reached;
+        assert!(kept.is_err(), "{row:?}: the write is kept");
+        let failed = reached.iter().filter(|(_, outcome)| *outcome == Some(eio));
+        let failed: Vec<_> = failed.map(|(step, _)| *step).collect();
+        let whole = Trip::parse(&std::fs::read_to_string(dir.join(TRIP)).unwrap());
+        assert!(
+            whole.is_some(),
+            "{row:?}: premise: the trip record stands whole"
+        );
+        let (taken, parks) = (Trip::standing(&dir), case.stands().2);
+        match row {
+            Row::Unlink | Row::Sync => {
+                assert_eq!(pending(&dir), Ok(false), "{row:?}: premise: {reached:?}");
+                let step = if row == Row::Unlink { unlink } else { sync };
+                assert_eq!(failed.first(), Some(&step), "{row:?}: premise: {reached:?}");
+                assert_eq!(taken, Ok(whole), "{row:?}: a reader takes the record");
+                assert_eq!(
+                    parks, 1,
+                    "{row:?}: the record a reader takes has a park behind it"
+                );
+                assert_eq!(case.stands(), (true, true, 1), "{row:?}");
+            }
+            Row::Replaced => {
+                assert_eq!(
+                    failed,
+                    [unlink],
+                    "premise: the withdrawal's unlink: {reached:?}"
+                );
+                assert_eq!(std::fs::read(dir.join(PENDING)).unwrap(), other);
+                assert_eq!(case.stands(), (true, false, 0), "no park beside that entry");
+                let refused = taken.expect_err("beside the entry at the mark's name");
+                assert!(refused.contains("is not confirmed"), "{refused}");
+            }
+        }
+        case.stopped();
+    }
 }
 
 /// An entry that another writer left at the name of the pending mark is none the wrapper takes for its

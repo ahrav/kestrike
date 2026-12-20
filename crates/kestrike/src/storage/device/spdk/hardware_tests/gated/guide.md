@@ -435,10 +435,13 @@ ahead of the next start, and it ends 1 as behind every trip record that did not 
 line at once, past the queue in which the cell's owner keeps its lines until its tenure returns, so an
 owner that is ended inside its tenure has still printed it; the line is a notice that may not reach a
 reader, and the mark is what holds the record out. Where the mark's own removal does not return behind a
-publish that returned, the owner does not park either, ends 1, and says in such a line that `cell-trip`
-and `cell-trip-pending` must both be removed. That removal moves the mark from its name ahead of the
-steps that can fail, and a trip record beside no mark is one a reader takes, so the owner withdraws the
-trip record there as behind a publish that failed: it cuts the entry to no byte and removes its name.
+publish that returned, the owner looks at the mark's name. That removal moves the mark from its name
+ahead of the steps that can fail, and a trip record beside no mark is one a reader takes: with no entry
+seen at the name the owner parks, so that a record a reader takes has a park behind it, and says so in a
+line it writes at once. Beside an entry at the name, which holds the trip record out of every reader, the
+owner does not park, ends 1, and says in such a line that `cell-trip` and `cell-trip-pending` must both
+be removed; it withdraws the trip record there as behind a publish that failed: it cuts the entry to no
+byte and removes its name.
 
 `cell-trip` is one line, a JSON object: `record` (`cell-trip`), `form` (2), `run`, `cycle`, `ordinal` and
 `started` as the header of `cell-writes` states them, `authority` (`gated`), `coverage` (`store`), `instant`,
