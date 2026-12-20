@@ -419,9 +419,13 @@ fn each_run_observes_on_a_memory_no_earlier_run_fed() {
 /// which a volume memory kept between runs and fed each listing under the next observation number would count
 /// the second as the volume's second `error` observation and print `Lost`. A memory kept under the run's one
 /// observation number prints `Impaired` here as a new one does;
-/// `each_run_observes_on_a_memory_no_earlier_run_fed` holds the run's memory new. What the case holds is the
-/// scratch directory: its entries, the three files and the absent `state`
-/// path. A write a run makes outside that directory is outside this case.
+/// `each_run_observes_on_a_memory_no_earlier_run_fed` holds the run's memory new. The case also sets the scratch
+/// directory's own modification time to that past value ahead of the load and compares it behind the load and
+/// behind each run. Making an entry in a directory moves that time and removing one moves it again, so an entry
+/// that a run makes and removes inside the run shows, though the entries that stand behind the run are the same.
+/// What the case holds is the scratch directory: its entries, its modification time, the three files and the
+/// absent `state` path. A write a run makes outside that directory, or below an entry of it, is outside this
+/// case.
 #[test]
 fn a_run_creates_no_entry_at_the_configured_state_path() {
     let scratch = Scratch::new("verdict-no-write");
@@ -445,6 +449,8 @@ fn a_run_creates_no_entry_at_the_configured_state_path() {
     };
     let original = inputs();
     assert!(original.iter().all(|file| file.3 == past));
+    let directory = fs::File::open(scratch.path()).unwrap();
+    directory.set_modified(past).unwrap();
     let service = load(&config).unwrap();
     let state = scratch.path().join("state");
     assert_eq!(service.state(), state);
@@ -458,6 +464,8 @@ fn a_run_creates_no_entry_at_the_configured_state_path() {
     };
     let unchanged = |run: &str| {
         assert_eq!(entries(), files, "{run}");
+        let touched = fs::metadata(scratch.path()).unwrap().modified().unwrap();
+        assert_eq!(touched, past, "{run}: an entry was made or removed");
         assert!(inputs() == original, "{run}: a fixture file changed");
         let absent = fs::symlink_metadata(&state).unwrap_err();
         assert_eq!(absent.kind(), io::ErrorKind::NotFound, "{run}");

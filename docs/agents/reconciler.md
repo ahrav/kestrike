@@ -614,7 +614,9 @@ configuration its module takes the zone's bounds alone, beside the volume
 listing, the boot clock and a writer: it builds no store table, and a crate
 test holds its text free of the names that reach the state directory, the
 store client and the table. A second test holds that the module's run
-creates no entry at the configured `state` path. The binary hands the
+creates no entry at the configured `state` path and, by the modification
+time of the directory that holds its files, makes no entry there that it
+removes again. The binary hands the
 zone's bounds and the volume listing it built to one function of the crate,
 `process::verdict`, which runs the command over the process's boot clock and
 standard output and returns its exit code. The crate's tests run that
