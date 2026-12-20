@@ -1847,3 +1847,26 @@ fn a_record_of_the_carried_release_with_a_member_outside_its_colors_refuses_the_
         "behind the resume the gate carries no release, and the record is taken"
     );
 }
+
+#[test]
+fn the_gate_of_a_second_reopen_carries_the_pair_that_the_gate_it_replaces_carried() {
+    let (replaced, mut world) = halted_on_the_first_rollback();
+    let first = Gate::succeeding(bounds(), &replaced);
+    let mut second = Gate::succeeding(bounds(), &first);
+    second.rebuild([], [], [], None, 0).unwrap();
+    assert_eq!(second.halt(), Some(Reason::Takeover));
+    let rebound = rollback_of(release(1, OLD));
+    let refused = tick(&mut second, &mut world, vec![rebound]);
+    assert_eq!(
+        (read(&refused), refused.decisions, refused.admitted.len()),
+        (TAKEOVER, vec![Decision::Refused(Reason::Authorization)], 0),
+        "the pair that the first reopen's gate carried binds release 1's id on the gate that replaces it"
+    );
+    world.later(1);
+    let copy = tick(&mut second, &mut world, vec![first_rollback()]);
+    assert_eq!(
+        (read(&copy), copy.decisions, copy.admitted.len()),
+        (TAKEOVER, vec![Decision::Accepted], 0),
+        "the copy of the carried pair repeats on the second reopen's gate"
+    );
+}
