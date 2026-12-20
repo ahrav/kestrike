@@ -882,7 +882,7 @@
       "model": "tla/LossFence.tla", "kind": "action", "name": "Witness",
       "anchors": [
         {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn displacement(", "digest": "ba6aad82c79bed386d75eed11c5c3e5b19f57deed3eda2582fc2d2bfe3f075f8"},
-        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence(", "digest": "824ad443bee87930de59ea9c42bc3805f156a511bc5e01859493661bff783e8c"},
+        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence(", "digest": "4bba4491f452c5757aba35066ff9e0381d2f965836b7a12eea709665b65fc4f4"},
         {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "fn renewed(", "digest": "2e8b0b5474d7af37fe3bc75910e9e043f1128aee53bd25eae92f6338c4b987cb"},
         {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn stamp(", "digest": "eb44d06972243b63a586bad59d342e773fa0b276d47a80ae230719529661e1ff"}
       ],
@@ -921,7 +921,7 @@
       "model": "tla/LossFence.tla", "kind": "action", "name": "Detach",
       "anchors": [
         {"path": "crates/kestrike/src/failover/zone_loop/replace.rs", "quote": "fn promote(", "digest": "a8b6bf6e29e51c8fbe7209d1f65ce245f452e51facb9538f8a1dd77a4fd3e8f3"},
-        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence(", "digest": "824ad443bee87930de59ea9c42bc3805f156a511bc5e01859493661bff783e8c"},
+        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence(", "digest": "4bba4491f452c5757aba35066ff9e0381d2f965836b7a12eea709665b65fc4f4"},
         {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence_sent(", "digest": "5e7ba0b14acb6fc5d86886d2fd8bc946c0535d26c164d5601813183f0802ea7a"}
       ],
       "note": "On `Fenced::Listed`, `ZoneLoop::promote` writes the barrier through `bar` and, behind its acknowledged write-backs, sends the detach of each due bound instance, which `fence_sent` records as the fence's last request, keeps in the loop's memory (`ZoneLoop::fence_detached`, the model's `own` until a restart) and clears the fence's restarted mark; with a detach due and a call left, that write-back carries the fence's mark (`Reconciler::bar_marked`). The model detaches every listed bound instance in one request and sends one each survey; `fence_turns` spaces repeat requests by the settle period, one survey at the model's settle period of one tick."
@@ -929,14 +929,14 @@
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "Foreign",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence(", "digest": "824ad443bee87930de59ea9c42bc3805f156a511bc5e01859493661bff783e8c"}
+        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence(", "digest": "4bba4491f452c5757aba35066ff9e0381d2f965836b7a12eea709665b65fc4f4"}
       ],
-      "note": "`ZoneLoop::fence` alarms `Foreign` for a readable listed instance the witness binds no entry for, drops the first listing and sends nothing. The model lists exactly: a failed or unreadable listing, which waits `Unlisted` and keeps the first listing, has no step."
+      "note": "`ZoneLoop::fence` alarms `Foreign` for a readable listed instance the witness binds no entry for, drops the first listing and sends nothing. The model lists exactly: a failed or unreadable listing, which waits `Unlisted` and drops the first listing, has no step; each run with that drop is a run of the model whose first listing stands earlier."
     },
     {
       "model": "tla/LossFence.tla", "kind": "action", "name": "Keep",
       "anchors": [
-        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence(", "digest": "824ad443bee87930de59ea9c42bc3805f156a511bc5e01859493661bff783e8c"},
+        {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence(", "digest": "4bba4491f452c5757aba35066ff9e0381d2f965836b7a12eea709665b65fc4f4"},
         {"path": "crates/kestrike/src/failover/zone_loop/reclaim.rs", "quote": "pub(super) fn fence_requested(", "digest": "8031542b4abc813d3c5495f2e72c0e2c321ef3d9cca0ea36f80b4b1b308da5f4"}
       ],
       "note": "A clean listing taken `detach_settle_us` after the origin becomes the first kept listing; the origin is the later of `fence_requested`'s returns and the fence's stored origin. A fence made fresh takes the making survey's `surveyed_us` plus `tick_us` as its origin (`Fencing::of`), which the model's `Made` and `Floor` hold. The model's origin counts this loop's own detach returns, the moved-version rule and that floor; the reclaim detaches and attach requests of the witness's bindings that `fence_requested` also counts have no step, and the loop's start floor (`started_us` plus a tick) is outside the model. Past the bound, each settling wait of a fence that a changed witness of its attempt restarted behind its last sighting and its last detach raises `Alarm(Fence)` (`Fencing::restarted`); the model's `Keep` raises no alarm, a subset of the code's alarms."
