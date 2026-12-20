@@ -1577,17 +1577,18 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   Take the reads below over the span from the row's baseline report to its firing report, as the two reports'
   `sealed_at_us` give it: that span is `{stall_window}` where every report of it was sealed and received, and
   longer where one was not. At a repeat of this step behind an idle diagnosis, take them over the span from the
-  baseline report to the latest report of the tenure. Confirm from the client's side that reads for the shard were outstanding inside that
-  span and stayed unanswered: a read sent inside it, or one sent ahead of the baseline report and still unanswered
-  at it. A flat count with no such read is an idle owner, on which `owner-stalled` fires as well. A read that was
+  baseline report to the latest report of the tenure. Confirm from the client's side that reads for the shard
+  were outstanding inside that span and stayed unanswered: a read sent inside it, or one sent ahead of the
+  baseline report and still unanswered at it. A flat count with no such read is an idle owner, on which
+  `owner-stalled` fires as well. A read that was
   answered shows an owner that answers, whatever the answer: a miss completes no read and leaves the count flat,
   and an answer that reports an error is an outcome of its own, no stall of this procedure and no idle owner. The
   read that shows a client's reads for the shard, those left unanswered and the answers of the others:
   `TBD - BLOCKS EXECUTION`. Unanswered reads show demand and not receipt: a dropped path or a stale route leaves a
   healthy idle owner the same client-side read. So confirm on the owner as well that this tenure's process holds
   work outstanding with no progress: its own status counts `pending` above zero while its `io` and `completions`
-  stay flat over the span. Those counts are not in the host report, and the
-  heartbeat header (`detect::beat::Header`) carries `io`, `completions` and `pending` summed over the host's owner
+  stay flat over the span. Those counts are not in the host report, and the heartbeat header
+  (`detect::beat::Header`) carries `io`, `completions` and `pending` summed over the host's owner
   processes; the tool that shows them: `TBD - BLOCKS EXECUTION`.
 - **Expected invariant:** `entries.served` does not rise over `{stall_window}` while reads for the shard are
   outstanding and stay unanswered, and the owner's process holds work outstanding with no progress.
@@ -1606,13 +1607,16 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   `owner-stalled` fires once on a flat run and raises nothing more while that run lasts, until the count rises,
   the tenure changes, or a report outside the row's filter or with no count ends it. So repeat this step at each
   later report of the tenure, over the span from the baseline report to that report, until the run ends; where
-  reads are then outstanding and stay unanswered, go on as for a stall. The
+  reads are then outstanding and stay unanswered, go on as for a stall. Where the run ends with no stall
+  confirmed, close the ticket: a rise shows no stall, and behind a new tenure, or behind a report outside the
+  row's filter or with no count, the row counts a new run and fires on its next flat window. The
   read of a client's reads is not available: neither a stall nor an idle owner is shown; record the flat entries,
   escalate to `{escalation_owner}` and stop, and step T2 does not run. Reads stayed unanswered and the owner-side
   read is not available, or shows no work outstanding at this tenure's process: the stall is not shown at this
   owner, and the owner is not shown idle either; record the report entries and the client-side read, escalate to
   `{escalation_owner}` and stop, and step T2 does not run.
-- **Retry or reconcile:** behind an idle diagnosis, the repeats the Deviation states; otherwise none.
+- **Retry or reconcile:** the repeats the Deviation states, behind an idle diagnosis and once `health` reads
+  `healthy` again; otherwise none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the report entries over the span with the baseline report's and the firing report's
   `sealed_at_us`; the client-side read of the reads for the shard that were outstanding inside it, with those
