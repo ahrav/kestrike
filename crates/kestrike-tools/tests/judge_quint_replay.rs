@@ -168,8 +168,8 @@ const APART: &str = "KESTRIKE_TOOLS_JUDGE_QUINT_REPLAY_APART";
 const CASE: Duration = Duration::from_secs(3600);
 
 const REGISTRY: &str = "verification/quint/expected.json";
-const REGISTRY_SHA256: &str = "695eeefea877c8e0bc675a8a9e42ae6ee71e41f761b6c58d5accf46bb0ec1855";
-const ENTRIES_SHA256: &str = "42c0734b945544e200aab8925a49241c8f22b0f56506bb12e307a4a6eadfb160";
+const REGISTRY_SHA256: &str = "b185eb4996599735fb97ecebfd09529121741c3c517e564a4ca5430327368fc6";
+const ENTRIES_SHA256: &str = "c4177a30e68c3bb8fe6f12c40c46f2746b7114bacd1498ed06a703b15fe4c113";
 /// `LOSS_MODEL` is the loss model's path and the blob it held in the tree the rows were recorded
 /// from, where it stood beside the paths of `over`.
 const LOSS_MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb0665177218468ee5906710bfe");
@@ -177,12 +177,26 @@ const LOSS_MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb066517721846
 /// text with the declarations of `crates/kestrike-tools/src/quint_check/loss.rs` entered by hand.
 const LOSS_CHECK: (&str, &str) = (
     "quint/loss_check.py",
-    "98a5219eb045480bd68a43bd3d16eaefdd9c9cc9",
+    "4602d5d8b9a915cefe023111d2a0cec4446893bc",
 );
 /// `LOSS_TRACES` is the directory of the loss model's traces and their count in that tree.
 const LOSS_TRACES: (&str, usize) = ("crates/kestrike/src/failover/loss_replay_fixtures", 118);
+/// `WATCHDOG_MODEL` pins the watchdog model's path and its Git blob id in the tree that produced
+/// the recorded rows.
+const WATCHDOG_MODEL: (&str, &str) = (
+    "quint/watchdog.qnt",
+    "76873b88e32a582ee74a9b265feea7cbe1fb9e0c",
+);
+/// `WATCHDOG_CHECK` pins the watchdog check program's path and its Git blob id in the tree that
+/// produced the recorded rows. The pinned program combines the base commit's text with the
+/// outcome that `crates/kestrike-tools/src/quint_check/watchdog.rs` specifies for
+/// `watchdog-run-disarm-then-rearm`.
+const WATCHDOG_CHECK: (&str, &str) = (
+    "quint/watchdog_check.py",
+    "e491ed9b9625f644b940f4b9d7ef3012a08eff6b",
+);
 const RECORDED: &str = "tests/judge_quint_replay_recorded.json";
-const RECORDED_SHA256: &str = "a45957d2c5bfbbb1ddefe84420747f90a1b9571e2835f46b405fdb5eb57540f4";
+const RECORDED_SHA256: &str = "13b6aa53b1eedf56798f7c96a66f7039df915bc024644e817d1d8559271646b0";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Held {
@@ -529,6 +543,8 @@ fn invocation(
     let (model, model_blob) = LOSS_MODEL;
     let (check, check_blob) = LOSS_CHECK;
     let (traces, count) = LOSS_TRACES;
+    let (watchdog, watchdog_blob) = WATCHDOG_MODEL;
+    let (watchdog_check, watchdog_check_blob) = WATCHDOG_CHECK;
     format!(
         "1. A new checkout TREE at the base {base}. \
          2. In TREE, `git restore --source {over} --worktree -- {paths}`, then, for each path of \
@@ -541,13 +557,19 @@ fn invocation(
          the loss family's files, which the head's note states: {model} and each of the {count} \
          traces of {traces} written as the commit that holds these rows holds them, and at \
          {check} the base's text with the declarations of \
-         crates/kestrike-tools/src/quint_check/loss.rs entered by hand. \
+         crates/kestrike-tools/src/quint_check/loss.rs entered by hand. Then the watchdog \
+         family's files, which the head's note states: {watchdog} written as the commit that \
+         holds these rows holds it, and at {watchdog_check} the base's text with the outcome of \
+         the directed run watchdog-run-disarm-then-rearm of \
+         crates/kestrike-tools/src/quint_check/watchdog.rs entered by hand. \
          3. The check of the tree the rows come from, in TREE: `git rev-parse HEAD` prints the \
          base; `git status --porcelain --untracked-files=all` prints the line ` M PATH` for \
-         {registry}, for each path of over.paths, for {model}, for {check} and for each of the \
-         {count} traces of {traces}, and no other line; `git hash-object PATH` gives the blob \
-         over.blobs names for each path: {pinned}, and for the loss family's two: {model} \
-         {model_blob}, {check} {check_blob}; `sha256sum {registry}` gives {sha256}. \
+         {registry}, for each path of over.paths, for {model}, for {check}, for each of the \
+         {count} traces of {traces}, for {watchdog} and for {watchdog_check}, and no other line; \
+         `git hash-object PATH` gives the blob over.blobs names for each path: {pinned}, for the \
+         loss family's two: {model} {model_blob}, {check} {check_blob}, and for the watchdog \
+         family's two: {watchdog} {watchdog_blob}, {watchdog_check} {watchdog_check_blob}; \
+         `sha256sum {registry}` gives {sha256}. \
          4. At the top of TREE, `LC_ALL=C.UTF-8 python3 -I -B -c \"$LIFTED\" \"$PROGRAM\" {base}`, \
          its standard output written to a new file outside TREE, with PROGRAM the text under \
          program and LIFTED that text with its one line `{CLEAN}` replaced by the line `pass`: \
