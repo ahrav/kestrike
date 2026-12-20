@@ -180,9 +180,18 @@ block device.
   `bash scripts/tool.sh verify-receipts row`, the tree's one row judge, and
   add no second one: a further lane is one arm of that command. Its words
   are the row's own `judge`: `--ledger <path> [--project <path>] --row <id>
-  --job <lane>` and a selection, `--record <record id>` or, for the
+  --job <lane>`, then `--module <module>` for the jobs `loom`, `genmc`,
+  `kani` and `tlc`, whose records and receipts a module keys, and for no
+  other job, and a selection, `--record <record id>` or, for the
   `workspace` lane, `--package <package> --target <target>` with
-  `--test <test id>` once or more. It reads the lane run whose evidence
+  `--test <test id>` once or more. The module's word amends the clause of
+  the verification contract's specification by which a judge string keeps
+  its form: the judge of a keyed job names its record's own module, and the
+  judge of any other job names none. `row` refuses a keyed job with no
+  module or an empty one, another job with a module and a second `--module`
+  at exit 2 with no receipt, and hands the module to the read-only path of
+  `credit`; `admit` refuses a row whose judge's module misfits its job or
+  is not its record's own. It reads the lane run whose evidence
   directory `EVIDENCE` names, with the receipt the lane's receipt step saved
   there, through the read-only path of `credit`; with no `EVIDENCE` it runs
   the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
