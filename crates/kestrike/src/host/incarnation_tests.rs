@@ -5747,10 +5747,8 @@ fn a_stop_request_set_inside_the_bring_up_s_last_reading_ends_it_short_of_live()
     assert!(ending.fallback.is_some());
 }
 
-/// The agent of the host that owns `world`'s volume, sealing a report a status period at most, with the
-/// placement its turns sync over.
-fn agent_of(world: &World) -> (Agent, [(Host, Partition); 4]) {
-    let own = shard_now(&world.store).owner;
+/// The agent of host `own`, sealing a report a status period at most, with the placement its turns sync over.
+fn agent_of(own: Host) -> (Agent, [(Host, Partition); 4]) {
     let peers = [c_host(), host(21), host(22)];
     let agent = Agent::new(
         &HostGate::qualified(),
@@ -5778,7 +5776,7 @@ fn a_park_with_no_served_tenure_reads_silent_to_the_agent_past_the_restart_grace
         standby: Some(c_host()),
         ..record
     });
-    let (mut agent, placement) = agent_of(&world);
+    let (mut agent, placement) = agent_of(shard_now(&world.store).owner);
     let store = world.store.clone();
     let read = Rc::new(RefCell::new(Vec::new()));
     let (reading, mut now) = (Rc::clone(&read), 0);
@@ -5832,7 +5830,7 @@ fn a_park_keeps_its_parked_status_in_the_agent_s_reports_across_the_staleness_bo
     let world = World::warm(false);
     let link: &'static Link = Box::leak(Box::default());
     let shard = inputs().shard();
-    let (mut agent, placement) = agent_of(&world);
+    let (mut agent, placement) = agent_of(shard_now(&world.store).owner);
     let store = world.store.clone();
     let sealed = Rc::new(RefCell::new(Vec::new()));
     let (reports, mut now) = (Rc::clone(&sealed), 0);
@@ -5964,13 +5962,14 @@ fn a_park_whose_later_role_read_unwinds_ends_unwound() {
 /// The deploy gate reads no handled exit from the entry that a tenure reports under a transfer request it held
 /// pending when a no-holder hold withdrew it. The entry is the product's: the serving loop and the duties publish
 /// its status on the transfer harness's stage, the host's agent seals that status into a report, and the report
-/// reader decodes it. The control reads the entry: under the request's operation it holds the exit `waiting`
-/// beside the withdrawal `unheld`. A gate rebuilt with the one transfer of the shard under that operation reads
-/// its first tick on the report, over the record the request was sealed for. The owner then reports the shard no
-/// more, and a second tick past the window reads the record that a completed transfer leaves: the target at the
-/// count of its own bump, served behind a completed lineage recovery with a standby enrolled again. The gate
-/// keeps the action unreleased and halts nothing. Over the same report with the planned cause in the hold's
-/// place the second tick releases the action, so the entry's cause is the one reading that keeps the slot.
+/// reader decodes it under the owner's key alone. The control reads the entry: it holds the exit `waiting` under
+/// the operation the stage sealed its request with, beside the withdrawal `unheld`. A gate rebuilt with the one
+/// transfer of the shard under that operation, admitted on the target's report of that time, reads its first tick
+/// on the owner's report, over the record the request was sealed for. The owner then reports the shard no more,
+/// and a second tick past the window reads the record that a completed transfer leaves: the target at the count
+/// of its own bump, served behind a completed lineage recovery with a standby enrolled again. The gate keeps the
+/// action unreleased and halts nothing. Over the same report with the planned cause in the hold's place the
+/// second tick releases the action, so the entry's cause is the one reading that keeps the slot.
 #[test]
 fn a_gate_reads_no_handled_exit_from_a_tenure_withdrawn_to_a_no_holder_hold_under_a_pending_transfer()
  {
@@ -5978,8 +5977,13 @@ fn a_gate_reads_no_handled_exit_from_a_tenure_withdrawn_to_a_no_holder_hold_unde
     use crate::failover::rollout::tests as fixture;
     use crate::failover::rollout::{Action, ActionKind, Gate, Reason, State as Gated};
     let (record, status) = crate::host::duties::transfer_tests::pending_at_a_no_holder_hold();
-    let (own, target, third) = (record.owner, record.standby.unwrap_or(c_host()), host(21));
-    let (mut agent, placement) = agent_of(&World::warm(false));
+    let (own, third) = (record.owner, host(21));
+    let target = record
+        .standby
+        .expect("the request's record names its standby");
+    // The operation the stage seals its one request under (`transfer_request`).
+    let sent = fixture::operation(1);
+    let (mut agent, placement) = agent_of(own);
     let synced = Synced {
         records: &[record],
         placement: &placement,
@@ -5992,14 +5996,17 @@ fn a_gate_reads_no_handled_exit_from_a_tenure_withdrawn_to_a_no_holder_hold_unde
     };
     let sealed = agent.turn(STATUS_US, inputs).report;
     let sealed = sealed.expect("the agent seals a report on its first turn");
-    let sealed = Reader::default().accept(&sealed, reader_key).unwrap();
+    let owner_key = |writer| reader_key(writer).filter(|_| writer == own);
+    let sealed = Reader::default().accept(&sealed, owner_key).unwrap();
     let held = (sealed.entries.iter()).find(|entry| entry.shard == record.shard);
     let held = held.expect("the report holds the shard's entry");
-    let request = held.exit.expect("the entry tracks the request");
     assert_eq!(
-        (request.status, held.withdrawal),
-        (ExitStatus::Waiting, Some(Reported::Unheld)),
-        "the label and the cause of the hold's entry"
+        (held.exit, held.withdrawal),
+        (
+            fixture::exit(sent, ExitStatus::Waiting),
+            Some(Reported::Unheld)
+        ),
+        "the request's exit and the cause of the hold's entry"
     );
     let mut planned = sealed.clone();
     for entry in &mut planned.entries {
@@ -6014,17 +6021,15 @@ fn a_gate_reads_no_handled_exit_from_a_tenure_withdrawn_to_a_no_holder_hold_unde
         zone.records.clear();
         zone.states.clear();
         zone.entries.clear();
-        zone.put(ShardRecord {
-            standby: Some(target),
-            ..record
-        });
+        zone.put(record);
+        let admission = zone.report(target);
         let action = Action {
-            id: request.operation,
+            id: sent,
             host: own,
             shard: (record.shard, record.generation, record.attempts),
             volume: record.active,
             kind: ActionKind::Transfer { target },
-            seen: Some(([0; 16], 0)),
+            seen: Some((admission.writer.boot, admission.sequence)),
             admitted_us: zone.now_us,
             retry: 0,
         };

@@ -5083,12 +5083,12 @@ pub(crate) fn pending_at_a_no_holder_hold() -> (ShardRecord, crate::host::link::
     use crate::failover::serving::State;
     const CAP: u64 = 3_000;
     let registry = own_alone();
-    let link: &'static crate::host::link::Link = Box::leak(Box::default());
     crate::host::serve::loop_tests::staged_over_on(
         warm(),
         registry.clone(),
         || crate::storage::warm_sim::storage(1),
         |mut stage| {
+            let link = &crate::host::link::Link::default();
             let policy = Some(super::capture_tests::policy_every(NEVER));
             let mut duties = step_duties(&stage, policy)
                 .rolling(super::roll_tests::deadline())
@@ -5101,11 +5101,10 @@ pub(crate) fn pending_at_a_no_holder_hold() -> (ShardRecord, crate::host::link::
                     ended: None,
                 });
             let storage = stage.storage;
-            let waiting = Cell::new(false);
             let (mut sealed_for, mut last) = (None, None);
             stage.serve_until(
                 |_, round, stop| {
-                    if waiting.get() || round >= CAP {
+                    if round >= CAP {
                         stop.store(true, std::sync::atomic::Ordering::Release);
                     }
                 },
@@ -5114,9 +5113,10 @@ pub(crate) fn pending_at_a_no_holder_hold() -> (ShardRecord, crate::host::link::
                         storage,
                         &[Some(super::capture::nanos(now))],
                     );
-                    let opened = duties.open() == super::Open::Opened;
-                    let read = duties.read.as_ref().map(|read| *read.value());
-                    if let Some(record) = read.filter(|_| opened && sealed_for.is_none()) {
+                    if duties.open() == super::Open::Opened
+                        && sealed_for.is_none()
+                        && let Some(record) = duties.read.as_ref().map(|read| *read.value())
+                    {
                         for entry in &mut registry.borrow_mut().entries {
                             entry.holder = false;
                         }
@@ -5124,16 +5124,16 @@ pub(crate) fn pending_at_a_no_holder_hold() -> (ShardRecord, crate::host::link::
                         duties.deliver(&transfer_request(&record));
                         sealed_for = Some(record);
                     }
-                    let state = owner.authority_report().state;
+                    let state = owner.authority_state();
                     if matches!(state, State::Withdrawn | State::Closed) {
                         duties.lane.inline_mut().release_all();
                     }
                     let exit = duties.turn(owner, now);
                     let published = link.status.take();
                     let request = published.and_then(|status| status.entry?.exit);
-                    waiting.set(request.is_some_and(|exit| exit.status == ExitStatus::Waiting));
+                    let waiting = request.is_some_and(|exit| exit.status == ExitStatus::Waiting);
                     last = published.or(last);
-                    exit
+                    exit.or(waiting.then_some(Exit::Stopped))
                 },
             );
             let record = sealed_for.expect("the tenure's open settles");
