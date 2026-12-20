@@ -17,7 +17,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 
 use super::json::{self, Object, Value};
-use super::runner::{Seam, beneath, document, git, plant, planted, snapshot};
+use super::runner::{Seam, beneath, document, git, manifests, plant, planted, snapshot};
 use super::{ADMIT, CommandLine};
 use Edit::{Append, Aside, Bytes, Link, Remove, Set, Sparse, Without, Write};
 
@@ -25,7 +25,7 @@ use Edit::{Append, Aside, Bytes, Link, Remove, Set, Sparse, Without, Write};
 /// from.
 pub(super) const REAL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const CATALOG: &str = "verification/obligations.json";
-const RECORD: &str = "binder-unlink-only-after-restores-model";
+pub(super) const RECORD: &str = "binder-unlink-only-after-restores-model";
 const E: &str = "verification/e/ledger.json";
 const B: &str = "verification/b/ledger.json";
 const F: &str = "formal/ledger.json";
@@ -35,8 +35,8 @@ const FILED: &str = "formal/records/properties/e-unlink-only-after-restores.json
 const LIST: &str = "verification/ledgers.txt";
 const MODEL: &str = "quint/binder.qnt";
 const RUNNER: &str = "crates/kestrike-tools/src/quint_check/binder.rs";
-const EXPECTED: &str = "verification/quint/expected.json";
-const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
+pub(super) const EXPECTED: &str = "verification/quint/expected.json";
+pub(super) const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
 /// The steps the fixture gives the recorded workflow's `quint` job, so the gate takes the job.
 pub(super) const QUINT_JOB: &str = "  quint:\n    timeout-minutes: 30\n    steps:\n      - name: Run the lane\n        run: timeout --kill-after=30s 10m bash scripts/rust-lane.sh quint\n      - name: Credit the lane\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job quint --evidence evidence\n      - name: Upload the evidence\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          if-no-files-found: error\n";
 
@@ -48,7 +48,7 @@ fn row(ledger: &str, id: &str, job: &str, record: &str) -> String {
 
 /// `write` writes `text` as the file at `path` below `top` through [`planted`], the replay
 /// runner's writer of one entry, which follows no symbolic link.
-fn write(top: &Path, path: &str, text: &str) {
+pub(super) fn write(top: &Path, path: &str, text: &str) {
     planted(top, path, Value::String(text.into()));
 }
 
@@ -59,7 +59,7 @@ fn copied(top: &Path, path: &str) {
 
 /// `fixture` writes the good checkout: every link of its three ledgers resolves, each row reads
 /// `open` and the property `unchecked`.
-fn fixture(top: &Path) {
+pub(super) fn fixture(top: &Path) {
     let Value::Object(recorded) = document(ADMIT) else {
         panic!("the recorded file holds an object");
     };
@@ -72,8 +72,11 @@ fn fixture(top: &Path) {
 /// `built` writes the good checkout over the recorded `checkout`. It reads each file it planted
 /// through [`beneath`], so a link that a recorded checkout holds leads no read of the fixture
 /// out of the scratch checkout; the checkout's own sources under [`REAL`] are read as they are.
+/// The recorded checkout's crate gets its manifest, by which the verifier roots the library
+/// that a record of a lane that runs one crate's library is read from.
 fn built(top: &Path, checkout: &Object) {
     plant(top, checkout).expect("the recorded checkout is written");
+    manifests(top).expect("the checkout's crate gets its manifest");
     for entry in fs::read_dir(Path::new(REAL).join("quint")).expect("the models list") {
         let name = entry.expect("the models list").file_name();
         let name = name.to_str().expect("a model's name is UTF-8");
@@ -751,6 +754,16 @@ const J_TESTS: &str = r#""scripts/tool.sh verify-receipts row --ledger verificat
 const J_TESTS_OTHER: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target shared_it --test unit::one""#;
 const J_TESTS_JOB: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job quint --package replay --target lib --test unit::one""#;
 const J_TESTS_TWICE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target lib --test unit::one --test unit::one""#;
+/// The judge of the same row over exact tests of the library of a package that the inventory
+/// does not list, and over one test of the library of the package it lists.
+const J_TESTS_GHOST: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package ghost --target lib --test unit::one""#;
+const J_TESTS_ONE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --package replay --target lib --test unit::one""#;
+/// The judge of the same row over a record whose id opens with a slash, and over one whose id
+/// holds a slash behind a colon; and the judge of a row under an id of each form.
+const J_SLASHED: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record /unit-one""#;
+const J_COLONED: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit:/one""#;
+const J_ROW_CACHE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row r:/cache --job workspace --record unit-one""#;
+const J_ROW_GROUP: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row group:/one --job workspace --record unit-one""#;
 const J_PROJECT: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/project.yaml --row e-unit-one-holds --job workspace --record unit-one""#;
 const J_PROJECT_GONE: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --project verification/e/other.yaml --row e-unit-one-holds --job workspace --record unit-one""#;
 const J_RENAMED: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-renamed --job workspace --record unit-one""#;
@@ -875,10 +888,37 @@ const CASES: &[Case] = &[
     Case { name: "an open row's mutant expects a text that ends in a space",
         falsifier: "PT1: a row passes on which the command row ends at exit 2 at every commit: the command takes no rejection by an expected text with white space at an end, and the admission holds the text to the command's own reading of its form",
         head: &[&[Set(E, "rows/1/mutant", r#"{"expect": "moved by 2 "}"#)]],
-        refused: &[("ledger-link", ROW, "the command row takes no rejection by its mutant.expect: it holds a mutant whose expected text, its mutant.expect, opens or ends with white space, which a detail's line does not keep at its ends$")], ..ON_E },
+        refused: &[("ledger-link", ROW, "the command row takes no rejection by its mutant.expect: it holds a mutant whose expected text, its mutant.expect, opens or ends with white space, which a report's line does not keep at its ends$")], ..ON_E },
     Case { name: "an open row's mutant expects a text with no white space at its ends",
         falsifier: "PT1: a row whose expected text the command takes is refused for holding a mutant",
         head: &[&[Set(E, "rows/1/mutant", r#"{"expect": "moved by 2"}"#)]], ..ON_E },
+    Case { name: "an open row's mutant expects a text that opens with a slash",
+        falsifier: "PT1: a row passes on which the command row ends at exit 2 at every commit: a rejection's detail holds the row's expected text as words of its own, and no receipt's key holds a word that opens with a slash, so the admission holds the text to the command's own reading of its form",
+        head: &[&[Set(E, "rows/1/mutant", r#"{"expect": "/src/lib.rs:6:5"}"#)]],
+        refused: &[("ledger-link", ROW, "the command row takes no rejection by its mutant.expect: it holds a mutant whose expected text, its mutant.expect, holds an absolute path, which no receipt's key holds$")], ..ON_E },
+    Case { name: "a credited row selects exact tests of the library of a package that the inventory does not list",
+        falsifier: "PT1: a row passes as credited whose exact tests the command row refuses at every commit: the lane's run reports a library by its executable's name, and the inventory lists no target for the judge's package under which it could",
+        head: &[&[Set(E, JUDGE, J_TESTS_GHOST)], ROW_CREDITED],
+        refused: &[("ledger-link", ROW, "the lane's run names no one target for the judge's ghost lib: scripts/test-inventory.json lists no target for the package ghost that it lists for no other package$")], ..ON_E },
+    Case { name: "a credited row selects exact tests of the library of a package that the inventory lists with a target of its own",
+        falsifier: "PT1: a row of a listed package's library is refused, whose own name is Cargo's to give and not the inventory's",
+        head: &[&[Set("scripts/test-inventory.json", "ordinary/other", r#"{"targets": ["other_it"]}"#), Set(E, JUDGE, J_TESTS_ONE)], ROW_CREDITED], ..ON_E },
+    Case { name: "a row's judge names its record by an id that opens with a slash",
+        falsifier: "PT1: a row passes whose judge the command row refuses at every commit: the command's words hold an absolute path, which no receipt's key holds, and the catalog holds a record of that id under the judge's job",
+        head: &[&[Set(CATALOG, "records/0/id", r#""/unit-one""#), Set(E, JUDGE, J_SLASHED)]],
+        refused: &[("ledger-no-link", ROW, "its judge holds an absolute path, /unit-one, which no receipt's key holds, so the command row gives no verdict on the row$")], ..ON_E },
+    Case { name: "a row's judge names its record by an id with a slash behind a colon",
+        falsifier: "PT1: a row passes whose judge's record the reader of a detail's absolute paths takes as a place outside the tree: that reader cuts a word at a colon",
+        head: &[&[Set(CATALOG, "records/0/id", r#""unit:/one""#), Set(E, JUDGE, J_COLONED)]],
+        refused: &[("ledger-no-link", ROW, "its judge holds an absolute path, unit:/one, which no receipt's key holds, so the command row gives no verdict on the row$")], ..ON_E },
+    Case { name: "a row stands under an id with a slash behind a colon",
+        falsifier: "PT1: a row passes under an id that the command row refuses among its words as an absolute path, so that no run of the row writes a receipt",
+        head: &[&[Set(E, "rows/1/id", r#""r:/cache""#), Set(E, JUDGE, J_ROW_CACHE)]],
+        refused: &[("ledger-no-link", "r:/cache", "its judge holds an absolute path, r:/cache, which no receipt's key holds, so the command row gives no verdict on the row$")], ..ON_E },
+    Case { name: "a row stands under an id of two words with a slash behind their colon",
+        falsifier: "PT1: a row passes under an id whose part behind a colon opens with a slash, which the command row refuses among its words",
+        head: &[&[Set(E, "rows/1/id", r#""group:/one""#), Set(E, JUDGE, J_ROW_GROUP)]],
+        refused: &[("ledger-no-link", "group:/one", "its judge holds an absolute path, group:/one, which no receipt's key holds, so the command row gives no verdict on the row$")], ..ON_E },
     Case { name: "a row's judge names a project file of the tree",
         falsifier: "PT1: a judge that names its project file is refused",
         head: &[&[Set(E, JUDGE, J_PROJECT)]], ..ON_E },

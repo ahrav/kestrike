@@ -31,7 +31,8 @@ use super::super::geometry::{DeviceGeometry, DeviceRange};
 #[cfg(test)]
 use super::super::identify::IDENTIFY_LEN;
 use super::super::identify::{
-    AttachFacts, AttachedIdentity, BlockWrite, IdentifyRaw, IdentifySnapshot, TransferLimits,
+    AttachFacts, AttachedIdentity, BlockWrite, IdentifyRaw, IdentifySnapshot, ReadShare,
+    TransferLimits,
 };
 #[cfg(any(test, feature = "measure"))]
 use super::super::pool::Buffer;
@@ -1461,6 +1462,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             },
             identify,
             block_write: BlockWrite::Atomic,
+            read_share: ReadShare::Kept,
         };
         let (attach_facts, acceptance) = DeviceAcceptance::form_over(
             kind,
@@ -1705,6 +1707,7 @@ impl<N: Native> SpdkDisk<'_, N> {
                 },
             ),
             block_write: BlockWrite::Atomic,
+            read_share: ReadShare::Kept,
         };
         let (facts, acceptance) = DeviceAcceptance::form_over(
             crate::bind::DeviceKind::Ebs,

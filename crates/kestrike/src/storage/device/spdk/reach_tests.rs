@@ -15,7 +15,7 @@ use crate::native::{
     ArenaRegistration, Environment, RegistrationStep, Watchdog, registration_tests,
 };
 use crate::storage::device::disk::{CommandToken, CompletionSink, DmaRange, RefusalReason};
-use crate::storage::device::{BlockWrite, Live, recorded_attach};
+use crate::storage::device::{BlockWrite, Live, ReadShare, recorded_attach};
 use crate::storage::{DeviceRange, Disk, Fenced, OpenReason, PoolKind, ReservationLimits};
 
 const LEN: u32 = 4096;
@@ -415,6 +415,27 @@ fn an_attached_nvme_or_hdd_hands_the_volume_the_block_write_verdict_of_its_recor
         );
         let facts = disk.attach_facts().unwrap();
         assert_eq!(facts.block_write, verdict, "row {row}");
+        finish(disk, registration);
+    }
+}
+
+/// Row 3 of `RECORDED` records `HDD_8061`, an EBS volume, as `hdd` at PCI ID `1d0f:8061`, the controller identity
+/// of `RECORDED[0]` (`DeviceKind::Ebs`).
+#[test]
+fn an_attached_nvme_or_hdd_hands_the_volume_the_kept_read_share_of_its_recorded_kind() {
+    for (row, kind) in LOCAL {
+        let bdf = format!("0000:5d:1c.{row}");
+        let setup = recorded_attach(row, Live::Recorded, &bdf);
+        let _assumed = assume_supplies(kind);
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+        let facts = disk.attach_facts().unwrap();
+        assert_eq!(
+            (disk.acceptance().read_share(), facts.read_share),
+            (ReadShare::Kept, ReadShare::Kept),
+            "row {row}"
+        );
         finish(disk, registration);
     }
 }
