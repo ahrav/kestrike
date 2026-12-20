@@ -1779,9 +1779,7 @@ impl<'a> Zone<'a> {
         let volume = &records.active;
         let (shard, owner) = (record.shard, record.owner);
         let standby = record.standby?;
-        let enrolled = volume
-            .live(standby)
-            .and_then(|seq| volume.pinned(standby, seq));
+        let enrolled = volume.enrolled(standby);
         let shared = record.reach == Reach::Shared && volume.volume == record.active;
         if record.attempts == 0 || !shared || enrolled.is_none() {
             return None;

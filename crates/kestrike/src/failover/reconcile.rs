@@ -1732,7 +1732,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let volume = record.active;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let held = read.value();
-        let enrolled = held.live(standby).and_then(|seq| held.pinned(standby, seq));
+        let enrolled = held.enrolled(standby);
         if enrolled.is_none() || held.state >= VolumeState::Retired {
             return Err(ReconcileError::Conflict);
         }
@@ -3714,11 +3714,6 @@ pub(crate) fn bound(held: &VolumeRecord, instance: InstanceId) -> bool {
     held.events.iter().any(binds)
 }
 
-/// END-BINDS: `held` with the entry [`end_unbound`] admits for `host` ended and bound to `lookup`, `None` where
-/// it admits none. Whether an attach or ended entry of `held` binds `lookup`, the last clause of [`end_binds`],
-/// is the successor rule's to judge of the write (`VolumeRecord::succeeds`), and [`Reconciler::end_attach_bound`]
-/// reads its refusal as its own ([`binding_refusal`]).
-///
 /// The fenced End ([`Reconciler::end_deposed`]) ends the owner's entry even when [`foreign_key`] identifies its key
 /// as foreign.
 fn deposed_end(held: &VolumeRecord, seq: u32, lookup: Option<InstanceId>) -> Option<VolumeRecord> {
@@ -3728,6 +3723,10 @@ fn deposed_end(held: &VolumeRecord, seq: u32, lookup: Option<InstanceId>) -> Opt
     Some(next)
 }
 
+/// END-BINDS: `held` with the entry [`end_unbound`] admits for `host` ended and bound to `lookup`, `None` where
+/// it admits none. Whether an attach or ended entry of `held` binds `lookup`, the last clause of [`end_binds`],
+/// is the successor rule's to judge of the write (`VolumeRecord::succeeds`), and [`Reconciler::end_attach_bound`]
+/// reads its refusal as its own ([`binding_refusal`]).
 fn ended_bound(held: &VolumeRecord, host: Host, lookup: InstanceId) -> Option<VolumeRecord> {
     let seq = end_unbound(held, host)?;
     let mut next = held.clone();
