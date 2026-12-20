@@ -14,9 +14,10 @@
 //!   `Completeness::volumes` of a tick is: the source returned a whole listing, the listing names each volume in
 //!   one form and the volume memory took it. The verdict of a volume is `VolumeMemory::health` for it. This
 //!   module holds no listing code, no one-form test and no verdict rule.
-//! - ONE-OBSERVATION: a run makes one observation and keeps no count for the next run. The loop reads `Lost` only
-//!   behind `loss_run` consecutive complete observations of state `error` with a status value, two at the least,
-//!   so a volume in state `error` prints `Impaired`, or `none` under `InsufficientData`, and no run prints `Lost`.
+//! - ONE-OBSERVATION: a run makes one observation, on a volume memory it makes for that observation (`observe`),
+//!   and keeps no count for the next run. The loop reads `Lost` only behind `loss_run` consecutive complete
+//!   observations of state `error` with a status value, two at the least, so a volume in state `error` prints
+//!   `Impaired`, or `none` under `InsufficientData`, and no run prints `Lost`.
 //! - `InsufficientData` covers two cases: the provider reported that status, or its status listing left the volume
 //!   out. The volume source returns one row for both, and the verdict is `none` for both.
 //! - SURVEY-WRITES-NOTHING, for a command that makes source reads only: [`report`] reaches the provider through
@@ -29,12 +30,13 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
+use kestrike::failover::attachments::Unlisted;
 use kestrike::failover::loss::Health;
 use kestrike::failover::records::VolumeId;
 use kestrike::failover::zone_loop::config::ZoneBounds;
 use kestrike::failover::zone_loop::evidence::{VolumeCondition, VolumeMemory, loss_run};
 use kestrike::failover::zone_loop::observe::volume_read;
-use kestrike::failover::zone_loop::sources::VolumeSource;
+use kestrike::failover::zone_loop::sources::{ListedVolume, VolumeSource};
 
 use crate::cli;
 
@@ -74,6 +76,22 @@ fn line(volume: VolumeId, condition: VolumeCondition, verdict: Option<Health>) -
     )
 }
 
+/// A run's one observation: a volume memory made here and fed `listed` once, as observation [`OBSERVATION`] at
+/// loop time `now_us`, with the condition of each volume the memory took, `None` for an incomplete read.
+/// ONE-OBSERVATION rests on the memory being new: no run before this one fed it, so a volume's `error` run counts
+/// this listing alone.
+fn observe(
+    bounds: &ZoneBounds,
+    listed: Result<Vec<ListedVolume>, Unlisted>,
+    now_us: u64,
+) -> (VolumeMemory, Option<BTreeMap<VolumeId, VolumeCondition>>) {
+    let mut memory = VolumeMemory::new(bounds);
+    let taken = volume_read(&mut memory, listed, OBSERVATION, now_us);
+    let rows =
+        (taken.ok()).map(|rows| BTreeMap::from_iter(rows.iter().map(|v| (v.volume, v.condition))));
+    (memory, rows)
+}
+
 /// Reads the volumes of the zone of `bounds` once through `volumes` and writes the run's lines to `out`. A write
 /// that `out` refuses leaves the returned end as it is.
 ///
@@ -91,15 +109,7 @@ pub fn report(
         Err(error) => return Exit::Clock(error),
     };
     let config = bounds.config();
-    let mut memory = VolumeMemory::new(bounds);
-    let listed = volume_read(
-        &mut memory,
-        volumes.volumes(config.zone),
-        OBSERVATION,
-        now_us,
-    );
-    let rows: Option<BTreeMap<VolumeId, VolumeCondition>> =
-        (listed.ok()).map(|rows| BTreeMap::from_iter(rows.iter().map(|v| (v.volume, v.condition))));
+    let (memory, rows) = observe(bounds, volumes.volumes(config.zone), now_us);
     let (word, tail, exit) = match &rows {
         Some(rows) => {
             let lines: String = (rows.iter())

@@ -16,7 +16,7 @@ use kestrike::failover::zone_loop::observe::volume_read;
 use kestrike::failover::zone_loop::sources::{ListedVolume, VolumeSource};
 use serde_json::json;
 
-use super::{Exit, report};
+use super::{Exit, OBSERVATION, observe, report};
 use crate::cli::{self, Command};
 use crate::config::{Service, load};
 use crate::fixture::Scratch;
@@ -377,6 +377,37 @@ fn the_exit_status_stands_when_the_writer_refuses_the_lines() {
     }
 }
 
+/// ONE-OBSERVATION, at the memory: each run observes on a volume memory that no earlier run fed. A first run
+/// lists a volume in use and a second, one tick period later, lists it in state `error` with a status value. The
+/// second run's memory counts that listing as the volume's first `error` observation (`VolumeMemory::erring`). A
+/// memory that the first run had fed would read the second listing, under the run's one observation number, as
+/// a repeat of the first and carry the volume's run of zero, so it would show no `error` run. The control
+/// carries one memory through two ticks one tick period apart, as the loop does, over the `error` row alone: it
+/// reads the volume `Lost` at the second tick, so a count kept across the two listings shows at this spacing.
+#[test]
+fn each_run_observes_on_a_memory_no_earlier_run_fed() {
+    let scratch = Scratch::new("verdict-fresh");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    let bounds = &service.bounds;
+    let tick_us = bounds.config().tick_us;
+    let id = VolumeId::new("vol-0e").unwrap();
+    let in_use = volume("vol-0e", ListedVolumeState::InUse, VolumeStatus::Ok);
+    let errored = volume("vol-0e", ListedVolumeState::Error, VolumeStatus::Ok);
+    let (first, _) = observe(bounds, Ok(vec![in_use]), NOW_US);
+    assert!(first.listed(id, OBSERVATION));
+    assert!(!first.erring(id, OBSERVATION));
+    let (second, rows) = observe(bounds, Ok(vec![errored.clone()]), NOW_US + tick_us);
+    assert_eq!(rows.map(|rows| rows.len()), Some(1));
+    assert!(second.erring(id, OBSERVATION));
+    assert_eq!(second.health(id, OBSERVATION), Some(Health::Impaired));
+    let mut carried = VolumeMemory::new(bounds);
+    for (tick, now_us) in [(1, NOW_US), (2, NOW_US + tick_us)] {
+        let taken = volume_read(&mut carried, Ok(vec![errored.clone()]), tick, now_us);
+        assert_eq!(taken, Ok(vec![errored.clone()]));
+    }
+    assert_eq!(carried.health(id, 2), Some(Health::Lost));
+}
+
 /// No write: the fixture's `state` path names no entry before the runs, and the scratch directory holds the three
 /// fixture files alone. The load, a complete run, an incomplete run, a run whose clock fails and two runs in a
 /// row over one volume in state `error` each leave both so, and leave each fixture file the regular file it was,
@@ -385,8 +416,11 @@ fn the_exit_status_stands_when_the_writer_refuses_the_lines() {
 /// one's modification time to a fixed past value first, so a rewrite in place of the same bytes shows. The second
 /// run over the `error` row prints `Impaired` as the first does: no count of the first reaches it. The two read
 /// the clock one tick period apart, the first of them one tick period behind the runs before it: a spacing at
-/// which a volume memory kept between runs would count each listing as the next observation of the volume's
-/// `error` run. What the case holds is the scratch directory: its entries, the three files and the absent `state`
+/// which a volume memory kept between runs and fed each listing under the next observation number would count
+/// the second as the volume's second `error` observation and print `Lost`. A memory kept under the run's one
+/// observation number prints `Impaired` here as a new one does;
+/// `each_run_observes_on_a_memory_no_earlier_run_fed` holds the run's memory new. What the case holds is the
+/// scratch directory: its entries, the three files and the absent `state`
 /// path. A write a run makes outside that directory is outside this case.
 #[test]
 fn a_run_creates_no_entry_at_the_configured_state_path() {
@@ -484,7 +518,7 @@ fn the_module_names_neither_the_state_directory_the_store_client_nor_the_table()
     }
 }
 
-/// No write: the module reaches nothing beside what [`report`] is handed. Its `use` lines are these nine. In its
+/// No write: the module reaches nothing beside what [`report`] is handed. Its `use` lines are these ten. In its
 /// code, the lines outside them and outside its comments, the lower-case names that stand ahead of `::` are `cli`
 /// and `io` alone, `cli` names an exit code each time, and no line names a standard stream, a print macro or the
 /// one path the zone's bounds hold, the directory file's. A file, a lock, a process or a second sink therefore
@@ -498,12 +532,13 @@ fn the_module_reaches_nothing_beside_what_its_run_is_handed() {
     let handed = [
         "use std::collections::BTreeMap;",
         "use std::io::{self, Write};",
+        "use kestrike::failover::attachments::Unlisted;",
         "use kestrike::failover::loss::Health;",
         "use kestrike::failover::records::VolumeId;",
         "use kestrike::failover::zone_loop::config::ZoneBounds;",
         "use kestrike::failover::zone_loop::evidence::{VolumeCondition, VolumeMemory, loss_run};",
         "use kestrike::failover::zone_loop::observe::volume_read;",
-        "use kestrike::failover::zone_loop::sources::VolumeSource;",
+        "use kestrike::failover::zone_loop::sources::{ListedVolume, VolumeSource};",
         "use crate::cli;",
     ];
     assert_eq!(imports, handed);
