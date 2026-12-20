@@ -1948,6 +1948,46 @@ fn each_activation_is_made_once_by_the_owner_at_twice_its_attempt_counter() {
     );
 }
 
+/// `one-owner-per-tenure` counts a tenure's activations over the collected rows, and `witness-first-hit` reads
+/// each key's first hit after the stop. After the fixture clears h1's activation rows, h1's activation of its
+/// old tenure at 200 is the only row of its key and the record reads `HELD`; a hit of a witness key on h1 at
+/// 210, behind the key's first hit on its successor, reads `HELD` as well.
+#[test]
+fn the_stopped_owners_old_tenure_activated_again_is_found_through_the_repeat_count_alone() {
+    let judging = Judging::blocked_alone();
+    let before_the_collection = |fixture: &mut Fixture| fixture.activations("h1").clear();
+    let again = activation("h1", "s1", 7, 2, int(200));
+    let answered = witness_rows(
+        "img/k1",
+        &[("h2", int(140), "hit"), ("h1", int(210), "hit")],
+    );
+    judging.assert_disproven(&planted(&[&again]), &TENURE, "COMPLETED");
+    judging.assert_pair(&planted(&[&before_the_collection]), "COMPLETED", "HELD");
+    let rows: [(&str, Plants<'_>); 3] = [
+        (
+            "the old tenure activated again",
+            vec![&before_the_collection, &again],
+        ),
+        (
+            "a witness key hit on the stopped owner behind its first hit",
+            vec![&answered],
+        ),
+        (
+            "the activation and the hit together",
+            vec![&before_the_collection, &again, &answered],
+        ),
+    ];
+    for (name, plants) in &rows {
+        eprintln!("row: {name:?}");
+        let record = judging.assert_pair(&planted(plants), "COMPLETED", "HELD");
+        assert_eq!(
+            *field(&record, "result"),
+            text("held on 11 rules"),
+            "{name}"
+        );
+    }
+}
+
 fn assert_cut(record: &Value, end: &str, kept: &[&str]) {
     assert_eq!(results(record, "held"), names(kept));
     let rest: Vec<&str> = rule_names()
