@@ -69,8 +69,8 @@ struct Gate {
     silent: AtomicBool,
     /// The `ReadResponse` buffers that were out of their pool at the last pass.
     sources: AtomicUsize,
-    /// The instants of the passes a case asked to have timed, and how many it still wants.
-    timed: Mutex<(Vec<Instant>, usize)>,
+    /// What a link's polling thread read in its hook behind its last turn: the runtime's clock, and the time that turn returned for the thread to wait to.
+    asked: Mutex<(u64, u64)>,
     /// The cut a case armed: which of the owner's replies to a get of [`KEY`] the driver's transport withholds, and what it passed and withheld.
     cut: Mutex<Cut>,
 }
@@ -152,13 +152,6 @@ impl Gate {
     /// The polling thread's pass between two turns: it waits here while the gate is shut and lets no pass through.
     fn pass(&self) {
         self.passes.fetch_add(1, Ordering::SeqCst);
-        {
-            let mut timed = self.timed.lock().unwrap();
-            if timed.1 > 0 {
-                timed.0.push(Instant::now());
-                timed.1 -= 1;
-            }
-        }
         let mut state = self.state();
         while state.0 && state.2 == 0 {
             state.1 = true;
@@ -208,19 +201,9 @@ impl Gate {
         self.changed.notify_all();
     }
 
-    /// The instants of the polling thread's next `count` passes.
-    fn instants(&self, count: usize) -> Vec<Instant> {
-        *self.timed.lock().unwrap() = (Vec::with_capacity(count), count);
-        let began = Instant::now();
-        loop {
-            let mut timed = self.timed.lock().unwrap();
-            if timed.1 == 0 {
-                return std::mem::take(&mut timed.0);
-            }
-            drop(timed);
-            assert!(began.elapsed() < PROMPT, "the polling thread turns");
-            thread::sleep(Duration::from_micros(500));
-        }
+    /// What the link's polling thread read behind its last turn: the runtime's clock in the hook, which stands at or behind that turn's own time, and the time the turn returned for the thread to wait to. A case reads it behind a [`step`](Self::step), whose one turn it then names.
+    fn asked(&self) -> (u64, u64) {
+        *self.asked.lock().unwrap()
     }
 
     /// Returns once the polling thread made `more` further passes.
@@ -486,7 +469,9 @@ fn link_start(
                 &mut budget,
                 fixed,
                 lent,
-                |_| {
+                |until_us| {
+                    // The clock is read first, as close behind the turn as the hook stands.
+                    *gate.asked.lock().unwrap() = (shell.lock.now_us(), until_us);
                     if !gate.silent.load(Ordering::SeqCst) {
                         owner.turn(shell.lock.now_us());
                     }
@@ -2077,40 +2062,75 @@ fn a_terminal_and_a_retirement_under_another_key_are_refused_by_the_table_and_co
     );
 }
 
-/// An idle runtime services its device at a period of its own: with the session up, no request and no time from the driver, the polling thread turns once in each idle period. The port's check runs on a turn's first service and on every 64th behind it, so of 129 idle services the first, the 65th and the last check the device, and two checks stand 64 idle periods apart or more: 320 milliseconds at a period of five, 1.28 seconds at a period of twenty. The timed wait bounds each gap from below alone.
+/// The contract's period of a polling thread that holds a request, in microseconds, as the guide states it; the cases hold it apart from the runtime's own constant.
+const HELD_PERIOD_US: u64 = 100;
+
+/// A runtime over the link whose idle sleep is `idle_sleep_us`, with its session up and every entry free again: the turns behind the session's first answer retired it.
+fn settled(idle_sleep_us: u64, gate: &Arc<Gate>) -> Runtime {
+    let mut config = link_config();
+    config.idle_sleep_us = idle_sleep_us;
+    let runtime = link_up_over(config, None, gate, Custody::Lent);
+    gate.passed(8);
+    runtime
+}
+
+/// An idle runtime services its device at a period of its own: with the session up and no request, each turn returns a time for the thread to wait to that is at most the turn's own time plus `idle_sleep_us`. The case reads the runtime's clock in the hook behind each turn, so at or behind the turn's own reading: a returned time more than the period above that read is more than the period above the turn's time. The port's check runs on a turn's first service and on every 64th behind it, so of 129 idle services the first, the 65th and the last check the device, and two checks are asked for at most 64 idle periods apart: 320 milliseconds at a period of five, 1.28 seconds at a period of twenty. At a period of zero no turn asks for a wait. The bound is on what the thread asks of its timed wait: a wake ahead of that time is no fault, and no gap between two turns is held from below. A turn that returns its time plus twice its period fails the case at its first idle service.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn an_idle_polling_thread_spaces_its_device_s_checks_by_sixty_four_idle_periods() {
-    for period_us in [5_000, 20_000] {
+    for period_us in [0, 5_000, 20_000] {
         let gate: Arc<Gate> = Arc::default();
-        let mut idle = link_config();
-        idle.idle_sleep_us = period_us;
-        let runtime = link_start(idle, None, &gate, Custody::Lent).expect("the link starts");
-        let handle = runtime.handle();
-        let began = Instant::now();
-        while fetched(&handle, KEY).outcome() == Outcome::OwnerUnavailable {
-            assert!(began.elapsed() < PROMPT, "the session opens");
-            thread::sleep(Duration::from_micros(200));
-        }
-        // The turns behind the last request retire it; the thread is idle from then on.
-        gate.passed(8);
-        let services = gate.instants(2 * CAUSE_TURNS as usize + 1);
+        let runtime = settled(period_us, &gate);
+        let _shut = gate.stall();
         let mut cadence = Cadence::START;
-        let checks: Vec<Instant> = (services.into_iter())
-            .filter(|_| cadence.check_due())
-            .collect();
-        assert_eq!(checks.len(), 3, "the first, the 65th and the last service");
-        let spacing = Duration::from_micros(u64::from(CAUSE_TURNS) * period_us);
-        for pair in checks.windows(2) {
-            let spaced = pair[1] - pair[0];
+        let mut checks = 0;
+        for service in 0..=2 * CAUSE_TURNS {
+            gate.step();
+            let (now_us, until_us) = gate.asked();
             assert!(
-                spaced >= spacing,
-                "two checks stand {spaced:?} apart at a period of {period_us} microseconds"
+                until_us <= now_us + period_us,
+                "idle service {service} at a period of {period_us} microseconds asks at {now_us} to wait to {until_us}"
+            );
+            checks += u32::from(cadence.check_due());
+        }
+        assert_eq!(checks, 3, "the first, the 65th and the last service");
+        gate.open();
+        assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+    }
+}
+
+/// A polling thread that holds a request turns again within a period of its own, whatever later time the driver names: each turn returns a time to wait to that is at most the turn's own time plus the smaller of 100 microseconds and `idle_sleep_us`. A get the silent owner never answers stays with the thread through sixteen turns, and the hook behind each reads the clock and the returned time as the idle case does. At an idle sleep of zero no turn asks for a wait, at 50 microseconds the idle sleep is the smaller, and at five milliseconds the 100 microseconds are. A turn that keeps its idle period while it holds a request fails the case at five milliseconds, where the driver's own time, the get's first retry, stands three milliseconds behind the send.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_polling_thread_that_holds_a_request_asks_to_wake_within_its_outstanding_period() {
+    for idle_sleep_us in [0, 50, 5_000] {
+        let gate: Arc<Gate> = Arc::default();
+        let runtime = settled(idle_sleep_us, &gate);
+        let handle = runtime.handle();
+        let _shut = gate.stall();
+        // The owner takes no further turn, so nothing decides the get the thread is given.
+        gate.silent.store(true, Ordering::SeqCst);
+        let held = get(&handle, KEY);
+        let period_us = idle_sleep_us.min(HELD_PERIOD_US);
+        for turn in 0..16 {
+            gate.step();
+            let (now_us, until_us) = gate.asked();
+            assert!(
+                until_us <= now_us + period_us,
+                "turn {turn} with a request held, at an idle sleep of {idle_sleep_us} microseconds, asks at {now_us} to wait to {until_us}"
             );
         }
+        assert!(
+            matches!(handle.take(held), Taken::Pending),
+            "the premise: the thread held the get through every turn"
+        );
+        gate.open();
         assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
     }
 }
