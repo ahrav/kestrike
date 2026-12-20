@@ -17,7 +17,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 
 use super::json::{self, Object, Value};
-use super::runner::{Seam, beneath, document, git, plant, planted, snapshot};
+use super::runner::{Seam, beneath, document, git, manifests, plant, planted, snapshot};
 use super::{ADMIT, CommandLine};
 use Edit::{Append, Aside, Bytes, Link, Remove, Set, Sparse, Without, Write};
 
@@ -25,7 +25,7 @@ use Edit::{Append, Aside, Bytes, Link, Remove, Set, Sparse, Without, Write};
 /// from.
 pub(super) const REAL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const CATALOG: &str = "verification/obligations.json";
-const RECORD: &str = "binder-unlink-only-after-restores-model";
+pub(super) const RECORD: &str = "binder-unlink-only-after-restores-model";
 const E: &str = "verification/e/ledger.json";
 const B: &str = "verification/b/ledger.json";
 const F: &str = "formal/ledger.json";
@@ -35,8 +35,8 @@ const FILED: &str = "formal/records/properties/e-unlink-only-after-restores.json
 const LIST: &str = "verification/ledgers.txt";
 const MODEL: &str = "quint/binder.qnt";
 const RUNNER: &str = "crates/kestrike-tools/src/quint_check/binder.rs";
-const EXPECTED: &str = "verification/quint/expected.json";
-const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
+pub(super) const EXPECTED: &str = "verification/quint/expected.json";
+pub(super) const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
 /// The steps the fixture gives the recorded workflow's `quint` job, so the gate takes the job.
 pub(super) const QUINT_JOB: &str = "  quint:\n    timeout-minutes: 30\n    steps:\n      - name: Run the lane\n        run: timeout --kill-after=30s 10m bash scripts/rust-lane.sh quint\n      - name: Credit the lane\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job quint --evidence evidence\n      - name: Upload the evidence\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          if-no-files-found: error\n";
 
@@ -48,7 +48,7 @@ fn row(ledger: &str, id: &str, job: &str, record: &str) -> String {
 
 /// `write` writes `text` as the file at `path` below `top` through [`planted`], the replay
 /// runner's writer of one entry, which follows no symbolic link.
-fn write(top: &Path, path: &str, text: &str) {
+pub(super) fn write(top: &Path, path: &str, text: &str) {
     planted(top, path, Value::String(text.into()));
 }
 
@@ -59,7 +59,7 @@ fn copied(top: &Path, path: &str) {
 
 /// `fixture` writes the good checkout: every link of its three ledgers resolves, each row reads
 /// `open` and the property `unchecked`.
-fn fixture(top: &Path) {
+pub(super) fn fixture(top: &Path) {
     let Value::Object(recorded) = document(ADMIT) else {
         panic!("the recorded file holds an object");
     };
@@ -72,8 +72,11 @@ fn fixture(top: &Path) {
 /// `built` writes the good checkout over the recorded `checkout`. It reads each file it planted
 /// through [`beneath`], so a link that a recorded checkout holds leads no read of the fixture
 /// out of the scratch checkout; the checkout's own sources under [`REAL`] are read as they are.
+/// The recorded checkout's crate gets its manifest, by which the verifier roots the library
+/// that a record of a lane that runs one crate's library is read from.
 fn built(top: &Path, checkout: &Object) {
     plant(top, checkout).expect("the recorded checkout is written");
+    manifests(top).expect("the checkout's crate gets its manifest");
     for entry in fs::read_dir(Path::new(REAL).join("quint")).expect("the models list") {
         let name = entry.expect("the models list").file_name();
         let name = name.to_str().expect("a model's name is UTF-8");
