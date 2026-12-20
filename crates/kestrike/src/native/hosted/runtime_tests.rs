@@ -2,7 +2,9 @@
 //!
 //! Every case bounds its waits: a deadline far above the case's own run time stands where a wake must come first, so a lost wake fails the case's time bound and does not hang it.
 
-use std::path::PathBuf;
+use std::fs::Permissions;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -2240,6 +2242,14 @@ impl Scripted {
     }
 }
 
+/// Asserts that `started` was refused ahead of any native step as the configuration's own, naming `mappings`.
+fn refused_as_mappings(started: Result<Runtime, StartError>, what: &str) {
+    match started.err() {
+        Some(StartError::Config(error)) => assert_eq!(error.field(), "mappings", "{what}"),
+        other => panic!("{what}: refused as the configuration's: {other:?}"),
+    }
+}
+
 /// The public start's own path, over the scripted stages: the rig it builds takes the lock of the mappings' directory, reads the inventory under that lock and names the port's own transport for its driver; the lock stays held while the dataplane is up and is given back behind a release that ran to its end. A lock another holder has, and a directory with no `mappings` file, each refuse the start as `Config` naming `mappings`, with no stage reached and the process's one start unspent, so the corrected start comes up in the same process.
 ///
 /// The case rejects a public start that lends the silent transport, one that takes no lock or gives it up while its dataplane is up, one that keeps the lock behind a whole release, and one that answers a refused lock or an unreadable inventory as a stage or as a spent start.
@@ -2253,10 +2263,7 @@ fn the_public_start_holds_its_mappings_lock_while_it_serves_and_lends_the_port_s
     let _live = Live::enter();
     let bound = Bound::new("public");
     let scene = Scripted::new();
-    let refused = |started: Result<Runtime, StartError>, what: &str| match started.err() {
-        Some(StartError::Config(error)) => assert_eq!(error.field(), "mappings", "{what}"),
-        other => panic!("{what}: refused as the configuration's: {other:?}"),
-    };
+    let refused = refused_as_mappings;
     let holder = OwnerLock::acquire(&bound.root).expect("the case's own directory");
     refused(scene.public(bound.config()).0, "a lock another holder has");
     drop(holder);
@@ -2287,6 +2294,57 @@ fn the_public_start_holds_its_mappings_lock_while_it_serves_and_lends_the_port_s
     let release = report.release.expect("the release ran to its end");
     assert_eq!(release.stages, RELEASE);
     assert!(!bound.held(), "a whole release gives the lock back");
+}
+
+/// The public start holds its inventory to the client program's rule of owner. A current, well-formed mappings file that its group can write, and such a file in a private directory under one that its group can write, are each refused as `Config` naming `mappings`, with no stage reached and the process's one start unspent; with the modes closed the same start comes up in the same process.
+///
+/// The case rejects a public start that takes its devices and its peers' next hops from an inventory another user can change or replace: one that locks and decodes the file whatever its mode, and one that holds the file to the rule and no directory above it.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_public_start_refuses_an_inventory_another_user_can_write_or_replace() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let bound = Bound::new("owner");
+    let scene = Scripted::new();
+    let mode = |path: &Path, mode: u32| {
+        let set = std::fs::set_permissions(path, Permissions::from_mode(mode));
+        set.expect("the case's own entry");
+    };
+    let file = bound.root.join("mappings");
+    mode(&file, 0o664);
+    let started = scene.public(bound.config()).0;
+    refused_as_mappings(started, "a mappings file its group can write");
+    mode(&file, 0o644);
+
+    let (open, inner) = (bound.root.join("open"), bound.root.join("open/bind"));
+    let mut private = std::fs::DirBuilder::new();
+    private.recursive(true).mode(0o700);
+    private.create(&inner).expect("the case's own directory");
+    let written = mappings(false).write(&inner.join("mappings"));
+    written.expect("the case writes its own inventory");
+    mode(&open, 0o770);
+    let mut under = bound.config();
+    under.mappings = inner.join("mappings");
+    let started = scene.public(under).0;
+    refused_as_mappings(
+        started,
+        "a directory above the file that its group can write",
+    );
+    assert_eq!(
+        scene.reached.load(Ordering::SeqCst),
+        0,
+        "a refused start reaches no stage"
+    );
+
+    let runtime = scene.public(bound.config()).0;
+    let runtime = runtime.expect("the file with its mode closed starts in the same process");
+    let stages: Vec<_> = runtime.stages().iter().map(|(stage, _)| *stage).collect();
+    assert_eq!(stages, bringup_tests::UP);
+    let release = runtime.stop().release.expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE);
 }
 
 /// This thread's allowed CPUs, the value of `Cpus_allowed_list` in `/proc/thread-self/status`, or `unread`.

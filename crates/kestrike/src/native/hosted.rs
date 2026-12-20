@@ -212,7 +212,6 @@ use std::net::Ipv4Addr;
 use std::os::fd::AsFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -242,6 +241,7 @@ mod lock_tests;
 pub(super) mod runtime;
 #[cfg(all(test, not(loom)))]
 mod runtime_tests;
+mod trust;
 
 pub use config::{Config, ConfigError, Dataplane, PrincipalKey};
 pub use handle::{
@@ -251,6 +251,7 @@ pub use runtime::{
     Failure, OUTSTANDING_PERIOD_US, Runtime, Stage, StageRefusal, StartError, StopReport, start,
 };
 use runtime::{Observer, Rig, Wire};
+use trust::{outside_proc, owned, private, trust};
 
 /// The usage line of every refused command line.
 pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port>... --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths that read no entry of a proc file system; <bind dir> is the directory kestrike-bind wrote; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --batch takes at most 65535";
@@ -855,13 +856,6 @@ impl Record {
         let last = last?.to_owned();
         (pairs.get("format").map(String::as_str) == Some(FORMAT)).then_some((pairs, last))
     }
-}
-
-/// Whether `entry`, a record or the mappings file, is one that an owner
-/// `trusted` admits owns and no other user can write: the rule WORDS
-/// holds the directories to, for the file a step takes its facts from.
-fn owned(entry: &std::fs::Metadata, trusted: Trusted) -> bool {
-    trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0
 }
 
 /// The run `state`'s ready record names, where the record is one a `serve`
@@ -1616,64 +1610,6 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         }
     });
     u8::from(!ok)
-}
-
-/// The rule of trust one step holds its directories, its records and the
-/// mappings file to: root and the step's user, each only where it differs
-/// from the kernel's overflow user ID. The step's user is the calling
-/// thread's effective user, which procfs reports as the owner of
-/// `/proc/thread-self`, as the device lock and the host's file rules read
-/// it: `/proc/self` names the thread group's leader, whose credentials
-/// can differ from the thread's that opens and makes the step's files. A
-/// step reads the rule once.
-///
-/// # Errors
-///
-/// The line of a user or an overflow user ID that cannot be read.
-fn trust() -> Result<Trusted, String> {
-    let own = std::fs::metadata("/proc/thread-self");
-    let own = own.map_err(|error| format!("this thread's user: {error}"))?;
-    Trusted::read(own.uid()).map_err(|error| format!("the rule of owner: {error}"))
-}
-
-/// Whether `path`, as spelled, is at or below `/proc` or a proc mount point
-/// of `mounts`.
-fn in_proc(mounts: &[PathBuf], path: &Path) -> bool {
-    path.starts_with("/proc") || mounts.iter().any(|mount| path.starts_with(mount))
-}
-
-/// Refuses `directory` unless only owners `trusted` admits own and can
-/// write it and every directory above it, and unless its path reads no
-/// entry of a proc file system of `host`'s mount table: such an entry, as
-/// `/proc/self/cwd`, names another directory to each process that reads
-/// it. Returns the admitted directory's canonical path.
-fn private(host: &Host, directory: &Path, trusted: Trusted) -> Result<PathBuf, String> {
-    let mounts = host.proc_mounts();
-    let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
-    let admitted = trusted.canonical_outside_proc(directory, &mounts);
-    admitted.map_err(|entry| {
-        if in_proc(&mounts, &entry) {
-            return format!(
-                "{entry:?} is an entry of a proc file system, which names another directory to another process"
-            );
-        }
-        format!("{entry:?} is to stand, owned and writable by root and this user alone")
-    })
-}
-
-/// Refuses `entry`, the canonical path of an admitted directory joined
-/// with one name, where it is at or below a proc mount point of `host`'s
-/// mount table, as a proc file mounted on the entry is: it reads as
-/// another file to each process that opens it.
-fn outside_proc(host: &Host, entry: &Path) -> Result<(), String> {
-    let mounts = host.proc_mounts();
-    let mounts = mounts.map_err(|error| format!("the mount table: {error}"))?;
-    if in_proc(&mounts, entry) {
-        return Err(format!(
-            "{entry:?} is an entry of a proc file system, which reads as another file to another process"
-        ));
-    }
-    Ok(())
 }
 
 /// The state directory `state` names, admitted as [`private`] and held

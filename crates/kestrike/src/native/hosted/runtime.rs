@@ -36,7 +36,8 @@ use super::config::{Charged, Config, ConfigError};
 use super::handle::LeftBehind;
 use super::handle::{Handle, Shell};
 use super::lock::Report;
-use crate::bind::{Mappings, OwnerLock};
+use super::trust::{outside_proc, owned, private, trust};
+use crate::bind::{Host, MAPPINGS_NAME, Mappings, OwnerLock};
 use crate::net::driver::table::{Started, Work};
 use crate::net::driver::{self, Driver, DriverConfig, DriverError, DriverMemory, OperationId};
 #[cfg(test)]
@@ -85,7 +86,7 @@ pub enum Failure {
 /// Why a start gave no runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartError {
-    /// The configuration was refused ahead of any native step: by its own checks, by the lock or the read of its mappings, or because the mappings record another host's or another boot's devices. The start may be corrected and tried again in this process.
+    /// The configuration was refused ahead of any native step: by its own checks, by the rule of owner its mappings and their directories are held to, by the lock or the read of its mappings, or because the mappings record another host's or another boot's devices. The start may be corrected and tried again in this process.
     Config(ConfigError),
     /// The process already started a runtime, running or stopped, or a start is under way; the call took no native step. The configuration's checks run first, so a second start whose configuration is refused reads `Config`.
     Started,
@@ -306,11 +307,11 @@ pub(crate) trait Observer {
 /// The observer of a start nobody watches.
 impl Observer for () {}
 
-/// The rig of the public start over `stages`: the lock of the mappings' directory and the mappings read under it, no observer, and the port's own transport lent to the driver. A process whose one environment is reserved or spent is told so ahead of the lock, which its own earlier start may hold. [`start`] takes these steps over the process's native stages, and the cases take the same steps over the scripted ones.
+/// The rig of the public start over `stages`: the lock of the mappings' directory and the mappings read under it, no observer, and the port's own transport lent to the driver. The mappings' directory, every directory above it and the file itself are held to the client program's rule of owner, [`trust`], ahead of the lock and on the descriptor that is decoded. A process whose one environment is reserved or spent is told so ahead of the lock, which its own earlier start may hold. [`start`] takes these steps over the process's native stages, and the cases take the same steps over the scripted ones.
 ///
 /// # Errors
 ///
-/// `Started` where the process's one environment is reserved or spent, and `Config`, naming `mappings`, where the lock of the mappings' directory cannot be taken or the file cannot be read under it.
+/// `Started` where the process's one environment is reserved or spent, and `Config`, naming `mappings`, where the rule of owner refuses the directory, a directory above it or the file, where the path reads an entry of a proc file system, or where the lock of the mappings' directory cannot be taken or the file cannot be read under it.
 pub(crate) fn public<S, P>(
     config: &Config,
     mut stages: S,
@@ -327,11 +328,26 @@ where
     }
     let refused = |cause: String| StartError::Config(ConfigError::Mappings(cause));
     let directory = config.mappings.parent().unwrap_or(&config.mappings);
+    // ONE RULE OF OWNER: the inventory names the devices and the peers' next hops, so its directory, every directory above it and its own entry are held to the rule ahead of the lock, and the file to the rule on the descriptor whose bytes are decoded.
+    let host = Host::system();
+    let trusted = trust().map_err(refused)?;
+    let parent = private(&host, directory, trusted)
+        .map_err(|cause| refused(format!("the mappings' directory: {cause}")))?;
+    outside_proc(&host, &parent.join(MAPPINGS_NAME)).map_err(refused)?;
     let guard = OwnerLock::acquire(directory)
         .map_err(|error| refused(format!("the lock of {directory:?}: {error}")))?;
-    let mappings = guard
-        .mappings()
-        .map_err(|error| refused(format!("{:?}: {error:?}", config.mappings)))?;
+    let mut ruled = true;
+    let mappings = guard.mappings_where(|entry| {
+        ruled = owned(entry, trusted);
+        ruled
+    });
+    if !ruled {
+        let rule =
+            "is to be a regular file that root or this user owns and no other user can write";
+        return Err(refused(format!("{:?} {rule}", config.mappings)));
+    }
+    let mappings =
+        mappings.map_err(|error| refused(format!("{:?}: {error:?}", config.mappings)))?;
     Ok(Rig {
         stages,
         platform,
