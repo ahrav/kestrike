@@ -5,9 +5,9 @@
 
 use super::workflow::Workflow;
 use super::{
-    fenced_reads, generated_diff, held_bodies, held_prompt, isolated_runner, listed_comments,
-    no_nested_quotes, no_shell, pinned, posted_summary, rustfmt_alone, superseded, token_reach,
-    token_writes, unlocked,
+    anchored, fenced_reads, generated_diff, held_bodies, held_prompt, isolated_runner,
+    listed_comments, no_nested_quotes, no_shell, pinned, posted_summary, restored_paths,
+    rustfmt_alone, superseded, token_reach, token_writes, unlocked,
 };
 
 const MODEL: &str = "            --model claude-opus-5-5\n";
@@ -871,6 +871,72 @@ fn a_format_check_without_the_terminator_ahead_of_its_file_names_is_refused() {
             &[("--edition 2024 -- > ", "--edition 2024 > ")],
             "the body ends rustfmt's own arguments with `--`",
         )],
+    );
+}
+
+/// git takes its handling of a gitlink in a diff from the checked-out `.gitmodules`, which is the
+/// head's, unless the command line names it, and a gitlink whose name ends in `.rs` is no Rust file:
+/// the list of the changed Rust files takes `--ignore-submodules=all`.
+#[test]
+fn a_list_of_changed_rust_files_that_follows_the_heads_submodule_settings_is_refused() {
+    refuses(
+        rustfmt_alone,
+        &[(
+            &[(
+                "git diff -z --ignore-submodules=all --name-only",
+                "git diff -z --name-only",
+            )],
+            "the body lists the changed Rust files with one diff that leaves every gitlink out",
+        )],
+    );
+}
+
+/// The prompt's sentence on the list and the stat, each sentence of its anchor rule and its list of
+/// the restored paths are held word for word, and the list's case holds the action's pin beside the
+/// list, since the list is a copy of the action's own at that commit.
+#[test]
+fn a_changed_sentence_on_the_list_or_the_anchors_or_a_moved_pin_of_the_action_is_refused() {
+    refuses(
+        generated_diff,
+        &[(
+            &[("one on each line and none shortened", "one on each line")],
+            "the prompt names pr.files as the list of the diff's paths and the stat as a stat",
+        )],
+    );
+    let stated = "the prompt states the anchor rule, each sentence as the case holds it";
+    let rows: [Row; 4] = [
+        (
+            &[("the nearest other changed line", "the nearest changed line")],
+            stated,
+        ),
+        (
+            &[(
+                "Where a finding's first anchor is on a line",
+                "Where an anchor is on a line",
+            )],
+            stated,
+        ),
+        (
+            &[(
+                " goes into that summary with no inline call",
+                " goes into that summary",
+            )],
+            stated,
+        ),
+        (&[(" that an inline comment carries", "")], stated),
+    ];
+    refuses(anchored, &rows);
+    let pin = "claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b\n";
+    let moved = "claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210c\n";
+    refuses(
+        restored_paths,
+        &[
+            (
+                &[("`.claude.json`, ", "")],
+                "the prompt names the eight restored paths",
+            ),
+            (&[(pin, moved)], "the action's pin moved"),
+        ],
     );
 }
 

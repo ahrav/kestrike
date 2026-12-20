@@ -620,7 +620,7 @@ fn commands(step: &str) -> String {
 
 const DIFF_BODY: &str = "e11fa6a26ba025ccaf653140563c24ada301ea2aff3e8d3410d5e1e578e2d72c";
 const COMMENTS_BODY: &str = "00a5c8062076c2e242a448e72e1d7ab3a74ed9e994981d9d030b74b9ac6ba7bf";
-const FORMAT_BODY: &str = "8ee784155778463b27f05c7b19e131c83a68da2ff3578410cbd7351b190d4341";
+const FORMAT_BODY: &str = "d82bed77820a258904fc1b13dc69f877e4578b8e59c2ede781f942bec0d35607";
 const SUMMARY_BODY: &str = "6d560c7e3926cc1ace138545a64f7d3857683e5290eaa18d9a35009011603df4";
 
 /// The command cases search a body for the texts they name, and a guard around a command or a further
@@ -649,7 +649,7 @@ fn held_bodies(workflow: &Workflow) {
     }
 }
 
-const PROMPT: &str = "fa0a0c593f32c1549864ce09e8f693f7b24d0ce603abf103116a4d9b6ba6b46d";
+const PROMPT: &str = "1a0d7abacacaad36234a06863d0b0e193997d857a5b3c80d37bdcf280c9a80c8";
 
 /// The prompt cases search the prompt for the texts they name, and a further sentence keeps those
 /// texts. `held_prompt` compares the SHA-256 of the lines under the action's `prompt: |`, as the
@@ -1643,7 +1643,9 @@ fn manifests(root: &Path) -> Vec<PathBuf> {
 
 /// `cargo fmt` runs `cargo metadata`, which executes the rustc a `.cargo/config.toml` of the pull request
 /// names, so the step calls rustfmt itself on the changed files with the toolchain the lanes pin, before
-/// the action, in an environment isolated from workflow secrets.
+/// the action, in an environment isolated from workflow secrets. The list of those files is one diff
+/// that takes `--ignore-submodules=all`, so no moved and no added gitlink is listed, whatever the
+/// head's `.gitmodules` says of it.
 #[test]
 fn rust_format_check_runs_rustfmt_alone_with_the_pinned_toolchain() {
     rustfmt_alone(&Workflow::read());
@@ -1662,8 +1664,14 @@ fn rustfmt_alone(workflow: &Workflow) {
         body.contains(r#"rustfmt --check --edition 2024 -- > "$RUNNER_TEMP/review/rustfmt.txt""#),
         "the body ends rustfmt's own arguments with `--`: {body}"
     );
+    // A gitlink is no Rust file whatever its name ends in, and git takes its handling of one in a diff
+    // from the checked-out `.gitmodules`, which is the head's, unless the command line names it.
     // `git diff --name-only` quotes a path outside ASCII; `-z` with `xargs -0` passes it as it is.
-    assert!(body.contains("git diff -z --name-only"));
+    let listed = r#"git diff -z --ignore-submodules=all --name-only --diff-filter=d "$merge_base" "$GITHUB_SHA_HEAD" -- '*.rs' > "$RUNNER_TEMP/review/changed-rust-files""#;
+    assert!(
+        body.contains(listed) && body.matches("git diff ").count() == 1,
+        "the body lists the changed Rust files with one diff that leaves every gitlink out: {body}"
+    );
     assert!(body.contains("xargs -0"));
     assert!(!step.contains("cargo"));
     assert!(!step.contains("secrets."));
@@ -1721,7 +1729,10 @@ fn rustfmt_alone(workflow: &Workflow) {
 
 #[test]
 fn inline_findings_name_the_head_commit_and_deleted_lines() {
-    let workflow = Workflow::read();
+    anchored(&Workflow::read());
+}
+
+fn anchored(workflow: &Workflow) {
     let action = workflow.step(ACTION);
     let classify = compiled(r#"classify_inline_comments: "false""#);
     assert!(classify.is_match(&action), "{action}");
@@ -1729,35 +1740,62 @@ fn inline_findings_name_the_head_commit_and_deleted_lines() {
     assert!(workflow.prompt.contains("side LEFT"));
     // The code host's own diff of a pull request can start from an older commit of the base branch
     // than the workflow's diff, so it can refuse an old-file line of a file a landed commit changed.
-    // It can refuse a line at the head for the same cause, and a file can have no line at the head
-    // or no changed line. Each refusal has one stated place for its finding, and the summary takes
-    // a finding whose fallback has no target or is refused as well, so no finding waits on a line
-    // that takes an anchor.
+    // It can refuse a line at the head for the same cause, and a file can have no line at the head,
+    // no other changed line or no line on either side of the diff. A finding's first anchor has one
+    // fallback, which is another line than the refused one, and the summary takes a finding whose
+    // fallback has no target or is refused as well, so no finding waits on a line that takes an
+    // anchor. A finding on a file with no line at all goes into the summary with no inline call,
+    // and the summary gives each finding it takes the fields of an inline comment.
     let refused = [
         "Where a LEFT anchor is refused, the finding anchors to the nearest line of the same file \
          that exists at the head commit and names the deleted line.",
-        "Where an anchor on a line that exists at the head commit is refused, the finding anchors \
-         to the nearest changed line of the same file and names its own line.",
+        "Where a finding's first anchor is on a line that exists at the head commit and is \
+         refused, the finding anchors to the nearest other changed line of the same file at that \
+         commit and names its own line.",
         "Where a LEFT anchor is refused and the file has no line at the head commit, as a deleted \
-         file has none, the finding goes into the summary of step 5 with the file and the deleted \
-         line, and so does a finding whose fallback finds no changed line or whose fallback anchor \
-         is refused too, with the file and its own line.",
+         file has none, the finding goes into the summary of step 5, and so does a finding whose \
+         fallback finds no other changed line or whose fallback anchor is refused too.",
+        "A finding on a file with no line on either side of the diff, as an empty file that is \
+         added or deleted has none, goes into that summary with no inline call.",
+        "The summary gives each finding it takes this way its file, its own line where it has \
+         one, named as a deleted line where it is one, and the severity, evidence, consequence \
+         and smallest fix that an inline comment carries.",
     ];
     let rule = refused.join(" ");
-    assert!(workflow.prompt.contains(&rule), "{}", workflow.prompt);
+    assert!(
+        workflow.prompt.contains(&rule),
+        "the prompt states the anchor rule, each sentence as the case holds it: {}",
+        workflow.prompt
+    );
 }
 
 /// The action restores its configuration paths from the base branch and keeps the pull request's
 /// copies under `.claude-pr/`. The prompt names each of the eight paths that the action's source
 /// lists at the commit the workflow pins, so a reader of the checkout knows which files are the base
-/// branch's and where a line of such a file at the head stands.
+/// branch's and where a line of such a file at the head stands. The case holds the pin beside the
+/// list: a change of the pin fails it until the list is read again in the action's source.
 #[test]
 fn prompt_points_at_the_pr_copies_of_restored_configuration() {
-    let workflow = Workflow::read();
+    restored_paths(&Workflow::read());
+}
+
+fn restored_paths(workflow: &Workflow) {
     let restored = "except that `.claude/`, `.mcp.json`, `.claude.json`, `.gitmodules`, `.ripgreprc`, \
                     `CLAUDE.md`, `CLAUDE.local.md` and `.husky/` come from the base branch; the PR's \
                     versions of those paths, when it changes them, are under `.claude-pr/`.";
-    assert!(workflow.prompt.contains(restored), "{}", workflow.prompt);
+    assert!(
+        workflow.prompt.contains(restored),
+        "the prompt names the eight restored paths: {}",
+        workflow.prompt
+    );
+    // The list is a copy of the action's own at one commit, so the case holds that commit beside it.
+    let pin =
+        "      - uses: anthropics/claude-code-action@2dca132ff0e0c4094ce6048b422c6915a071210b\n";
+    assert!(
+        workflow.text.contains(pin),
+        "the action's pin moved: read `SENSITIVE_PATHS` of `src/github/operations/restore-config.ts` \
+         at the new commit, and bring the prompt's list and this case to it"
+    );
 }
 
 /// The model returns the summary as structured output, and the step `Post review summary` posts it and

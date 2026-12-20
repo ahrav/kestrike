@@ -2,11 +2,12 @@
 //! request's last event, a commit that branch took in behind it and five heads above the event's
 //! commit: one that merged the landed commit, one that merged nothing, one that moves a gitlink under
 //! a `.gitmodules` that hides it, one that adds a file at a path the stat shortens, and one that
-//! renames a file and adds a name that git quotes. Each arm and each case runs the committed body of
-//! the step `Diff of the reviewed commits` in a checkout of one head, one commit deep as
+//! renames a file and adds two names that git quotes. Each arm and each case runs the committed body
+//! of the step `Diff of the reviewed commits` in a checkout of one head, one commit deep as
 //! `actions/checkout` leaves it, with a stand-in for the code host that asks git in the scratch
-//! history. The child carries the event's base commit and the base ref's name, as an event does, so
-//! a body that reads either gets the event's value.
+//! history; the case of the contained head takes the landed commit as its head. The child carries
+//! the event's base commit and the base ref's name, as an event does, so a body that reads either
+//! gets the event's value.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -49,6 +50,11 @@ const OLD_LINK: &str = "1111111111111111111111111111111111111111";
 /// The commit the gitlink names at the head that moves it.
 const NEW_LINK: &str = "2222222222222222222222222222222222222222";
 
+/// The `.gitmodules` of every commit of the history but the head that moves the gitlink: it maps
+/// the gitlink's path and names no setting for a diff. git's submodule commands refuse a tree that
+/// holds a gitlink with no mapping, so no head of the history is such a tree.
+const MAPPED: &str = "[submodule \"module\"]\n  path = module\n  url = ./module\n";
+
 /// The `.gitmodules` of the head that moves the gitlink: under `ignore = all` for a path, git's diff
 /// leaves that path's gitlink out unless the command line overrides the setting.
 const GITMODULES: &str =
@@ -61,11 +67,15 @@ const LONG: &str = "a-directory-with-a-long-name/a-directory-with-a-long-name/\
 /// A name with a byte outside ASCII, which git writes in its quoted form.
 const ACCENTED: &str = "caf\u{e9}.txt";
 
+/// A name with a line feed, which git writes in its quoted form, on one line.
+const BROKEN: &str = "line\nfeed.txt";
+
 /// The names of the diff's three files in the review directory.
 const DIFFS: [&str; 3] = ["pr.diffstat", "pr.files", "pr.diff"];
 
 /// A scratch history and the commits a review of it names. Every commit holds the gitlink
-/// [`MODULE`], and every commit but `linked` holds it at [`OLD_LINK`].
+/// [`MODULE`] and a `.gitmodules` that maps it, and every commit but `linked` holds the gitlink at
+/// [`OLD_LINK`] and [`MAPPED`] as that file.
 struct History {
     repository: Repository,
     /// The commit the base branch held at the pull request's last event.
@@ -78,13 +88,13 @@ struct History {
     alone: String,
     /// A head above `alone` that merged `landed`.
     merged: String,
-    /// A head above `event_base` that adds [`GITMODULES`] as `.gitmodules` and moves the gitlink to
+    /// A head above `event_base` that sets `.gitmodules` to [`GITMODULES`] and moves the gitlink to
     /// [`NEW_LINK`].
     linked: String,
     /// A head above `event_base` that adds the one file [`LONG`].
     long: String,
-    /// A head above `event_base` that renames `base.txt` to `moved.txt` and adds the file
-    /// [`ACCENTED`].
+    /// A head above `event_base` that renames `base.txt` to `moved.txt` and adds the files
+    /// [`ACCENTED`] and [`BROKEN`].
     renamed: String,
 }
 
@@ -95,7 +105,7 @@ fn history(root: &Path) -> History {
     let repository = Repository::under(&root, "review-own-change");
     let link = |id: &str| format!("160000,{id},{MODULE}");
     repository.git(&["update-index", "--add", "--cacheinfo", &link(OLD_LINK)]);
-    let event_base = repository.commit(&[("base.txt", "base\n")]);
+    let event_base = repository.commit(&[("base.txt", "base\n"), (".gitmodules", MAPPED)]);
     repository.git(&["checkout", "-q", "-b", "landed"]);
     let landed = repository.commit(&[("landed.txt", "landed\n")]);
     repository.git(&["checkout", "-q", "-b", "head", &event_base]);
@@ -114,7 +124,7 @@ fn history(root: &Path) -> History {
     let long = repository.commit(&[(LONG, "long\n")]);
     repository.git(&["checkout", "-q", "-b", "renamed", &event_base]);
     repository.git(&["mv", "base.txt", "moved.txt"]);
-    let renamed = repository.commit(&[(ACCENTED, "named\n")]);
+    let renamed = repository.commit(&[(ACCENTED, "named\n"), (BROKEN, "fed\n")]);
     repository.git(&["checkout", "-q", BASE_REF]);
     History {
         repository,
@@ -425,8 +435,8 @@ fn a_path_that_the_stat_shortens_stands_whole_in_the_list() {
 /// head and a diff from it is empty for a change that the run did not read. The head here is the
 /// landed commit, which the tip holds. The body ends with the status 1 behind its line for the
 /// job's log, names the contained head on standard error and writes none of the diff's three
-/// files. Standard error holds that sentence alone, so the body ended ahead of its fetch, which
-/// names its origin there.
+/// files: no entry of any kind stands at one of their names, a link among them. Standard error
+/// holds that sentence alone, so the body ended ahead of its fetch, which names its origin there.
 #[test]
 fn a_head_that_the_base_branchs_tip_holds_ends_the_step_with_no_diff() {
     let root = scratch_root();
@@ -445,24 +455,29 @@ fn a_head_that_the_base_branchs_tip_holds_ends_the_step_with_no_diff() {
     );
     let left: Vec<&str> = DIFFS
         .into_iter()
-        .filter(|file| review.path(file).exists())
+        .filter(|file| {
+            let entry = std::fs::symlink_metadata(review.path(file));
+            !matches!(entry, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        })
         .collect();
     assert!(left.is_empty(), "the body wrote {left:?}");
 }
 
 /// With its rename detection git's list of names holds a renamed file under its new name alone, and
-/// git writes a name with a byte outside ASCII in its quoted form. The list holds every path the
-/// diff touches: both names of the renamed file, and the quoted name as the patch's header writes
-/// it. The patch keeps the rename as one entry.
+/// git writes a name with a byte outside ASCII or a control character in its quoted form. The list
+/// holds every path the diff touches, one a line: both names of the renamed file, the quoted name
+/// as the patch's header writes it, and the name with a line feed as one quoted line. The patch
+/// keeps the rename as one entry.
 #[test]
 fn the_list_holds_both_names_of_a_renamed_file_and_a_quoted_name_as_the_patch_writes_it() {
     let root = scratch_root();
     let history = history(root);
     let review = reviewed(root, &history, &history.renamed);
     let quoted = r#""caf\303\251.txt""#;
+    let one_line = r#""line\nfeed.txt""#;
     assert_eq!(
         review.held("pr.files"),
-        format!("base.txt\n{quoted}\nmoved.txt\n"),
+        format!("base.txt\n{quoted}\n{one_line}\nmoved.txt\n"),
         "the list of the paths that the head's diff touches"
     );
     let patch = review.held("pr.diff");
