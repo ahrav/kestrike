@@ -745,10 +745,14 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
 /// The build script hands the library the digest of the build record of the install the build
 /// links, and no other digest. Over a copy of the host's install, the build script's lines, as
 /// Cargo keeps them beside its output directory, hold `SPDK_SYS_INSTALL_PATCHES` with no value
-/// while the copy holds no record, also once the record's directory stands empty and a changed
-/// `SPDK_SYS_ARCHIVES` reruns the script. A record written into that directory then reruns the
-/// script with no other input changed, and the lines hold the record's digest, which is no patch
-/// set of this tree. The library of that build holds the record's digest as `INSTALL_PATCHES`:
+/// while the copy holds no record, also once `share` stands with no record directory in it and
+/// a changed `SPDK_SYS_ARCHIVES` reruns the script. The record's directory and a record, created
+/// then with no other input changed, rerun the script, and the lines hold the record's digest,
+/// which is no patch set of this tree. The lines hold no value again once the record's directory
+/// stands empty and a changed `SPDK_SYS_ARCHIVES` reruns the script. A record written into that
+/// directory then reruns the
+/// script with no other input changed, and the lines hold the record's digest. The library of
+/// that build holds the record's digest as `INSTALL_PATCHES`:
 /// the case of the constant passes inside it, where the install's digest and the commit's
 /// differ. The record replaced by one of another digest, and then removed, each rerun the script
 /// the same way: the lines hold the new digest and then no value. With the archives moved under
@@ -756,7 +760,8 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
 /// under the unchanged prefix gives no value: it is no record of the linked archives. A build
 /// script that handed the commit's digest in either place, read the record under the install's
 /// library directory or its include root, read it whatever library directory the archives link
-/// from, kept no digest or named no rerun input for the record, and a library that read the
+/// from, kept no digest or named no rerun input for the record, or none for an install whose
+/// `share` holds no record directory yet, and a library that read the
 /// commit's digest as the install's, fail here.
 #[cfg(not(spdk_sys_asan))]
 #[test]
@@ -776,11 +781,19 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
         assert!(lines.lines().any(|held| held == line), "{digest}: {lines}");
     };
     handed("no-directory", "");
+    // `share` stands with no record directory in it at the script's run: the directory and a record are
+    // then created with no other input changed.
     let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
-    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
-    handed("directory", "");
+    let directory = record.parent().unwrap();
+    std::fs::create_dir(directory.parent().unwrap()).unwrap();
+    handed("share", "");
+    std::fs::create_dir(directory).unwrap();
     let stated = std::format!("Source: SPDK a DPDK b\nPatches: {APPLIED}\n");
-    std::fs::write(&record, stated).unwrap();
+    std::fs::write(&record, &stated).unwrap();
+    handed("share", APPLIED);
+    std::fs::remove_file(&record).unwrap();
+    handed("directory", "");
+    std::fs::write(&record, &stated).unwrap();
     handed("directory", APPLIED);
     let constant = warm.cargo(&["test", CONSTANT, "--lib"], "directory", None);
     assert!(constant.passed, "{CONSTANT}:\n{}", constant.stderr);

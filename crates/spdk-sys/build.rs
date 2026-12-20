@@ -22,7 +22,10 @@
 //! the install, `share/spdk-sys/build.txt` under a prefix whose `lib` is the
 //! library directory the archives link from, and an install that gives none
 //! is no failure of the build. The build reruns when an entry of that
-//! directory changes, where the directory stands at its run. The commit's is
+//! record's directory changes. Where the install holds no such directory at
+//! the build's run and holds `share`, the build reruns when an entry of
+//! `share` changes, so it reads a record that is created later; an install
+//! that holds no `share` either names no such input. The commit's is
 //! taken of `native/patches` by the rule of the tool `native-install`, which
 //! gives that line, and has no absent form: the build fails, naming the
 //! path, where that directory or a patch in it cannot be read, where a
@@ -157,10 +160,18 @@ fn main() {
         "cargo::rustc-env=SPDK_SYS_INSTALL={}",
         Path::new(&manifest_dir).join(&install.record).display()
     );
-    // A missing path reruns the script on every build, so the record's directory is named where it
-    // stands: a record that is written into it, changed or removed then reruns the script.
-    if let Some(directory) = record.as_deref().filter(|held| Path::new(held).is_dir()) {
-        println!("cargo::rerun-if-changed={directory}");
+    // A missing path reruns the script on every build, so the script names a directory that stands: the
+    // record's directory, where a record that is written into it, changed or removed reruns the script,
+    // or, where the install holds none, `share` above it, so that a record created there later reruns
+    // the script. Cargo scans the named directory, with all it holds, at each build. The script names no
+    // directory above `share`: the prefix holds the archives' directory, and a change of that directory
+    // would rerun the checks of a warm build for an archive replaced by an older file.
+    let watched = record.as_deref().and_then(|directory| {
+        let mut inside = Path::new(directory).ancestors().take(2);
+        inside.find(|held| held.is_dir())
+    });
+    if let Some(directory) = watched {
+        println!("cargo::rerun-if-changed={}", directory.display());
     }
     let installed = record.as_deref().and_then(select::install_patches);
     println!(
