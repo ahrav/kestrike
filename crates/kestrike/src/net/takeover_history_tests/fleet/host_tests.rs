@@ -9065,6 +9065,48 @@ fn a_health_rule_that_reads_any_hold_unhealthy_moves_shards_whose_volumes_are_he
     assert_eq!(hosts::expected(&quorumless).rule(), Some(rule));
 }
 
+/// A volume lost alone on a host that owns other shards: s0's volume is lost with every other volume healthy, and H0
+/// also owns s1 and s2. H0's restart of s0 holds over the lost device, so H0's agent reports its host unhealthy and
+/// the host-wide health bit falls for every shard H0 serves (HOST-HEALTH in `host::agent`). The untouched-shard rule
+/// exempts s0, s1 and s2, and the named standbys H3 and H5 take s1 and s2 over by their own writes, once each, while
+/// the volumes of both stay healthy. s0 moves to H3, whose takeover holds at its first Report, and the reconciler
+/// replaces s0's volume and flips the shard to H1. The shards of H2, H3 and H4 keep their boot owners, and the lone
+/// loss earns its credit.
+#[test]
+fn a_volume_lost_alone_on_a_host_that_owns_other_shards_moves_each_of_them_once() {
+    const S0: u32 = hosts::SHARED as u32 + 1;
+    let mut script = Scenario::LostAlone.episodes(false);
+    script[0].action = Action::LoseVolume(hosts::SHARED);
+    let report = scripted(&Config::lost_alone(1), script);
+    assert_eq!(report.volumes.lost, [S0]);
+    assert_eq!(report.volumes.flipped, 1);
+    assert_eq!(report.hosts.exempt, BTreeSet::from([S0, S0 + 1, S0 + 2]));
+    let attempts: Vec<_> = (report.hosts.takeovers.iter())
+        .map(|attempt| (attempt.shard, attempt.host, attempt.refused.as_deref()))
+        .collect();
+    assert_eq!(
+        attempts,
+        [
+            (S0, H3, Some("FirstReport")),
+            (S0 + 1, H3, None),
+            (S0 + 2, H5, None)
+        ]
+    );
+    let owners = |at: usize| {
+        let versions = &report.evidence.histories[at].1;
+        let mut owners: Vec<u64> = versions.iter().map(|record| record.owner.get()).collect();
+        owners.dedup();
+        owners
+    };
+    assert_eq!(owners(hosts::SHARED), [H0, H3, H1]);
+    assert_eq!(owners(hosts::SHARED + 1), [H0, H3]);
+    assert_eq!(owners(hosts::SHARED + 2), [H0, H5]);
+    for at in hosts::SHARED + 3..report.evidence.histories.len() {
+        assert_eq!(owners(at).len(), 1, "shard {}", at + 1);
+    }
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+}
+
 /// NoEpochReuse at the driver: a restart activates its session only from its own acknowledged bump.
 /// Under plant `RoleReadActivation` (code 59) a restart of s3 on H3 whose role read returned logs an activation at
 /// the tenure that read named, the one the record held ahead of the restart's bump and the boot activated, and the
