@@ -35,7 +35,7 @@ pub fn guarded<T: Guarded>(call: impl FnOnce() -> T) -> T {
 /// # Safety
 ///
 /// `out` is null or, where `call` answers, valid for the write of a `T`.
-unsafe fn answer<T>(out: *mut T, call: impl FnOnce() -> Result<T, i32>) -> i32 {
+pub(super) unsafe fn answer<T>(out: *mut T, call: impl FnOnce() -> Result<T, i32>) -> i32 {
     if !checks::placed(out.cast_const()) {
         return REFUSED;
     }
@@ -88,9 +88,10 @@ pub(super) unsafe fn start_over(
         }
         // SAFETY: both head words are the library's own, so by the caller's contract `config` points to a whole record of this build's layout, whose lists, paths and credential are readable as the build reads them.
         let config = unsafe { configuration::build(&*config) }.ok_or(REFUSED)?;
+        let entries = config.entries;
         let runtime = start(config).map_err(|error| abi::start_error(&error))?;
         Ok(abi::StartResult {
-            runtime: tables::admit(runtime),
+            runtime: tables::admit(runtime, entries),
         })
     };
     // SAFETY: the caller's contract.

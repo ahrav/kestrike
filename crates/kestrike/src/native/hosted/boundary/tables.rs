@@ -1,15 +1,100 @@
-//! The boundary's token tables: the runtimes a C caller started, each with its one handle, under one lock.
+//! The boundary's token tables: the runtimes a C caller started, each with its one handle, its loans and the completions a caller took and has not released, under one lock.
 //!
 //! Invariants owned by this module:
 //!
-//! - ONE LOCK, HELD FOR A LOOKUP ALONE: every function here takes the lock, reads or changes a slot and returns what it found. No call of a handle, no stop and no copy of a caller's bytes runs under it: the caller acts on what a function returned, with the lock released.
+//! - ONE LOCK, HELD FOR A LOOKUP ALONE: every function here takes the lock, reads or changes a slot and returns what it found. No call of a handle, no stop, no drop of a loan or of a completion and no copy of a caller's bytes runs under it: the caller acts on what a function returned, with the lock released, and a value a function cannot place is handed back for its drop there.
 //! - A TOKEN NAMES ONE RUNTIME OR NOTHING: a token is a slot's index and that slot's generation, and a slot is never used again, since a handle lives until the process exits. The first generation is 1, so the all-zero token names nothing, and a token that names no slot, or a slot at another generation, is refused.
 //! - A RUNTIME IS SPENT ONCE: [`spend`] takes the runtime out of its slot, so a second stop, and a handle asked of a stopped runtime, find none. The slot's handle stays: completions, the clock and the counters are read through it behind the stop.
+//! - BOUNDED BY THE ENTRIES: a runtime's loans and its kept completions each have one place for each entry of its configuration, allocated at its start. A loan and a taken completion each hold one entry of the handle's table, so neither can outnumber its places, and no call allocates for one.
+//! - A LOAN'S TOKEN NAMES ONE LOAN OR NOTHING: [`Loans`] numbers a loan by its place and the count of the loans that place held before it, from 1, so the all-zero token names nothing and a spent token names nothing again, also once its place holds a later loan. A loan that one call works on stands out of its place for that call, and no second call takes it meanwhile.
+//! - A COMPLETION IS KEPT UNDER ITS TICKET: [`Kept`] holds a taken completion in the place of its ticket's entry, under that ticket's generation, until that ticket releases it, once.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::super::{Handle, Runtime};
-use super::abi::{HandleToken, RuntimeToken};
+use super::super::{Completion, Handle, Lent, Runtime, Ticket};
+use super::abi::{HandleToken, LoanToken, RuntimeToken};
+use crate::records::Records;
+
+/// The loans of one runtime, each in a record of its own: `Some` while it stands there, `None` while one call works on it with the lock released.
+pub(super) struct Loans<T> {
+    records: Records<Option<T>>,
+}
+
+impl<T> Loans<T> {
+    /// Places for `entries` loans. A token's generation is its record's plus one, so a record's last generation leaves room for it.
+    pub(super) fn new(entries: u32) -> Self {
+        Self {
+            records: Records::with_generation_limit(entries, u64::MAX - 1),
+        }
+    }
+
+    /// Holds `loan` and returns its token's slot and generation, or hands the loan back where no place is free.
+    pub(super) fn hold(&mut self, loan: T) -> Result<(u32, u64), T> {
+        if !self.records.has_free() {
+            return Err(loan);
+        }
+        let Ok((slot, generation)) = self.records.insert(Some(loan)) else {
+            unreachable!("a free place takes the record")
+        };
+        Ok((slot, generation + 1))
+    }
+
+    /// Takes the loan a token names out of its place, for one call that works on it; `None` for a token that names no loan, a spent one among them, and for a loan that is out.
+    pub(super) fn out(&mut self, slot: u32, generation: u64) -> Option<T> {
+        (self.records)
+            .get_mut(slot, generation.checked_sub(1)?)?
+            .take()
+    }
+
+    /// Puts `loan` back into the place [`out`](Self::out) took it from, or hands it back where the token names no place whose loan is out.
+    pub(super) fn back(&mut self, slot: u32, generation: u64, loan: T) -> Result<(), T> {
+        let place = generation.checked_sub(1);
+        match place.and_then(|generation| self.records.get_mut(slot, generation)) {
+            Some(place @ None) => {
+                *place = Some(loan);
+                Ok(())
+            }
+            Some(Some(_)) | None => Err(loan),
+        }
+    }
+
+    /// Spends a token: removes the loan it names from its place, which a later loan may take under another generation. `None`, with nothing changed, for a token that names no loan and for a loan that is out.
+    pub(super) fn spend(&mut self, slot: u32, generation: u64) -> Option<T> {
+        let generation = generation.checked_sub(1)?;
+        self.records.get(slot, generation)?.as_ref()?;
+        self.records.take(slot, generation)?
+    }
+}
+
+/// The completions of one runtime that a caller took and has not released, each in the place of its ticket's entry.
+pub(super) struct Kept<T> {
+    places: Box<[Option<(u64, T)>]>,
+}
+
+impl<T> Kept<T> {
+    /// A place for each of `entries` entries, each empty.
+    pub(super) fn new(entries: u32) -> Self {
+        Self {
+            places: (0..entries).map(|_| None).collect(),
+        }
+    }
+
+    /// Keeps `value` under the ticket of `entry` at `generation` and returns it where it now stands, or hands it back where the table has no such entry or the entry's place holds a value.
+    pub(super) fn keep(&mut self, entry: u32, generation: u64, value: T) -> Result<&T, T> {
+        let place = usize::try_from(entry).ok();
+        match place.and_then(|entry| self.places.get_mut(entry)) {
+            Some(place @ None) => Ok(&place.insert((generation, value)).1),
+            Some(Some(_)) | None => Err(value),
+        }
+    }
+
+    /// Takes the value kept under the ticket of `entry` at `generation` out of its place; `None` for a ticket that keeps none, a released one among them.
+    pub(super) fn release(&mut self, entry: u32, generation: u64) -> Option<T> {
+        let place = self.places.get_mut(usize::try_from(entry).ok()?)?;
+        let kept = place.take_if(|(kept, _)| *kept == generation)?;
+        Some(kept.1)
+    }
+}
 
 /// One admitted runtime.
 struct Slot {
@@ -18,6 +103,8 @@ struct Slot {
     runtime: Option<Runtime>,
     /// The runtime's one handle, which every handle token of the slot names.
     handle: Handle,
+    loans: Loans<Lent>,
+    kept: Kept<Completion>,
 }
 
 static SLOTS: Mutex<Vec<Slot>> = Mutex::new(Vec::new());
@@ -33,17 +120,20 @@ fn named(slots: &mut [Slot], slot: u32, generation: u64) -> Option<&mut Slot> {
     (slot.generation == generation).then_some(slot)
 }
 
-/// Admits a started runtime into a slot of its own and returns its token.
-pub(super) fn admit(runtime: Runtime) -> RuntimeToken {
+/// Admits a started runtime of `entries` entries into a slot of its own and returns its token.
+pub(super) fn admit(runtime: Runtime, entries: u32) -> RuntimeToken {
+    let handle = runtime.handle();
+    let (loans, kept) = (Loans::new(entries), Kept::new(entries));
     let mut slots = lock();
     // The hosted start gives a process one runtime and the crate's own cases a few, so the slots' count fits a token's word.
     let slot = u32::try_from(slots.len()).expect("the runtimes of one process fit a token's slot");
     let generation = u64::from(slot) + 1;
-    let handle = runtime.handle();
     slots.push(Slot {
         generation,
         runtime: Some(runtime),
         handle,
+        loans,
+        kept,
     });
     RuntimeToken { slot, generation }
 }
@@ -65,4 +155,59 @@ pub(super) fn handle(token: RuntimeToken) -> Option<HandleToken> {
 /// A clone of the handle `token` names, for one call of it behind the lock's release; `None` for a token that names none.
 pub(super) fn resolve(token: HandleToken) -> Option<Handle> {
     named(&mut lock(), token.slot, token.generation).map(|slot| slot.handle.clone())
+}
+
+/// Holds `lent` among the loans of the handle `token` names and returns its token, or hands it back where the token names no handle or no place is free.
+pub(super) fn lend(token: HandleToken, lent: Lent) -> Result<LoanToken, Lent> {
+    let mut slots = lock();
+    let Some(slot) = named(&mut slots, token.slot, token.generation) else {
+        return Err(lent);
+    };
+    let (slot, generation) = slot.loans.hold(lent)?;
+    Ok(LoanToken { slot, generation })
+}
+
+/// Takes the loan `loan` names out of its place, for one write behind the lock's release, as [`Loans::out`] does.
+pub(super) fn loan_out(token: HandleToken, loan: LoanToken) -> Option<Lent> {
+    let mut slots = lock();
+    let loans = &mut named(&mut slots, token.slot, token.generation)?.loans;
+    loans.out(loan.slot, loan.generation)
+}
+
+/// Puts `lent` back into the place [`loan_out`] took it from, as [`Loans::back`] does.
+pub(super) fn loan_back(token: HandleToken, loan: LoanToken, lent: Lent) -> Result<(), Lent> {
+    let mut slots = lock();
+    let Some(slot) = named(&mut slots, token.slot, token.generation) else {
+        return Err(lent);
+    };
+    slot.loans.back(loan.slot, loan.generation, lent)
+}
+
+/// Spends `loan`, for its put or its release behind the lock's release, as [`Loans::spend`] does.
+pub(super) fn loan_spend(token: HandleToken, loan: LoanToken) -> Option<Lent> {
+    let mut slots = lock();
+    let loans = &mut named(&mut slots, token.slot, token.generation)?.loans;
+    loans.spend(loan.slot, loan.generation)
+}
+
+/// Keeps `completion` under `ticket` among the kept completions of the handle `token` names and returns what `read` reads of it where it stands, so a pointer `read` takes into it holds until the release. Hands the completion back where the token names no handle or [`Kept::keep`] has no place for it. `read` runs under the lock and calls nothing of the handle.
+pub(super) fn keep<R>(
+    token: HandleToken,
+    ticket: Ticket,
+    completion: Completion,
+    read: impl FnOnce(&Completion) -> R,
+) -> Result<R, Completion> {
+    let mut slots = lock();
+    let Some(slot) = named(&mut slots, token.slot, token.generation) else {
+        return Err(completion);
+    };
+    let kept = (slot.kept).keep(ticket.entry, ticket.generation, completion)?;
+    Ok(read(kept))
+}
+
+/// Takes the completion kept under `ticket` out of its place, for its drop behind the lock's release, as [`Kept::release`] does.
+pub(super) fn release(token: HandleToken, ticket: Ticket) -> Option<Completion> {
+    let mut slots = lock();
+    let kept = &mut named(&mut slots, token.slot, token.generation)?.kept;
+    kept.release(ticket.entry, ticket.generation)
 }

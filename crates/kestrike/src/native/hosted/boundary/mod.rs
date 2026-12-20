@@ -12,14 +12,24 @@ mod checks;
 mod configuration;
 #[cfg(all(test, not(loom)))]
 mod configuration_tests;
+mod reads;
+mod requests;
+#[cfg(all(test, not(loom)))]
+mod requests_tests;
 mod tables;
 #[cfg(kani)]
 mod verification;
 
 pub use abi::{
-    ABSENT, Client, Config, CountersRecord, HandleToken, LIST_CAP, OK, PANICKED, PATH_CAP, PRESENT,
-    Peer, Pool, REFUSED, RuntimeToken, START_CONFIG_RECORD, START_STARTED, StartResult, StopReport,
-    VERSION, no_iommu, no_iommu_of, outcome, page, page_of, pool_kind, pool_kind_of, presence,
-    release_stage, start_error,
+    ABSENT, CANCEL_ENDED, CANCEL_NOTHING, Client, Completion, Config, CountersRecord, HandleToken,
+    LIST_CAP, LendResult, LoanToken, OK, PANICKED, PATH_CAP, PRESENT, Peer, Pool, Put, REFUSED,
+    RuntimeToken, START_CONFIG_RECORD, START_STARTED, StartResult, StopReport, SubmitResult,
+    TAKEN_DONE, TAKEN_GONE, TAKEN_PENDING, Taken, Ticket, VERSION, cancelled, cause, no_iommu,
+    no_iommu_of, outcome, page, page_of, pool_kind, pool_kind_of, presence, release_stage,
+    start_error, taken,
 };
 pub use calls::{Guarded, counters, guarded, handle, now_us, start, stop, version};
+pub use requests::{
+    cancel, completion_release, get, invalidate, lend, lent_put, lent_release, lent_write, take,
+    wait,
+};

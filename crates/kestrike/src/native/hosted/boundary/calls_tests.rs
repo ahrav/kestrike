@@ -22,14 +22,14 @@ use super::configuration_tests::{Stated, stated};
 use super::{calls, tables};
 use crate::native::bringup::{self, Cause, Held, Release, ReleaseReport, ReleaseStage};
 use crate::native::bringup_tests::{UP, hosted_start, process_latch};
-use crate::net::driver::table::Table;
+use crate::net::driver::table::{Table, Work};
 use crate::net::{AdmissionRefusals, FetchReport, OutcomeCounts};
 use crate::storage::{EngineBudgetExceeded, PoolKind};
 
 /// A value of `T` whose every byte is `0xA5`: what a case stands in an out-parameter ahead of a call, to read back that a refusal wrote nothing.
-fn sentinel<T: Copy>() -> T {
+pub(super) fn sentinel<T: Copy>() -> T {
     let mut value = MaybeUninit::<T>::uninit();
-    // SAFETY: the cases ask for records of integers alone, which take every bit pattern, and the write fills the whole value.
+    // SAFETY: the cases ask for records of integers and raw pointers alone, which take every bit pattern, and the write fills the whole value. No case reads through a pointer of such a record.
     unsafe {
         value.as_mut_ptr().write_bytes(0xA5, 1);
         value.assume_init()
@@ -51,10 +51,11 @@ fn unreached(_: Config) -> Result<Runtime, StartError> {
     panic!("a refused record calls no start")
 }
 
-/// A runtime with no dataplane behind it: its polling thread tells its starter at once, takes no request and, once admission closes, runs `at_close` and returns `release`.
+/// A runtime with no dataplane behind it: its polling thread tells its starter at once and turns until admission closes, handing each turn's work and time to `turn`; it then runs `at_close` and returns `release`.
 fn bare(
     config: &Config,
     release: Release<Infallible>,
+    mut turn: impl FnMut(&Shell, &mut Vec<Work>, u64) + Send + 'static,
     at_close: impl FnOnce() + Send + 'static,
 ) -> Result<Runtime, StartError> {
     let shell = Shell::new(Table::new(config.entries, config.limits()));
@@ -63,6 +64,7 @@ fn bare(
         let mut work = Vec::new();
         loop {
             let (now_us, closed) = shell.lock.drain(&mut work);
+            turn(shell, &mut work, now_us);
             if closed {
                 at_close();
                 return release;
@@ -73,7 +75,7 @@ fn bare(
 }
 
 /// The release of a runtime whose port's stop was proven and nothing else ran.
-fn proven() -> Release<Infallible> {
+pub(super) fn proven() -> Release<Infallible> {
     Ok(ReleaseReport {
         stages: vec![ReleaseStage::PortStop],
     })
@@ -84,20 +86,30 @@ fn started(release: Release<Infallible>) -> RuntimeToken {
     started_behind(release, || {})
 }
 
-/// [`started`], with `at_close` run on the polling thread once it has read the close of admission.
+/// [`started`], with `at_close` run on the polling thread once it has read the close of admission. The polling thread answers no request.
 fn started_behind(
     release: Release<Infallible>,
     at_close: impl FnOnce() + Send + 'static,
 ) -> RuntimeToken {
-    let stated = stated(&config());
+    started_over(&config(), release, |_, _, _| {}, at_close)
+}
+
+/// Starts a bare runtime of `config` through the boundary, whose polling thread hands each turn's work to `turn`, and returns its token.
+pub(super) fn started_over(
+    config: &Config,
+    release: Release<Infallible>,
+    turn: impl FnMut(&Shell, &mut Vec<Work>, u64) + Send + 'static,
+    at_close: impl FnOnce() + Send + 'static,
+) -> RuntimeToken {
+    let stated = stated(config);
     let mut result = sentinel::<StartResult>();
-    let bare = |config: Config| bare(&config, release, at_close);
+    let bare = |config: Config| bare(&config, release, turn, at_close);
     let code = start_over(&stated.record, &mut result, bare);
     assert_eq!(code, OK, "the record of a valid configuration starts");
     result.runtime
 }
 
-fn stop(runtime: RuntimeToken, report: *mut StopReport) -> i32 {
+pub(super) fn stop(runtime: RuntimeToken, report: *mut StopReport) -> i32 {
     // SAFETY: each case passes a null pointer or a report of its own frame.
     unsafe { calls::stop(runtime, report) }
 }
@@ -107,25 +119,25 @@ fn handle(runtime: RuntimeToken, handle: *mut HandleToken) -> i32 {
     unsafe { calls::handle(runtime, handle) }
 }
 
-fn now_us(handle: HandleToken, now_us: *mut u64) -> i32 {
+pub(super) fn now_us(handle: HandleToken, now_us: *mut u64) -> i32 {
     // SAFETY: each case passes a null pointer or a word of its own frame.
     unsafe { calls::now_us(handle, now_us) }
 }
 
-fn counters(handle: HandleToken, size: u32, record: *mut CountersRecord) -> i32 {
+pub(super) fn counters(handle: HandleToken, size: u32, record: *mut CountersRecord) -> i32 {
     // SAFETY: each case passes a null pointer or a record of its own frame.
     unsafe { calls::counters(handle, size, record) }
 }
 
 /// The handle's token of `runtime`, which the boundary writes.
-fn handle_of(runtime: RuntimeToken) -> HandleToken {
+pub(super) fn handle_of(runtime: RuntimeToken) -> HandleToken {
     let mut token = sentinel::<HandleToken>();
     assert_eq!(handle(runtime, &mut token), OK);
     token
 }
 
 /// The library's own size of the counters' record, as a C caller's `sizeof` gives it.
-const COUNTERS: u32 = size_of::<CountersRecord>() as u32;
+pub(super) const COUNTERS: u32 = size_of::<CountersRecord>() as u32;
 
 /// The guard returns its call's answer, and for a call that panics the type's own value: the panic result of a call that returns a code, zero for the version call. A start whose body panics returns that result through the guard and has written nothing.
 #[test]
@@ -555,7 +567,7 @@ fn a_stop_s_report_states_an_unproven_stop_and_a_held_stage() {
 }
 
 /// The time a wake of another thread must arrive within.
-const PROMPT: Duration = Duration::from_secs(30);
+pub(super) const PROMPT: Duration = Duration::from_secs(30);
 
 /// The tables' lock is not held across a stop. One thread's stop waits on a polling thread that has read the close of admission and does not return; meanwhile the clock and the counters answer on another thread through the handle's token. A stop that ran under the lock would keep both waiting until the polling thread returned.
 #[test]

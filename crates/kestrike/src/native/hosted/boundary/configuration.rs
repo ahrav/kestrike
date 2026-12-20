@@ -13,23 +13,10 @@ use std::time::Duration;
 
 use super::super::{Config, Dataplane, PrincipalKey};
 use super::abi::{self, LIST_CAP, PATH_CAP};
-use super::checks::counted;
+use super::reads::{key, list};
 use crate::native::dma::DmaPolicy;
 use crate::net::{Caps, ClientConfig, FetchConfig, UploadConfig};
 use crate::storage::{NodeMask, PoolSpec};
-
-/// The elements of the list of `count` at `pointer`, or `None` for a list [`counted`] refuses under `cap`.
-///
-/// # Safety
-///
-/// Where `count` is neither zero nor above `cap`, `pointer` is null, off `T`'s alignment, or valid for reads of `count` elements that nothing writes while the returned slice is read.
-unsafe fn list<'a, T>(pointer: *const T, count: u32, cap: u32) -> Option<&'a [T]> {
-    match counted(pointer, count, cap)? {
-        0 => Some(&[]),
-        // SAFETY: the pointer is not null and stands on the element's alignment, and by the caller's contract it is valid for reads of this many elements.
-        count => Some(unsafe { std::slice::from_raw_parts(pointer, count) }),
-    }
-}
 
 /// The path of the `len` bytes at `pointer`, each byte as given.
 ///
@@ -59,11 +46,8 @@ pub(super) unsafe fn build(record: &abi::Config) -> Option<Config> {
             path(record.mappings, record.mappings_len)?,
         )
     };
-    if record.key.is_null() {
-        return None;
-    }
-    // SAFETY: the credential is not null, and by the caller's contract it is valid for reads of 32 bytes, which have no alignment.
-    let key = unsafe { record.key.cast::<[u8; 32]>().read() };
+    // SAFETY: by the caller's contract the credential is null or valid for reads of 32 bytes.
+    let key = unsafe { key(record.key) }?;
     let pool = |pool: &abi::Pool| {
         Some(PoolSpec {
             kind: abi::pool_kind_of(pool.kind)?,
