@@ -21,12 +21,6 @@ const PASSED: &str = "the row's child passed: ";
 
 pub const ZERO: &str = "0000000000000000000000000000000000000000";
 
-/// The variables of the test process that a child of the repository keeps: `PATH` alone, by which
-/// a child finds `git` and the programs that git and a row's child start. Every other variable of
-/// the test process stays out of the children, its Git, code-host and row variables among them;
-/// [`Repository::made`] sets the repository's own Git variables beside it.
-const KEPT: [&str; 1] = ["PATH"];
-
 /// The stub every check script of the fixtures holds; the library starts no check, so its text is inert.
 pub const STUB: &str = "import sys\nsys.exit(0)\n";
 
@@ -44,6 +38,12 @@ impl Values {
         std::env::var(format!("ROW_{name}")).unwrap_or_else(|_| panic!("the row passes {name}"))
     }
 }
+
+/// The variables of the test process that a child of the repository keeps: `PATH` alone, by which
+/// a child finds `git` and the programs that git and a row's child start. Every other variable of
+/// the test process stays out of the children, its Git, code-host and row variables among them;
+/// [`Repository::made`] sets the repository's own Git variables beside it.
+const KEPT: [&str; 1] = ["PATH"];
 
 /// A repository of its own in a new directory of mode 0700, which drop removes, with an environment
 /// that keeps the caller's Git configuration and identity out. [`Repository::new`] and
