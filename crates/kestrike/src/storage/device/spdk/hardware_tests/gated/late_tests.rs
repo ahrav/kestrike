@@ -4818,7 +4818,7 @@ fn second_tenure_of_the_marks_case(
         let ok = read.1.as_ref().and_then(|result| result["ok"].as_bool());
         (read.0, ok)
     };
-    let (second, (digests, earlier, (marks, foreign), scans, shapes)) =
+    let (second, (digests, earlier, (marks, foreign), scans, shapes, ends)) =
         tenure(cycle, (&mut rig, kept), next, delay, |_| {
             let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             let quiet = waited(|waiting, out| quieting(base, own_euid(), waiting, out));
@@ -4903,6 +4903,7 @@ fn second_tenure_of_the_marks_case(
             for (at, text) in texts.iter().enumerate() {
                 put(at, text);
             }
+            let ends = failed_publication(exercise, key);
             let scans = (
                 unfinished_scans(exercise, (key, later)),
                 refused_scan(exercise, key),
@@ -4914,6 +4915,7 @@ fn second_tenure_of_the_marks_case(
                 (marks, foreign),
                 scans,
                 shapes,
+                ends,
             )
         });
     assert_eq!(
@@ -4983,6 +4985,19 @@ fn second_tenure_of_the_marks_case(
         "an armed record of another instant beside the counts of late: {conflicting:?}"
     );
     let ((hit, scan, bare, [recorded_hit, refuted]), refusal) = scans;
+    let (unpublished, left, begun, stands) = ends;
+    assert_eq!(
+        unpublished,
+        (1, Value::Null),
+        "a standing check that read a hit with other bytes and failed the publication of its report stays \
+         that check's exit of 1, with no RESULT"
+    );
+    assert!(
+        left && stands,
+        "the other writer's file stands at the staging name with its inode and its bytes, and the report \
+         that stood ahead of the check stands as it was: {left}, {stands}"
+    );
+    assert_eq!(begun, 0, "no publication begins behind the one that failed");
     assert_eq!(
         (refusal.0, tagged(&refusal.1, "RESULT"), refusal.2),
         (2, None, false),
@@ -5096,6 +5111,56 @@ fn unfinished_scans(
         Ok(cut_short(call, opening, (None, later)))
     });
     (hit, scan, bare, [recorded_hit, refuted])
+}
+
+/// A check whose standing scan finishes behind a hit of `key` with other bytes and whose standing check then
+/// fails the publication of its report: another writer takes the report's staging name between that
+/// publication's file sync and its rename. It returns the check's exit and `RESULT`, whether the other
+/// writer's file stands at the staging name with its inode and its bytes, the count of publications begun
+/// behind the one that failed, and whether the report that stood ahead of the check stands as it was.
+fn failed_publication(exercise: &Exercise, key: u64) -> (Checked, bool, u32, bool) {
+    use super::super::cell::binding::{RecordStep, SCRIPT, Script};
+    use std::os::unix::fs::MetadataExt;
+    const OTHER: &[u8] = b"another writer's report\n";
+    let (dir, name) = (exercise.base.state.as_path(), record_name("check", 2));
+    let staging = dir.join(format!("{name}.tmp"));
+    let stood = state::read(dir, &name).unwrap();
+    let planted = Rc::new(Cell::new(None));
+    let begun = Rc::new(Cell::new(0));
+    let checked = check_through(exercise, |exercise, acts, opening| {
+        let call = commands::remote(exercise, acts, opening)?;
+        let (staging, planted, begun) = (staging.clone(), Rc::clone(&planted), Rc::clone(&begun));
+        let observe = move |step: RecordStep| match planted.get() {
+            None if step == RecordStep::FileSync && staging.exists() => {
+                std::fs::remove_file(&staging).unwrap();
+                std::fs::write(&staging, OTHER).unwrap();
+                let meta = std::fs::metadata(&staging).unwrap();
+                planted.set(Some((meta.dev(), meta.ino())));
+            }
+            Some(_) if step == RecordStep::Create => begun.set(begun.get() + 1),
+            _ => {}
+        };
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(observe),
+        }));
+        Ok(super::crash_tests::Changing {
+            call,
+            miss: None,
+            other: Some(key),
+            sent: None,
+        })
+    });
+    drop(SCRIPT.take());
+    let entry = std::fs::metadata(&staging).ok();
+    let entry = entry.map(|meta| (meta.dev(), meta.ino()));
+    let left = planted.get().is_some()
+        && entry == planted.get()
+        && std::fs::read(&staging).ok().as_deref() == Some(OTHER);
+    let _ = std::fs::remove_file(&staging);
+    let stands = state::read(dir, &name).unwrap() == stood;
+    (checked, left, begun.get(), stands)
 }
 
 /// A check whose standing check refuses the state directory, which the case gives another mode than 0700 for

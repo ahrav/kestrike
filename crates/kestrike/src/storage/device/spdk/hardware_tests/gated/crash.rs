@@ -52,9 +52,11 @@
 //!   ([`late::unreached`]'s precondition of the form and [`unfilled`]), and such a cycle is no result. Any
 //!   other cycle passes. So `ok` true shows a cycle that reached its event, and a failing `RESULT` shows a
 //!   failure the cycle read, whether it reached its event or not, where behind every other instant an instant
-//!   that was not reached cuts ahead of a missed fill. A standing check that exits 1, as at a bare error in
-//!   answer to a read, judges nothing; where a hit with other bytes was read ahead of that end, [`unfinished`]
-//!   prints a failing `RESULT` of the gated check's own and a report that says the scan did not finish. A
+//!   that was not reached cuts ahead of a missed fill. A standing check whose scan ends at a read with no
+//!   answer, as at a bare error, exits 1 and judges nothing; where a hit with other bytes was read ahead of
+//!   that end, [`unfinished`] prints a failing `RESULT` of the gated check's own and a report that says the
+//!   scan did not finish. Every other standing exit of 1 stays that exit, with no `RESULT` and no further
+//!   write, as behind a report whose publication failed. A
 //!   standing check that exits 2 refused the state directory or an input ahead of every read: the gated check
 //!   then prints no `RESULT`, writes no report and exits 2, whatever a reuse record names.
 //! - LATE-MARKS: a late cycle has three marks on its interrupted start: an armed record that names `late`, the
@@ -1754,20 +1756,22 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
     Ok(None)
 }
 
-/// `unfinished` judges a cycle behind `late` whose standing check exited 1, so that it printed no `RESULT`
-/// and wrote no report: a hit with other bytes that was read ahead of that end fails the cycle, as the first
+/// `unfinished` judges a cycle behind `late` whose standing check ended its scan at a read with no answer, so
+/// that it exited 1, printed no `RESULT` and wrote no report: a hit with other bytes that was read ahead of
+/// that end fails the cycle, as the first
 /// point of the late order of [`ruled`] has it. `tapped` holds the keys of such hits that the standing check
 /// read through its [`Tap`] and the key of the read its scan ended at, and [`changed`] reads whether a reuse
 /// record of the cycle that is its start's own names a hit that a `reuse` read. A reuse record whose evidence
-/// [`changed`] could not read is told and proves no hit here. [`checking`] does not ask it behind a standing
-/// exit of 2, which is that check's refusal of the state directory or of an input.
+/// [`changed`] could not read is told and proves no hit here. [`checking`] asks it only where `tapped` names
+/// the key of that read: behind every other standing exit of 1, one that follows a failed publication of the
+/// standing report among them, and behind a standing exit of 2, which is that check's refusal of the state
+/// directory or of an input, it is not asked and nothing more is written.
 ///
 /// Where the tap names a key or a reuse record such a hit, `unfinished` publishes a report
 /// `cell-check.<ordinal>` of its own, whose `scan` reads `unfinished`, which names the tap's keys in `other`,
 /// states in `reuse_other` whether a reuse record names such a hit and, in `scan_ended_at`, the key of the read
 /// that got no answer, and returns the `RESULT` object, which reads `ok` false and `check:1`, with the `CLOCK`
-/// text, which names no source since no hit was timed. `scan_ended_at` reads null where the scan ended at
-/// another act than a read, as at a refill, or ahead of its first read. It returns `None` for a cycle with no
+/// text, which names no source since no hit was timed. It returns `None` for a cycle with no
 /// such hit and for one whose interrupted start was not armed with `late`: such a check ends as the standing
 /// check ended, with no result.
 ///
@@ -2647,10 +2651,13 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
 /// report holds, or the report publication error. `checking` returns `failed(&why)` for either cause and
 /// publishes no more under the report's name. It calls [`void`], which publishes the report, only for an outer
 /// `Err` of [`judged`].
-/// Behind a standing exit of 1, which printed no `RESULT` and wrote no report, [`unfinished`] judges a cycle
-/// behind `late` in the same pinned directory: where a hit with other bytes was read ahead of that end,
-/// `checking` prints that `RESULT` and `CLOCK` and exits 0, as a check does behind a rule that fails. Behind a
-/// standing exit of 2 it reads no record and writes no report.
+/// Behind a standing exit of 1 whose scan the [`Tap`] saw end at a read with no answer, the standing check
+/// printed no `RESULT` and wrote no report, and [`unfinished`] judges a cycle behind `late` in the same pinned
+/// directory: where a hit with other bytes was read ahead of that end, `checking` prints that `RESULT` and
+/// `CLOCK` and exits 0, as a check does behind a rule that fails. Every other standing exit of 1 stays that
+/// exit with its lines and no further write: the standing check exits 1 as well where the publication of its
+/// report fails, and no report is published again behind that. Behind a standing exit of 2 it reads no record
+/// and writes no report.
 pub(crate) fn checking<C: Call>(
     mut exercise: Exercise,
     owner: u32,
@@ -2699,15 +2706,19 @@ pub(crate) fn checking<C: Call>(
                 Err(why) => Err((None, why)),
             }
         }
-        // A standing exit of 1 printed no `RESULT` and wrote no report: behind `late`, a hit with other bytes
-        // that was read ahead of that end fails the cycle.
-        1 => match unfinished(&exercise, &reads.borrow(), seen) {
-            Ok(own) => Ok(own.map(Ok)),
-            Err(why) => {
-                told(format_args!("{why}"));
-                Ok(None)
+        // A standing exit of 1 judges nothing. Where the tap saw the scan end at a read with no answer, that
+        // check stopped ahead of its report: behind `late`, a hit with other bytes that was read ahead of that
+        // end fails the cycle. Every other exit of 1 stays as it is: one of them follows a report whose
+        // publication failed, behind which nothing publishes again.
+        1 if reads.borrow().ended_at.is_some() => {
+            match unfinished(&exercise, &reads.borrow(), seen) {
+                Ok(own) => Ok(own.map(Ok)),
+                Err(why) => {
+                    told(format_args!("{why}"));
+                    Ok(None)
+                }
             }
-        },
+        }
         _ => Ok(None),
     };
     // A verdict behind a standing exit of 1 is `unfinished`'s own, and the check exits 0 behind its lines.
