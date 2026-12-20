@@ -566,3 +566,18 @@ address, is the name service's fault. `getent ahostsv4` asks for IPv4
 alone and can answer at once where the run's lookup waits. The second
 prints who signed what the endpoint presents: an issuer that is no
 public authority is a path that re-signs TLS.
+
+A name service that loses one query in some hundreds answers a few
+lookups in a row at once. Where the first read is clean and the failed
+store reads fall on other shards each tick, time some hundreds of
+lookups and count them by the whole seconds each took:
+
+```sh
+for i in $(seq 1 300); do
+  s=$(date +%s%N); getent ahosts dynamodb.<region>.amazonaws.com >/dev/null
+  echo $(( ($(date +%s%N) - s) / 1000000000 ))
+done | sort -n | uniq -c
+```
+
+A lookup counted at 1 or more is one whose query was asked again, and
+the store read that waited for such a lookup failed.

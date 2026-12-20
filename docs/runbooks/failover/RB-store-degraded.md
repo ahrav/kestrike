@@ -109,8 +109,10 @@
       and no trust store under this runbook. Where both readings are clean, take the last branch.
     - The unit runs, `client` reads `Admitted`, `complete.store` reads false tick after tick and the
       provider's check of this step passes: make this step's two reads on `{reconciler_host}`. A lookup of a
-      second or more, or one slow answer among many, names the host's name service: under a run a failed read
-      prints no line, and a tick that waited for lookups prints `tick N took ... us, longer than tick_us`.
+      second or more names the host's name service. So does one slow answer among many: where a few lookups
+      read clean and the failed reads fall on other shards each tick, count 300 lookups by their seconds, as
+      the guide's loop does. Under a run a failed read prints no line, and a tick that waited for lookups
+      prints `tick N took ... us, longer than tick_us`.
       Escalate to `{escalation_network}` with the readings and the status lines, tell `{escalation_owner}`, and
       go on to step 2 for the hosts. Where the readings are clean, the outage is the store's: go on to step 2.
     - Exit 1 with `store table ...: DescribeTable returned ...` or `DescribeTable reply is unusable`: the
