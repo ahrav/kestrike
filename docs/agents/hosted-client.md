@@ -12,7 +12,7 @@ Three parts do the work:
 - **The polling thread**, named `kestrike-client` (`crates/kestrike/src/native/hosted/runtime.rs`): it runs the dataplane's bring-up (`crates/kestrike/src/native/bringup.rs`), owns every value that is not `Send`, turns the request driver, and runs the ordered release at the stop.
 - **The request driver** (`crates/kestrike/src/net/driver/mod.rs`): one engine client for one owner endpoint. It reads no clock, starts no thread and touches no device; the polling thread passes it the time and calls its turn.
 
-This runtime serves one owner endpoint: one peer, one engine client, one slot. Every key goes to that endpoint.
+This runtime serves one owner endpoint: one peer, one engine client, one slot. Every key goes to that endpoint. The runtime declares no shard for that slot: `Config` has no field for one, the engine client takes the shard its owner's READY names, and the one route of the runtime's table goes to the shard the first activating READY names, for the runtime's life. So a peer that serves another shard than the service means is not refused. A later change makes READY a check of a shard the configuration declares.
 
 | Value | Width |
 | --- | --- |
