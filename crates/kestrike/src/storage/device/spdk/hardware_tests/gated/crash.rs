@@ -54,7 +54,8 @@
 //!   failure the cycle read, whether it reached its event or not, where behind every other instant an instant
 //!   that was not reached cuts ahead of a missed fill. A standing check whose scan ends at a read with no
 //!   answer, as at a bare error, or at a refill of its own that ends with an error or with no acknowledgment,
-//!   exits 1 and judges nothing; where a hit with other bytes was read ahead of
+//!   exits 1 and judges nothing; where a hit with other bytes, or a hit at a version that the ledger's last
+//!   invalidation of its key covers, was read ahead of
 //!   that end, [`unfinished`] prints a failing `RESULT` of the gated check's own and a report that says the
 //!   scan did not finish. Every other standing exit of 1 stays that exit, with no `RESULT` and no further
 //!   write, as behind a report whose publication failed. A
@@ -94,7 +95,7 @@ use super::super::cell::measure::{clock_us, inside, marked, tagged};
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::{FORM, Opened};
 use super::super::cell::pattern::{Act, Pattern};
-use super::super::cell::rules::{Opening, follows, unwritten};
+use super::super::cell::rules::{Opening, covered as invalidation_covers, follows, unwritten};
 use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed};
 use super::super::cell::units::{Live, Stopped, Systemd, Units, ended};
@@ -1836,7 +1837,10 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
 /// holds no later fill of the key. A hit that fails it, the intact bytes of a version that a later fill
 /// superseded among them, is a hit with other bytes. For an exercise with a peer the standing rule also
 /// credits a version that the former owner's ledger issued, and `unfinished` holds no hit of such a cycle to
-/// the ledger. A ledger that cannot be reopened is told and proves no such
+/// that rule. It holds each of those hits to the standing check's rule on an invalidated key as well, by that
+/// check's own predicate: a hit at a version that the ledger's last invalidation of its key covers is a served
+/// removal, and it fails the cycle with `check:2` where no hit fails the rule on a hit's bytes. A ledger that
+/// cannot be reopened is told and proves no such
 /// hit. [`changed`] reads whether a reuse
 /// record of the cycle that is its start's own names a hit that a `reuse` read. A reuse record whose evidence
 /// [`changed`] could not read is told and proves no hit here. [`checking`] asks it only where the tap saw the
@@ -1846,12 +1850,14 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
 /// standing report among them, and behind a standing exit of 2, which is that check's refusal of the state
 /// directory or of an input, it is not asked and nothing more is written.
 ///
-/// Where the tap names a key or a reuse record such a hit, `unfinished` publishes a report
+/// Where the tap names a key or a reuse record such a hit, or a hit fails the rule on an invalidated key,
+/// `unfinished` publishes a report
 /// `cell-check.<ordinal>` of its own, whose `scan` reads `unfinished`, which names the keys of the hits with
-/// other bytes that the scan read in `other`,
+/// other bytes that the scan read in `other` and the keys of the hits at an invalidated version in
+/// `invalidated`,
 /// states in `reuse_other` whether a reuse record names such a hit and, in `scan_ended_at`, the key of the read
 /// that got no answer, which reads null where the scan ended at a refill, and returns the `RESULT` object, which
-/// reads `ok` false and `check:1`, with the `CLOCK`
+/// reads `ok` false and `check:1`, or `check:2` where a served removal alone fails the cycle, with the `CLOCK`
 /// text, which names no source since no hit was timed. It returns `None` for a cycle with no
 /// such hit and for one whose interrupted start was not armed with `late`: such a check ends as the standing
 /// check ended, with no result. The interrupted start is the latest earlier start with an accepted open, as
@@ -1914,20 +1920,16 @@ fn unfinished(
             false
         }
     };
-    // Standing rule 1 over each hit the tap read with the bytes of a version: the ledger holds a fill of the
-    // key at that version, or lacks that fill as the first act of the pattern it does not hold, and holds no
-    // later fill of the key.
-    let superseded = || -> Result<Vec<u64>, String> {
-        // Behind a peer the standing rule also credits a version that the former's ledger issued, which is
-        // not read here: no hit of such a cycle is held to the cycle's own ledger.
-        if exercise.peer.is_some() {
-            return Ok(Vec::new());
-        }
+    // The standing check's first two rules over each hit the tap read with the bytes of a version. Rule 1: the
+    // ledger holds a fill of the key at that version, or lacks that fill as the first act of the pattern it
+    // does not hold, and holds no later fill of the key. Rule 2, by the standing check's own predicate: the
+    // ledger's last invalidation of the key does not cover the version.
+    let held = || -> Result<(Vec<u64>, Vec<u64>), String> {
         let (pattern, _) = exercise.shaped(&workload, None)?;
         let ledger = Book::open(dir, &exercise.header())?.map(|(ledger, _)| ledger);
         let ledger = ledger.ok_or("the cycle holds no ledger")?;
         let next = unwritten(&pattern, &ledger);
-        let fails = |key: u64, version: u64| {
+        let superseded = |key: u64, version: u64| {
             let filled = |line: &&Line| line.key == key && line.op == Op::Fill;
             let fills = || ledger.lines.iter().filter(filled);
             let last = fills().next_back().map_or(0, |line| line.version);
@@ -1939,22 +1941,49 @@ fn unfinished(
             let issued = fills().any(|line| line.version == version) || next == Some(owed);
             !(issued && version >= last)
         };
-        let hits = tapped.versions.iter();
-        let failing = hits.filter(|&(&key, &version)| fails(key, version));
-        Ok(failing.map(|(&key, _)| key).collect())
+        let invalidated = |key: u64, version: u64| {
+            let own: Vec<&Line> = ledger.lines.iter().filter(|line| line.key == key).collect();
+            invalidation_covers(&own, version)
+        };
+        // Behind a peer the standing rule on a hit's bytes also credits a version that the former's ledger
+        // issued, which is not read here: no hit of such a cycle is held to that rule.
+        let lone = exercise.peer.is_none();
+        let hits = || {
+            tapped
+                .versions
+                .iter()
+                .map(|(&key, &version)| (key, version))
+        };
+        let first = hits().filter(|&(key, version)| lone && superseded(key, version));
+        let second = hits().filter(|&(key, version)| invalidated(key, version));
+        Ok((
+            first.map(|(key, _)| key).collect(),
+            second.map(|(key, _)| key).collect(),
+        ))
     };
     let mut other = tapped.other.clone();
-    match superseded() {
-        Ok(keys) => other.extend(keys),
-        Err(why) => told(format_args!("{why}")),
-    }
-    if other.is_empty() && !recorded {
+    let removed = match held() {
+        Ok((superseded, removed)) => {
+            other.extend(superseded);
+            removed
+        }
+        Err(why) => {
+            told(format_args!("{why}"));
+            Vec::new()
+        }
+    };
+    let failed_bytes = !other.is_empty() || recorded;
+    if !failed_bytes && removed.is_empty() {
         return Ok(None);
     }
+    let rule = match failed_bytes {
+        true => "check:1",
+        false => "check:2",
+    };
     let result = json!({
         "ok": false,
         "open": opening.open.word(),
-        "reason_code": "check:1",
+        "reason_code": rule,
         "format_version": opening.format_version,
         "first_hit_ms": null,
         "refill_s": null,
@@ -1968,6 +1997,7 @@ fn unfinished(
     report["scan_ended_at"] = json!(tapped.ended_at);
     report["instant"] = Instant::Late.word().into();
     report["other"] = json!(other);
+    report["invalidated"] = json!(removed);
     report["reuse_other"] = recorded.into();
     report["no_result"] = Value::Null;
     state::publish(dir, &name, format!("{report}\n").as_bytes())

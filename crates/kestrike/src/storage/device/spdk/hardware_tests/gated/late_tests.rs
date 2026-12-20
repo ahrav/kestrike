@@ -5994,6 +5994,92 @@ fn a_hit_with_other_bytes_ahead_of_a_refill_of_the_standing_check_that_ends_with
     );
 }
 
+#[test]
+fn an_unfinished_scan_fails_a_hit_at_the_version_that_its_key_s_last_invalidation_covers_with_check_2()
+ {
+    let given = late(SCALED_TIMEOUT_US);
+    let cycle = Cycle::of(12);
+    let (exercise, acts) = (&cycle.exercise, &cycle.acts);
+    let dir = cycle.dir();
+    // The interrupted start, by its records alone, as in the case above; the tenure of this case is start 2.
+    cycle.started(1, &given);
+    opened(&cycle, 1, SESSION);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let counts = Rc::new(Counts::against(SCALED_TIMEOUT_US));
+    let mut kept = keeping(&counts);
+    let delay = Delay::of(SCALED_LATENCY);
+    let started = Started {
+        ordinal: 2,
+        given: &given,
+        boot: None,
+        counts: Some(Rc::clone(&counts)),
+    };
+    let (second, (sent, scans)) = tenure(&cycle, (&mut rig, &mut kept), started, &delay, |_| {
+        let sent = fill(exercise, &given);
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        let ledger = held.expect("the fill's ledger").0;
+        let rows = |key: u64| -> Vec<(Op, u64)> {
+            let own = ledger.lines.iter().filter(|line| line.key == key);
+            own.map(|line| (line.op, line.version)).collect()
+        };
+        // The scan ends at the bare error in answer to the read of the pattern's last key. Below it: a key
+        // whose rows end at the invalidation of its one fill, and a key that the ledger fills again behind
+        // its invalidation.
+        let last = exercise.keys - 1;
+        let gone = (0..last).find_map(|key| match rows(key)[..] {
+            [(Op::Fill, filled), (Op::Invalidate, covered)] if filled == covered => {
+                Some((key, filled))
+            }
+            _ => None,
+        });
+        let twice = (0..last).find(|&key| {
+            matches!(
+                rows(key)[..],
+                [(Op::Fill, first), (Op::Invalidate, covered), (Op::Fill, second)]
+                    if covered == first && second == first + 1
+            )
+        });
+        let (Some((gone, version)), Some(twice)) = (gone, twice) else {
+            return (sent.0, None);
+        };
+        let served = superseded_scans(exercise, (gone, &acts.content(gone, version)), last);
+        let own = check_through(exercise, |exercise, acts, opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            Ok(cut_short(call, opening, (None, last)))
+        });
+        (sent.0, Some((gone, twice, served, own)))
+    });
+    assert_eq!(sent, 0, "premise: the fill sent the pattern: {second:?}");
+    let (gone, twice, (cut, report, finished), own) =
+        scans.expect("an invalidated key and a key filled twice below the pattern's last key");
+    let removal = |(exit, result): &Checked| {
+        (*exit, result["ok"].as_bool(), &result["reason_code"])
+            == (0, Some(false), &json!("check:2"))
+    };
+    assert!(
+        removal(&finished),
+        "a scan that finishes fails the cycle with check:2 at the hit of key {gone} with the bytes of the \
+         version that its last ledger row invalidated: {finished:?}"
+    );
+    assert!(
+        removal(&cut),
+        "the same hit ahead of a bare error is a served removal and fails the cycle with check:2 as well: \
+         {cut:?}"
+    );
+    assert_eq!(
+        (&report["scan"], &report["other"], &report["invalidated"]),
+        (&json!("unfinished"), &json!([]), &json!([gone])),
+        "the report of the scan that did not finish names the hit at the invalidated version: {report}"
+    );
+    assert_eq!(
+        own,
+        (1, Value::Null),
+        "the owner's own hit of key {twice}, at the version that the ledger filled behind the key's \
+         invalidation, ahead of the same bare error fails neither rule"
+    );
+}
+
 /// A check whose standing check refuses the state directory, which the case gives another mode than 0700 for
 /// the check's length, behind a last reuse record that names `key` as a hit with other bytes and with no check
 /// report in the directory. It returns the exit, the lines, and whether a report stands behind the check.
