@@ -1822,7 +1822,7 @@ pub(crate) const VOLUME_STALLED: &str = "witness volume-stalled missing";
 pub(crate) const STALLED_TAKEOVER: &str = "witness takeovers-of-stalled-shard missing";
 pub(crate) const NO_TAKEOVER: &str = "witness stall-with-no-takeover missing";
 /// The serve-first branch behind a hold: the stalled shard's record kept its owner, and each nominated period of
-/// its standby was refused `Stale` with no write and no reservation command.
+/// its standby was refused `Stale` with no write of the shard record and no reservation command.
 pub(crate) const STALE_NOMINATIONS: &str = "witness nominations-refused-stale missing";
 /// The takeover branch behind a hold: one takeover committed on the record the held restart's successor bumped.
 pub(crate) const CURRENT_TAKEOVER: &str = "witness takeover-on-bumped-record missing";
