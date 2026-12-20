@@ -675,7 +675,8 @@ fn emptied(pid: u32, deadline: Instant) -> Result<(), Option<io::Error>> {
 
 const MOUNTS: &str = "/proc/self/mountinfo";
 
-/// `TABLE` bounds the bytes of the mount table that [`whole`] reads.
+/// `TABLE` is the most bytes of a mount table that [`whole`] accepts, 1 MiB.
+/// `whole` uses the extra byte to distinguish a table of exactly `TABLE` bytes from a longer one.
 const TABLE: u64 = 1 << 20;
 
 /// `scanned` returns [`live`]'s result for `root`.
