@@ -48,7 +48,8 @@ The gated start and its owner also read:
                              takes no pass on such a word. A crash exercise's cycle is judged by
                              gated::crash::check, which reads no instant's word and takes each interrupted
                              start's instant from its cell-armed.<ordinal> record under either arm
-With an instant, the cycle's first tenure writes cell-writes in the state directory: a header line, then a
+With an instant, the cycle's first tenure writes cell-writes in the state directory: a header line, then,
+where the tenure arms a hold, a line of the regions that hold was armed by, a
 line behind each driver's attach that states the attach's facts and the persistence profile the cache
 derives from them, a
 synced line ahead of each write it passes to the device and of each write completion it hands to the cache, a
@@ -71,8 +72,12 @@ check:completed-write where a piece read short or with other bytes, but for a fa
 unit's alone, which reads check:held-unit.
 With an instant the cycle's first tenure also holds the first write that the instant names: it reads the
 write's range through its driver, keeps the write of a -write state from the device or withholds the
-completion of a -landed state's, appends the hold's line to cell-writes, replaces cell-trip and parks. A
-cell-trip beside no cell-writes, one that is no trip record's line, and one of another tenure than
+completion of a -landed state's, appends the hold's line to cell-writes, makes the mark cell-trip-pending
+durable, replaces cell-trip, takes the mark away once that publish returned, and parks. Where the mark's
+removal does not return, it parks where no entry is seen at the mark's name, and beside an entry there it
+does not park and withdraws the cell-trip it published. A
+cell-trip beside no cell-writes, one beside cell-trip-pending, one that is no trip record's line, and one
+of another tenure than
 cell-writes states, exit 2. The start that
 finds its cycle's cell-writes reads the held unit behind the record's pieces, and the gated check prints
 check:held-unit where that unit does not read whole as its hold requires, as it stood at the hold for a kept
