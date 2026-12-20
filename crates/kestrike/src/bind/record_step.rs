@@ -145,7 +145,7 @@ pub(super) fn step<T>(at: RecordStep, call: impl FnOnce() -> io::Result<T>) -> i
 /// step when `directory` has the scripted device and inode, and a scripted
 /// `Short` panics.
 #[inline(always)]
-pub(crate) fn sync_directory(directory: &File) -> io::Result<()> {
+pub(super) fn sync_directory(directory: &File) -> io::Result<()> {
     admitted(RecordStep::DirectorySync, Some(directory))?;
     directory.sync_all()
 }
