@@ -34,7 +34,7 @@ const LANGUAGES: [(&str, [&str; 3]); 2] = [
 const STRICT: [&str; 4] = ["-pedantic", "-Wall", "-Wextra", "-Werror"];
 
 /// The names of the probe's lines, in the order it prints them.
-const LINES: [&str; 13] = [
+const LINES: [&str; 27] = [
     "version",
     "initializer-size",
     "initializer-version",
@@ -48,6 +48,20 @@ const LINES: [&str; 13] = [
     "handle-nothing",
     "now-nothing",
     "counters-nothing",
+    "get-nothing",
+    "invalidate-nothing",
+    "lend-nothing",
+    "lent-write-nothing",
+    "lent-put-nothing",
+    "lent-release-nothing",
+    "take-nothing",
+    "wait-nothing",
+    "cancel-nothing",
+    "completion-release-nothing",
+    "submit-entry",
+    "lending-slot",
+    "written",
+    "ended",
 ];
 
 /// The directory of the header, which a program names to its compiler.
@@ -127,9 +141,10 @@ fn declared(header: &str) -> Vec<String> {
 /// The names `root`, the text of the crate's root, exports, sorted, where
 /// the root holds its import of the boundary and exported items alone, each
 /// of the one closed form: an item with no parameter passes the boundary
-/// function of its name to the boundary's guard, and every other item is
-/// `unsafe` and passes the guard one call of the boundary function of its
-/// name with its own parameters, in order. Names the first item that is of
+/// function of its name to the boundary's guard, and every other item
+/// passes the guard one call of the boundary function of its name with its
+/// own parameters, in order, inside an `unsafe` block where the item is
+/// `unsafe` and bare where it is not. Names the first item that is of
 /// another form.
 fn exported(root: &str) -> Result<Vec<String>, String> {
     let code = |line: &&str| !line.is_empty() && !line.starts_with("//");
@@ -152,20 +167,16 @@ fn exported(root: &str) -> Result<Vec<String>, String> {
             .map(named)
             .collect::<Option<_>>()
             .ok_or_else(other)?;
-        let form = match passed.is_empty() {
-            true => (
-                "pub extern \"C\"",
-                format!("boundary::guarded(boundary::{name}) }}"),
-            ),
-            false => (
-                "pub unsafe extern \"C\"",
-                format!(
-                    "boundary::guarded(|| unsafe {{ boundary::{name}({}) }}) }}",
-                    passed.join(", ")
-                ),
-            ),
+        let called = format!("boundary::{name}({})", passed.join(", "));
+        let form = match (passed.is_empty(), opening) {
+            (true, "pub extern \"C\"") => format!("boundary::guarded(boundary::{name}) }}"),
+            (false, "pub extern \"C\"") => format!("boundary::guarded(|| {called}) }}"),
+            (false, "pub unsafe extern \"C\"") => {
+                format!("boundary::guarded(|| unsafe {{ {called} }}) }}")
+            }
+            _ => return Err(other()),
         };
-        if (opening, body) != (form.0, form.1.as_str()) {
+        if body != form {
             return Err(other());
         }
         names.push(format!("kestrike_{name}"));
@@ -227,8 +238,11 @@ mod interface {
     /// probe's output with one number off, a line short or a line of
     /// another name is not agreed. A root whose item calls the boundary
     /// unguarded, runs a second statement, calls a function of another name
-    /// or drops a parameter is of another form, and a root with one export
-    /// more than the header declares gives another list of names.
+    /// or drops a parameter is of another form; so is one whose item that
+    /// is not `unsafe` calls unguarded, calls inside an `unsafe` block,
+    /// calls a function of another name or passes its parameters in another
+    /// order. A root with one export more than the header declares gives
+    /// another list of names.
     #[test]
     fn control_each_check_fails_on_its_planted_defect() {
         let header = fs::read_to_string(include().join("kestrike.h")).expect("the header");
@@ -259,8 +273,8 @@ mod interface {
             agreed(&off),
             Err("the probe printed `version 2 1`".to_owned())
         );
-        let short = printed.replacen("counters-nothing 1 1\n", "", 1);
-        let lacking = Err("the probe printed no line `counters-nothing`".to_owned());
+        let short = printed.replacen("ended 1 1\n", "", 1);
+        let lacking = Err("the probe printed no line `ended`".to_owned());
         assert_eq!(agreed(&short), lacking);
         let renamed = printed.replacen("now-nothing", "now", 1);
         assert_eq!(
@@ -269,19 +283,33 @@ mod interface {
         );
 
         let guarded = "boundary::guarded(|| unsafe { boundary::stop(runtime, report) })";
-        assert!(
-            ROOT.contains(guarded),
-            "the root's stop is the planted item"
+        let unsafe_item = (
+            guarded,
+            "fn kestrike_stop(",
+            [
+                "unsafe { boundary::stop(runtime, report) }",
+                "boundary::guarded(|| unsafe { boundary::stop(runtime, report) });\n    0",
+                "boundary::guarded(|| unsafe { boundary::start(runtime, report) })",
+                "boundary::guarded(|| unsafe { boundary::stop(runtime) })",
+            ],
         );
-        for defect in [
-            "unsafe { boundary::stop(runtime, report) }",
-            "boundary::guarded(|| unsafe { boundary::stop(runtime, report) });\n    0",
-            "boundary::guarded(|| unsafe { boundary::start(runtime, report) })",
-            "boundary::guarded(|| unsafe { boundary::stop(runtime) })",
-        ] {
-            let planted = exported(&ROOT.replacen(guarded, defect, 1));
-            let refused = planted.expect_err(defect);
-            assert!(refused.contains("fn kestrike_stop("), "{defect}: {refused}");
+        let safe_item = (
+            "boundary::guarded(|| boundary::lent_release(handle, loan))",
+            "fn kestrike_lent_release(",
+            [
+                "boundary::lent_release(handle, loan)",
+                "boundary::guarded(|| unsafe { boundary::lent_release(handle, loan) })",
+                "boundary::guarded(|| boundary::completion_release(handle, loan))",
+                "boundary::guarded(|| boundary::lent_release(loan, handle))",
+            ],
+        );
+        for (guarded, item, defects) in [unsafe_item, safe_item] {
+            assert!(ROOT.contains(guarded), "the root holds the planted item");
+            for defect in defects {
+                let planted = exported(&ROOT.replacen(guarded, defect, 1));
+                let refused = planted.expect_err(defect);
+                assert!(refused.contains(item), "{defect}: {refused}");
+            }
         }
         let more = format!(
             "{ROOT}\n#[unsafe(no_mangle)]\npub extern \"C\" fn kestrike_planted() -> u32 {{\n    boundary::guarded(boundary::planted)\n}}\n"

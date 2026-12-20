@@ -4,7 +4,8 @@
  * and calls the library it is linked against: the version call, the starts
  * the library refuses ahead of any native step (no record, a record at
  * another size, one at another version, one with no credential), and each
- * call of a token that names nothing.
+ * call of a token that names nothing. It reads back that the refused calls
+ * left the out-parameters it stood a number in as they were.
  *
  * Each line it prints is a name, the number the call or the initializer
  * gave, and the number the header states for it. The test holds the two
@@ -33,6 +34,15 @@ int main(void)
 	kestrike_handle_token no_handle = { 0, 0 };
 	kestrike_stop_report report;
 	kestrike_counters_record record;
+	kestrike_submit_result submit = { { 7, 7 }, 7, 7, 7 };
+	kestrike_lend_result lending = { { 7, 7 }, 7, 7, 7 };
+	kestrike_loan_token no_loan = { 0, 0 };
+	kestrike_ticket no_ticket = { 0, 0 };
+	kestrike_put put = { NULL, 1, 0, 1, 0, 1, 1 };
+	kestrike_taken taken;
+	uint8_t key[KESTRIKE_OBJECT_KEY_LEN] = { 0 };
+	uint64_t written = 7;
+	uint32_t ended = 7;
 	uint64_t now = 0;
 
 	line("version", kestrike_version(), KESTRIKE_ABI_VERSION);
@@ -62,5 +72,40 @@ int main(void)
 	     (uint64_t)kestrike_counters(no_handle, (uint32_t)sizeof(record),
 					 &record),
 	     KESTRIKE_REFUSED);
+	put.key = key;
+	line("get-nothing",
+	     (uint64_t)kestrike_get(no_handle, key, 0, 1, &submit),
+	     KESTRIKE_REFUSED);
+	line("invalidate-nothing",
+	     (uint64_t)kestrike_invalidate(no_handle, key, 1, 2, 0, 1, &submit),
+	     KESTRIKE_REFUSED);
+	line("lend-nothing", (uint64_t)kestrike_lend(no_handle, &lending),
+	     KESTRIKE_REFUSED);
+	line("lent-write-nothing",
+	     (uint64_t)kestrike_lent_write(no_handle, no_loan, key, 1,
+					   &written),
+	     KESTRIKE_REFUSED);
+	line("lent-put-nothing",
+	     (uint64_t)kestrike_lent_put(no_handle, no_loan, &put, &submit),
+	     KESTRIKE_REFUSED);
+	line("lent-release-nothing",
+	     (uint64_t)kestrike_lent_release(no_handle, no_loan),
+	     KESTRIKE_REFUSED);
+	line("take-nothing",
+	     (uint64_t)kestrike_take(no_handle, no_ticket, &taken),
+	     KESTRIKE_REFUSED);
+	line("wait-nothing",
+	     (uint64_t)kestrike_wait(no_handle, no_ticket, &taken),
+	     KESTRIKE_REFUSED);
+	line("cancel-nothing",
+	     (uint64_t)kestrike_cancel(no_handle, no_ticket, &ended),
+	     KESTRIKE_REFUSED);
+	line("completion-release-nothing",
+	     (uint64_t)kestrike_completion_release(no_handle, no_ticket),
+	     KESTRIKE_REFUSED);
+	line("submit-entry", submit.ticket.entry, 7);
+	line("lending-slot", lending.loan.slot, 7);
+	line("written", written, 7);
+	line("ended", ended, 7);
 	return 0;
 }

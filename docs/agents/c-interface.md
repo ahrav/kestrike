@@ -4,7 +4,7 @@ Read this before you link Kestrike's C interface into a program, or change a fil
 
 ## What the C interface is
 
-A program includes one header, `crates/kestrike-c/include/kestrike.h`, valid as C11 and as C++17, and links one shared library, `libkestrike_c.so`, the one `cargo build --locked --release -p kestrike-c` builds. It starts the hosted client once with `kestrike_start`, takes the runtime's handle with `kestrike_handle`, reads the clock and the counters through it with `kestrike_now_us` and `kestrike_counters`, and ends with `kestrike_stop`. `kestrike_version` answers the ABI's generation.
+A program includes one header, `crates/kestrike-c/include/kestrike.h`, valid as C11 and as C++17, and links one shared library, `libkestrike_c.so`, the one `cargo build --locked --release -p kestrike-c` builds. It starts the hosted client once with `kestrike_start`, takes the runtime's handle with `kestrike_handle`, makes its requests through that handle (`kestrike_get`, `kestrike_invalidate`, a put through `kestrike_lend`, `kestrike_lent_write` and `kestrike_lent_put`), reads each request's completion with `kestrike_take` or `kestrike_wait` and releases it with `kestrike_completion_release`, reads the clock and the counters with `kestrike_now_us` and `kestrike_counters`, and ends with `kestrike_stop`. `kestrike_version` answers the ABI's generation.
 
 The code stands in two places:
 
@@ -86,14 +86,42 @@ A process starts one runtime: a second `kestrike_start` returns `KESTRIKE_START_
 
 ## The tokens, the threads and the stop
 
-A runtime and its handle are each named by a token, a `uint32_t` slot and a `uint64_t` generation. A token is compared by its two members, never by its bytes: the record holds padding between them. The all-zero token names nothing, and a token that names nothing is refused with `KESTRIKE_REFUSED`.
+A runtime, its handle and a loan are each named by a token, a `uint32_t` slot and a `uint64_t` generation, and a request by its ticket, a `uint32_t` entry and a `uint64_t` generation. A token and a ticket are compared by their two members, never by their bytes: each record holds padding between them. The all-zero token names nothing, and a token that names nothing is refused with `KESTRIKE_REFUSED`; the all-zero ticket names no request, which the hosted client itself answers: it reads `KESTRIKE_TAKEN_GONE` and cancels nothing.
 
 - `kestrike_start` writes the runtime's token, and `kestrike_stop` spends it: a second stop is refused.
 - `kestrike_handle` writes the handle's token, the same one at every call for one runtime. A stopped runtime is refused, so a program takes the handle ahead of the stop. The handle lives until the process exits: the clock and the counters stay readable through its token behind the stop.
 
-Any thread may make any call, and a token is plain data that threads share by value. The boundary's tables stand under one lock, which is held for a lookup alone: no call of the handle, no stop and no copy of a caller's bytes runs under it. `kestrike_stop` returns behind the release, as the hosted client's stop does, and does not return where the port's stop stays unproven.
+Any thread may make any call, and a token is plain data that threads share by value. The boundary's tables stand under one lock, which is held for a lookup alone: no call of the handle, no stop, no wait and no copy of a caller's bytes runs under it. They hold, for each runtime, one place for each entry of its configuration for a loan and one for a taken completion, allocated at the start, so no request allocates at the boundary. `kestrike_stop` returns behind the release, as the hosted client's stop does, and does not return where the port's stop stays unproven.
 
 The library stops no runtime when the process exits. A return from `main`, an `exit` and a signal under its default disposition each end the process with the runtime up: the ordered release does not run, the port's stop is not proven and no request is given the stop's outcome, so the host is left as a death by signal leaves it. A program takes the signal its manager sends in a handler or a waiting thread of its own and calls `kestrike_stop` in ordinary code, ahead of its return from `main`. The stop's report gives `KESTRIKE_OUTCOME_STOPPED`, the outcome the stop gave each request that had no terminal; a put that still waited in its entry ended `KESTRIKE_OUTCOME_NOT_STARTED` instead, in its own completion. The outcome is absent where the release shows no proven stop whose proof the registration accepted. The report also gives the release stage the release is held at, absent where nothing is held. A release held with the outcome absent leaves memory the device may still reach, and the process stays alive until the host or the device is confirmed contained from outside; one held with the outcome present leaves the device stopped, and the process may end. [The hosted client's guide](hosted-client.md#stopreport) states what a held stage keeps.
+
+## The requests and their refusals
+
+`kestrike_get`, `kestrike_invalidate` and `kestrike_lent_put` each answer a `kestrike_submit_result`: a ticket under `ticket_present`, or, absent, the `KESTRIKE_CAUSE_*` value the hosted client refused the call for, with the time of the call's entry either way. The call returned `KESTRIKE_OK` in both cases: a cause is the hosted client's answer, and `KESTRIKE_REFUSED` is the boundary's own, for an argument it could not pass on (a null key, a null or misplaced record, a token that names nothing). A refused call, of either kind, started no request. The header states all four causes, the containment's among them, which no call writes yet. [The hosted client's guide](hosted-client.md#refusals) states what each cause means and what a deadline is: an instant on the runtime's clock, formed from `kestrike_now_us`, never a duration.
+
+A key is `KESTRIKE_OBJECT_KEY_LEN` bytes behind a pointer, read inside the call. It is no credential: the principal's stands in the configuration record.
+
+## The loan, its one copy and the put
+
+A put is three calls. `kestrike_lend` reserves one entry and answers the loan's token. `kestrike_lent_write` copies the caller's bytes into the entry's buffer behind what the loan already holds, metadata first and then the body, and writes the count the loan then holds. `kestrike_lent_put` submits the put as its `kestrike_put` record states it and spends the token; `kestrike_lent_release` returns a loan that was never put. A loan is put or released once, and a spent token names nothing again.
+
+- **The copies.** `kestrike_lent_write` is the one copy of a put, from the caller's bytes into the entry's buffer, and it runs outside the boundary's lock and the hosted client's. The boundary adds no copy of its own to a put or to a get.
+- **The count.** In the words of the specification's ruling of 19 December 2026 on a put's refusals: "The C form of the loan counts through its write call in the same way and refuses the same put with the same cause; no name is added to its pinned list and no layout changes." The count starts at zero on every loan, and a put whose `metadata_len` and `body_len` do not sum to it, above it or below it, reads `KESTRIKE_CAUSE_INVALID`. The ruling's stated limit holds in C as in Rust: the two lengths passed in each other's place keep the sum and are not refused. The record names each of the put's numbers by its member, which a positional call does not.
+- **A refused put.** A put the hosted client refuses, under any cause, has spent its loan and returned its entry, and the bytes written into it are gone. A put the boundary refuses with `KESTRIKE_REFUSED` left the loan as it stood.
+- **One thread at a time.** A write takes the loan out of the boundary's table for the copy, so a second call that names the same loan meanwhile is refused. A program hands a loan from thread to thread, and does not share one.
+- **Behind a stop** a loan lent ahead of it stays valid and takes a write; its put reads `KESTRIKE_CAUSE_STOPPED`.
+
+## The completion, its bytes and its release
+
+`kestrike_take` and `kestrike_wait` answer a `kestrike_taken`: a state, and under `KESTRIKE_TAKEN_DONE` the request's one completion. [The hosted client's guide](hosted-client.md#completions) states each member's meaning; the record holds each under the handle's own name, and the four that can be absent, the status, the endpoint, the allocation and the admission's time, each under a presence member.
+
+- **The bytes' life.** A complete get's `bytes` point into the entry's buffer the completion holds. The pointer is valid from the take or the wait that wrote it until `kestrike_completion_release` names that completion's ticket, behind the runtime's stop too, and no longer. A caller copies what it keeps.
+- **The copies of a get.** A get costs the hosted client's one copy, from the wire into the entry's buffer. The boundary adds none; a caller who copies the bytes out adds one.
+- **The release.** A taken completion is named by its ticket, and `kestrike_completion_release` releases it once: a second release, and a release of a ticket whose completion was never taken, is refused. A completion that is never released keeps its entry until the process exits, and a program that releases none reads `KESTRIKE_CAUSE_BUSY` on an idle runtime.
+- **The wait.** `kestrike_wait` blocks its caller to the request's terminal or its deadline and never answers pending; the runtime's stop and a cancel of the request wake it. It holds no lock of the boundary while it blocks, so every other call runs meanwhile.
+- **The cancel.** `kestrike_cancel` writes whether this call ended the request. A cancelled request has no completion to take or to release.
+
+Behind a stop every call still answers: a get, an invalidate and a lend read `KESTRIKE_CAUSE_STOPPED`, a request that had no terminal reads `KESTRIKE_OUTCOME_STOPPED` through its ticket where the stop was proven, and a completion taken ahead of the stop keeps its bytes until its release.
 
 ## The counters
 
