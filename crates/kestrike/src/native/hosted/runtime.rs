@@ -533,12 +533,12 @@ where
                             crossed(burst.report(), None);
                             served
                         }
-                        // The burst stands in this frame untouched: no datagram of this driver reaches the port, and none of the port's reaches the driver.
+                        // The burst stands in this frame untouched: no datagram of this driver reaches the port, and none of the port's reaches the driver. The silent transport reports the port's receive ring.
                         Wire::Silent => {
                             #[cfg(not(test))]
-                            let mut silent = Silent;
+                            let mut silent = Silent::beside(&burst);
                             #[cfg(test)]
-                            let mut silent = Tallied::over(Silent);
+                            let mut silent = Tallied::over(Silent::beside(&burst));
                             let served = serve(
                                 charged,
                                 shell,
@@ -696,9 +696,20 @@ fn one_slot(_: &[u8; 32], _: u32) -> u32 {
     0
 }
 
-/// A transport no datagram crosses: its receive hands in none, and its send takes none of what it is offered, which stays with the driver. A driver over it speaks to no peer and hears none, so its session never opens and each request it is given ends `OwnerUnavailable` or at its deadline.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Silent;
+/// A transport no datagram crosses, in the place of a port: its receive hands in none, and its send takes none of what it is offered, which stays with the driver. A driver over it speaks to no peer and hears none, so its session never opens and each request it is given ends `OwnerUnavailable` or at its deadline. It reports the receive ring of the port it stands in for, so the engine's client holds the control reserve to that ring, as it does over the port itself: a start over the silent transport takes no reserve that a start over the port refuses.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Silent {
+    rx_ring: u32,
+}
+
+impl Silent {
+    /// The silent transport in the place of `port`, whose receive ring it reports.
+    pub(crate) fn beside<'a>(port: &impl Datagrams<'a>) -> Self {
+        Self {
+            rx_ring: port.rx_ring(),
+        }
+    }
+}
 
 impl<'a> Datagrams<'a> for Silent {
     fn receive<'p>(
@@ -711,7 +722,7 @@ impl<'a> Datagrams<'a> for Silent {
     }
 
     fn rx_ring(&self) -> u32 {
-        0
+        self.rx_ring
     }
 
     fn reclaim(&mut self) {}

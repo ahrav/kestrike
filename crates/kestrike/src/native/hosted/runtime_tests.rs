@@ -22,8 +22,8 @@ use super::config::{Charged, Config, ConfigError, PrincipalKey};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
-    Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Stage, StageRefusal, StartError,
-    StopReport, Wire, native, placed, returned, serve, source_slots, spawn,
+    Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
+    StartError, StopReport, Wire, native, placed, returned, serve, source_slots, spawn,
 };
 use crate::bind::OwnerLock;
 use crate::bind::fixture::Live;
@@ -1036,6 +1036,88 @@ fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_s
             "the next charge refuses: {refused:?}"
         );
         assert_eq!(exact.used(), bytes, "the polling side's debit stands alone");
+    });
+}
+
+/// The silent transport stands in the place of a port and reports that port's receive ring, so the engine's client holds the control reserve to the ring whichever transport the driver is lent: the ring and one batch are at most the reserve. The link's configuration reserves one batch. Beside a link whose ring is 16 the body over the silent transport is refused at the driver's stage, as the body over that link itself is; beside a link with no ring the same body is built and lends.
+///
+/// The case rejects a silent transport that reports a ring of zero whatever its port's, over which the client program comes up, and writes its ready record, with a reserve the public start refuses.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_for() {
+    let valid = link_config().validate();
+    let (table, charged) = valid.expect("the link's configuration").table();
+    let shell = Shell::new(table);
+    let pools = charged.config.dataplane.pools.clone();
+    let sizes = (
+        charged.config.dataplane.reserve,
+        charged.config.clients[0].batch,
+    );
+    linked(SEED, &pools, sizes, |link| {
+        let Linked {
+            mut end,
+            arena,
+            view,
+            releases,
+            ..
+        } = link;
+        let fixed = |nonce: &mut [u8; 16]| {
+            *nonce = [0xC0; 16];
+            Ok(())
+        };
+        let parts = || Parts {
+            view,
+            releases,
+            arena,
+        };
+        let unlent = || panic!("a refused body lends nothing");
+        let mut budget = charged.budget;
+        let pool = Failure::Driver(DriverError::Client(ClientError::Pool));
+        let pool = Err((Stage::Driver, pool));
+
+        end.set_ring(16);
+        let over_link = OnLoan::plain(&mut end);
+        let refused = serve(
+            &charged,
+            &shell,
+            over_link,
+            parts(),
+            &mut budget,
+            fixed,
+            unlent,
+            |_| {},
+        );
+        assert_eq!(refused, pool, "the premise: the ring passes the reserve");
+        let mut silent = Silent::beside(&end);
+        let refused = serve(
+            &charged,
+            &shell,
+            OnLoan::plain(&mut silent),
+            parts(),
+            &mut budget,
+            fixed,
+            unlent,
+            |_| {},
+        );
+        assert_eq!(refused, pool, "beside a port whose ring passes the reserve");
+
+        end.set_ring(0);
+        let mut silent = Silent::beside(&end);
+        let lent = || shell.lock.close();
+        let served = serve(
+            &charged,
+            &shell,
+            OnLoan::plain(&mut silent),
+            parts(),
+            &mut budget,
+            fixed,
+            lent,
+            |_| {},
+        );
+        assert_eq!(served, Ok(()), "beside a port with no ring");
     });
 }
 
