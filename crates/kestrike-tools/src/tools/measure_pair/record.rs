@@ -11,7 +11,9 @@
 //! bytes read and does not say that a stated digest was held to them; for a driver's file
 //! `plan_sha256`, where the command was given the run's plan with `--plan` and the plan held:
 //! the SHA-256 of the plan file's bytes, which the command held line by line to the plan that
-//! the workload file's bytes yield for the header's `run`. A record of a driver's file without
+//! the workload file's bytes yield for the header's `run`; it names the file the command was
+//! given, and a samples file states no plan that its driver read. A record of a driver's file
+//! without
 //! the member is of a call that was given no plan: its absence states that no plan was held,
 //! and a reader takes it for no pass; for a driver's file `run`,
 //! the header's name of the run, and `members`, the header's members, each as the header states

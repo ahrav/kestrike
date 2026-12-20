@@ -1780,12 +1780,18 @@ fn a_plan_as_made_is_held_and_the_record_names_its_digest() {
 /// differs with both texts of it: each of the seven lines edited alone, the digest's line
 /// among them, so a plan edited behind its making is refused under its true digest; of two
 /// edited lines the first; a plan short of its last line; one whose last line ends with no
-/// line feed; and one with a line behind the seventh. A refused plan creates no record. A
+/// line feed; and one with a line behind the seventh. A line of the file of 1,024 bytes is
+/// shown in the refusal, and one of 1,025 bytes is named as longer than 1,024 bytes and not
+/// shown. Each is refused alike with `--record` and without it, and a refused plan creates
+/// no record. A plan's path that holds no entry is refused by that path and creates no
+/// record. A
 /// header's run for which the workload file yields no plan is refused with the reason, and
 /// `--plan` beside the hit gate's file is refused, since its cell runs no plan.
 ///
-/// The case rejects a command that holds a plan to its digest line alone, and one that names
-/// the last line that differs.
+/// The case rejects a command that holds a plan to its digest line alone, one that names
+/// the last line that differs, one that shows a line of any length, one that compares a
+/// plan's bytes only where a record is asked for, and one that reads a missing plan file as
+/// no plan.
 #[test]
 fn a_plan_that_differs_from_the_workload_file_s_is_refused_by_its_first_such_line() {
     let desk = Desk::new();
@@ -1817,8 +1823,15 @@ fn a_plan_that_differs_from_the_workload_file_s_is_refused_by_its_first_such_lin
         .strip_suffix(&format!("{last}\n"))
         .expect("the last line");
     let unended = made.strip_suffix('\n').expect("a line feed");
+    let (longest, longer) = ("f".repeat(1_020), "f".repeat(1_021));
+    let longer = made.replace("run fixture\n", &format!("run {longer}\n"));
     for (text, refusal) in [
         edited("run", "fixture", "other"),
+        edited("run", "fixture", &longest),
+        (
+            longer,
+            differs("run", "is longer than 1024 bytes", "run fixture"),
+        ),
         edited("object_bytes", sizes, "8192 15743 241011 8077"),
         edited("metadata_bytes", "48 48 48 0", "48 48 48 1"),
         edited("concurrency", "4", "5"),
@@ -1848,7 +1861,19 @@ fn a_plan_that_differs_from_the_workload_file_s_is_refused_by_its_first_such_lin
         assert_eq!(ended.err, [named], "{text}");
         let entry = fs::symlink_metadata(&record).expect_err("a refused plan creates no record");
         assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
+        let alone = desk.lines(&driver, &["--plan", paths[0]]);
+        assert_eq!(alone, ended, "the plan is held with no record asked for");
     }
+
+    let absent = desk.path("no-plan.txt");
+    let record = desk.path("record.json");
+    let paths = [&absent, &record].map(|path| path.to_str().expect("UTF-8"));
+    let ended = desk.lines(&driver, &["--plan", paths[0], "--record", paths[1]]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let named = format!("measure-pair: {absent:?}: ");
+    assert!(ended.err[0].starts_with(&named), "{:?}", ended.err);
+    let entry = fs::symlink_metadata(&record).expect_err("an unread plan creates no record");
+    assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
 
     let plan = desk.put("plan.txt", &made);
     let plan = ["--plan", plan.to_str().expect("UTF-8")];
@@ -1867,7 +1892,8 @@ fn a_plan_that_differs_from_the_workload_file_s_is_refused_by_its_first_such_lin
 }
 
 /// A command line outside the usage exits 2 with the usage, which names `--samples-sha256`
-/// with its value among the command's words, and prints no line. A value of
+/// with its value among the command's words, and prints no line; no line of the usage's text
+/// opens with the words that open a line of the observation. A value of
 /// `--samples-sha256` is outside it unless it is 64 lowercase hexadecimal digits: an empty
 /// value, 63 digits, 65 digits, upper case, a letter past `f`, the digits behind `0x` or
 /// `sha256:`, ahead of a line feed or behind a blank, and bytes that are no UTF-8. A missing
@@ -1952,6 +1978,12 @@ fn a_command_line_outside_the_usage_exits_2() {
         assert!(named, "{words:?}: {:?}", ended.err);
         let named = ended.err[0].contains("[--plan FILE]");
         assert!(named, "{words:?}: {:?}", ended.err);
+        let prefixed = |line: &str| line.starts_with("measure-pair: observed:");
+        let observed = ended.err[0].lines().any(prefixed);
+        assert!(
+            !observed,
+            "no line of a usage fault opens as the observation"
+        );
     }
     let mut args: Vec<OsString> = stated("").into_iter().map(OsString::from).collect();
     args.pop();
@@ -2045,7 +2077,7 @@ fn a_padded_header_of_form_2_is_read_by_the_form_s_reader() {
 }
 
 /// A load phase that spans no time gives the note of `fill-throughput` and the six other lines,
-/// and its rate and its mean in flight in the record are `null`: every load row of the fixture intended, started and
+/// and its rate, its mean in flight and its held share in the record are `null`: every load row of the fixture intended, started and
 /// ended at the phase's begin, where requests of no length at one stamp count as one in flight,
 /// and the phase closed at that stamp.
 #[test]
@@ -2066,4 +2098,6 @@ fn a_load_phase_of_no_span_gives_a_note_and_a_null_rate() {
     assert_eq!(held(&record, &["rates"]), rates);
     let means = r#"{"load": null, "saturation": 3.88}"#;
     assert_eq!(held(&record, &["in_flight_mean"]), means);
+    let shares = r#"{"load": null, "saturation": 0.0}"#;
+    assert_eq!(held(&record, &["held_share"]), shares);
 }

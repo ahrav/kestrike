@@ -28,6 +28,9 @@ use crate::tools::measure_drive::Plan;
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
+/// The most bytes of a line of a plan file, without its line feed, that a refusal shows. A
+/// plan's longest line, 64 sizes of at most ten digits behind its name, holds fewer.
+const PLAN_LINE_MAX_BYTES: usize = 1 << 10;
 
 const USAGE: &str =
     "usage: measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST]
@@ -64,8 +67,8 @@ A driver's header may state, as caller, how the driver takes the client's decisi
 measuring driver states as polling: the command holds the member to a text and decides nothing
 on it, and a header without it is read.
 Behind the notes of a driver's file that the command takes, where the header states no debug
-build, standard error also holds an observation of the steady phase, each line opened
-measure-pair: observed: and none of them a note. For each body size among the steady hits one
+build, standard error also holds an observation of the steady phase, each line opened with the
+words measure-pair: observed: and none of them a note. For each body size among the steady hits one
 line gives the count of hits that arrived beside a request in flight, behind a gap shorter than
 250 microseconds with none in flight, idle behind 250 microseconds or more with none in flight,
 and first or with an unknown predecessor; the idle share of the arrivals whose form is known,
@@ -128,7 +131,8 @@ header's slots. Its header names no kind and no workload digest: its lines take 
 the large row its size, from the workload file given, and the record's workload_sha256 is that
 file's digest, which the samples file does not attest.
 A file of either form in which a latency row counts more than 33,554,432 samples is refused,
-whichever rows a targets file selects. The workload file and a targets file hold at most 1 MiB
+whichever rows a targets file selects. The workload file, a targets file and a plan file hold
+at most 1 MiB
 and the samples file at most 8 GiB, its first line at most 65,536 bytes and every other line at
 most 4,096, a line's bytes counted without its line feed.
 --samples-sha256 gives the SHA-256 that the run stated of its samples file, 64 lowercase
@@ -138,16 +142,22 @@ read of the file and ahead of every refusal of its content; a file that the read
 refuses, one above 8 GiB among them, is refused for that, with no digest. A file refused for
 its digest prints no line and creates no record, as every refused input does. The flag is
 optional, and a samples file reads without it as well.
---plan gives, beside a driver's file, the plan file that the run's driver was started with. The
+--plan gives, beside a driver's file, a plan file of the run. The
 command builds the plan again from the workload file's bytes and the samples header's run, the
 seven lines that measure-drive plan prints for them, and holds FILE to it line by line. A file
-whose line differs is refused by its path, with the first such line named and both texts of it;
+whose line differs is refused by its path, with the first such line named and both texts of it,
+or, where FILE's line is longer than 1,024 bytes, more than a line of a plan holds, with that in
+its text's place;
 so is a file that lacks a line, whose last line ends with no line feed or that holds bytes
-behind the seventh line, and a header's run for which the workload file yields no plan. A file
+behind the seventh line, and a header's run for which the workload file yields no plan. A plan
+file that the read refuses, one above 1 MiB among them, is refused for that ahead of every line.
+A file
 refused for its plan prints no line and creates no record. The flag is optional, and beside the
-hit gate's file, whose cell runs no plan, it is refused. The command holds the plan file it is
-given: that the driver ran with that file is shown by the header's run and workload digest and
-by the rows the schedule holds, and not by the plan's bytes.
+hit gate's file, whose cell runs no plan, it is refused. What the command holds is that FILE is
+the plan the workload file yields for the header's run, and plan_sha256 names the file the
+command was given. No samples file states which plan file its driver read: a plan that differs
+from FILE in a value the rows do not show, a class the tape never names among them, gives the
+same samples file.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out. --member adds one member to every line printed for the hit gate's file and is refused beside a
 driver's file, whose header names the run's members. --record creates FILE new, with the mode
@@ -155,7 +165,8 @@ driver's file, whose header names the run's members. --record creates FILE new, 
 lines, with one JSON object of the run's counts, its table by object size, the two counts of
 each latency row, its closed-loop rates and, for a driver's file, each closed-loop phase's mean
 count of requests in flight, under held_share the share of each such phase's slot time that its
-requests of another outcome held, a number of at most three decimals rounded up, written also
+requests of another outcome held, a number of at most three decimals rounded up, and null for
+a phase that spans no time, written also
 where the phase's throughput row gives no line, the header's debug_assertions and, where the
 header states one, its caller as the header states it, so a record without that member states
 nothing of the caller's form; an entry at
@@ -196,7 +207,7 @@ struct Asked {
     samples: PathBuf,
     /// The SHA-256 that the run stated of its samples file, where the words give one.
     samples_sha256: Option<String>,
-    /// The plan file that the run's driver was started with, where the words give one.
+    /// The plan file the words give for the run, where they give one.
     plan: Option<PathBuf>,
     targets: Option<PathBuf>,
     record: Option<PathBuf>,
@@ -440,15 +451,15 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
 /// name a driver's header states, and returns the SHA-256 of the file's bytes. The plan is
 /// built again from the workload reader's values and its digest of the file it read, the
 /// values `measure-drive plan` hands the plan's constructor, and its one text is compared
-/// with the file line by line. The command holds the file it is given: that the driver ran
-/// with that file is shown by the header's run and digest and by the rows the schedule
-/// holds.
+/// with the file line by line. What this holds is the file it is given: a samples file states
+/// no plan, so nothing here shows which plan file the driver read.
 ///
 /// # Errors
 ///
 /// The path with the cause: a file unread; a run for which the workload file yields no plan;
-/// the first line that differs, by its name, with both texts of it, or as absent or as ended
-/// with no line feed; or bytes behind the seventh line.
+/// the first line that differs, by its name, with both texts of it or, for a line of the
+/// file longer than [`PLAN_LINE_MAX_BYTES`], with that in its text's place, or as absent or
+/// as ended with no line feed; or bytes behind the seventh line.
 fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String> {
     let named = |reason: String| format!("{path:?}: {reason}");
     let handed = input::file(path, FILE_MAX_BYTES).map_err(named)?;
@@ -464,6 +475,7 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
     let unplanned =
         |reason| format!("the workload file yields no plan for the run {run:?}: {reason}");
     let yielded = yielded.map_err(|reason| named(unplanned(reason)))?.text();
+    let bare = |line: &[u8]| line.strip_suffix(b"\n").unwrap_or(line).len();
     let shown = |line: &[u8]| {
         let line = line.strip_suffix(b"\n").unwrap_or(line);
         String::from_utf8_lossy(line).into_owned()
@@ -473,6 +485,9 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
         let (name, line) = (line.split(' ').next().unwrap_or_default(), line.as_bytes());
         let differs = match lines.next() {
             Some(found) if found == line => continue,
+            Some(found) if bare(found) > PLAN_LINE_MAX_BYTES => {
+                format!("is longer than {PLAN_LINE_MAX_BYTES} bytes")
+            }
             Some(found) if shown(found) == shown(line) => "ends with no line feed".to_owned(),
             Some(found) => format!("is {:?}", shown(found)),
             None => "is absent".to_owned(),
