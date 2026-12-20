@@ -3730,74 +3730,105 @@ fn a_hold_s_count_above_its_rows_beside_a_reuse_record_or_a_check_report_of_its_
     }
 }
 
+/// A connection that hands each call on and ends the `left`th act of the kind `op` as a call with no reply,
+/// which it hands to no owner: the pattern's first act with no ledger row is then that act.
+struct HaltingAt<C> {
+    call: C,
+    op: Op,
+    left: u64,
+}
+
+impl<C: Call> Call for HaltingAt<C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        if request.op == self.op {
+            self.left = self.left.saturating_sub(1);
+            if self.left == 0 {
+                return Err("the channel ended".to_owned());
+            }
+        }
+        self.call.call(request)
+    }
+}
+
 /// No command refills in the tenure of a fill that did not end whole. The fill of start 1 ends at the pattern's
-/// first invalidation, which reaches no owner, so the ledger lacks an act of the pattern and holds rows of
+/// first invalidation, and in a second cycle at the pattern's second fill, which reaches no owner, so the
+/// ledger lacks an act of the pattern and holds rows of
 /// start 1's session. A `reuse` and a `check` in that tenure each exit 2 ahead of their connection: the first
 /// sends nothing and leaves no reuse record, and the second sends nothing, prints no line and leaves no report.
 #[test]
 fn a_reuse_and_a_check_in_the_tenure_of_a_fill_that_did_not_end_whole_exit_2_ahead_of_their_connection()
  {
-    let given = Given::default();
-    let cycle = Cycle::new();
-    let (exercise, dir) = (&cycle.exercise, cycle.dir());
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, _) = rig(&arena);
-    let mut doubled = Doubled::new();
-    let (first, (filled, reused, checked), _) =
-        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
-            let halting = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                commands::remote(exercise, acts, opening).map(Halting)
-            };
-            let mut out = Vec::new();
-            let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-            let filled = filling(exercise, own_euid(), &given, halting, timing, &mut out);
-            let (dialed, sent) = (Cell::new(0), RefCell::new(Vec::new()));
-            let noting = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                dialed.set(dialed.get() + 1);
-                let call = commands::remote(exercise, acts, opening)?;
-                Ok(Changing {
-                    call,
-                    miss: None,
-                    other: None,
-                    sent: Some(&sent),
-                })
-            };
-            let reused = reusing(exercise, own_euid(), noting, &mut clock_us);
-            let reused = (reused, dialed.get(), sent.borrow().len());
-            let seen = Seen {
-                boot: None,
-                host_time: false,
-            };
-            let mut out = Vec::new();
-            let seams = (commands::answering, noting);
-            let held = exercise.clone();
-            let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
-            let checked = (exit, out, dialed.get(), sent.borrow().len());
-            (filled, reused, checked)
-        });
-    assert_eq!(
-        (filled, first.open),
-        (1, Opened::Cold),
-        "the fill ended at its first invalidation, behind a cold open: {first:?}"
-    );
-    let ledger = cycle.ledger();
-    let session = ledger.lines[0].session;
-    assert!(
-        cycle.acts.steps().nth(ledger.lines.len()).is_some()
-            && ledger.lines.iter().all(|line| line.session == session),
-        "the ledger lacks an act of the pattern, and each of its rows stands under the session of start 1"
-    );
-    let stands = |kind: &str| state::read(dir, &record_name(kind, 1)).unwrap().is_some();
-    assert_eq!(
-        (reused, stands("reuse")),
-        ((2, 0, 0), false),
-        "the reuse exits 2 ahead of its connection, sends no request and leaves no reuse record"
-    );
-    assert_eq!(
-        (checked, stands("check")),
-        ((2, Vec::new(), 0, 0), false),
-        "the check exits 2 ahead of its connection, sends no request, prints no line and leaves no report"
-    );
+    for (op, nth) in [(Op::Invalidate, 1), (Op::Fill, 2)] {
+        let given = Given::default();
+        let cycle = Cycle::new();
+        let (exercise, dir) = (&cycle.exercise, cycle.dir());
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let (first, (filled, reused, checked), _) =
+            tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+                let halting = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                    let call = commands::remote(exercise, acts, opening)?;
+                    Ok(HaltingAt {
+                        call,
+                        op,
+                        left: nth,
+                    })
+                };
+                let mut out = Vec::new();
+                let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+                let filled = filling(exercise, own_euid(), &given, halting, timing, &mut out);
+                let (dialed, sent) = (Cell::new(0), RefCell::new(Vec::new()));
+                let noting = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                    dialed.set(dialed.get() + 1);
+                    let call = commands::remote(exercise, acts, opening)?;
+                    Ok(Changing {
+                        call,
+                        miss: None,
+                        other: None,
+                        sent: Some(&sent),
+                    })
+                };
+                let reused = reusing(exercise, own_euid(), noting, &mut clock_us);
+                let reused = (reused, dialed.get(), sent.borrow().len());
+                let seen = Seen {
+                    boot: None,
+                    host_time: false,
+                };
+                let mut out = Vec::new();
+                let seams = (commands::answering, noting);
+                let held = exercise.clone();
+                let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+                let checked = (exit, out, dialed.get(), sent.borrow().len());
+                (filled, reused, checked)
+            });
+        assert_eq!(
+            (filled, first.open),
+            (1, Opened::Cold),
+            "{op:?}: the fill ended at that act, behind a cold open: {first:?}"
+        );
+        let ledger = cycle.ledger();
+        let session = ledger.lines[0].session;
+        let lacking = cycle.acts.steps().nth(ledger.lines.len());
+        assert!(
+            lacking.is_some_and(|act| act.op == op)
+                && ledger.lines.iter().all(|line| line.session == session),
+            "{op:?}: the ledger lacks that act of the pattern, and each of its rows stands under the session \
+             of start 1"
+        );
+        let stands = |kind: &str| state::read(dir, &record_name(kind, 1)).unwrap().is_some();
+        assert_eq!(
+            (reused, stands("reuse")),
+            ((2, 0, 0), false),
+            "{op:?}: the reuse exits 2 ahead of its connection, sends no request and leaves no reuse record"
+        );
+        assert_eq!(
+            (checked, stands("check")),
+            ((2, Vec::new(), 0, 0), false),
+            "{op:?}: the check exits 2 ahead of its connection, sends no request, prints no line and leaves \
+             no report"
+        );
+    }
 }
 
 /// A miss that an earlier recovery's reuse recorded under the invalidation in flight is carried to a later
