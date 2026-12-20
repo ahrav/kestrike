@@ -1261,8 +1261,8 @@ when the step's test selection or the nightly pin changes.
   that user, and fails on a name that stands; each process of that user is inside the trust boundary; and an install that the
   account of the runner's jobs must not write is made read-only for that account by the
   operator's own means once `build` has exited 0, an act of the operator outside `install.sh`.
-  `build` configures under the prefix as spelled, and the record's header digest was
-  taken from an install configured with that prefix, so the command names
+  `build` configures under the prefix as spelled, and the `asan` job reads the install through its
+  `SPDK_PKG_CONFIG_PATH`, which names that prefix's `lib/pkgconfig`, so the command names
   `/opt/spdk-v25.05.1-asan` whether or not `/opt` or that name is a link on the runner. The install's
   flags select the record `x86_64-unknown-linux-gnu-x86-64-v2-asan`
   under `crates/spdk-sys/src/generated/installs/` on every x86-64 host, while
@@ -5891,7 +5891,8 @@ describes; the AArch64
 barrier job and the arm64 hardware leg keep the native install under `/usr/local`. Where
 `crates/spdk-sys/native/install.sh build` makes an install under `/opt`, it holds to
 [Who the controlled build trusts](tools.md#who-the-controlled-build-trusts): one user runs the
-build into a PREFIX that user owns, at the path the record's install was configured with; root's
+build into a PREFIX that user owns, at the path whose `lib/pkgconfig` the lanes' `SPDK_PKG_CONFIG_PATH`
+names; root's
 one act is to make that empty directory and give it to the user
 (`mkdir -m 0755 -- PREFIX` and then `chown -h -- <user> PREFIX`, which fails on a name that
 stands); and each process of that user is inside the trust
