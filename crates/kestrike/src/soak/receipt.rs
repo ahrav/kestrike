@@ -20,7 +20,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -28,8 +28,8 @@ use std::path::Path;
 
 use super::store::{Hold, Locked, STORE_DIR};
 use crate::bind::{
-    ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OwnerLock, Place,
-    REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX, staged_record,
+    ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OPEN_RETRIES,
+    OwnerLock, Place, REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX, staged_record,
 };
 
 impl Locked<'_> {
@@ -57,6 +57,8 @@ impl Locked<'_> {
     /// - `receipt: the soak-store directory: <error>` when the run's first open of [`STORE_DIR`] failed.
     /// - `<path> cannot be created` when `path` is at least `PATH_MAX` bytes long or the receipt name already
     ///   exists at publication.
+    /// - `receipt: /proc/thread-self/status: <error>` when the receipt name is absent and reading the calling
+    ///   thread's umask fails.
     /// - `receipt: <path>: a receipt that does not exist yet needs a directory whose file system makes a file with
     ///   no name (O_TMPFILE): <error>` when creating the unnamed file fails with `EOPNOTSUPP` or `EISDIR`.
     /// - `receipt: publishing <path>: <error>` when the link at the receipt name fails with an error other than
@@ -257,9 +259,77 @@ const MOVED: &str = "receipt: the receipt's path names another entry than the on
 const NO_READER: &str = "KESTRIKE_SOAK_RECEIPT names a FIFO with no reader or a socket";
 const UMASK_SOURCE: &str = "/proc/thread-self/status";
 
+const UMASK_BYTES: usize = 64 * 1024;
+
 /// `umask` reads the calling thread's file mode creation mask from [`UMASK_SOURCE`].
 fn umask() -> io::Result<u32> {
-    umask_of(&std::fs::read_to_string(UMASK_SOURCE)?)
+    #[cfg(test)]
+    if let Some(source) = UMASK_AT.take() {
+        return umask_at(&source);
+    }
+    umask_at(Path::new(UMASK_SOURCE))
+}
+
+/// `O_NONBLOCK` lets `umask_at` reach the file-type check even when a FIFO has no writer.
+///
+/// # Errors
+///
+/// `umask_at` returns `InvalidInput` when the opened `source` is a directory or special file, and `InvalidData`
+/// when it holds more than [`UMASK_BYTES`] bytes or bytes outside UTF-8. It propagates the errors of the open,
+/// the metadata read, [`read_retried`] and [`umask_of`].
+fn umask_at(source: &Path) -> io::Result<u32> {
+    let (directory, name) = HeldDirectory::containing(source)?;
+    let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY;
+    let file = directory.entry(name, flags, 0)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let mut status = Vec::new();
+    let mut block = [0; 4096];
+    loop {
+        let read = read_retried(&file, &mut block)?;
+        if read == 0 {
+            break;
+        }
+        status.extend_from_slice(&block[..read]);
+        if status.len() > UMASK_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("holds more than {UMASK_BYTES} bytes"),
+            ));
+        }
+    }
+    let status = String::from_utf8(status)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    umask_of(&status)
+}
+
+/// # Errors
+///
+/// `read_retried` returns `Interrupted` when `EINTR` ends the first `read` call and each of its [`OPEN_RETRIES`]
+/// retries, and propagates every other `read` error.
+fn read_retried(file: &File, block: &mut [u8]) -> io::Result<usize> {
+    let mut retries = OPEN_RETRIES;
+    loop {
+        match read_once(file, block) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted && retries > 0 => {
+                retries -= 1;
+            }
+            read => return read,
+        }
+    }
+}
+
+fn read_once(mut file: &File, block: &mut [u8]) -> io::Result<usize> {
+    #[cfg(test)]
+    if let Some(left) = INTERRUPTED_READS.get().checked_sub(1) {
+        INTERRUPTED_READS.set(left);
+        return Err(io::Error::from_raw_os_error(libc::EINTR));
+    }
+    file.read(block)
 }
 
 /// `umask_of` parses the one `Umask:` field of a task's status text: a tab, then one to four octal digits.
@@ -716,6 +786,11 @@ thread_local! {
     static STAGE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static BEHIND_LINK: std::cell::Cell<Option<Linked>> = const { std::cell::Cell::new(None) };
     static BEHIND_UMASK: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    /// `umask` reads this path in place of [`UMASK_SOURCE`] on the calling thread's next call.
+    static UMASK_AT: std::cell::Cell<Option<std::path::PathBuf>> = const { std::cell::Cell::new(None) };
+    /// `read_once` simulates `EINTR` for the calling thread's next `INTERRUPTED_READS` attempts, ahead of the
+    /// `read` system call.
+    static INTERRUPTED_READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static BEHIND_PARENT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_OPEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_FIXED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };

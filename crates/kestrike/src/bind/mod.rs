@@ -396,9 +396,9 @@ pub use binder::{
 };
 pub(crate) use binder::{Trusted, VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
-pub(crate) use held_directory::{HeldDirectory, Place};
+pub(crate) use held_directory::{HeldDirectory, OPEN_RETRIES, Place};
 #[cfg(test)]
-pub(crate) use held_directory::{INTERRUPTED, OPEN_RETRIES, UNREPORTED};
+pub(crate) use held_directory::{INTERRUPTED, UNREPORTED};
 pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
 pub(crate) use host::{STATUS_BYTES, serial_of};
 #[cfg(test)]

@@ -513,6 +513,148 @@ fn looped_store_entry(state: &Path) {
     std::os::unix::fs::symlink(store.join("looped"), store.join("looped")).unwrap();
 }
 
+/// The child deadline catches a hang if receipt creation blocks while opening the FIFO.
+#[test]
+fn a_fifo_in_place_of_the_umask_s_source_refuses_a_new_receipt_inside_the_deadline() {
+    use std::os::unix::fs::MetadataExt;
+    let id = "soak::receipt::tests::a_fifo_in_place_of_the_umask_s_source_refuses_a_new_receipt_inside_the_deadline";
+    in_child(id, || {
+        // SAFETY: `umask` swaps the file mode creation mask of this one-case child alone.
+        let _earlier = unsafe { libc::umask(0o022) };
+        let state = state("receipt-umask-source");
+        let outside = state.with_extension("receipts");
+        fs::create_dir(&outside).unwrap();
+        let (fifo, text) = (outside.join("fifo"), outside.join("text"));
+        make_fifo(&fifo);
+        fs::write(&text, "Name:\tsoak\nUmask:\t0077\n").unwrap();
+        let mut seen = Vec::new();
+        for (row, source) in [("a FIFO", &fifo), ("a regular file", &text)] {
+            let receipt = outside.join(format!("fresh-{}", seen.len()));
+            UMASK_AT.set(Some(source.clone()));
+            let (opened, stages) = staging(|| open(&receipt, &state).map(drop));
+            let read = UMASK_AT.take().is_none();
+            let mode = fs::symlink_metadata(&receipt)
+                .map(|named| format!("{:04o}", named.mode() & 0o7777))
+                .map_err(|error| error.kind());
+            seen.push((row, read, opened, stages, mode));
+        }
+        let entries = fs::read_dir(&outside).unwrap().count();
+        fs::remove_dir_all(&outside).unwrap();
+        remove(&state);
+        let refusal = format!("receipt: {UMASK_SOURCE}: not a regular file");
+        let gone = Err(std::io::ErrorKind::NotFound);
+        assert_eq!(
+            seen,
+            [
+                ("a FIFO", true, Err(refusal), 0, gone),
+                ("a regular file", true, Ok(()), 1, Ok("0600".to_owned())),
+            ],
+            "(what stands in place of the umask's source, the open read it, the receipt's open, the files the \
+             open staged, the receipt's mode under a source that states a umask of 077)"
+        );
+        assert_eq!(entries, 3, "the FIFO, the text and the second receipt");
+    });
+}
+
+#[test]
+fn the_umask_s_read_takes_a_regular_file_within_its_byte_bound_and_retries_a_bounded_run_of_interrupts()
+ {
+    use crate::bind::INTERRUPTED;
+    type Plant = Box<dyn Fn(&Path)>;
+    type Answer = Result<u32, (io::ErrorKind, String)>;
+    let dir = state("receipt-umask-read");
+    let source = dir.join("status");
+    let field = b"Umask:\t0027\n";
+    let padded = |len: usize| [&field[..], &vec![b'\n'; len - field.len()]].concat();
+    let text = |bytes: Vec<u8>| -> Plant { Box::new(move |at| fs::write(at, &bytes).unwrap()) };
+    let whole = || text(b"Name:\tsoak\nUmask:\t0027\nState:\tR\n".to_vec());
+    let failed = |kind: io::ErrorKind, text: &str| -> Answer { Err((kind, text.to_owned())) };
+    let os = |code: i32| -> Answer {
+        let error = io::Error::from_raw_os_error(code);
+        Err((error.kind(), error.to_string()))
+    };
+    let irregular = || failed(io::ErrorKind::InvalidInput, "not a regular file");
+    let long = format!("holds more than {UMASK_BYTES} bytes");
+    let rows: Vec<(&str, Plant, u32, u32, Answer)> = vec![
+        ("a status text", whole(), 0, 0, Ok(0o027)),
+        (
+            "a text at the byte bound",
+            text(padded(UMASK_BYTES)),
+            0,
+            0,
+            Ok(0o027),
+        ),
+        (
+            "a text one byte past the byte bound",
+            text(padded(UMASK_BYTES + 1)),
+            0,
+            0,
+            failed(io::ErrorKind::InvalidData, &long),
+        ),
+        ("a FIFO", Box::new(make_fifo), 0, 0, irregular()),
+        (
+            "a directory",
+            Box::new(|at| fs::create_dir(at).unwrap()),
+            0,
+            0,
+            irregular(),
+        ),
+        ("no entry", Box::new(|_| {}), 0, 0, os(libc::ENOENT)),
+        (
+            "a text whose open is interrupted once more than its retries",
+            whole(),
+            OPEN_RETRIES + 1,
+            0,
+            os(libc::EINTR),
+        ),
+        (
+            "a text whose open is interrupted on each retry but the last",
+            whole(),
+            OPEN_RETRIES,
+            0,
+            Ok(0o027),
+        ),
+        (
+            "a text whose first read is interrupted once more than its retries",
+            whole(),
+            0,
+            OPEN_RETRIES + 1,
+            os(libc::EINTR),
+        ),
+        (
+            "a text whose first read is interrupted on each retry but the last",
+            whole(),
+            0,
+            OPEN_RETRIES,
+            Ok(0o027),
+        ),
+    ];
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (row, plant, opens, reads, answer) in rows {
+        plant(&source);
+        INTERRUPTED.set(opens);
+        INTERRUPTED_READS.set(reads);
+        let read = umask_at(&source).map_err(|error| (error.kind(), error.to_string()));
+        let made = (
+            opens - INTERRUPTED.replace(0),
+            reads - INTERRUPTED_READS.replace(0),
+        );
+        match fs::symlink_metadata(&source) {
+            Ok(planted) if planted.is_dir() => fs::remove_dir(&source).unwrap(),
+            Ok(_) => fs::remove_file(&source).unwrap(),
+            Err(_) => {}
+        }
+        seen.push((row, read, made));
+        expected.push((row, answer, (opens, reads)));
+    }
+    remove(&dir);
+    assert_eq!(
+        seen, expected,
+        "(what stands at the source, the umask read from it, the interrupted (opens, reads) the read made)"
+    );
+}
+
 fn lookup(path: &Path) -> Option<std::io::ErrorKind> {
     fs::symlink_metadata(path).err().map(|error| error.kind())
 }
