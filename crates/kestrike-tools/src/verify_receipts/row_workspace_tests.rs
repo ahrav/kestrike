@@ -13,9 +13,9 @@ use super::super::row_copy::Scratch;
 use super::super::row_copy_tests::Temporary;
 use super::super::unheld::LANE_SCRIPT;
 use super::{
-    Attempt, Ended, HOMES, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, Rerun, STREAM_LIMIT,
-    THREADS, borne, built, child, children, failed, halt, held, inherited, pinned, settled, stored,
-    unrerunnable, worded,
+    Attempt, Ended, HOMES, Held, JOBS, LINE_BOUNDS, PINS, PROFILE, RECIPE, REQUIRE_BODY, Rerun,
+    STREAM_LIMIT, THREADS, borne, built, child, children, failed, halt, held, inherited, pinned,
+    settled, stored, unrerunnable, worded,
 };
 use crate::environ;
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
@@ -264,6 +264,26 @@ fn a_rerun_builds_under_the_judged_workflow_s_stable_and_the_lane_s_profile() {
     let refused = built(&mut environ, unpinned).expect_err("a workflow with no STABLE");
     let reason = refused.reason().to_string();
     assert!(reason.contains("states no STABLE, "), "{reason}");
+}
+
+/// The variable that each rerun holds bears the name that the kernel crate's mount fixture
+/// reads. The fixture fails a case that did not run its body under the variable that its own
+/// `REQUIRE_BODY` names, in `crates/kestrike/src/bind/fixture.rs`; a rerun that set another
+/// name would pass such a case and report a surviving mutant that no check met. The case
+/// reads the fixture's name from the one line of that source that declares the constant, and
+/// holds the arm's [`REQUIRE_BODY`] to it: it fails where the two names differ, and where the
+/// source declares the constant in no such line or in more than one.
+#[test]
+fn a_rerun_holds_the_variable_that_the_mount_fixture_reads() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let fixture = top.join("crates/kestrike/src/bind/fixture.rs");
+    let fixture = fs::read_to_string(fixture).expect("the mount fixture's source reads");
+    let declared: Vec<&str> = fixture
+        .lines()
+        .filter_map(|line| line.split_once("const REQUIRE_BODY: &str = \""))
+        .filter_map(|(_, rest)| rest.strip_suffix("\";"))
+        .collect();
+    assert_eq!(declared, [REQUIRE_BODY], "the names the fixture declares");
 }
 
 /// No variable of the caller's sets a value of a Cargo profile in a child of the arm. What a
