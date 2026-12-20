@@ -136,16 +136,19 @@ trap 'trap "" HUP INT TERM
 (builtin printf H >&"$stop") 2> /dev/null || :
 [[ $status != 0 ]] || status=
 while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+[[ $status != 0 ]] || status=
 exit "${status:-129}"' HUP
 trap 'trap "" HUP INT TERM
 (builtin printf I >&"$stop") 2> /dev/null || :
 [[ $status != 0 ]] || status=
 while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+[[ $status != 0 ]] || status=
 exit "${status:-130}"' INT
 trap 'trap "" HUP INT TERM
 (builtin printf T >&"$stop") 2> /dev/null || :
 [[ $status != 0 ]] || status=
 while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+[[ $status != 0 ]] || status=
 exit "${status:-143}"' TERM
 trap 'trap : HUP INT TERM
 [[ -z "$answer" ]] || command rm -rf -- "$answer" || :' EXIT
@@ -267,16 +270,19 @@ trap 'trap "" HUP INT TERM
 (builtin printf H >&"$stop") 2> /dev/null || :
 [[ $status != 0 ]] || status=
 while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+[[ $status != 0 ]] || status=
 exit "${status:-129}"' HUP
 trap 'trap "" HUP INT TERM
 (builtin printf I >&"$stop") 2> /dev/null || :
 [[ $status != 0 ]] || status=
 while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+[[ $status != 0 ]] || status=
 exit "${status:-130}"' INT
 trap 'trap "" HUP INT TERM
 (builtin printf T >&"$stop") 2> /dev/null || :
 [[ $status != 0 ]] || status=
 while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+[[ $status != 0 ]] || status=
 exit "${status:-143}"' TERM
 exec {out}>&1
 coproc holder {

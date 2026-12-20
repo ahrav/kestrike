@@ -3337,6 +3337,92 @@ fn a_signal_between_a_start_s_answer_and_its_ignore_leaves_the_tool_s_answer() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Bash numbers a descriptor it opens through `{name}` 10 or above. A `read` on such a
+/// descriptor identifies a possible status read.
+fn awaits_a_status(pid: u32) -> bool {
+    let record = Process::open(pid).and_then(|process| process.file("syscall"));
+    let text = String::from_utf8_lossy(&record.unwrap_or_default()).into_owned();
+    let mut fields = text.split_whitespace();
+    let call = fields
+        .next()
+        .and_then(|number| number.parse::<libc::c_long>().ok());
+    let descriptor = fields
+        .next()
+        .and_then(|field| field.strip_prefix("0x"))
+        .and_then(|digits| u32::from_str_radix(digits, 16).ok());
+    call == Some(libc::SYS_read) && descriptor.is_some_and(|number| number >= 10)
+}
+
+/// `signalled_at_the_read` sends `signal` to the script when `answering` exists and two
+/// readings 20 milliseconds apart satisfy [`awaits_a_status`]. It returns the exit code if the
+/// script ends within 60 seconds.
+fn signalled_at_the_read(
+    host: &mut Host,
+    command: &mut Command,
+    signal: i32,
+) -> Result<Option<i32>, String> {
+    let file =
+        |name: &str| std::fs::File::create_new(host.root.join(name)).expect("a new output file");
+    command
+        .stdin(Stdio::null())
+        .stdout(file("stdout"))
+        .stderr(file("stderr"));
+    host.script = Some(command.spawn().expect("the script starts"));
+    let pid = host.script.as_ref().expect("the script").id();
+    let answering = host.root.join("answering");
+    let waits = || {
+        answering.exists() && awaits_a_status(pid) && {
+            std::thread::sleep(Duration::from_millis(20));
+            awaits_a_status(pid)
+        }
+    };
+    if !until(120, waits) {
+        return Err("premise: the script did not wait in its status read".to_owned());
+    }
+    if !send_to_child(signal, std::process::id(), pid) {
+        return Err("premise: no signal went to the script".to_owned());
+    }
+    Ok(ended(host, 60))
+}
+
+/// The stand-in writes `0` only once it has read the stop byte, so the stop trap itself reads
+/// the `0`.
+#[test]
+fn a_stop_trap_that_reads_a_0_itself_exits_with_the_signal_s_code() {
+    let stand_in = "  : > \"$REACH_FIXTURE/answering\" || exit 3\n  \
+        IFS= read -r -n 1 named <&3 || exit 3\n  \
+        printf '%s' \"$named\" > \"$REACH_FIXTURE/named\"\n  \
+        printf '0\\n' >&4\n  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0";
+    let mut wrong = Vec::new();
+    for (word, test, next) in HOLDS {
+        for (name, signal, code) in SIGNALS {
+            let mut host = Host::new(&format!("zero-in-the-trap-{word}-{name}"));
+            host.ahead_where(test, stand_in);
+            let mut command = host.measure("count", None);
+            let mut fail = |what: String| wrong.push(format!("{word} {name}: {what}"));
+            match signalled_at_the_read(&mut host, &mut command, signal) {
+                Err(premise) => fail(premise),
+                Ok(ended) if ended == Some(code) => {}
+                Ok(ended) => fail(format!("exit {ended:?}, not {code}")),
+            }
+            let named = std::fs::read(host.root.join("named")).unwrap_or_default();
+            if named != name.as_bytes()[..1] {
+                fail(format!(
+                    "premise: the stand-in read the stop byte {named:?}"
+                ));
+            }
+            if host.root.join(next).exists() {
+                fail(format!("{next} stands"));
+            }
+            let left = host.temporary();
+            if host.script.is_none() && !left.is_empty() {
+                fail(format!("the script's files stand: {left:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_signal_to_the_script_s_group_that_ends_the_tool_s_launcher_ends_the_script_with_its_code() {
     for (name, signal, code) in SIGNALS {
