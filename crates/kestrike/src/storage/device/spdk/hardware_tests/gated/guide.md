@@ -380,7 +380,9 @@ stands at its name, which stays, no trip record is installed, and the owner ends
 reading and the check each look for the mark behind their look at the trip record, and refuse a trip
 record beside an entry at the mark's name, of any kind, or beside a name that does not read. `start` and
 the owner exit 2, the reading states no unit and its reason, and the check reads `check:reading`, also
-beside a report that an earlier reading made of that trip record. No step takes a mark away but the
+beside a report that an earlier reading made of that trip record. One fact comes ahead of that code: where
+a completed write's piece fails its comparison, the check reads `check:completed-write`. The held unit is
+credited in neither case. No step takes a mark away but the
 publish that made it, behind its own return, and a wipe; nothing promotes a trip record that stands
 beside one. The record is latched from the `held`
 line on, so no later command reaches the device and no write's completion reaches the cache. The hold owns

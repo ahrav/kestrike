@@ -106,7 +106,8 @@
 //!   record is taken only as the hold of the tenure the writes record states, only beside that record's
 //!   last line, which states the same hold ([`tripped`]), and only beside no mark of a pending publish
 //!   ([`Trip::confirmed`]): a trip record whose publish is not confirmed is none a reading or a check
-//!   takes, and reads `check:reading`; a record whose last line states a hold beside no
+//!   takes, and reads `check:reading`, or `check:completed-write` where a completed write's piece
+//!   failed its comparison, which the check states first; a record whose last line states a hold beside no
 //!   trip record is no cycle that held none, and reads `check:reading`. A landed hold is bound to the
 //!   write whose completion it withheld: the last write the record states over a byte of the hold's
 //!   range is of that range and has no
