@@ -1159,6 +1159,12 @@ fn a_converting_reload_s_record_is_refused_in_a_directory_whose_entry_is_not_the
 /// a file another writer renamed over the path stays in place. A file renamed over the path behind the writer's
 /// look at the name it renamed onto refuses the reload `NotFound` as well, since a later load of the path reads
 /// that file. The control reloads and leaves the format 2 file.
+///
+/// One row holds the conversion's stated limit. The writer's look at the record's name and its rename are two
+/// calls: another log's file renamed over the path between them is replaced by the rename, the reload returns
+/// `Ok` with the marks it read, the format 2 file stands at the path and the other file is gone. A writer that
+/// exchanges the staging name with the record's name and looks at the displaced entry refuses there and keeps
+/// the other file; this writer renames.
 #[test]
 fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
     use std::os::unix::ffi::OsStrExt;
@@ -1191,6 +1197,7 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
         ("renamed aside", V3),
         ("aside ahead", V3),
         ("replaced ahead", V3),
+        ("replaced at the rename", V3),
         ("renamed over", V3),
         ("control", V3),
     ];
@@ -1218,13 +1225,14 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
                 let (from, to) = (path.clone(), aside.clone());
                 DECODED.set(Some(Box::new(move || std::fs::rename(&from, &to).unwrap())));
             }
-            "aside ahead" | "replaced ahead" | "renamed over" => {
+            "aside ahead" | "replaced ahead" | "replaced at the rename" | "renamed over" => {
                 // The rename each case makes and the record's step it makes it at. The record's create stands
-                // ahead of its look at the name it renames onto, and its directory open behind its look at the
-                // name it renamed onto.
+                // ahead of its look at the name it renames onto, its rename step between that look and the
+                // rename itself, and its directory open behind its look at the name it renamed onto.
                 let (from, to, at) = match case {
                     "aside ahead" => (&path, &aside, RecordStep::Create),
                     "replaced ahead" => (&other, &path, RecordStep::Create),
+                    "replaced at the rename" => (&other, &path, RecordStep::Rename),
                     _ => (&other, &path, RecordStep::DirectoryOpen),
                 };
                 if from == &other {
@@ -1310,6 +1318,7 @@ fn each_refusal_of_the_reload_stands_ahead_of_the_record_of_a_format_3_file() {
             ("renamed aside", refused(NotFound), true, false, "nothing"),
             ("aside ahead", refused(NotFound), true, false, "nothing"),
             ("replaced ahead", refused(NotFound), false, false, "theirs"),
+            ("replaced at the rename", Ok(true), false, false, "format 2"),
             ("renamed over", refused(NotFound), false, false, "theirs"),
             ("control", Ok(true), false, false, "format 2"),
         ],
