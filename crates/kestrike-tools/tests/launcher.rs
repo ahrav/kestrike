@@ -458,6 +458,25 @@ fn published(tree: &Tree, name: &str) -> io::Result<Pinned> {
     Pinned::carrying(id, TOKEN, tree.root.as_os_str())
 }
 
+/// The signals that were sent to the process `pid` as a whole and that it has not acted on, a bit
+/// for each: the set that `/proc` shows as `ShdPnd`. A `SIGKILL` stands in it from its send, also
+/// behind the end of the process, until a wait takes that process's status.
+///
+/// # Errors
+///
+/// The record of the process does not read or holds no such set.
+fn pending(pid: libc::pid_t) -> io::Result<u64> {
+    let status = fs::read_to_string(format!("/proc/{pid}/status"))?;
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("ShdPnd:"))
+        .and_then(|set| u64::from_str_radix(set.trim(), 16).ok())
+        .ok_or_else(|| {
+            let what = format!("the process {pid} shows no set of pending signals");
+            io::Error::new(io::ErrorKind::InvalidData, what)
+        })
+}
+
 /// Ends `process` by `SIGKILL` through its pin and polls until it has ended, within the budget of
 /// [`waited`]. The parent of an orphan is the nearest subreaper above it, and cases of other
 /// modules make the test process one: [`collected`] then takes the ended orphan's status through the
@@ -748,7 +767,9 @@ fn a_leader_that_no_group_signal_reaches_ends_in_the_helper_s_kill_and_panic() {
 /// the leader's number. In the second row the sleeper holds no stream, so the call returns the
 /// leader's status and its output inside the standing limit, and the sleeper runs on behind the
 /// return. A helper that sends a group signal of its own, at the limit or behind a return, ends the
-/// sleeper, and the row fails where it pins the sleeper: the pin takes a process that runs.
+/// sleeper. Its row fails where it pins the sleeper, since the pin takes a process that runs, or,
+/// where the sleeper has not yet ended by the signal, where it reads the signal as sent to the
+/// sleeper: nothing else sends the sleeper one.
 #[test]
 fn a_member_that_the_signal_function_spares_outlives_the_call() {
     let rows = [
@@ -806,9 +827,12 @@ fn a_member_that_the_signal_function_spares_outlives_the_call() {
             i64::from(group),
             "{row}: the sleeper stays in the leader's group"
         );
-        assert!(
-            !sleeper.ended(),
-            "{row}: the sleeper runs on behind the call of the group {group}"
+        let sent = pending(sleeper.pid)
+            .unwrap_or_else(|error| panic!("{row}: the sleeper's pending signals: {error}"));
+        assert_eq!(
+            (sent, sleeper.ended()),
+            (0, false),
+            "{row}: the signals sent to the sleeper of the group {group}, and whether it has ended"
         );
         killed(
             &sleeper,
