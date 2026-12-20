@@ -432,7 +432,7 @@ fn later(shell: &Shell, than_us: u64) -> u64 {
     }
 }
 
-/// A completion's record holds each value of the handle's completion in the member of its name, and absence under a presence member, never as a zero. The polling side answers a get complete with an object whose two lengths and allocation differ and whose five instants stand in strict order, each read off the clock behind the one before, and a put failed with the owner's status at endpoint 0 and no admission: so a record that crossed two members, or read a present endpoint 0 as absent, reads another value.
+/// A completion's record holds each value of the handle's completion in the member of its name, and absence under a presence member, never as a zero. The polling side answers a get complete with an object whose two lengths and allocation differ and whose five instants stand in strict order, each read off the clock behind the one before, and a put failed with the owner's status at endpoint 0 and no admission: so a record that crossed two members, or read a present endpoint 0 as absent, reads another value. A kept completion is released by its own ticket alone: the ticket of its entry at another generation releases nothing.
 #[test]
 fn a_completion_s_record_holds_each_value_in_the_member_of_its_name() {
     let (told, instants) = mpsc::channel();
@@ -510,6 +510,17 @@ fn a_completion_s_record_holds_each_value_in_the_member_of_its_name() {
     assert_eq!(failed.attempted_us, result.attempted_us);
     assert_eq!(failed.decided_us, decided_us);
 
+    for generation in [0, result.ticket.generation + 1] {
+        let other = Ticket {
+            generation,
+            ..result.ticket
+        };
+        let kept = requests::completion_release(handle, other);
+        assert_eq!(
+            kept, REFUSED,
+            "a ticket of another generation releases nothing"
+        );
+    }
     assert_eq!(requests::completion_release(handle, result.ticket), OK);
     let kept = requests::completion_release(handle, result.ticket);
     assert_eq!(kept, REFUSED, "a completion is released once");
