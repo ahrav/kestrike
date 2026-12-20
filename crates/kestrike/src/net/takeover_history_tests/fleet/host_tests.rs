@@ -8814,16 +8814,22 @@ fn host_loss_under_the_4_mib_share_fails_the_limiter_check_with_no_refused_charg
 /// NAMED-STANDBY: a kept nomination is sent again each window until its target leaves the records.
 /// Under plant `EmitOnce` (code 57) the agents send each nomination once, at its publication: after H5's takeover of
 /// s2 times out at its compare-and-swap with a write that did not commit, H5 waits as s2's standby again and no agent
-/// addresses it a second witness. The run stops at the host loop's horizon, and the stall names s2 and the resend
-/// rule: the record still names the target of the standby's one witness, and no witness followed in the windows
-/// since its wait began. Without the plant the same script and horizon serve s2 on the second witness; the scheduled
-/// case runs that sibling (`emit_once_played(.., false)`).
+/// addresses it a second witness. With `EmitOnce`, H5's retry at the mark takes s2 after a single witness. Under
+/// `NoRetry` as well the run stops at the host loop's horizon, and the stall names s2 and the resend rule: the record
+/// still names the target of H5's sole witness, and H5's witness count stays at one throughout the wait.
 #[test]
 fn an_agent_that_sends_a_nomination_once_strands_a_retaken_shard_and_stalls_the_run() {
-    let (stalled, dropped) = emit_once_played(1, true);
+    let (retried, dropped) = emit_once_played(1, true);
+    assert!(dropped, "the mutant dropped a kept nomination");
+    let retried = retried.expect("the retry at the mark takes s2 with no second witness");
+    assert_eq!(taken(&retried), [(1, H3), (2, H3), (3, H5)]);
+    let (stalled, dropped) = {
+        let _no_retry = crate::host::recover::NoRetry::set();
+        emit_once_played(1, true)
+    };
     assert!(dropped, "the mutant dropped a kept nomination");
     let Err(Stopped::Stalled(stall)) = stalled.map(|report| report.summary()) else {
-        panic!("the run settles without a second witness");
+        panic!("the run settles without a second witness and with no retry");
     };
     let rule = "a kept nomination was not sent again while its target stayed in the records";
     assert_eq!(rule, hosts::RESEND);
@@ -8901,7 +8907,7 @@ fn an_agent_plant_reads_its_mutant_fired_only_for_its_configuration_while_a_guar
         let _inline = Inline::set();
         assert!(!read(&planted), "armed, and no agent took a turn");
         let ended = fleet.play_script(draws);
-        assert!(matches!(ended, Err(Stopped::Stalled(_))), "{ended:?}");
+        assert!(ended.is_ok(), "{ended:?}");
         assert!(read(&planted), "the mutant dropped a kept nomination");
         assert!(!read(&unplanted), "a configuration that plants no mutant");
     }

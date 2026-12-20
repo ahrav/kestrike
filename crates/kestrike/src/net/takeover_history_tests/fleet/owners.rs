@@ -1463,10 +1463,16 @@ impl Fleet<'_> {
     ) -> Option<crate::failover::detect::host::Revalidated> {
         let record = self.record_now(at);
         let host = self.topology.members[member].host;
-        if record.standby != Some(host) || record.attempts == 0 {
+        if record.standby != Some(host) || crate::host::recover::NO_RETRY.with(std::cell::Cell::get)
+        {
             return None;
         }
-        let target = Target::of(&record);
+        let status = self.cells[at].marked(host);
+        let (part, target) = status.takeover(self.round * ROUND_US)?;
+        let refused = part.outcome == Some(crate::failover::report::RecoveryOutcome::Refused);
+        if !refused || target != Target::of(&record) {
+            return None;
+        }
         let store = self.store.0.borrow();
         let volume = store.current(&crate::storage::store::Key::Volume(record.active));
         let volume = volume.and_then(|item| VolumeRecord::decode(&item.value).ok())?;
