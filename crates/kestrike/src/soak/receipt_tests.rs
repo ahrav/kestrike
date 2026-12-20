@@ -3747,10 +3747,16 @@ fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_and_b
  {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     const UNREAD: &str = "the name cannot be read";
+    const REPOINTED: &str = "the receipt's directory moved and another took its path";
     let binds = lookup_binds();
     type Behind = fn(&Path);
-    let rows: [(&str, Behind); 7] = [
+    let rows: [(&str, Behind); 8] = [
         ("the name links the staged file", |_| {}),
+        (REPOINTED, |at| {
+            let parent = at.parent().unwrap();
+            fs::rename(parent, parent.with_extension("moved")).unwrap();
+            fs::create_dir(parent).unwrap();
+        }),
         ("another writer's file took the name", |at| {
             let written = at.with_extension("written");
             fs::write(&written, b"another writer's file").unwrap();
@@ -3793,13 +3799,19 @@ fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_and_b
         })));
         let opened = open(&receipt, &state);
         drop((writable, UNREAD_NAME.take()));
+        let moved = outside.with_extension("moved");
         let named = opened.as_ref().ok().map(|file| {
             let own = file.metadata().unwrap();
-            fs::symlink_metadata(&receipt)
-                .is_ok_and(|named| (named.dev(), named.ino()) == (own.dev(), own.ino()))
+            [&receipt, &moved.join("fresh")].map(|at| {
+                fs::symlink_metadata(at)
+                    .is_ok_and(|named| (named.dev(), named.ino()) == (own.dev(), own.ino()))
+            })
         });
         let left = (read(&receipt), fs::read_dir(&outside).unwrap().count());
         fs::remove_dir_all(&outside).unwrap();
+        if row == REPOINTED {
+            fs::remove_dir_all(&moved).unwrap();
+        }
         remove(&state);
         seen.push((row, linked.get(), opened.err(), named, left));
         let failed = format!(
@@ -3809,7 +3821,11 @@ fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_and_b
         );
         let linked = format!("{failed}, and the receipt may stand: the staged file holds a link");
         let (refusal, named, left) = match row {
-            "the name links the staged file" => (None, Some(true), (Ok(Vec::new()), 1)),
+            "the name links the staged file" => (None, Some([true, false]), (Ok(Vec::new()), 1)),
+            REPOINTED => {
+                let gone = Err(std::io::ErrorKind::NotFound);
+                (None, Some([false, true]), (gone, 0))
+            }
             "another writer's file took the name" => {
                 let kept = Ok(b"another writer's file".to_vec());
                 (Some(failed), None, (kept, 1))
@@ -3841,7 +3857,8 @@ fn a_link_that_reports_an_error_is_judged_by_what_the_receipt_s_name_holds_and_b
     assert_eq!(
         seen, expected,
         "(what stands behind the link, premise: the link was made ahead of its error, the open's refusal, the \
-         name links the returned file, the name's bytes and the directory's entries)"
+         returned file is linked at [the receipt's path, its name in the directory moved aside], the bytes at \
+         the receipt's path and the entries of the directory at its parent's path)"
     );
 }
 
@@ -4013,6 +4030,81 @@ fn a_new_receipt_is_refused_where_eintr_spends_the_retries_of_its_umask_read_or_
     assert_eq!(entries, 2, "the two receipts whose last retry succeeded");
 }
 
+/// Each `sites` hook sets `UNREPORTED` before `open_receipt` requests the mount ID at the named site.
+#[test]
+fn a_receipt_is_refused_where_a_mount_id_cannot_be_read_and_no_file_is_made_or_truncated() {
+    use crate::bind::UNREPORTED;
+    use std::os::unix::fs::DirBuilderExt;
+    type Arm = fn(Box<dyn FnOnce()>);
+    const STATE: &str = "the state directory's";
+    const ENTRY: &str = "a store entry's";
+    let sites: [(&str, Arm); 5] = [
+        (STATE, |unreported| unreported()),
+        ("the store's at the scan", |unreported| {
+            BEHIND_FIXED.set(Some(unreported));
+        }),
+        (ENTRY, |unreported| {
+            BEHIND_STORE_LISTING.set(Some(unreported));
+        }),
+        ("the store's at the last lookup of its name", |unreported| {
+            BEHIND_ALIAS.set(Some(unreported));
+        }),
+        ("the held store's", |unreported| {
+            BEHIND_STILL_STORE.set(Some(unreported));
+        }),
+    ];
+    let unsupported = io::Error::from(io::ErrorKind::Unsupported);
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (site, arm) in sites {
+        for existing in [true, false] {
+            let state = state("receipt-unreported-mount");
+            let store = state.join(STORE_DIR);
+            fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+            let shard = store.join("shard-1");
+            fs::write(&shard, b"a shard record").unwrap();
+            let outside = state.with_extension("receipts");
+            fs::create_dir(&outside).unwrap();
+            let receipt = outside.join("receipt");
+            if existing {
+                fs::write(&receipt, b"kept").unwrap();
+            }
+            let lock = Held::acquire(&state).unwrap();
+            arm(Box::new(|| UNREPORTED.set(libc::STATX_MNT_ID)));
+            let refused = open_receipt(&receipt, &lock).err();
+            let cleared = UNREPORTED.replace(0);
+            drop((
+                BEHIND_FIXED.take(),
+                BEHIND_STORE_LISTING.take(),
+                BEHIND_ALIAS.take(),
+                BEHIND_STILL_STORE.take(),
+            ));
+            drop(lock);
+            let left = (read(&receipt), fs::read_dir(&outside).unwrap().count());
+            fs::remove_dir_all(&outside).unwrap();
+            remove(&state);
+            seen.push((site, existing, cleared, refused, left));
+            let text = match site {
+                STATE => format!("receipt: the state directory: {unsupported}"),
+                ENTRY => format!("receipt: {}: {unsupported}", shard.display()),
+                _ => format!("receipt: the {STORE_DIR} directory: {unsupported}"),
+            };
+            let left = if existing {
+                (Ok(b"kept".to_vec()), 1)
+            } else {
+                (Err(std::io::ErrorKind::NotFound), 0)
+            };
+            expected.push((site, existing, libc::STATX_MNT_ID, Some(text), left));
+        }
+    }
+    assert_eq!(
+        seen, expected,
+        "(the place whose mount ID the open reads first without one, the receipt exists ahead of the open, \
+         premise: the answers lost the mount ID during the open, the refusal, the bytes at the receipt's name \
+         and the entries of its directory)"
+    );
+}
+
 const MOUNT_DEADLINE: Duration = Duration::from_secs(60);
 const MOUNT_STOP: Duration = Duration::from_secs(10);
 const OPENED: i32 = 40;
@@ -4075,12 +4167,15 @@ fn a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_
             let mut seen = Vec::new();
             let mut expected = Vec::new();
             const DEAD: &str = "the store, by a directory removed behind the bind";
-            for covered in ["nothing", "the record", "the store", DEAD] {
+            const STATE_RECORD: &str = "a state record";
+            for covered in ["nothing", "the record", STATE_RECORD, "the store", DEAD] {
                 let state = state("receipt-covered-record");
                 let store = state.join(STORE_DIR);
                 fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
                 let shard = store.join("shard-1");
                 fs::write(&shard, b"a shard record").unwrap();
+                let mappings = state.join(MAPPINGS_NAME);
+                fs::write(&mappings, b"the mappings record").unwrap();
                 let outside = state.with_extension("receipts");
                 fs::create_dir(&outside).unwrap();
                 let (receipt, cover, empty, note) = (
@@ -4089,13 +4184,22 @@ fn a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_
                     outside.join("empty"),
                     outside.join("note"),
                 );
-                fs::hard_link(&shard, &receipt).unwrap();
+                let linked = if covered == STATE_RECORD {
+                    &mappings
+                } else {
+                    &shard
+                };
+                fs::hard_link(linked, &receipt).unwrap();
                 fs::write(&cover, b"a covering file").unwrap();
                 fs::DirBuilder::new().mode(0o700).create(&empty).unwrap();
                 let (over, text) = match covered {
                     "the record" => (
                         Some((cover.as_path(), shard.as_path())),
                         format!("receipt: {}: {MOUNTED}", shard.display()),
+                    ),
+                    STATE_RECORD => (
+                        Some((cover.as_path(), mappings.as_path())),
+                        format!("receipt: {}: {MOUNTED}", mappings.display()),
                     ),
                     "the store" | DEAD => (
                         Some((empty.as_path(), store.as_path())),
@@ -4110,11 +4214,12 @@ fn a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_
                 let code =
                     in_a_copy_by(until, || covered_open(&state, &receipt, over, dead, &note));
                 let refusal = fs::read_to_string(&note).ok();
-                let kept = fs::read(&shard).unwrap();
+                let kept = [&shard, &mappings].map(|record| fs::read(record).unwrap());
                 fs::remove_dir_all(&outside).unwrap();
                 remove(&state);
                 seen.push((covered, code, refusal, kept));
-                expected.push((covered, REFUSED, Some(text), b"a shard record".to_vec()));
+                let records = [&b"a shard record"[..], b"the mappings record"].map(<[u8]>::to_vec);
+                expected.push((covered, REFUSED, Some(text), records));
             }
             let (unmounted, ran): (Vec<_>, Vec<_>) =
                 (seen.into_iter().zip(expected)).partition(|((_, code, ..), _)| *code == NO_MOUNT);
@@ -4122,8 +4227,9 @@ fn a_store_record_under_a_mount_point_refuses_a_receipt_that_links_it_and_keeps_
             assert_eq!(
                 seen, expected,
                 "each row whose mount the host made: (what a mount covers ahead of the run: nothing, the record \
-                 with a file, the store with an empty directory, the store with a directory then removed; the \
-                 copy's exit code; the refusal; the record's bytes)"
+                 with a file, the mappings record with a file, the store with an empty directory, the store \
+                 with a directory then removed; the copy's exit code; the refusal; the bytes of the shard \
+                 record and of the mappings record)"
             );
             if !unmounted.is_empty() {
                 not_run("this host refuses a mount in a user and mount namespace");
