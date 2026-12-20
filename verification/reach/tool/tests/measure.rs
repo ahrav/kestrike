@@ -3338,10 +3338,11 @@ fn signalled(closed: bool) -> Vec<String> {
         command
             .env("REACH_AHEAD", ahead)
             .env("REACH_SIGNAL", name)
-            .env("REACH_CODE", signal.to_string());
+            .env("REACH_CODE", "77");
         let (ended, _, stderr) = within(&mut host, &mut command, 120);
         let code = match (report, closed) {
-            (Report::Line(0), true | false) | (Report::Twice | Report::Silent, false) => signal,
+            (Report::Line(0), true | false) | (Report::Silent, false) => signal,
+            (Report::Twice, false) => 77,
             (Report::Line(digits), true | false) => i32::from(digits),
             (Report::Silent, true) => 125,
             (Report::Twice, true) => unreachable!("no leg behind the close answers twice"),
