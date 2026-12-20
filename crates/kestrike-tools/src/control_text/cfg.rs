@@ -260,7 +260,7 @@ fn is_name_character(c: char) -> bool {
 
 /// Returns the value of the string token `token`: a raw string's text, or a string's text with
 /// each escape taken. A `\r\n` of the token reads as a line feed.
-fn cfg_value(token: &str) -> Option<String> {
+pub(super) fn cfg_value(token: &str) -> Option<String> {
     let token = token.replace("\r\n", "\n");
     if let Some(text) = raw_text(&token) {
         return (!text.contains('\r')).then(|| text.to_owned());
