@@ -5441,6 +5441,22 @@
         }
       }
     },
+    "kestrike-c": {
+      "targets": [
+        "load"
+      ],
+      "required": {
+        "load": {
+          "modules": [
+            "library"
+          ],
+          "tests": [
+            "library::the_shipped_library_loads_both_ways_answers_version_1_and_holds_every_constructor",
+            "library::control_a_listing_without_the_ena_constructor_fails_the_check_of_the_constructors"
+          ]
+        }
+      }
+    },
     "kestrike-reconciler": {
       "targets": [
         "doc:kestrike_reconciler",

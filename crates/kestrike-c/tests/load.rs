@@ -1,0 +1,172 @@
+//! The library that ships loads from a C program and holds the native layer.
+//!
+//! The cases take the library from [`shipped::library`], the release build
+//! of this crate alone. The load case compiles `load/probe.c` twice with the
+//! host's `cc`, as C11 with warnings as errors and a run path to the
+//! library's directory: once linked against the library, which the loader
+//! then maps at program start, and once with no library named, which loads
+//! it through `dlopen`. It then reads the library's dynamic section through
+//! `readelf -d` and its symbol table through `nm`. The control case takes the
+//! ENA constructor out of that symbol listing and shows that the same check
+//! then fails.
+//!
+//! The cases run where the cache crate links the native layer, on 64-bit
+//! Linux, and need the native install, `cc`, `readelf` and `nm`. They have no
+//! skip: a host without one of these fails them.
+#![cfg(all(target_os = "linux", target_pointer_width = "64"))]
+
+mod shipped;
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+/// What a probe prints where it loaded the library, read 1 from the version
+/// call and found no shared SPDK or DPDK library in its map.
+const LOADED: &str = "version 1\nmapped 0\n";
+
+/// The opening of a shared SPDK or DPDK library's file name.
+const SHARED_NATIVE: [&str; 2] = ["librte_", "libspdk_"];
+
+/// The constructor that registers the ENA PMD.
+const ENA_CONSTRUCTOR: &str = "pciinitfn_net_ena";
+
+/// The constructors behind the four answers of the native layer's registry
+/// query: they register the NVMe PCIe transport, the PCI bus, the ENA PMD
+/// and the two ring mempool handlers. A link that drops one still succeeds,
+/// and the component is then absent at run time.
+const CONSTRUCTORS: [&str; 5] = [
+    "_spdk_nvme_transport_register_pcie",
+    "businitfn_pci",
+    ENA_CONSTRUCTOR,
+    "mp_hdlr_init_ops_sp_sc",
+    "mp_hdlr_init_ops_mp_mc",
+];
+
+/// Runs `command` to its end in the C locale and returns its standard
+/// output.
+///
+/// # Panics
+///
+/// Panics, naming the command, where it does not start, exits other than 0,
+/// with its standard error, or prints bytes that are no UTF-8.
+fn output(command: &mut Command) -> String {
+    let run = command
+        .env("LC_ALL", "C")
+        .output()
+        .unwrap_or_else(|error| panic!("{command:?} did not start: {error}"));
+    assert!(
+        run.status.success(),
+        "{command:?} ended with {}: {}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    String::from_utf8(run.stdout)
+        .unwrap_or_else(|error| panic!("{command:?} printed no UTF-8: {error}"))
+}
+
+/// Compiles the probe as `name` with `mode`'s words behind the common ones
+/// and returns what its run prints.
+///
+/// The run path names the library's directory, so the loader finds the
+/// library there for a needed entry and for a `dlopen` by file name alike.
+/// The probe runs with an empty environment: Cargo gives a test process a
+/// library search path that holds the workspace's own build of this library,
+/// which the loader would search ahead of a run path.
+fn probe(library: &Path, name: &str, mode: &[&str]) -> String {
+    let shipped = library.parent().expect("the library has a directory");
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("load");
+    fs::create_dir_all(&scratch).expect("the probes' directory is made");
+    let binary = scratch.join(name);
+    output(
+        Command::new("cc")
+            .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/load/probe.c"))
+            .arg("-o")
+            .arg(&binary)
+            .arg("-L")
+            .arg(shipped)
+            .args(["-Xlinker", "-rpath", "-Xlinker"])
+            .arg(shipped)
+            .args(mode),
+    );
+    output(Command::new(&binary).env_clear())
+}
+
+/// The lines of `dynamic`, `readelf -d`'s listing of a shared object, that
+/// no library with the native layer inside holds: a text relocation, as an
+/// entry or as a flag, and a needed library that is a shared SPDK or DPDK
+/// library.
+fn foreign_entries(dynamic: &str) -> Vec<&str> {
+    let shared = |line: &str| SHARED_NATIVE.iter().any(|name| line.contains(name));
+    dynamic
+        .lines()
+        .filter(|line| line.contains("TEXTREL") || (line.contains("(NEEDED)") && shared(line)))
+        .collect()
+}
+
+/// Checks that `listing`, `nm`'s listing of an object, defines each of
+/// [`CONSTRUCTORS`] in its text, and names the first it lacks otherwise.
+fn constructors(listing: &str) -> Result<(), String> {
+    let defined = |name: &str| {
+        listing.lines().any(|line| {
+            let mut fields = line.split_whitespace().skip(1);
+            matches!(fields.next(), Some("t" | "T")) && fields.next() == Some(name)
+        })
+    };
+    match CONSTRUCTORS.iter().find(|name| !defined(name)) {
+        None => Ok(()),
+        Some(name) => Err(format!("the listing holds no constructor {name}")),
+    }
+}
+
+/// The cases stand in a module of their own, so the test inventory names
+/// them as cases the target must hold.
+mod library {
+    use std::process::Command;
+
+    use super::{ENA_CONSTRUCTOR, LOADED, constructors, foreign_entries, output, probe, shipped};
+
+    /// The shipped library loads at program start and through `dlopen`,
+    /// answers the version call with 1 both times while the process maps no
+    /// shared SPDK or DPDK library, holds no text relocation, needs no shared
+    /// SPDK or DPDK library and defines the five constructors. The check of
+    /// a probe's output is one comparison with the closed form, ahead of any
+    /// other reading of it.
+    #[test]
+    fn the_shipped_library_loads_both_ways_answers_version_1_and_holds_every_constructor() {
+        let library = shipped::library();
+        let linked = probe(library, "probe-linked", &["-lkestrike_c"]);
+        assert_eq!(linked, LOADED, "the probe linked against the library");
+        let opened = probe(library, "probe-dlopen", &["-DPROBE_DLOPEN", "-ldl"]);
+        assert_eq!(opened, LOADED, "the probe that loads through dlopen");
+        let dynamic = output(Command::new("readelf").arg("-d").arg(library));
+        assert!(
+            dynamic.contains("(NEEDED)"),
+            "readelf listed no needed library, so no dynamic section: {dynamic}"
+        );
+        assert_eq!(foreign_entries(&dynamic), Vec::<&str>::new());
+        assert_eq!(
+            constructors(&output(Command::new("nm").arg(library))),
+            Ok(())
+        );
+    }
+
+    /// The symbol listing of the shipped library with the ENA constructor's
+    /// line taken out fails the check of the constructors by that name: the
+    /// check reads each constructor, and a library whose link dropped the
+    /// ENA PMD would fail the load case.
+    #[test]
+    fn control_a_listing_without_the_ena_constructor_fails_the_check_of_the_constructors() {
+        let listing = output(Command::new("nm").arg(shipped::library()));
+        let without: String = listing
+            .lines()
+            .filter(|line| line.split_whitespace().last() != Some(ENA_CONSTRUCTOR))
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        assert_eq!(
+            constructors(&without),
+            Err("the listing holds no constructor pciinitfn_net_ena".to_owned())
+        );
+    }
+}

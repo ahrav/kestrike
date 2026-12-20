@@ -272,6 +272,8 @@ fn the_seven_cases_run_once_with_the_body_required_and_the_lines_behind_the_run_
         "--locked",
         "--workspace",
         "--lib",
+        "--exclude",
+        "kestrike-c",
         "--",
         "--exact",
     ];
