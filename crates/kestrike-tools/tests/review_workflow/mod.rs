@@ -649,7 +649,7 @@ fn held_bodies(workflow: &Workflow) {
     }
 }
 
-const PROMPT: &str = "6b8b2910c7bae203ccad6010cb755e5d364646f5a138877e90a29e69d93918d6";
+const PROMPT: &str = "fa0a0c593f32c1549864ce09e8f693f7b24d0ce603abf103116a4d9b6ba6b46d";
 
 /// The prompt cases search the prompt for the texts they name, and a further sentence keeps those
 /// texts. `held_prompt` compares the SHA-256 of the lines under the action's `prompt: |`, as the
@@ -779,14 +779,12 @@ fn generated_diff(workflow: &Workflow) {
     assert!(body.contains("set -euo pipefail"));
     assert!(!raw.contains("--text"), "the body holds `--text`: {raw}");
     assert!(!raw.contains("test -s"), "the body holds `test -s`: {raw}");
-    for file in ["pr.diff", "pr.files", "pr.diffstat"] {
-        assert!(
-            workflow
-                .prompt
-                .contains(&format!("`{RUNNER_TEMP}/review/{file}`")),
-            "the prompt names {file}"
-        );
-    }
+    assert!(
+        workflow
+            .prompt
+            .contains(&format!("`{RUNNER_TEMP}/review/pr.diff`")),
+        "the prompt names pr.diff"
+    );
     // The prompt names the list as the list and says how a renamed file and a quoted name stand in it.
     let listed = format!(
         "`{RUNNER_TEMP}/review/pr.files` lists every path the diff touches, one on each line and none \
@@ -1709,19 +1707,19 @@ fn inline_findings_name_the_head_commit_and_deleted_lines() {
     assert!(workflow.prompt.contains("side LEFT"));
     // The code host's own diff of a pull request can start from an older commit of the base branch
     // than the workflow's diff, so it can refuse an old-file line of a file a landed commit changed.
-    // It can refuse a line at the head for the same cause, and a file can have no line at the head.
-    // Each refusal has one stated place for its finding, and the summary takes a finding whose
-    // fallback anchor is refused as well, so no finding waits on a line that takes an anchor.
+    // It can refuse a line at the head for the same cause, and a file can have no line at the head
+    // or no changed line. Each refusal has one stated place for its finding, and the summary takes
+    // a finding whose fallback has no target or is refused as well, so no finding waits on a line
+    // that takes an anchor.
     let refused = [
         "Where a LEFT anchor is refused, the finding anchors to the nearest line of the same file \
          that exists at the head commit and names the deleted line.",
-        "Where an anchor on a line that exists at the head commit is refused, the finding takes the \
-         same fallback: it anchors to the nearest changed line of the same file and names its own \
-         line.",
+        "Where an anchor on a line that exists at the head commit is refused, the finding anchors \
+         to the nearest changed line of the same file and names its own line.",
         "Where a LEFT anchor is refused and the file has no line at the head commit, as a deleted \
          file has none, the finding goes into the summary of step 5 with the file and the deleted \
-         line, and so does a finding whose fallback anchor is refused too, with the file and its \
-         own line.",
+         line, and so does a finding whose fallback finds no changed line or whose fallback anchor \
+         is refused too, with the file and its own line.",
     ];
     let rule = refused.join(" ");
     assert!(workflow.prompt.contains(&rule), "{}", workflow.prompt);

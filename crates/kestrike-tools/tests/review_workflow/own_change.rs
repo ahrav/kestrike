@@ -59,7 +59,7 @@ const LONG: &str = "a-directory-with-a-long-name/a-directory-with-a-long-name/\
                     a-directory-with-a-long-name/a-file-with-a-long-name.txt";
 
 /// A name with a byte outside ASCII, which git writes in its quoted form.
-const QUOTED: &str = "caf\u{e9}.txt";
+const ACCENTED: &str = "caf\u{e9}.txt";
 
 /// The names of the diff's three files in the review directory.
 const DIFFS: [&str; 3] = ["pr.diffstat", "pr.files", "pr.diff"];
@@ -84,7 +84,7 @@ struct History {
     /// A head above `event_base` that adds the one file [`LONG`].
     long: String,
     /// A head above `event_base` that renames `base.txt` to `moved.txt` and adds the file
-    /// [`QUOTED`].
+    /// [`ACCENTED`].
     renamed: String,
 }
 
@@ -114,7 +114,7 @@ fn history(root: &Path) -> History {
     let long = repository.commit(&[(LONG, "long\n")]);
     repository.git(&["checkout", "-q", "-b", "renamed", &event_base]);
     repository.git(&["mv", "base.txt", "moved.txt"]);
-    let renamed = repository.commit(&[(QUOTED, "named\n")]);
+    let renamed = repository.commit(&[(ACCENTED, "named\n")]);
     repository.git(&["checkout", "-q", BASE_REF]);
     History {
         repository,
