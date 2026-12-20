@@ -3203,6 +3203,52 @@ fn a_new_receipt_whose_directory_link_moves_behind_the_last_store_check_is_refus
 }
 
 #[test]
+fn a_staged_receipt_is_linked_in_the_directory_its_entry_holds_where_its_path_names_another_at_the_publish()
+ {
+    use std::os::unix::fs::MetadataExt;
+    let state = state("receipt-publish-held");
+    let outside = state.with_extension("receipts");
+    let (first, second) = (outside.join("first"), outside.join("second"));
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    let link = outside.join("link");
+    std::os::unix::fs::symlink(&first, &link).unwrap();
+    let path = link.join("fresh");
+    let entry = Entry::of(&path).unwrap();
+    let staged = entry.stage().map_err(|error| error.kind());
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&second, &link).unwrap();
+    let published = staged.as_ref().ok().map(|file| {
+        let published = entry.publish(file).map_err(|error| error.kind());
+        let own = file.metadata().unwrap();
+        let linked = fs::symlink_metadata(first.join("fresh"))
+            .map(|named| (named.dev(), named.ino()) == (own.dev(), own.ino()))
+            .map_err(|error| error.kind());
+        (published, linked)
+    });
+    let held = [&first, &second].map(|directory| fs::read_dir(directory).unwrap().count());
+    drop(entry);
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    assert_eq!(
+        staged.map(drop),
+        Ok(()),
+        "premise: the scratch directory's file system makes a file with no name"
+    );
+    assert_eq!(
+        published,
+        Some((Ok(()), Ok(true))),
+        "(the publish, the name in the held directory links the staged file)"
+    );
+    assert_eq!(
+        held,
+        [1, 0],
+        "the entries of (the directory the entry holds, the directory the path names at the publish)"
+    );
+}
+
+#[test]
 fn a_new_receipt_in_a_directory_at_another_spelling_of_the_store_s_name_is_refused_under_its_own_name()
  {
     let state = state("receipt-spelling-new");
