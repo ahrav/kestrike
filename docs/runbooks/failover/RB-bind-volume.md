@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -884,6 +884,36 @@ What the read does not see:
   be read; or where the driver link cannot be read or reads otherwise than in step 1's line: release
   nothing, start no bind in that directory, and escalate to `{escalation_owner}` with the type read,
   available counts, step 1's line, the driver-link result if available and the bind's refusal.
+  A line `kestrike-bind: owner lock: kept the staging entry "<name>": <cause>` on standard error, one for
+  each entry, ahead of the tool's last line: the owner lock's sweep found an entry at a staging name of
+  one of the directory's records and left it there (Entry conditions). Behind `bound` and exit 0 the bind
+  stands, and the entry refuses the next write of the record whose staging name it holds: take it through
+  this branch before an owner or a client starts over the directory. Behind
+  `kestrike-bind: mappings failed: the staging name "mappings.tmp" holds an entry this write did not make`,
+  with the device's state behind it, the tool wrote no record and no driver attribute, and the state it
+  prints names the controller's driver as step 1's line read it; where it names another driver, escalate
+  to `{escalation_owner}` with the output. In both cases read the entry itself, with a read that follows
+  no link: `LC_ALL=C stat -c '%F %u %h %s' {bind_state_dir}/<name>`. Then move the entry, whatever its
+  type, to a name that ends in `.legacy` in the same directory:
+  `mv -n -- {bind_state_dir}/<name> {bind_state_dir}/<name>.legacy`, and read that
+  `stat {bind_state_dir}/<name>` now prints `No such file or directory`. A name that ends in `.legacy` is
+  no staging name, and the tool leaves it as it stands. Put the tool's lines, the read and, for a regular
+  file, `sha256sum {bind_state_dir}/<name>.legacy` in `{evidence_store}`; the entry's bytes stay in the
+  directory. Behind a refused bind, run step 2 and this step again. Where the cause reads
+  `bytes its record's proof refuses` or `<n> bytes, past its record's bound` and the read printed
+  `regular file 0 1` and a size, the entry is a file of root with one name, which a write cut by a power
+  loss under an earlier build leaves. Every other cause or read (a file of another user or of two names,
+  a symbolic link, a directory, a FIFO, a socket, a special file, another spelling of a staging name) is
+  an entry that no write of the tool leaves: send the evidence to `{escalation_owner}` as well, and go on.
+  `kestrike-soak` prints the same line behind `kestrike-soak: owner lock:` for an entry of
+  `{bind_state_dir}`, and behind `kestrike-soak: soak store:` and `kestrike-soak: soak watermark:` for an
+  entry of `{bind_state_dir}/soak-store`, the directory of its store; it ends at exit 2 behind the
+  watermark's line, and behind `kestrike-soak: soak store: Unknown` where the entry holds the staging name
+  of a record the run creates. `kestrike-client` prints the line behind
+  `kestrike-client: the state directory:` for `ready.tmp` and `end.tmp` of its `--state` directory and
+  ends at exit 1. The same read and the same move apply in the directory that line's prefix names, with
+  the binary ended, and the same command is then started again. Put nothing at the name `watermark`: a
+  `watermark` that is missing behind the move, or a second refusal, goes to `{escalation_owner}`.
   Any other refusal, or a failed driver
   step, which prints the device's state: escalate to `{escalation_owner}` with the output.
   Behind a bind that printed `bound`, an owner's attach that refuses with `ExtendedReportUnsupported`: the
