@@ -402,36 +402,44 @@ fn framed(sent: &[Sent]) -> Vec<Framed> {
         .collect()
 }
 
-/// The frames a full bucket admits from [`shaped_core`]`(fragments)`, then the frame the shaper refuses and the bytes left in the bucket: the round visits the peers in turn, each visit stages the request's START then its fragments, up to [`DATA_BURST`] frames, and the first frame whose wire bytes exceed the bucket ends the round.
+/// The frames a full bucket admits from [`shaped_core`]`(fragments)`, then the frame the shaper refuses and the bytes left in the bucket: each visit goes to the peer whose request has the fewest fragments left, the first from the cursor among equals, stages the request's START then its fragments, up to [`DATA_BURST`] frames, and leaves the cursor past that peer.
 fn shaped_order(fragments: u32) -> (Vec<Framed>, Framed, u64) {
     let (mut sent, mut next, mut bucket) = (Vec::new(), [None::<u32>; 2], Shaper::BURST);
+    let mut cursor = 0;
     loop {
-        for (peer, next) in next.iter_mut().enumerate() {
-            let mut burst = 0;
-            while burst < DATA_BURST {
-                let frame = match *next {
-                    None => (PeerId(peer as u16), Kind::Start, 0),
-                    Some(index) if index < fragments => (PeerId(peer as u16), Kind::Data, index),
-                    Some(_) => break,
-                };
-                let bytes = if frame.1 == Kind::Start {
-                    wire(0)
-                } else {
-                    wire(8192)
-                };
-                if bytes > bucket {
-                    return (sent, frame, bucket);
-                }
-                bucket -= bytes;
-                sent.push(frame);
-                *next = Some(next.map_or(0, |index| index + 1));
-                burst += 1;
+        let left = |peer: usize| fragments - next[peer].unwrap_or(0);
+        // `min_by_key` returns the first of equal minima, which is the first from the cursor.
+        let peer = [cursor, 1 - cursor]
+            .into_iter()
+            .filter(|&peer| next[peer].is_none() || left(peer) > 0)
+            .min_by_key(|&peer| left(peer))
+            .expect("the bucket ends the round before both requests end");
+        cursor = 1 - peer;
+        let next = &mut next[peer];
+        let mut burst = 0;
+        while burst < DATA_BURST {
+            let frame = match *next {
+                None => (PeerId(peer as u16), Kind::Start, 0),
+                Some(index) if index < fragments => (PeerId(peer as u16), Kind::Data, index),
+                Some(_) => break,
+            };
+            let bytes = if frame.1 == Kind::Start {
+                wire(0)
+            } else {
+                wire(8192)
+            };
+            if bytes > bucket {
+                return (sent, frame, bucket);
             }
+            bucket -= bytes;
+            sent.push(frame);
+            *next = Some(next.map_or(0, |index| index + 1));
+            burst += 1;
         }
     }
 }
 
-/// The shaper bounds the bytes all peers' request frames take together: a full bucket stages each request's START and the fragments that fit in burst order, the request it refuses keeps its turn, a frame that goes unsent returns its bytes, and the refill at the shaped rate admits the refused fragment first.
+/// The shaper bounds the bytes all peers' request frames take together: a full bucket stages the frames that fit in the round's order, the shortest request first, the request it refuses keeps its turn, a frame that goes unsent returns its bytes, and the refill at the shaped rate admits the refused fragment first.
 #[test]
 fn a_throttled_request_is_first_once_bytes_refill() {
     let mut core = shaped_core(16);
@@ -441,12 +449,12 @@ fn a_throttled_request_is_first_once_bytes_refill() {
     assert_eq!(
         framed(&first),
         expected,
-        "each request's START and the fragments that fit, in bursts"
+        "the first request's START and the fragments that fit, in bursts"
     );
     assert_eq!(
         expected.len(),
-        2 + 15,
-        "two STARTs and fifteen fragments fit"
+        1 + 15,
+        "one START and fifteen fragments fit"
     );
     let refill_us = (wire(8192) - left).div_ceil(Shaper::FLOOR / 1_000_000);
     assert!(
@@ -473,10 +481,11 @@ fn a_throttled_request_is_first_once_bytes_refill() {
 /// A data round whose bucket holds fewer bytes than the fragment the shaper refused visits no request; once the bucket refills to the fragment, or the refused request's state changes, the round visits again.
 #[test]
 fn a_round_below_the_refused_fragment_visits_no_request() {
-    let mut core = shaped_core(16);
+    // Seventeen fragments leave the refused fragment one more behind it in its request.
+    let mut core = shaped_core(17);
     let at = Shaper::CONTROL_US;
     let first = poll(&mut core, at);
-    let (expected, refused, left) = shaped_order(16);
+    let (expected, refused, left) = shaped_order(17);
     assert_eq!(framed(&first), expected);
     let refill_us = (wire(8192) - left).div_ceil(Shaper::FLOOR / 1_000_000);
     take_send_visits();
@@ -501,7 +510,7 @@ fn a_round_below_the_refused_fragment_visits_no_request() {
     assert!(poll(&mut core, half).is_empty(), "half a fragment refilled");
     assert_eq!(take_send_visits(), 0);
     // Cancelling the refused request makes the round visit requests again with only half a fragment refilled.
-    let request = get(1, 0, 16);
+    let request = get(1, 0, 17);
     let cancel = Header {
         kind: Kind::Cancel,
         status: Status::Cancelled as u16,
@@ -510,30 +519,33 @@ fn a_round_below_the_refused_fragment_visits_no_request() {
     core.cancel(
         Admitted {
             peer: refused,
-            ..session(16)
+            ..session(17)
         },
         &cancel,
         half,
     );
-    assert!(poll(&mut core, half).is_empty(), "half a fragment refilled");
-    assert!(
-        take_send_visits() >= 1,
-        "the ended request was visited and passed over"
+    // The other request has sent nothing yet: its START fits half a fragment and its first fragment does not.
+    assert_eq!(
+        framed(&poll(&mut core, half)),
+        [(PeerId(1 - refused.0), Kind::Start, 0)],
+        "the round passes the ended request over and visits the other"
     );
+    assert!(take_send_visits() >= 1);
     core.check_indexes();
 }
 
-/// Burst accounting spans polls: with one fragment's bytes refilled per poll, the throttled request finishes its remaining burst before the other peer receives a full burst.
+/// The choice spans polls: with one fragment's bytes refilled per poll, the throttled request sends every fragment it has left before the other peer's request, which has more left, sends its START.
 #[test]
-fn a_burst_the_shaper_splits_across_polls_still_yields() {
+fn a_request_the_shaper_throttles_ends_before_a_longer_one_starts() {
     let mut core = shaped_core(32);
     let at = Shaper::CONTROL_US;
     let (expected, refused, left) = shaped_order(32);
     assert_eq!(framed(&poll(&mut core, at)), expected);
+    let burst = DATA_BURST as u32;
     assert_eq!(
         refused,
-        (PeerId(0), Kind::Data, DATA_BURST as u32),
-        "the full bucket ends peer 0's second burst after one fragment"
+        (PeerId(0), Kind::Data, 2 * burst - 1),
+        "the full bucket ends peer 0's third visit at its first fragment"
     );
     let per_us = Shaper::FLOOR / 1_000_000;
     let mut now = at + (wire(8192) - left).div_ceil(per_us);
@@ -542,16 +554,14 @@ fn a_burst_the_shaper_splits_across_polls_still_yields() {
         sent.extend(framed(&poll(&mut core, now)));
         now += wire(8192).div_ceil(per_us);
     }
-    let burst = DATA_BURST as u32;
-    let mut order: Vec<Framed> = (burst..2 * burst - 1)
+    let mut order: Vec<Framed> = (2 * burst - 1..32)
         .map(|index| (PeerId(0), Kind::Data, index))
         .collect();
-    order.extend((burst - 1..2 * burst - 1).map(|index| (PeerId(1), Kind::Data, index)));
-    order.push((PeerId(0), Kind::Data, 2 * burst - 1));
+    order.push((PeerId(1), Kind::Start, 0));
     assert_eq!(
         sent[..order.len()],
         order[..],
-        "each burst ends after DATA_BURST frames however many polls it spans"
+        "the request with fewer fragments left keeps the send however many polls it spans"
     );
     core.check_indexes();
 }
@@ -604,12 +614,12 @@ fn replies_claiming_every_refill_leave_a_waiting_fragment_its_bytes() {
     let mut core = shaped_core(16);
     let at = Shaper::CONTROL_US;
     let first = poll(&mut core, at);
-    let fits = ((Shaper::BURST - 2 * wire(0)) / wire(8192)) as usize;
-    assert_eq!(first.len(), 2 + fits, "the burst leaves a fragment waiting");
+    let fits = ((Shaper::BURST - wire(0)) / wire(8192)) as usize;
+    assert_eq!(first.len(), 1 + fits, "the burst leaves a fragment waiting");
     let per_us = Shaper::FLOOR / 1_000_000;
     // Each microsecond refills fewer bytes than the three replies queued per peer, so unreserved replies would claim every refill.
     assert!(3 * 2 * wire(0) > per_us);
-    let (mut data, mut errors) = (0, 0);
+    let (mut data, mut errors, mut starts) = (0, 0, 0);
     let polls = 200;
     for step in 1..=polls {
         refuse(&mut core, 3, at + step);
@@ -617,10 +627,15 @@ fn replies_claiming_every_refill_leave_a_waiting_fragment_its_bytes() {
             match frame.header.kind {
                 Kind::Data => data += 1,
                 Kind::Error => errors += 1,
+                Kind::Start => starts += 1,
                 kind => panic!("unexpected {kind:?}"),
             }
         }
     }
+    assert_eq!(
+        starts, 1,
+        "the second request's START follows the first request's last fragment"
+    );
     // A fragment needs about seventeen refills once replies leave it its bytes.
     let waits = wire(8192).div_ceil(per_us);
     assert!(
@@ -2663,9 +2678,9 @@ fn one_peers_paced_replies_leave_other_peers_replies_free() {
     assert_eq!(sent[0].header.status, Status::InvalidRequest as u16);
 }
 
-/// Live requests in table slots 3, 64 and 66 of a 70-slot table, two of them past a 64-slot word boundary, each send their frames in one burst per round in slot order; a poll whose budget ends inside a burst resumes at the next live slot, a round wraps from slot 66 past slot 3 to the request whose burst was cut, and once every request waits for an ACK a poll sends nothing.
+/// Live requests in table slots 3, 64 and 66 of a 70-slot table, two of them past a 64-slot word boundary, with as many fragments each: while they have as much left a round visits them in slot order, and a poll whose budget ends inside slot 64's burst leaves the cursor past it, so the next round finds slot 66 ahead of the cursor and slot 64 behind it, and visits slot 64 first, which has fewer fragments left.
 #[test]
-fn the_data_round_serves_sparse_live_slots_in_cyclic_order() {
+fn the_data_round_serves_sparse_live_slots_shortest_first_and_equals_in_slot_order() {
     let mut core = Core::<Chunk>::new(
         ServeConfig {
             slots: 70,
@@ -2743,12 +2758,12 @@ fn the_data_round_serves_sparse_live_slots_in_cyclic_order() {
     assert_eq!(
         round(6),
         [
+            (64, Kind::Data, 1),
+            (64, Kind::Data, 2),
             (66, Kind::Start, 0),
             (66, Kind::Data, 0),
             (66, Kind::Data, 1),
             (66, Kind::Data, 2),
-            (64, Kind::Data, 1),
-            (64, Kind::Data, 2),
         ]
     );
     assert!(round(8).is_empty(), "every request waits for its ACK");
@@ -3305,9 +3320,9 @@ fn a_partly_taken_data_round_resumes_at_the_first_frame_it_left() {
     );
 }
 
-/// Burst progress persists across polls and counts only the frames the transport takes. With one frame taken per poll, the round moves to the next request after [`DATA_BURST`] taken frames, START included.
+/// With one frame taken per poll, the request whose START was taken first keeps the send to its last fragment: each round's first visit is the request the unsent frames went back to, and from its first taken fragment on it has fewer fragments left than the other, whose START follows that last fragment.
 #[test]
-fn a_burst_the_transport_takes_one_frame_at_a_time_still_yields() {
+fn a_request_the_transport_takes_one_frame_at_a_time_keeps_the_send_to_its_last_fragment() {
     let mut core = Core::<Chunk>::new(
         CONFIG,
         RequestTable::new(4, 1, 4),
@@ -3341,17 +3356,15 @@ fn a_burst_the_transport_takes_one_frame_at_a_time_still_yields() {
             out.header.index,
         )
     };
-    let taken: Vec<_> = (0..2 * DATA_BURST + 1)
+    let taken: Vec<_> = (0..16 + 2)
         .map(|_| offer(&mut core, 8, 1, frame)[0])
         .collect();
     let mut expected = vec![(1, Kind::Start, 0)];
-    expected.extend((0..DATA_BURST as u32 - 1).map(|index| (1, Kind::Data, index)));
+    expected.extend((0..16).map(|index| (1, Kind::Data, index)));
     expected.push((2, Kind::Start, 0));
-    expected.extend((0..DATA_BURST as u32 - 1).map(|index| (2, Kind::Data, index)));
-    expected.push((1, Kind::Data, DATA_BURST as u32 - 1));
     assert_eq!(
         taken, expected,
-        "each request's burst ends after DATA_BURST taken frames"
+        "the first request's sixteen fragments go before the second request's START"
     );
     core.check_indexes();
 }
@@ -4475,7 +4488,7 @@ fn a_data_round_visits_a_paced_peers_requests_once_per_poll() {
 }
 
 #[test]
-fn requests_of_one_paced_peer_take_turns_at_one_token_per_poll() {
+fn requests_of_one_paced_peer_send_one_frame_per_token_the_shorter_first() {
     let config = ServeConfig {
         retry_us: 1_000_000,
         rate_per_sec: 1_000,
@@ -4506,8 +4519,8 @@ fn requests_of_one_paced_peer_take_turns_at_one_token_per_poll() {
         .collect();
     assert_eq!(
         senders,
-        [0, 1, 0, 1, 0, 1, 0, 1],
-        "one frame per token, the two requests alternating"
+        [0, 1, 0, 0, 0, 0, 0, 0],
+        "one frame per token: each request's START in turn while both have as much left, then the request with fewer fragments left"
     );
     core.check_indexes();
 }

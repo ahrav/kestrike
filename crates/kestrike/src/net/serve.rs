@@ -9,8 +9,8 @@
 //! - A request's manifest comes from its read's verified information; DATA fragment `i` carries payload bytes `[i * 8192, min((i + 1) * 8192, total))` from at most two retained chunks, and COMPLETE is sent only after the read completed and the cumulative receipt base reached the fragment count.
 //! - A DATA fragment's body crc is the crc32c of exactly the payload bytes it carries, derived at staging from the verified checksums of the record windows its chunks span and the bytes of the partial windows at its ends ([`Chunk::crc`]); the chunk's checksums stay in the core's table for the chunk's row while the chunk is retained.
 //! - A chunk stays retained until the receipt base passes its last fragment, or its request ends, and every device reference to its buffer returned; [`ServeCore::reap`] drops such chunks, visiting only requests whose holding bit is set, with no further ACK. A request holds at most [`BUFFERS_PER_READ`] distinct backing buffers, plus one for each read command beyond the first the core lets a request hold outstanding or granted, across retained chunks, chunks a device still reads, and its outstanding or granted read commands; the next command is granted only within that bound, wherever the client's cumulative grant stands, so a read keeps its buffers full while its client drains them, and each released chunk frees the buffer of one more command.
-//! - A fragment's first send needs the client's cumulative grant to exceed its index; a retransmission needs no grant. Every datagram takes one pacing token from its peer and its wire bytes from the core's egress [`Shaper`] at staging, whose rate the caller's [`control`](ServeCore::control) steps settle just below the share of the host's bandwidth allowance whose bursts the allowance queues; a frame stages only when both admit it. The request the shaper refused keeps its turn, and the next data round visits it once the bucket holds its frame's bytes. A data round that stages nothing because the shaper refused it after its poll's replies runs before the replies of every following poll until a data round stages a frame or ends with no request waiting, and over those polls replies spend only the bytes above the refused frame's need, so the frame's credit accumulates however small the refill between polls and however many replies arrive; then the next poll's replies spend first again.
-//! - Each poll stages one batch, and the caller reports its sent prefix. A data round visits the ready requests in table-slot order from its cursor and sends up to [`DATA_BURST`] frames of each visited request before it moves on. Visits throttled by the shaper or partly covered by the sent prefix keep their sent-frame count across polls, so the per-visit limit holds across polls. A visit the pacer stops before it stages a frame leaves the cursor where the visit found it. Unsent frames regain their pre-staging state, pacing tokens and shaper bytes. Reply and data rounds resume at their earliest unsent frames, and a round the shaper throttles resumes at the throttled source. A COMPLETE in the sent prefix ends its request.
+//! - A fragment's first send needs the client's cumulative grant to exceed its index; a retransmission needs no grant. Every datagram takes one pacing token from its peer and its wire bytes from the core's egress [`Shaper`] at staging, whose rate the caller's [`control`](ServeCore::control) steps settle just below the share of the host's bandwidth allowance whose bursts the allowance queues; a frame stages only when both admit it. The request the shaper refused keeps the cursor, and the next data round runs once the bucket holds its frame's bytes and visits it first unless a request with fewer fragments left is ready by then. A data round that stages nothing because the shaper refused it after its poll's replies runs before the replies of every following poll until a data round stages a frame or ends with no request waiting, and over those polls replies spend only the bytes above the refused frame's need, so the frame's credit accumulates however small the refill between polls and however many replies arrive; then the next poll's replies spend first again.
+//! - Each poll stages one batch, and the caller reports its sent prefix. A data round visits the ready request with the fewest fragments left to send for the first time, among equals the first in table-slot order from its cursor, and sends up to [`DATA_BURST`] frames of it before it chooses again: shortest remaining processing time first, so a request that can end soon does not wait behind the bursts of longer ones, and a longer request waits while shorter ones are ready. A visit throttled by the shaper or partly covered by the sent prefix keeps its sent-frame count across polls while the next round's first visit is the same request, so the per-visit limit holds across those polls. A visit the pacer stops before it stages a frame leaves the cursor where the visit found it. Unsent frames regain their pre-staging state, pacing tokens and shaper bytes. A reply round resumes at its earliest unsent frame, and at the throttled peer when the shaper throttled it; a data round orders equal requests from the request of its earliest unsent frame, and from the throttled request when the shaper throttled it. A COMPLETE in the sent prefix ends its request.
 //! - An ACK that names another manifest, lowers the base or the grant, acknowledges an unsent fragment, or grants more than the window above its base changes nothing.
 //! - An ACK's receipt mask names the fragments the client holds above its base; the fragments below the highest held one that the mask leaves out are holes, and the core queues them for resending ahead of new fragments, at most once per guard interval per request, so one lost fragment costs about a round trip instead of a retry interval; the guard is [`HOLE_GUARD_US`] before a request's first round and before the first round after its receipt base advances, and doubles with each further round while the base stands, up to [`HOLE_GUARD_DOUBLINGS`] times, so a request whose holes lie on a flow that delivers nothing resends into that flow at lengthening intervals; a hole round never names an unsent fragment, and a mask that does is stale. Retries restart from the receipt base after a wait without progress that starts at `retry_us` and doubles with each retry since the request's last progress, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, at most `attempts` times, and clear the queued holes; the deadline and attempt exhaustion end the request with one ERROR. A duplicate GET with the same fingerprint and session tightens the deadline and requeues the unacknowledged work of the live request and its one read, or replays the cached terminal; a duplicate from the same session with another fingerprint is refused `ConflictingRequest`, and one from another session is refused `SessionMismatch` while the request is live and dropped with no reply once it ended.
 //! - A logical end stops every send except a queued ERROR at once and drops every retained chunk no device reads. The request keeps its table slot and peer share, draining, until three conditions hold together: its ERROR, if any, was sent or cleared by a matching CANCEL or the session's retirement; every device reference to its chunks returned; and the caller's drain predicate proves its read drained.
@@ -45,7 +45,7 @@ pub const HOLE_GUARD_US: u64 = 500;
 /// Doublings of [`HOLE_GUARD_US`] while a request's receipt base stands, which bring the guard to 128 ms. A client names its standing holes every millisecond, and a request whose DATA leaves on several flows goes on receiving fragments from the others while one flow delivers nothing; the doubling spaces the resends into that flow up to 128 ms apart, so they add little to the load of a flow that is already failing.
 pub const HOLE_GUARD_DOUBLINGS: u8 = 8;
 
-/// The maximum number of frames a data-round visit sends for its request before the round advances to the next ready request.
+/// The maximum number of frames a data-round visit sends for its request before the round chooses the request of its next visit.
 pub const DATA_BURST: usize = 8;
 
 const _: () = assert!(DATA_BURST <= u8::MAX as usize);
@@ -532,7 +532,7 @@ pub struct ServeCore {
     pacers: Box<[Pacer]>,
     /// The core's request-frame egress, shaped to the learned allowance share.
     shaper: Shaper,
-    /// The byte cost of the cursor request's frame the shaper refused last. A bucket below it ends the data round at once, and the refused request keeps its turn. Zero admits a visit. `mark`, `unmark` and ending a request clear it, because the request's next frame may change.
+    /// The byte cost of the cursor request's frame the shaper refused last. A bucket below it ends the data round at once, and the refused request keeps the cursor. Zero admits a visit. `mark`, `unmark` and ending a request clear it, because the request's next frame may change.
     egress_need: u64,
     /// Whether the next poll stages replies before requests; see [`poll`](Self::poll). While requests stage first, replies leave `egress_need` bytes in the bucket for the waiting request.
     replies_first: bool,
@@ -548,7 +548,7 @@ pub struct ServeCore {
     reply_busy: Box<[u64]>,
     /// The first peer the next reply round visits.
     reply_cursor: u16,
-    /// The first request slot the next data round visits.
+    /// The request slot from which the next data round orders the ready requests with equal fragments left.
     cursor: u32,
     /// The slot whose visit the next data round continues, and the frames that visit already sent.
     open_burst: Option<(u32, u8)>,
@@ -766,6 +766,40 @@ impl ServeCore {
     #[inline]
     fn next_ready(&self, from: u32) -> Option<u32> {
         next_set_wrapping(&self.ready, from)
+    }
+
+    /// The ready slot a data round visits next: the one whose request has the fewest fragments left to send for the first time, and among equals the first at or after `from`, wrapping once to the slots before it. A slot whose request has no manifest counts zero, since it holds a control frame at most.
+    ///
+    /// This is shortest remaining processing time first (Schrage, *A Proof of the Optimality of the Shortest Remaining Processing Time Discipline*, Operations Research 16, 1968), the discipline that minimizes the mean time in a preemptive single-server queue, with the send capacity as the server, a request's unsent fragments as its remaining work and a visit as the unit of preemption. With one ready slot the choice reads no request; otherwise it reads the words of the ready set, the cursor's twice, and one request record per ready slot, and it stops at the first zero.
+    fn shortest_ready<C: Chunk, F>(&self, requests: &mut Requests<C, F>, from: u32) -> Option<u32> {
+        if self.ready_count <= 1 {
+            return self.next_ready(from);
+        }
+        let first = from as usize / 64;
+        let at_or_after = u64::MAX << (from % 64);
+        // The cursor's word from the cursor on and the words after it, then the words before it and the cursor's word below the cursor.
+        let after = (first..self.ready.len()).map(|word| (word, at_or_after));
+        let before = (0..=first).map(|word| (word, !at_or_after));
+        let mut best: Option<(u32, u32)> = None;
+        for (word, mask) in after.chain(before) {
+            let mask = if word == first { mask } else { u64::MAX };
+            let mut bits = self.ready[word] & mask;
+            while bits != 0 {
+                let slot = (word * 64) as u32 + bits.trailing_zeros();
+                bits &= bits - 1;
+                let left = requests
+                    .live_serve(slot)
+                    .and_then(|(_, serve)| Some(serve.manifest?.count().saturating_sub(serve.next)))
+                    .unwrap_or(0);
+                if left == 0 {
+                    return Some(slot);
+                }
+                if best.is_none_or(|(least, _)| left < least) {
+                    best = Some((left, slot));
+                }
+            }
+        }
+        best.map(|(_, slot)| slot)
     }
 
     /// Queues `reply` on its peer's ring and returns whether the ring took it; a full ring, or a peer outside the core, drops it and counts the drop.
@@ -1893,7 +1927,7 @@ impl ServeCore {
         self.visit_ready(requests, now_us, budget)
     }
 
-    /// Each visit stages up to [`DATA_BURST`] frames for a ready request, starting at the cursor. The round ends when `budget` frames are staged, when every ready request has staged its last frame or waits on its peer's pacer for this round, or when the shaper throttles a frame. Throttling saves the visit's staged-frame count in `open_burst` and positions the next poll at the throttled slot. The round's first visit continues `open_burst` if the visit reaches that burst's slot.
+    /// Each visit stages up to [`DATA_BURST`] frames for the ready request [`shortest_ready`](Self::shortest_ready) names from the cursor. The round ends when `budget` frames are staged, when every ready request has staged its last frame or waits on its peer's pacer for this round, or when the shaper throttles a frame. Throttling saves the visit's staged-frame count in `open_burst` and leaves the cursor at the throttled slot. The round's first visit continues `open_burst` if it visits that burst's slot.
     /// Returns whether the shaper ended the round before it staged a frame.
     fn visit_ready<C: Chunk, F>(
         &mut self,
@@ -1908,7 +1942,7 @@ impl ServeCore {
         let slots = requests.table().slots();
         let mut open = self.open_burst.take();
         'round: while self.staged.len() < budget && self.ready_count > 0 {
-            let Some(slot) = self.next_ready(self.cursor) else {
+            let Some(slot) = self.shortest_ready(requests, self.cursor) else {
                 break;
             };
             let resumed = match open.take() {
