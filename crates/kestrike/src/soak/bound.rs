@@ -512,7 +512,7 @@ pub(super) fn storage_indexed<P: Platform>(
 /// default thread attributes carry no signal mask. A run whose mask call fails returns an error before it reads
 /// its inputs or takes its owner lock.
 ///
-/// Before `storage.register()`, `shape_admitted` checks the attach against `SHAPE` ([`AttachShape::EBS`]). On refusal, the run returns an error prefixed with `attach shape: `.
+/// Before `storage.register()`, `shape_admitted` checks the attach with `AttachShape::admit_granted`. On refusal, the run returns an error prefixed with `attach shape: `.
 /// After `receipted` succeeds, `storage` calls `admit`, which requires `config.capacity > config.pressure + SHAPE.read_ops + 1`.
 /// `arena_with` maps 2 MiB hugepages on NUMA node 0. Its pools take 6,316,032 bytes with a reservation pool of two 4 KiB buffers, which rounds up to four hugepages.
 pub fn soak_bound<W: Write>(
@@ -586,7 +586,7 @@ pub fn soak_bound<W: Write>(
         policy,
         built: (&config, &bound, core),
     };
-    let (outcome, watchdog, arena) = attached(
+    let (outcome, watchdog, arena) = attach_and_drive(
         &env,
         (storage, arena),
         &mut steps,
@@ -691,7 +691,7 @@ impl<'l> Attaching<'l, LinuxPlatform, crate::storage::device::Spdk> for Shipped<
     clippy::too_many_arguments,
     reason = "the run takes the operator's serving bounds with its device, storage and configurations"
 )]
-pub(super) fn attached<'l, P: Platform, N: Native, W: Write>(
+pub(super) fn attach_and_drive<'l, P: Platform, N: Native, W: Write>(
     env: &Environment,
     (mut storage, arena): (Storage<P>, BufferArena<P>),
     steps: &mut impl Attaching<'l, P, N>,
@@ -1094,7 +1094,7 @@ fn ready<N: Native>(
     })
 }
 
-/// If `SHAPE.admit` refuses the shape, `run` returns the formatted refusal before calling `storage.register()` or [`attach`].
+/// If `AttachShape::admit_granted` refuses, `run` returns the formatted refusal before calling `storage.register()` or [`attach`].
 pub(super) fn shape_admitted<P: Platform, D: Disk>(
     storage: &Storage<P>,
     arena: &BufferArena<P>,
@@ -1106,7 +1106,7 @@ pub(super) fn shape_admitted<P: Platform, D: Disk>(
         .map_err(|refusal| format!("attach shape: {refusal:?} of {shape:?}"))
 }
 
-/// `Volume::attach` receives the same `SHAPE.table_depth` that [`shape_admitted`] checks.
+/// `depth` must match the `shape.table_depth` checked by [`shape_admitted`].
 pub(super) fn attach<'s, 'a, P: Platform, D: Disk>(
     storage: &'s Storage<P>,
     arena: &'a BufferArena<P>,
@@ -1130,7 +1130,7 @@ pub(super) fn attach<'s, 'a, P: Platform, D: Disk>(
 /// On a reader-registration or volume-attach failure the driver comes back,
 /// so the caller can stop the controller.
 ///
-/// If `SHAPE.admit` refuses the shape, `run` returns `disk` so the caller can
+/// If [`shape_admitted`] refuses, `run` returns `disk` so the caller can
 /// stop the controller.
 fn run<'l, N: Native, P: Platform, W: Write>(
     storage: &Storage<P>,
