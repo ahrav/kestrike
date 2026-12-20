@@ -3,11 +3,41 @@
 //! The soak attaches one volume with no off-volume store, so it keeps the shard record in its own state
 //! directory: one file per record under `soak-store`, a private directory of the state directory's owner, each
 //! file holding the record's version and encoding in one of its two slots. A create writes the file through the
-//! crate's atomic writer. An exact-version write syncs the file's data, loads the record, checks its version and
-//! overwrites the other slot in place with one write and one data sync, so it is a conditional write on one record
-//! while one process writes the files; [`session`] takes the state directory's held owner lock, which gives the soak
-//! that exclusion for its whole run. Each run bumps `E` through the store client and takes its session from that
+//! crate's atomic writer. An exact-version write syncs the file's data, loads the record, checks its version,
+//! writes the record's current slot back and syncs it when that slot is outside `settled`, and then overwrites the
+//! other slot in place and syncs the file's data. It is a conditional write on one record while one store value
+//! writes the files (DIRECTORY-LOCK); [`session`] takes the state directory's held owner lock, which gives the soak
+//! that exclusion among runs for its whole run. Each run bumps `E` through the store client and takes its session from that
 //! acknowledged bump, so no two runs that share the store share a session (`NoEpochReuse`).
+//!
+//! SETTLED-READ: a read returns a record after the device holds its slot. The store client raises its durable
+//! watermark to each version it reads. A slot whose data sync failed can remain in the page cache as clean pages,
+//! which a later sync skips. [`LocalStore::read_settled`] therefore writes the slot it returns over itself and syncs
+//! the file's data on the first read of a record through a store. It repeats the write-back on the first read of
+//! the record after a read of the same key returns `Ok(None)` or an error, or a write to that key returns
+//! `NotCommitted` or `Unknown`. A committed write's data sync establishes the slot's durability, so the next read
+//! can use the slot without a write-back. The write-back carries the bytes the read returned and relies, as the
+//! watermark log does, on the device writing a sector atomically: a crash during the write-back leaves each sector
+//! of the slot with the bytes the device held or the bytes the read returned. On a device that can leave a sector of
+//! an interrupted write with other bytes, a crash during the write-back can leave the record's current slot failing
+//! its digest. The file then loads the other slot, whose version lies below a watermark that marks the current
+//! slot's version, and every later open refuses the record as a regression. The watermark's reload rewrites the
+//! watermark file in place at every open and relies on atomic sector writes in the same way.
+//!
+//! DIRECTORY-LOCK: one store value writes a directory's records at a time, and the directory lock holds that.
+//! [`LocalStore::over`] opens the held directory through its descriptor and takes an exclusive `flock` on that open
+//! without waiting. The store value keeps the lock until it drops. While it lives, [`LocalStore::over`] fails for
+//! the same directory, in this process and in another, with a `WouldBlock` error whose text names the directory.
+//! Each store value keeps in `settled` the offset and version of the slot it put on the device. When the
+//! current slot differs from `settled` in offset or version, the store writes it back and syncs it before returning
+//! it from a read or overwriting the other slot in an exact-version write.
+//!
+//! A create can return `Unknown` after renaming the record into the directory. Where the create ended ahead of its
+//! directory sync, the store keeps the key in `unnamed` and syncs the store directory before a read settles the key
+//! or an exact-version write overwrites the other slot of its record. Where a directory sync for the key returned
+//! an error, in the create or in that later sync, the store keeps the key in `unsynced`: a file system can report a
+//! failed directory writeback once and answer the next sync with success while the entry is still off the device.
+//! The store value returns `Unavailable` for each read of an `unsynced` key and `Refusal::Unsent` for each write.
 //!
 //! The store stays with the volume for the volume's whole life. The first run over a state directory with no
 //! shard record and no watermark creates shard 1 at `g = 1`, `E = 0`, and so does a run that finds an absent shard
@@ -29,7 +59,8 @@
 //! directory moved under another state directory is reached under that directory's lock as well. A volume whose
 //! roots hold a session at or above the next run's refuses that run's bootstrap `StaleSession`.
 
-use std::fs::{DirBuilder, File, Metadata, OpenOptions};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{DirBuilder, File, Metadata, OpenOptions, TryLockError};
 use std::io;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::AsRawFd;
@@ -39,7 +70,7 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-use crate::bind::{Mappings, NvmeBinding, OwnerLock, Place};
+use crate::bind::{Mappings, NvmeBinding, OwnerLock, Place, Unconfirmed, Unsynced};
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
 use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
@@ -90,6 +121,12 @@ impl HeldDir {
         crate::bind::open_directory(path).map(|held| Self(Arc::new(held)))
     }
 
+    /// The path of this directory through the calling thread's descriptor table. The path names the directory
+    /// while the descriptor in the path remains open on that directory.
+    fn itself(&self) -> PathBuf {
+        PathBuf::from(format!("/proc/thread-self/fd/{}", self.0.as_raw_fd()))
+    }
+
     /// The path of the entry `name` of this directory through the calling thread's descriptor table. It names
     /// this directory while a clone of this value lives.
     ///
@@ -100,7 +137,7 @@ impl HeldDir {
     fn at(&self, name: &str) -> PathBuf {
         let plain = !matches!(name, "" | "." | "..") && !name.contains(['/', '\0']);
         assert!(plain, "{name:?} is not one path component");
-        PathBuf::from(format!("/proc/thread-self/fd/{}", self.0.as_raw_fd())).join(name)
+        self.itself().join(name)
     }
 }
 
@@ -173,9 +210,34 @@ impl std::ops::Deref for Locked<'_> {
 pub(super) struct LocalStore {
     dir: HeldDir,
     owner: u32,
+    /// SETTLED-READ: each key whose current slot this store put on the device, by a completed write-back or by its
+    /// own committed write, while every later read of the key returned a record and every later write committed.
+    settled: BTreeMap<Key, (u64, Version)>,
+    /// `unnamed` tracks keys whose create returned `Outcome::Unknown` and whose directory entry still needs a sync.
+    unnamed: BTreeSet<Key>,
+    /// A directory sync failure in [`LocalStore::named`] or [`LocalStore::created`] moves the key to `unsynced`.
+    /// [`LocalStore::read_settled`] then returns an error for the key and `write` returns `Refusal::Unsent`.
+    unsynced: BTreeSet<Key>,
+    /// DIRECTORY-LOCK: `_locked` holds the store directory lock for the lifetime of `LocalStore`.
+    _locked: DirectoryLock,
 }
 
 impl LocalStore {
+    /// # Errors
+    ///
+    /// [`DirectoryLock::of`]'s.
+    fn over(dir: HeldDir, owner: u32) -> io::Result<Self> {
+        let locked = DirectoryLock::of(&dir)?;
+        Ok(Self {
+            dir,
+            owner,
+            settled: BTreeMap::new(),
+            unnamed: BTreeSet::new(),
+            unsynced: BTreeSet::new(),
+            _locked: locked,
+        })
+    }
+
     fn path(&self, key: &Key) -> PathBuf {
         let name = match key {
             Key::Shard(shard) => format!("shard-{}", shard.get()),
@@ -203,13 +265,23 @@ impl LocalStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
+        self.admits(path, &file)?;
+        Ok(Some(file))
+    }
+
+    /// # Errors
+    ///
+    /// `admits` propagates metadata errors and returns `InvalidData` when a file violates the record requirements:
+    /// regular file, UID `owner`, permission bits 0600, one hard link, and length at most
+    /// `SECOND + (SLOT_HEAD + ITEM_LIMIT)` bytes. For more than one hard link the error carries [`LinkedRecord`].
+    fn admits(&self, path: &Path, file: &File) -> io::Result<()> {
         let meta = file.metadata()?;
         let private = meta.mode() & 0o777 == 0o600 && meta.uid() == self.owner;
         if !meta.is_file() || !private || meta.len() > SECOND + (SLOT_HEAD + ITEM_LIMIT) as u64 {
             return Err(io::ErrorKind::InvalidData.into());
         }
         match meta.nlink() {
-            1 => Ok(Some(file)),
+            1 => Ok(()),
             0 => Err(io::ErrorKind::InvalidData.into()),
             _ => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -224,6 +296,94 @@ impl LocalStore {
         self.open(path, false)?
             .map(|file| current(&file).map(|(_, item)| item))
             .transpose()
+    }
+
+    /// SETTLED-READ: `read_settled` returns the record for `key` once the device holds its slot. For a key outside
+    /// `settled`, the write-back and data sync establish durability even when the slot reads from clean cache pages.
+    ///
+    /// # Errors
+    ///
+    /// `read_settled` propagates errors from [`LocalStore::open`], [`current`], the write-back's write and sync, and
+    /// [`LocalStore::named`]. It returns `InvalidData` if the record's name stops identifying the opened file
+    /// before the write-back, and an error for a key in `unsynced`. On any error, `settled` excludes the key.
+    fn read_settled(&mut self, key: &Key) -> io::Result<Option<Item>> {
+        let kept = self.settled.remove(key);
+        if self.unsynced.contains(key) {
+            return Err(io::Error::other("a directory sync of the record failed"));
+        }
+        let path = self.path(key);
+        let Some(file) = self.open(&path, true)? else {
+            return Ok(None);
+        };
+        let (at, item) = current(&file)?;
+        if kept != Some((at, item.version)) {
+            if !standing(&path, &file)? {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            #[cfg(not(test))]
+            let back = true;
+            #[cfg(test)]
+            let back = !tests::failed_sync::planted();
+            if back {
+                write_slot(&file, &slot(at, &item), at)?;
+            }
+            sync_slots(&file)?;
+            self.named(key, &path)?;
+        }
+        self.settled.insert(*key, (at, item.version));
+        #[cfg(test)]
+        let item = tests::failed_sync::returned(item);
+        Ok(Some(item))
+    }
+
+    /// For a key in `unnamed`, `named` syncs the store directory before a read settles the key or an exact-version
+    /// write overwrites the other slot of its record.
+    ///
+    /// # Errors
+    ///
+    /// If opening or syncing the directory fails, `named` returns the error and moves the key and every key of
+    /// `unnamed` to `unsynced`: one sync covers every entry of the directory.
+    fn named(&mut self, key: &Key, path: &Path) -> io::Result<()> {
+        if self.unnamed.remove(key)
+            && let Err(error) = Mappings::sync_directory_of(path)
+        {
+            self.unsynced.insert(*key);
+            self.unsynced.append(&mut self.unnamed);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// `created` writes `value` as the record of `key` at [`Version::FIRST`] through the crate's atomic writer. It
+    /// returns the slot's offset and version once [`LocalStore::admits`] passes the file the writer installed.
+    ///
+    /// # Errors
+    ///
+    /// `created` returns the writer's error and the error of [`LocalStore::admits`]. A writer error that carries
+    /// [`Unsynced`] or [`Unconfirmed::Installed`] puts the key and every key of `unnamed` in `unsynced`: the
+    /// create's directory sync covers every entry, and the error leaves their durability uncertain. Every other
+    /// writer error puts the key in `unnamed`.
+    fn created(&mut self, key: &Key, path: &Path, value: &[u8]) -> io::Result<(u64, Version)> {
+        let item = Item {
+            version: Version::FIRST,
+            value: value.to_vec(),
+        };
+        let file = match Mappings::write_private(path, &slot(0, &item)) {
+            Ok(file) => file,
+            Err(error) => {
+                let installed = Unconfirmed::of(&error) == Some(Unconfirmed::Installed);
+                if Unsynced::of(&error) || installed {
+                    self.unsynced.insert(*key);
+                    self.unsynced.append(&mut self.unnamed);
+                } else {
+                    self.unnamed.insert(*key);
+                }
+                return Err(error);
+            }
+        };
+        self.unnamed.remove(key);
+        self.admits(path, &file)?;
+        Ok((0, item.version))
     }
 }
 
@@ -246,22 +406,95 @@ impl std::fmt::Display for LinkedRecord {
 
 impl std::error::Error for LinkedRecord {}
 
+/// DIRECTORY-LOCK: `flock` associates the exclusive lock with the store directory's open file description.
+struct DirectoryLock(File);
+
+impl DirectoryLock {
+    /// # Errors
+    ///
+    /// `of` propagates errors from opening [`HeldDir::itself`], reading either file's metadata and `try_lock`. It
+    /// returns `InvalidData` when the two opens differ in device or inode, and `WouldBlock` carrying [`Taken`]
+    /// when another open of the directory holds the lock.
+    fn of(dir: &HeldDir) -> io::Result<Self> {
+        let held = dir.itself();
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(&held)?;
+        let (own, kept) = (file.metadata()?, dir.0.metadata()?);
+        if (own.dev(), own.ino()) != (kept.dev(), kept.ino()) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        match file.try_lock() {
+            Ok(()) => Ok(Self(file)),
+            Err(TryLockError::WouldBlock) => {
+                let named = std::fs::read_link(&held).unwrap_or(held);
+                Err(io::Error::new(io::ErrorKind::WouldBlock, Taken(named)))
+            }
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    }
+}
+
+impl Drop for DirectoryLock {
+    fn drop(&mut self) {
+        // `flock` ties the lock to the open file description, which a forked child shares until it executes. The
+        // explicit unlock releases the lock while such a child still holds the description.
+        let _ = self.0.unlock();
+    }
+}
+
+#[derive(Debug)]
+struct Taken(PathBuf);
+
+impl std::fmt::Display for Taken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the store directory {} is locked by another store value, and one store value writes a store directory at a time",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for Taken {}
+
 /// `standing` returns `true` only when the final directory entry at `path` identifies the open `file`, by device
 /// and inode, and both metadata reads report one hard link.
-fn standing(path: &Path, file: &File) -> bool {
-    let (Ok(named), Ok(held)) = (std::fs::symlink_metadata(path), file.metadata()) else {
-        return false;
+///
+/// # Errors
+///
+/// An entry lookup yielding `NotFound` returns `Ok(false)`. `standing` propagates all remaining entry lookup
+/// errors and every `file.metadata()` error.
+fn standing(path: &Path, file: &File) -> io::Result<bool> {
+    #[cfg(test)]
+    if let Some(errno) = UNREAD.take() {
+        return Err(io::Error::from_raw_os_error(errno));
+    }
+    let named = match std::fs::symlink_metadata(path) {
+        Ok(named) => named,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
     };
-    named.nlink() == 1
+    let held = file.metadata()?;
+    Ok(named.nlink() == 1
         && held.nlink() == 1
-        && (named.dev(), named.ino()) == (held.dev(), held.ino())
+        && (named.dev(), named.ino()) == (held.dev(), held.ino()))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The next call of `standing` on this thread takes the errno and returns it as its error.
+    static UNREAD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 /// The offset of the slot of `file` that holds the record, and its item. Syncing the file's data before reading its
 /// slots sends a slot written by a process that exited before its own sync returned to the device before an
-/// exact-version write overwrites the other slot.
+/// exact-version write overwrites the other slot. The sync sends dirty pages. A slot whose own data sync failed can
+/// read here from clean pages, and [`LocalStore::read_settled`] puts such a slot on the device before a read returns
+/// the slot's item.
 fn current(file: &File) -> io::Result<(u64, Item)> {
-    file.sync_data()?;
+    sync_slots(file)?;
     let mut held: Option<(u64, Item)> = None;
     for at in [0, SECOND] {
         if let Some(item) = read_slot(file, at)?
@@ -273,6 +506,76 @@ fn current(file: &File) -> io::Result<(u64, Item)> {
         }
     }
     held.ok_or(io::ErrorKind::InvalidData.into())
+}
+
+/// In test builds, `write_slot` calls the thread's installed [`SlotHook`], if any, before `write_all_at` and
+/// propagates any hook error.
+fn write_slot(file: &File, bytes: &[u8], at: u64) -> io::Result<()> {
+    #[cfg(test)]
+    slot_step(
+        file,
+        SlotStep::Write {
+            at,
+            len: bytes.len(),
+        },
+    )?;
+    #[cfg(test)]
+    let bytes = tests::failed_sync::shortened(bytes);
+    file.write_all_at(bytes, at)?;
+    #[cfg(test)]
+    slot_wrote(file, at, bytes.len());
+    Ok(())
+}
+
+/// In test builds, `sync_slots` calls the thread's installed [`SlotHook`], if any, before `sync_data` and
+/// propagates any hook error.
+fn sync_slots(file: &File) -> io::Result<()> {
+    #[cfg(test)]
+    slot_step(file, SlotStep::Sync)?;
+    file.sync_data()
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotStep {
+    Write { at: u64, len: usize },
+    Sync,
+}
+
+/// Returning `Err` aborts the step before I/O and propagates the hook's error.
+#[cfg(test)]
+type SlotHook = Box<dyn FnMut(&File, SlotStep) -> io::Result<()>>;
+
+#[cfg(test)]
+thread_local! {
+    static SLOT_STEPS: std::cell::Cell<Option<SlotHook>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn slot_step(file: &File, step: SlotStep) -> io::Result<()> {
+    let Some(mut hook) = SLOT_STEPS.take() else {
+        return Ok(());
+    };
+    let heard = hook(file, step);
+    SLOT_STEPS.set(Some(hook));
+    heard
+}
+
+/// `WroteHook` receives the file, offset and byte count of a slot write after `write_all_at` returns `Ok`.
+#[cfg(test)]
+type WroteHook = Box<dyn FnMut(&File, u64, usize)>;
+
+#[cfg(test)]
+thread_local! {
+    static SLOT_WROTE: std::cell::Cell<Option<WroteHook>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn slot_wrote(file: &File, at: u64, len: usize) {
+    if let Some(mut hook) = SLOT_WROTE.take() {
+        hook(file, at, len);
+        SLOT_WROTE.set(Some(hook));
+    }
 }
 
 /// The item the slot at offset `at` holds, or `None` when it holds none.
@@ -290,6 +593,8 @@ fn read_slot(file: &File, at: u64) -> io::Result<Option<Item>> {
     else {
         return Ok(None);
     };
+    #[cfg(test)]
+    headed(at);
     let mut value = vec![0; len];
     if !read_exact_at(file, &mut value, at + SLOT_HEAD as u64)? {
         return Ok(None);
@@ -329,7 +634,7 @@ fn slot(at: u64, item: &Item) -> Vec<u8> {
 
 impl Store for LocalStore {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        self.load(&self.path(key)).map_err(|_| Unavailable)
+        self.read_settled(key).map_err(|_| Unavailable)
     }
 
     /// One class-wide value. The locked state directory is the soak store's instance boundary, and the watermark,
@@ -338,35 +643,41 @@ impl Store for LocalStore {
         NAMESPACE
     }
 
-    /// A create writes the first slot through the crate's atomic writer. An exact-version write overwrites the
-    /// alternate slot and syncs the file's data. A slot write changes the bytes under every hard link of the file,
-    /// so an exact-version write checks the open file's link count before writing its slot. A hard-link count
-    /// other than one causes the operation to return `Refusal::Denied` before writing. Unless an earlier writeback of the
-    /// record's slot failed, a crash leaves the alternate slot's previous, torn or new bytes beside the intact
-    /// record, and the file loads the record before or after the write.
+    /// A create writes the first slot through the crate's atomic writer and commits once [`LocalStore::admits`]
+    /// passes the installed file. An exact-version write puts the record's current slot on the device, by a
+    /// write-back and data sync when the slot is outside `settled`, then overwrites the alternate slot and syncs the
+    /// file's data. A slot write changes the bytes under every hard link of the file, so an exact-version write
+    /// checks the open file's link count before writing its slot and returns `Refusal::Denied` for a count other
+    /// than one. A value longer than [`ITEM_LIMIT`] returns `Refusal::Rejected` ahead of every file call. A failed
+    /// open, load, base write-back or directory sync returns `Refusal::Unsent` with the alternate slot unwritten,
+    /// and so does a write to a key in `unsynced`. A crash during the overwrite leaves the alternate slot's
+    /// previous, torn or new bytes beside the intact record, and the file loads the record before or after the
+    /// write.
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        // SETTLED-READ: a committed write's own sync put its slot on the device. After `NotCommitted` or `Unknown` the
+        // device may lack the record's current slot. While `key` is outside `settled`, `read_settled` must write back
+        // and sync the slot before returning `Ok(Some(item))`.
+        let kept = self.settled.remove(key);
+        if self.unsynced.contains(key) {
+            return Outcome::NotCommitted(Refusal::Unsent);
+        }
+        let (Write::Create(value) | Write::Exact { value, .. }) = write;
+        if value.len() > ITEM_LIMIT {
+            return Outcome::NotCommitted(Refusal::Rejected);
+        }
         let path = self.path(key);
         let file = match self.open(&path, true) {
             Ok(file) => file,
             Err(error) if LinkedRecord::of(&error) => {
                 return Outcome::NotCommitted(Refusal::Denied);
             }
-            Err(_) => return Outcome::NotCommitted(Refusal::Rejected),
+            Err(_) => return Outcome::NotCommitted(Refusal::Unsent),
         };
         let Ok(held) = file.as_ref().map(current).transpose() else {
-            return Outcome::NotCommitted(Refusal::Rejected);
+            return Outcome::NotCommitted(Refusal::Unsent);
         };
-        let done = match (write, file, held) {
-            (Write::Create(value) | Write::Exact { value, .. }, ..) if value.len() > ITEM_LIMIT => {
-                return Outcome::NotCommitted(Refusal::Rejected);
-            }
-            (Write::Create(value), None, None) => {
-                let item = Item {
-                    version: Version::FIRST,
-                    value: value.clone(),
-                };
-                Mappings::write_bytes(&path, &slot(0, &item)).map(|()| item.version)
-            }
+        let done = match (write, file.as_ref(), held) {
+            (Write::Create(value), None, None) => self.created(key, &path, value),
             (Write::Exact { expect, value }, Some(file), Some((at, held)))
                 if held.version == *expect =>
             {
@@ -383,12 +694,24 @@ impl Store for LocalStore {
                 if let Some(change) = LOADED.take() {
                     change();
                 }
-                if !standing(&path, &file) {
-                    return Outcome::NotCommitted(Refusal::Denied);
+                match standing(&path, file) {
+                    Ok(true) => {}
+                    Ok(false) => return Outcome::NotCommitted(Refusal::Denied),
+                    Err(_) => return Outcome::NotCommitted(Refusal::Unsent),
                 }
-                file.write_all_at(&bytes, target)
-                    .and_then(|()| file.sync_data())
-                    .map(|()| version)
+                // SETTLED-READ: an unsettled base slot may exist only in clean cache pages while the target slot
+                // holds the device's only copy of the record. The base slot reaches the device before the write
+                // overwrites the target slot.
+                let based = kept == Some((at, held.version))
+                    || write_slot(file, &slot(at, &held), at)
+                        .and_then(|()| sync_slots(file))
+                        .is_ok();
+                if !based || self.named(key, &path).is_err() {
+                    return Outcome::NotCommitted(Refusal::Unsent);
+                }
+                write_slot(file, &bytes, target)
+                    .and_then(|()| sync_slots(file))
+                    .map(|()| (target, version))
             }
             (Write::Create(_) | Write::Exact { .. }, ..) => {
                 return Outcome::NotCommitted(Refusal::Condition);
@@ -397,7 +720,10 @@ impl Store for LocalStore {
         // A failed create may leave the new record after its rename, and a failed overwrite its new slot, so a
         // failed write is an unknown outcome.
         match done {
-            Ok(version) => Outcome::Committed(version),
+            Ok((at, version)) => {
+                self.settled.insert(*key, (at, version));
+                Outcome::Committed(version)
+            }
             Err(_) => Outcome::Unknown,
         }
     }
@@ -510,7 +836,7 @@ fn held_dir(lock: &OwnerLock, held: Hold) -> Result<(HeldDir, u32), String> {
 
 /// The caller holds the owner lock. `store_dir` acquires the [`Hold`] for a single open of [`STORE_DIR`]. Its
 /// callers are the test fixtures `volume_open` and `gated_client`, the tests in `store_tests.rs`, and
-/// [`Draw::take`], which the `measure` feature also enables.
+/// `shared_opened`.
 #[cfg(any(test, feature = "measure"))]
 fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     held_dir(lock, Hold::take(lock))
@@ -551,6 +877,23 @@ fn behind(step: Admission) {
 #[cfg(test)]
 thread_local! {
     static LOADED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+type Headed = (u64, Box<dyn FnOnce()>);
+
+#[cfg(test)]
+thread_local! {
+    /// The callback stays pending until this thread calls `headed` with the stored offset.
+    static HEADED: std::cell::Cell<Option<Headed>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn headed(at: u64) {
+    match HEADED.take() {
+        Some((slot, change)) if slot == at => change(),
+        other => HEADED.set(other),
+    }
 }
 
 /// The store's watermark log: a [`FileLog`] whose path names `watermark` through the held store directory, beside
@@ -595,9 +938,9 @@ impl WatermarkLog for HeldLog {
 pub(super) type SoakClient = Client<LocalStore, HeldLog>;
 
 /// The run's session, the store client it came from, and the shard record the session's bump committed.
-pub(super) struct Opened {
+pub(super) struct Opened<S = LocalStore> {
     pub(super) session: Session,
-    pub(super) client: SoakClient,
+    pub(super) client: Client<S, HeldLog>,
     pub(super) read: crate::host::recover::Enrollment,
 }
 
@@ -730,7 +1073,7 @@ fn opened(lock: &mut OwnerLock, held: Hold, nvme: &NvmeBinding) -> Result<Opened
     open_typed(dir, owner, &volume, reach(nvme))
 }
 
-#[cfg(any(test, feature = "measure"))]
+#[cfg(test)]
 fn open_in(dir: HeldDir, owner: u32, volume: &VolumeId, reach: Reach) -> Result<Opened, String> {
     open_typed(dir, owner, volume, reach).map_err(Unopened::text)
 }
@@ -741,11 +1084,16 @@ fn open_typed(
     volume: &VolumeId,
     reach: Reach,
 ) -> Result<Opened, Unopened> {
-    let mut log = HeldLog::in_dir(&dir)
+    let store = LocalStore::over(dir, owner)
+        .map_err(|error| Unopened::other(format!("soak store: {error}")))?;
+    let (log, first) = seeded(&store)?;
+    open_over(store, log, first, volume, reach)
+}
+
+fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
+    let mut log = HeldLog::in_dir(&store.dir)
         .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?;
-    let store = LocalStore { dir, owner };
     let shard = Shard::new(SHARD).expect("nonzero shard");
-    let host = Host::new(HOST).expect("nonzero host");
     // A first run seeds the watermark before the client opens over it, so a shard record with no watermark
     // always means a lost log, which the client refuses.
     let first = store
@@ -766,6 +1114,18 @@ fn open_typed(
             Err(error) => return Err(Unopened::unread("soak watermark", &error)),
         }
     }
+    Ok((log, first))
+}
+
+fn open_over<S: Store>(
+    store: S,
+    log: HeldLog,
+    first: bool,
+    volume: &VolumeId,
+    reach: Reach,
+) -> Result<Opened<S>, Unopened> {
+    let shard = Shard::new(SHARD).expect("nonzero shard");
+    let host = Host::new(HOST).expect("nonzero host");
     let mut client = Client::open(store, log).map_err(unopened)?;
     #[cfg(any(test, feature = "measure"))]
     if reach != Reach::Shared {
@@ -839,6 +1199,98 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
     volume_open(lock, volume, Reach::Shared).map(|opened| opened.session)
 }
 
+#[cfg(any(test, feature = "measure"))]
+pub(super) struct Shared(Option<std::sync::Arc<std::sync::Mutex<LocalStore>>>);
+
+/// `SHARED` maps each directory's device and inode to a weak reference to its mutex-protected [`LocalStore`].
+#[cfg(any(test, feature = "measure"))]
+static SHARED: std::sync::Mutex<Vec<SharedEntry>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(any(test, feature = "measure"))]
+type SharedEntry = ((u64, u64), std::sync::Weak<std::sync::Mutex<LocalStore>>);
+
+#[cfg(any(test, feature = "measure"))]
+impl Shared {
+    /// `over` reuses the live store for `dir` when the device and inode match, and otherwise builds one through
+    /// [`LocalStore::over`].
+    ///
+    /// # Errors
+    ///
+    /// `over` propagates the metadata read's error and the errors of [`LocalStore::over`].
+    fn over(dir: HeldDir, owner: u32) -> io::Result<Self> {
+        let meta = dir.0.metadata()?;
+        let place = (meta.dev(), meta.ino());
+        let mut values = SHARED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        values.retain(|(_, value)| value.strong_count() > 0);
+        let live = values.iter().find(|(at, _)| *at == place);
+        if let Some(value) = live.and_then(|(_, value)| value.upgrade()) {
+            return Ok(Self(Some(value)));
+        }
+        let value = std::sync::Arc::new(std::sync::Mutex::new(LocalStore::over(dir, owner)?));
+        values.push((place, std::sync::Arc::downgrade(&value)));
+        Ok(Self(Some(value)))
+    }
+
+    fn with<T>(&self, call: impl FnOnce(&mut LocalStore) -> T) -> T {
+        let value = self.0.as_ref().expect("a reference until the drop");
+        call(
+            &mut value
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
+    }
+}
+
+#[cfg(any(test, feature = "measure"))]
+impl Drop for Shared {
+    fn drop(&mut self) {
+        // The last reference drops the `LocalStore`, which unlocks its directory. Holding `SHARED` across that
+        // drop makes `Shared::over` wait for the unlock before it builds the next value for the directory.
+        let values = SHARED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        drop(self.0.take());
+        drop(values);
+    }
+}
+
+#[cfg(any(test, feature = "measure"))]
+impl Store for Shared {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.with(|store| store.read(key))
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.with(|store| store.write(key, write))
+    }
+
+    fn namespace(&self) -> Namespace {
+        NAMESPACE
+    }
+}
+
+/// The returned client shares its [`LocalStore`] with other [`Shared`] clients for the same directory in the
+/// process.
+#[cfg(test)]
+pub(super) fn open_shared(
+    lock: &mut OwnerLock,
+    nvme: &NvmeBinding,
+) -> Result<Opened<Shared>, String> {
+    shared_opened(lock, nvme).map_err(Unopened::text)
+}
+
+#[cfg(any(test, feature = "measure"))]
+fn shared_opened(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<Opened<Shared>, Unopened> {
+    let volume = attachable(nvme).map_err(Unopened::other)?;
+    let (dir, owner) = store_dir(lock).map_err(Unopened::other)?;
+    let store = Shared::over(dir, owner)
+        .map_err(|error| Unopened::other(format!("soak store: {error}")))?;
+    let (log, first) = store.with(|store| seeded(store))?;
+    open_over(store, log, first, &volume, reach(nvme))
+}
+
 /// `gated_client` preserves the shard record's presence and contents. The client's lifetime is independent of
 /// `lock`, so a lane thread can own the client while the caller retains the lock. `gated_client` seeds
 /// `Watermark::default()` only when the shard record is absent and `log.load()` returns `NotFound`.
@@ -859,28 +1311,10 @@ pub(crate) fn gated_client(
     String,
 > {
     let (dir, owner) = store_dir(lock)?;
-    let mut log = HeldLog::in_dir(&dir).map_err(|error| format!("soak watermark: {error}"))?;
-    let store = LocalStore { dir, owner };
+    let store = Shared::over(dir, owner).map_err(|error| format!("soak store: {error}"))?;
+    let (log, _) = store.with(|store| seeded(store)).map_err(Unopened::text)?;
     let shard = Shard::new(SHARD).expect("nonzero shard");
     let host = Host::new(HOST).expect("nonzero host");
-    let absent = store
-        .load(&store.path(&Key::Shard(shard)))
-        .map_err(|error| format!("soak store: {error}"))?
-        .is_none();
-    if absent {
-        match log.load() {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => log
-                .record(&Watermark::default())
-                .map_err(|error| format!("soak watermark: {error}"))?,
-            Ok(mark) if mark.shard_mark(shard).is_some() => {
-                return Err(format!(
-                    "soak store: shard {SHARD} is absent while the watermark holds its mark; {RESTORE}"
-                ));
-            }
-            Ok(_) => {}
-            Err(error) => return Err(format!("soak watermark: {error}")),
-        }
-    }
     let (store, log) = (
         super::scripted::Scripted(store),
         super::scripted::Scripted(log),
@@ -942,9 +1376,7 @@ impl Draw {
                 if mapped.nvme.as_ref() != Some(&*nvme) {
                     return Err("soak store: the mappings changed since the draw".to_owned());
                 }
-                let volume = attachable(&nvme)?;
-                let (dir, owner) = store_dir(lock)?;
-                (open_in(dir, owner, &volume, reach(&nvme))?, own)
+                (shared_opened(lock, &nvme).map_err(Unopened::text)?, own)
             }
         };
         let Opened {
@@ -976,8 +1408,7 @@ pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -
     let reach = reach(&nvme);
     if reach == Reach::Shared {
         let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
-        let held = Hold::take(lock);
-        let session = match opened(lock, held, &nvme) {
+        let session = match shared_opened(lock, &nvme) {
             Ok(opened) => opened.session,
             Err(Unopened::Records(text)) => {
                 use std::io::Write as _;
@@ -1030,7 +1461,7 @@ fn tenure_session(lock: &mut OwnerLock) -> Session {
         .unwrap()
         .nvme
         .expect("the mappings record a volume");
-    session(lock, &nvme).unwrap()
+    open_shared(lock, &nvme).unwrap().session
 }
 
 #[cfg(test)]

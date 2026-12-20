@@ -15,77 +15,11 @@ use std::time::{Duration, Instant};
 #[path = "hardware/additional.rs"]
 mod additional;
 
+#[path = "hardware/controller.rs"]
+mod controller;
+
 #[path = "hardware/review.rs"]
 mod review;
-
-const FAKE: &str = r#"import ctypes, json, os, pathlib, signal, subprocess, sys, time
-def flag(name): return sys.argv[sys.argv.index(name) + 1]
-root = pathlib.Path(flag('--artifacts')).parent
-assert json.loads((root / 'intent').read_text())['record']['phase'] == 'intent'
-assert json.loads((root / 'started').read_text())['record']['phase'] == 'started'
-assert not (root / 'finished').exists()
-(root / 'cwd').write_text(os.getcwd())
-(root / 'platform').write_text(os.environ.get('KESTRIKE_HARDWARE_PLATFORM', ''))
-def term(sig, frame):
-    with (root / 'signals').open('a') as out: out.write(str(sig) + '\n')
-    if os.environ.get('FAKE_MODE') == 'term-exit': sys.exit(3)
-signal.signal(signal.SIGTERM, term)
-pdeath = ctypes.c_int(-1)
-assert ctypes.CDLL(None).prctl(2, ctypes.byref(pdeath), 0, 0, 0) == 0
-assert pdeath.value == 0
-member = None
-if os.environ.get('FAKE_MEMBER'):
-    member = subprocess.Popen(['python3', '-c', '''import pathlib, signal, sys, time
-root = pathlib.Path(sys.argv[1])
-def received(sig, frame):
-    with (root / 'member-signals').open('a') as out: out.write(str(sig) + '\\n')
-signal.signal(signal.SIGTERM, received)
-(root / 'member-ready').write_text('ready')
-while not (root / 'release').exists(): time.sleep(.01)
-(root / 'member-exit').write_text('ended')
-''', str(root)])
-    while not (root / 'member-ready').exists(): time.sleep(.01)
-(root / 'argv.json').write_text(json.dumps(sys.argv[1:]))
-(root / 'roles').write_text(os.environ.get('KESTRIKE_HARDWARE_ROLES', ''))
-(root / 'ready').write_text(str(os.getpid()))
-mode = os.environ.get('FAKE_MODE', 'exit')
-if mode in ('linger', 'term-exit', 'linger-marker'):
-    if mode == 'linger-marker':
-        custody = pathlib.Path(flag('--custody'))
-        custody.mkdir(parents=True, exist_ok=True)
-        (custody / 'held.json').write_text('custody remains')
-    while not (root / 'release').exists():
-        (root / 'alive').write_text(str(time.monotonic()))
-        time.sleep(.01)
-    if member is not None: member.wait(timeout=5)
-    (root / 'exit-marker').write_text('controller released itself')
-elif mode in ('marker', 'transient'):
-    custody = pathlib.Path(flag('--custody'))
-    custody.mkdir(parents=True, exist_ok=True)
-    marker = custody / 'held.json'
-    marker.write_text('custody remains')
-    if mode == 'transient':
-        time.sleep(.15)
-        marker.unlink()
-elif mode == 'change-mode':
-    custody = pathlib.Path(flag('--custody'))
-    custody.mkdir(parents=True, exist_ok=True)
-    custody.chmod(int(os.environ.get('FAKE_CUSTODY_MODE', '777'), 8))
-elif mode == 'replace-custody':
-    custody = pathlib.Path(flag('--custody'))
-    custody.rename(custody.with_name('custody-old'))
-    custody.mkdir(mode=0o700)
-elif mode == 'remove-custody':
-    pathlib.Path(flag('--custody')).rmdir()
-elif mode == 'controller-records':
-    artifacts = pathlib.Path(flag('--artifacts'))
-    artifacts.mkdir()
-    os.mkfifo(artifacts / 'close.pipe')
-    (artifacts / 'receipt.json').write_bytes(b'{"controller":"authoritative"}\n')
-elif mode == 'signal':
-    os.kill(os.getpid(), signal.SIGUSR1)
-sys.exit(int(os.environ.get('FAKE_EXIT', '0')))
-"#;
 
 const FAKE_FIS: &str = r#"set -eu
 artifacts= previous=
@@ -164,7 +98,19 @@ impl Case {
     }
 
     /// A case whose thread takes `hold` when it holds no case yet.
+    ///
+    /// # Panics
+    ///
+    /// In a process started at a role of the fake controller, whose
+    /// `FAKE_ROLE` holds `controller` or `member`. Such a process runs
+    /// its role case alone; a start whose words select a further case
+    /// fails that case here, ahead of its first directory and its first
+    /// child process.
     fn held(label: &str, hold: impl FnOnce() -> Hold) -> Self {
+        assert!(
+            !controller::in_role(),
+            "a process started at a role makes no case"
+        );
         HELD.with_borrow_mut(|(live, held)| {
             if *live == 0 {
                 *held = Some(hold());
@@ -180,12 +126,8 @@ impl Case {
         let state = root.join("state");
         fs::create_dir(&state).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
-        create(&root.join("fake controller.py"), FAKE);
         let lane = root.join("fake launcher.sh");
-        create(
-            &lane,
-            "shift\nexec python3 \"${0%/*}/fake controller.py\" \"$@\"\n",
-        );
+        create(&lane, &controller::lane());
         let fis = root.join("fake fis controller.sh");
         create(&fis, FAKE_FIS);
         let manifest = root.join("hardware.json");
@@ -368,6 +310,425 @@ fn every_test_makes_a_case() {
         bare, [""; 0],
         "an `alone` case does not hold off the child processes of a test that makes no case"
     );
+    let roles = include_str!("hardware/controller.rs").lines();
+    let roles = roles.filter(|line| line.trim_start() == "#[test]").count();
+    assert_eq!(
+        roles, 2,
+        "the role file holds its two role cases alone, which start nothing under the harness"
+    );
+}
+
+/// A run's directory as a controller finds it at its start, laid outside
+/// any supervisor: the records `intent` and `started`, each with its
+/// phase.
+fn started_run(case: &Case) -> PathBuf {
+    let run = case.root.join("run");
+    fs::create_dir(&run).unwrap();
+    for phase in ["intent", "started"] {
+        let record = json!({"record": {"phase": phase}});
+        create(&run.join(phase), &record.to_string());
+    }
+    run
+}
+
+/// A start of `program` outside any supervisor, for a case that probes
+/// the stand-in. No wall ends such a start and nothing writes `release`,
+/// so the controller's mode is `exit` and it starts no member, whatever
+/// the harness's environment holds: a check that stops refusing then
+/// ends the start in place of leaving it to linger.
+fn probe(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut probe = Command::new(program);
+    probe.env("FAKE_MODE", "exit").env_remove("FAKE_MEMBER");
+    probe
+}
+
+/// Waits for a probe's end and returns its status. No wall ends a start
+/// outside a supervisor, so a probe still running after 60 s is killed
+/// and fails its case.
+fn reaped(probe: &mut std::process::Child) -> std::process::ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(status) = probe.try_wait().unwrap() {
+            return status;
+        }
+        if Instant::now() >= deadline {
+            let killed = probe.kill().and_then(|()| probe.wait());
+            panic!("a probe of the stand-in runs past 60 s: {killed:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Reads a probe's stream to its end on a thread of its own.
+fn drained(mut stream: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).unwrap();
+        bytes
+    })
+}
+
+/// Runs a probe to its end under the bound of [`reaped`] and returns its
+/// output. Both streams are read while the probe runs, so a probe that
+/// writes more than a pipe holds ends as it does with its streams
+/// uncaptured.
+fn ended(probe: &mut Command) -> Output {
+    let (output, errors) = (std::process::Stdio::piped(), std::process::Stdio::piped());
+    let mut probe = probe.stdout(output).stderr(errors).spawn().unwrap();
+    let stdout = drained(probe.stdout.take().unwrap());
+    let stderr = drained(probe.stderr.take().unwrap());
+    let status = reaped(&mut probe);
+    Output {
+        status,
+        stdout: stdout.join().unwrap(),
+        stderr: stderr.join().unwrap(),
+    }
+}
+
+/// A pipe of the default size holds 65,536 bytes on a host of 4,096-byte
+/// pages. A probe that writes one byte more to either stream ends with
+/// every byte in its output: a probe whose pipe nothing read would block
+/// in its write until the bound of [`reaped`] killed it.
+#[test]
+fn a_probe_that_writes_more_than_a_pipe_holds_ends_with_its_output() {
+    let _case = Case::new("probe-output");
+    for stream in ["1", "2"] {
+        let output = ended(probe("bash").args(["-c", "printf %65537s >&\"$0\"", stream]));
+        assert!(output.status.success(), "{stream}");
+        let (written, other) = match stream {
+            "1" => (output.stdout, output.stderr),
+            _ => (output.stderr, output.stdout),
+        };
+        assert_eq!((written.len(), other.len()), (65_537, 0), "{stream}");
+    }
+}
+
+/// Every run of the target runs the controller's role case, which is one
+/// of the harness's cases. Started with the words and the variables of a
+/// lane's start and no marker, it passes and leaves the run's directory
+/// as it found it. Started by a lane's text, it does the controller's
+/// work and ends with the status `FAKE_EXIT` names, and the harness's
+/// lines reach no standard output.
+#[test]
+fn the_controllers_role_case_acts_under_a_lanes_start_alone() {
+    let case = Case::new("role-guard");
+    let run = started_run(&case);
+    let artifacts = run.join("artifacts");
+    let selection = ["--exact", controller::CONTROLLER, "--nocapture", "--"];
+    let outside = ended(
+        probe(std::env::current_exe().unwrap())
+            .args(selection)
+            .args(["sweep", "--artifacts"])
+            .arg(&artifacts)
+            .env("FAKE_EXIT", "7")
+            .env_remove(controller::ROLE),
+    );
+    let lines = String::from_utf8_lossy(&outside.stdout);
+    assert!(outside.status.success(), "{lines}");
+    assert!(
+        lines.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+        "{lines}"
+    );
+    assert_eq!(fs::read_dir(&run).unwrap().count(), 2);
+    let started = ended(
+        probe("bash")
+            .arg(&case.lane)
+            .args(["hardware-lane", "sweep", "--artifacts"])
+            .arg(&artifacts)
+            .env("FAKE_EXIT", "7"),
+    );
+    let errors = String::from_utf8_lossy(&started.stderr);
+    assert_eq!(started.status.code(), Some(7), "{errors}");
+    assert!(started.stdout.is_empty());
+    assert!(run.join("ready").exists());
+}
+
+/// The guard's starts of the stand-in set its mode and remove its member
+/// themselves. A harness whose environment holds a lingering mode, and
+/// one whose environment holds a member, each run the guard alone to a
+/// pass inside the bound of [`reaped`]; a start that took either from
+/// its harness would linger, with no wall to end it. Both streams of
+/// each harness go to the null device, so a member that outlived it
+/// would hold no pipe of this case. A harness whose words select no case
+/// passes as well, so the guard's name is read in this file first.
+#[test]
+fn the_guard_ends_under_a_harness_that_inherits_a_mode_or_a_member() {
+    let _case = Case::new("role-guard-inherited");
+    let guard = "the_controllers_role_case_acts_under_a_lanes_start_alone";
+    let named = format!("\nfn {guard}() {{\n");
+    assert!(include_str!("hardware.rs").contains(&named), "{guard}");
+    for (name, value) in [("FAKE_MODE", "linger"), ("FAKE_MEMBER", "1")] {
+        let mut harness = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", guard])
+            .env(name, value)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(reaped(&mut harness).success(), "{name}={value}");
+    }
+}
+
+/// Gives `command` a hook that asks, in the forked child and ahead of the
+/// exec, for SIGTERM at the death of the thread that starts it. The
+/// setting stays with the child's one thread across each exec in place.
+fn request_parent_death(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: the hook runs in the forked child ahead of its exec. It
+    // calls `prctl` with each argument by value; the C library makes one
+    // system call for it, takes no lock and allocates nothing. On failure
+    // the hook builds its `io::Error` from `errno`, which stores the
+    // number inline.
+    unsafe {
+        command.pre_exec(|| {
+            let none: libc::c_ulong = 0;
+            let term = libc::SIGTERM as libc::c_ulong;
+            if libc::prctl(libc::PR_SET_PDEATHSIG, term, none, none, none) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+/// Gives `command` a hook that sets SIGXFSZ to its default action and
+/// unblocks it in the forked child, ahead of the exec. A child inherits
+/// an ignored or blocked signal, and under either a write past a
+/// file-size limit returns an error whatever the started program does.
+fn default_file_size_signal(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: the hook runs in the forked child ahead of its exec. It
+    // calls `sigemptyset`, `sigaddset` and `sigprocmask` on a signal set
+    // it owns and `signal` with its arguments by value, and each is
+    // async-signal-safe. All-zero bytes are a value of `sigset_t`, and
+    // `sigemptyset` sets it before a read. On failure the hook builds its
+    // `io::Error` from `errno`, which stores the number inline.
+    unsafe {
+        command.pre_exec(|| {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            let failed = libc::sigemptyset(&raw mut set) != 0
+                || libc::sigaddset(&raw mut set, libc::SIGXFSZ) != 0
+                || libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR
+                || libc::sigprocmask(libc::SIG_UNBLOCK, &raw const set, std::ptr::null_mut()) != 0;
+            if failed {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+/// The stand-in's checks of a start are oracles of every case that
+/// reaches a lane. Each row is a start with one check broken, and it ends
+/// with the check's status and words and ahead of the controller's
+/// `ready` file.
+///
+/// - Nine rows break a check of the role's own start, behind a lane's
+///   text. `parent-death` sets the signal on the thread that becomes the
+///   role's first thread; a read on the thread the harness starts for
+///   the role case would find 0. `file-size` holds that a write past the
+///   limit fails the role where SIGXFSZ would end it by a signal, which
+///   the supervisor classes as held; the row starts with the signal at
+///   its default action and with no `BASH_ENV`, so the role's own
+///   setting and the role's own write decide it. `member` lays
+///   `member-ready` as a link that the member cannot write through, so
+///   the member ends ahead of it.
+/// - `selection` starts the role with its words in another order and
+///   `captured` without `--nocapture`, where the harness captures what a
+///   case prints. `case` starts an ordinary case in a role's process. A
+///   role's process that ran further cases would start their
+///   supervisors, whose lanes start such a process again.
+///   `member-selection` and `member-case` are the same two starts at the
+///   member's role.
+/// - `first-word` starts a lane's text with another first word.
+/// - `stray-marker` is the other side of `case`: under a marker that
+///   names no role, an ordinary case runs as it does under the harness.
+#[test]
+fn a_start_that_breaks_a_check_of_the_stand_in_ends_ahead_of_the_controllers_work() {
+    let role = |marker: &str, selection: &[&str]| {
+        let mut role = probe(std::env::current_exe().unwrap());
+        role.args(selection)
+            .env(controller::ROLE, marker)
+            .env_remove("RUST_TEST_NOCAPTURE");
+        role
+    };
+    let ordinary = "additional::sweep_argv_and_environment_are_exact";
+    for (row, status, told) in [
+        ("unrecorded", 101, "the record intent is unread"),
+        ("unstarted", 101, "the record started is unread"),
+        (
+            "mislabelled-intent",
+            101,
+            "the record intent holds its phase",
+        ),
+        (
+            "mislabelled-started",
+            101,
+            "the record started holds its phase",
+        ),
+        ("finished", 101, "the run is unfinished"),
+        ("parent-death", 101, "no parent-death signal"),
+        ("file-size", 101, "File too large"),
+        ("mode", 101, "the controller has no mode lingr"),
+        ("member", 101, "the member ended ahead of member-ready"),
+        ("selection", 101, "a role's start selects its case alone"),
+        ("captured", 101, "a role's start selects its case alone"),
+        ("case", 101, "a process started at a role makes no case"),
+        (
+            "member-selection",
+            101,
+            "a role's start selects its case alone",
+        ),
+        (
+            "member-case",
+            101,
+            "a process started at a role makes no case",
+        ),
+        ("first-word", 97, ""),
+        ("stray-marker", 0, ""),
+    ] {
+        let case = Case::new(&format!("stand-in-refuses-{row}"));
+        let run = started_run(&case);
+        let mislabel = |record: &str, phase: &str| {
+            let text = json!({"record": {"phase": phase}}).to_string();
+            fs::write(run.join(record), text).unwrap();
+        };
+        let mut start = probe("bash");
+        start.arg(&case.lane).arg("hardware-lane");
+        match row {
+            "unrecorded" => fs::remove_file(run.join("intent")).unwrap(),
+            "unstarted" => fs::remove_file(run.join("started")).unwrap(),
+            "mislabelled-intent" => mislabel("intent", "started"),
+            "mislabelled-started" => mislabel("started", "intent"),
+            "finished" => fs::write(run.join("finished"), "").unwrap(),
+            "parent-death" => request_parent_death(&mut start),
+            "file-size" => {
+                start.env_remove("BASH_ENV");
+                review::limit_file_size(&mut start, 1, 65_536);
+                default_file_size_signal(&mut start);
+            }
+            "mode" => {
+                start.env("FAKE_MODE", "lingr");
+            }
+            "member" => {
+                let nowhere = run.join("absent").join("member-ready");
+                std::os::unix::fs::symlink(nowhere, run.join("member-ready")).unwrap();
+                start.env("FAKE_MEMBER", "1");
+            }
+            "selection" => {
+                let reordered = ["--nocapture", "--exact", controller::CONTROLLER, "--"];
+                start = role("controller", &reordered);
+            }
+            "captured" => start = role("controller", &["--exact", controller::CONTROLLER, "--"]),
+            "case" => start = role("controller", &["--exact", ordinary, "--nocapture", "--"]),
+            "member-selection" => {
+                let reordered = ["--nocapture", "--exact", controller::MEMBER, "--"];
+                start = role("member", &reordered);
+            }
+            "member-case" => start = role("member", &["--exact", ordinary, "--nocapture", "--"]),
+            "first-word" => {
+                start = probe("bash");
+                start.arg(&case.lane);
+            }
+            "stray-marker" => start = role("", &["--exact", ordinary, "--nocapture", "--"]),
+            other => panic!("the row {other} breaks no check"),
+        }
+        start
+            .args(["sweep", "--artifacts"])
+            .arg(run.join("artifacts"));
+        let output = ended(&mut start);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(status), "{row}: {errors}");
+        assert!(errors.contains(told), "{row}: {errors}");
+        assert!(!run.join("ready").exists(), "{row}");
+    }
+}
+
+/// A SIGTERM whose line the handler cannot write ends the role with
+/// status 101: a lost line would read as no signal, and the cases on an
+/// unsignalled controller or member would pass. A directory stands where
+/// the controller's record goes. The member's handler is the same
+/// function.
+#[test]
+fn a_role_that_cannot_record_its_sigterm_ends_as_a_failed_case() {
+    let case = Case::new("role-signal-record");
+    let run = started_run(&case);
+    fs::create_dir(run.join("signals")).unwrap();
+    let mut lane = probe("bash")
+        .arg(&case.lane)
+        .args(["hardware-lane", "sweep", "--artifacts"])
+        .arg(run.join("artifacts"))
+        .env("FAKE_MODE", "linger")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    wait(&run.join("ready"));
+    signal(lane.id());
+    assert_eq!(reaped(&mut lane).code(), Some(101));
+}
+
+/// The cases on an unsignalled member read `member-signals` as absent,
+/// and one reads `member-exit` behind the controller's `exit-marker`.
+/// The first shows a stop that reached the controller alone only where a
+/// SIGTERM to the controller's process group leaves the file, and the
+/// second holds only where a released controller waits for its member.
+///
+/// A lane's text starts here as the leader of a process group. The group
+/// takes one SIGTERM, and the controller and its member each record it:
+/// the member stands in the controller's group with its handler. The
+/// group is then stopped, the run released and the controller alone
+/// continued: it sees the release and does not end while its member
+/// stands stopped. Once the group is continued, the member ends and the
+/// controller behind it. No assertion stands between the stop and the
+/// group's continue, so a failed one leaves no process stopped. The run
+/// stands under the state's runs, where the case's teardown releases a
+/// role that lingers.
+#[test]
+fn the_member_takes_its_groups_sigterm_and_ends_ahead_of_its_controller() {
+    use std::os::unix::process::CommandExt;
+    let case = Case::new("role-member-group");
+    let run = case.dir(1);
+    fs::create_dir_all(run.parent().unwrap()).unwrap();
+    fs::rename(started_run(&case), &run).unwrap();
+    let mut lane = probe("bash")
+        .arg(&case.lane)
+        .args(["hardware-lane", "sweep", "--artifacts"])
+        .arg(run.join("artifacts"))
+        .env("FAKE_MODE", "linger")
+        .env("FAKE_MEMBER", "1")
+        .env("FAKE_EXIT", "7")
+        .process_group(0)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let sent = |signal: &str, target: &str| {
+        let kill = Command::new("/bin/kill")
+            .args([signal, "--", target])
+            .status();
+        kill.unwrap().success()
+    };
+    let (controller, group) = (lane.id().to_string(), format!("-{}", lane.id()));
+    wait(&run.join("ready"));
+    assert!(sent("-TERM", &group));
+    wait(&run.join("signals"));
+    wait(&run.join("member-signals"));
+    let stopped = sent("-STOP", &group);
+    let released = fs::write(run.join("release"), "go");
+    let continued = sent("-CONT", &controller);
+    std::thread::sleep(Duration::from_millis(200));
+    let waits = matches!(lane.try_wait(), Ok(None)) && !run.join("exit-marker").exists();
+    let resumed = sent("-CONT", &group);
+    assert!(stopped && released.is_ok() && continued);
+    assert!(waits, "the controller ends ahead of its stopped member");
+    assert!(resumed);
+    assert_eq!(reaped(&mut lane).code(), Some(7));
+    assert!(run.join("member-exit").exists());
+    assert!(run.join("exit-marker").exists());
+    assert_eq!(fs::read_to_string(run.join("signals")).unwrap(), "15\n");
+    let member = fs::read_to_string(run.join("member-signals")).unwrap();
+    assert_eq!(member, "15\n");
 }
 
 #[test]
