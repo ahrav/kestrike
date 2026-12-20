@@ -41,6 +41,20 @@ struct Turns {
     /// The source slots that held a fragment of an upload at the end of the last finished turn.
     #[cfg(test)]
     sources_held: usize,
+    /// The data leases of the receive view as the last finished turn left them: the received fragments the engine still held.
+    #[cfg(test)]
+    leases_held: u32,
+    /// What the polling side's body left behind its return, once it returned.
+    #[cfg(test)]
+    left_behind: Option<LeftBehind>,
+}
+
+/// What a case reads behind the return of the polling side's body, with the driver dropped and ahead of the pools' release: the data leases the receive view still counts, and the receive boxes the release board still counts as reserved, `None` where the board took no fresh fetch core to read them through.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LeftBehind {
+    pub(crate) data_leases: u32,
+    pub(crate) reserved: Option<u32>,
 }
 
 impl Shell {
@@ -98,6 +112,34 @@ impl Shell {
     pub(crate) fn sources_held(&self) -> usize {
         let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.sources_held
+    }
+
+    /// Notes the data leases of the receive view as a polling turn left them.
+    #[cfg(test)]
+    pub(crate) fn leased(&self, held: u32) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.leases_held = held;
+    }
+
+    /// The data leases of the receive view at the end of the last finished turn.
+    #[cfg(test)]
+    pub(crate) fn leases_held(&self) -> u32 {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.leases_held
+    }
+
+    /// Notes what the polling side's body left behind its return.
+    #[cfg(test)]
+    pub(crate) fn left(&self, left: LeftBehind) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.left_behind = Some(left);
+    }
+
+    /// What the polling side's body left behind its return, or `None` while it runs.
+    #[cfg(test)]
+    pub(crate) fn left_behind(&self) -> Option<LeftBehind> {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.left_behind
     }
 
     /// A handle to this shell's requests.
@@ -163,6 +205,18 @@ impl Handle {
     #[cfg(test)]
     pub(crate) fn sources_held(&self) -> usize {
         self.shell.sources_held()
+    }
+
+    /// The data leases of the receive view at the end of the polling thread's last finished turn, which stays readable behind the runtime's stop.
+    #[cfg(test)]
+    pub(crate) fn leases_held(&self) -> u32 {
+        self.shell.leases_held()
+    }
+
+    /// What the polling side's body left behind its return, which stays readable behind the runtime's stop.
+    #[cfg(test)]
+    pub(crate) fn left_behind(&self) -> Option<LeftBehind> {
+        self.shell.left_behind()
     }
 
     /// The time on the runtime's one monotonic clock, in microseconds since the runtime's start.

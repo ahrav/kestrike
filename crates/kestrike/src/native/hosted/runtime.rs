@@ -32,11 +32,15 @@ use super::super::burst::BurstReport;
 use super::super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::super::watchdog::Supervisor;
 use super::config::{Charged, Config, ConfigError};
+#[cfg(test)]
+use super::handle::LeftBehind;
 use super::handle::{Handle, Shell};
 use super::lock::Report;
 use crate::bind::{Mappings, OwnerLock};
 use crate::net::driver::table::{Started, Work};
 use crate::net::driver::{self, Driver, DriverConfig, DriverError, DriverMemory, OperationId};
+#[cfg(test)]
+use crate::net::{ClientRequests, FetchCore};
 use crate::net::{
     DatagramError, Datagrams, EntropyError, KeyEntry, Outgoing, PacketLease, PacketPool, Received,
     Releases, ShardRoutes, SourcesError, sources,
@@ -433,7 +437,7 @@ where
                     };
                     let between = |until_us| between(until_us);
                     let nonce = crate::entropy::os_entropy;
-                    match wire {
+                    let served = match wire {
                         Wire::Port => {
                             let served = serve(
                                 charged, shell, &mut burst, parts, budget, nonce, lent, between,
@@ -462,7 +466,10 @@ where
                             crossed(burst.report(), Some(silent.tally));
                             served
                         }
-                    }
+                    };
+                    #[cfg(test)]
+                    returned(shell, charged, view, releases);
+                    served
                 }
                 Err(exceeded) => Err((Stage::Memory, Failure::Budget(*exceeded))),
             };
@@ -667,6 +674,28 @@ pub(crate) fn source_slots<P: Platform>(arena: &BufferArena<P>) -> u32 {
     (arena.config().pool(PoolKind::ReadResponse).count).min(1 << 16)
 }
 
+/// A case's read of what the body left behind its return, noted in the shell: the data leases the receive view still counts, and the receive boxes the release board still counts as reserved, read through a fetch core built over that board once the driver is gone. The call stands behind the body's return, with the driver dropped, and ahead of the release of the pools.
+#[cfg(test)]
+pub(crate) fn returned(
+    shell: &Shell,
+    charged: &Charged,
+    view: &PacketPool<'_>,
+    releases: &Releases,
+) {
+    let mut budget = EngineBudget::new(usize::MAX);
+    let reserved = (charged.endpoint.request_table(&mut budget).ok())
+        .and_then(|table| ClientRequests::new(table, releases, &mut budget).ok())
+        .and_then(|mut requests| {
+            let fetch = charged.config.clients[0].fetch;
+            let core = FetchCore::new(fetch, &mut requests, &mut budget).ok()?;
+            Some(core.reserved())
+        });
+    shell.left(LeftBehind {
+        data_leases: view.report().data,
+        reserved,
+    });
+}
+
 /// The runtime's body over a lent transport: charges and builds the polling side's storage, builds the source slots, the shard routes and the driver over `transport`, once, under `budget`; calls `lent`; and turns the driver until admission closes, calling `between` with each turn's wake time ahead of the wait. The transport stays the caller's throughout, and the driver is dropped here, with every lease it took returned inside its own turns.
 ///
 /// # Errors
@@ -731,8 +760,16 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     }
     lent();
     while let Some(until_us) = polling.turn(&mut driver, shell) {
+        // A case's witness of the received fragments the engine holds: the receive view's data leases as this turn left them.
+        #[cfg(test)]
+        shell.leased(parts.view.report().data);
         between(until_us);
         shell.lock.idle(until_us);
+    }
+    // A control's planted defect: the driver's destructor does not run, so the leases it holds stay out.
+    #[cfg(test)]
+    if planted(Plant::DriverKept) {
+        std::mem::forget(driver);
     }
     Ok(())
 }
@@ -755,6 +792,8 @@ pub(crate) enum Plant {
     UntakenStale,
     /// The polling side reports each terminal over a buffer of its own in place of its start's.
     OtherBuffer,
+    /// The body returns without running its driver's destructor.
+    DriverKept,
 }
 
 #[cfg(test)]

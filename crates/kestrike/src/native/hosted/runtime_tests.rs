@@ -16,16 +16,18 @@ use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
 use super::super::mempool::mbuf_room;
 use super::config::{Charged, Config, ConfigError, PrincipalKey};
 use super::config_tests::{self, config};
-use super::handle::{Completion, Handle, Refusal, Shell, Taken, Ticket};
+use super::handle::{Completion, Handle, LeftBehind, Refusal, Shell, Taken, Ticket};
 use super::runtime::{
     Failure, PLANT, Parts, Plant, Polling, Rig, Runtime, Stage, StageRefusal, StartError, Wire,
-    serve, source_slots, spawn,
+    returned, serve, source_slots, spawn,
 };
 use crate::bind::OwnerLock;
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, scenario};
+use crate::net::rules::Message;
 use crate::net::{
-    ClientError, EndpointConfigError, EntropyError, FRAGMENT_LEN, SourcesError, Status,
+    ClientError, DatagramError, Datagrams, EndpointConfigError, EntropyError, FRAGMENT_LEN, Kind,
+    Outgoing, PacketLease, PacketPool, Received, SourcesError, Status,
 };
 use crate::storage::{EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
@@ -69,6 +71,66 @@ struct Gate {
     sources: AtomicUsize,
     /// The instants of the passes a case asked to have timed, and how many it still wants.
     timed: Mutex<(Vec<Instant>, usize)>,
+    /// The cut a case armed: which of the owner's replies to a get of [`KEY`] the driver's transport withholds, and what it passed and withheld.
+    cut: Mutex<Cut>,
+}
+
+/// The owner's replies to one get, each by its kind and its index.
+type Replies = Vec<(Kind, u32)>;
+
+/// A cut of the owner's replies to a get of [`KEY`]: the driver's transport drops each START, DATA, COMPLETE and ERROR whose kind and index `withholds` names, ahead of the driver's receive. `crossed` and `withheld` hold each distinct kind and index that passed and that was dropped, in the order first seen.
+#[derive(Default)]
+struct Cut {
+    withholds: Option<fn(Kind, u32) -> bool>,
+    crossed: Replies,
+    withheld: Replies,
+}
+
+/// A transport on loan from a link's end that drops, behind its receive, the datagrams the gate's armed cut withholds, so the driver never sees them; with no cut armed it passes every call through.
+struct Cutting<'t, D> {
+    end: &'t mut D,
+    gate: &'t Gate,
+}
+
+impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
+    fn receive<'p>(
+        &mut self,
+        pool: &'p PacketPool<'a>,
+        into: &mut [Option<PacketLease<'p>>],
+        meta: &mut [Received],
+    ) -> Result<usize, DatagramError> {
+        let received = self.end.receive(pool, into, meta)?;
+        if !self.gate.cuts() {
+            return Ok(received);
+        }
+        let mut kept = 0;
+        for at in 0..received {
+            let lease = into[at].take();
+            let crosses = |lease: &PacketLease<'_>| self.gate.crosses(lease.bytes());
+            if lease.as_ref().is_none_or(crosses) {
+                into[kept] = lease;
+                meta[kept] = meta[at];
+                kept += 1;
+            }
+        }
+        Ok(kept)
+    }
+
+    fn rx_ring(&self) -> u32 {
+        self.end.rx_ring()
+    }
+
+    fn reclaim(&mut self) {
+        self.end.reclaim();
+    }
+
+    fn egress_exceeded(&mut self) -> Option<u64> {
+        self.end.egress_exceeded()
+    }
+
+    fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        self.end.send(batch)
+    }
 }
 
 impl Gate {
@@ -150,6 +212,50 @@ impl Gate {
             assert!(began.elapsed() < PROMPT, "the polling thread turns");
             thread::sleep(Duration::from_micros(200));
         }
+    }
+
+    /// Arms the cut: from here on the driver's transport withholds each reply to a get of [`KEY`] that `withholds` names.
+    fn cut(&self, withholds: fn(Kind, u32) -> bool) {
+        self.cut.lock().unwrap().withholds = Some(withholds);
+    }
+
+    /// Whether a cut is armed.
+    fn cuts(&self) -> bool {
+        self.cut.lock().unwrap().withholds.is_some()
+    }
+
+    /// Whether `datagram` passes the armed cut. A START, a DATA, a COMPLETE or an ERROR of [`KEY`] is noted as withheld where the cut names it and as crossed where it does not; every other datagram passes unnoted.
+    fn crosses(&self, datagram: &[u8]) -> bool {
+        let mut cut = self.cut.lock().unwrap();
+        let reply = Message::decode(0, 0, 0, datagram).header;
+        let reply = reply.filter(|reply| reply.key == KEY);
+        let Some((withholds, reply)) = cut.withholds.zip(reply) else {
+            return true;
+        };
+        let judged = matches!(
+            reply.kind,
+            Kind::Start | Kind::Data | Kind::Complete | Kind::Error
+        );
+        if !judged {
+            return true;
+        }
+        let reply = (reply.kind, reply.index);
+        let withheld = withholds(reply.0, reply.1);
+        let noted = if withheld {
+            &mut cut.withheld
+        } else {
+            &mut cut.crossed
+        };
+        if !noted.contains(&reply) {
+            noted.push(reply);
+        }
+        !withheld
+    }
+
+    /// The replies the armed cut passed and the replies it withheld, each kind and index once.
+    fn noted(&self) -> (Replies, Replies) {
+        let cut = self.cut.lock().unwrap();
+        (cut.crossed.clone(), cut.withheld.clone())
     }
 }
 
@@ -350,10 +456,14 @@ fn link_start(
             let free = || arena.pools().pool(PoolKind::ReadResponse).free_count();
             assert_eq!(free(), sources, "a refused build returned its source slots");
             let lent = || drop(tell.send(Ok(Vec::new())));
+            let mut cutting = Cutting {
+                end: &mut end,
+                gate: &gate,
+            };
             let served = serve(
                 &charged,
                 shell,
-                &mut end,
+                &mut cutting,
                 parts(),
                 &mut budget,
                 fixed,
@@ -367,6 +477,8 @@ fn link_start(
                     gate.pass();
                 },
             );
+            // The body has returned and its driver is dropped; the link's end, the view and the arena still stand.
+            returned(shell, &charged, view, releases);
             if let Err((stage, cause)) = served {
                 let release = Ok(ReleaseReport::default());
                 let refused = StartError::stage(stage, cause, release, Vec::new());
@@ -850,6 +962,15 @@ fn a_stop_with_requests_pending_ends_each_stopped_and_leaves_completions_readabl
     assert_eq!(
         report.release.expect("the release ran to its end").stages,
         RELEASE
+    );
+    let none = LeftBehind {
+        data_leases: 0,
+        reserved: Some(0),
+    };
+    assert_eq!(
+        handle.left_behind(),
+        Some(none),
+        "all counts are zero after body return before pool release"
     );
     for ticket in pending {
         let completion = done(handle.take(ticket));
@@ -1511,6 +1632,172 @@ fn an_admitted_stopped_put_does_not_witness_a_payload_send() {
         held > 0,
         "the premise: source slots hold the put's fragments at the last finished turn"
     );
+}
+
+/// The fragments of the object a stopped get's history asks for, and the owner's replies to that get by kind and index.
+const FRAGMENTS: u32 = 3;
+const START: (Kind, u32) = (Kind::Start, 0);
+const DATA: [(Kind, u32); FRAGMENTS as usize] = [(Kind::Data, 0), (Kind::Data, 1), (Kind::Data, 2)];
+const COMPLETE: (Kind, u32) = (Kind::Complete, FRAGMENTS);
+
+/// One history of a get the stop finds pending: the replies its cut withholds, the replies that must have crossed and been withheld for the cut to count as made, and the received fragments the engine then holds.
+struct History {
+    withholds: fn(Kind, u32) -> bool,
+    crossed: &'static [(Kind, u32)],
+    withheld: &'static [(Kind, u32)],
+    held: u32,
+}
+
+/// Runs one history under `plant`: a get of a stored object of three fragments over the link, cut as the history says, and a stop that finds it pending. The premise is asserted first: the link passed and withheld exactly the history's replies, and the get has no terminal ahead of the stop; a history that misses its cut fails there and is no witness. Then the data leases of the receive view at the last finished turn are the history's count, the stop is proven, the ticket reads `Stopped` with no object, and behind the body's return the view counts no data lease and the release board no reserved box.
+fn stopped_get(history: &History, plant: Option<Plant>) {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(plant, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    let object = vec![0xD7; (FRAGMENTS * FRAGMENT_LEN) as usize];
+    let published = put(&handle, KEY, 1, &object, 0);
+    assert_eq!(published.outcome(), Outcome::Published);
+    drop(published);
+    gate.passed(8);
+    gate.stall();
+    gate.cut(history.withholds);
+    let ticket = get(&handle, KEY);
+    let expected = (history.crossed.to_vec(), history.withheld.to_vec());
+    let mut steps = 0;
+    while gate.noted() != expected {
+        assert!(
+            steps < 64,
+            "the premise: the link notes the history's replies, and noted {:?}",
+            gate.noted()
+        );
+        gate.step();
+        steps += 1;
+    }
+    gate.step();
+    assert_eq!(
+        gate.noted(),
+        expected,
+        "the premise: the link passed and withheld the history's replies and no other"
+    );
+    assert!(
+        matches!(handle.take(ticket), Taken::Pending),
+        "the premise: the get has no terminal ahead of the stop"
+    );
+    let stopper = thread::spawn(move || runtime.stop());
+    let began = Instant::now();
+    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
+        assert!(began.elapsed() < PROMPT, "the stop closes admission");
+        thread::yield_now();
+    }
+    gate.open();
+    let report = stopper.join().expect("the stop returns");
+    assert_eq!(
+        handle.leases_held(),
+        history.held,
+        "the data leases of the receive view at the last finished turn"
+    );
+    assert_eq!(report.outcome, Some(Outcome::Stopped), "a proven stop");
+    let completion = done(handle.take(ticket));
+    assert_eq!(completion.outcome(), Outcome::Stopped);
+    let object = (
+        completion.bytes().len(),
+        completion.metadata_len(),
+        completion.body_len(),
+        completion.allocation(),
+    );
+    assert_eq!(object, (0, 0, 0, None), "a stopped get carries no object");
+    let none = LeftBehind {
+        data_leases: 0,
+        reserved: Some(0),
+    };
+    assert_eq!(
+        handle.left_behind(),
+        Some(none),
+        "all counts are zero after body return before pool release"
+    );
+}
+
+/// A get whose object was copied whole, stopped with its COMPLETE withheld: the driver copied all three fragments and returned their leases, so the receive view holds no data lease at the last finished turn. The ticket reads `Stopped` with no object, and nothing is left behind the body's return.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stopped_get_whose_object_was_copied_whole_holds_no_data_lease_and_leaves_none_behind_the_body_s_return()
+ {
+    let history = History {
+        withholds: |kind, _| kind == Kind::Complete,
+        crossed: &[START, DATA[0], DATA[1], DATA[2]],
+        withheld: &[COMPLETE],
+        held: 0,
+    };
+    stopped_get(&history, None);
+}
+
+/// A get stopped in a middle gap: the second fragment is withheld, so the third waits out of order in the engine, and the receive view holds one data lease at the last finished turn. The driver's drop returns it: nothing is left behind the body's return.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stopped_get_in_a_middle_gap_holds_one_data_lease_and_leaves_none_behind_the_body_s_return() {
+    let history = History {
+        withholds: |kind, index| kind == Kind::Data && index == 1,
+        crossed: &[START, DATA[0], DATA[2]],
+        withheld: &[DATA[1]],
+        held: 1,
+    };
+    stopped_get(&history, None);
+}
+
+/// A get stopped with its DATA ahead of its START: the START is withheld, so the engine holds all three fragments unbound, and the receive view holds three data leases at the last finished turn. The driver's drop returns them: nothing is left behind the body's return.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stopped_get_with_data_ahead_of_its_start_holds_three_data_leases_and_leaves_none_behind_the_body_s_return()
+ {
+    let history = History {
+        withholds: |kind, _| kind == Kind::Start,
+        crossed: &DATA,
+        withheld: &[START],
+        held: 3,
+    };
+    stopped_get(&history, None);
+}
+
+/// A get stopped with nothing received: every reply is withheld, and the receive view holds no data lease at the last finished turn nor behind the body's return.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stopped_get_that_received_nothing_holds_no_data_lease_and_leaves_none_behind_the_body_s_return()
+ {
+    let history = History {
+        withholds: |_, _| true,
+        crossed: &[],
+        withheld: &[START, DATA[0], DATA[1], DATA[2]],
+        held: 0,
+    };
+    stopped_get(&history, None);
+}
+
+/// The control of the return check: the middle gap's history under a body that returns without running its driver's destructor. The fragment the engine held stays out, and the check behind the body's return fails by itself, on its own message.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+#[should_panic(expected = "all counts are zero after body return before pool release")]
+fn negative_control_a_body_that_keeps_its_driver_leaves_a_data_lease_behind_its_return() {
+    let history = History {
+        withholds: |kind, index| kind == Kind::Data && index == 1,
+        crossed: &[START, DATA[0], DATA[2]],
+        withheld: &[DATA[1]],
+        held: 1,
+    };
+    stopped_get(&history, Some(Plant::DriverKept));
 }
 
 /// A miss over the link under `plant`: its completion's instants are judged by [`in_order`].
