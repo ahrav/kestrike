@@ -9,8 +9,9 @@
 //! its mode.
 //!
 //! [`judgment`] is the judgment of a scratch root that the fixtures of this directory share: each
-//! reaches the library's [`shared_directories`] through it. [`scratch_root`] makes it of the default
-//! root once a process, around the clearing, with the directories that the root's spelling leads
+//! reaches the library's [`shared_directories`] through it. [`scratch_root`] judges the default
+//! root once a process: ahead of the clearing each directory on the way to its holder, and behind
+//! it the resolved lineage through [`judgment`] and each directory that the root's spelling leads
 //! through, so every fixture under the default root stands under a judged lineage. The fixtures
 //! that call [`judged`] pass it a root of their own, or the default root where they work under the
 //! resolved path it returns; a fixture that returns its refusal as a value calls [`judgment`]. The
@@ -57,13 +58,13 @@ pub fn prepared() -> bool {
 
 /// `prepare` is the preparation of the scratch root `root`. It refuses a relative root, whose
 /// lineage would hang on the working directory. It then judges, through [`private_as_spelled`],
-/// each directory on the way to the root's holder, which are the directories above the two that
-/// [`narrow`] changes, and returns a refusal there ahead of any write: it makes no directory, and
-/// the modes of the root and of its holder stay as they were. It then calls [`narrow`], passes
-/// `root` to [`judgment`], which reads the whole resolved lineage with the two directories as
-/// [`narrow`] left them, and last judges each directory on the way to the root itself:
-/// [`scratch_root`] returns the root as spelled, so a case that takes it passes through each
-/// directory of that spelling.
+/// each directory on the way to the root's holder: the directories above the two that [`narrow`]
+/// changes and, for a link on that way, the link's directory and those of its target. It returns
+/// a refusal there ahead of any write: it makes no directory, and the modes of the root and of its
+/// holder stay as they were. It then calls [`narrow`], passes `root` to [`judgment`], which reads
+/// the whole resolved lineage with the two directories as [`narrow`] left them, and last judges
+/// each directory on the way to the root itself: [`scratch_root`] returns the root as spelled, so
+/// a case that takes it passes through each directory of that spelling.
 ///
 /// # Errors
 ///
@@ -100,22 +101,25 @@ fn private(member: &Path) -> Result<(), String> {
 /// `private_as_spelled` judges each directory in which resolving the absolute `path` as it is
 /// spelled looks a name up, from `/` down, as the library's [`traversed`] lists them: the
 /// directories of the spelling, a directory that holds a link on the way among them, and the
-/// directories of each link's target. The directory that `path` names is not among them.
-/// [`judgment`] reads the resolved path alone, which names no directory that only holds a link, and
-/// an account that can write such a directory can put another link at the name.
+/// directories of each link's target. The directory that `path` names is among them only where
+/// the spelling looks a name up in it, as one that ends in `..` does. [`judgment`] reads the
+/// resolved path alone, which names no directory that only holds a link, and an account that can
+/// write such a directory can put another link at the name.
 ///
 /// # Errors
 ///
 /// A link on the way cannot be read, or [`private`] refuses one of the directories.
 fn private_as_spelled(path: &Path) -> Result<(), String> {
-    let passed = traversed(path).map_err(|error| error.to_string())?;
-    passed.iter().try_for_each(|directory| private(directory))
+    let on_the_way = traversed(path).map_err(|error| error.to_string())?;
+    on_the_way
+        .iter()
+        .try_for_each(|directory| private(directory))
 }
 
 /// `judgment` resolves `root`, with every link on its path followed, and judges the lineage of the
 /// resolved path through the library's [`shared_directories`], from `/` down: it reads a directory
-/// only behind every directory above it. A directory that another account replaced while
-/// a directory above it was still shared is therefore read in the state the replacement left. It
+/// only behind every directory above it. A directory that another account replaced while a
+/// directory above it was still shared is therefore read in the state the replacement left. It
 /// returns the resolved root where no member is shared and that path still resolves to itself
 /// behind the walk. A caller that goes on under the root as spelled, and not under the returned
 /// path, still passes through each directory that holds a link of the spelling, and this walk reads
@@ -591,9 +595,11 @@ fn the_judgment_refuses_a_root_that_resolves_elsewhere_behind_the_walk() {
 /// directory that the group can write, a root and a holder of mode 0775 keep their modes behind
 /// the refusal, which names that directory, whether the root is spelled through that directory
 /// or through a link to its holder, and a root with one, two or three names yet to be made is
-/// refused the same way with none of them made. Once the owner alone can write that directory,
-/// the same calls narrow both and make each missing root. A relative root is refused ahead of
-/// any write: its spelling here leads through a file, under which nothing can be made.
+/// refused the same way with none of them made. The same holds where the resolved lineage is
+/// private and the holder is reached through a link in a directory that the group can write: the
+/// refusal names the link's directory. Once the owner alone can write the first directory, the
+/// same calls narrow both and make each missing root. A relative root is refused ahead of any
+/// write: its spelling here leads through a file, under which nothing can be made.
 #[test]
 fn the_preparation_refuses_a_shared_lineage_ahead_of_any_write() {
     let own = Own::new();
@@ -616,13 +622,30 @@ fn the_preparation_refuses_a_shared_lineage_ahead_of_any_write() {
         (0o775, 0o775),
         "both modes stand as they were"
     );
-    for made in [holder.join("one"), over.join("first")] {
+    for absent in [holder.join("one"), over.join("first")] {
         assert!(
-            fs::symlink_metadata(&made).is_err(),
+            fs::symlink_metadata(&absent).is_err(),
             "the refused preparation made {}",
-            made.display()
+            absent.display()
         );
     }
+    let open = own.directory("open", 0o775);
+    own.directory("shut", 0o755);
+    let held = own.directory("shut/holder", 0o775);
+    let inner = own.directory("shut/holder/root", 0o775);
+    symlink(&held, open.join("holder")).expect("the link is made");
+    for name in ["holder/root", "holder/unmade"] {
+        assert_eq!(prepare(&open.join(name)), Err(refusal(&open)), "{name}");
+    }
+    assert_eq!(
+        (mode(&held), mode(&inner)),
+        (0o775, 0o775),
+        "both modes behind the link stand as they were"
+    );
+    assert!(
+        fs::symlink_metadata(held.join("unmade")).is_err(),
+        "the refused preparation made a root behind the link"
+    );
     fs::set_permissions(&over, Permissions::from_mode(0o755)).expect("the mode is set");
     assert_eq!(prepare(&linked), Ok(()));
     assert_eq!(
@@ -664,7 +687,8 @@ fn the_preparation_refuses_a_holder_and_a_root_that_the_clearing_leaves_shared()
 /// directory; once the owner alone can write it, the preparation passes. A second spelling leads
 /// through two further links, the middle one in a directory that the group can write and that is
 /// neither an ancestor of the spelling nor of the resolved root: the preparation refuses it by
-/// that directory, which a judgment of the spelling's own ancestors would pass.
+/// that directory, which a judgment of the spelling's own ancestors would pass, and with the write
+/// bit moved to the last link's directory it refuses by that one.
 #[test]
 fn the_preparation_refuses_a_spelling_that_leads_through_a_link_in_a_shared_directory() {
     let own = Own::new();
@@ -685,6 +709,10 @@ fn the_preparation_refuses_a_spelling_that_leads_through_a_link_in_a_shared_dire
     symlink(hop.join("mid"), &chained).expect("the link is made");
     assert_eq!(judgment(&chained).as_ref(), Ok(&root));
     assert_eq!(prepare(&chained), Err(refusal(&hop)));
+    for (directory, mode) in [(&hop, 0o755), (&open, 0o775)] {
+        fs::set_permissions(directory, Permissions::from_mode(mode)).expect("the mode is set");
+    }
+    assert_eq!(prepare(&chained), Err(refusal(&open)));
 }
 
 /// [`refused_with_nothing_made`] fails a constructor that made a directory in its root and removed
@@ -876,10 +904,10 @@ fn readers(
 /// Each skipped entry holds the text of the three reported files, so a scan that lost a skip
 /// reports that entry; the links lead to a reported file and to its directory. A directory named
 /// `measure` directly under the tree, the name of a case directory under `tests/`, is scanned as
-/// every other one. The texts are the
-/// fixture's own: a changed [`NAMED`] changes no file of the tree. The tree's dot-prefixed name
-/// keeps a scan that starts above the case's directory out of it. Each row with a changed type
-/// read has one entry at which the scan can fail, so its error is the same in any listing order.
+/// every other one. The texts are the fixture's own: a changed [`NAMED`] changes no file of the
+/// tree. The tree's dot-prefixed name keeps a scan that starts above the case's directory out of
+/// it. Each row with a changed type read has one entry at which the scan can fail, so its error
+/// is the same in any listing order.
 #[test]
 fn the_scan_reports_regular_rs_files_alone_and_names_the_entry_whose_type_read_fails() {
     let own = Own::new();

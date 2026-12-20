@@ -292,10 +292,9 @@ fn a_root_whose_grandparent_a_group_can_write_is_refused_ahead_of_the_first_dire
 /// A name that is not one fragment of a file's name is refused ahead of the first directory: a
 /// name of two components, `..`, the empty name, and a name with a capital letter, an underscore,
 /// a blank or a letter outside ASCII. Behind each refusal the root holds no entry and keeps the
-/// modification time the
-/// case gave it. A name with a separator would put the repository below another directory than
-/// the root, and one with `..` between separators outside the root. Each of the three constructors
-/// refuses such a name with the same sentence.
+/// modification time the case gave it. A name with a separator would put the repository below
+/// another directory than the root, and one with `..` between separators outside the root. Each
+/// of the three constructors refuses such a name with the same sentence.
 #[test]
 fn a_name_that_is_not_one_fragment_of_a_file_s_name_is_refused_with_no_directory_made() {
     let sentence = |name: &str| {

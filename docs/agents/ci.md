@@ -3519,9 +3519,10 @@ other change; the kernel also clears the set-group-ID bit of a directory
 whose group a run without `CAP_FSETID` is not in. The run's user loses no access, and
 another user of a group that shares the holding directory can then create no
 entry in those two directories. Every directory above the two keeps its
-mode, and the same first call judges each of them ahead of the clearing and
-the two as the clearing left them, with each directory that the root's
-spelling leads through: where another account than the run's user and root
+mode, and the same first call judges each of them, with each directory that
+the root's spelling leads through on the way to the holder, ahead of the
+clearing, and behind it the two as the clearing left them and the whole
+spelling again: where another account than the run's user and root
 owns one of those directories, or its group or other users can write one,
 sticky or not, `scratch_root` panics in every case that takes the root. A
 case that takes the scratch root therefore runs only under a target

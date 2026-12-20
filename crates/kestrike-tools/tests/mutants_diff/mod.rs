@@ -1583,9 +1583,6 @@ fn a_relative_path_entry_names_the_same_program_in_the_worktree() {
     std::os::unix::fs::symlink("real/sub", fx.repo.join("link")).expect("the link is made");
     crate::restart::executable(&fx.repo.join("real/tools/cargo"), standins::CARGO);
     fx.plan(&Plan::caught(&one_mutant("2:1: m")));
-    // The tool and the stand-in name the invoking directory by its resolved path, which the
-    // fixture's own is: its state directory stands under the resolved scratch root.
-    let repo = fx.repo.clone();
     let path = fx
         .env
         .iter()
@@ -1606,7 +1603,7 @@ fn a_relative_path_entry_names_the_same_program_in_the_worktree() {
         let elsewhere: Vec<bool> = fx
             .calls()
             .iter()
-            .map(|call| std::path::Path::new(&call.cwd) != repo)
+            .map(|call| std::path::Path::new(&call.cwd) != fx.repo)
             .collect();
         assert_eq!(
             elsewhere,
@@ -1635,8 +1632,13 @@ fn a_relative_path_entry_names_the_same_program_in_the_worktree() {
         })
         .collect();
     let expected = (
-        Some(repo.join("home").to_string_lossy().into_owned()),
-        Some(repo.join("link/../rustup").to_string_lossy().into_owned()),
+        Some(fx.repo.join("home").to_string_lossy().into_owned()),
+        Some(
+            fx.repo
+                .join("link/../rustup")
+                .to_string_lossy()
+                .into_owned(),
+        ),
     );
     assert_eq!(homes, [expected.clone(), expected]);
 }
