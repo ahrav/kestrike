@@ -1652,11 +1652,13 @@ second ticket: step T1 keeps the first one open and repeats its reads.
   ends (step H1's Deviation). List the other shards that host owns whose records name
   a standby on another host, since the host-wide health bit moves them too. Abort when that list holds more than
   `{stall_stop_max}` shards or a shard whose standby is not live by the same reads or lacks the same quorum and
-  clock proof. Repeat step T1's two reads right before the stop, for the same shard and the same tenure: the
-  client-side read of the reads for the shard that are outstanding and unanswered, and the owner-side read of the
-  process's `pending`, `io` and `completions`. Make no stop where no read for the shard is outstanding and
-  unanswered, or where the owner-side read shows no work outstanding with no progress: an owner that went idle,
-  or that answers, behind step T1 is not stalled. Where one of the two reads cannot be made, escalate to
+  clock proof. Repeat step T1's two reads right before the stop, for the same shard and the same tenure, over the
+  span from step T1's reads to the stop: the client-side read of the reads for the shard, those outstanding and
+  unanswered and the answers of the others, and the owner-side read of the process's `pending`, `io` and
+  `completions`, held against the counts step T1 recorded. Make no stop where no read for the shard is
+  outstanding and unanswered, where a read was answered behind step T1, where `pending` reads zero, or where
+  `io` or `completions` rose above step T1's counts: an owner that went idle, or that answers or progresses,
+  behind step T1 is not stalled. Where one of the two reads cannot be made, escalate to
   `{escalation_owner}` and make no stop.
 - **Action:** stop the owner process: `TBD - BLOCKS EXECUTION` (no owner process or supervisor ships on this
   tree; see [RB-activation](RB-activation.md)). A stop request ends the serving loop `Exit::Stopped` after the
