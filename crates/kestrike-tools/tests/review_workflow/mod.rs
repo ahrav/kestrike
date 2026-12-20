@@ -1824,6 +1824,49 @@ fn length_counts_utf16_units() {
     assert_eq!(guidance_length("\u{1F600}"), 2);
 }
 
+/// An agent harness's loader reads at most 32 KiB of a project's instruction file.
+const PROJECT_INSTRUCTION_BUDGET: usize = 32 * 1024;
+
+/// A file tool returns at most 2,000 characters of a line.
+const LINE_CAP: usize = 2_000;
+
+/// `cut` returns the byte count beyond `budget` and the 1-based numbers of lines exceeding `cap`
+/// Unicode scalar values.
+fn cut(bytes: &[u8], budget: usize, cap: usize) -> (usize, Vec<usize>) {
+    let long = String::from_utf8_lossy(bytes)
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.chars().count() > cap)
+        .map(|(at, _)| at + 1)
+        .collect();
+    (bytes.len().saturating_sub(budget), long)
+}
+
+#[test]
+fn the_agent_rules_reach_a_reader_with_a_byte_budget_and_a_line_cap_whole() {
+    let path = root().join("AGENTS.md");
+    let bytes = fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    assert_eq!(
+        cut(&bytes, PROJECT_INSTRUCTION_BUDGET, LINE_CAP),
+        (0, Vec::new()),
+        "AGENTS.md has {} bytes; a loader reads {PROJECT_INSTRUCTION_BUDGET} of them and a file tool \
+         {LINE_CAP} characters of a line, so move a rule's detail into its guide behind a link, or \
+         break the line",
+        bytes.len()
+    );
+}
+
+#[test]
+fn cut_counts_the_bytes_past_the_budget_and_names_each_line_longer_than_the_cap() {
+    let text = format!("{}\n{}\n", "a".repeat(5), "\u{e9}".repeat(4));
+    assert_eq!(text.len(), 15);
+    assert_eq!(cut(text.as_bytes(), 15, 5), (0, Vec::new()));
+    assert_eq!(cut(text.as_bytes(), 14, 5), (1, Vec::new()));
+    assert_eq!(cut(text.as_bytes(), 15, 4), (0, vec![1]));
+    assert_eq!(cut(text.as_bytes(), 15, 3), (0, vec![1, 2]));
+    assert_eq!(cut(text.as_bytes(), 0, 3), (15, vec![1, 2]));
+}
+
 #[test]
 fn guidance_references_resolve() {
     let root = root();

@@ -32,6 +32,10 @@ and runs, in its workspace suite, the hook's Rust cases and the
 review-workflow contract cases, which also check that every link,
 anchor, and backticked repository path in `REVIEW.md`, `AGENTS.md`, and
 `docs/agents/` resolves in a clean clone.
+The same cases hold `AGENTS.md` to 32 KiB, the most a harness whose loader has
+that budget reads of it, and each of its lines to 2,000 characters, the most a
+file tool with that cap returns of a line. A rule's detail that does not fit
+goes into its guide, behind a link from the rule's trigger.
 `.github/workflows/tracker-references.yml`, a workflow of one job on a
 GitHub-hosted runner that starts on pull requests and on pushes to `main`,
 rejects tracker references in the head's tree. Run the same checks locally:

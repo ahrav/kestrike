@@ -94,127 +94,17 @@ block device.
   ledger), or to an obligation record a ledger's entry names, a file at a
   path of a formal target or the Quint lane's
   `verification/quint/expected.json`, run
-  `bash scripts/tool.sh verify-receipts admit --base origin/main`. With no
-  `--ledger` it reads each ledger the list names, one path a line, and none
-  while the list is empty; `--ledger <path>`, once for each, names the
-  ledgers it reads in the list's place, as for a ledger the list lacks yet.
-  A run that names its ledgers reads those alone and holds the list to no
-  base, and no run reads a ledger that neither the list nor the command
-  names: a change that adds a ledger adds its path to the list in the same
-  change, and the author's run for it is the one with no `--ledger`. A
-  ledger whose path a later change adds to the list enters with that change,
-  whatever file the base holds there: each of its rows reads `open` and each
-  lane-backed property `unchecked`, or the change is refused.
-  `bash scripts/tool.sh verify-receipts -h` states what the two kinds of
-  ledger hold. The pointer rule refuses, by name, an entry whose link to a
-  record of `verification/obligations.json` does not resolve, a held status
-  of a lane-backed formal property without its target's bounds text, its
-  record file, its check at a commit the head reaches and, among its record's
-  tests, a `tlc` case that the Quint runner lists as expecting `ok` with no
-  mutation, no recipe and no step (the rule reads that declaration and no
-  run of the lane), or over a case of its record that the lane withholds
-  from credit, that the Quint runner does not list or
-  whose expected outcome is not the entry the lane pins for it, a
-  row that reads `credited` over such a case of a `quint` record, a held
-  property one of whose
-  compared items differs from that commit's, a ledger the base holds and the
-  head lacks, and a line the base's list holds and the head's lacks. A
-  commit the head reaches is one its history holds: a commit of the change's
-  own branch is one, and stays one on `main` where the change lands as one
-  merge commit, as the decision under "Landing" in `docs/DECISIONS.md` has
-  it. A landing that makes the branch's commits again, a rebase or a squash,
-  leaves the check's commit out of `main`'s history, and the same tree is
-  then refused with `ledger-held`. Against
-  the merge base it also refuses a change under a standing credit: a
-  `credited` row of which a member other than its `status` or an item of its
-  record differs, unless the head's row reads `open`; a row that comes to
-  read `credited` where its record, or the expected outcome or the block of a
-  case that record names, differs; a changed item under a `held-bounded`
-  property
-  that links its record, unless the head resets it to `unchecked` or brings a
-  check at another commit; a row that reads `credited` where a file under the
-  base's `frozen_paths` is not held as the base holds it (a tracked file that
-  differs by Git's comparison, or by its bytes or its execute bit against
-  the base's entry, whatever a filter or a conversion of line endings makes
-  of them, a link to another target than the base's, a file or a link
-  the base lists under a name the rule reads as no path (no UTF-8, a control
-  character, a `.git` part, more than 4,096 bytes), a file Git
-  does not track, a submodule's entry, a file the index
-  marks as unchanged, skipped or unmerged), where the head's list lacks an
-  entry of the base's as it is written, or where the base's `project.yaml`
-  gives no list to compare, which a repair of the head's file does not lift;
-  a ledger that comes to hold the other kind of entries over an
-  entry under a credit; a row or a lane-backed property that enters above
-  `open` or `unchecked`; and a status that rises beside another edit of an
-  entry of a ledger the run reads. A property with no link is the formal
-  validator's where its `intent.ref` does not name the catalog and its `check`
-  has no lane's form; one that does either is refused. A verification ledger
-  is read with the `project.yaml` beside
-  it, whose `frozen_paths` both of the list's readers must give alike, and
-  with each project file that a row's judge names with `--project`, whatever
-  the row's status: a named file whose list the rule cannot read is refused
-  as `ledger-project`, by the file's name. The
-  comparison of frozen paths reads the `project.yaml` beside the ledger and
-  each project file that the judge of a `credited` row names with
-  `--project`. A row whose `assumptions` name a record the catalog lacks,
-  name one on a row of another strength than `sampled`, or
-  are no list of texts, is refused by name, and under a standing credit a
-  `credited` row keeps each record its `assumptions` name as the base has
-  it. The
-  hosted admission step runs `admit` with a base and no
-  `--ledger` on every pull request of this repository and every push to
-  `main`, so it reads the listed ledgers. The pre-push hook starts the
+  `bash scripts/tool.sh verify-receipts admit --base origin/main`.
+  [Ledger admission](docs/agents/ci.md#ledger-admission) states which ledgers
+  the run reads and each change it refuses. The pre-push hook starts the
   admission for no change to a ledger or to the list alone, so run it
   yourself.
 - Judge a row of a verification ledger with
   `bash scripts/tool.sh verify-receipts row`, the tree's one row judge, and
-  add no second one: a further lane is one arm of that command. Its words
-  are the row's own `judge`: `--ledger <path> [--project <path>] --row <id>
-  --job <lane>` and a selection, `--record <record id>` or, for the
-  `workspace` lane, `--package <package> --target <target>` with
-  `--test <test id>` once or more. It reads the lane run whose evidence
-  directory `EVIDENCE` names, with the receipt the lane's receipt step saved
-  there, through the read-only path of `credit`; with no `EVIDENCE` it runs
-  the lane's own recipe in a clean scratch copy of `HEAD`, which takes the
-  lane's whole time. A scratch copy stands under `TMPDIR`, which names a
-  directory that the caller alone controls: one that another user owns or
-  can write, a plain `/tmp` among them, is exit 2. The recipe takes the
-  lane's pins that are values from the judged commit's workflow, over what
-  the caller's environment holds under their names: the toolchains `STABLE`
-  and `NIGHTLY`, and `SPDK_VERSION`, `DPDK_VERSION`, `SPDK_COMMIT` and
-  `DPDK_COMMIT` of the native install; a workflow that states one of them in
-  no form the reader takes is exit 2. The pins that are places of a host stay
-  the caller's: `SPDK_PKG_CONFIG_PATH`, `RUSTUP_HOME` and `CARGO_HOME`. It exits 0 for a credited row, 1 for a mismatch, 3 for
-  an incomplete run and 2 for a tool failure. `--receipt FILE` names the one
-  file it writes, outside the tree and in a directory that the caller alone
-  controls, by the rule of `TMPDIR`: a receipt in or below a directory that
-  another user owns or can write is exit 2. `--mutant` first judges the same
-  evidence live, then applies the row's
-  one-line mutant in a scratch copy and reruns the selection's tests through
-  `reproduce-test`: exit 1 is then the row's own check rejecting the mutant
-  with the row's expected text, and exit 0 a surviving mutant. The head, the
-  evidence and each scratch copy name one commit, the checkout holds no
-  tracked change, and the ledger, the project file and the row's two files
-  are read as that commit holds them. An exact test is held to an `ok`
-  outcome in the lane's receipt and under the judge's own target in the
-  lane's run, which the command reads of the judged commit from Cargo's
-  metadata: `lib` is the package's library, whatever its name, and every
-  other word the package's target of that literal name. A name that passed
-  in another target credits no row, and a target that the judged commit's
-  package does not hold, or whose test executable's name a second tested
-  target of the package bears, or that `scripts/test-inventory.json` does
-  not list for the package, or lists for another as well, is exit 2. A run
-  of exact tests, stored or live, reads those targets in a scratch copy of
-  `HEAD`, so it needs `cargo` on the search path and a `TMPDIR` as a run
-  from a clean tree does. The mutant
-  run takes a test by its package and target, the library as `lib` or an
-  integration test of the package: a target of another kind, a binary's
-  among them, is exit 2 ahead of the lane's judgment. A run removes its
-  scratch copies; a run the
-  system kills leaves `verify-receipts-row-*` under `TMPDIR`, which
-  `git worktree remove --force --force <directory>/tree` and the directory's
-  removal clear. `bash scripts/tool.sh verify-receipts -h` states the
-  command.
+  add no second one: a further lane is one arm of that command.
+  [The row judge](docs/agents/ci.md#the-row-judge) states its words, what it
+  reads and its exits, and `bash scripts/tool.sh verify-receipts -h` states
+  the command.
 - Before pushing changes to `verification/verus/inventory.json` or any source
   file it names, run `bash scripts/tool.sh judge-verus reconcile`. Resolve stale
   source digests or trust declarations before pushing; do not weaken the
@@ -523,7 +413,19 @@ End each run with a short report for a reader who saw none of your work: what
 changed, what you decided and why, what you tried that failed, and what comes
 next. List every behavior change, including small ones.
 
-**In this repository.** Decisions that change what this repository holds are recorded in `docs/DECISIONS.md`, each with its reason. A merge follows the decision under "Landing" there, and that decision is what "CI is green" means here. This repository is public, so no spend figure, account number, host name or credential is written into it. The campaigns that work on this project record what they provision, and what it costs a day, in their own records, outside this repository, where the owner reads it. The spend limit under "Hard limits" above is held against the sum of those records. An agent provisions only inside a campaign, through the role of that campaign that provisions. Before it commits spend, that role writes the commitment into its campaign's record and then holds the sum of every campaign's record, that entry included, against the limit; where the sum would pass the limit, the role takes the entry out and provisions nothing. An entry whose provisioning did not complete stays in the record until that role has read that nothing was provisioned, and the role then takes it out. A role that cannot read them all provisions nothing that costs money. An agent that works outside a campaign, or that cannot ask that role, provisions nothing that costs money. The roadmap is kept in the tracker, as the parent specifications and their tickets. Left as blocked on purpose: every path that `frozen_paths` of `chaos/project.yaml` covers, each file it lists and each file under a directory it lists, which the chaos contract freezes and which changes by one route, the one that the entry of 2026-12-10 under "Guidance" in `docs/DECISIONS.md` states (a sitting of three judges, of two model families or more, approves the change's exact diff by name under that entry's vote rule, the lead of its ticket marks its pull request ready, and the driver of the campaign that works the ticket merges it by hand, behind the driver's gate on `main`'s tip and a passing secret scan of the pull request's exact head; the full commit id of that merge is the freeze), and the value of every secret, which is written into no file, pull request, issue or log; a credential is created or rotated through the secret store by the role that holds it. A run or a step that a safety classifier stops is blocked on purpose: it stays stopped, you report it as stopped with the path of its record, and you go on with other work.
+**In this repository.** Decisions that change what this repository holds are recorded in `docs/DECISIONS.md`, each with its reason.
+A merge follows the decision under "Landing" there, and that decision is what "CI is green" means here.
+This repository is public, so no spend figure, account number, host name or credential is written into it.
+The campaigns that work on this project record what they provision, and what it costs a day, in their own records, outside this repository, where the owner reads it.
+The spend limit under "Hard limits" above is held against the sum of those records.
+An agent provisions only inside a campaign, through the role of that campaign that provisions.
+Before it commits spend, that role writes the commitment into its campaign's record and then holds the sum of every campaign's record, that entry included, against the limit; where the sum would pass the limit, the role takes the entry out and provisions nothing.
+An entry whose provisioning did not complete stays in the record until that role has read that nothing was provisioned, and the role then takes it out.
+A role that cannot read them all provisions nothing that costs money.
+An agent that works outside a campaign, or that cannot ask that role, provisions nothing that costs money.
+The roadmap is kept in the tracker, as the parent specifications and their tickets.
+Left as blocked on purpose: every path that `frozen_paths` of `chaos/project.yaml` covers, each file it lists and each file under a directory it lists, which the chaos contract freezes and which changes by one route, the one that the entry of 2026-12-10 under "Guidance" in `docs/DECISIONS.md` states (a sitting of three judges, of two model families or more, approves the change's exact diff by name under that entry's vote rule, the lead of its ticket marks its pull request ready, and the driver of the campaign that works the ticket merges it by hand, behind the driver's gate on `main`'s tip and a passing secret scan of the pull request's exact head; the full commit id of that merge is the freeze), and the value of every secret, which is written into no file, pull request, issue or log; a credential is created or rotated through the secret store by the role that holds it.
+A run or a step that a safety classifier stops is blocked on purpose: it stays stopped, you report it as stopped with the path of its record, and you go on with other work.
 
 Beside the section, three rules hold:
 
