@@ -352,7 +352,11 @@ const ZONE_LOST: &[&str] = &[
 /// statuses (`shard-silent`); a loss while
 /// another volume of the zone reads impaired holds the replacement until the operator releases it
 /// (`replacement-held`), with the shard blocked meanwhile and without a live owner (`shard-blocked`,
-/// `shard-silent`). A report that reaches the zone loop with its tag altered counts as a refused tag on the zone's
+/// `shard-silent`). Where the other volume turns impaired behind the loss, the flip behind the release waits for the
+/// lost volume's detach to settle as well, and the shard has no live owner for longer than six statuses
+/// (`shard-silent`). Where a replacement cell's crash follows the landed last write of its step, its shard's silent
+/// run behind the flip that waits for the detach ends one status under the row's window, and the cell's set lacks
+/// `shard-silent`. A report that reaches the zone loop with its tag altered counts as a refused tag on the zone's
 /// status (`report-forged`). A volume listed attached to an instance no host runs makes its owner read its listing
 /// foreign (`enumeration-foreign`) and withdraw with a flip request, and the shard blocked on it.
 ///
@@ -425,10 +429,17 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "hold-device",
             "replacement-held",
             "shard-blocked",
+            "shard-silent",
             "volume-lost",
         ],
         Replace(cell) if cell.boundary == Boundary::Flip && cell.ending != Ending::Lost => {
             &["hold-device", "volume-lost", "volume-unnamed"]
+        }
+        Replace(cell)
+            if cell.ending != Ending::Lost
+                && !matches!(cell.boundary, Boundary::CreateOpen | Boundary::CreateIssued) =>
+        {
+            &["hold-device", "volume-lost"]
         }
         Replace(_) => &["hold-device", "shard-silent", "volume-lost"],
         Wave { .. } | WaveCase(WaveCase::Apart | WaveCase::Unenrolled | WaveCase::Retried) => {
