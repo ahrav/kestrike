@@ -13,8 +13,8 @@ use super::super::super::fixtures::{Desk, held, number, recorded, retried, rows,
 use crate::measure::tape;
 use crate::measure::workload::Workload;
 use crate::tools::measure_drive::{
-    Admission, Bound, Client, Counters, Decided, Pair, Patches, Phase, Plan, Poll, StandIn, Tape,
-    drive,
+    Admission, Bound, Client, Counters, Decided, Pair, Patches, Phase, Plan, Poll, Port, StandIn,
+    Tape, drive,
 };
 
 /// 30 requests a second for 2 seconds, a tenth of them misses, over 64 keys of four small
@@ -90,14 +90,14 @@ impl Client for Counting {
         let k = self.answers;
         self.answers += 1;
         Counters {
-            port: [
-                Some(k),
-                Some(2 * k),
-                Some(3 * k),
-                None,
-                Some(5 * k),
-                Some(6 * k),
-            ],
+            port: Port {
+                bw_in_allowance_exceeded: Some(k),
+                bw_out_allowance_exceeded: Some(2 * k),
+                pps_allowance_exceeded: Some(3 * k),
+                conntrack_allowance_exceeded: None,
+                linklocal_allowance_exceeded: Some(5 * k),
+                rx_missed_frames: Some(6 * k),
+            },
             handle: BTreeMap::from([("fetch.get_retries".to_owned(), 10 * k)]),
             poll: Poll::Runtime(Some(100 * k)),
         }

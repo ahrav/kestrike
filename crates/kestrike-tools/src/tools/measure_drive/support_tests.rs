@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::{
-    Admission, Bound, Client, Counters, Decided, Decision, Phase, Plan, Poll, StandIn, Stop,
+    Admission, Bound, Client, Counters, Decided, Decision, Phase, Plan, Poll, Port, StandIn, Stop,
     TURN_US, Tape,
 };
 use crate::measure::reader::{Value, parse};
@@ -573,14 +573,14 @@ impl Client for Rig {
             Some(first) => Poll::Runtime(first.map(|first| first + reads)),
         };
         let counters = Counters {
-            port: [
-                Some(turns),
-                Some(self.admissions.len() as u64),
-                None,
-                Some(falling),
-                Some(0),
-                Some(0),
-            ],
+            port: Port {
+                bw_in_allowance_exceeded: Some(turns),
+                bw_out_allowance_exceeded: Some(self.admissions.len() as u64),
+                pps_allowance_exceeded: None,
+                conntrack_allowance_exceeded: Some(falling),
+                linklocal_allowance_exceeded: Some(0),
+                rx_missed_frames: Some(0),
+            },
             handle,
             poll,
         };
@@ -614,6 +614,18 @@ pub(super) struct Span {
     pub(super) begin_us: u64,
     pub(super) end_us: Option<u64>,
     pub(super) rows: Vec<Sample>,
+}
+
+/// The six counts of `port` in the order a phase line states them.
+pub(super) fn listed(port: &Port) -> Vec<Option<u64>> {
+    vec![
+        port.bw_in_allowance_exceeded,
+        port.bw_out_allowance_exceeded,
+        port.pps_allowance_exceeded,
+        port.conntrack_allowance_exceeded,
+        port.linklocal_allowance_exceeded,
+        port.rx_missed_frames,
+    ]
 }
 
 /// One opening or closing line of a samples file, the read-back's among them: its word,

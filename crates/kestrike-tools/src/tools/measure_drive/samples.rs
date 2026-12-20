@@ -6,7 +6,7 @@
 //!
 //! An opening and a closing line state what the client counted at that bound of the phase, read
 //! outside the phase's span: `counters`, the six counts of its port in the order of
-//! [`Counters::port`], each a number or `null` where the client gave none, and
+//! [`Port`]'s fields, each a number or `null` where the client gave none, and
 //! `handle_counters`, the client's own counters by the names the client gives them. Behind
 //! those two a line states `poll_turns`, the cumulative count of turns of the thread that turns
 //! the client's poll, where the driver has one for that bound, and no such member where it has
@@ -36,7 +36,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
-use super::client::{Counters, POLL_TURNS};
+use super::client::{Counters, POLL_TURNS, Port};
 use super::plan::{DIGEST_DIGITS, digest_formed};
 
 pub const FORM: u64 = 2;
@@ -188,9 +188,26 @@ fn or_null(value: Option<u64>) -> String {
 }
 
 /// The members a phase line holds behind its stamp: `counters`, `handle_counters` and, where
-/// `poll_turns` is a count, [`POLL_TURNS`].
+/// `poll_turns` is a count, [`POLL_TURNS`]. The six counts of the port stand in the order of
+/// [`Port`]'s fields, and this is the one statement of that order.
 fn counted(counters: &Counters, poll_turns: Option<u64>) -> String {
-    let port: Vec<String> = counters.port.iter().map(|count| or_null(*count)).collect();
+    let Port {
+        bw_in_allowance_exceeded,
+        bw_out_allowance_exceeded,
+        pps_allowance_exceeded,
+        conntrack_allowance_exceeded,
+        linklocal_allowance_exceeded,
+        rx_missed_frames,
+    } = counters.port;
+    let port = [
+        bw_in_allowance_exceeded,
+        bw_out_allowance_exceeded,
+        pps_allowance_exceeded,
+        conntrack_allowance_exceeded,
+        linklocal_allowance_exceeded,
+        rx_missed_frames,
+    ]
+    .map(or_null);
     let handle = counters.handle.iter();
     let handle: Vec<String> = handle
         .map(|(name, count)| format!("{}:{count}", quoted(name)))

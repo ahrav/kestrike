@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use super::support_tests::{Case, Change, POPULATION, Rig};
+use super::support_tests::{Case, Change, POPULATION, Rig, listed};
 use super::{Bound, Decision};
 
 /// Each of the eight opening and closing lines of a run states what the client answered when
@@ -30,10 +30,13 @@ fn each_opening_and_closing_line_states_what_the_client_answered_at_its_bound() 
     for ((phase, bound, _, answered), edge) in rig.bounds.iter().zip(&file.edges) {
         let stated = (edge.phase.as_str(), edge.closes);
         assert_eq!(stated, (phase.word(), *bound == Bound::End));
-        assert_eq!(edge.port, answered.port, "{edge:?}");
+        assert_eq!(edge.port, listed(&answered.port), "{edge:?}");
         assert_eq!(edge.handle, answered.handle, "{edge:?}");
         // The rig answers the turns it has taken as its port's first count.
-        assert_eq!(edge.poll_turns, answered.port[0], "{edge:?}");
+        assert_eq!(
+            edge.poll_turns, answered.port.bw_in_allowance_exceeded,
+            "{edge:?}"
+        );
     }
     let turns: Vec<u64> = file
         .edges

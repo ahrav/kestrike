@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::samples::{Op, Outcome, Pair, Patches, Phase, Row, Samples};
-use super::{Counters, Poll};
+use super::{Counters, Poll, Port};
 
 /// The fixture rows of the form, with 64 digits in the place of the workload's digest. The run's
 /// fifth admitted call is the read-back of the steady fill, which writes no row, so the rows'
@@ -71,14 +71,14 @@ fn the_samples_writer_writes_the_fixture_lines_byte_for_byte() {
     // takes the count of the poll's turns from the driver and reads none off the answer, so the
     // thread the answer names moves no byte.
     let counted = |second, fourth, last, [retries, complete]: [u64; 2]| Counters {
-        port: [
-            Some(0),
-            Some(second),
-            None,
-            Some(fourth),
-            Some(0),
-            Some(last),
-        ],
+        port: Port {
+            bw_in_allowance_exceeded: Some(0),
+            bw_out_allowance_exceeded: Some(second),
+            pps_allowance_exceeded: None,
+            conntrack_allowance_exceeded: Some(fourth),
+            linklocal_allowance_exceeded: Some(0),
+            rx_missed_frames: Some(last),
+        },
         handle: BTreeMap::from([
             ("fetch.get_retries".to_owned(), retries),
             ("fetch.outcomes.complete".to_owned(), complete),
@@ -86,7 +86,7 @@ fn the_samples_writer_writes_the_fixture_lines_byte_for_byte() {
         poll: Poll::Runtime(Some(1)),
     };
     let none = Counters {
-        port: [None; 6],
+        port: Port::default(),
         handle: BTreeMap::new(),
         poll: Poll::Driver,
     };
@@ -169,6 +169,89 @@ fn the_samples_writer_writes_the_fixture_lines_byte_for_byte() {
         r#""patches":{{"client":{{"install":"{install}","commit":"{commit}"}},"owner":null}},"debug_assertions":false}}"#
     );
     assert!(header.trim_end().ends_with(&patches), "{header}");
+}
+
+/// A phase line states the port's six counts each at its own place: the five allowance counts
+/// in the order of inbound bandwidth, outbound bandwidth, packets a second, tracked connections
+/// and link-local traffic, and then the receiving port's missed frames. With six counts that
+/// differ, each named by its field, the line holds each at that place, so a writer that set two
+/// counts in each other's places states another line; and each count alone missing is `null`
+/// at its place and moves no other.
+#[test]
+fn a_phase_line_states_each_of_the_port_s_six_counts_at_its_own_place() {
+    let port = Port {
+        bw_in_allowance_exceeded: Some(11),
+        bw_out_allowance_exceeded: Some(22),
+        pps_allowance_exceeded: Some(33),
+        conntrack_allowance_exceeded: Some(44),
+        linklocal_allowance_exceeded: Some(55),
+        rx_missed_frames: Some(66),
+    };
+    let line = |port: Port| {
+        let counters = Counters {
+            port,
+            handle: BTreeMap::new(),
+            poll: Poll::Driver,
+        };
+        let mut out = Vec::new();
+        let mut samples = Samples::new(&mut out, false, None);
+        let written = samples.end(Phase::Saturation, 7, &counters, None);
+        assert!(written.is_ok(), "{written:?}");
+        String::from_utf8(out).expect("UTF-8")
+    };
+    let stated = |counts: &str| {
+        format!(
+            "{{\"phase\":\"saturation\",\"end_us\":7,\"counters\":[{counts}],\"handle_counters\":{{}}}}\n"
+        )
+    };
+    assert_eq!(line(port), stated("11,22,33,44,55,66"));
+    let missing = [
+        (
+            Port {
+                bw_in_allowance_exceeded: None,
+                ..port
+            },
+            "null,22,33,44,55,66",
+        ),
+        (
+            Port {
+                bw_out_allowance_exceeded: None,
+                ..port
+            },
+            "11,null,33,44,55,66",
+        ),
+        (
+            Port {
+                pps_allowance_exceeded: None,
+                ..port
+            },
+            "11,22,null,44,55,66",
+        ),
+        (
+            Port {
+                conntrack_allowance_exceeded: None,
+                ..port
+            },
+            "11,22,33,null,55,66",
+        ),
+        (
+            Port {
+                linklocal_allowance_exceeded: None,
+                ..port
+            },
+            "11,22,33,44,null,66",
+        ),
+        (
+            Port {
+                rx_missed_frames: None,
+                ..port
+            },
+            "11,22,33,44,55,null",
+        ),
+    ];
+    for (port, counts) in missing {
+        assert_eq!(line(port), stated(counts));
+    }
 }
 
 /// A pair holds each digest in the one form the header writes, 64 lowercase hexadecimal digits:

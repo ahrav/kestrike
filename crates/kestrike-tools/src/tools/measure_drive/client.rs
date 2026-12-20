@@ -56,10 +56,8 @@ pub enum Bound {
 
 /// What a client counted as the driver stands at a phase's bound.
 ///
-/// `port` holds six counts of the client's dataplane port in one order: the port's five
-/// allowance counts, of inbound bandwidth, outbound bandwidth, packets a second, tracked
-/// connections and link-local traffic, and then the receiving port's count of missed frames.
-/// Each is `None` where the client cannot give it: a count that is missing is never 0.
+/// `port` holds six counts of the client's dataplane port, each under its own name. A count
+/// is `None` where the client cannot give it: a count that is missing is never 0.
 ///
 /// `handle` holds the client's own counters, each under the name the client gives it, as
 /// [`Client::members`] names the header's members. A counter the client does not have is
@@ -72,9 +70,29 @@ pub enum Bound {
 /// poll's turns the phase line states as [`POLL_TURNS`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Counters {
-    pub port: [Option<u64>; 6],
+    pub port: Port,
     pub handle: BTreeMap<String, u64>,
     pub poll: Poll,
+}
+
+/// Six counts of a client's dataplane port: the port's five allowance counts, each the count
+/// of packets the port's allowance of that name held back or dropped, and the receiving
+/// port's count of missed frames. Each is `None` where the client cannot give it. A phase line
+/// states the six in the order of these fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Port {
+    /// The allowance of inbound bandwidth.
+    pub bw_in_allowance_exceeded: Option<u64>,
+    /// The allowance of outbound bandwidth.
+    pub bw_out_allowance_exceeded: Option<u64>,
+    /// The allowance of packets a second.
+    pub pps_allowance_exceeded: Option<u64>,
+    /// The allowance of tracked connections.
+    pub conntrack_allowance_exceeded: Option<u64>,
+    /// The allowance of traffic to link-local services.
+    pub linklocal_allowance_exceeded: Option<u64>,
+    /// The frames the receiving port missed.
+    pub rx_missed_frames: Option<u64>,
 }
 
 /// The member of a phase's opening and closing line that states the cumulative count of turns
@@ -151,7 +169,7 @@ pub trait Client {
     /// answers [`Poll::Runtime`].
     fn bound(&mut self, _phase: Phase, _bound: Bound) -> Counters {
         Counters {
-            port: [None; 6],
+            port: Port::default(),
             handle: BTreeMap::new(),
             poll: Poll::Driver,
         }
