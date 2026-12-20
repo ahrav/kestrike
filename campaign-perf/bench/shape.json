@@ -1,0 +1,8 @@
+{
+ "read_ops": 16,
+ "read_commands": 16,
+ "read_ahead": 0,
+ "buffer_bytes": 262144,
+ "table_depth": 24,
+ "metadata_commands": 1
+}

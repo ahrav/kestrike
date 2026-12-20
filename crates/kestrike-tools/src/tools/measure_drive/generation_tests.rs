@@ -173,7 +173,7 @@ impl Client for Shut {
 
 fn runs(mut client: Shut) -> (Shut, Vec<Event>) {
     TRACE.with_borrow_mut(Vec::clear);
-    let ended = driver::drive(&mut client, &span_tests::tape(), &mut Vec::new());
+    let ended = driver::drive(&mut client, &span_tests::tape(), false, &mut Vec::new());
     assert!(ended.is_ok(), "{ended:?}");
     (client, TRACE.take())
 }
@@ -327,7 +327,7 @@ fn a_fill_s_stamps_are_read_behind_the_generation_of_its_content() {
     COST_US.set(7);
     let mut client = Timed::default();
     let mut out = Vec::new();
-    let ended = driver::drive(&mut client, &span_tests::tape(), &mut out);
+    let ended = driver::drive(&mut client, &span_tests::tape(), false, &mut out);
     assert!(ended.is_ok(), "{ended:?}");
     let generations = generated(|_| true) as u64;
     assert_eq!(GENERATED_US.get(), 7 * generations, "the generator moved");

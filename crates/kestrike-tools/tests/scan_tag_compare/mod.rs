@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use kestrike_tools::json::{self, Value};
-use kestrike_tools::temp_dir::make_temp_dir;
 
+use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
 
 mod command;
@@ -28,15 +28,6 @@ fn tree() -> PathBuf {
         .join("../..")
         .canonicalize()
         .expect("the checkout's top resolves")
-}
-
-/// `Scratch` owns a directory made under the scratch root and removes its tree on drop.
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 use crate::stand_in::executable_private as script;
@@ -147,10 +138,7 @@ fn member<'a>(value: &'a Value, key: &str) -> &'a Value {
 
 #[test]
 fn each_command_runs_in_the_built_binary_on_the_lane_s_evidence() {
-    let root = scratch_root()
-        .canonicalize()
-        .expect("the scratch root resolves");
-    let scratch = Scratch(make_temp_dir("scan-tag-compare-", &root).expect("the scratch is made"));
+    let scratch = Scratch::within(scratch_root(), "scan-tag-compare");
     let evidence = scratch.0.join("evidence");
     fs::DirBuilder::new()
         .mode(0o700)
