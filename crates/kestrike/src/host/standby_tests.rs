@@ -451,6 +451,80 @@ fn a_takeover_refused_unfenced_retries_at_the_role_read_that_finds_the_mark_with
 }
 
 #[test]
+fn a_retry_at_the_mark_whose_step_one_read_fails_retries_at_the_next_role_read() {
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let fenced = store.clone();
+    let now = Cell::new(999);
+    let stood = stood(
+        &store,
+        &standby(c_host(), c_record(), &registry, &now),
+        &mut |period, stop| match period {
+            2 => Some(witness),
+            3 => {
+                fence_owner(&fenced);
+                for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {
+                    fenced.schedule(arm);
+                }
+                None
+            }
+            10 => {
+                stop.store(true, Ordering::Release);
+                None
+            }
+            _ => None,
+        },
+        &no_persist,
+    );
+    assert_eq!(
+        stood.exit, None,
+        "the second retry at the mark ends the wait in a tenure"
+    );
+    assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
+    assert_eq!(stood.tenure, Some(Target::of(&shard_now(&store))));
+}
+
+#[test]
+fn a_standby_the_loop_fenced_no_owner_for_refuses_unfenced_with_no_write_and_no_retry() {
+    use crate::failover::report::{RecoveryCheck, RecoveryOutcome};
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let now = Cell::new(999);
+    let stood = stood(
+        &store,
+        &standby(c_host(), c_record(), &registry, &now),
+        &mut |period, stop| match period {
+            2 => Some(witness),
+            8 => {
+                stop.store(true, Ordering::Release);
+                None
+            }
+            _ => None,
+        },
+        &no_persist,
+    );
+    assert_eq!(stood.exit, Some(Exit::Stopped));
+    assert_eq!(shard_now(&store), shard_record(), "no write");
+    assert!(writes(&stood.calls).is_empty(), "{:?}", stood.calls);
+    assert_eq!(commands(&registry), Vec::<&str>::new(), "no device command");
+    let refused = (stood.recovery.outcome, stood.recovery.check);
+    assert_eq!(
+        refused,
+        (
+            Some(RecoveryOutcome::Refused),
+            Some(RecoveryCheck::Unfenced)
+        )
+    );
+    assert_eq!(
+        stood.recovery.attempts,
+        Some(1),
+        "no retry without the mark"
+    );
+}
+
+#[test]
 fn a_valid_witness_starts_one_takeover_that_ends_in_a_tenure() {
     let store = store(shard_record(), with_c());
     fence_owner(&store);
@@ -1667,13 +1741,21 @@ fn a_takeover_refused_with_no_write_is_nominated_again_and_commits() {
     assert_eq!(published, 1, "the detector published the target once");
 }
 
-/// The control that sends only the last tick's published values delivers one nomination, so the takeover never runs
-/// again after its refusal.
+/// The control that sends only the last tick's published values delivers one nomination. The retry at the mark
+/// takes the shard after the refusal. Under `NoRetry`, the takeover stops at the refusal.
 #[test]
 fn the_control_that_sends_only_the_published_values_fails_the_retried_takeover() {
     let registry = own_holds();
     let (stood, delivered, _, _) =
         super::agent::tests::planted("published-only", || retried_takeover(&registry));
+    assert_eq!(delivered, 1, "no second nomination arrives");
+    assert_eq!(stood.exit, None, "the retry at the mark takes the shard");
+    assert!(stood.tenure.is_some());
+    let registry = own_holds();
+    let (stood, delivered, _, _) = {
+        let _no_retry = super::recover::NoRetry::set();
+        super::agent::tests::planted("published-only", || retried_takeover(&registry))
+    };
     assert_eq!(delivered, 1, "no second nomination arrives");
     assert_eq!(stood.exit, Some(Exit::Stopped));
     assert_eq!(stood.tenure, None);

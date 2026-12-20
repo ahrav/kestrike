@@ -13,7 +13,7 @@ use crate::failover::restart::tests::{own, shard_now, volume_id};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Deposing, Event, State};
 use crate::failover::takeover::tests::{
-    c_host, c_pair, fence_owner, rewrite, stored_c, takeover_of,
+    Unfenced, c_host, c_pair, fence_owner, rewrite, stored_c, takeover_of,
 };
 use crate::host::fencer_tests::{Driving, commands, fencer_of, shared_table};
 use crate::host::recover::{Recovery, Role};
@@ -623,11 +623,20 @@ impl<'w> Stage<'w> {
 /// C's takeover of the volume on `media` through a fencer on the shared reservation table `registry`: it commits
 /// in `store` and preempts.
 pub(crate) fn take_over(registry: &Control, media: &Media, store: &Shared) {
+    fence_owner(store);
+    take_over_as_marked(registry, media, store);
+}
+
+pub(crate) fn take_over_unfenced(registry: &Control, media: &Media, store: &Shared) {
+    let _unfenced = Unfenced::set();
+    take_over_as_marked(registry, media, store);
+}
+
+fn take_over_as_marked(registry: &Control, media: &Media, store: &Shared) {
     let (disk, _control) = host_over(registry, media, c_pair());
     let arena = arena_with(16, 9);
     let clock = Ticking::default();
     let mut fencer = fencer_of(disk, c_pair(), &arena, &clock);
-    fence_owner(store);
     takeover_of(store, c_host())
         .run(&mut store_client(store), &stored_c(), &mut fencer)
         .expect("C's takeover");

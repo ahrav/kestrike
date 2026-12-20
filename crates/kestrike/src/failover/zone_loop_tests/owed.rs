@@ -1,6 +1,7 @@
 //! ABANDON-OWED in `zone_loop::replace`: while the loop keeps the entry of its own abandon, its step sends the
 //! receipt's move for the retired volume. A loop with no entry reads the same records as a rejection.
 
+use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{OperatorRelease, ReconcileError, Reconciler, StandbyGate};
 use crate::failover::records::{ShardRecord, VolumeId, VolumeState};
@@ -1006,7 +1007,7 @@ fn a_failed_retirement_keeps_its_entry_by_the_write_that_failed() {
     ];
     for row in rows {
         let (planned, stage, arm, committed, kept) = row;
-        let (mut cell, _) = lost_zone();
+        let (mut cell, lost) = lost_zone();
         let replacement = match planned {
             Planned::NamedSpare => named(&mut cell),
             Planned::Recorded | Planned::RetiredByPeer => recorded(&mut cell),
@@ -1016,6 +1017,12 @@ fn a_failed_retirement_keeps_its_entry_by_the_write_that_failed() {
             peer(&cell).retire_spare(shard(1), &rejected).unwrap();
         }
         cell.fixture.world.volume(replacement, error());
+        let world = &mut cell.fixture.world;
+        let rows = world.volumes.iter().filter(|row| row.volume == lost.active);
+        let ids = rows.flat_map(|row| row.attachments.iter().filter_map(|id| InstanceId::new(id)));
+        for listed in ids.collect::<Vec<_>>() {
+            world.detach(lost.active, listed);
+        }
         let keys = [
             Key::Replacement(shard(1)),
             Key::Shard(shard(1)),

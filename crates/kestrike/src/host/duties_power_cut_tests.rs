@@ -904,11 +904,14 @@ fn commits(store: &Shared) -> usize {
 
 fn returned(store: &Shared, media: &Media) -> (Opened, Vec<String>) {
     use crate::host::recover_tests::Identity;
-    use crate::host::serve::loop_tests::take_over;
+    use crate::host::serve::loop_tests::{take_over, take_over_unfenced};
     let registry = crate::host::recover_tests::own_holds();
     let volume = || (store.clone(), media.clone());
     let first = crate::sim::unwind::caught(|| {
-        take_over(&registry, media, store);
+        match PLANTED.get() {
+            Some(Planted::Restart(_)) => take_over_unfenced(&registry, media, store),
+            _ => take_over(&registry, media, store),
+        }
         replaying(|| {
             staged_restart_as(Identity::standby(), (volume(), registry.clone()), read_keys)
         })
