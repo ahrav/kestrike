@@ -202,7 +202,7 @@ fixture attaches a simulated one. At that
 tick it then runs one install tick of a warm load over the simulated device, where one lane holds 23
 entries, and asserts that the tick makes all of them resident, leaves none pending and moves the load to its
 publication stage; it names the three counts when it fails. A block
-starts it by its exact name on each of its three executables, with no build between an executable's build and
+starts it by its exact name on each of its three executables, with no build of that file between its build and
 its probe: the block holds each ordinary executable's SHA-256 from its build to its probe and ends where a
 command between them rebuilt the file. It ends unless the two ordinary executables each read one case failed
 with `install_run found 16` and exit 101, and the measure executable reads one case passed and exit 0; the
@@ -1810,17 +1810,20 @@ as no pair.
   probe. At the release executable the order is: the block takes the file's SHA-256, `unarmed` lists the
   file, the cell's cases run through a Cargo command of their own, which selects its executable itself, and
   the digest check behind that pass shows that the path holds the bytes it held ahead of the listing.
+  The later block's command selects the release executable of `cell_unit`: that block's two `unarmed` calls
+  list the library's executable and the measure copy, and the digest check behind its pass reads the
+  library's path.
   `unarmed` runs the file with `--list`, which names every case, the ignored ones included. It returns a
   failure, which ends the block, where the listing fails, where it holds no line of the measure's entry, an
   empty listing included, and where it names the test allocator's own refusal case or the cell's case of a
   refused key reservation. The head form compiles the refusal and both cases in a test build with debug
-  assertions on, and the release profile builds with them off, so the head form's two executables forward
-  every allocation call to the system allocator. A release profile with debug assertions on
-  (`CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true`, or a `debug-assertions` line of the workspace's release
-  profile) compiles the refusal and both cases into the head form's two executables, and a later build's
-  first call then ends its block ahead of the release pass. The start form lists neither case under either
-  setting: its binding file's `refusal_cases!` expands to nothing, and the start commit's allocator holds
-  no refusal.
+  assertions on, the allocator's case into the library's executable and the cell's case into `cell_unit`'s,
+  and the release profile builds with them off, so each release test executable of the head form forwards
+  every allocation call to the system allocator. A `debug-assertions` line of the workspace's release
+  profile compiles the refusal and the allocator's case into the two files the later block lists, and a
+  later build's first call then ends its block ahead of the release pass. The start form lists neither case
+  under either setting: its binding file's `refusal_cases!` expands to nothing, and the start commit's
+  allocator holds no refusal.
 - Ahead of the first rename the block takes the three SHA-256 values it prints at its end, and ahead of each
   of its reads of the kind's two files it ends where `$kind/start-form.lock` or `$kind/closure.txt` is a link or no regular file,
   so a later build ends ahead of both renames where either is missing. It ends where a final name stands as
