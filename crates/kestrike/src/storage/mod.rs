@@ -665,6 +665,8 @@ pub(crate) mod conservation;
 mod control;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod coverage;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod demand;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod departed_attempt_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1135,6 +1137,8 @@ pub use closing::{CloseBlockers, CloseError, CloseStage, ClosingReport};
 pub use completed::{CompleteError, Completed};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use coverage::{Advance, CoverageError, FeedContract, FeedError};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use demand::DemandFilter;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub use device::CanaryError;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
