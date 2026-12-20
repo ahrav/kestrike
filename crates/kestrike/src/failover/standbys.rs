@@ -517,7 +517,8 @@ pub enum Closed {
     /// The host's own entry blocks a new attach (ATTACH-AFTER-GONE). A retained `Ended` entry blocks it until
     /// reclamation marks the entry gone. A latest format-2 detach or force-detach blocks it while that event stays the
     /// host's latest, since only an `Ended` entry turns gone. A takeover fence's mark is read as the entry behind it
-    /// (`VolumeRecord::latest_entry`): it blocks while that entry is ended and admits the attach once it is gone.
+    /// (`VolumeRecord::latest_entry`): it blocks while that entry is ended and admits the attach once it is gone. If
+    /// the record sheds the gone entry at the event cap, the takeover mark remains the host's latest event.
     OwnEntry,
     /// A recorded pair holds the key of the entry number the attach takes: the next entry's for a new attach, or the
     /// host's live unenrolled entry's own.

@@ -189,10 +189,10 @@ pub(crate) fn fence_of(store: &Shared, shard: crate::net::ownership::Shard) {
     let record = restart_tests::shard_now_of(store, shard);
     let standby = record.standby.expect("the fenced shard names a standby");
     let target = Target::of(&record);
-    let witness = steps.deposition(&gate, shard, target, standby).unwrap();
+    let witness = steps.deposition(&gate, shard, target, standby, &[]).unwrap();
     let lookup = Some(instance_of(record.owner));
     steps.end_deposed(&gate, &witness, lookup).unwrap();
-    let witness = steps.deposition(&gate, shard, target, standby).unwrap();
+    let witness = steps.deposition(&gate, shard, target, standby, &[]).unwrap();
     let listings = [1, 2].map(|at| Listing { at, instances: &[] });
     let timing = Settle {
         requested: 0,

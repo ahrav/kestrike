@@ -339,8 +339,8 @@ pub enum Reason {
     Attacher,
     /// The fence reached its deadline, `ZoneBounds::fence_us` (`FENCE_PERIODS × detach_settle_us`) after its start.
     Fence,
-    /// TAKEOVER-FENCE: the volume record holds at least `MAX_EVENTS` events and `removable_gone(owner)` is empty, so
-    /// the plan refuses the owner's `End` (`Plan::capped`).
+    /// TAKEOVER-FENCE: when the volume record reaches its fence-mark capacity (`reconcile::mark_room`), the plan
+    /// refuses the owner's `End` (`Plan::capped`).
     EntryCap,
 }
 
@@ -850,7 +850,8 @@ impl Tick<'_> {
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Runs `survey`'s plan at `now_us`, the loop's elapsed clock, and returns each step's outcome in plan order,
-    /// and behind them an `Alarm(Binding)` for each `End` the plan refused (`Plan::refused`).
+    /// followed by an `Alarm(Binding)` for each step in `Plan::refused`, an `Alarm(EntryCap)` for each `End` in
+    /// `Plan::capped` and an `Alarm(Fence)` for each `Detach` in `Plan::relisted`.
     ///
     /// # Errors
     ///
@@ -1025,11 +1026,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             reclaim: None,
             replaced: None,
         });
+        let relisted = survey.plan().relisted.iter().map(|&step| Outcome {
+            step,
+            verdict: Verdict::Alarm(Reason::Fence),
+            reply: None,
+            reclaim: None,
+            replaced: None,
+        });
         Ok(outcomes
             .into_iter()
             .flatten()
             .chain(refused)
             .chain(capped)
+            .chain(relisted)
             .collect())
     }
 

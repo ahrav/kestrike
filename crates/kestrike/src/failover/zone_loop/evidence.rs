@@ -387,6 +387,7 @@ struct Seen {
     latest: Option<Arc<HostReport>>,
     advanced_us: Option<u64>,
     unanswered_us: Option<u64>,
+    gap_us: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -413,6 +414,7 @@ impl ReportMemory {
                 latest: None,
                 advanced_us: None,
                 unanswered_us: None,
+                gap_us: None,
             };
             (entry.host, kept.unwrap_or_else(untracked))
         };
@@ -445,6 +447,10 @@ impl ReportMemory {
 
     pub fn forget(&mut self, host: Host) {
         self.hosts.remove(&host);
+    }
+
+    pub(crate) fn gap_us(&self, host: Host) -> Option<u64> {
+        self.hosts.get(&host)?.gap_us
     }
 
     pub fn answered_us(&self, host: Host, now_us: u64) -> u64 {
@@ -490,6 +496,7 @@ impl ReportMemory {
         let Some(current) = seen.current else {
             seen.current = Some(slot);
             seen.baseline_us = now_us;
+            seen.gap_us = None;
             return true;
         };
         let promoted = match (admission, recorded) {
@@ -503,6 +510,9 @@ impl ReportMemory {
             for kept in seen.boots.iter_mut().flatten() {
                 kept.rose = false;
             }
+            let since = seen.advanced_us.unwrap_or(seen.baseline_us);
+            let blind = seen.unanswered_us.is_some_and(|at| at >= since);
+            seen.gap_us = (!blind).then(|| now_us.saturating_sub(since));
             seen.advanced_us = Some(now_us);
         } else {
             seen.boots[slot] = Some(Boot {

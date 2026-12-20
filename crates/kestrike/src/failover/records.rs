@@ -1884,6 +1884,21 @@ impl VolumeRecord {
             .map(|(at, _)| at)
     }
 
+    /// `sheds_in_order` returns `candidates` in two groups, each in the iteration order of `candidates`. The second
+    /// group holds each candidate whose sequence matches the sequence [`VolumeRecord::latest_entry`] returns for its
+    /// host and for which `latest` returns `None` or an entry with a different sequence; the first group holds the
+    /// rest.
+    pub(crate) fn sheds_in_order(&self, candidates: impl Iterator<Item = usize>) -> Vec<usize> {
+        let marked = |at: &usize| {
+            let gone = &self.events[*at];
+            let entry = self.latest_entry(gone.host).map(|(seq, _)| seq);
+            let latest = self.latest(gone.host).map(|(seq, _)| seq);
+            entry == Some(gone.seq) && latest != Some(gone.seq)
+        };
+        let (behind, free): (Vec<usize>, Vec<usize>) = candidates.partition(marked);
+        free.into_iter().chain(behind).collect()
+    }
+
     /// Whether a caller binds `host` as a peer through its own instance lookup: `host`'s newest retained attach,
     /// ended or gone entry is an attach or ended entry that binds no instance, as every attach of a format-2 record
     /// is, its later detach or force detach markers included. A newest entry that binds an instance gives the
