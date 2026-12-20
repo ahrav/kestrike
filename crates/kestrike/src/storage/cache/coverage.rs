@@ -1987,8 +1987,8 @@ impl Fencing {
     ///
     /// # Errors
     ///
-    /// The latched withdrawal, with no request; [`Fencing::checked`]'s errors on a re-read;
-    /// [`Withdraw::Store`] for any other write error.
+    /// The latched withdrawal, with no request; otherwise [`Fencing::cover_end`]'s errors other than
+    /// [`Withdraw::Unpaired`], in that list's order.
     ///
     /// # Panics
     ///
