@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 28 |
+| Revision | 29 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, `holds.operator` is recorded as the run last read it, and what stopped it is recorded with the runbook, the escalation or the pending read it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); an owner entry that serves with a withhold or a refusal label, pending by step 4's Deviation; and an owner entry that serves without a warm load, a host that does not run or report, or an origin rate past its budget, at its escalation. Otherwise every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
 | Entry conditions | The zone's hosts are stopped or unreachable, and the cause is repaired. Two readings from before the outage are on record: the zone's origin request rate as `{origin_baseline}`, with the window it was measured over, and the zone's shard records as `{zone_baseline}`, which step 2 compares. An unplanned outage leaves no time to take either, so each comes from a snapshot the operator keeps current; the producer of the shard-record snapshot: `TBD - BLOCKS EXECUTION` (no job of this tree writes it). For a zone that holds a record of `Instance` reach, the snapshot of `{zone_baseline}` also holds, for the owner's host of each such record, the instance id and the launch time the provider listed at that read; the producer of that part: `TBD - BLOCKS EXECUTION` (no job of this tree writes it). That part states the time of that provider listing as well, which step 2 takes as the time of the read of `{zone_baseline}`. A game day takes both before its injection. |
 | Global abort | A shard row of the zone reads `Replacing`, `ReplacementHeld` or `ReplacementExhausted`: the replacement of a lost active volume, started, held or exhausted, which classes the shard cold; the zone's origin request rate passes `{origin_load_budget}` above `{origin_baseline}`; a step would start every host at once or start a shard cold. |
-| Required access | `{state_dir}`; `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the hold of steps 1 and 5); `{report_viewer}`; `{store_read_role}` (steps 2 and 4); `{ec2_read_role}` (steps 2 and 4); the reader of the origin's request rate `{origin_rate_source}` (the baseline of step 3 and the rate of step 4); the zone's instance control `{instance_control}`. The read of the account's Health events for the owner's instance of each record of `Instance` reach (step 2): `TBD - BLOCKS EXECUTION`. |
+| Required access | `{state_dir}`; `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the hold of steps 1 and 5); `{report_viewer}`; `{store_read_role}` (steps 2 and 4); `{ec2_read_role}` (steps 2 and 4); for step 2's one-line read of the zone's volumes, the sudo rule on `{reconciler_host}` that the README's section on that read names, where it is at hand; the reader of the origin's request rate `{origin_rate_source}` (the baseline of step 3 and the rate of step 4); the zone's instance control `{instance_control}`. The read of the account's Health events for the owner's instance of each record of `Instance` reach (step 2): `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}` and `{approver}` |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
@@ -123,7 +123,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   `Shared` or `Attached` reach, the volume the record names now, and the device of a record of `Instance` reach
   where the listing holds a row for it. Read each as the loop does (`volume_health` in
   `failover/zone_loop/evidence.rs`): state `in-use` or `available` with a status check of `ok` reads available,
-  and no other reading does. A record of `Instance` reach holds its data on its owner's instance storage, which
+  and no other reading does.
+  The reconciler's own read prints the joined listing one line a volume, and that reading as
+  `verdict=Available`, where its sudo rule is at hand
+  ([reading the zone's volumes](README.md#reading-the-zones-volumes)).
+  A record of `Instance` reach holds its data on its owner's instance storage, which
   the provider documents as lost when the instance stops, hibernates or terminates. So for each such record,
   ahead of its shard's batch, read the owner's instance, whose id the directory holds for the owner's host:
   `aws ec2 describe-instances --profile {ec2_read_profile} --region {region} --instance-ids <instance id> --query 'Reservations[].Instances[].{id:InstanceId,state:State.Name,launch:LaunchTime}'`,

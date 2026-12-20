@@ -380,6 +380,32 @@ labels of `crates/kestrike/src/failover/report/status_contract.json`
 field of the sealed status: `TBD - BLOCKS EXECUTION`. An absent field there
 does not mean its condition ended.
 
+### Reading the zone's volumes
+
+A step that reads the zone's volumes with their state and their status checks, joined by volume id, has the
+reconciler's own read for it, one line a volume, on `{reconciler_host}`:
+
+```sh
+sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler verdict --config {config}
+sudo -u {reconciler_user} /usr/local/bin/kestrike-reconciler verdict --config {config} | grep -v 'verdict=Available$'
+```
+
+The first line of the output reads `volumes=complete` with `listed=<n>`, and each of the `<n>` lines behind
+it reads `volume=<id> state=<state> status=<status> verdict=<verdict>`: the two provider listings joined by
+volume id, each volume once, with the zone loop's reading of it at one observation, as
+[the reconciler guide](../../agents/reconciler.md#verdict-output) states. A volume in state `error` prints
+`state=Error`. The verdict reads `Available`, `Impaired` or `none`, and `none` stands for status checks
+`insufficient-data` and for a volume the status listing leaves out. One run is one observation, so no run
+prints `Lost`. The second command keeps the first line and each volume that does not read available. On the
+first command's output, hold the count of volume lines to `listed=<n>` before a reading rests on them. The
+lines name every volume of the account in the zone, the cache's and any other.
+
+The run needs the sudo rule that the Required access row of [RB-control-plane](RB-control-plane.md) names
+for it, which the read role's one rule does not give. It reads under the reconciler's role, where the `aws`
+command lines of a step run under the read profile. Where that rule is not at hand, or the first line reads
+`volumes=incomplete` (exit 5), which shows no volume and keeps no cause, the step's two provider listings
+stand, and step 2 of RB-control-plane reads a listing that fails.
+
 ### Reading a host report
 
 A host report entry carries the fields of

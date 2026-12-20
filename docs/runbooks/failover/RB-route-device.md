@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 16 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost or its reads fail checks, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
 | Entry conditions | A device alarm fired. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{ec2_read_role}`. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{ec2_read_role}`; for step G1's one-line read of the zone's volumes, the sudo rule on `{reconciler_host}` that the README's section on that read names, where it is at hand. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
@@ -39,7 +39,11 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --filters Name=availability-zone,Values={zone_name}`
   and their status checks with `describe-volume-status` under the same zone filter, join the two listings by
   volume id, and record the id of each volume the joined listing shows in state `error`: the Deviation judges
-  each recorded volume by its id on every later listing. A `Replacing` row's `volume`
+  each recorded volume by its id on every later listing.
+  The reconciler's own read prints that joined listing one line a volume, a volume in state `error` as
+  `state=Error`, where its sudo rule is at hand
+  ([reading the zone's volumes](README.md#reading-the-zones-volumes)).
+  A `Replacing` row's `volume`
   names the created replacement, not the lost volume, and matching a shard record's volume id waits for the
   decoder (`TBD - BLOCKS EXECUTION`). For `read-defect`, the alarm's series names the volume:
   `aws ec2 describe-volume-status --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`.
