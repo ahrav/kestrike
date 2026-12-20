@@ -3153,7 +3153,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             (stalled_moves == Some(0), NO_TAKEOVER),
             (stalled_rows.iter().all(|&row| warm(row)), WARM_AFTER_STALL),
             (
-                (volumes.stalled.iter()).all(|&shard| refused_stale(report, shard)),
+                // `all` holds over no shard: a run with no stalled shard refused no nomination.
+                !volumes.stalled.is_empty()
+                    && (volumes.stalled.iter()).all(|&shard| refused_stale(report, shard)),
                 STALE_NOMINATIONS,
             ),
         ],
@@ -3167,15 +3169,20 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
                 let last = report.shards[row].recoveries.last();
                 succeeded(row) && last.is_some_and(|last| last.after_crash)
             };
+            // `all` holds over no row: a run with no stalled shard reached none of the branch's situations.
+            let stalled = !stalled_rows.is_empty();
             vec![
                 (windowed && volumes.stalled.len() == 1, VOLUME_STALLED),
                 (blocked(Blocker::VolumeImpaired) >= 1, IMPAIRED),
-                (taken.iter().all(|(moved, _)| *moved), CURRENT_TAKEOVER),
                 (
-                    taken.iter().all(|(_, unserved)| *unserved),
+                    stalled && taken.iter().all(|(moved, _)| *moved),
+                    CURRENT_TAKEOVER,
+                ),
+                (
+                    stalled && taken.iter().all(|(_, unserved)| *unserved),
                     SUPERSEDED_UNSERVED,
                 ),
-                (stalled_rows.iter().all(served), WARM_AFTER_STALL),
+                (stalled && stalled_rows.iter().all(served), WARM_AFTER_STALL),
             ]
         }
         Scenario::Wave { .. } | Scenario::WaveCase(_) => super::waves::witnesses(report),

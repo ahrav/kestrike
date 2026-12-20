@@ -297,6 +297,26 @@ fn each_witness_of_the_two_branches_behind_a_hold_reads_missing_without_its_even
         recoveries.last_mut().unwrap().after_crash = false;
     });
     assert_eq!(borrowed, missing(hosts::WARM_AFTER_STALL));
+    // A run with no stalled shard reached none of the two branches' situations.
+    let unstalled = |report: &Report| {
+        let mut copy = report.clone();
+        copy.volumes.stalled.clear();
+        copy.volumes.stall_versions.clear();
+        hosts::situations(&copy)
+    };
+    let brief = unstalled(&served);
+    assert!(
+        brief.contains(&(false, hosts::STALE_NOMINATIONS)),
+        "{brief:?}"
+    );
+    let reread = unstalled(&taken);
+    for witness in [
+        hosts::CURRENT_TAKEOVER,
+        hosts::SUPERSEDED_UNSERVED,
+        hosts::WARM_AFTER_STALL,
+    ] {
+        assert!(reread.contains(&(false, witness)), "{witness}: {reread:?}");
+    }
 }
 
 #[test]
