@@ -3233,18 +3233,16 @@ pub(crate) fn check_report(
     format!("{value}\n")
 }
 
-/// A caller's publisher of the check report. [`checked`] hands it the record's name and the report's bytes in the
-/// place of its own publication, and its answer is the publication's.
-pub(crate) type Publisher<'p> = &'p mut dyn FnMut(&str, &[u8]) -> std::io::Result<()>;
-
 /// `checked` judges the last start of the exercise's state directory and prints `RESULT` and `CLOCK`.
 ///
 /// Where its judgment ends it publishes the report `cell-check.<ordinal>` once, ahead of `RESULT`. With no
 /// `publisher` it writes the report under that name in the state directory. A caller whose own rules judge the
-/// cycle further hands a `publisher`: `checked` then writes no entry and hands the publisher the record's name
-/// and the same bytes at that place, so no report stands under the final name until that caller publishes one.
-/// A publication that fails, the check's own or the publisher's, exits 1 with the refusal `the check report:` and
-/// no `RESULT`. `checked` keeps no publisher behind its return.
+/// cycle further hands a `publisher`: `checked` then writes no entry under that name and hands the publisher
+/// the state directory, the record's name and the same bytes at that place, as a replacing write, so the caller
+/// holds the one copy of this check's report and decides what stands under the final name. `RESULT` and `CLOCK`
+/// go to `out` behind the publication's answer, so such a caller holds `out` back until its own judgment ends.
+/// A publication that fails, the check's own or the publisher's, exits 1 with the refusal `the check report:`
+/// and no `RESULT`. A publisher serves the one call it is handed to.
 pub(crate) fn checked<C: Call>(
     exercise: &Exercise,
     seen: &Seen,
@@ -3254,7 +3252,7 @@ pub(crate) fn checked<C: Call>(
     ),
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
-    publisher: Option<Publisher<'_>>,
+    publisher: Option<Publish<'_>>,
 ) -> i32 {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
@@ -3325,7 +3323,10 @@ pub(crate) fn checked<C: Call>(
         Ok((result, unanswered)) => {
             let report = check_report(exercise, last, &result, unanswered);
             let published = match publisher {
-                Some(publish) => publish(&record_name("check", last), report.as_bytes()),
+                Some(publish) => {
+                    let name = record_name("check", last);
+                    publish(dir, &name, report.as_bytes(), Put::Replacing)
+                }
                 None => state::publish(dir, &record_name("check", last), report.as_bytes()),
             };
             if let Err(error) = published {

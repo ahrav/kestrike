@@ -9406,7 +9406,7 @@ impl Cell {
         &self,
         seen: &Seen,
         mem: Option<&mut Mem>,
-        publisher: Option<super::commands::Publisher<'_>>,
+        publisher: Option<super::commands::Publish<'_>>,
     ) -> (i32, String) {
         let (warm, answers) = (self.opened() != Opened::Refused, mem.is_some());
         let listening = |_: &Path| -> Result<bool, String> {
@@ -20260,7 +20260,7 @@ fn a_check_whose_report_cannot_be_published_exits_1_and_prints_no_result() {
 
 /// With no publisher, `check` writes its report itself under the final name, in the event arm and in the control
 /// arm: the entry holds the bytes that `check_report` builds for the judged start, the printed `RESULT` and the
-/// count of missed fills.
+/// count of missed fills, and names its arm. The publisher's parameter leaves this road as it stood.
 #[test]
 fn a_check_with_no_publisher_writes_the_report_s_bytes_under_the_final_name_in_each_arm() {
     for arm in [super::rules::Arm::Event, super::rules::Arm::Control] {
@@ -20274,15 +20274,18 @@ fn a_check_with_no_publisher_writes_the_report_s_bytes_under_the_final_name_in_e
         let result = tagged(&out, "RESULT").expect("a RESULT line");
         let built = super::commands::check_report(&cell.exercise, 1, &result, 0);
         let entry = state::read(cell.dir(), &record_name("check", 1)).unwrap();
-        assert_eq!(entry.as_deref(), Some(built.as_str()), "{arm}");
-        assert!(built.contains(&format!("\"arm\":\"{arm}\"")), "{built}");
+        let entry = entry.expect("the check's own entry");
+        assert_eq!(entry, built, "{arm}");
+        let report: Value = serde_json::from_str(entry.trim_end()).unwrap();
+        assert_eq!(report["arm"], arm, "{report}");
     }
 }
 
-/// A caller's publisher takes the place of the check's own publication. The check hands it the record's name
-/// and the bytes it would have written, writes no entry under the final name, and prints and exits as a check
-/// with no publisher does. The publisher's error is the publication's: exit 1 and no `RESULT`. A publisher
-/// serves the one call it is handed to, so the next check with none writes its entry itself.
+/// A caller's publisher takes the place of the check's own publication. The check hands it the state directory,
+/// the record's name and the bytes it would have written, as a replacing write, writes no entry under the final
+/// name, and prints and exits as a check with no publisher does. The publisher's error is the publication's:
+/// exit 1 and no `RESULT`. A publisher serves the one call it is handed to, so the next check with none writes
+/// its entry itself.
 #[test]
 fn a_check_hands_a_caller_s_publisher_the_name_and_the_bytes_and_writes_no_entry_under_the_final_name()
  {
@@ -20292,13 +20295,13 @@ fn a_check_hands_a_caller_s_publisher_the_name_and_the_bytes_and_writes_no_entry
     let name = record_name("check", 1);
     let entry = || state::read(cell.dir(), &name).unwrap();
     let mut handed = Vec::new();
-    let mut hold = |name: &str, report: &[u8]| -> std::io::Result<()> {
-        handed.push((name.to_owned(), report.to_vec()));
+    let mut hold = |dir: &Path, name: &str, report: &[u8], form: Put| {
+        handed.push((dir.to_owned(), name.to_owned(), report.to_vec(), form));
         Ok(())
     };
     let held = cell.check_through(&seen("b1", true), Some(&mut mem), Some(&mut hold));
     assert_eq!(entry(), None, "no entry stands under the final name");
-    let mut refuse = |_: &str, _: &[u8]| -> std::io::Result<()> {
+    let mut refuse = |_: &Path, _: &str, _: &[u8], _: Put| -> std::io::Result<()> {
         Err(std::io::ErrorKind::PermissionDenied.into())
     };
     let (exit, out) = cell.check_through(&seen("b1", true), Some(&mut mem), Some(&mut refuse));
@@ -20317,10 +20320,11 @@ fn a_check_hands_a_caller_s_publisher_the_name_and_the_bytes_and_writes_no_entry
         "the exit, RESULT and CLOCK are those of a check with no publisher"
     );
     let written = entry().expect("the next check, with no publisher, writes its entry itself");
+    let dir = cell.exercise.base.state.clone();
     assert_eq!(
         handed,
-        [(name.clone(), written.into_bytes())],
-        "the publisher holds the name and the bytes that the check writes under it"
+        [(dir, name.clone(), written.into_bytes(), Put::Replacing)],
+        "one call, with the directory, the name and the bytes that the check writes under it"
     );
 }
 
