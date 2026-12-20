@@ -635,6 +635,9 @@ code and what the directory that holds its files held ahead of the run. No
 test runs the binary's own `verdict` over a configuration that loads, since
 the listing the binary builds would call EC2: the dispatch of such a
 command line to `verdict`, the construction of that listing and its
-hand-over are the statements of the binary that no test runs, and the
-branch of `process::verdict` for a boot clock that fails to read is run by
-none either, since the clock is the process's own.
+hand-over are the statements of the binary that no test runs, and a crate
+test over the binary's source holds the body of its `verdict` function and
+the statements of `main` ahead of its dispatch free of the names by which
+the binary opens the state directory and the store table. The branch of
+`process::verdict` for a boot clock that fails to read is run by no test
+either, since the clock is the process's own.

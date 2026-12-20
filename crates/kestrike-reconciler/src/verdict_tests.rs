@@ -622,3 +622,37 @@ fn the_command_line_takes_the_word_with_its_configuration() {
         Ok(Command::Verdict { config })
     );
 }
+
+/// No write, at the binary: the body of `fn verdict` in `main.rs` and the statements of `fn main` ahead of its
+/// dispatch name nothing through which the binary opens the state directory or the store table. The names are
+/// the ones `fn init` and `fn run` reach the two by: `State` and `.state(` in the first, `aws::table` and
+/// `run::` in the second. The case finds each name in that function's body through the cut it bans the name
+/// with, so a cut that took no text fails here. No case runs `fn verdict`, whose listing calls the provider, so
+/// this one reads names; it holds neither the text of a statement nor the arms of the dispatch.
+#[test]
+fn the_binary_names_neither_the_state_directory_nor_the_table_in_or_ahead_of_its_verdict() {
+    let main = include_str!("main.rs");
+    let body = |opening: &str| {
+        let (_, rest) = main.split_once(opening).expect(opening);
+        rest.split_once("\n}\n").expect(opening).0
+    };
+    let entry = body("\nfn main() -> ExitCode {\n");
+    let (ahead, _) = entry.split_once("match command {").expect("the dispatch");
+    let command = body("\nfn verdict(service: &Service) -> u8 {\n");
+    let init = body("\nfn init(service: &Service) -> u8 {\n");
+    let run = body("\nfn run(service: &Service) -> u8 {\n");
+    let opened = [
+        ("State", init),
+        (".state(", init),
+        ("aws::table", run),
+        ("run::", run),
+    ];
+    for (name, opener) in opened {
+        assert!(opener.contains(name), "no opener names {name}");
+        assert!(
+            !ahead.contains(name),
+            "fn main ahead of its dispatch: {name}"
+        );
+        assert!(!command.contains(name), "fn verdict: {name}");
+    }
+}
