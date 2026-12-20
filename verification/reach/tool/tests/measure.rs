@@ -3679,6 +3679,45 @@ fn a_status_read_that_fails_leaves_no_answer_of_an_earlier_start() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Bash writes its own error line for a failed input redirection and for a failed `unset`. The
+/// script redirects both diagnostics to `/dev/null` so `measure.sh` exits with 125 for a
+/// missing campaign file and 2 for a read-only `status`, even when stderr refuses writes.
+#[test]
+fn bash_s_own_error_line_to_a_refusing_standard_error_leaves_the_script_s_exit() {
+    let probe = "(trap \"\" PIPE XFSZ; builtin echo probe >&2 2> /dev/null) || \
+                 : > \"$REACH_FIXTURE/refused\"";
+    let mut wrong = Vec::new();
+    for (sink, lines) in REFUSING {
+        let mut host = Host::new(&format!("own-error-removed-{sink}"));
+        let removed = format!("{ANSWER}\n  rm \"$1\" || exit 3\n  exit 0");
+        host.ahead_of_supervisor("campaign-executable", &removed);
+        let entry = format!(
+            "trap 'if [[ $BASH_COMMAND == *\"mapfile -t lines\"* && ! -e $REACH_FIXTURE/sink ]]; \
+             then\n  {lines}\n  {probe}\nfi' DEBUG"
+        );
+        let mut command = host.measure_behind(&entry);
+        let (code, _, stderr) = within(&mut host, &mut command, 120);
+        let premise = host.root.join("refused").exists();
+        let left = host.temporary();
+        if !premise || code != Some(125) || host.root.join("state").exists() || !left.is_empty() {
+            wrong.push(format!(
+                "a removed answer file, {sink}: premise {premise}, exit {code:?}, {left:?}: {stderr}"
+            ));
+        }
+
+        let mut host = Host::new(&format!("own-error-readonly-{sink}"));
+        let mut command = host.measure_behind(&format!("readonly status\n{lines}\n{probe}"));
+        let (code, _, stderr) = within(&mut host, &mut command, 120);
+        let premise = host.root.join("refused").exists();
+        if !premise || code != Some(2) || host.root.join("state").exists() {
+            wrong.push(format!(
+                "a read-only `status`, {sink}: premise {premise}, exit {code:?}: {stderr}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_signal_to_the_script_s_group_that_ends_the_tool_s_launcher_ends_the_script_with_its_code() {
     for (name, signal, code) in SIGNALS {

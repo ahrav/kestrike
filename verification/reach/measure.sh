@@ -34,8 +34,9 @@ TMOUT=
 # empty for a missing answer, `0` for success. A startup file's integer
 # attribute turns an empty value into `0`.
 if [[ -R status || -R line || -R stop || -R report || -R answer ]] ||
-  ! builtin unset -v status line stop report answer; then
-  echo "measure.sh: \`status\`, \`line\`, \`stop\`, \`report\` or \`answer\` is a name reference or a read-only variable" >&2
+  ! builtin unset -v status line stop report answer 2> /dev/null; then
+  trap "" PIPE XFSZ
+  builtin printf '%s\n' "measure.sh: \`status\`, \`line\`, \`stop\`, \`report\` or \`answer\` is a name reference or a read-only variable" >&2 2> /dev/null || :
   exit 2
 fi
 
@@ -200,7 +201,7 @@ exec {stop}>&- {report}<&-
 stop=
 report=
 [[ $status == 0 ]] || exit "${status:-125}"
-if ! builtin mapfile -t lines < "$answer/campaign" || ((${#lines[@]} != 1)) || [[ -z "${lines[0]}" ]]; then
+if ! builtin mapfile -t lines 2> /dev/null < "$answer/campaign" || ((${#lines[@]} != 1)) || [[ -z "${lines[0]}" ]]; then
   trap "" PIPE XFSZ
   builtin printf '%s\n' "measure.sh: the answer file of campaign-executable cannot be read or is empty" >&2 2> /dev/null || :
   trap "" HUP INT TERM

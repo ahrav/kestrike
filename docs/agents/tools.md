@@ -3049,7 +3049,10 @@ which its status reads and its stop traps hold as plain strings, empty for a mis
 for success, and `stop`, `report` and `answer`, whose empty value the traps read as an absent
 descriptor or directory. Under an integer attribute from a startup file Bash stores an empty value
 as 0, so a trap would act on descriptor 0 or on the path `0`. The script ends with 2 where one of
-the five names is a name reference or a read-only variable. Ahead of each start's status read the
+the five names is a name reference or a read-only variable. The script sends Bash's own error line
+of that `unset`, and of a failed open of the answer file, to the null device, and sets SIGPIPE and
+SIGXFSZ to ignored ahead of the refusal's line, so a standard error that refuses writes leaves the
+2 and the 125. Ahead of each start's status read the
 script clears `status` and `line`, so a read that fails leaves no answer of an earlier start and the
 script ends with 125. Behind an answer other than 0, and behind a status pipe that ended
 with no answer, the script sets the three signals to ignored ahead of its close of the stop end and
