@@ -516,37 +516,22 @@ pub(super) enum Stood<'w> {
     Ended(Exit, Option<RecoveryRefusal>),
 }
 
-/// What a view period waits as, which names the production entry it runs.
-enum Waits<'p> {
-    /// A named standby's period, through `host::incarnation::standby`, the branch `begin` dispatches to for a
-    /// standby role: the witness the period's inbox holds with the time the period reads it at, whether the
-    /// branch's plant starts the fencer's device ahead of the arm (`host::incarnation::EARLY`), and the log of
-    /// the period's shard-record writes.
-    Standby(
-        Option<(crate::failover::detect::host::Revalidated, u64)>,
-        bool,
-        Option<&'p Acked>,
-    ),
-    /// The period of an attached host that the volume record does not enroll, through `host::stand_by`, the
-    /// wait `begin` leaves to the caller of a role that waits: the period holds no witness.
-    Unnamed,
-}
-
-/// Sets the standby branch's plant of an early device start for one view period and clears it when the guard
-/// drops, on return and on unwind, so no later period of the thread runs under it.
-struct Early;
-
-impl Early {
-    fn set(early: bool) -> Self {
-        host::incarnation::EARLY.set(early);
-        Self
-    }
-}
-
-impl Drop for Early {
-    fn drop(&mut self) {
-        host::incarnation::EARLY.set(false);
-    }
+/// The production entry a view period runs through.
+enum Entry<'p> {
+    /// `host::incarnation::standby`, the branch `begin` dispatches to for a standby role, for a named standby's
+    /// period.
+    Branch {
+        /// The witness the period's inbox holds, with the time the period reads it at.
+        witness: Option<(crate::failover::detect::host::Revalidated, u64)>,
+        /// Whether the branch's plant starts the fencer's device ahead of the arm
+        /// (`host::incarnation::EARLY`).
+        early: bool,
+        /// The log of the period's shard-record writes.
+        acked: Option<&'p Acked>,
+    },
+    /// `host::stand_by` itself, the wait `begin` leaves to the caller of a role that waits, for the period of
+    /// an attached host that the volume record does not enroll: the period holds no witness.
+    Arm,
 }
 
 /// One view period of the wait of the owner process of `of`, a named standby issuing as `pair`, for `cell` at
@@ -569,10 +554,10 @@ impl Drop for Early {
 /// witness that early call fails the assertion. With no witness the wait returns the device with `Exit::Fault`
 /// before its first period, and the period skips the assertion for that exit.
 pub(super) fn stand_by<'w, S, L>(
-    cell: (&Cell, Member, Pair),
-    started: ((u64, Run), &crate::storage::store::sim::Shared),
+    (cell, of, pair): (&Cell, Member, Pair),
+    ((round, run), store): ((u64, Run), &crate::storage::store::sim::Shared),
     grounds: &'w Grounds,
-    records: (&mut Client<S, L>, &Stored),
+    (client, local): (&mut Client<S, L>, &Stored),
     (witness, early, acked): (
         Option<(crate::failover::detect::host::Revalidated, u64)>,
         bool,
@@ -584,8 +569,13 @@ where
     S: Store,
     L: WatermarkLog,
 {
-    let waits = Waits::Standby(witness, early, acked);
-    view_period(cell, started, grounds, records, waits, persist)
+    let entry = Entry::Branch {
+        witness,
+        early,
+        acked,
+    };
+    let (cell, started, records) = ((cell, of, pair), ((round, run), store), (client, local));
+    view_period(cell, started, grounds, records, entry, persist)
 }
 
 /// One view period of the wait of the owner process of `of`, an attached host that the volume record does not
@@ -593,35 +583,42 @@ where
 /// through `host::stand_by` itself: `begin` returns that an unnamed role waits, and its caller runs that role's
 /// wait. The period holds no witness, so it starts no takeover and its fencer never connects.
 pub(super) fn unnamed<'w, S, L>(
-    cell: (&Cell, Member, Pair),
-    started: ((u64, Run), &crate::storage::store::sim::Shared),
+    (cell, of, pair): (&Cell, Member, Pair),
+    ((round, run), store): ((u64, Run), &crate::storage::store::sim::Shared),
     grounds: &'w Grounds,
-    records: (&mut Client<S, L>, &Stored),
+    (client, local): (&mut Client<S, L>, &Stored),
     persist: impl FnMut(crate::failover::identity::Key) -> Result<LocalRecord, AdmissionError>,
 ) -> Stood<'w>
 where
     S: Store,
     L: WatermarkLog,
 {
-    view_period(cell, started, grounds, records, Waits::Unnamed, persist)
+    let (cell, started, records) = ((cell, of, pair), ((round, run), store), (client, local));
+    view_period(cell, started, grounds, records, Entry::Arm, persist)
 }
 
-/// The view period [`stand_by`] and [`unnamed`] run, through the production entry `waits` names.
+/// The view period [`stand_by`] and [`unnamed`] run, through the production entry `entry` names.
 fn view_period<'w, S, L>(
     (cell, of, pair): (&Cell, Member, Pair),
     ((round, run), store): ((u64, Run), &crate::storage::store::sim::Shared),
     grounds: &'w Grounds,
     (client, local): (&mut Client<S, L>, &Stored),
-    waits: Waits<'_>,
+    entry: Entry<'_>,
     persist: impl FnMut(crate::failover::identity::Key) -> Result<LocalRecord, AdmissionError>,
 ) -> Stood<'w>
 where
     S: Store,
     L: WatermarkLog,
 {
-    let (witness, early, acked) = match &waits {
-        Waits::Standby(witness, early, acked) => (*witness, *early, *acked),
-        Waits::Unnamed => (None, false, None),
+    // The period's witness, its plant and its write log, which the branch alone takes: the arm's period holds
+    // no witness, starts no device early and logs no write.
+    let (branch, witness, early, acked) = match entry {
+        Entry::Branch {
+            witness,
+            early,
+            acked,
+        } => (true, witness, early, acked),
+        Entry::Arm => (false, None, false, None),
     };
     let volume = cell.placement.volume;
     let holder = crate::failover::takeover::tests::holder_on(volume, of.host, of.instance);
@@ -679,65 +676,62 @@ where
     let link = host::Link::default();
     let mut recovery = cell.marked(of.host);
     let standby = crate::failover::reconcile::StandbyGate::qualified();
-    let (stood, kept) = match waits {
-        Waits::Standby(..) => {
-            if let Some((witness, _)) = witness {
-                let delivered = link.inbox.deliver(host::Inbound::Nominate(witness));
-                assert!(delivered, "an empty inbox takes the period's witness");
-            }
-            let device = host::incarnation::Device {
-                connect,
-                arena: &grounds.buffers,
-                clock: &grounds.fencer,
-            };
-            let waiting = host::incarnation::Waiting {
-                stop: &stop,
-                period,
-                now: || read_at,
-                // The fleet's detector window is one round.
-                window_us: ROUND_US,
+    let (stood, kept) = if branch {
+        if let Some((witness, _)) = witness {
+            let delivered = link.inbox.deliver(host::Inbound::Nominate(witness));
+            assert!(delivered, "an empty inbox takes the period's witness");
+        }
+        let device = host::incarnation::Device {
+            connect,
+            arena: &grounds.buffers,
+            clock: &grounds.fencer,
+        };
+        let waiting = host::incarnation::Waiting {
+            stop: &stop,
+            period,
+            now: || read_at,
+            // The fleet's detector window is one round.
+            window_us: ROUND_US,
+            persist,
+        };
+        let _planted = host::incarnation::Early::set(early);
+        keeping(cell, || {
+            host::incarnation::standby(
+                (&gate, &standby),
+                (&link, run),
+                (&inputs, &fleet_instance),
+                (client, local),
+                device,
+                Box::new(clock),
+                &mut recovery,
+                waiting,
+            )
+        })
+    } else {
+        let (arena, steps) = (&grounds.buffers, &grounds.fencer);
+        let fencer = host::fencer::Fencer::new(&gate, connect, limits(), arena, steps);
+        let signals = host::Signals {
+            stop: &stop,
+            period,
+            nominations: || None,
+            now: || read_at,
+            status: &link.status,
+            run,
+            window_us: ROUND_US,
+            recovery: &mut recovery,
+        };
+        keeping(cell, || {
+            host::stand_by(
+                (&gate, &standby),
+                (&inputs, &fleet_instance),
+                client,
+                local,
                 persist,
-            };
-            let _planted = Early::set(early);
-            keeping(cell, || {
-                host::incarnation::standby(
-                    (&gate, &standby),
-                    (&link, run),
-                    (&inputs, &fleet_instance),
-                    (client, local),
-                    device,
-                    Box::new(clock),
-                    &mut recovery,
-                    waiting,
-                )
-            })
-        }
-        Waits::Unnamed => {
-            let (arena, steps) = (&grounds.buffers, &grounds.fencer);
-            let fencer = host::fencer::Fencer::new(&gate, connect, limits(), arena, steps);
-            let signals = host::Signals {
-                stop: &stop,
-                period,
-                nominations: || None,
-                now: || read_at,
-                status: &link.status,
-                run,
-                window_us: ROUND_US,
-                recovery: &mut recovery,
-            };
-            keeping(cell, || {
-                host::stand_by(
-                    (&gate, &standby),
-                    (&inputs, &fleet_instance),
-                    client,
-                    local,
-                    persist,
-                    fencer,
-                    Box::new(clock),
-                    signals,
-                )
-            })
-        }
+                fencer,
+                Box::new(clock),
+                signals,
+            )
+        })
     };
     cell.mark(of.host, recovery);
     drop(released);
