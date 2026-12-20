@@ -1861,15 +1861,18 @@ fn a_top_level_line_that_is_no_plain_key_is_refused_by_a_sentence_of_its_own() {
 /// judge whose module misfits as well, the rule refuses a keyed job's judge with no module
 /// and another job's judge with one, for a record and for exact tests, and then a keyed
 /// job's judge whose module is another than its record's own or whose record states none: a
-/// `scheduled` profile over a `pr` record is another module, though a run of it would credit
-/// the record. Each is a link that does not resolve and names the module, a record's own
+/// `scheduled` profile over a `pr` record is another module for each profiled checker,
+/// though a run of it would credit the record, and a module that is only the opening of its
+/// record's own is another as well. Each is a link that does not resolve and names the
+/// module, a record's own
 /// quoted, so that a module of two lines in the catalog is one line of the refusal. A row of
 /// a keyed job whose module is its record's own meets the standing refusal of a link the
 /// rule does not read, a Loom record's and a profiled checker's alike, as its selection of
 /// exact tests meets the standing one of the lane they are read for: the rule admits no row
 /// of a keyed job. Ahead of them all stands the refusal of a judge that holds an absolute
 /// path, which reads the judge's words and so the module's: a module that opens with `/` is
-/// no link, whatever its job and its record.
+/// no link, whatever its job and its record. The rule asks the module of a row whatever its
+/// status: each row is refused by the same line where it reads `credited`.
 #[test]
 fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s_job() {
     const CATALOG: &str = r#"{"records": [
@@ -1877,6 +1880,8 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
         {"id": "bare", "job": "loom", "tests": [], "controls": []},
         {"id": "torn", "job": "loom", "module": "credit\nmodel", "tests": [], "controls": []},
         {"id": "proof", "job": "kani", "module": "pr", "tests": [], "controls": []},
+        {"id": "weak", "job": "genmc", "module": "pr", "tests": [], "controls": []},
+        {"id": "trace", "job": "tlc", "module": "pr", "tests": [], "controls": []},
         {"id": "unit", "job": "workspace", "tests": [], "controls": []}]}"#;
     const EXACT: &str = "--package p --target lib --test a";
     let lacked = |job: &str| {
@@ -1902,6 +1907,21 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
             "covering",
             "--job kani --module scheduled --record proof",
             "its judge names the module \"scheduled\", and its record proof states the module \"pr\"",
+        ),
+        linked(
+            "covering-of-genmc",
+            "--job genmc --module scheduled --record weak",
+            "its judge names the module \"scheduled\", and its record weak states the module \"pr\"",
+        ),
+        linked(
+            "covering-of-tlc",
+            "--job tlc --module scheduled --record trace",
+            "its judge names the module \"scheduled\", and its record trace states the module \"pr\"",
+        ),
+        linked(
+            "opening",
+            "--job loom --module credit --record model",
+            "its judge names the module \"credit\", and its record model states the module \"credit_model\"",
         ),
         linked(
             "torn",
@@ -1955,36 +1975,34 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
             "its judge holds an absolute path, /credit_model, which no receipt's key holds, so the command row gives no verdict on the row".to_owned(),
         ),
     ];
-    let row = |(id, words, ..): &(&str, String, &str, String)| {
-        format!(
-            r#"{{"id": "{id}", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} {words}"}}"#
-        )
-    };
-    let ledger = rows.iter().map(row).collect::<Vec<_>>().join(", ");
     let scratch = Scratch::new("pointer-module");
     let top = scratch.0.as_path();
-    let files = [
-        (LINE, format!(r#"{{"rows": [{ledger}]}}"#)),
-        (
-            "verification/e/project.yaml",
-            "frozen_paths:\n  - verification/e/statements/\n".to_owned(),
-        ),
-    ];
-    for (path, text) in files {
+    let write = |path: &str, text: &str| {
         let place = top.join(path);
         fs::create_dir_all(place.parent().unwrap()).unwrap();
         fs::write(place, text).unwrap();
-    }
+    };
+    let project = "frozen_paths:\n  - verification/e/statements/\n";
+    write("verification/e/project.yaml", project);
     let catalog = json::parse(CATALOG).unwrap();
     let quint = Runner::new(Starts::own(top));
     let named = [OsString::from(LINE)];
     let environ = Environ::new();
-    let pointed = judgment(top, &environ, &catalog, &Value::Null, &quint, &named, None);
     let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
-    let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
     let expected = |(id, _, code, reason): &(&str, String, &str, String)| {
         format!("{code}: {LINE}: row {id}: {reason}")
     };
     let expected: Vec<String> = rows.iter().map(expected).collect();
-    assert_eq!(said, expected);
+    for status in ["open", "credited"] {
+        let row = |(id, words, ..): &(&str, String, &str, String)| {
+            format!(
+                r#"{{"id": "{id}", "status": "{status}", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} {words}"}}"#
+            )
+        };
+        let ledger = rows.iter().map(row).collect::<Vec<_>>().join(", ");
+        write(LINE, &format!(r#"{{"rows": [{ledger}]}}"#));
+        let pointed = judgment(top, &environ, &catalog, &Value::Null, &quint, &named, None);
+        let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
+        assert_eq!(said, expected, "rows that read {status}");
+    }
 }

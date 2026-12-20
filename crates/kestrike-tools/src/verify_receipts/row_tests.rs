@@ -388,8 +388,10 @@ fn values(words: &[&str]) -> Values {
 /// one; and a row whose judge names another module is refused by the standing line on a
 /// judge that differs from the command's words, where the words with the row's own module
 /// are the row's judge. For a job that no module keys, a record's judge and one of exact
-/// tests of a lane an arm serves and a record's of a lane none serves, a module is refused
-/// by a line that names `--module` and the job, an empty one among them.
+/// tests of a lane an arm serves, a record's of a lane none serves and one of a job whose
+/// name only opens with a keyed job's, a module is refused by a line that names `--module`
+/// and the job, an empty one and one that is an absolute path among them: the module's
+/// refusal stands ahead of the path's.
 #[test]
 fn the_command_takes_one_module_for_a_keyed_job_and_none_for_another() {
     const OPENING: [&str; 5] = ["row", "--ledger", "l.json", "--row", "r"];
@@ -445,9 +447,10 @@ fn the_command_takes_one_module_for_a_keyed_job_and_none_for_another() {
         (WORKSPACE, &EXACT[..]),
         (QUINT, &record[..]),
         ("miri", &record[..]),
+        ("loom-nightly", &record[..]),
     ] {
         let named = ["--job", job];
-        for module in ["a_model", ""] {
+        for module in ["a_model", "", "/a_model"] {
             let spare = format!(
                 "row takes --module by the job: the job {job} takes no --module, which keys the records of another job, and the command's words name the module {module:?}"
             );
