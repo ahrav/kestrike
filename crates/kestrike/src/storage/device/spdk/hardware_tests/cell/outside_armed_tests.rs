@@ -72,6 +72,9 @@ struct Armed<'c, O> {
     on: bool,
     /// `quiesce` returns after `still` consecutive turns with no submit and no end.
     still: u32,
+    /// `due` reports the storage's next wakeup time in microseconds. A value greater than `now` bounds the next time `play` passes to `reach`.
+    due: Option<Box<dyn Fn() -> Option<f64> + 'c>>,
+    apart: (u64, u64),
 }
 
 impl<O: Ops> Armed<'_, O> {
@@ -91,6 +94,8 @@ impl<O: Ops> Armed<'_, O> {
             most: [0; 2],
             on: true,
             still: 16,
+            due: None,
+            apart: (0, 0),
         }
     }
 
@@ -112,7 +117,8 @@ impl<O: Ops> Armed<'_, O> {
             let write = operation == Operation::Write;
             ranges.push((device.start(), device.end(), write));
             taken += 1;
-            if self.on {
+            let apart = self.apart.0 <= device.start() && device.start() < self.apart.1;
+            if self.on && !apart {
                 self.control.hold(token);
                 self.sent.push(Sent {
                     arrive_us: self.now + self.terms.behind_us,
@@ -281,8 +287,16 @@ impl<O: Ops> Drive for Armed<'_, O> {
             ranges.clear();
             self.choose();
             let arrival = tape.get(at).map(|start| base + start.at_us);
+            let due = (self.due.as_ref())
+                .and_then(|due| due())
+                .filter(|&due| due > self.now);
             let next = match (self.next(), arrival) {
-                (Some(disk), Some(arrival)) => disk.min(arrival),
+                (Some(disk), Some(arrival)) => Some(disk.min(arrival)),
+                (Some(time), None) | (None, Some(time)) => Some(time),
+                (None, None) => None,
+            };
+            let next = match (next, due) {
+                (Some(next), Some(due)) => next.min(due),
                 (Some(time), None) | (None, Some(time)) => time,
                 (None, None) => break,
             };
@@ -1045,3 +1059,5 @@ fn a_fill_of_several_extents_beside_two_gets_is_written_as_one_run_of_its_extent
         "{sum:?}"
     );
 }
+
+mod journal_tests;
