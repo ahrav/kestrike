@@ -1812,7 +1812,8 @@ fn assert_admitted((restart, transfer): &(TickOutcome, TickOutcome), case: &str)
 /// - The names (`omitted`): host 2's report holds the final entry in the place of its entry of shard 6, host 1's
 ///   own report holds no entry of the shard, and the listing shows host 1 attached to the volume. The entry names
 ///   the volume, so host 1's restart and the transfer onto it are refused `Inventory`; with the listing showing
-///   host 1 detached both are admitted.
+///   host 1 detached both are admitted. A `Removed` command of shard 6 is refused `Inventory` by the same name,
+///   and accepted where no report holds an entry of the shard.
 /// - The admission's read of the acting host's own report: host 1's report holds the final entry of the shard's
 ///   volume and the listing shows host 1 detached, so no name refuses. The report's own entry does.
 #[test]
@@ -1824,6 +1825,19 @@ fn each_inventory_read_counts_a_held_load_s_entry_with_no_refusal() {
         |world| *world.entry(6) = held_unrefused(&world.entry(6).clone(), MetadataFailed),
     ];
     for spoil in named {
+        let removal = |spoil: Spoil| {
+            let (mut gate, mut world) = owner_in_flight(false);
+            world.unlisted.push(shard(6));
+            spoil(&mut world);
+            let command = Command::Removed {
+                shard: shard(6),
+                directory: world.directory,
+            };
+            tick(&mut gate, &mut world, vec![command]).decisions
+        };
+        assert_eq!(removal(spoil), [Decision::Refused(Reason::Inventory)]);
+        let unreported: Spoil = |world| world.unreported.push(shard(6));
+        assert_eq!(removal(unreported), [Decision::Accepted], "no entry");
         let attached = standby_outcomes(None, Some, spoil);
         assert_refused_inventory(&attached, "named by another host's report");
         assert_admitted(&standby_outcomes(None, owner_alone, spoil), "detached");
