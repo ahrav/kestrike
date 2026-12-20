@@ -529,9 +529,10 @@ first two say what the cell's act on the device must cover ahead of the cycle's 
   the mutation records behind it (`crates/kestrike/src/storage/recovery/delta.rs`). So a formatting alone
   gives the first suffix block of a fill no second image. Neither does another seed by itself: the block
   stores no seed and encodes no byte of the payload. In a workload of more than one class, though, the
-  seed draws each key's class, and a class of other lengths changes the record's lengths, tail and
-  extents that the insert states, so another seed can give the block a second image there and need
-  not. The insert that a fill's block records states the object's key, its allocation,
+  seed draws each key's class, and a class whose metadata and body sum to another length changes the
+  tail or the extents that the insert states, so another seed can give the block a second image there
+  and need not. The insert states neither the metadata's length nor the body's, so a class of the same
+  sum and another split changes nothing in the block. The insert that a fill's block records states the object's key, its allocation,
   the session, the version, the record's tail and extents and the expiry pair, whose deadline counts
   nanoseconds since the epoch from a reading of the clock
   (`crates/kestrike/src/storage/portable/pair.rs`). Over the block an earlier cycle landed at the same
