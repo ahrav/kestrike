@@ -3324,34 +3324,62 @@ fn a_new_receipt_whose_publish_fails_for_another_reason_than_a_taken_name_names_
 }
 
 #[test]
-fn a_receipt_path_at_the_path_limit_is_refused_and_one_byte_under_it_opens() {
+fn a_receipt_path_at_or_past_the_path_limit_is_refused_and_one_byte_under_it_opens() {
+    use std::os::unix::fs::MetadataExt;
     let state = state("receipt-path-limit");
     let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
     let limit = usize::try_from(libc::PATH_MAX).unwrap();
+    let room = |parent: &Path| limit.saturating_sub(parent.as_os_str().len() + 1);
     let mut parent = outside.clone();
-    while limit - 251 - parent.as_os_str().len() > 256 {
+    while room(&parent) > 250 {
         parent.push("d".repeat(200));
     }
-    parent.push("d".repeat(limit - 252 - parent.as_os_str().len()));
+    let room = room(&parent);
+    if room < 2 {
+        fs::remove_dir(&outside).unwrap();
+        remove(&state);
+        let _written = writeln!(
+            std::io::stderr(),
+            "not run: the scratch path leaves no room for a name one byte under the path limit"
+        );
+        return;
+    }
     fs::create_dir_all(&parent).unwrap();
-    let room = limit - parent.as_os_str().len() - 1;
-    let [at, under] = [room, room - 1].map(|len| parent.join("r".repeat(len)));
-    let lengths = [&at, &under].map(|path| path.as_os_str().len());
-    let refused = open(&at, &state).err();
-    let after_refusal = fs::read_dir(&parent).unwrap().count();
-    let opened = open(&under, &state).map(drop);
+    let [over, at, under] = [room + 1, room, room - 1].map(|len| parent.join("r".repeat(len)));
+    let lengths = [&over, &at, &under].map(|path| path.as_os_str().len());
+    let refused = [&over, &at].map(|path| staging(|| open(path, &state).err()));
+    let after_refusals = fs::read_dir(&parent).unwrap().count();
+    let (staged, count) = counting(&parent);
+    BEHIND_OPEN.set(Some(Box::new(count)));
+    let (opened, stages) = staging(|| open(&under, &state));
+    let unnamed = (BEHIND_OPEN.take().is_none(), stages, staged.get());
+    let named = opened.as_ref().map_err(Clone::clone).map(|file| {
+        let own = file.metadata().unwrap();
+        fs::symlink_metadata(&under)
+            .map(|named| (named.dev(), named.ino()) == (own.dev(), own.ino()))
+            .map_err(|error| error.kind())
+    });
     let after_open = fs::read_dir(&parent).unwrap().count();
+    drop(opened);
     fs::remove_dir_all(&outside).unwrap();
     remove(&state);
     assert_eq!(
         lengths,
-        [limit, limit - 1],
-        "premise: one path at the limit and one a byte under it"
+        [limit + 1, limit, limit - 1],
+        "premise: one path a byte past the limit, one at it and one a byte under it"
     );
-    assert_eq!(refused, Some(format!("{} cannot be created", at.display())));
     assert_eq!(
-        (after_refusal, opened, after_open),
-        (0, Ok(()), 1),
-        "the refused path leaves no entry, and the shorter path is created"
+        refused,
+        [&over, &at].map(|path| (Some(format!("{} cannot be created", path.display())), 0)),
+        "(the refusal, the files the open staged) of the path past the limit and of the path at it"
+    );
+    assert_eq!(after_refusals, 0, "the refused paths leave no entry");
+    assert_eq!(
+        (unnamed, named, after_open),
+        ((true, 1, Some(0)), Ok(Ok(true)), 1),
+        "((the hook ran while the open validated, the files the open staged, the directory's entries while the \
+         staged file was open), the requested path names the file the open returned, the directory's entries \
+         behind the open)"
     );
 }
