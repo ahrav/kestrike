@@ -5634,6 +5634,77 @@ fn a_zeroing_refuses_a_store_the_cleanup_would_refuse_ahead_of_every_change() {
     }
 }
 
+/// `refused_ahead` puts an owner file and a device prefix of other bytes beside the entries a case planted in the state directory of `scratch`, and runs a zeroing over it, by path or, where `held` is set, through the directory the scratch holds. It asserts that the zeroing returns `refusal` with no gate reading, no record step and no driver, and that every entry of the directory, the owner file among them, and the device's prefix read as they did ahead of it.
+fn refused_ahead(scratch: &Scratch, held: bool, refusal: &str, row: &str) {
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let prefix = shape().prefix().unwrap() as usize;
+    rig.media.borrow_mut()[..prefix].fill(0xA5);
+    state::publish(&scratch.anchored(), state::OWNER, b"another form\n").unwrap();
+    let before = standing(dir);
+    let mut calls = 0;
+    let mut gate = || {
+        calls += 1;
+        Ok(())
+    };
+    let (zeroed, marks) = marked(&mut rig, dir, Vec::new(), |rig| match held {
+        true => owner::zero_held(rig, &scratch.anchored(), &shape(), &mut gate),
+        false => owner::zero(rig, dir, &shape(), &mut gate),
+    });
+    let row = format!("{row}, held {held}");
+    assert_eq!(zeroed, Err(Cut::new(refusal)), "{row}");
+    assert_eq!(
+        (calls, marks),
+        (0, Vec::new()),
+        "{row}: no gate call, step or driver"
+    );
+    assert_eq!(
+        standing(dir),
+        before,
+        "{row}: the owner file, both stores' entries and the markers"
+    );
+    let unwritten = |&byte: &u8| byte == 0xA5;
+    assert!(rig.media.borrow()[..prefix].iter().all(unwritten), "{row}");
+}
+
+/// The zeroing runs its cleanup's store admission at the kept name ahead of its first gate reading. For each entry that the admission refuses and a case plants with no mount, standing at the kept name beside a live store, a zeroing by path and one through a held directory return the refusal the cleanup behind the writes would return, and change no entry and no byte of the device.
+#[test]
+fn a_zeroing_refuses_a_kept_entry_its_cleanup_would_refuse_ahead_of_every_change() {
+    let planted = foreign().into_iter().filter(|(_, _, mounted, _)| !mounted);
+    let mut rows = 0;
+    for (what, plant, _, reason) in planted {
+        for held in [false, true] {
+            let scratch = Scratch::new();
+            let dir = scratch.path();
+            store_at(&dir.join(crate::soak::STORE_DIR), b"the live store");
+            plant(&dir.join(owner::KEPT));
+            refused_ahead(&scratch, held, reason, what);
+        }
+        rows += 1;
+    }
+    assert_eq!(rows, 7, "each entry the admission refuses with no mount");
+}
+
+/// The zeroing runs its cleanup's check of the retirement marker ahead of its first gate reading. Beside a kept store, a live store and a retirement marker that names the kept store, a zeroing by path and one through a held directory return the cleanup's refusal and change no entry and no byte of the device.
+#[test]
+fn a_zeroing_refuses_ahead_of_every_change_while_the_retirement_marker_names_the_kept_store() {
+    let refused = "the retirement marker names the kept soak-store, and the soak-store stands until that removal ends";
+    for held in [false, true] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        kept_at(dir, b"the kept store");
+        store_at(&dir.join(crate::soak::STORE_DIR), b"the live store");
+        retiring(&scratch.anchored(), &dir.join(owner::KEPT));
+        refused_ahead(
+            &scratch,
+            held,
+            refused,
+            "a marker that names the kept store",
+        );
+    }
+}
+
 #[test]
 fn a_preparation_of_a_class_outside_the_seams_keeps_the_owner_file() {
     let scratch = Scratch::new();
