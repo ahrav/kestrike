@@ -500,9 +500,9 @@
   watermark file, the link count and the listing of the names before, each removed name, both persons, and the
   count after. For each intended start, the time of the Action's read of step R1's evidence immediately ahead
   of it; where that read found the unit held, the record of step R1 that holds it, each repair that this step
-  made ahead of the read and the words that no start followed; where a read did not show the unit free of the
-  hold, the words that step R1's disposition of the unit is unknown, each record of step R1 that was read and
-  the escalation.
+  made ahead of the read and the words that no start followed; where no record that was read holds the unit but
+  a read did not show the unit free of the hold, the words that step R1's disposition of the unit is unknown,
+  each record of step R1 that was read and the escalation.
 
 ### Step 4: Reconcile provider operations left unknown
 

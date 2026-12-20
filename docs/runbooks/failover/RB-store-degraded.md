@@ -72,10 +72,10 @@
     `Checkpoint` or `Namespace`: go to [the restore section](#store-restore). `Log`: first read from the
     evidence of step R1 of this runbook whether that step recorded the unit and still holds it, as the third
     branch of this Deviation reads it. A unit that step R1 recorded and still holds stays stopped, and
-    RB-control-plane step 3 is not followed for it. Nor is it followed for a unit that the read does not show
-    free of the hold: record and escalate for such a unit as the third branch says. For a unit that no record
-    of step R1 holds, follow [RB-control-plane](RB-control-plane.md#step-3-restart-a-stopped-service) for
-    exit 3.
+    RB-control-plane step 3 is not followed for it. Nor is it followed for a unit that no record that was read
+    holds but that the read does not show free of the hold: record and escalate for such a unit as the third
+    branch says. For a unit that no record of step R1 holds, follow
+    [RB-control-plane](RB-control-plane.md#step-3-restart-a-stopped-service) for exit 3.
   - A host owner's: a report's `entries.watermark` names an alarm. The label is that host's alarm, and the
     reconciler's journal does not carry it: a `ClientWithdrawn` line there names the reconciler's own alarm.
     `regression`, `checkpoint` or `namespace`: go to [the restore section](#store-restore). `log`: follow
@@ -233,19 +233,20 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   `aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table}`.
   Before a planned restore this read names the table the processes opened. On a detected entry it comes after the
   event and names the table the name points at now. Behind the record and the stop of each recorded unit, also
-  where a unit cannot be shown stopped (the Deviation), and immediately ahead of what follows this step, step
-  R2, step R3 or, where the planned restore does not take place, this step's Rollback, read each recorded
-  unit's state once more, `systemctl is-active kestrike-reconciler`, with its read time. A unit that this step
-  left stopped and that reads `active`, `activating`, `reloading` or `deactivating` at that read was started
-  behind this step's record: stop it again, `sudo systemctl stop kestrike-reconciler`, which also waits out a
-  stop that is under way, and record that read and that stop. A unit whose state cannot be read then, or that
-  reads another word than those four, `inactive` or `failed`, is not shown stopped (the Deviation). The
-  Rollback goes by the state recorded ahead of the first stop and not by this later read. This later read is
-  the Action's last read of the unit in this run of step R1, and it shows a start only where this step left
-  the unit stopped and the unit reads `active`, `activating`, `reloading` or `deactivating` at it: a start that
-  lands between the record and this read and leaves the unit in none of those states at the read, and a start
-  that lands behind this read, also while this run still reads other units, are caught by no read of that
-  Action and by no read of RB-control-plane step 3 ahead of that start.
+  where a unit cannot be shown stopped (the Deviation), and immediately ahead of what follows this step (a
+  planned restore to a new table name, step R2, step R3 or, where the planned restore does not take place, this
+  step's Rollback), read each recorded unit's state once more, `systemctl is-active kestrike-reconciler`, with
+  its read time. A unit that this step left stopped and that reads `active`, `activating`, `reloading` or
+  `deactivating` at that read was started behind this step's record: stop it again,
+  `sudo systemctl stop kestrike-reconciler`, which also waits out a stop that is under way, and record that read
+  and that stop. A unit whose state cannot be read then, or that reads none of those four states and neither
+  `inactive` nor `failed`, is not shown stopped (the Deviation). The Rollback goes by the state recorded ahead
+  of the first stop and not by this later read. This later read is the Action's last read of the unit in this
+  run of step R1, and it shows a start only where this step left the unit stopped and the unit reads `active`,
+  `activating`, `reloading` or `deactivating` at it: a start that lands between the record and this read and
+  leaves the unit in none of those states at the read, and a start that lands behind this read, also while this
+  run still reads other units, are caught by no read of that Action and by no read of RB-control-plane step 3
+  ahead of that start.
 - **Expected invariant:** each unit reads inactive, and stays stopped until the reopen step; each watermark file
   keeps every mark its service raised.
 - **Timeout:** `TimeoutStopSec` of the unit (300 s).
@@ -256,31 +257,30 @@ no case behind it (`verification/measurement/acceptance.json`, `reopen`).
   step recorded, `sudo systemctl start kestrike-reconciler` returns it, on each unit whose recorded state read
   `active`, `activating` or `reloading` before this step's stop: the stop ended a run, or a start the unit had
   pending (`Restart=always` leaves the unit `activating` between two runs). The rollback starts such a unit only
-  where step R1's evidence, read immediately ahead of the start as [step 1](#step-1-confirm-the-outage) and
-  RB-control-plane step 3 read it, shows that no record of another run of step R1 still holds it; that read
-  does not see a record that is written between it and the start. A unit that such a record still holds, or
-  that the read does not show free of such a hold, stays stopped, and the rollback's record names it among the
-  units it left as they were, with the record that holds it or the words that step R1's disposition of the
-  unit is unknown; a unit of unknown disposition is escalated to `{escalation_store}` with each record of step
-  R1 that was read. Where runs of step R1 overlap, a unit that ran before the first of them can stay stopped
-  behind every rollback, since each rollback goes by its own run's record and starts no unit under another
-  run's hold: no step of the restore returns such a unit, and RB-control-plane step 3 applies to it once step
-  R1's evidence shows it free of every hold. A unit that read `inactive`, `failed` or `deactivating` stays as
-  it was: the state recorded ahead of this step's first stop shows no run for the rollback to return, and the
-  unit stays stopped behind the rollback also where a stop of this step ended a run that started behind the
-  record. On a detected entry there is none: the name points at the table after the event, and the unit stays
-  stopped.
+  where step R1's evidence, read as [step 1](#step-1-confirm-the-outage) reads it and immediately ahead of the
+  start as in RB-control-plane step 3, shows that no record of another run of step R1 still holds it; that read
+  does not see a record that is written between it and the start. A unit that the read shows still held by
+  another run, or that the read does not show free of such a hold, gets no start from the rollback, and the
+  rollback's record names it among the units it left as they were, with the record that holds it or the words
+  that step R1's disposition of the unit is unknown; a unit of unknown disposition is escalated to
+  `{escalation_store}` with each record of step R1 that was read. Where runs of step R1 overlap, a unit that ran
+  before the first of them can stay stopped behind every rollback, since each rollback goes by its own run's
+  record and starts a unit only where its read shows it free of every other run's hold: no step of the restore
+  returns a unit so left, and RB-control-plane step 3 applies to it only where step R1's evidence shows it free
+  of every hold. A unit that read `inactive`, `failed` or `deactivating` stays as it was: the state recorded
+  ahead of this step's first stop shows no run for the rollback to return, and the rollback does not start the
+  unit even where a stop of this step ended a run that started behind the record. On a detected entry there is
+  none: the name points at the table after the event, and the unit stays stopped.
 - **Evidence:** each unit's state before the stop, `systemctl status kestrike-reconciler`, the journal's last status line, the start time of each
   run the journal shows admitted on `{store_table}`, and the three fields with their read time. Each unit's
   state at the Action's later read with its read time and, for each unit found started at that read, the time
   of its second stop. Where this
   step's rollback ran: its time, and each unit it started or left as it was, with the time of the rollback's
-  read of step R1's evidence for each unit it started or left stopped for that read and, for a unit it left
-  stopped for that read, the record that holds the unit or, where its disposition is unknown, the words that
-  say so with each record of step R1 that was read and the escalation. That record ends the hold of this
-  run of step R1, which [step 1](#step-1-confirm-the-outage) and RB-control-plane step 3 read for these units,
-  and the hold of no other run of step R1: a unit that a record of another run of step R1 still holds stays
-  held.
+  read of step R1's evidence for each intended start and, for a unit it did not start because of that read, the
+  record that holds the unit or, where its disposition is unknown, the words that say so with each record of
+  step R1 that was read and the escalation. That record ends the hold of this run of step R1, which
+  [step 1](#step-1-confirm-the-outage) and RB-control-plane step 3 read for these units, and the hold of no
+  other run of step R1: a unit that a record of another run of step R1 still holds stays held.
 
 ### Step R2: Stop every owner and standby process that opened the table name
 
