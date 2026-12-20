@@ -108,6 +108,7 @@ pub(crate) struct Fencing {
     kept: Option<(u64, Vec<String>)>,
     sent: BTreeMap<InstanceId, u64>,
     bar_due: bool,
+    restarted: bool,
 }
 
 impl Fencing {
@@ -119,6 +120,7 @@ impl Fencing {
             kept: None,
             sent: BTreeMap::new(),
             bar_due: false,
+            restarted: false,
         }
     }
 
@@ -782,6 +784,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .or_insert_with(|| Fencing::of(witness));
         if !fencing.fences(witness) {
             *fencing = fencing.renewed(witness);
+            fencing.restarted = fencing.from_us.is_some();
         }
         let overdue = fencing.overdue(floor, fence_us, at);
         let reached = at.max(floor);
@@ -804,7 +807,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     |id: &&String| InstanceId::new(id).is_some() && witness.bound(id).is_none();
                 if ids.iter().any(unbound) {
                     fencing.reach(reached);
-                    fencing.kept = None;
+                    (fencing.kept, fencing.restarted) = (None, false);
                     return match ids.iter().any(|id| witness.bound(id).is_some()) {
                         true => Fenced::Mixed,
                         false => Fenced::Stop(Verdict::Alarm(Reason::Foreign)),
@@ -812,7 +815,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 if ids.iter().any(|id| witness.bound(id).is_some()) {
                     fencing.reach(reached);
-                    fencing.kept = None;
+                    (fencing.kept, fencing.restarted) = (None, false);
                     return Fenced::Listed {
                         due: Vec::new(),
                         overdue,
@@ -838,14 +841,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         if ids().any(|id| readable(id) && witness.bound(id).is_none()) {
             fencing.reach(reached);
-            fencing.kept = None;
+            (fencing.kept, fencing.restarted) = (None, false);
             return match ids().any(|id| witness.bound(id).is_some()) {
                 true => Fenced::Mixed,
                 false => Fenced::Stop(Verdict::Alarm(Reason::Foreign)),
             };
         }
         if ids().any(|id| witness.bound(id).is_some()) {
-            fencing.kept = None;
+            (fencing.kept, fencing.restarted) = (None, false);
             let listed = fresh.iter().filter_map(|id| witness.bound(id));
             let mut due: Vec<InstanceId> = listed.map(|bound| bound.instance()).collect();
             self.fence_turns(shard, volume, &mut due, tick.now_us);
@@ -859,11 +862,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return stopped(fencing, Reason::Unlisted);
         }
         fencing.reach(reached);
+        let settling = match overdue && fencing.restarted {
+            true => Verdict::Alarm(Reason::Fence),
+            false => Verdict::Wait(Reason::Settling),
+        };
         let Some(requested) = self.fence_requested(witness, floor) else {
-            return Fenced::Stop(Verdict::Wait(Reason::Settling));
+            return Fenced::Stop(settling);
         };
         if at.saturating_sub(requested) < settle_us {
-            return Fenced::Stop(Verdict::Wait(Reason::Settling));
+            return Fenced::Stop(settling);
         }
         let Some(fencing) = self.fences.get_mut(&shard) else {
             return Fenced::Stop(Verdict::Wait(Reason::Moved));
@@ -871,10 +878,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let ids = surveyed.unwrap_or_default().to_vec();
         let Some(first) = fencing.kept.clone() else {
             fencing.kept = Some((at, ids));
-            return Fenced::Stop(Verdict::Wait(Reason::Settling));
+            return Fenced::Stop(settling);
         };
         if at.saturating_sub(first.0) < settle_us {
-            return Fenced::Stop(Verdict::Wait(Reason::Settling));
+            return Fenced::Stop(settling);
         }
         let timing = Settle {
             requested,
@@ -936,7 +943,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .retain(|(held, _), kept| *held != volume || kept.instance != instance);
         if let Some(fencing) = self.fences.get_mut(&witness.shard()) {
             fencing.last = Some(sent);
-            fencing.kept = None;
+            (fencing.kept, fencing.restarted) = (None, false);
             fencing.sent.insert(instance, now_us);
             fencing.bar_due = true;
         }

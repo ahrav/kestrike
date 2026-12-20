@@ -1227,7 +1227,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         };
         if !budget.spend_write() {
-            return (Verdict::Wait(Reason::Budget), None);
+            let verdict = match self.fence_past(tick, shard) {
+                true => Verdict::Alarm(Reason::Fence),
+                false => Verdict::Wait(Reason::Budget),
+            };
+            return (verdict, None);
         }
         // The retirement debt precedes the flip's write and persists when that write returns unknown.
         // `retire_displaced` retires the displaced volume once the shard record shows the flip.

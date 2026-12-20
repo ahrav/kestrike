@@ -833,6 +833,128 @@ fn a_flip_over_a_full_displaced_record_with_no_gone_entry_refuses_with_no_write(
     );
 }
 
+/// Before each pairing opportunity, `moved_each_settle_period` writes one record back unchanged to move its version,
+/// cycling through `keys`. It returns the fence's start time and the time of the first `Fence` alarm.
+fn moved_each_settle_period(cell: &mut Cell, lost: &Lost, keys: &[Key]) -> (u64, u64) {
+    let from = (cell.zone)
+        .fence_from(shard(1))
+        .expect("the fence holds its start");
+    let deadline = from + 3 * SETTLE_US;
+    let mut moves = keys.iter().cycle();
+    for _ in 0..FLIP_TICKS {
+        let kept = cell.zone.fence_kept(shard(1));
+        if kept.is_some_and(|kept| cell.now_us >= kept + SETTLE_US) {
+            let key = *moves.next().unwrap();
+            written_back(cell.store().clone(), key)();
+        }
+        let held = turn(cell);
+        assert!(
+            !flipped(cell, lost),
+            "{}: a flip over a moved version",
+            held.at
+        );
+        assert_eq!(
+            cell.zone.fence_from(shard(1)),
+            Some(from),
+            "{}: a moved version restarts the fence's bound",
+            held.at
+        );
+        if verdict(&held) == Some(Verdict::Alarm(Reason::Fence)) {
+            return (from, held.at);
+        }
+        assert_eq!(
+            verdict(&held),
+            Some(Verdict::Wait(Reason::Settling)),
+            "{}",
+            held.at
+        );
+        assert!(
+            held.at < deadline,
+            "{} waits past the bound {deadline}",
+            held.at
+        );
+    }
+    panic!("no Fence within {FLIP_TICKS} ticks");
+}
+
+#[test]
+fn version_moves_in_each_settle_period_raise_fence_at_the_bound_and_the_flip_follows_once_they_stop()
+ {
+    let (mut cell, lost) = flip_tick();
+    let keys = [Key::Shard(shard(1)), Key::Replacement(shard(1))];
+    let (from, alarmed) = moved_each_settle_period(&mut cell, &lost, &keys);
+    let deadline = from + 3 * SETTLE_US;
+    assert!(
+        (deadline..deadline + 10 * S).contains(&alarmed),
+        "Fence at {alarmed}, the bound at {deadline}"
+    );
+    let turns = turns_to_flip(&mut cell, &lost);
+    let (flip, waits) = turns.split_last().unwrap();
+    for waited in waits {
+        assert_eq!(
+            verdict(waited),
+            Some(Verdict::Alarm(Reason::Fence)),
+            "{}: a wait past the bound",
+            waited.at
+        );
+    }
+    assert!(flip.at >= alarmed + SETTLE_US, "{}", flip.at - alarmed);
+    flipped_once(&cell, &lost);
+}
+
+#[test]
+fn a_version_moved_alone_in_each_settle_period_keeps_the_fence_s_start_and_raises_fence_at_its_first_bound()
+ {
+    for key in [Key::Shard(shard(1)), Key::Replacement(shard(1))] {
+        let (mut cell, lost) = flip_tick();
+        let (from, alarmed) = moved_each_settle_period(&mut cell, &lost, &[key]);
+        let deadline = from + 3 * SETTLE_US;
+        assert!(
+            (deadline..deadline + 10 * S).contains(&alarmed),
+            "{key:?}: Fence at {alarmed}, the first bound at {deadline}"
+        );
+        turns_to_flip(&mut cell, &lost);
+        flipped_once(&cell, &lost);
+    }
+}
+
+#[test]
+fn a_full_record_flip_past_its_bound_on_a_tick_with_no_write_left_raises_fence_and_writes_nothing()
+{
+    let (mut cell, lost) = flip_tick();
+    let mut third = 900;
+    filled(&cell, lost.active, &mut third);
+    let from = (cell.zone)
+        .fence_from(shard(1))
+        .expect("the fence holds its start");
+    let deadline = from + 3 * SETTLE_US;
+    while cell.now_us < deadline + 10 * S {
+        filled(&cell, lost.active, &mut third);
+        turn(&mut cell);
+        assert!(!flipped(&cell, &lost), "the full record holds the flip");
+    }
+    filled(&cell, lost.active, &mut third);
+    let spent = cell.bounds.clone().with_writes(0);
+    (cell.bounds, cell.zone.bounds) = (spent.clone(), spent);
+    let commits = |cell: &Cell| {
+        let store = cell.store().0.borrow();
+        let keys: Vec<Key> = store.keys().copied().collect();
+        keys.iter()
+            .map(|key| store.commit_count(key))
+            .sum::<usize>()
+    };
+    let before = commits(&cell);
+    let held = turn(&mut cell);
+    assert_eq!(
+        verdict(&held),
+        Some(Verdict::Alarm(Reason::Fence)),
+        "a held flip past its bound at {}, the bound at {deadline}, on a tick with no write left",
+        held.at
+    );
+    assert_eq!(commits(&cell), before, "the spent tick writes nothing");
+    assert!(!flipped(&cell, &lost));
+}
+
 #[test]
 fn a_barrier_write_back_that_refuses_or_reads_unknown_sends_no_detach_and_the_next_step_bars_first()
 {
