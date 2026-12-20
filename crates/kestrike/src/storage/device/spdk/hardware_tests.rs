@@ -2746,10 +2746,11 @@ fn the_dry_driver_keeps_the_default_loss_answers() {
 /// I/O qpair allocated. The case reads the extended identifier by Get Features, sets the fixed test identifier by
 /// Set Features and reads it again, then stops and detaches the controller before it judges: the set must
 /// complete with a success status and the second read must return the identifier set. What the first read
-/// returns is reported, and judged in one thing: it must not be the test identifier, since a controller that
-/// held it before the set shows nothing by returning it behind the set. A first read that ends in a timeout or
-/// a failed admin poll keeps its request, so the set is then refused with no command sent and the case fails at
-/// the set's judgment. Each `observe:` line states the answer it names, a failure included. The lines are kept
+/// returns is reported and judged: it must succeed, and its identifier must not be the test identifier, since a
+/// controller that held it before the set shows nothing by returning it behind the set. A first read that fails
+/// leaves no identifier to tell the set's from, so the case then ends as inconclusive, by a failure whose line
+/// says so, and never as a pass. A first read that ends in a timeout or
+/// a failed admin poll keeps its request, so the set is then refused with no command sent. Each `observe:` line states the answer it names, a failure included. The lines are kept
 /// while the controller is attached and written when the keeper drops: behind the stop and the teardown, or
 /// behind the unwind of a stop that failed. So no write, failed or blocked, stands between the attach and the
 /// stop, and a failed write is dropped.
@@ -2810,9 +2811,13 @@ fn the_controller_takes_a_host_identifier_set_behind_a_connect_that_sent_none() 
     stop(&mut disk);
     teardown(registration, disk);
     drop(observed);
+    let held = before.unwrap_or_else(|failure| {
+        panic!(
+            "inconclusive: the first read of the host identifier failed ({failure:?}), so no identifier stands to tell the set's from and the case shows nothing"
+        )
+    });
     assert_ne!(
-        before,
-        Ok(TEST_HOST_ID),
+        held, TEST_HOST_ID,
         "premise: the controller already held the test identifier, so the case needs a controller that no run of it set in this boot"
     );
     assert_eq!(set, Ok(TEST_HOST_ID), "the controller takes the set");
