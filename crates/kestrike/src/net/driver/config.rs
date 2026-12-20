@@ -68,9 +68,13 @@ pub struct DriverConfig<'c> {
     pub policy: SessionPolicy,
 }
 
-/// Whether `slots` is a slot list over `endpoints` endpoints: at least one slot, no slot without an endpoint, every endpoint index below `endpoints` in exactly one slot, and declared shard numbers that rise strictly in slot order.
+/// Whether `slots` is a slot list over `endpoints` endpoints: at least one slot, no slot without an endpoint, every endpoint index below `endpoints` in exactly one slot, and declared shard numbers that rise strictly in slot order. A count other than the count of the slots' entries is no such list and is refused ahead of the check's one allocation, so the check allocates no more than its list names, whatever count it is handed.
 #[must_use = "an unread check refuses nothing"]
 pub fn slots_stand(slots: &[Slot<'_>], endpoints: usize) -> bool {
+    let entries = |sum: usize, slot: &Slot<'_>| sum.saturating_add(slot.endpoints.len());
+    if slots.iter().fold(0, entries) != endpoints {
+        return false;
+    }
     let mut listed = vec![false; endpoints];
     let once = |&endpoint: &u32| {
         (listed.get_mut(endpoint as usize)).is_some_and(|listed| !std::mem::replace(listed, true))

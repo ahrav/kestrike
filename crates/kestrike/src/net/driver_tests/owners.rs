@@ -13,7 +13,7 @@ use crate::net::datagram::{Datagrams, HEADER_LEN, PeerId, Received};
 use crate::net::driver::hub::{Hub, Port};
 use crate::net::driver::{
     DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, PeerMemory, PeerRow, Slot, Standing,
-    key_number, routes_needed,
+    key_number, routes_needed, slots_stand,
 };
 use crate::net::fetch::{FetchConfig, Releases};
 use crate::net::frame::{Header, Kind, Status};
@@ -460,11 +460,12 @@ fn the_two_slot_history() {
                 "endpoint {at} holds no session of its slot's shard"
             );
         }
+        // Each row reads the boot nonce of its own owner: the first launch bears 0xA0 and the second 0xA1, and neither is a client's.
         let nonce = |row: &PeerRow| row.session.active.map(|active| active.owner_nonce);
-        assert_ne!(
-            nonce(&rows[0]),
-            nonce(&rows[1]),
-            "two owners bear one boot nonce"
+        assert_eq!(
+            [nonce(&rows[0]), nonce(&rows[1])],
+            [Some([0xA0; 16]), Some([0xA1; 16])],
+            "the owner boot nonces the observer reads"
         );
         for (slot, first) in [(0, 100), (1, 101), (0, 102), (1, 103)] {
             let bytes = [first; 300];
@@ -493,6 +494,16 @@ fn the_two_slot_history() {
             "the keys slot 1's owner was asked"
         );
         assert_eq!(scene.driver.counters().strangers, 0);
+        // The counters are summed over both clients: each endpoint completed two gets, and endpoint 1's client alone refused the dark slot's get, once, for no session.
+        let counters = scene.driver.counters();
+        assert_eq!(
+            (
+                counters.fetch.outcomes.complete,
+                counters.refusals.no_session
+            ),
+            (4, 1),
+            "the gets completed and refused over both clients"
+        );
     });
 }
 
@@ -556,6 +567,15 @@ fn the_takeover(get: bool, put: bool) {
             scene.serves(0),
             "the former owner's session was not left as it stood"
         );
+        // The observer reads each session's tenure as its READY declared it: the former owner's generation 1 and the standby's 2.
+        let generation =
+            |row: &PeerRow| (row.session.active).map(|active| active.tenure.generation.get());
+        let rows = scene.rows();
+        assert_eq!(
+            [generation(&rows[0]), generation(&rows[1])],
+            [Some(1), Some(2)],
+            "the tenures the observer reads"
+        );
         if let Some(flying) = flying_get {
             let ended = scene.end(flying, 400);
             assert_eq!(
@@ -563,26 +583,8 @@ fn the_takeover(get: bool, put: bool) {
                 (Outcome::Failed, None),
                 "the get in flight at the takeover"
             );
-            assert!(
-                !scene.cells[1].keys.contains(&key(100)),
-                "the get in flight at the takeover was sent to the standby"
-            );
         }
-        if let Some(flying) = flying_put {
-            let ended = scene.end(flying, 400);
-            let begun = |cell: &Cell<'_>| {
-                cell.begins
-                    .iter()
-                    .filter(|begin| begin.0 == key(102))
-                    .count()
-            };
-            assert_eq!(
-                (begun(&scene.cells[0]), begun(&scene.cells[1])),
-                (1, 0),
-                "the put in flight at the takeover left under another count of request fields"
-            );
-            assert_eq!((ended.outcome, ended.endpoint), (Outcome::Unknown, None));
-        }
+        let moved = flying_put.map(|flying| scene.end(flying, 400));
         let next = scene.put(key(104), 1, b"behind the takeover");
         assert_eq!(
             (next.outcome, next.endpoint),
@@ -597,6 +599,27 @@ fn the_takeover(get: bool, put: bool) {
         let read = scene.end(read, 400);
         assert_eq!((read.outcome, read.endpoint), (Outcome::Complete, Some(1)));
         assert_eq!(read.bytes(), b"behind the takeover");
+        // What left for the requests in flight at the takeover is read here, behind the turns of the slot's next put and its get, so a request sent again in a later turn shows as one sent at once does.
+        if get {
+            assert!(
+                !scene.cells[1].keys.contains(&key(100)),
+                "the get in flight at the takeover was sent to the standby"
+            );
+        }
+        if let Some(ended) = moved {
+            let begun = |cell: &Cell<'_>| {
+                cell.begins
+                    .iter()
+                    .filter(|begin| begin.0 == key(102))
+                    .count()
+            };
+            assert_eq!(
+                (begun(&scene.cells[0]), begun(&scene.cells[1])),
+                (1, 0),
+                "the put in flight at the takeover left under another count of request fields"
+            );
+            assert_eq!((ended.outcome, ended.endpoint), (Outcome::Unknown, None));
+        }
     });
 }
 
@@ -622,6 +645,28 @@ fn negative_control_a_slot_move_that_sends_the_put_again_begins_it_twice() {
     the_takeover(false, true);
 }
 
+/// A slot whose first endpoint is dark from the start serves through its second. No owner ever stands at endpoint 0, so its client holds no session and refuses each request for no session with nothing sent; the walk passes each to endpoint 1, whose owner serves the put, the get and the invalidate, and no request frame is in flight toward endpoint 0. A walk that ends a request at the first refusal for no session, as a driver of one endpoint does, ends each `OwnerUnavailable` here.
+#[test]
+fn a_slot_whose_first_endpoint_is_dark_serves_through_its_second() {
+    owners(0xDA2C, &a_pair_and_one()[..1], 2, 1, |mut scene| {
+        scene.launch(1, (SHARDS[0], 1, 0));
+        scene.until(400, "the second endpoint serves", |scene| scene.serves(1));
+        let bytes = [0x5D; 300];
+        let ended = serve(&mut scene, key(100), &bytes);
+        let outcomes = ended
+            .each_ref()
+            .map(|ended| (ended.outcome, ended.endpoint));
+        let expected = [Outcome::Published, Outcome::Complete, Outcome::Acknowledged];
+        assert_eq!(outcomes, expected.map(|outcome| (outcome, Some(1))));
+        assert_eq!(ended[1].bytes(), bytes);
+        assert!(
+            scene.cells[0].keys.is_empty(),
+            "a request frame was in flight toward the dark endpoint"
+        );
+        assert_eq!(scene.cells[1].keys, BTreeSet::from([key(100)]));
+    });
+}
+
 /// The owner leaves. Slot 0 lists the owner and a standby, slot 1 one endpoint, and the addresses of the standby and of slot 1's endpoint are dark, so three openings of each have failed and each waits the ceiling of four opening times for its next. In the turn of the standby's third failure the standby starts under a higher tenure and the former owner stops taking turns. A get admitted there ends by its wait of 2 ms with its first frame taken and no datagram since, which is silence: one floor past its admission the policy opens the former owner's session again, so its record leaves up. In that turn the standby's record, and no other, is hastened: its count of failed openings is zero and its next opening stands one opening time behind the turn, where slot 1's endpoint keeps its three failures and its time. The standby's READY then comes within twice the opening time of the former owner's leaving, and the slot's next put ends `Published` by the standby. `record` says whether the hastened record is read; the control reads the bound alone.
 fn the_owner_leaves(record: bool) {
     owners(0x1EF7, &a_pair_and_one(), 3, 2, |mut scene| {
@@ -642,6 +687,12 @@ fn the_owner_leaves(record: bool) {
             elsewhere,
             scene.driver.record_of(1),
             "the dark endpoints differ"
+        );
+        // The time a turn returns is the least over every endpoint: the owner at endpoint 0 is up with nothing pending, so the next work is the dark endpoints' next opening.
+        assert_eq!(
+            scene.round(),
+            Some(waits),
+            "the turn's next time left the dark endpoints' next opening out"
         );
         scene.launch(1, (SHARDS[0], 2, 0));
         scene.cells[0].silent = true;
@@ -669,14 +720,14 @@ fn the_owner_leaves(record: bool) {
             let opening = Standing::Opening { began_us: left_us };
             assert_eq!(scene.driver.record_of(0).standing, opening);
         }
-        let bound = 2 * OPEN_US / ROUND_US;
-        scene.until(
-            bound,
-            "the standby serves within twice the opening time of the owner's leaving",
-            |scene| scene.serves(1),
-        );
+        // The bound is held on a request: the standby's READY may come at any time, and the slot's next put is admitted within twice the opening time of the leaving.
+        scene.until(4_000, "the standby's READY", |scene| scene.serves(1));
         let next = scene.put(key(102), 1, b"behind the leaving");
         assert_eq!((next.outcome, next.endpoint), (Outcome::Published, Some(1)));
+        assert!(
+            (next.admitted_us).is_some_and(|admitted| admitted <= left_us + 2 * OPEN_US),
+            "the standby serves within twice the opening time of the owner's leaving"
+        );
     });
 }
 
@@ -1261,6 +1312,8 @@ fn the_build_of_a_driver_for_several_owners() {
         let built = build(&two, slots, wide);
         assert_eq!(built, (Some(DriverError::Slots), 0), "{slots:?}");
     }
+    // A count the slots' entries do not add up to is refused ahead of the check's allocation, which at this count would end the process.
+    assert!(!slots_stand(&[], usize::MAX) && !slots_stand(&apart, usize::MAX));
     assert_eq!(build(&[], &apart, wide), (Some(DriverError::Clients), 0));
     let one_board = Stand {
         boards: Some(1),

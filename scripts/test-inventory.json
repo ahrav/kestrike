@@ -2438,6 +2438,7 @@
             "net::driver_tests::owners::a_hastened_record_opens_within_one_opening_time_and_keeps_an_opening_and_a_session",
             "net::driver_tests::owners::a_peer_that_leaves_up_hastens_its_slots_other_peers_and_the_slot_serves_within_the_bound",
             "net::driver_tests::owners::a_sent_invalidate_stays_pending_across_another_endpoints_activating_ready",
+            "net::driver_tests::owners::a_slot_whose_first_endpoint_is_dark_serves_through_its_second",
             "net::driver_tests::owners::a_slot_whose_successor_is_no_peer_ends_its_requests_owner_unavailable_and_sends_none_elsewhere",
             "net::driver_tests::owners::a_standbys_ready_at_a_higher_tenure_takes_the_slots_next_request_while_the_former_owner_answers",
             "net::driver_tests::owners::a_strangers_datagrams_reach_no_client_and_are_counted",
