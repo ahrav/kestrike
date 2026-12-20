@@ -289,6 +289,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         // Whether a decision of this turn opened a session, whose HELLO then waits for the next turn's poll.
         let mut opened = false;
         let mut failed = None;
+        // Whether any endpoint's poll took an activating READY.
+        let mut activations = false;
         let Self {
             clients, router, ..
         } = self;
@@ -304,6 +306,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             let state = clients[at].state();
             let activated = began != SessionState::Active && state == SessionState::Active;
             router.peer_mut(at).activated = activated;
+            activations |= activated;
             let shown = match state {
                 SessionState::Active if activated => Some(Signal::Activated),
                 SessionState::Failed => Some(Signal::Failed),
@@ -351,11 +354,13 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         }
         self.acknowledge(now_us);
         // The acknowledgments come first, the offers last: every invalidate still sent and pending here at an endpoint whose poll took an activating READY went out before that READY, and no INVALIDATED the engine admitted ahead of that READY named it.
-        for at in 0..high {
-            if let Some((_, operation)) = self.operations.slot_mut(at)
-                && self.router.peer(operation.endpoint()).activated
-            {
-                operation.outlive(now_us);
+        if activations {
+            for at in 0..high {
+                if let Some((_, operation)) = self.operations.slot_mut(at)
+                    && self.router.peer(operation.endpoint()).activated
+                {
+                    operation.outlive(now_us);
+                }
             }
         }
         // One the engine has no room for keeps its place; an entry whose operation no longer waits leaves the queue. An invalidate keeps its place unoffered while a sent invalidate of its key and interval is pending, one this pass sent among them, so each such invalidate leaves behind the ending of the one before it.
