@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 14 |
+| Revision | 15 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation, and its Action for two runs in a row that end by exit 1, by another status outside 2 to 4 or by a signal): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -145,13 +145,37 @@
   rule the Required access row names for it; where that rule is not at hand, leave the run out, and the step's
   other reads stand without it. Before every `verdict` run, including the first and the one permitted retry,
   capture standard error separately from standard output in a fresh file readable only by the operator or omit
-  that run if private capture is unavailable; for a configuration refusal, an unclassified diagnostic or an
+  that run if private capture is unavailable; for a configuration refusal in a form this tree's loader does
+  not print, an unclassified diagnostic or an
   abnormal termination, record the status and, for standard error, only a fixed input-free label (or
   "diagnostic withheld") and its disposition, and send the whole stream, unread beyond classification, only to
-  `{escalation_security}` by a protected channel or withhold it if none is available. The capture is the
+  `{escalation_security}` by a protected channel or withhold it if none is available. A configuration
+  refusal in a form this tree's loader prints is no such stream: its line names the place and the kind of the
+  fault and no value read from the file (NO-FILE-VALUE in `crates/kestrike-reconciler/src/config.rs`, with
+  `fn syntax` in `crates/kestrike-reconciler/src/file.rs`), so it is read whole, recorded and routed as every
+  other line this step names, and step 3's branch for exit 2 gives the forms by which such a line is told.
+  Each of the three kinds that stay under the rule can hold more than that line: a build older than the
+  loader's rule printed the parser's text, which quotes the file; an unclassified diagnostic is of no form the
+  program is known to print; and an abnormal termination prints what the failing statement or the runtime
+  writes. The capture stays for every run, since no run shows its kind before it ends. The capture is the
   operator's own shell's and changes no `sudo` rule: make the file first (`mktemp` gives its owner alone
   access) and name it behind `2>` at the end of the command line, so that no run's standard error reaches the
-  terminal. The command builds the volume listing with the service's constructor, from
+  terminal. Classify a captured stream by reads that print nothing of it and are anchored where the program
+  prints its label, directly behind `kestrike-reconciler:` and the path of `{config}`. The first tells a
+  configuration refusal by its label and exits 0 for one:
+  `grep -q -E '^kestrike-reconciler: {config}: (configuration file: |configuration field |zone configuration refused: )' <the capture>`.
+  Until the loader's rule that label alone kept the line unshown; the rule makes that unnecessary for a line
+  that stands whole in one of this loader's forms, and for no other. The second read is the test of a form:
+  it prints such a line and nothing else, and exits 1 where the stream holds none:
+  `grep -x -E -e 'kestrike-reconciler: {config}: configuration field "[a-z_]+": invalid value' -e 'kestrike-reconciler: {config}: zone configuration refused: [A-Za-z()]+' -e 'kestrike-reconciler: {config}: configuration file: (a format other than 1|a value of the wrong type, an unknown variant or an unknown field at line [0-9]+ column [0-9]+|(missing|duplicate) field .[a-z_]+. at line [0-9]+ column [0-9]+|[A-Za-z ]+ at line [0-9]+ column [0-9]+|[A-Za-z /-]+ \(os error [0-9]+\)|the path is not absolute|not a regular file|it belongs to a user other than root and this process.s user|its group or others may write it|larger than 65536 bytes)' <the capture>`.
+  A configuration refusal that the second read does not print stays under the rule with its label, and so
+  does whatever else its stream holds. A stream with another label is shown only where that label is one this
+  step reads whole:
+  `grep -E '^kestrike-reconciler: ({config}: (directory file|status key file): |the boot clock: )' <the capture>`
+  prints such a line, and a refused command line shows as a stream whose second line opens the usage
+  (`grep -q '^usage: kestrike-reconciler ' <the capture>`), which is then read whole. A stream that none of
+  these reads classifies is an unclassified diagnostic and is not printed. The command builds the volume
+  listing with the service's constructor, from
   `{config}` as the file stands at the run: at most `pages` pages of each describe action and the listing's one
   deadline for both. It calls the listing once and prints the result on standard output, the first line and
   the volume lines this step reads (`fn report` in `crates/kestrike-reconciler/src/verdict.rs`; `fn verdict`
@@ -264,8 +288,10 @@
   than the start. In the sixth this step's Precondition no longer holds: the comparison counts for nothing,
   record the run apart, and take step 1 again to classify the unit before any repair. A run that prints no
   first line and exits 2 or 1 made no volume read: keep what it printed on standard error, which is one line
-  or, for a refused command line, that line and the usage under it, and which for a refused `{config}`, or an
-  exit 2 that may be one, is kept whole and unread for `{escalation_security}` alone, change nothing and
+  or, for a refused command line, that line and the usage under it, and which for a refused `{config}` in a
+  form this tree's loader does not print, or an
+  exit 2 that may be one, is kept whole and unread beyond its classification for `{escalation_security}`
+  alone, change nothing and
   leave the unit running.
   The command keeps its exit status where standard error refuses its line (`fn report` of
   `crates/kestrike-reconciler/src/cli.rs`), so an exit 2 or 1 whose standard error is empty, cut short or
@@ -278,8 +304,9 @@
   `{config}`, and not as words found elsewhere in the line: a run so classified takes its own branch, with
   every report, read of metadata and party that branch owes. A `directory file: the path is not absolute` or
   `status key file: the path is not absolute` line is no failed check of a key file: it names a value of
-  `{config}` and asks no `stat`, as below. A further run that is a refused `{config}` or may be
-  one, is cut short, is none of the lines this step names or ends with a status other than 0, 5, 2 and 1
+  `{config}` and asks no `stat`, as below. A further run that is a refused `{config}` in a form this tree's
+  loader does not print or may be a refused `{config}`,
+  is cut short, is none of the lines this step names or ends with a status other than 0, 5, 2 and 1
   stays under the rule and is passed on as no diagnostic of a key file. Where both runs classify nothing,
   escalate to `{escalation_owner}` with the status of each run, standard output and where each stream went,
   and send both runs' standard error whole and unread to `{escalation_security}` alone by a protected
@@ -315,19 +342,22 @@
   command line and a refused `{config}`
   (`configuration file: ...`,
   `configuration field ...` or `zone configuration refused: ...`) go to `{escalation_owner}` with the line,
-  which for a refused `{config}` is the exit status and the line's opening words alone,
+  which for a refused `{config}` is the line whole where it stands in a form this tree's loader prints,
   and a refused command line with the usage under it; a
   `{config}` that another user owns or that its group or others may write goes to `{escalation_security}` as
   well, with its owner, group and mode (`sudo stat -c '%U %G %a %F %s' -- {config}`). For a refused
-  `{config}`, or an exit 2 that may be one, route and record by the exit status and the line's opening words
-  alone (`configuration file:`, `configuration field` or `zone configuration refused:`): the rest of that
-  line and of the stream can quote the file. Copy none of it into the ticket, a journal excerpt or
-  `{evidence_store}`; send what the run printed on standard error, whole and unread, a further run's with it,
+  `{config}` in any other form, which an older build printed and which can quote the file, or an exit 2 that
+  may be a refused `{config}`, route and record by the exit status and the fixed label
+  alone (`configuration file:`, `configuration field` or `zone configuration refused:` as the line opens, or
+  "diagnostic withheld"): copy no other part of that line or of the stream into the ticket, a journal excerpt
+  or `{evidence_store}`; send what the run printed on standard error, whole and unread beyond its
+  classification, a further run's with it,
   to `{escalation_security}` alone by a protected channel, and where none is at hand withhold it and
-  escalate by the status and the opening words. A
+  escalate by the status and the label. A
   `directory file: the path is not absolute` or `status key file: the path is not absolute` line names a
   value of `{config}` and no file: the loader refuses such a path ahead of any open, so read no file's
-  metadata for it and route it as a refused `{config}`. For every other
+  metadata for it and route it as a refused `{config}`, with the line, which is a fixed sentence of the
+  file reader and quotes nothing. For every other
   `directory file: ...` or `status key file: ...` line, the file the run refused is the one `{config}` named
   at the run: its directory file is the file that `directory` of `{config}` names, and its status key file
   the one that `status_key` names (`fn load` in `crates/kestrike-reconciler/src/config.rs`). Read the
@@ -363,9 +393,11 @@
   was not read; for a describe call that failed with an access denial, the action, the error whole and, where
   the error names one, the principal; for a run of
   `verdict`, the document read before it, its exit status, its duration where taken, and its first line or,
-  where it printed none, what it printed on standard error where that line is one this step names and no
-  refusal of `{config}` (one line, or for a refused command line that line and the usage); for a
-  configuration refusal, an unclassified diagnostic or an abnormal termination, the status, standard output
+  where it printed none, what it printed on standard error where that line is one this step names, a
+  refusal of `{config}` in a form this tree's loader prints among them (one line, or for a refused command
+  line that line and the usage); for a
+  configuration refusal in any other form, an unclassified diagnostic or an abnormal termination, the status,
+  standard output
   with no line of it read as a first line or a verdict, and for standard error only its fixed label, or
   "diagnostic withheld", and its disposition, a further run that classifies itself being recorded as its own
   branch records it; with these, the readings of the change times of `{config}` and the reply of
@@ -413,12 +445,31 @@
     Each repair below needs `{approver}`, who checks the change against the journal's error and the file as
     found.
     - `configuration file: ...`, `configuration field ...` or `zone configuration refused: ...`, a refused
-      `{config}`: keep a copy of the file as found, change only the field, owner or mode the error names, and
+      `{config}`. This tree's loader prints such a line in these forms alone, and none of them holds a value
+      read from the file (NO-FILE-VALUE in `crates/kestrike-reconciler/src/config.rs`; `fn syntax` in
+      `crates/kestrike-reconciler/src/file.rs` cuts the parser's text down):
+      `configuration field "<field>": invalid value`; `zone configuration refused:` with the names of one
+      check and neither a digit nor a brace; and `configuration file:` with a fault of the file itself
+      (`the path is not absolute`, an operating-system error that ends in `(os error N)`,
+      `not a regular file`, `it belongs to a user other than root and this process's user`,
+      `its group or others may write it`, `larger than 65536 bytes`), with `a format other than 1`, or with
+      a parse error that ends in `at line L column C` and reads
+      `a value of the wrong type, an unknown variant or an unknown field`, `missing field` or
+      `duplicate field` with a field's name, or a fault of the JSON text. The test of a form is the second
+      read of step 2's Action, which prints a line of the unit's journal as it prints a captured one
+      (`journalctl -u kestrike-reconciler -o cat --since '{since}'` ahead of a pipe into it, with no file
+      named); of the faults of the JSON text it takes the ones the parser words in letters and blanks alone,
+      and every other one stays with the forms it does not print. A line on
+      `{config}` in any other form is not this loader's and can quote the file: a build older than this rule
+      printed the parser's text whole, the file's `format` number (`format N, expected 1`) and a zone
+      refusal's numbers between braces. For a line in this loader's forms:
+      keep a copy of the file as found, change only the field, owner or mode the error names, and
       start; the copy put back undoes the repair, and the service reads the file only at a start. A
       `configuration file: ...` line that names none of the three has no repair in this step: a `{config}` that
       is absent (`No such file or directory`), is no regular file (`not a regular file`) or is larger than the
-      service reads (`larger than 65536 bytes`), and a parse error that names a line and column and no field.
-      A file of another format has none either: `format N, expected 1`, or a parse error that names a missing
+      service reads (`larger than 65536 bytes`), and a parse error that names a line and column and no field,
+      which is what an unknown field and a value of the wrong type read.
+      A file of another format has none either: `a format other than 1`, or a parse error that names a missing
       `format`. Such a file was written for another build, and a changed `format` leads to errors that each
       name one more field to add or take out. Keep the unit stopped and escalate to `{escalation_owner}` with
       the line. A
