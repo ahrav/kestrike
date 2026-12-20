@@ -758,9 +758,12 @@ impl Host {
     }
 
     /// The instance ID and boot ID a bind or a release stamps and compares
-    /// its record by: each is the kernel's text only where no mount
-    /// [covers](Self::kernel) it.
-    pub(crate) fn shown_instance_and_boot(&self) -> Option<(String, String)> {
+    /// its record by, and a start compares the record with: each is the
+    /// kernel's text only where no mount covers it, by the calling thread's
+    /// mount table. `None` where either file cannot be read, exceeds
+    /// `ID_BYTES` bytes or stands under a mount, and where the mount table
+    /// cannot be read.
+    pub fn shown_instance_and_boot(&self) -> Option<(String, String)> {
         self.instance_and_boot_by(|entry| Self::read_within(self.kernel(entry).ok()?, ID_BYTES))
     }
 

@@ -1328,6 +1328,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "contract",
             "lab-clippy",
             "lab-test",
+            "lab-doc",
             "lab-owner",
             "lab-line",
             "lab-refused-flags",
@@ -1590,8 +1591,15 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// check and the step, and outside its comment lines the lane's function holds no `return`, `exit` or `exec`
 /// ([`leaving`]). A `return`, a conditional `exit`, a `return` behind a pattern of `case` and an `exec` planted
 /// ahead of the step are each found.
+/// The step runs a third command behind those two and behind the check of the lab cases: the kernel crate's
+/// documentation cases, selected by the three names that hold the lab items' `compile_fail` blocks. It stands
+/// behind an `env` of its own with `CARGO_ENCODED_RUSTFLAGS` and `CARGO_ENCODED_RUSTDOCFLAGS` unset, the marker
+/// and the step's flags as `RUSTFLAGS` and as `RUSTDOCFLAGS`, names the kernel crate's package with `-p`, and the
+/// lane prints its flags on a line of their own. So the step's own test command runs no doctest, and the third
+/// command runs those blocks alone. The lane requires of each entry of `LAB_DOC_CASES` its count of passing
+/// lines, which is the count of `compile_fail` blocks in the file the entry names.
 #[test]
-fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_each_lab_case() {
+fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_and_block() {
     let script = read(LANE_SCRIPT);
     let lane = function(&script, "workspace");
     let (ahead, lab) = lane
@@ -1625,11 +1633,20 @@ fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_eac
         "    CARGO_BUILD_BUILD_DIR=\"$CARGO_TARGET_DIR-lab\" \"${STABLE_CARGO[@]}\")\n",
         "  lab=(env -u CARGO_ENCODED_RUSTFLAGS \"$lab_marker\" RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\")\n",
         "  echo \"lab: $lab_marker and RUSTFLAGS=\\\"$lab_flags\\\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab\"\n",
+        "  lab_rustdoc=(env -u CARGO_ENCODED_RUSTFLAGS -u CARGO_ENCODED_RUSTDOCFLAGS \"$lab_marker\" RUSTFLAGS=\"$lab_flags\"\n",
+        "    RUSTDOCFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\")\n",
+        "  echo \"lab: $lab_marker, RUSTFLAGS and RUSTDOCFLAGS=\\\"$lab_flags\\\" with their encoded forms unset, package kestrike (its documentation cases), target and build directory $CARGO_TARGET_DIR-lab\"\n",
         "  step lab-clippy deadline Nm \"${lab[@]}\" clippy --locked -p kestrike-aws --all-targets\n",
         "  step lab-test deadline Nm \"${lab[@]}\" test --locked -p kestrike-aws --bins\n",
         "  for lab_case in \"${LAB_CASES[@]}\"; do\n",
         "    grep -qxF \"test $lab_case ... ok\" \"$EVIDENCE/lab-test.txt\" \\\n",
         "      || fail \"the lab case $lab_case did not run and pass; see lab-test.txt in the evidence\"\n",
+        "  done\n",
+        "  step lab-doc deadline Nm \"${lab_rustdoc[@]}\" test --locked -p kestrike --doc -- host::lab lab_client LabStop\n",
+        "  for lab_doc in \"${LAB_DOC_CASES[@]}\"; do\n",
+        "    passed=$(grep -F \"test ${lab_doc%:*} (line \" \"$EVIDENCE/lab-doc.txt\" | grep -cE '\\) - compile fail \\.\\.\\. ok$' || true)\n",
+        "    [ \"$passed\" = \"${lab_doc##*:}\" ] \\\n",
+        "      || fail \"of the lab documentation cases ${lab_doc%:*}, $passed ran and passed where ${lab_doc##*:} are required; see lab-doc.txt in the evidence\"\n",
         "  done\n",
     );
     assert_eq!(
@@ -1652,6 +1669,34 @@ fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_eac
         .collect();
     assert!(!declared.is_empty(), "{cases}");
     assert_eq!(listed, declared);
+    // Each entry of LAB_DOC_CASES names a source and the module path of an item of it, and requires as many
+    // passing lines as that source holds `compile_fail` blocks.
+    let blocks = matched(r"(?m)^LAB_DOC_CASES=\(([^()]+)\)$", &script);
+    let blocks = find_all(
+        r#""([^"]+)""#,
+        blocks.get(1).expect("group 1 matched").as_str(),
+    );
+    let held: Vec<(&str, usize)> = blocks
+        .iter()
+        .map(|entry| {
+            let (head, count) = entry.rsplit_once(':').expect("a head and a count");
+            let (source, _) = head.split_once(" - ").expect("a source and a path");
+            assert_eq!(
+                read(source).matches("```compile_fail").count(),
+                count.parse::<usize>().expect("a count"),
+                "{entry}"
+            );
+            (source, count.parse().expect("a count"))
+        })
+        .collect();
+    assert_eq!(
+        held,
+        [
+            ("crates/kestrike/src/soak/store.rs", 3),
+            ("crates/kestrike/src/net/serving.rs", 1),
+            ("crates/kestrike/src/host/lab.rs", 1)
+        ]
+    );
     let main = read("crates/kestrike-aws/src/bin/kestrike-owner/main.rs");
     assert!(
         main.contains("#[cfg(all(test, kestrike_lab))]\nmod lab_tests;\n"),
@@ -1676,6 +1721,8 @@ fn the_lab_step_sets_the_lab_cfg_in_two_commands_of_one_package_and_requires_eac
 /// binary's lab line and the message the gate's file holds for `env!` and for the assertion, inside the guard's
 /// item. The owner binary's file holds one `main` and one lab line, and its `main`, the file's last item, is the
 /// write of the lab line under the lab cfg and the default build's two statements behind it, by its text.
+/// Between that write and those two statements `main` holds, under the lab cfg, the call of the lab module's
+/// `invoked`, which answers `init` and `reset`, and the literal below holds those four lines as well.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
     let script = read(LANE_SCRIPT);
@@ -1727,6 +1774,10 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "fn main() -> ExitCode {\n",
         "    #[cfg(kestrike_lab)]\n",
         "    let _ = writeln!(std::io::stderr().lock(), \"{LAB}\");\n",
+        "    #[cfg(kestrike_lab)]\n",
+        "    if let Some(status) = lab::invoked() {\n",
+        "        return status;\n",
+        "    }\n",
         "    let _ = writeln!(std::io::stderr().lock(), \"{REFUSAL}\");\n",
         "    ExitCode::from(2)\n",
         "}\n",

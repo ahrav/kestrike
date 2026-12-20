@@ -1,5 +1,6 @@
 //! Tests can script individual filesystem calls in mappings record and
-//! single-reach hold operations.
+//! single-reach hold operations, and in the removals and directory syncs of
+//! a lab cycle's reset of the soak store.
 //!
 //! A scripted outcome governs one occurrence of its step on the calling
 //! thread: an errno fails the step before the call takes effect, an
@@ -20,7 +21,10 @@ use std::io::{self, Write};
 /// [`Mappings::write_bytes_in`](super::Mappings::write_bytes_in)) unlinks a
 /// stale temporary file, best effort, creates the temporary file
 /// exclusively, writes it, syncs it, renames it onto the record's path, and
-/// opens and syncs the directory holding that path. Its removal
+/// opens and syncs the directory holding that path. A create-only write
+/// (`Mappings::create_bytes`, `Mappings::create_bytes_in`) takes the same
+/// steps, and its [`RecordStep::Rename`] is a rename that leaves an entry
+/// standing under the record's name. Its removal
 /// ([`Mappings::remove_in`](super::Mappings::remove_in),
 /// [`Mappings::discard_in`](super::Mappings::discard_in)) unlinks the record,
 /// then opens and syncs its directory.
@@ -34,6 +38,20 @@ use std::io::{self, Write};
 /// create when the probe fails. After the exclusive create, the hold's
 /// operation writes and syncs the hold file, then opens and syncs its
 /// directory.
+///
+/// A lab cycle's reset of the soak store (`soak::store::emptied`) takes its
+/// steps in this order: it reads the shard record's name and then the
+/// watermark's in the store directory, each as [`RecordStep::Probe`];
+/// unlinks each record of the store directory but
+/// the last as [`RecordStep::Unlink`], with an open and a sync of that
+/// directory behind the first, through
+/// [`Mappings::sync_directory_of`](super::Mappings::sync_directory_of);
+/// removes the authority record and its staging entry through
+/// [`Mappings::remove_in`](super::Mappings::remove_in); reads the authority
+/// record's name as [`RecordStep::Probe`]; removes the refusals and holds
+/// that were retained for the record through the same removal; syncs the
+/// store directory, unlinks its last entry, and syncs the store directory at
+/// its end.
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum RecordStep {
@@ -135,7 +153,7 @@ fn taken(outcome: Scripted, directory: Option<&File>) -> Scripted {
 /// A scripted `Errno` makes `step` return the errno before `call` runs, and
 /// a scripted `Short` or `ErrnoOn` panics.
 #[inline(always)]
-pub(super) fn step<T>(at: RecordStep, call: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+pub(crate) fn step<T>(at: RecordStep, call: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     admitted(at, None)?;
     call()
 }
@@ -198,4 +216,34 @@ impl<W: Write> Write for StepWriter<W> {
     fn flush(&mut self) -> io::Result<()> {
         self.0.flush()
     }
+}
+
+/// The steps one scripted run reached, each with the outcome it took.
+#[cfg(test)]
+pub(crate) type Reached = Vec<(RecordStep, Option<Scripted>)>;
+
+/// Installs `outcomes` and `observe` on this thread, runs `body`, and returns
+/// its result with the steps it reached; every scripted outcome must have
+/// been consumed.
+#[cfg(test)]
+pub(crate) fn scripted_run<T>(
+    outcomes: &[(RecordStep, Scripted)],
+    observe: impl FnMut(RecordStep) + 'static,
+    body: impl FnOnce() -> T,
+) -> (T, Reached) {
+    SCRIPT.with(|script| {
+        *script.borrow_mut() = Some(Script {
+            outcomes: outcomes.to_vec(),
+            reached: Vec::new(),
+            observe: Box::new(observe),
+        })
+    });
+    let result = body();
+    let script = SCRIPT.with(|script| script.borrow_mut().take()).unwrap();
+    assert!(
+        script.outcomes.is_empty(),
+        "every scripted outcome was reached: {:?}",
+        script.outcomes
+    );
+    (result, script.reached)
 }
