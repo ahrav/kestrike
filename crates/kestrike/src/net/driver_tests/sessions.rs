@@ -2316,6 +2316,8 @@ struct Late {
     owner_epoch: Option<u64>,
     /// Sessions the owner activated, the first among them.
     activations: u64,
+    /// Sessions the client's session table activated, the first among them.
+    client_activations: u64,
     /// Frames the client's session table refused as stale.
     stale: u64,
 }
@@ -2349,6 +2351,7 @@ fn late(scene: &Scene<'_, '_>, first_epoch: Option<u64>) -> Late {
         client_epoch: scene.driver.client().session_epoch(),
         owner_epoch: owner_epoch(scene),
         activations: owner.session_report().activations,
+        client_activations: scene.driver.client().session_report().activations,
         stale: scene.driver.client().session_report().stale,
     }
 }
@@ -2417,26 +2420,105 @@ fn handshake_replies_inside_one_resend_interval_open_the_session() {
     );
 }
 
-/// The limit of handshake replies later than one resend interval. A round trip of 6 ms passes the 5 ms between two bootstrap frames by one, and stands four times inside the opening time of 25 ms. Each CHALLENGE and each READY then reaches the client behind its next bootstrap frame, which bears a fresh bootstrap sequence, and the client refuses it as stale; only the CHALLENGE to the last HELLO of a spent train is taken, and the READY to the CONFIRM it brings is late again. No session opens in 20 opening times. The owner takes that CONFIRM each time and activates a session, which ends the one the client still holds, and each failed opening is reopened by its own late CHALLENGE, so no backoff stands between two of them.
+/// A handshake whose replies come later than one resend interval opens the session behind its spent HELLO train. A round trip of 6 ms passes the 5 ms between two bootstrap frames by one, and stands four times inside the opening time of 25 ms. Each CHALLENGE reaches the client behind its next HELLO, which bears a fresh bootstrap sequence, and the client refuses it as stale, so the train of five HELLOs fails. The CHALLENGE to its last HELLO is then taken, and the READY to the CONFIRM it brings is read behind that CONFIRM's first repeat: it echoes a CONFIRM of the pending handshake and activates. In 20 opening times the second session stands at both ends on one epoch, each end activated one session behind the first, and no HELLO left behind the train's five.
 #[test]
-fn handshake_replies_later_than_one_resend_interval_open_no_session_and_end_the_owners_session() {
-    let (left, _) = an_opening_over_a_late_link(30, SIZES);
+fn handshake_replies_later_than_one_resend_interval_open_the_session_behind_the_spent_train() {
+    let (left, opened) = an_opening_over_a_late_link(30, SIZES);
     assert_eq!(
-        (left.generation, left.client_epoch),
-        (1, left.first_epoch),
-        "the client holds its first session and no other: {left:?}"
+        (
+            left.generation,
+            left.one_session(),
+            left.client_epoch == left.first_epoch
+        ),
+        (2, true, false),
+        "{left:?}"
+    );
+    assert_eq!(
+        (left.activations, left.client_activations),
+        (2, 2),
+        "each end activated one session behind the first: {left:?}"
+    );
+    let behind_the_train = Opened {
+        failed_first: true,
+        hellos: 1 + SIZES.bootstrap_attempts as usize,
+    };
+    assert_eq!(
+        opened, behind_the_train,
+        "the HELLO train failed first, and the handshake its last CHALLENGE resumed activated with no HELLO behind the train"
     );
     assert!(
-        left.owner_epoch > left.first_epoch,
-        "the owner replaced the session the client holds: {left:?}"
-    );
-    assert!(
-        left.activations >= 10 && left.stale > 0,
-        "the owner activated a session behind each train, and the client refused the replies as stale: {left:?}"
+        left.stale > 0,
+        "premise: replies reached the client behind its next bootstrap frame: {left:?}"
     );
 }
 
-/// The other side of the limit, where a resend train ends in a CONFIRM. With [`CONFIRM_REPEATS`] bootstrap resends the train behind a CHALLENGE is the CONFIRM and its repeats, and its failure draws no frame. Over the same round trip of 6 ms the READY that answers the last repeat is read behind that failure, echoes the client's last bootstrap frame and activates: the one opening brings the second session at both ends, with one activation at the owner behind the first, though the client refused the earlier replies as stale.
+/// The decision case of the limit: the four flights of a handshake, 3 ms each, take 12 ms and stand inside the opening time of 25 ms, and the handshake brings the second session to both ends. It does so behind the spent HELLO train, in the round that reads the READY to the handshake's first CONFIRM. The train's last HELLO leaves `bootstrap_attempts` resend intervals behind the first, its CHALLENGE is read one reply time later and the READY to the CONFIRM it brings one more, so the session opens `bootstrap_attempts × bootstrap_retry_us + 2 × reply time` behind the opening's first HELLO: 32 ms here, which passes the opening time and stands inside the abandonment at twice the opening time. The policy counts one failed opening on the way. In the round that reads that READY both ends hold one session on the owner's new epoch, and each end has activated exactly one session behind the loss.
+#[test]
+fn a_handshake_whose_four_flights_fit_the_opening_time_opens_one_session_at_both_ends() {
+    const LATE: u64 = 30;
+    scene_sized(0x1A7E, slot_zero, &[], SIZES, |mut scene| {
+        scene.open(1);
+        let first_epoch = scene.driver.client().session_epoch();
+        deliver_late(&scene, LATE);
+        let now = scene.now();
+        scene.driver.lose_session(now);
+        let sent = scene.hellos.len();
+        let failed = std::cell::Cell::new(0);
+        rounds_until(&mut scene, 2 * OPEN_US / ROUND_US, |scene| {
+            failed.set(failed.get().max(scene.driver.record().failed));
+            scene.driver.session_generation() == 2
+        });
+        let left = late(&scene, first_epoch);
+        assert_eq!(
+            (
+                left.one_session(),
+                left.client_epoch == first_epoch,
+                left.activations,
+                left.client_activations
+            ),
+            (true, false, 2, 2),
+            "both ends hold one session on a new epoch, and each activated one session behind the loss: {left:?}"
+        );
+        let reply_us = 2 * LATE * ROUND_US;
+        let retry_us = client_config(0).bootstrap_retry_us;
+        let opened_us = scene.now() - ROUND_US - scene.hellos[sent];
+        assert_eq!(
+            (opened_us, failed.get()),
+            (
+                u64::from(SIZES.bootstrap_attempts) * retry_us + 2 * reply_us,
+                1
+            ),
+            "the READY that activates is read `bootstrap_attempts` resend intervals and two reply times behind the opening's first HELLO, behind the one failed opening the policy counts"
+        );
+        assert!(
+            OPEN_US < opened_us && opened_us < 2 * OPEN_US,
+            "premise: the session opens behind the opening time and ahead of the abandonment"
+        );
+    });
+}
+
+/// What remains of the limit. A READY activates only while its handshake stands pending, and under turns at each returned time the HELLO behind a CONFIRM's spent repeats drops the handshake `(CONFIRM_REPEATS + 1) × bootstrap_retry_us` behind its first CONFIRM, 15 ms here. A round trip of 16 ms passes that: each READY reaches the client behind that HELLO, names a handshake the client dropped and is refused. No session opens in 20 opening times and the client holds its first session, while the owner, which activates a session on a train's first CONFIRM, has activated more sessions than the client.
+#[test]
+fn handshake_replies_later_than_the_span_of_a_confirm_and_its_repeats_open_no_session() {
+    const LATE: u64 = 80;
+    let span_us = (u64::from(CONFIRM_REPEATS) + 1) * client_config(0).bootstrap_retry_us;
+    assert!(
+        2 * LATE * ROUND_US > span_us,
+        "premise: a READY is read later than the span of its first CONFIRM and that CONFIRM's repeats"
+    );
+    let (left, _) = an_opening_over_a_late_link(LATE, SIZES);
+    assert_eq!(
+        (left.generation, left.client_epoch, left.client_activations),
+        (1, left.first_epoch, 1),
+        "the client holds its first session and activated no other: {left:?}"
+    );
+    assert!(
+        left.owner_epoch > left.first_epoch && left.activations > left.client_activations,
+        "the owner activated sessions the client never held, and holds one of them: {left:?}"
+    );
+}
+
+/// The other side of the limit, where a resend train ends in a CONFIRM. With [`CONFIRM_REPEATS`] bootstrap resends the train behind a CHALLENGE is the CONFIRM and its repeats. Over the same round trip of 6 ms each CHALLENGE but the last is read behind the next HELLO and refused as stale, the HELLO train fails, and the CHALLENGE to its last HELLO resumes the handshake. The READY that answers the first CONFIRM of the train behind it is read one repeat in, echoes a CONFIRM of the pending handshake and activates: the one opening brings the second session at both ends, with one activation at the owner behind the first, though the client refused the earlier replies as stale.
 #[test]
 fn a_late_ready_to_the_last_confirm_of_a_spent_train_opens_the_session() {
     let sizes = Sizes {
@@ -2460,7 +2542,7 @@ fn a_late_ready_to_the_last_confirm_of_a_spent_train_opens_the_session() {
     );
 }
 
-/// What a CONFIRM train whose READYs are held on the link left, read in the round that read the READY to the train's last CONFIRM.
+/// What a CONFIRM train whose READYs are held on the link left, read in the round in which the client took a READY of the train as the second generation or refused the train's third.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Held {
     late: Late,
@@ -2470,11 +2552,11 @@ struct Held {
     hellos: usize,
     /// The next-open time of the backoff the record read behind the train's failure, in generation one with the engine's state `Failed`; `None` where no round read both.
     backoff_us: Option<u64>,
-    /// The time of the round that read the READY to the train's last CONFIRM.
+    /// The time of the round that read the READY at which the scene's rounds ended.
     read_us: u64,
 }
 
-/// The bound of a late READY to a spent train's last CONFIRM, in a scene whose client resends a bootstrap frame [`CONFIRM_REPEATS`] times. The link holds every READY `opening_times` of that client's opening times behind the first session and delivers every other datagram as sent. The policy is shown a lost session and opens at once. The CHALLENGE comes in the next round, so the train behind it is the CONFIRM and its two repeats, the last of them two resend intervals into an opening time of three; the train fails one opening time in, and the next opening draws its HELLO one backoff later, two opening times in. Rounds until the client has read the READY to the last CONFIRM, which it takes as the second generation or refuses as the third READY of the train, and returns what the scene holds in that round.
+/// The bound of a late READY to a CONFIRM of a spent train, in a scene whose client resends a bootstrap frame [`CONFIRM_REPEATS`] times. The link holds every READY `opening_times` of that client's opening times behind the first session and delivers every other datagram as sent. The policy is shown a lost session and opens at once. The CHALLENGE comes in the next round, so the train behind it is the CONFIRM and its two repeats, the last of them two resend intervals into an opening time of three; the train fails one opening time in, and the next opening draws its HELLO one backoff later, two opening times in. Rounds until the client has taken a READY of the train as the second generation or refused the train's third, and returns what the scene holds in that round.
 fn a_confirm_train_whose_readys_are_held(opening_times: u64) -> Held {
     let sizes = Sizes {
         bootstrap_attempts: CONFIRM_REPEATS,
@@ -2524,9 +2606,9 @@ fn a_confirm_train_whose_readys_are_held(opening_times: u64) -> Held {
     left.expect("the scene ran")
 }
 
-/// A READY to a spent train's last CONFIRM activates where the client reads it ahead of the next opening's HELLO. Held one opening time, the READYs to the train's first two CONFIRMs are read behind the next CONFIRM and refused, and the READY to the last is read behind the train's failure, inside the backoff: the opening's one HELLO stands, and the second session opens at both ends.
+/// A READY to a train's first CONFIRM activates behind that CONFIRM's last repeat. Held one opening time, it is read in the turn at which the train's resends are spent, ahead of that turn's tick, and it names the pending handshake and echoes one of its CONFIRMs: the session opens ahead of the train's end, so no round reads a failed opening, the opening's one HELLO stands, no READY is refused, and the second session opens at both ends.
 #[test]
-fn a_ready_to_a_spent_trains_last_confirm_read_inside_the_backoff_opens_the_session() {
+fn a_ready_to_a_trains_first_confirm_read_behind_its_last_repeat_opens_the_session() {
     let left = a_confirm_train_whose_readys_are_held(1);
     let late = left.late;
     assert_eq!(
@@ -2537,20 +2619,43 @@ fn a_ready_to_a_spent_trains_last_confirm_read_inside_the_backoff_opens_the_sess
             left.refused,
             left.hellos
         ),
-        (2, true, false, 2, 1),
+        (2, true, false, 0, 1),
         "{left:?}"
     );
-    assert!(
-        left.backoff_us
-            .is_some_and(|next_open_us| left.read_us < next_open_us),
-        "the READY was read behind the train's failure and inside its backoff, ahead of the next opening: {left:?}"
+    assert_eq!(
+        left.backoff_us, None,
+        "the session opened ahead of the train's end, so no round read a failed opening: {left:?}"
     );
 }
 
-/// The same READY read behind the next opening's HELLO is refused. Held two opening times, it reaches the client behind the HELLO that the policy's next opening drew one backoff behind the train's failure. The client refuses it as it refused the two before it and holds its first session, while the owner, which activated a session on the train's CONFIRM, holds a later one.
+/// A READY to a CONFIRM of a spent train activates while the handshake stands pending, and the train's failure leaves it pending, since it draws no frame. Held two opening times, the READY to the train's first CONFIRM is read behind the train's failure, in the turn at which the backoff ends and the next opening falls due. That turn's poll receives ahead of the opening's draw, so the READY still names the pending handshake and activates: the opening's one HELLO stands, no READY is refused, and the second session opens at both ends.
+#[test]
+fn a_ready_to_a_spent_trains_first_confirm_read_in_the_turn_of_the_next_opening_opens_the_session()
+{
+    let left = a_confirm_train_whose_readys_are_held(2);
+    let late = left.late;
+    assert_eq!(
+        (
+            late.generation,
+            late.one_session(),
+            late.client_epoch == late.first_epoch,
+            left.refused,
+            left.hellos
+        ),
+        (2, true, false, 0, 1),
+        "{left:?}"
+    );
+    assert_eq!(
+        left.backoff_us,
+        Some(left.read_us),
+        "the READY was read behind the train's failure, in the turn at which the next opening falls due: {left:?}"
+    );
+}
+
+/// A READY to a spent train's last CONFIRM read behind the next opening's HELLO is refused, as each READY of that train is. Held three opening times, it reaches the client behind the HELLO that the policy's next opening drew one backoff behind the train's failure, and names a handshake that HELLO dropped. The client refuses it as it refused the two before it and holds its first session, while the owner, which activated a session on the train's CONFIRM, holds a later one.
 #[test]
 fn a_ready_to_a_spent_trains_last_confirm_read_behind_the_next_openings_hello_is_refused() {
-    let left = a_confirm_train_whose_readys_are_held(2);
+    let left = a_confirm_train_whose_readys_are_held(3);
     let late = left.late;
     assert_eq!(
         (
@@ -2568,9 +2673,9 @@ fn a_ready_to_a_spent_trains_last_confirm_read_behind_the_next_openings_hello_is
     );
 }
 
-/// The same limit on the served path, from the policy's own trigger. Over a round trip of 6 ms the first session serves a get, late. One get whose wait of 300 microseconds ends ahead of any reply then sets the silence deadline, no datagram comes inside the floor, and the policy opens. The opening brings no session, the owner ends the first one behind the opening's CONFIRM, and the same get as before, with the same wait, now ends by its deadline with no reply, though the owner is healthy and 3 ms away.
+/// The served path over the same late link, from the policy's own trigger. Over a round trip of 6 ms the first session serves a get, late. One get whose wait of 300 microseconds ends ahead of any reply then sets the silence deadline, no datagram comes inside the floor, and the policy opens. The opening's HELLO train fails, the CHALLENGE to its last HELLO resumes the handshake, and the READY to its first CONFIRM, read behind that CONFIRM's repeat, activates: the client ends on the owner's newest epoch, each end activated one session behind the first, and the same get as before, with the same wait, is served again.
 #[test]
-fn one_short_wait_over_a_late_link_ends_the_session_that_served() {
+fn one_short_wait_over_a_late_link_opens_a_session_that_serves() {
     let stored = payload(100, 6);
     scene_built(
         0x1A7F,
@@ -2598,24 +2703,29 @@ fn one_short_wait_over_a_late_link_ends_the_session_that_served() {
             }
             let left = late(&scene, first_epoch);
             assert_eq!(
-                (left.generation, left.client_epoch),
-                (1, first_epoch),
-                "the client holds its first session and no other: {left:?}"
+                (
+                    left.generation,
+                    left.one_session(),
+                    left.client_epoch == first_epoch
+                ),
+                (2, true, false),
+                "the client holds the owner's newest session: {left:?}"
+            );
+            assert_eq!(
+                (left.activations, left.client_activations),
+                (2, 2),
+                "each end activated one session behind the first: {left:?}"
+            );
+            let again = scene.submit(key(1), Request::Get, &[], 60_000);
+            let ended = scene.end(again, 700);
+            assert_eq!(
+                (ended.outcome, scene.driver.session_generation()),
+                (Outcome::Complete, 2),
+                "the get the first session served is served by the second"
             );
             assert!(
-                left.owner_epoch > first_epoch,
-                "the owner replaced the session the client holds: {left:?}"
-            );
-            let unserved = scene.submit(key(1), Request::Get, &[], 60_000);
-            let ended = scene.end(unserved, 700);
-            assert_eq!(
-                (
-                    ended.outcome,
-                    ended.endpoint,
-                    scene.driver.session_generation()
-                ),
-                (Outcome::Expired, None, 1),
-                "the get the first session served now ends by its deadline"
+                ended.bytes() == stored.as_slice(),
+                "the second session serves the stored bytes"
             );
         },
     );

@@ -1,16 +1,19 @@
-//! On a client, a reply is taken only when it echoes the last bootstrap sequence sent to
-//! the peer. A CHALLENGE to any HELLO but the last one sent is `Stale`, and so is a READY to any CONFIRM
-//! but the last one. A reply that echoes a sequence above the last one sent is `Stale` as well.
+//! On a client, a CHALLENGE is taken only when it echoes the last bootstrap sequence sent to the peer, and a
+//! READY that names the pending handshake activates it only when it echoes a sequence from that handshake's
+//! first CONFIRM through the last bootstrap sequence sent: any CONFIRM of the handshake, one the client has
+//! since repeated among them. A CHALLENGE to any HELLO but the last one sent is `Stale`, and so is a READY
+//! of the pending handshake that echoes zero, a sequence below its first CONFIRM's or one above the last
+//! sequence sent. A READY that names neither the pending handshake nor the active session is a `Mismatch`,
+//! whatever it echoes.
 //!
 //! Each test runs an owner table and a client table over authenticated bootstrap frames:
 //! `net::auth_tests::delivered` seals each frame under its sender's ring and hands the receiver's
 //! authenticated view of it to the far end. The client sends more frames than it has answers for: a second HELLO
-//! after the first, and a repeated CONFIRM after the first. Each owner reply carries the bootstrap
-//! sequence of the frame it answers, which the tests check first. The reply to the earlier frame must be
-//! `Stale`, be counted in `report().stale`, and leave the client's pending handshake, its active session
-//! and its bootstrap count as they were; so must the owner's reply to the last frame, sealed again with
-//! the sequence after the last one the client sent. The reply to the last frame is then taken. A READY that
-//! names the already active session returns that session with nothing replaced, whichever CONFIRM it echoes.
+//! after the first, and repeated CONFIRMs after the first. Each owner reply carries the bootstrap
+//! sequence of the frame it answers, which the tests check first. A reply that is `Stale` or a `Mismatch` is
+//! counted in the client's report and leaves the client's pending handshake, its active session and its
+//! bootstrap count as they were. A READY that names the already active session returns that session with
+//! nothing replaced, whichever CONFIRM it echoes.
 //!
 //! The control delivers only the replies that echo the last frame and reaches the same session.
 
@@ -18,7 +21,7 @@ use super::auth::{KeyEntry, KeyRing};
 use super::auth_tests::{CLIENT, CLIENT_NONCE, KEY, OWNER_NONCE, delivered, sessions};
 use super::datagram::PeerId;
 use super::frame::Kind;
-use super::session::{Bootstrap, Role, SessionReject, Sessions};
+use super::session::{Bootstrap, CONFIRM_REPEATS, Role, SessionReject, SessionReport, Sessions};
 use crate::storage::EngineBudget;
 
 const PEER: PeerId = PeerId(0);
@@ -101,12 +104,22 @@ fn a_challenge_to_an_earlier_hello_is_stale_and_changes_nothing() {
     );
 }
 
-/// A READY that answers the first of two CONFIRMs is stale and changes nothing, and so is a READY that
-/// echoes the sequence after the repeated CONFIRM's; the READY that answers the repeated CONFIRM activates
-/// the session; and a READY naming the active session returns it with nothing replaced, whichever CONFIRM
-/// it echoes.
+/// A READY that answers the first CONFIRM of the pending handshake activates the session behind one repeat of
+/// that CONFIRM and behind two, and activates it once: the READY that answers the last repeat then names the
+/// active session and returns it with nothing replaced, as each copy after it does, whichever CONFIRM it
+/// echoes. While the handshake stands pending, a READY that names it and echoes a sequence outside its
+/// CONFIRMs is stale, is counted and changes nothing: the sequence after the last CONFIRM's, the HELLO's
+/// sequence, which stands one below the first CONFIRM's, and zero.
 #[test]
-fn a_ready_to_an_earlier_confirm_is_stale_and_changes_nothing() {
+fn a_ready_to_an_earlier_confirm_of_the_pending_handshake_activates_it_once() {
+    for repeats in 1..=CONFIRM_REPEATS {
+        a_ready_to_the_first_confirm_behind(repeats);
+    }
+}
+
+/// The exchange of [`a_ready_to_an_earlier_confirm_of_the_pending_handshake_activates_it_once`] for a first
+/// CONFIRM that the client repeated `repeats` times before it read a READY.
+fn a_ready_to_the_first_confirm_behind(repeats: u32) {
     let pair = rings();
     let mut owner = sessions(Role::Owner, OWNER_NONCE, 1);
     let mut client = sessions(Role::Client, CLIENT_NONCE, 1);
@@ -116,10 +129,13 @@ fn a_ready_to_an_earlier_confirm_is_stale_and_changes_nothing() {
     let early = delivered(&pair, &first, |frame| owner.on_confirm(frame))
         .unwrap()
         .ready;
-    let repeated = client.confirm(PEER).unwrap();
-    let late = delivered(&pair, &repeated, |frame| owner.on_confirm(frame))
-        .unwrap()
-        .ready;
+    let (mut repeated, mut late) = (first, early);
+    for _ in 0..repeats {
+        repeated = client.confirm(PEER).unwrap();
+        late = delivered(&pair, &repeated, |frame| owner.on_confirm(frame))
+            .unwrap()
+            .ready;
+    }
     assert!(
         first.sequence != 0 && first.sequence < repeated.sequence,
         "premise: the repeated CONFIRM has a later bootstrap sequence"
@@ -128,22 +144,6 @@ fn a_ready_to_an_earlier_confirm_is_stale_and_changes_nothing() {
         (early.kind, early.sequence, late.kind, late.sequence),
         (Kind::Ready, first.sequence, Kind::Ready, repeated.sequence),
         "premise: each READY echoes the CONFIRM it answers"
-    );
-    let before = client_state(&client);
-    let stale = delivered(&pair, &early, |frame| {
-        client
-            .on_ready(frame)
-            .map(|(admitted, replaced, _)| (admitted.epoch, replaced.is_some()))
-    });
-    let after = client_state(&client);
-    assert_eq!(
-        (stale, after),
-        (Err(SessionReject::Stale), (before.0, before.1 + 1)),
-        "a READY to an earlier CONFIRM is stale, is counted, and leaves the client as it was"
-    );
-    assert_eq!(
-        (before.0.pending.map(|(epoch, _)| epoch), before.0.active),
-        (Some(challenge.epoch), None)
     );
     let ahead = Bootstrap {
         sequence: repeated.sequence + 1,
@@ -162,6 +162,56 @@ fn a_ready_to_an_earlier_confirm_is_stale_and_changes_nothing() {
         "a READY that echoes a sequence above the last CONFIRM's is stale, is counted, and leaves the \
          client as it was"
     );
+    assert_eq!(
+        (before.0.pending.map(|(epoch, _)| epoch), before.0.active),
+        (Some(challenge.epoch), None)
+    );
+    assert_eq!(
+        hello.sequence + 1,
+        first.sequence,
+        "premise: the HELLO's sequence stands one below the first CONFIRM's"
+    );
+    for below in [hello.sequence, 0] {
+        let under = Bootstrap {
+            sequence: below,
+            ..late
+        };
+        let before = client_state(&client);
+        let refused = delivered(&pair, &under, |frame| {
+            client
+                .on_ready(frame)
+                .map(|(admitted, replaced, _)| (admitted.epoch, replaced.is_some()))
+        });
+        assert_eq!(
+            (refused, client_state(&client)),
+            (Err(SessionReject::Stale), (before.0, before.1 + 1)),
+            "a READY that echoes sequence {below}, below the first CONFIRM's, is stale, is counted, and \
+             leaves the client as it was"
+        );
+    }
+    let before = client_state(&client);
+    let taken = delivered(&pair, &early, |frame| {
+        client
+            .on_ready(frame)
+            .map(|(admitted, replaced, _)| (admitted.epoch, replaced.is_some()))
+    });
+    let after = client_state(&client);
+    assert_eq!(
+        (
+            taken,
+            after.0.active.map(|(epoch, _)| epoch),
+            after.0.pending,
+            after.1
+        ),
+        (
+            Ok((challenge.epoch, false)),
+            Some(challenge.epoch),
+            None,
+            before.1
+        ),
+        "a READY to the first CONFIRM activates the session behind {repeats} repeats of it and counts no \
+         stale reply"
+    );
     let activated = delivered(&pair, &late, |frame| {
         client
             .on_ready(frame)
@@ -170,7 +220,8 @@ fn a_ready_to_an_earlier_confirm_is_stale_and_changes_nothing() {
     assert_eq!(
         (activated, client.view(PEER).active.map(|(epoch, _)| epoch)),
         (Ok((challenge.epoch, false)), Some(challenge.epoch)),
-        "the READY that echoes the last CONFIRM activates the session"
+        "the READY to the last CONFIRM, read behind the READY that activated the session, returns the \
+         standing session"
     );
     let active = client_state(&client);
     for ready in [&early, &late] {
@@ -185,6 +236,119 @@ fn a_ready_to_an_earlier_confirm_is_stale_and_changes_nothing() {
             "a READY naming the active session returns it with nothing replaced, whatever it echoes"
         );
     }
+    assert_eq!(
+        client.report().activations,
+        1,
+        "the client activated the session once, behind {repeats} repeats of its first CONFIRM"
+    );
+}
+
+/// A READY of a handshake the client no longer holds pending revives nothing, whichever CONFIRM it echoes.
+/// The HELLO a client sends behind a handshake's spent CONFIRM repeats drops the pending handshake, as the
+/// draw that abandons an opening does. The READYs that answer the dropped handshake's first CONFIRM and its
+/// last repeat then name neither a pending handshake nor an active session: each is a `Mismatch`, is counted
+/// and leaves the client as it was. Behind the CHALLENGE to that HELLO the same READYs name another handshake
+/// than the pending one and are refused alike, also with their echo set to the pending handshake's CONFIRM,
+/// and so is a READY of the pending handshake's CONFIRM under another epoch or another owner boot. The READY
+/// that answers the pending handshake's CONFIRM then activates it.
+#[test]
+fn a_ready_of_a_dropped_or_another_handshake_is_a_mismatch_whatever_it_echoes() {
+    let pair = rings();
+    let mut owner = sessions(Role::Owner, OWNER_NONCE, 1);
+    let mut client = sessions(Role::Client, CLIENT_NONCE, 1);
+    let hello = client.hello(PEER).unwrap();
+    let challenge = delivered(&pair, &hello, |frame| owner.on_hello(frame)).unwrap();
+    let first = delivered(&pair, &challenge, |frame| client.on_challenge(frame)).unwrap();
+    let early = delivered(&pair, &first, |frame| owner.on_confirm(frame))
+        .unwrap()
+        .ready;
+    let mut late = early;
+    for _ in 0..CONFIRM_REPEATS {
+        let repeated = client.confirm(PEER).unwrap();
+        late = delivered(&pair, &repeated, |frame| owner.on_confirm(frame))
+            .unwrap()
+            .ready;
+    }
+    assert_eq!(
+        client.confirm(PEER).err(),
+        Some(SessionReject::Mismatch),
+        "premise: the handshake's CONFIRM repeats are spent"
+    );
+    let restart = client.hello(PEER).unwrap();
+    assert_eq!(
+        (early.epoch, late.epoch, client.view(PEER).pending),
+        (challenge.epoch, challenge.epoch, None),
+        "premise: both READYs name the handshake that the HELLO behind its spent repeats dropped"
+    );
+    let mismatch = |client: &mut Sessions, ready: &Bootstrap, of: &str| {
+        let before = (client.view(PEER), client.report());
+        let refused = delivered(&pair, ready, |frame| {
+            client
+                .on_ready(frame)
+                .map(|(admitted, replaced, _)| (admitted.epoch, replaced.is_some()))
+        });
+        let counted = SessionReport {
+            mismatched: before.1.mismatched + 1,
+            ..before.1
+        };
+        assert_eq!(
+            (refused, client.view(PEER), client.report()),
+            (Err(SessionReject::Mismatch), before.0, counted),
+            "a READY of {of} is a mismatch, is counted, and leaves the client as it was"
+        );
+    };
+    for ready in [&early, &late] {
+        mismatch(&mut client, ready, "a handshake that a later HELLO dropped");
+    }
+    let second = delivered(&pair, &restart, |frame| owner.on_hello(frame)).unwrap();
+    let confirm = delivered(&pair, &second, |frame| client.on_challenge(frame)).unwrap();
+    let answer = delivered(&pair, &confirm, |frame| owner.on_confirm(frame))
+        .unwrap()
+        .ready;
+    assert!(
+        second.epoch != challenge.epoch && answer.sequence == confirm.sequence,
+        "premise: the second handshake has an epoch of its own, and its READY echoes its CONFIRM"
+    );
+    for ready in [&early, &late] {
+        mismatch(&mut client, ready, "an earlier opening's handshake");
+        let echoing = Bootstrap {
+            sequence: confirm.sequence,
+            ..*ready
+        };
+        mismatch(
+            &mut client,
+            &echoing,
+            "an earlier opening's handshake that echoes the pending handshake's CONFIRM",
+        );
+    }
+    let other_epoch = Bootstrap {
+        epoch: answer.epoch + 1,
+        ..answer
+    };
+    mismatch(
+        &mut client,
+        &other_epoch,
+        "the pending handshake's CONFIRM under another epoch",
+    );
+    let other_boot = Bootstrap {
+        owner_nonce: [0x0B; 16],
+        ..answer
+    };
+    mismatch(
+        &mut client,
+        &other_boot,
+        "the pending handshake's CONFIRM under another owner boot",
+    );
+    let activated = delivered(&pair, &answer, |frame| {
+        client
+            .on_ready(frame)
+            .map(|(admitted, replaced, _)| (admitted.epoch, replaced.is_some()))
+    });
+    assert_eq!(
+        (activated, client.view(PEER).active.map(|(epoch, _)| epoch)),
+        (Ok((second.epoch, false)), Some(second.epoch)),
+        "the READY that answers the pending handshake's CONFIRM activates it"
+    );
 }
 
 /// The control: the same exchange with only the replies that echo the last frame delivered. The client
