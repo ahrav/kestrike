@@ -855,7 +855,7 @@ struct Entry<'a> {
 
 impl<'a> Entry<'a> {
     /// `read` returns `None` unless exactly three fields stand behind the `-` field of `line`,
-    /// the type, the source and the superblock options, and each of them holds a byte.
+    /// the type, the source and the superblock options.
     fn read(line: &'a [u8]) -> Option<Self> {
         let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
         let id = |at: usize| {
@@ -868,7 +868,7 @@ impl<'a> Entry<'a> {
         let &[kind, source, options] = fields.get(behind + 1..)? else {
             return None;
         };
-        if kind.is_empty() || source.is_empty() || options.is_empty() {
+        if kind.is_empty() || options.is_empty() {
             return None;
         }
         Some(Self {

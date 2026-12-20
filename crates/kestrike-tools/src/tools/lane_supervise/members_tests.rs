@@ -88,17 +88,32 @@ fn a_record_is_a_member_where_it_names_the_group_and_runs() {
         (cut(&stat(8, "cut", 'S', 7, 1), " 20 0 1 0 100"), 7, None),
         (stat(8, "unended", 'S', 7, 1).trim_end().to_owned(), 7, None),
         (
-            stat(8, "short", 'S', 7, 1).replacen(" 0\n", "\n", 1),
+            stat(8, "long", 'S', 7, 1).replacen('\n', " 0\n", 1),
             7,
-            None,
+            Some(true),
         ),
         (
-            stat(8, "long", 'S', 7, 1).replacen('\n', " 0\n", 1),
+            stat(8, "long", 'Z', 7, 1).replacen('\n', " 0\n", 1),
+            7,
+            Some(false),
+        ),
+        (
+            cut(&stat(8, "least", 'Z', 7, 12), " 20 0 12") + "\n",
+            7,
+            Some(true),
+        ),
+        (
+            cut(&stat(8, "less", 'S', 7, 1), " 0 0 20 0") + "\n",
             7,
             None,
         ),
         (
             stat(8, "empty", 'S', 7, 1).replacen(" 100 ", " 100  ", 1),
+            7,
+            None,
+        ),
+        (
+            stat(8, "gap", 'Z', 7, 3).replacen(" 20 0 ", " 20  0 ", 1),
             7,
             None,
         ),

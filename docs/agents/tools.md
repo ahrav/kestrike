@@ -3012,10 +3012,11 @@ writes 125, with the refusal in its line:
   the tool cannot open or read, one that ends inside an entry and one with an entry that does not
   parse fail the scan. An entry parses where its fields, each parted from the next by one space,
   start with a mount ID and a parent's ID of decimal digits, hold a field `-` behind the sixth,
-  and end with exactly three fields behind that `-`, each of a byte or more: the type, the source
-  and the super-block options. An NFS mount whose `fsc=` or `clientaddr=` value holds a line feed
-  leaves an entry that does not parse, and so does a mount whose source is the empty string, as
-  `mount -t tmpfs "" DIRECTORY` makes one: its row holds two spaces behind the type.
+  and end with exactly three fields behind that `-`: the type, the source and the super-block
+  options. The type and the options each hold a byte or more. The source is empty for a mount
+  whose source is the empty string, as `mount -t tmpfs "" DIRECTORY` makes one: its row holds
+  two spaces behind the type. An NFS mount whose `fsc=` or `clientaddr=` value holds a line feed
+  leaves an entry that does not parse.
 - The tool judges one entry at `/proc`, the one with the mount ID that `statx` gave. A table with
   no such entry, or with two, fails the scan.
 - The judged entry is a procfs whose `hidepid` option, where it has one, reads `0`, `off`, `1` or
@@ -3649,9 +3650,9 @@ missing, the pass asks `getpgid` for the ID once more: an ID that then names no 
 group has left, and one that the kernel still places in the group fails the pass. The pass opens
 a record with `O_NONBLOCK` and `O_NOCTTY`, reads the type of the opened descriptor and fails at
 one that is no regular file, so a FIFO at a record's name fails the pass where a blocking open
-would hold it. The pass takes a record only in the form the kernel writes: a line feed at its
-end and, behind the command name, the 50 fields from the state to the exit code, each of a byte
-or more, as Linux 3.5 and later write them. Every other record fails the pass, so a record that
+would hold it. The pass takes a record that ends in a line feed and holds, behind the command
+name, each field from the state through the thread count and whatever fields the kernel writes
+behind that count, each of a byte or more. Every other record fails the pass, so a record that
 a read cut short is no answer. A pass that fails counts as
 a member that runs for that pass alone: the wait goes on, and a later pass that finds no running
 member ends it. Where the wait reaches its 30 seconds behind a pass that failed, the tool says

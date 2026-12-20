@@ -7,21 +7,18 @@ use std::path::Path;
 
 use crate::process::own_view;
 
-/// `FIELDS` is the count of fields behind the command name of a `/proc/<pid>/stat` record, from
-/// the state to the exit code: Linux 3.5 and later write 52 fields, the process ID and the
-/// command name first.
-const FIELDS: usize = 50;
+/// `THREADS` is the index of the thread count among the fields behind the command name of a
+/// `/proc/<pid>/stat` record. The state is at index 0.
+const THREADS: usize = 17;
 
 /// `member` returns whether `stat`, the `/proc/<pid>/stat` record of a process other than the
 /// leader, names `group` as its process group while the process runs: a state other than `Z`, or
-/// `Z` with more than one thread. The command name ends at the last `)`. `member` returns `None`
-/// unless the record ends in a line feed and holds exactly [`FIELDS`] fields behind the command
-/// name, each of a byte or more, so a record that a read cut short gives no answer.
+/// `Z` with more than one thread. The command name ends at the last `)`.
 fn member(stat: &[u8], group: u32) -> Option<bool> {
     let close = stat.iter().rposition(|&byte| byte == b')')?;
     let rest = stat[close + 1..].strip_prefix(b" ")?.strip_suffix(b"\n")?;
     let fields: Vec<&[u8]> = rest.split(|&byte| byte == b' ').collect();
-    if fields.len() != FIELDS || fields.iter().any(|field| field.is_empty()) {
+    if fields.len() <= THREADS || fields.iter().any(|field| field.is_empty()) {
         return None;
     }
     let number = |at: usize| {
@@ -34,7 +31,7 @@ fn member(stat: &[u8], group: u32) -> Option<bool> {
         [state] => *state,
         _ => return None,
     };
-    let (named, threads) = (number(2)?, number(17)?);
+    let (named, threads) = (number(2)?, number(THREADS)?);
     Some(named == i64::from(group) && (state != b'Z' || threads > 1))
 }
 

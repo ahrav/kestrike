@@ -113,17 +113,22 @@ fn an_empty_pass_is_taken_only_from_a_procfs_that_lists_every_process() {
 /// The kernel writes a type, a source and superblock options behind the `-` field of a row and
 /// no field behind them. A source that is the empty string leaves two spaces behind the type.
 #[test]
-fn a_row_is_refused_for_an_empty_field_behind_its_separator_and_for_a_field_behind_its_options() {
+fn a_row_is_refused_for_an_empty_type_for_empty_options_and_for_a_field_behind_its_options() {
     let scratch = Scratch::new("reach-hold-fields");
     let entry = at_proc(26, 25, "proc", "rw");
     let alone = judged(&scratch, "premise", std::slice::from_ref(&entry), 26);
     assert!(alone.is_ok(), "premise: the whole row: {alone:?}");
     let tails = [
         ("an empty type", "  proc rw"),
-        ("an empty source", " proc  rw"),
+        ("an empty type and an empty source", "   rw"),
         ("empty options behind a space", " proc proc "),
+        ("empty options behind an empty source", " proc  "),
         ("no options", " proc proc"),
         ("a field behind the options", " proc proc rw extra"),
+        (
+            "a field behind the options of an empty source",
+            " proc  rw extra",
+        ),
         ("a space behind the options", " proc proc rw "),
     ];
     let mut wrong = Vec::new();
@@ -141,6 +146,36 @@ fn a_row_is_refused_for_an_empty_field_behind_its_separator_and_for_a_field_behi
             if !named {
                 wrong.push(format!("{what}, {place}: {read:?}"));
             }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_row_with_an_empty_source_is_an_entry() {
+    let scratch = Scratch::new("reach-hold-empty-source");
+    let at =
+        |kind: &str, options: &str| format!("26 25 0:26 / /proc rw,nosuid - {kind}  {options}");
+    let elsewhere = "27 25 0:27 / /mnt rw,nosuid - tmpfs  rw,size=64k".to_owned();
+    let legs = [
+        (vec![at("proc", "rw")], None),
+        (vec![at_proc(26, 25, "proc", "rw"), elsewhere], None),
+        (vec![at("tmpfs", "rw")], Some("is of type tmpfs")),
+        (
+            vec![at("proc", "rw,hidepid=2")],
+            Some("is mounted with hidepid=2"),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (leg, (lines, refusal)) in legs.into_iter().enumerate() {
+        let read = judged(&scratch, &format!("mountinfo-{leg}"), &lines, 26);
+        let held = match (&read, refusal) {
+            (Ok(()), None) => true,
+            (Err(error), Some(text)) => error.to_string().contains(text),
+            _ => false,
+        };
+        if !held {
+            wrong.push(format!("{lines:?}, expected {refusal:?}: {read:?}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
