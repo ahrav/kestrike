@@ -3249,6 +3249,43 @@ fn a_staged_receipt_is_linked_in_the_directory_its_entry_holds_where_its_path_na
 }
 
 #[test]
+fn a_new_receipt_whose_directory_takes_the_store_s_name_behind_the_last_store_check_is_refused_and_no_directory_holds_it()
+ {
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for spelling in [STORE_DIR, "Soak-Store"] {
+        let state = state("receipt-directory-takes-store-name");
+        let outside = state.with_extension("receipts");
+        fs::create_dir(&outside).unwrap();
+        let directory = outside.join("directory");
+        fs::create_dir(&directory).unwrap();
+        let receipt = directory.join("fresh");
+        let lock = OwnerLock::acquire(&state).unwrap();
+        let named = state.join(spelling);
+        let (from, to) = (directory.clone(), named.clone());
+        BEHIND_STILL_STORE.set(Some(Box::new(move || {
+            fs::rename(&from, &to).unwrap();
+            std::os::unix::fs::symlink(&to, &from).unwrap();
+        })));
+        let (refused, stages) = staging(|| open_receipt(&receipt, &lock).err());
+        let took = BEHIND_STILL_STORE.take().is_none();
+        drop(lock);
+        let held = fs::read_dir(&named).map(Iterator::count).ok();
+        fs::remove_dir_all(&outside).unwrap();
+        fs::remove_dir_all(&named).unwrap();
+        remove(&state);
+        seen.push((spelling, took, stages, refused, held));
+        let record = format!("KESTRIKE_SOAK_RECEIPT names the {spelling}/fresh record");
+        expected.push((spelling, true, 1, Some(record), Some(0)));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the name the receipt's directory took, premise: it took the name behind the last store check, the \
+         files the open staged, the refusal, the entries of the directory at that name)"
+    );
+}
+
+#[test]
 fn a_new_receipt_in_a_directory_at_another_spelling_of_the_store_s_name_is_refused_under_its_own_name()
  {
     let state = state("receipt-spelling-new");
