@@ -190,7 +190,11 @@
 //! `check:first` (the record holds no first count), `check:unequal` (the
 //! host's count differs from the first), `check:release` (the release
 //! held), `check:start` (the start did not meet its own rule, the arena's
-//! backing pages among its facts). It exits 0
+//! backing pages among its facts). Behind the line, a `check` whose `ok`
+//! reads false writes its reason in words on the error stream: the state
+//! directory's refusal, the two counts that differ, the release stage that
+//! held, or the first fact of the start's rule that the record fails, with
+//! the stage the record names. It exits 0
 //! once the line went out whole on standard output, and 1, with the reason
 //! on the error stream, where standard output refuses the line, as a
 //! descriptor open for reading alone does.

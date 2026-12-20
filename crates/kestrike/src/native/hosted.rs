@@ -1829,12 +1829,19 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
     };
     match End::read(state, trusted) {
         Some(end) if end.run != run => failed(format_args!(
-            "the end record is another start's than the one that was up: {end:?}"
+            "the end record is another start's than the one that was up: it names the run {}, the ready record {run}",
+            end.run
         )),
         Some(end) if end.kind == Kind::Serve && end.ok() => 0,
-        Some(end) => failed(format_args!(
-            "the end record reads no stop that freed: {end:?}"
-        )),
+        Some(end) => {
+            let served = end.kind == Kind::Serve;
+            let unmet = end.unmet().filter(|_| served);
+            let unmet = unmet.unwrap_or("its start is no serve");
+            let (failed_at, held) = (&end.failed, &end.held);
+            failed(format_args!(
+                "the end record reads no stop that freed: {unmet}; its record reads failed={failed_at} held={held}"
+            ))
+        }
         None => failed("the state directory holds no whole end record"),
     }
 }
@@ -1858,40 +1865,69 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
 /// reason code of a step that could not: `check:state` for a directory it
 /// could not admit or lock, `check:running` where another holder has the
 /// lock: a start, which keeps it until its process exits, or another
-/// `check` at that moment.
+/// `check` at that moment. Beside the line stands, for a reason the record
+/// or the host's count gives, that reason in words for the error stream:
+/// the two counts that differ, the release stage that held, or the first
+/// fact of the start's rule that fails with the stage the record names.
 pub(crate) fn check(
     state: Result<(&HeldDirectory, Trusted), &'static str>,
     counts: &mut dyn FnMut() -> Option<Free>,
-) -> String {
+) -> (String, Option<String>) {
     let end = state.map(|(state, trusted)| End::read(state, trusted));
     let host = counts();
+    let said = |code: &'static str, why: String| Some((code, Some(why)));
     let reason = match (end, &host) {
-        (Err(refused), _) => Some(refused),
-        (_, None) => Some("check:count"),
-        (Ok(None), _) => Some("check:record"),
+        (Err(refused), _) => Some((refused, None)),
+        (_, None) => said(
+            "check:count",
+            "the host's free hugepages are unreadable".to_owned(),
+        ),
+        (Ok(None), _) => said(
+            "check:record",
+            "the state directory holds no whole end record".to_owned(),
+        ),
         (Ok(Some(end)), Some(host)) => match &end.first {
-            None => Some("check:first"),
-            Some(first) if first != host => Some("check:unequal"),
-            Some(_) if end.held != "none" => Some("check:release"),
+            None => said(
+                "check:first",
+                "the end record holds no first count".to_owned(),
+            ),
+            Some(first) if first != host => {
+                let (host, first) = (counted(Some(host)), counted(Some(first)));
+                let counts = format!(
+                    "the host's free hugepages read {host} and the end record's first count {first}"
+                );
+                said("check:unequal", counts)
+            }
+            Some(_) if end.held != "none" => {
+                let held = format!("the end record's release held at {}", end.held);
+                said("check:release", held)
+            }
             Some(_) => {
-                let third = Some(host.clone());
-                let met = End { third, ..end }.ok();
-                (!met).then_some("check:start")
+                let (third, failed) = (Some(host.clone()), end.failed.clone());
+                let unmet = End { third, ..end }.unmet();
+                unmet.and_then(|unmet| {
+                    let rule = "the recorded start ended otherwise than at 0";
+                    let start = format!("{rule}: {unmet}; its record reads failed={failed}");
+                    said("check:start", start)
+                })
             }
         },
     };
+    let (reason, why) = reason.unzip();
     let ok = reason.is_none();
     let reason = reason.map_or("null".to_owned(), |code| format!("\"{code}\""));
-    format!(
+    let line = format!(
         "RESULT {{\"ok\": {ok}, \"open\": null, \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": null, \"refill_s\": null}}\n"
-    )
+    );
+    (line, why.flatten())
 }
 
 /// `check` for the state directory `state` names: the line [`check`]
 /// gives, rendered while the step holds the state directory's lock and
 /// written to `out` once it has dropped the lock, so a reader that takes
 /// none of the line holds no lock and no start beside it. The line stands
-/// ahead of the refusal's line on the error stream. Returns the step's
+/// ahead of its reason's line on the error stream, which a line that reads
+/// `ok` false has. Returns the step's
 /// status: 0 once `out` took the line whole and flushed, 1 where it did
 /// not.
 fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn Write) -> u8 {
@@ -1913,12 +1949,12 @@ fn checked(state: &Path, counts: &mut dyn FnMut() -> Option<Free>, out: &mut dyn
     let held = lock
         .as_ref()
         .map(|(lock, trusted)| (lock.directory(), *trusted));
-    let line = check(held.map_err(|(_, code)| *code), counts);
+    let (line, why) = check(held.map_err(|(_, code)| *code), counts);
     // RECORDS: the lock goes back here, ahead of the write, which can wait on its reader.
-    let refused = lock.err();
+    let refused = lock.err().map(|(refused, _)| format!("--state: {refused}"));
     let written = out.write_all(line.as_bytes()).and_then(|()| out.flush());
-    if let Some((refused, _)) = refused {
-        complain(format_args!("--state: {refused}"));
+    if let Some(reason) = refused.or(why) {
+        complain(reason);
     }
     match written {
         Ok(()) => 0,

@@ -1343,7 +1343,12 @@ fn a_start_whose_counts_miss_the_level_or_pass_a_bound_ends_at_one() {
 fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     let line = |state: &Path, host: Option<Free>| {
         let mut count = || host.clone();
-        check(Ok((&held(state), trusted())), &mut count)
+        check(Ok((&held(state), trusted())), &mut count).0
+    };
+    // The reason in words that stands beside the line, for the error stream.
+    let why = |state: &Path, host: Option<Free>| {
+        let mut count = || host.clone();
+        check(Ok((&held(state), trusted())), &mut count).1
     };
     let result = |ok: bool, reason: &str| {
         format!(
@@ -1352,6 +1357,8 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     };
     let empty = scratch("check-empty");
     assert_eq!(line(&empty, free(10)), result(false, "\"check:record\""));
+    let unrecorded = "the state directory holds no whole end record";
+    assert_eq!(why(&empty, free(10)).as_deref(), Some(unrecorded));
     assert_eq!(line(&empty, None), result(false, "\"check:count\""));
     std::fs::write(empty.join("end"), "format=1\nword=serve\n").unwrap();
     let partial = line(&empty, free(10));
@@ -1363,8 +1370,9 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     let _ = std::fs::remove_dir_all(&empty);
     // A state directory the step could not admit, and one whose lock another holder has.
     for code in ["check:state", "check:running"] {
+        // The step that refused the directory holds the refusal's own words, so none stand beside this line.
         let refused = check(Err(code), &mut || free(10));
-        assert_eq!(refused, result(false, &format!("\"{code}\"")));
+        assert_eq!(refused, (result(false, &format!("\"{code}\"")), None));
     }
 
     let three = no_share(free(10), free(6), free(10));
@@ -1375,7 +1383,11 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     };
     let served = start("check-served", "serve", ROUTED, None, &three, true);
     assert_eq!(line(&served, free(10)), result(true, "null"));
+    assert_eq!(why(&served, free(10)), None, "a line that reads ok true");
     assert_eq!(line(&served, free(9)), result(false, "\"check:unequal\""));
+    // Beside the line stand the two counts that differ, each as a record spells a count.
+    let differ = "the host's free hugepages read 2048kB:9,1048576kB:0 and the end record's first count 2048kB:10,1048576kB:0";
+    assert_eq!(why(&served, free(9)).as_deref(), Some(differ));
     let sizes = Some(Free::from([(2048, 10)]));
     assert_eq!(line(&served, sizes), result(false, "\"check:unequal\""));
     assert_eq!(line(&served, None), result(false, "\"check:count\""));
@@ -1389,7 +1401,7 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         std::fs::write(served.join("end"), &later).unwrap();
         free(10)
     };
-    let paired = check(Ok((&held(&served), trusted())), &mut count);
+    let paired = check(Ok((&held(&served), trusted())), &mut count).0;
     assert_eq!(
         paired,
         result(true, "null"),
@@ -1530,10 +1542,15 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     let refused = other("failed=none", "failed=Stations").replace("ok=true", "ok=false");
     let more = other("backing=1\n", "backing=2\n").replace("ok=true", "ok=false");
     let large = other("page=2048kB\n", "page=1048576kB\n").replace("ok=true", "ok=false");
-    for unmet in [refused, more, large] {
+    // Beside the line stands the first fact of the start's rule that the record fails, with the stage the record names.
+    let stage = "a served start names a stage that refused; its record reads failed=Stations";
+    let pages = "the count behind the arena's stage is not the first less the arena's backing pages; its record reads failed=none";
+    for (unmet, fact) in [(refused, stage), (more, pages), (large, pages)] {
         std::fs::write(served.join("end"), &unmet).unwrap();
         let line = line(&served, free(10));
         assert_eq!(line, result(false, "\"check:start\""), "{unmet}");
+        let said = format!("the recorded start ended otherwise than at 0: {fact}");
+        assert_eq!(why(&served, free(10)), Some(said), "{unmet}");
     }
     let _ = std::fs::remove_dir_all(&served);
 
@@ -1563,6 +1580,8 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     let refused = Some(Plant::Refuse(ReleaseStage::Undo));
     let held = start("check-held", "serve", ROUTED, refused, &three, true);
     assert_eq!(line(&held, free(10)), result(false, "\"check:release\""));
+    let undone = "the end record's release held at Undo";
+    assert_eq!(why(&held, free(10)).as_deref(), Some(undone));
     let unequal = line(&held, free(9));
     assert_eq!(
         unequal,
@@ -1613,7 +1632,7 @@ fn an_end_record_whose_backing_passes_the_arena_s_largest_extent_is_no_record() 
         );
         std::fs::write(&end, text).unwrap();
         std::fs::set_permissions(&end, Permissions::from_mode(0o600)).unwrap();
-        check(Ok((&held(&state), trusted())), &mut || Some(first.clone()))
+        check(Ok((&held(&state), trusted())), &mut || Some(first.clone())).0
     };
     let largest = (1_u64 << 33) - 1;
     let (fits, passes) = (line(largest), line(largest + 1));
@@ -1804,7 +1823,7 @@ fn a_start_publishes_into_the_state_directory_it_holds_whatever_its_path_names()
     };
     assert_eq!(names(&moved), ["end", "ready"], "the held directory");
     assert!(names(&named).is_empty(), "the directory the path names now");
-    let line = check(Ok((&state, trusted())), &mut || free(10));
+    let line = check(Ok((&state, trusted())), &mut || free(10)).0;
     assert!(line.contains("\"ok\": true"), "{line}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1828,7 +1847,7 @@ fn a_record_whose_owner_reads_as_the_overflow_user_is_no_record() {
     assert!(run_start("serve", &served, ROUTED, (None, None), &counts, true).ok);
     let owner = std::fs::metadata(served.join("end")).unwrap().uid();
     assert_eq!(owner, user(), "the record is this user's");
-    let line = |trusted: Trusted| check(Ok((&held(&served), trusted)), &mut || free(10));
+    let line = |trusted: Trusted| check(Ok((&held(&served), trusted)), &mut || free(10)).0;
     let mapped = line(trusted());
     assert!(mapped.contains("\"ok\": true"), "{mapped}");
     let unmapped = {
