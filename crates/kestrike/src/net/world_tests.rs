@@ -1255,7 +1255,9 @@ struct Mixed<'w, 's, 'm> {
 }
 
 /// The storage lenses' output buffers, reused across turns so reading a
-/// binding allocates only while a buffer grows.
+/// binding allocates only while a buffer grows. This `Scratch` stays apart
+/// from the tools crate's checked helper: it holds buffers and names no
+/// directory.
 #[derive(Default)]
 struct Scratch {
     bindings: Vec<crate::storage::lenses::Binding>,

@@ -506,7 +506,9 @@ fn effective_user() -> u32 {
 }
 
 /// A case's private directory in the scratch root, created with mode 0700
-/// less the umask.
+/// less the umask. This `Scratch` stays apart from the tools crate's checked
+/// helper: that helper is test-build code of the tools crate, and this crate
+/// has no dependency edge to it.
 struct Scratch {
     dir: PathBuf,
     names: &'static [&'static str],
