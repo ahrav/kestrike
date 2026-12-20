@@ -34,7 +34,9 @@ use crate::tla_check::command::{Untaken, created, first_made, scratch_parents};
 mod tests;
 
 const TOOL: &str = "quint-check";
-const STREAM_FAILED: u8 = 120;
+/// The exit of a run in which a write to standard output or standard error failed. A case
+/// whose progress line could not be written is named as the run's failure under this exit.
+pub const STREAM_FAILED: u8 = 120;
 const INCOMPLETE: u8 = 124;
 /// The limit [`main`] gives each of the four starts, on the monotonic clock.
 pub const START_BOUND: Duration = Duration::from_secs(60);

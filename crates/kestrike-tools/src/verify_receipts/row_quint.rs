@@ -49,7 +49,11 @@
 //! A stored run states the commit it was made at in the `results.json` that the lane's runner
 //! writes at its end, and the lane's judge holds a run of every ending to the judged commit by
 //! that file: a run of one job by its own, and a join by each one that stands under its
-//! `shards`, ahead of an incomplete ending and of a mismatch. A run that was stopped ahead of
+//! `shards`, ahead of an incomplete ending and of a mismatch. A shard's results state the
+//! run and the attempt they were made in as well, and the judge holds each shard's to the
+//! join's, a shard that failed, one that was interrupted and one that the judgment did not
+//! reach among them: a join's ending that earns a receipt rests on no results of another
+//! attempt. A run that was stopped ahead of
 //! it states no revision, and the judge ends it as incomplete at any commit whose bound files
 //! are the run's, so the arm refuses such a run, a join one of whose shards holds no results
 //! and a join whose `shards` lists no shard among them: no receipt of a row names a commit

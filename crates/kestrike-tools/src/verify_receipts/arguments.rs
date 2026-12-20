@@ -106,6 +106,7 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     states in its ci, or in its host for a host run, and unset the others. A stored run with\n\
     no results.json, or with a shard that holds none, states no revision and is exit 2, and\n\
     one whose results state another revision than HEAD is exit 2 whatever the run's exit.\n\
+    So is a join with a shard whose results state another run or attempt than the join's.\n\
     There --mutant reruns nothing. Of the record's controls it takes the one whose case\n\
     declares the mutant's old and new text as its one replacement in the file at the mutant's\n\
     path; no such control, or two, is exit 2. Exit 1 names that control with its declared\n\

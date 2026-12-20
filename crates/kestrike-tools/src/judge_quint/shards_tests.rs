@@ -281,6 +281,78 @@ fn a_join_is_held_to_the_judged_revision_by_each_result_under_its_shards() {
     assert!(reason.contains("results.json"), "{reason}");
 }
 
+/// A join that its first shard ends, by a case it refused or as an interrupted run, is held to
+/// its own run and attempt by the results of that shard and of the second shard, which the
+/// judgment did not reach: results that state another attempt than the join's end it as the
+/// tool failure the judgment gives a shard it reads to its end, in the place of the mismatch
+/// or of the incomplete ending, each of which earns a receipt. Each row first ends as its
+/// refusal, with every result at the join's attempt, 3 of run 42, and then, with the results
+/// of one shard at attempt 2, as that tool failure, which names the shard. A judgment that
+/// holds a failed shard's results to the revision alone, and one that reads the second
+/// shard's results for the revision alone, keep the row's first ending.
+#[test]
+fn a_join_that_its_first_shard_ends_is_held_to_its_attempt_by_both_shards_results() {
+    let interrupted = "the run was interrupted (exit 124)";
+    let refused = "the runner exited 1: it refused made-b by its outcome: its outcome";
+    let fails = |join: &Join| {
+        fs::write(join.shard(0).join("quint.exit"), "1\n").expect("the exit is written");
+        rewritten(&join.shard(0).join("results.json"), |results| {
+            let failure = r#"{"case": "made-b", "reason": "its outcome"}"#;
+            let failure = json::parse_unique(failure).expect("a failure");
+            results.insert("failure", failure);
+        });
+    };
+    let stops = |join: &Join| {
+        fs::write(join.shard(0).join("quint.exit"), "124\n").expect("the exit is written");
+    };
+    type Ends<'a> = &'a dyn Fn(&Join);
+    let rows: [(&str, Ends<'_>, usize, (Code, &str, &str)); 4] = [
+        (
+            "the first shard refused a case, by its own results",
+            &fails,
+            0,
+            (Code::Mismatch, refused, "completed"),
+        ),
+        (
+            "the first shard refused a case, by the second shard's results",
+            &fails,
+            1,
+            (Code::Mismatch, refused, "completed"),
+        ),
+        (
+            "the first shard interrupted, by its own results",
+            &stops,
+            0,
+            (Code::Incomplete, interrupted, "timeout"),
+        ),
+        (
+            "the first shard interrupted, by the second shard's results",
+            &stops,
+            1,
+            (Code::Incomplete, interrupted, "timeout"),
+        ),
+    ];
+    for (shows, ends, shard, stands) in rows {
+        let join = Join::new();
+        ends(&join);
+        let (control, _, _) = join.judged(None);
+        assert_eq!(refusal(&control), stands, "{shows}");
+        rewritten(&join.shard(shard).join("results.json"), |results| {
+            let Some(Value::Object(ci)) = results.get_mut("ci") else {
+                panic!("{shows}: the results name their run");
+            };
+            let attempt = ci.get("GITHUB_RUN_ATTEMPT");
+            assert_eq!(attempt, Some(&Value::String("3".into())), "{shows}");
+            ci.insert("GITHUB_RUN_ATTEMPT", Value::String("2".into()));
+        });
+        let (found, manifest, _) = join.judged(None);
+        let other = format!("Quint shard {shard}'s results record another run or attempt");
+        let ended = (Code::ToolFailure, other.as_str(), "tool failure");
+        assert_eq!(refusal(&found), ended, "{shows}");
+        assert!(manifest.is_empty(), "{shows}: {manifest:?}");
+    }
+}
+
 #[test]
 fn a_shard_off_its_layout_is_a_tool_failure_that_keeps_the_entries_before_it() {
     let misplaced = "Quint shard 1 is not an artifact directory";

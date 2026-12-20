@@ -5,11 +5,11 @@
 //! each read in the manifest. A refusal keeps the manifest entries of the shards that passed.
 
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
 
-use super::cases::{Reads, judge_cases, standing, unjudged};
+use super::cases::{Reads, held, judge_cases, standing};
 use super::models::rebuilt;
 use super::readers::{read_below, read_json};
 use super::registry::{Pinned, RunnerCases, declared_cases, mark_blocked, shard_cases};
@@ -104,7 +104,8 @@ pub(super) type Selection<'s> =
 /// 5. An error of [`mark_blocked`].
 ///
 /// A refusal of this list that is no tool failure, an incomplete one or a mismatch, stands only
-/// where each `results.json` in an entry of `evidence/shards` states `revision`, by [`mixed`]:
+/// where each `results.json` in an entry of `evidence/shards` states `revision`, and under a
+/// shard's name the join's run, by [`mixed`]:
 /// its error takes the refusal's place. So a join that lacks a shard, one whose first shard
 /// ends the judgment and one whose `shards` is a link end as a run of mixed commits where a
 /// shard's results state another revision, as a shard that [`judge_cases`] reads does.
@@ -140,18 +141,30 @@ pub fn judge_shards(
 
 /// `mixed` holds a join to the judged revision by every result its shards hold: it reads each
 /// `results.json` that stands as a regular file in an entry of `shards`, in the entries' name
-/// order, and compares its revision with `revision`. It follows a link at `shards` and at an
+/// order, and compares its revision with `revision`. The results of an entry under one of the
+/// two names that [`shard_name`] gives for `run` are that shard's, and they are held to the
+/// join's run as [`judge_cases`] holds a shard's results, by [`held`]: to its run and attempt
+/// and, under a host run, to the window of its start. So a shard that the judgment did not
+/// reach, and one that ended it, supply no results of another attempt to an ending that
+/// earns a receipt. An entry under another name is no shard of this run by its name, and its
+/// results are held to the revision alone. It follows a link at `shards` and at an
 /// entry, as [`standing`] follows one to a run's directory, so it reads each file that a lookup
 /// of `shards/<entry>/results.json` finds. `reads` gains each file read, under
 /// `shards/<entry>/`.
 ///
 /// # Errors
 ///
-/// The tool failure of [`unjudged`] for the first entry whose results state another revision;
+/// The tool failure of [`held`] for the first entry whose results state another revision, or
+/// under a shard's name another run, attempt or start;
 /// an error of [`standing`] for results that cannot be read as a JSON object, a link at
 /// `results.json` among them; and [`Error::Os`] for a `shards` that cannot be listed, but for
 /// one that is absent, which holds no results.
-fn mixed(shards: &Path, revision: Option<&Text>, reads: &mut Reads) -> Result<(), Error> {
+fn mixed(
+    shards: &Path,
+    revision: Option<&Text>,
+    run: &Run,
+    reads: &mut Reads,
+) -> Result<(), Error> {
     let judged = revision.map_or(Value::Null, |revision| Value::String(revision.clone()));
     let mut names = BTreeSet::new();
     match fs::read_dir(shards) {
@@ -164,13 +177,15 @@ fn mixed(shards: &Path, revision: Option<&Text>, reads: &mut Reads) -> Result<()
         Err(error) => return Err(Error::Os(error)),
     }
     for name in names {
-        let mut held = Reads::new();
-        let results = standing(&shards.join(&name), &mut held);
-        reads.absorb(&Path::new("shards").join(&name), &held);
-        let results = results?;
-        if let Some(mixed) = results.and_then(|results| unjudged(&results, &judged)) {
-            return Err(mixed);
-        }
+        let mut read = Reads::new();
+        let results = standing(&shards.join(&name), &mut read);
+        reads.absorb(&Path::new("shards").join(&name), &read);
+        let Some(results) = results? else {
+            continue;
+        };
+        let named = |index: &usize| name == OsStr::new(&shard_name(*index, run));
+        let index = SHARDS.iter().copied().find(named);
+        held(&results, &judged, index.map(|index| (index, run)))?;
     }
     Ok(())
 }
@@ -200,7 +215,7 @@ pub(super) fn joined_by(
         // each result under `shards` is compared with it first, a shard's that the judgment
         // ended ahead of among them.
         Err(Error::Refusal(refusal)) if refusal.code() != Code::ToolFailure => {
-            mixed(&evidence.join("shards"), revision, reads)?;
+            mixed(&evidence.join("shards"), revision, run, reads)?;
             Err(Error::Refusal(refusal))
         }
         joined => joined,

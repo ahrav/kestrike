@@ -34,6 +34,7 @@ use crate::json::{Integer, Object, Value};
 use crate::ownership::{PathError, is_dir, is_file, is_link};
 use crate::paths::{name, parts_os};
 use crate::python::{ascii_digits, equal, hexdigest, int, repr, str_of, truthy, type_name};
+use crate::quint_check::command::STREAM_FAILED;
 use crate::quint_check::{Case, Command, Expected};
 use crate::text::{Text, newlines, strip_str};
 
@@ -244,15 +245,23 @@ fn interrupted(exit: &Integer) -> bool {
 }
 
 /// `ended` is how a runner that exited with `exit`, another exit than 0, ends its case set:
-/// the incomplete refusal of an interrupted run, and otherwise, by `failure`, the `failure`
+/// the incomplete refusal of an interrupted run, the tool failure of a runner whose write to
+/// one of its streams failed, and otherwise, by `failure`, the `failure`
 /// member of the run's `results.json`, the mismatch of the case the runner refused or the tool
-/// failure of a runner that recorded none.
+/// failure of a runner that recorded none. A runner whose write of a case's progress line
+/// failed names that case as its failure and exits with [`STREAM_FAILED`]: the case was not
+/// refused by its outcome, so that exit is no mismatch whatever the results name.
 fn ended(exit: &Integer, failure: Option<&Value>) -> Error {
     if interrupted(exit) {
         return Error::Refusal(Refusal::with_completion(
             Code::Incomplete,
             format!("the run was interrupted (exit {exit})"),
             "timeout",
+        ));
+    }
+    if *exit == Integer::from(u64::from(STREAM_FAILED)) {
+        return tool_failure(format!(
+            "the runner exited {exit}: a write to one of its streams failed, which is no outcome of a case"
         ));
     }
     let named = match failure {
@@ -280,7 +289,7 @@ fn ended(exit: &Integer, failure: Option<&Value>) -> Error {
 /// `unjudged` is the tool failure of a run whose `results.json` states another revision than
 /// `judged`, the judged one, or `None` where the two are equal. An absent `revision` counts as
 /// null.
-pub(super) fn unjudged(results: &Object, judged: &Value) -> Option<Error> {
+fn unjudged(results: &Object, judged: &Value) -> Option<Error> {
     let recorded = results.get("revision").unwrap_or(NULL);
     (!equal(recorded, judged)).then(|| {
         tool_failure(format!(
@@ -289,6 +298,39 @@ pub(super) fn unjudged(results: &Object, judged: &Value) -> Option<Error> {
             repr(judged)
         ))
     })
+}
+
+/// `held` holds `results`, the object of a run's `results.json`, to the judged run: to the
+/// revision `judged` by [`unjudged`], and for a shard, by `shard`, its index with the join's
+/// run, to that run and attempt and, under a host run, to the window of the run's start. A
+/// run of every ending is held so wherever its runner wrote its results, ahead of any use of
+/// what they state, so no ending of a shard rests on the results of another attempt.
+///
+/// # Errors
+///
+/// `held` returns the first of these, in order: the tool failure of [`unjudged`]; for a shard,
+/// the tool failure `Quint shard <index>'s results record another run or attempt` unless
+/// [`named_run`] of the results equals [`run_record`] of the join's run; and for a shard of a
+/// host run, a refusal of [`check_start`] for the results' `date`, null where absent.
+pub(super) fn held(
+    results: &Object,
+    judged: &Value,
+    shard: Option<(usize, &Run)>,
+) -> Result<(), Error> {
+    if let Some(mixed) = unjudged(results, judged) {
+        return Err(mixed);
+    }
+    if let Some((index, run)) = shard {
+        if !equal(&named_run(results), &run_record(run)) {
+            return Err(tool_failure(format!(
+                "Quint shard {index}'s results record another run or attempt"
+            )));
+        }
+        if let RunKind::Host(host) = run.kind() {
+            check_start(index, results.get("date").unwrap_or(NULL), host)?;
+        }
+    }
+    Ok(())
 }
 
 /// `run_checks` judges the lane files of the evidence directory `evidence` for the case set
@@ -521,10 +563,13 @@ pub(super) fn pin_of<'r>(case: &Case, pin: &'r Value) -> Result<Option<&'r Objec
 /// `judge_cases` checks, in order, the lane's files as [`run_checks`] checks them, the runner's
 /// results record and [`check_result`] for each case in name order. The results' `revision` must
 /// equal `revision`, where `None` asks for a null or an absent member, and it is compared ahead
-/// of the exit's judgment: a run that was interrupted or that failed is held to the judged
-/// revision wherever its runner wrote `results.json`, so the refusal of such a run names the
-/// commit the run was made at. A run that was stopped ahead of its results states no revision,
-/// and its refusal binds it to none. Under [`Pinned::Checked`], each case's
+/// of the exit's judgment, as a shard's results are compared with the join's run and attempt
+/// and a host run's start, by [`held`]: a run that was interrupted or that failed is held to
+/// the judged revision, and a shard to the join's run, wherever its runner wrote
+/// `results.json`, so the refusal of such a run names the commit and the run it was made at.
+/// A run that was stopped ahead of its results states no revision,
+/// and its refusal binds it to none. A runner that exited with
+/// [`STREAM_FAILED`] is a tool failure whatever its results name. Under [`Pinned::Checked`], each case's
 /// result check takes its entry of the registry's `cases` map.
 ///
 /// Except for `runtime` and `results`, a member of `results.json` read by lookup counts as null
@@ -539,8 +584,10 @@ pub(super) fn pin_of<'r>(case: &Case, pin: &'r Value) -> Result<Option<&'r Objec
 /// 1. An error of the steps of [`run_checks`] ahead of the exit's judgment, its steps 1 to 6.
 ///    For a runner that exited with another exit than 0: where a lookup that follows links finds
 ///    a regular file at `results.json`, a refusal of [`read_json`] for it and then the tool
-///    failure of step 2; then the refusal by which [`run_checks`] ends such a run, its steps 7
-///    and 8. For an exit of 0, a refusal of [`read_json`] for `results.json`.
+///    failures of steps 2 to 4; then the refusal by which [`run_checks`] ends such a run, its steps 7
+///    and 8, with the tool failure `the runner exited <exit>: a write to one of its streams
+///    failed, which is no outcome of a case` for an exit of [`STREAM_FAILED`] ahead of step 8.
+///    For an exit of 0, a refusal of [`read_json`] for `results.json`.
 /// 2. The tool failure `runner revision <recorded> differs from receipt revision <revision>`, each
 ///    as [`repr`] writes it, unless the results' `revision` equals `revision`.
 /// 3. For a shard, the tool failure `Quint shard <index>'s results record another run or attempt`
@@ -587,11 +634,8 @@ pub fn judge_cases(
     let judged = revision.map_or(Value::Null, |revision| Value::String(revision.clone()));
     if exit != Integer::from(0u64) {
         let results = standing(evidence, reads)?;
-        if let Some(mixed) = results
-            .as_ref()
-            .and_then(|results| unjudged(results, &judged))
-        {
-            return Err(mixed);
+        if let Some(results) = &results {
+            held(results, &judged, shard)?;
         }
         let failure = results.as_ref().and_then(|results| results.get("failure"));
         return Err(ended(&exit, failure));
@@ -600,19 +644,7 @@ pub fn judge_cases(
     let (results, digest) = read_json(evidence, below)?;
     reads.record(below, &digest);
     let got = |key: &str| results.get(key).unwrap_or(NULL);
-    if let Some(mixed) = unjudged(&results, &judged) {
-        return Err(mixed);
-    }
-    if let Some((index, run)) = shard {
-        if !equal(&named_run(&results), &run_record(run)) {
-            return Err(tool_failure(format!(
-                "Quint shard {index}'s results record another run or attempt"
-            )));
-        }
-        if let RunKind::Host(host) = run.kind() {
-            check_start(index, got("date"), host)?;
-        }
-    }
+    held(&results, &judged, shard)?;
     if *got("failure") != Value::Null {
         return Err(mismatch(format!(
             "the runner's record names a failure: {}",

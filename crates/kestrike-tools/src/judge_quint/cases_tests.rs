@@ -1110,9 +1110,15 @@ const EARLIER: &str = "1111111111111111111111111111111111111111";
 /// null failure by the second. An empty first text leaves the results with no `revision`
 /// member: the member stands under another name.
 fn stopped(exit: &str, results: Option<(&str, &str)>) -> Object {
+    stopped_of("a single run of two cases", exit, results)
+}
+
+/// `stopped_of` is [`stopped`] over the recorded row of the results document whose change is
+/// `change`, in the place of the single run of two cases.
+fn stopped_of(change: &str, exit: &str, results: Option<(&str, &str)>) -> Object {
     let recorded = result_rows()
-        .find(|row| string(get(row, "change")) == "a single run of two cases")
-        .expect("the document holds the single run");
+        .find(|row| string(get(row, "change")) == change)
+        .unwrap_or_else(|| panic!("the document holds no row of the change {change}"));
     let mut files = Vec::new();
     for entry in array(get(recorded, "files")).iter().map(object) {
         let mut entry = entry.clone();
@@ -1157,16 +1163,35 @@ type Stopped<'a> = (
 /// an absent member is no judged revision. With the judged revision in its results the run ends
 /// as the lane files alone end it, and so does a run that was stopped ahead of its results,
 /// which states no revision. Each row also holds the judgment to its reads: `results.json` is
-/// read where it stands, an interrupted run's as well.
+/// read where it stands, an interrupted run's as well. A runner whose write to one of its
+/// streams failed exits with the code of that failure, 120 by the runner's own text, and where
+/// the write was a case's progress line its results name that case as the failure: such a run
+/// is a tool failure with or without results, and a judgment that reads the named case of
+/// every failed exit as a case the runner refused by its outcome ends it as a mismatch.
 #[test]
 fn an_interrupted_or_a_failed_run_is_held_to_the_judged_revision_where_its_results_stand() {
     let refused = r#"{"case": "made-a", "reason": "its outcome"}"#;
+    let unwritten =
+        r#"{"case": "made-a", "reason": "made-a: standard output: Broken pipe (os error 32)"}"#;
+    let stream = "the runner exited 120: a write to one of its streams failed, which is no outcome of a case";
     let mixed = format!("runner revision '{EARLIER}' differs from receipt revision '{JUDGED}'");
     let unstated = format!("runner revision None differs from receipt revision '{JUDGED}'");
     let interrupted = "the run was interrupted (exit 124)";
     let failed = "the runner exited 1: it refused made-a by its outcome: its outcome";
     let unrecorded = "the runner exited 1 before recording a case outcome";
-    let rows: [Stopped<'_>; 10] = [
+    let rows: [Stopped<'_>; 12] = [
+        (
+            "a runner whose write of a case's progress line failed, with that case as its failure",
+            "120",
+            Some((JUDGED, unwritten)),
+            (2, "tool failure", stream),
+        ),
+        (
+            "a runner whose write to a stream failed ahead of its results",
+            "120",
+            None,
+            (2, "tool failure", stream),
+        ),
         (
             "an interrupted run whose results state no revision",
             "124",
@@ -1249,5 +1274,69 @@ fn an_interrupted_or_a_failed_run_is_held_to_the_judged_revision_where_its_resul
             read.push(text_value("results.json"));
         }
         assert_eq!(reads, reads_of(&Value::Array(read), &written), "{shows}");
+    }
+}
+
+/// A shard that failed or was interrupted is held to the join's run and attempt and, under a
+/// host run, to the window of its start wherever its runner wrote `results.json`, ahead of the
+/// use of the failure those results name. Each of three recorded rows is a shard whose runner
+/// exited 0 and whose results the earlier judge refused: results of another GitHub run,
+/// results of another host run, and a host shard's start a second ahead of its window. With
+/// the runner's exit 1 and a named failure, and with the exit 124, the shard ends in the
+/// refusal that row records for the exit 0. The control is the recorded GitHub shard whose
+/// results are the join's own run's: it ends as the mismatch of the named case and as the
+/// incomplete refusal. A judgment that compares the results of a failed or an interrupted
+/// shard with the judged revision alone ends each of the three rows as the control ends.
+#[test]
+fn a_failed_or_an_interrupted_shard_is_held_to_the_join_s_run_and_start_by_its_results() {
+    let refused = r#"{"case": "made-a", "reason": "its outcome"}"#;
+    let own = "a GitHub shard of one case";
+    let others = [
+        "results of another github run",
+        "results of another host run",
+        "a second ahead of the earliest start",
+    ];
+    for change in [own].into_iter().chain(others) {
+        let recorded = result_rows()
+            .find(|row| string(get(row, "change")) == change)
+            .unwrap_or_else(|| panic!("the document holds no row of the change {change}"));
+        for (exit, failure) in [("1", refused), ("124", "null")] {
+            let label = format!("{change}, exit {exit}");
+            let scratch = Scratch::new("judge-quint-stopped-shard");
+            let root = scratch.0.as_path();
+            let row = stopped_of(change, exit, Some((JUDGED, failure)));
+            let Set {
+                found,
+                reads,
+                written,
+            } = judged_set(&row, root);
+            let found = raised(&found.expect_err(&label));
+            let ends = |code: u64, completion: &str, sentence: &str| {
+                members(vec![
+                    ("class", text_value("Refusal")),
+                    ("code", Value::Integer(Integer::from(code))),
+                    ("completion", text_value(completion)),
+                    ("sentence", text_value(sentence)),
+                ])
+            };
+            match (change == own, exit) {
+                (false, _) => {
+                    let script = filled_value(get(recorded, "raised"), root);
+                    compared(difference(recorded), &found, &script, &label);
+                }
+                (true, "1") => {
+                    let failed =
+                        "the runner exited 1: it refused made-a by its outcome: its outcome";
+                    assert_eq!(found, ends(1, "completed", failed), "{label}");
+                }
+                (true, _) => {
+                    let interrupted = "the run was interrupted (exit 124)";
+                    assert_eq!(found, ends(3, "timeout", interrupted), "{label}");
+                }
+            }
+            let read = ["quint.argv", "quint.exit", "results.json"].map(text_value);
+            let read = Value::Array(read.to_vec());
+            assert_eq!(reads, reads_of(&read, &written), "{label}");
+        }
     }
 }
