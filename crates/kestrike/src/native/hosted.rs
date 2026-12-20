@@ -220,6 +220,7 @@ use std::time::{Duration, Instant};
 
 use super::bringup::{self, DataplaneConfig, Held, Native, ReleaseReport, Stages};
 use super::dma::DmaPolicy;
+use super::env::{Environment, Reservation};
 use super::watchdog::Supervisor;
 use crate::bind::{HeldDirectory, Host, MAPPINGS_NAME, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
@@ -1337,7 +1338,9 @@ fn failed_at(refused: &StartError) -> String {
 /// start's polling thread: COUNTS around the start and its stop, then the
 /// end record. The client is the program's own, [`Start::hosted`], and its
 /// driver is lent the silent transport, so the start opens no session and
-/// sends nothing. `at_ready` gets the ready record of a `serve` that came
+/// sends nothing. `reserve` gives the start's reservation of the process's
+/// one environment, which the runtime's start takes on the calling thread
+/// ahead of what it builds. `at_ready` gets the ready record of a `serve` that came
 /// up, once it is published, on the calling thread, and returns when the
 /// stop was asked for; its error says why ready went unreported. The
 /// calling thread then stops the runtime, whose polling thread runs the
@@ -1348,6 +1351,7 @@ fn failed_at(refused: &StartError) -> String {
 /// delays no release and no record.
 pub(crate) fn started<P: Platform, S: Stages<P>>(
     given: Given<'_>,
+    reserve: impl FnOnce() -> Option<Reservation<'static>>,
     bench: impl FnOnce() -> Bench<S, P> + Send + 'static,
     counts: &Counts,
     at_ready: impl FnOnce(&Record) -> Result<(), String>,
@@ -1386,7 +1390,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         })
     };
     let mut unready = None;
-    let (ready, refused, release, times) = match runtime::start_over(words.hosted(), rig) {
+    let (ready, refused, release, times) = match runtime::start_over(words.hosted(), reserve, rig) {
         Ok(runtime) => {
             // COUNTS: every start that came up reads its second count here, behind the start's return, with no release step run.
             let second = counted(second_count(&seen, counts).as_ref());
@@ -1546,6 +1550,7 @@ pub(crate) struct Locked<'a> {
 /// the start: behind a held release the port keeps its device.
 pub(crate) fn guarded<P: Platform, S: Stages<P>>(
     locked: Locked<'_>,
+    reserve: impl FnOnce() -> Option<Reservation<'static>>,
     bench: impl FnOnce() -> Bench<S, P> + Send + 'static,
     counts: &Counts,
     notify: Option<&OsStr>,
@@ -1593,7 +1598,7 @@ pub(crate) fn guarded<P: Platform, S: Stages<P>>(
         ok,
         unsaid,
         native,
-    } = started(given, bench, counts, at_ready);
+    } = started(given, reserve, bench, counts, at_ready);
     // The status is the rule's; the lines repeat the record and its reasons for the unit's journal. SIGNAL: the environment's native log goes out with them, where the stages kept it off the error stream while the start held its port and its locks.
     let last = format!("{}\n", end.line("END"));
     let _ = within(SAID, move || {
@@ -1782,7 +1787,14 @@ pub(crate) fn native(
         mappings: &mappings,
         locks,
     };
-    guarded(locked, native_bench, counts, notify, streams)
+    guarded(
+        locked,
+        Environment::reserve,
+        native_bench,
+        counts,
+        notify,
+        streams,
+    )
 }
 
 /// What the polling thread of a start over the process's native stages

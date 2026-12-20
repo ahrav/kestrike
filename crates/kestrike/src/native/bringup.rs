@@ -914,6 +914,7 @@ where
         &mut Native::default(),
         config,
         mappings,
+        None,
         supervisor,
         platform,
         budget,
@@ -926,14 +927,22 @@ where
 /// frame's: every stage between them borrows one or both, so those stages
 /// and their release run inside [`Start::devices`], and the environment's
 /// finish, the view's drop and the arena's release follow here.
+///
+/// `reserved` is the start's reservation of the process's one environment
+/// where the caller took it ahead of this call, as a start does that
+/// answers a second start ahead of what it builds for itself; the
+/// bring-up then uses that reservation and takes none of its own. A
+/// reservation handed over is given back where a stale inventory ends the
+/// start ahead of it.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the arguments of `bring_up` and the binding of its stages"
+    reason = "the arguments of `bring_up`, the binding of its stages and the caller's reservation"
 )]
 pub(crate) fn run<P, S, C, B, R>(
     stages: &mut S,
     config: &DataplaneConfig<'_>,
     mappings: &Mappings,
+    reserved: Option<Reservation<'static>>,
     supervisor: Arc<dyn Supervisor>,
     platform: P,
     budget: &mut EngineBudget,
@@ -954,7 +963,7 @@ where
         return unstarted(StartError::Inventory(error));
     }
     // The slot keeps the process's one start, and gives it back only where this start returns with nothing mapped: at each return ahead of the arena's stage, at a failed arena stage whose rollback unmapped, and behind an arena's release that ran to its end where the environment's stage refused its configuration.
-    let Some(reservation) = stages.reserve() else {
+    let Some(reservation) = reserved.or_else(|| stages.reserve()) else {
         return unstarted(StartError::Second);
     };
     let mut reservation = Slot(Some(reservation));

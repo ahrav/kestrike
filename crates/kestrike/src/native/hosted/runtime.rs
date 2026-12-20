@@ -11,7 +11,7 @@
 //! - THE TRANSPORT IS ON LOAN: the driver gets the transport by a mutable borrow, [`OnLoan`], so the port returns to the bring-up's ordered release whatever the driver's construction answers and whatever the driver holds when the runtime stops. The driver has no closing call and needs none: it is dropped, and the body hands the port back.
 //! - THE PUBLIC START LENDS THE PORT: which transport the driver is lent is a member of the polling thread's rig, [`Wire`], visible in this crate alone. [`start`] builds the one rig whose wire is the port, and no field of [`Config`] and no public call selects another. The other wire, [`Silent`], sends and receives nothing: the client program's rig lends it, since the program proves a host's lifecycle and is to open no session on an owner, and so do the cases over the scripted stages.
 //! - A START AWAITS NO SESSION: [`start`] returns once the bring-up lent the transport and the driver stands over it. A stage that refuses returns behind the thread's join, with the release's outcome.
-//! - ONE START IN A PROCESS: a second start whose configuration passes returns [`StartError::Started`] from the bring-up's own reservation of the process's one environment, on a thread it joins, and takes no native step; this module keeps no latch of its own.
+//! - ONE START IN A PROCESS: a start takes the one reservation of the process's one environment on its calling thread, behind its configuration's checks and ahead of its table and its polling thread, and holds it through the bring-up, which takes none of its own. A second start whose configuration passes finds none and returns [`StartError::Started`] there, with nothing allocated or spawned and no native step taken; this module keeps no latch of its own.
 //! - THE TABLE'S BUFFERS ARE CHARGED FIRST: the budget the bring-up's stages charge is the one the configuration's checks built and charged the completion table's buffers to, ahead of the table's allocation, the thread's spawn and every stage.
 //! - THE POLLING SIDE'S STORAGE IS CHARGED: the polling side's records of the requests it drives and the two vectors a turn fills, its work and its reports, are debited to the same budget once, ahead of their allocation and first of what the runtime's body charges. A budget that does not hold them refuses the start at its memory stage, behind the ordered release, and no turn allocates for them.
 //! - A STOP ENDS EVERY REQUEST ONCE ITS OUTCOME IS KNOWN: [`Runtime::stop`] closes admission, joins the thread behind the bring-up's ordered release, and ends each request that has no terminal only where that release shows the port's stop proven: `Stopped`, or `NotStarted` for a put that still waits in its entry, which no turn started. An unproven stop is the supervisor's: the port asks it to contain, and the parking supervisor holds the polling thread and with it the stop.
@@ -29,6 +29,7 @@ use super::super::bringup::{
 };
 #[cfg(test)]
 use super::super::burst::BurstReport;
+use super::super::env::{Environment, Reservation};
 use super::super::registration::{ArenaRegistration, DeviceStopped, Unregistered};
 use super::super::watchdog::Supervisor;
 use super::config::{Charged, Config, ConfigError};
@@ -307,14 +308,14 @@ pub(crate) trait Observer {
 /// The observer of a start nobody watches.
 impl Observer for () {}
 
-/// The rig of the public start over `stages`: the lock of the mappings' directory and the mappings read under it, no observer, and the port's own transport lent to the driver. The mappings' directory, every directory above it and the file itself are held to the client program's rule of owner, [`trust`], ahead of the lock and on the descriptor that is decoded. A process whose one environment is reserved or spent is told so ahead of the lock, which its own earlier start may hold. [`start`] takes these steps over the process's native stages, and the cases take the same steps over the scripted ones.
+/// The rig of the public start over `stages`: the lock of the mappings' directory and the mappings read under it, no observer, and the port's own transport lent to the driver. The mappings' directory, every directory above it and the file itself are held to the client program's rule of owner, [`trust`], ahead of the lock and on the descriptor that is decoded. The start holds its reservation of the process's one environment by then, so a second start is answered ahead of the lock, which its own earlier start may hold. [`start`] takes these steps over the process's native stages, and the cases take the same steps over the scripted ones.
 ///
 /// # Errors
 ///
-/// `Started` where the process's one environment is reserved or spent, and `Config`, naming `mappings`, where the rule of owner refuses the directory, a directory above it or the file, where the path reads an entry of a proc file system, or where the lock of the mappings' directory cannot be taken or the file cannot be read under it.
+/// `Config`, naming `mappings`, where the rule of owner refuses the directory, a directory above it or the file, where the path reads an entry of a proc file system, or where the lock of the mappings' directory cannot be taken or the file cannot be read under it.
 pub(crate) fn public<S, P>(
     config: &Config,
-    mut stages: S,
+    stages: S,
     platform: P,
     supervisor: Arc<dyn Supervisor>,
 ) -> Result<Rig<S, P>, StartError>
@@ -322,10 +323,6 @@ where
     S: Stages<P>,
     P: Platform,
 {
-    // ONE START IN A PROCESS: the bring-up's own reservation answers; this one is given back as it drops, and the bring-up takes its own.
-    if stages.reserve().is_none() {
-        return Err(StartError::Started);
-    }
     let refused = |cause: String| StartError::Config(ConfigError::Mappings(cause));
     let directory = config.mappings.parent().unwrap_or(&config.mappings);
     // ONE RULE OF OWNER: the inventory names the devices and the peers' next hops, so its directory, every directory above it and its own entry are held to the rule ahead of the lock, and the file to the rule on the descriptor whose bytes are decoded.
@@ -376,7 +373,7 @@ fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatform>, StartE
 
 /// Starts one hosted client from `config` and returns once its polling thread holds the dataplane and the driver stands over it. It awaits no session: a request submitted while no owner answers ends `OwnerUnavailable`. The driver opens a session at its first turn, and again by its session policy, whose two values are the configuration's `backoff_ceiling_us` and `silence_floor_us`.
 ///
-/// The checks of `config` run first, on the calling thread, and charge the completion table's buffers to the start's budget; the table is then allocated, the polling thread spawned, and the bring-up's stages run on that thread. The engine's client checks the receive view against the live transport, and its fetch boxes, inside its own construction, so those refusals come from the polling thread as the start's `Driver` stage, behind the ordered release of what the start acquired; the client's batch, its session caps' ranges and the session policy's two values are refused ahead of them, by the checks of `config`; the payload pool refuses a zero descriptor count at its own stage the same way.
+/// The checks of `config` run first, on the calling thread, and charge the completion table's buffers to the start's budget; the start then takes its reservation of the process's one environment, where a second start reads `Started`; the table is then allocated, the polling thread spawned, and the bring-up's stages run on that thread. The engine's client checks the receive view against the live transport, and its fetch boxes, inside its own construction, so those refusals come from the polling thread as the start's `Driver` stage, behind the ordered release of what the start acquired; the client's batch, its session caps' ranges and the session policy's two values are refused ahead of them, by the checks of `config`; the payload pool refuses a zero descriptor count at its own stage the same way.
 ///
 /// A start that fails may be corrected and tried again in this process only where it ended ahead of the point at which the environment's initialization spends the process's one reservation: every `Config` refusal, a refused thread, and a refusal of the arena's stage or of the environment's own configuration whose release ran to its end. Behind that point, and behind a release that kept a mapping, a later start in the process reads [`StartError::Started`], so a retry needs a fresh process; the stage's name alone does not tell the two apart, since the environment's stage refuses on both sides of it.
 ///
@@ -386,12 +383,15 @@ fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatform>, StartE
 ///
 /// `Config` ahead of any native step; `Started` for a second start in the process, also behind a stop; `Stage` for a stage that refused, behind the thread's join and the release.
 pub fn start(config: Config) -> Result<Runtime, StartError> {
-    start_over(config, native)
+    start_over(config, Environment::reserve, native)
 }
 
-/// [`start`] over the rig `rig` builds on the polling thread.
+/// [`start`] over the rig `rig` builds on the polling thread, under the reservation of the process's one environment that `reserve` gives.
+///
+/// ONE START IN A PROCESS: `reserve` is called once, on the calling thread, behind the configuration's checks and ahead of the table's allocation and the thread's spawn, so a second start reads `Started` with nothing built. The reservation goes to the polling thread and on to the bring-up, which takes none of its own; it is given back where the thread is refused or `rig` refuses, since nothing is mapped by then.
 pub(crate) fn start_over<S, P>(
     config: Config,
+    reserve: impl FnOnce() -> Option<Reservation<'static>>,
     rig: impl FnOnce(&Config) -> Result<Rig<S, P>, StartError> + Send + 'static,
 ) -> Result<Runtime, StartError>
 where
@@ -400,16 +400,18 @@ where
 {
     // THE TABLE'S ENTRIES ARE CHARGED FIRST: the checks debited them to the budget the validated value carries, and its one consuming call builds the table from the same entries and caps and hands on what was charged.
     let valid = config.validate().map_err(StartError::Config)?;
+    let reservation = reserve().ok_or(StartError::Started)?;
     let (table, charged) = valid.table();
     let shell = Shell::new(table);
     spawn(shell, move |shell, tell| {
-        polling(&charged, shell, tell, rig)
+        polling(&charged, reservation, shell, tell, rig)
     })
 }
 
-/// The polling thread: builds the rig, runs the bring-up with the runtime's body, tells the starter once, and returns the release's outcome. Behind a held release the lock of the mappings' directory stays with the process: the port may keep its device.
+/// The polling thread: builds the rig, runs the bring-up with the runtime's body under the start's `reservation`, tells the starter once, and returns the release's outcome. Behind a held release the lock of the mappings' directory stays with the process: the port may keep its device.
 fn polling<S, P>(
     charged: &Charged,
+    reservation: Reservation<'static>,
     shell: &Shell,
     tell: &mpsc::Sender<Told>,
     rig: impl FnOnce(&Config) -> Result<Rig<S, P>, StartError>,
@@ -443,6 +445,7 @@ where
         &mut rig.stages,
         &charged.config.dataplane.config(),
         &rig.mappings,
+        Some(reservation),
         rig.supervisor,
         rig.platform,
         &mut budget,

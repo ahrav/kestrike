@@ -6,7 +6,7 @@ use std::fs::Permissions;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Barrier, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -580,6 +580,74 @@ fn a_second_start_in_the_process_returns_started_also_behind_a_stop() {
     assert_eq!(release.stages, RELEASE);
     let third = scene.start(config(), None, None).err();
     assert_eq!(third, Some(StartError::Started), "behind a stop");
+}
+
+/// A second start reads `Started` on its calling thread, behind the configuration's checks and ahead of its completion table and its polling thread: it allocates less than one entry's buffer, where a table holds one for each entry, and builds no rig. The bytes are the calling thread's own count, and the entry's buffer is the configuration's two byte limits.
+///
+/// The case rejects a start that learns of the process's earlier start only on a polling thread it spawned behind a whole table, where a process short of memory fails that allocation or aborts in place of reading `Started`.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_second_start_reads_started_ahead_of_its_table_and_its_polling_thread() {
+    let scene = Scripted::new();
+    let runtime = dark_start(&scene, None);
+    let second = config();
+    let buffer = (second.metadata_cap + second.body_cap) as usize;
+    let before = crate::instrument::allocated_bytes();
+    let refused = scene.start(second, None, None).err();
+    let allocated = crate::instrument::allocated_bytes().wrapping_sub(before);
+    assert_eq!(refused, Some(StartError::Started));
+    assert!(
+        allocated < buffer,
+        "a second start allocated {allocated} bytes on its calling thread, and one entry's buffer holds {buffer}"
+    );
+    assert_eq!(
+        scene.reached.load(Ordering::SeqCst),
+        1,
+        "a second start builds no rig on a thread of its own"
+    );
+    drop(runtime);
+}
+
+/// Of two starts of one process that overlap, on the public start's own path with a real lock, exactly one gives the runtime and the other reads `Started`, in each of 64 rounds, each a fresh scripted process whose two starts leave a barrier together.
+///
+/// The case rejects a start that gives its reservation up between its probe and the bring-up's own: there the loser finds the winner's lock and reads a refused configuration, naming `mappings`, for a configuration that is whole, or both starts refuse and the process has no runtime.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn of_two_overlapping_starts_one_gives_the_runtime_and_the_other_reads_started() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let bound = Bound::new("overlap");
+    for round in 0..64 {
+        let scene = Scripted::new();
+        let together = Barrier::new(2);
+        let overlapped = || {
+            together.wait();
+            scene.public(bound.config()).0
+        };
+        let (first, second) = thread::scope(|scope| {
+            let other = scope.spawn(overlapped);
+            let first = overlapped();
+            (first, other.join().expect("the other start returns"))
+        });
+        let (runtime, refused) = match (first, second) {
+            (Ok(runtime), Err(refused)) | (Err(refused), Ok(runtime)) => (runtime, refused),
+            (first, second) => panic!(
+                "round {round}: one runtime and one refusal: {:?} and {:?}",
+                first.err(),
+                second.err()
+            ),
+        };
+        assert_eq!(refused, StartError::Started, "round {round}");
+        let release = runtime.stop().release.expect("the release ran to its end");
+        assert_eq!(release.stages, RELEASE, "round {round}");
+        assert!(!bound.held(), "round {round}: the lock is given back");
+    }
 }
 
 /// Record `b-start-needs-no-owner-and-runs-once`: a stage that refuses returns its typed error with the stage's name behind a release that ran to its end, for each stage of the bring-up and for the runtime's own driver stage, which stands behind the burst's.

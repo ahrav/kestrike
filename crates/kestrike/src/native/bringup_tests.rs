@@ -1062,6 +1062,7 @@ impl Process {
             &mut *stages.0,
             config,
             &self.inventory,
+            None,
             self.supervisor.clone(),
             platform,
             &mut budget,
@@ -1122,12 +1123,13 @@ impl Default for Hooks {
     }
 }
 
-/// What the polling thread of a hosted program's start builds for itself in a case: a fresh scripted process, its stages on a fresh heap platform and its supervisor. `prepare` runs on that thread ahead of the stages, with the process, where a case plants its faults and takes what it reads back across threads. The stages are the start's own and drop with its polling thread, behind the release, so no mock stays cached over the start's arena.
+/// What the polling thread of a hosted program's start builds for itself in a case: a fresh scripted process under `latch`, its stages on a fresh heap platform and its supervisor. `prepare` runs on that thread ahead of the stages, with the process, where a case plants its faults and takes what it reads back across threads. The stages are the start's own and drop with its polling thread, behind the release, so no mock stays cached over the start's arena.
 fn bench(
+    latch: &'static AtomicBool,
     prepare: impl FnOnce(&Process) -> Hooks + Send + 'static,
 ) -> impl FnOnce() -> hosted::Bench<Scripted, TestPlatform> + Send + 'static {
     move || {
-        let process = Process::new();
+        let process = Process::under(latch);
         let Hooks { between, crossed } = prepare(&process);
         hosted::Bench {
             stages: process.stages,
@@ -1146,7 +1148,9 @@ pub(super) fn hosted_started(
     counts: &Counts,
     at_ready: impl FnOnce(&Record) -> Result<(), String>,
 ) -> Ran {
-    hosted::started(given, bench(prepare), counts, at_ready)
+    let latch = process_latch();
+    let reserve = move || Reservation::of(latch);
+    hosted::started(given, reserve, bench(latch, prepare), counts, at_ready)
 }
 
 /// The hosted program's [`hosted::guarded`] over the scripted stages of a fresh process, which the start's polling thread builds and `prepare` scripts, with the status that function returns.
@@ -1157,7 +1161,10 @@ pub(super) fn hosted_guarded(
     notify: Option<&OsStr>,
     streams: Streams,
 ) -> u8 {
-    hosted::guarded(locked, bench(prepare), counts, notify, streams)
+    let latch = process_latch();
+    let reserve = move || Reservation::of(latch);
+    let bench = bench(latch, prepare);
+    hosted::guarded(locked, reserve, bench, counts, notify, streams)
 }
 
 /// A latch of a scripted process that several hosted starts share, as the
@@ -1178,7 +1185,8 @@ pub(super) fn hosted_start(
     latch: &'static AtomicBool,
     prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
 ) -> Result<hosted::Runtime, hosted::StartError> {
-    hosted::runtime::start_over(config, move |_| {
+    let reserve = move || Reservation::of(latch);
+    hosted::runtime::start_over(config, reserve, move |_| {
         let process = Process::under(latch);
         let between = prepare(&process.script);
         Ok(hosted::runtime::Rig {
@@ -1209,7 +1217,8 @@ pub(super) fn hosted_public_start(
     latch: &'static AtomicBool,
     prepare: impl FnOnce(&Script, hosted::runtime::Wire) -> Box<dyn FnMut(u64)> + Send + 'static,
 ) -> Result<hosted::Runtime, hosted::StartError> {
-    hosted::runtime::start_over(config, move |config| {
+    let reserve = move || Reservation::of(latch);
+    hosted::runtime::start_over(config, reserve, move |config| {
         let process = Process::under(latch);
         let platform = TestPlatform::heap(4096);
         let rig = hosted::runtime::public(config, process.stages, platform, process.supervisor)?;
@@ -2377,6 +2386,7 @@ fn a_caller_s_lease_without_a_stop_proof_holds_the_release_at_the_caller_s_stop(
         &mut process.stages,
         &config(),
         &mappings(false),
+        None,
         process.supervisor.clone(),
         TestPlatform::heap(4096),
         &mut EngineBudget::unlimited(),
@@ -2407,6 +2417,7 @@ fn a_start_without_a_caller_s_stage_or_a_peer_runs_every_other_stage() {
         &mut process.stages,
         &peerless,
         &mappings(false),
+        None,
         process.supervisor.clone(),
         TestPlatform::heap(4096),
         &mut EngineBudget::unlimited(),
