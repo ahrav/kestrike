@@ -1355,10 +1355,14 @@
   {"case": "a_committed_control_plane_runbook_reads_the_schema_a_start_seals_from_the_journal",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "1", "field": "Deviation"}],
-   "in": ["the journal's last `status_schema=<n>` line, which each run prints once ahead of its first status line",
+   "in": ["the `status_schema=<n>` line of the unit's running invocation, which each run prints once ahead of its first status line",
+          "`journalctl _SYSTEMD_INVOCATION_ID=\"$(systemctl show -p InvocationID --value kestrike-reconciler)\" | grep status_schema=`",
+          "Each start of the unit is one invocation, so the match leaves out a line that an earlier run printed, a run of another build among them.",
+          "record the schema as unread",
           "that reader refuses each status by name, `Schema { found: <n> }`",
           "from that start `status-absent` is the one row of the status that fires",
-          "leave the unit running"]},
+          "leave the unit running"],
+   "out": ["`journalctl -u kestrike-reconciler | grep status_schema=`", "the journal's last `status_schema=<n>` line"]},
   {"case": "a_committed_control_plane_runbook_reads_the_schema_a_start_seals_from_the_journal",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "3", "field": "Expected invariant"}],
@@ -1371,7 +1375,10 @@
    "document": "docs/agents/reconciler.md",
    "region": [{"section": "### The sealed status's schema"}],
    "in": ["Each run prints the schema it seals once, as the line `status_schema=<n>`",
+          "`journalctl _SYSTEMD_INVOCATION_ID=\"$(systemctl show -p InvocationID --value kestrike-reconciler)\" | grep status_schema=`",
+          "Each start of the unit is one invocation, so the match prints the running service's line alone",
+          "Where the match prints no line, read the schema from `status.sealed` with the `od` command above",
           "it refuses a status of another by name, `Schema { found: <n> }`",
           "The deploy gate compares no status schema."],
-   "out": ["`Family::Status`"]}
+   "out": ["`Family::Status`", "`journalctl -u kestrike-reconciler | grep status_schema=`", "the running service's last start"]}
 ]}

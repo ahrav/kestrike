@@ -483,8 +483,14 @@ on standard output, behind the open of the store table and ahead of its
 first status line. Under the unit the line stands in the journal, so a
 reader of the journal learns the schema without the state directory, which
 is private to the service's user:
-`journalctl -u kestrike-reconciler | grep status_schema=`. A run that ends
-before the store table opens prints no such line and seals no status.
+`journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep status_schema=`.
+Each start of the unit is one invocation, so the match prints the running
+service's line alone and leaves out the line of an earlier run, a run of
+another build among them. Where the match prints no line, read the schema
+from `status.sealed` with the `od` command above: a build whose `run`
+prints no such line leaves none, and the journal can drop the line of a
+long run. A run that ends before the store table opens prints no such line
+and seals no status.
 
 A start on a build that seals another schema than the evaluator's reader
 accepts runs as every other start: the unit starts, prints its line at
@@ -493,11 +499,11 @@ accepts no status of the zone from that start on, so `status-absent` fires
 after its window and every other row that reads the status stays quiet,
 the pages among them, as each row's `missing` member states. Before you
 start another build on a reconciler host, compare the `schema` of that
-build's contract with the `status_schema=` line of the running service's
-last start. Where they differ, see first that the evaluator holds a reader
-for the schema the new build seals, built from that build's contract,
-beside its reader for the schema the running service seals, and keep the
-earlier reader while a reconciler still seals its schema.
+build's contract with the schema the running service seals, read as the
+paragraph above states. Where they differ, see first that the evaluator
+holds a reader for the schema the new build seals, built from that build's
+contract, beside its reader for the schema the running service seals, and
+keep the earlier reader while a reconciler still seals its schema.
 
 The deploy gate compares no status schema. Its format table lists the
 formats that one build of the fleet reads from another, and the status is

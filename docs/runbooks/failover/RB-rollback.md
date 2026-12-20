@@ -106,6 +106,10 @@ breaks, each with no reader of both sides, and their migration is the evaluator'
 seals another schema starts in a zone, the evaluator holds a reader built from that build's contract beside its
 reader for the schema the running service seals, and it keeps the earlier reader while a reconciler still seals
 its schema ([the sealed status's schema](../../agents/reconciler.md#the-sealed-statuss-schema)).
+[RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+leaves the status row of an artifact built while the status was a family out of its comparison of a listed set
+with that artifact, so the format comparison record holds that row as left out and step 1 reads no mismatch in
+it.
 
 A rollback rewinds nothing: each restart bumps `E`, and the store client's watermark refuses a lower version,
 `(g, E)` or page fence (`storage/store/watermark.rs`). Attempt counters, record versions, coverage fences and

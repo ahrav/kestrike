@@ -629,6 +629,11 @@ default build opens the gate, and step 13 decides it.
   evaluator built from its build's status contract reads it. So a reconciler build that seals another status
   schema than a host build's code holds passes these comparisons, and neither side waits for the other on the
   status ([RB-rollback](RB-rollback.md#what-the-code-does) states the break and its migration).
+  An artifact built while the status was a family declares a row for it beyond the 20, the family `Status` of
+  that build's table, and a set that this revision's gate takes holds no such row. Leave that one row out of
+  the comparison of a listed set with its artifact, record its read range and its write range in the format
+  comparison record beside the result, and compare the artifact's 20 other rows. Every other family that only
+  one of the two holds fails the comparison.
   Confirm too that every process of the host that reads or writes a format family, the report-sealing process and
   each owner process its supervisor starts after a restart or after a replacement of the executable on disk among
   them, runs the reference build or a listed build whose declared set equals the reference build's in every
@@ -766,7 +771,8 @@ default build opens the gate, and step 13 decides it.
   digest cannot be obtained, or the SHA-256 computed over it differs from that digest; an entry is missing for
   the target or for a digest a zone host may still report; a digest is listed more than once with unequal sets;
   an artifact's declaration cannot be read; a listed set differs from the artifact's declared set in any
-  family, a family that only one of the two holds among them; or a build with a digest a zone host may still
+  family, a family that only one of the two holds among them, the status row that the Action leaves out
+  excepted; or a build with a digest a zone host may still
   report, the build a host's deployment starts on that host to seal its first report among them,
   fails `rollout::compatible` with the release's target in either direction; or the reconciler service's
   build or its declared set cannot be read, or that build fails `rollout::compatible` in either direction with the release's target, with the build of a digest a zone host may still report, with the build of a process a launch record binds or a supervisor would start or with a build the record lists for a host in mixed builds; or a retained shard record is stored in a format outside the shard record read range a zone's reconciler build declares, or a shard record or its format cannot be read: the gate stays closed. On an open gate, a per-release entry fails where it meets one of these or needs a read that is `TBD - BLOCKS EXECUTION`, apart from the comparisons with the drill's target that the first isolated GD-13 submission records as failing by design: the entry records why it failed, and RB-wave or RB-rollback withholds the send, the `Resume` or the move of a host

@@ -63,10 +63,13 @@
   tick whose seal fails names it on standard error and leaves no `status.sealed`; a clock that stepped back
   across a restart makes a verifier refuse the run's statuses,
   [the reconciler guide](../../agents/reconciler.md#status-output)). Where the journal holds no such line,
-  read the schema the service seals and the time of the unit's last start: the journal's last
-  `status_schema=<n>` line, which each run prints once ahead of its first status line
-  (`journalctl -u kestrike-reconciler | grep status_schema=`), and
-  `systemctl show -p ActiveEnterTimestamp kestrike-reconciler`. A service started on another
+  read the schema the service seals and the time of the unit's last start: the `status_schema=<n>` line of
+  the unit's running invocation, which each run prints once ahead of its first status line
+  (`journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value kestrike-reconciler)" | grep status_schema=`),
+  and `systemctl show -p ActiveEnterTimestamp kestrike-reconciler`. Each start of the unit is one invocation, so
+  the match leaves out a line that an earlier run printed, a run of another build among them. Where the match
+  prints no line, the running build prints none or the journal has dropped it: record the schema as unread.
+  A service started on another
   build can seal another schema than the evaluator's reader accepts; that reader refuses each status by name,
   `Schema { found: <n> }`, while the unit, the line and `status.json` read as on any other day, and from that
   start `status-absent` is the one row of the status that fires
