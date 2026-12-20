@@ -72,7 +72,7 @@ pub enum Regression {
 /// The format version this build writes.
 pub(crate) const FORMAT: u16 = 2;
 /// The format versions this build reads, low to high: the one it writes and format 3. [`width`] gives each its
-/// layout and refuses every other version.
+/// layout and no layout to a version outside them.
 pub(crate) const READS: (u16, u16) = (2, 3);
 /// The bytes in format 2's header and in each of its slots. 64 divides 512, so a slot at a multiple of 64 lies
 /// inside one 512-byte sector.
@@ -98,8 +98,11 @@ const MIN_SLOTS: usize = 64;
 const MAX_SLOTS: usize = (64 << 20) / SLOT - 1;
 
 /// The bytes of the header and of each slot in a file of format `version`, or `None` for a version this build does
-/// not read.
+/// not read: every version outside [`READS`], whatever an arm below would give it.
 const fn width(version: u16) -> Option<usize> {
+    if version < READS.0 || READS.1 < version {
+        return None;
+    }
     match version {
         2 => Some(SLOT),
         3 => Some(WIDE),
@@ -108,12 +111,11 @@ const fn width(version: u16) -> Option<usize> {
 }
 
 // The row a build declares to the rollout gate is built from `READS` and `FORMAT`, and the decoder reads the
-// versions `width` gives a layout. `READS` and `width` state one set of versions, each with a slot length the
-// decoder's dispatch has an arm for, and the written version lies in the set.
+// versions `width` gives a layout, none of them outside `READS`. Each version of `READS` has a slot length the
+// decoder's dispatch has an arm for, and the written version lies among them.
 const _: () = {
     let (low, high) = READS;
     assert!(low <= FORMAT && FORMAT <= high);
-    assert!(width(low - 1).is_none() && width(high + 1).is_none());
     let mut version = low;
     while version <= high {
         assert!(matches!(width(version), Some(SLOT | WIDE)));

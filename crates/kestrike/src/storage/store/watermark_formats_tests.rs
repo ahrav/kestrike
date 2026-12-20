@@ -359,7 +359,7 @@ fn a_format_3_slot_is_held_whole_by_its_digest() {
 /// The header of a format 3 file is refused with `Flag` for each nonzero byte of its second 64 bytes, which no
 /// digest holds, and with `Length` for a file cut inside the header or a slot or longer than its stated slots:
 /// a header that states no slot decodes to no mark, and cut inside its second half it is refused by that half
-/// alone. A header of format 2's bytes with a version outside 2 and 3 is refused with `Version`, with the slots
+/// alone. A header of format 2's bytes with any version outside 2 and 3 is refused with `Version`, with the slots
 /// of either format behind it.
 #[test]
 fn a_format_3_header_is_refused_for_its_second_half_its_length_and_an_unread_version() {
@@ -384,9 +384,11 @@ fn a_format_3_header_is_refused_for_its_second_half_its_length_and_an_unread_ver
     assert_eq!(Watermark::decode(&longer), Err(CodecError::Length));
     let odd = [V3, &[0][..]].concat();
     assert_eq!(Watermark::decode(&odd), Err(CodecError::Length));
-    for version in [0, 1, 4, 0x0300, u16::MAX] {
-        for (file, width) in [(V2, SLOT), (V3, WIDE)] {
-            let unread = [&header(version, 64)[..SLOT], &file[SLOT..]].concat();
+    // Every version but 2 and 3, over the slots of each format.
+    for (file, width) in [(V2, SLOT), (V3, WIDE)] {
+        let mut unread = file.to_vec();
+        for version in (0..=u16::MAX).filter(|version| !(2..=3).contains(version)) {
+            unread[..SLOT].copy_from_slice(&header(version, 64)[..SLOT]);
             let refused = Watermark::decode(&unread);
             assert_eq!(refused, Err(CodecError::Version), "{version} over {width}");
         }
