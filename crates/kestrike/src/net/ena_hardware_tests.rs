@@ -876,7 +876,10 @@ impl CallerStage<TestPlatform> for Probed<'_> {
 /// reads, ahead of the port's attach and in this process, the driver and
 /// the MAC of the port at the recorded function, and once the start has
 /// returned the case requires an ENA port with the saved MAC before it
-/// accepts the refusal. The changed bit is therefore what the port refused.
+/// accepts the refusal. So the case shows an ENA port with the saved MAC
+/// at the function ahead of the attach and the port's identity error
+/// behind it; it does not observe the reads the port makes behind the
+/// stage's, and so not which of them the port refused.
 /// The start gets the altered record with the lock it was read under: the
 /// case writes it into a private directory below the crate's checked
 /// scratch base, reads it back through that directory's lock, and removes
@@ -1090,9 +1093,9 @@ fn the_port_attach_case_starts_only_under_an_iommu() {
 /// at the exit: on a native install without them the process faults there,
 /// behind this case's own pass line, so the pass line alone is no verdict.
 /// The hardware lane and its judge credit the case only where its process
-/// ends with status 0, beside one passed test, no descendant left running
-/// and the witnesses that the case's entry in the hardware manifest
-/// declares.
+/// ends with status 0, beside one passed test, no other member of its
+/// process group left running and the witnesses that the case's entry in
+/// the hardware manifest declares.
 /// The case starts through [`under_an_iommu`], so it runs to that exit only
 /// on a host with an IOMMU. On a host whose kernel lists none it fails
 /// ahead of the environment's start, with nothing probed, and shows nothing
