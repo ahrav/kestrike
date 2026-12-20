@@ -701,12 +701,12 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
 /// A stored page that reads saturated and holds entries refuses as malformed at a successor's fence: nothing of it
 /// is adopted and nothing is written (row one). The same flag with no entry fences as a saturated page (row two),
 /// and the same interval with the flag clear fences as an interval (row three). Under the fence of a tenure later
-/// than the successor, the refused page answers as a newer fence, ahead of the form check (row four). Row one runs
-/// last.
+/// than the successor, the refused page answers as a newer fence, ahead of the form check (row four), and under the
+/// successor's own fence it refuses as row one does (row five). The two refused rows run last, row one first.
 #[test]
 fn fence_refusing_a_saturated_page_that_holds_entries_writes_nothing() {
     let held = entry(0, 5, 9);
-    let (lower, above) = (earlier().get(), next().get());
+    let (lower, own, above) = (earlier().get(), later().get(), next().get());
     let malformed = Err(Withdraw::Malformed { page: 0 });
     let newer = Err(Withdraw::NewerFence {
         page: 0,
@@ -720,18 +720,19 @@ fn fence_refusing_a_saturated_page_that_holds_entries_writes_nothing() {
         ("row three", lower, false, &[held][..], done, &[5, 9][..]),
         ("row four", above, true, &[held][..], newer, &[][..]),
         ("row one", lower, true, &[held][..], malformed, &[][..]),
+        ("row five", own, true, &[held][..], malformed, &[][..]),
     ] {
         let store = seeded();
         let mut client = process(&store, &MemLog::default());
         let mut writer = unfenced(&earlier());
         assert_eq!(writer.fence(&mut client, 0), Ok(Progress::Done));
-        let basis = writer.known(0).unwrap().clone();
         let planted = CoveragePage {
             fence,
             saturated,
             entries: super::encode_entries(entries),
         };
-        client.replace(&basis, planted.clone()).unwrap();
+        let basis = writer.known(0).unwrap();
+        client.replace(basis, planted.clone()).unwrap();
         let before = commits(&store, 0);
         let mut fencing = unfenced(&later());
         let mut successor = process(&store, &MemLog::default());
@@ -1130,4 +1131,44 @@ fn a_reread_below_the_tenures_fence_withdraws_as_a_regression() {
     );
     assert_eq!(fencing.known(0), known.as_ref());
     assert!(fencing.coverage().is_none(), "the regression latches");
+}
+
+/// The re-read behind a coverage write that failed its condition refuses a page that reads saturated and holds
+/// entries, as the fence of a tenure's start does: the tenure withdraws, keeps the page's known value and writes
+/// nothing.
+#[test]
+fn a_reread_of_a_saturated_page_that_holds_entries_withdraws_as_malformed() {
+    let store = seeded();
+    let mut fencing = fenced(&mut process(&store, &MemLog::default()), &earlier());
+    let known = fencing.known(0).cloned();
+    let item = store
+        .0
+        .borrow()
+        .current(&Key::Page(shard(), 0))
+        .cloned()
+        .unwrap();
+    let planted = CoveragePage {
+        fence: earlier().get(),
+        saturated: true,
+        entries: super::encode_entries(&[entry(0, 1, 2)]),
+    };
+    let write = Write::Exact {
+        expect: item.version,
+        value: planted.encode(),
+    };
+    assert!(matches!(
+        store.clone().write(&Key::Page(shard(), 0), &write),
+        Outcome::Committed(_)
+    ));
+    let before = commits(&store, 0);
+    let mut lane = process(&store, &MemLog::default());
+    assert_eq!(
+        fencing.cover_page(&mut lane, &[entry(0, 5, 9)]),
+        Err(Withdraw::Malformed { page: 0 }),
+        "the re-read of the planted page"
+    );
+    assert_eq!(fencing.known(0), known.as_ref());
+    assert!(fencing.coverage().is_none(), "the refusal latches");
+    assert_eq!(page(&store, 0), planted);
+    assert_eq!(commits(&store, 0), before);
 }

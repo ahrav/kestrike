@@ -2078,9 +2078,10 @@ impl Fencing {
     /// # Errors
     ///
     /// [`Withdraw::Unpaired`], with nothing applied, when `reply` answers no request the fencing awaits. Otherwise
-    /// the latched withdrawal; [`Fencing::checked`]'s errors on a re-read; [`Withdraw::Store`] with
-    /// [`StoreError::Regression`] for a re-read whose fence is below the tenure's session; [`Withdraw::Store`] for a
-    /// rejected saturated write and any other write error. Each error but `Unpaired` latches.
+    /// the latched withdrawal; [`Fencing::checked`]'s errors on a re-read, which answer ahead of the test that
+    /// follows; [`Withdraw::Store`] with [`StoreError::Regression`] for a re-read that `checked` accepts and whose
+    /// fence is below the tenure's session; [`Withdraw::Store`] for a rejected saturated write and any other write
+    /// error. Each error but `Unpaired` latches.
     pub fn cover_end(&mut self, reply: PageReply) -> Result<Cover, Withdraw> {
         let awaited = (self.awaiting).map(|n| Step {
             fencing: self.id,
