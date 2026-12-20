@@ -169,6 +169,11 @@ impl Rounds<'_> {
         self.net.borrow_mut().set_faults(CLIENT_END, faults);
     }
 
+    /// Replacing the faults toward the owner ends any drawn burst in that direction and keeps its resend window.
+    pub(crate) fn fault_toward_owner(&self, faults: Faults) {
+        self.net.borrow_mut().set_faults(OWNER_END, faults);
+    }
+
     /// The carried ordinal the network gives its next datagram: a datagram sent after this call carries it or a
     /// later one.
     pub(crate) fn carried(&self) -> u64 {
