@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 52 |
+| Revision | 53 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
 | Entry conditions | The host is reachable and serves. |
 | Global abort | A step would remove a host from the directory, reuse a host number or an instance, or retire the host while a shard record names it owner, or while its owner or standby processes still run. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the edits of steps 1, 3 and 4); `{state_dir}`; `{report_viewer}`; `{store_read_role}`, with the scan of `{store_table}` that steps 1 and 4 run (the shard-record reads of step 1, through [RB-handoff](RB-handoff.md) step 5, and of steps 2 and 4, and the volume, census and replacement-receipt records of the capacity proof); `{config}` (for the capacity proof, its `standbys_per_host_max`, `owner.registrant_max`, `attach_stuck_us`, `enroll_stuck_us`, `report_period_us` and `fresh_periods`); the handoff command's access for step 2, and the controller's dispatch hold, the read of each command's decision and the readback of the gate's unreleased actions for step 1 (through [RB-handoff](RB-handoff.md) step 5) and step 4's precondition, as [RB-handoff](RB-handoff.md) and [RB-wave](RB-wave.md): `TBD - BLOCKS EXECUTION`; for step 4's stop of the old host, its instance control `{instance_control}` or control of its supervisor; `{ec2_read_role}` for the readback of the stop, for the instance and attachment reads of the capacity proof (items 2, 7 and 8) and for the Verification row's instance read. The stop itself: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}` (the edits of steps 1, 3 and 4); `{state_dir}`; `{report_viewer}`; `{store_read_role}`, with the scan of `{store_table}` that steps 1 and 4 run (the shard-record reads of step 1, through [RB-handoff](RB-handoff.md) step 5, and of steps 2 and 4, the active volume records of step 4, and the volume, census and replacement-receipt records of the capacity proof); `{config}` (for the capacity proof, its `standbys_per_host_max`, `owner.registrant_max`, `attach_stuck_us`, `enroll_stuck_us`, `report_period_us` and `fresh_periods`); the handoff command's access for step 2, and the controller's dispatch hold, the read of each command's decision and the readback of the gate's unreleased actions for step 1 (through [RB-handoff](RB-handoff.md) step 5) and step 4's precondition, as [RB-handoff](RB-handoff.md) and [RB-wave](RB-wave.md): `TBD - BLOCKS EXECUTION`; for step 4's stop of the old host, its instance control `{instance_control}` or control of its supervisor; `{ec2_read_role}` for the readback of the stop, for the instance and attachment reads of the capacity proof (items 2, 7 and 8) and for the Verification row's instance read. The stop itself: `TBD - BLOCKS EXECUTION`. |
 | Decision authority | `{oncall}`; `{approver}` approves steps 3 and 4. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 3, a host number once listed stays used, and it writes keys; step 4, the host number's retirement); steps 1 and 2 REVERSIBLE |
 | Execution ownership | `{oncall}` executes; `{approver}` observes steps 3 and 4. |
@@ -179,21 +179,33 @@
   names the old host owner after this step's last read, and a `draining` host stays a transfer's target. For each
   shard whose record names the old host standby, its owner serves. The directory edit does not end that role: a
   host reads its role from the shard record (`host/recover.rs`), so while the old host's processes run it stays the
-  named standby. Its takeover commits only behind the zone loop's fence mark of the owner, and the loop fences an
-  owner only behind a nomination of a standby it reads live (`Zone::fences` in `failover/zone_loop/plan.rs`):
-  before the edit, while the loop reads the old host live, a nomination can fence the owner and the takeover can
-  commit, which makes the retired host an owner; once the host reads `retired`, the loop reads it lost
-  (`host_evidence` in `failover/zone_loop/evidence.rs`), fences no owner behind it, and its takeover refuses
-  `Unfenced` at step 1 with no write (`failover/takeover.rs`). The role ends when
+  named standby. Its takeover commits only behind the zone loop's fence mark of the owner: a detach event of the
+  owner's host with no instance, behind the owner's ended entry on the shard's active volume record. The loop starts
+  a fence, the end of the owner's live attach, only behind a nomination of a standby it reads live (`Zone::fences` in
+  `failover/zone_loop/plan.rs`): before the edit, while the loop reads the old host live, a nomination can start a
+  fence and the takeover can commit behind its mark, which makes the retired host an owner. Once the host reads
+  `retired`, the loop reads it lost (`host_evidence` in `failover/zone_loop/evidence.rs`) and starts no new fence
+  behind it. A fence whose end the loop already wrote still runs to its mark (`Zone::fences`, its `Ended` arm, reads
+  no standby's verdict), the retirement removes no mark already written, and behind that mark the old host's takeover
+  commits. So the old host's takeover refuses `Unfenced` at step 1 with no write (`Check::Unfenced` of `Takeover::run`) only for a
+  shard whose owner's latest entry on the active volume record is a live attach, with no ended entry and no mark.
+  The target proof and the read after the stop read the active volume record of each shard whose record names the
+  old host standby for that entry. Where the owner's latest entry reads ended or marked, do not retire the host: keep
+  its processes stopped until the loop has enrolled another standby for that shard or the takeover has settled, and
+  escalate to `{escalation_owner}` with the shard record and the volume record. The role ends when
   the loop reads that standby lost and enrolls another (`need_of`, `Need::Standby`; `TBD - BLOCKS EXECUTION` on this
   tree, behind `StandbyGate`). So this step stops the old host's processes before the edit, and each such shard then
   runs without a standby that can act until that enrollment; record the list and watch its rows.
 - **Target proof:** a fresh read of every shard record of the zone, their keys listed by the scan of
-  [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records), and the proof
+  [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records), a read of the
+  active volume record of each shard whose record names the old host standby
+  ([reading a store record](README.md#reading-a-store-record)), in which the owner's latest entry is a live attach
+  with no ended entry and no mark, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
 - **Action:** stop the old host's owner and standby processes and keep them stopped, by stopping its instance or
   disabling their supervisor, which otherwise reruns them. The stop closes the window before the edit in which the
-  loop still reads the host live and can fence an owner behind its nomination. Use a stop that a start undoes: do not terminate the
+  loop still reads the host live and can start a fence of an owner behind its nomination; a fence the loop started
+  before the stop runs on to its mark, which the read after the stop shows. Use a stop that a start undoes: do not terminate the
   instance before this step's read after the stop is clean and the host reads `retired`. The stop:
   `TBD - BLOCKS EXECUTION` (no owner process or supervisor ships on this tree). Confirm that they have exited:
   for a stopped instance, it reads stopped in
@@ -202,26 +214,40 @@
   `aws ec2 describe-instances --profile {ec2_read_profile} --region {region} --instance-ids <instance id> --query 'Reservations[].Instances[].HibernationOptions.Configured'`
   reads `false`, since a hibernated instance keeps its processes and resumes them at its start; for a disabled
   supervisor, its own status once one ships. Then read every shard record of the zone again,
-  strongly consistent: a takeover the old host committed between the target proof's read and its processes' stop
-  shows only there. With no record naming the old host owner, set the old host `retired` as
+  strongly consistent, and the active volume record of each shard whose record names the old host standby: a
+  takeover the old host committed between the target proof's read and its processes' stop shows only in the shard
+  records, and a fence of the owner that the loop started before the stop shows only in the volume record, as an
+  ended entry or a mark of the owner. With no record naming the old host owner, and the owner's latest entry on each
+  such volume record a live attach with no ended entry and no mark, set the old host `retired` as
   [editing the directory file](README.md#editing-the-directory-file) states.
 - **Expected invariant:** the old host reads `Lost`; no shard is left without an owner, and no later read of a shard
   record names the old host owner. Its processes stay stopped: started again while a shard record still names the
-  host standby, their takeover on a nomination refuses `Unfenced`, since the loop reads a retired host lost and
-  fences no owner behind it, and the shard keeps a standby that cannot act until the loop enrolls another. Once the production gate
+  host standby, their takeover on a nomination refuses `Unfenced` where the owner's latest entry on the active
+  volume record is a live attach with no ended entry and no mark, since the loop reads a retired host lost and starts
+  no fence behind it, and the shard keeps a standby that cannot act until the loop enrolls another. A fence whose end
+  the loop wrote before the retirement still runs to its mark, and behind that mark their takeover commits and makes
+  the retired host an owner, so this step retires no host whose volume reads show such an entry. Once the production gate
   opens, the loop ends the host's remaining live attaches outside the owner and standby roles
   (`TBD - BLOCKS EXECUTION` on this tree).
 - **Timeout:** one tick, then the reclaim times of [RB-attach-slots](RB-attach-slots.md).
 - **Deviation:** The directory edit is refused (the tick reads `Unobserved` with source `Succession` or
   `Directory`): restore the previous content as the README's rule states, then start the old host's processes again,
-  which the reversible stop allows, and enter this step again. While they stay stopped, each shard that names the
-  host standby runs without a standby that can act, and so it does once the host reads `retired`, whose takeovers
-  refuse `Unfenced` until the loop enrolls another standby. The read after the stop names the old host owner of a shard: do
+  which the reversible stop allows, and enter this step again. Started again, the host is the named standby, and
+  behind a mark of a fence the loop started before the stop, or behind its own nomination after the start, its
+  takeover commits and makes it an owner: hand each such shard off by step 2 before this step again. While they stay
+  stopped, each shard that names the host standby runs without a standby that can act, and so it does once the host
+  reads `retired`: its takeovers refuse `Unfenced` where the owner's latest entry on the active volume record is a
+  live attach with no ended entry and no mark, until the loop enrolls another standby, and behind an ended entry or a
+  mark they commit once the processes start. The read after the stop shows an ended entry or a mark of the owner on
+  the active volume record of a shard that names the old host standby: do not retire the host, keep its processes
+  stopped until the loop has enrolled another standby for that shard or the takeover has settled, and escalate to
+  `{escalation_owner}` with the shard record and the volume record. The read after the stop names the old host owner of a shard: do
   not retire it. Retired, the loop would read that owner lost: the shard's recovery is then its named standby's
   takeover or, where the record names no standby or one the loop reads lost, a fresh host the loop has to enroll
   (`need-fresh`). For a shard whose record states single reach neither comes: the loop reads no need for it and
   the flip refuses it, so that shard would have no owner that can act; do not retire the host. Undo the stop so that the host's processes start again, hand the shard off by step 2 and repeat
-  this step. A host whose instance reads terminated cannot start again: its shard has a lost owner, which its
+  this step; a shard that names the host standby over an ended entry or a mark of its owner lets the started
+  host's takeover commit there as well, so hand that shard off by step 2 too. A host whose instance reads terminated cannot start again: its shard has a lost owner, which its
   standby's takeover or a fresh host recovers; follow [RB-blocker](RB-blocker.md) for that shard and retire the
   host only once no record names it owner.
 - **Retry or reconcile:** none.
