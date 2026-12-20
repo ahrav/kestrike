@@ -85,7 +85,7 @@ use sha2::{Digest, Sha256};
 #[cfg(any(test, kestrike_lab))]
 use crate::bind::{AUTHORITY_NAME, REFUSAL_PREFIX, UNCONFIRMED_PREFIX, staged_record};
 use crate::bind::{
-    Family, KeptStaging, Mappings, NvmeBinding, OwnerLock, Place, Unconfirmed, Unsynced,
+    Family, KEPT_ACT, KeptStaging, Mappings, NvmeBinding, OwnerLock, Place, Unconfirmed, Unsynced,
     canonical_number, sweep_at,
 };
 use crate::failover::records::{Ancestry, Host, Namespace, Reach, ShardRecord, VolumeId};
@@ -213,6 +213,10 @@ impl HeldDir {
     /// while the descriptor in the path remains open on that directory.
     fn itself(&self) -> PathBuf {
         PathBuf::from(format!("/proc/thread-self/fd/{}", self.0.as_raw_fd()))
+    }
+
+    fn shown(&self) -> PathBuf {
+        std::fs::read_link(self.itself()).unwrap_or_else(|_| self.itself())
     }
 
     /// The path of the entry `name` of this directory through the calling thread's descriptor table. It names
@@ -914,7 +918,8 @@ impl HeldLog {
         let log = FileLog::new(dir.at("watermark"))?;
         let kept = log.swept(dir.0.as_fd());
         if !kept.is_empty() {
-            return Err(io::Error::other(KeptStaging::joined(&kept)));
+            let kept = KeptStaging::joined(&kept, &dir.shown(), KEPT_ACT);
+            return Err(io::Error::other(kept));
         }
         let _dir = dir.clone();
         Ok(Self { log, _dir })
@@ -1069,8 +1074,10 @@ fn opened(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, Unopened> 
 }
 
 /// `reported` writes one line to standard error for each entry that [`LocalStore::swept`] kept.
-fn reported(kept: &[KeptStaging]) {
+fn reported(kept: &[KeptStaging], dir: &HeldDir) {
+    let directory = dir.shown();
     for kept in kept {
+        let kept = kept.located(&directory, KEPT_ACT);
         super::bound::complain(format_args!("kestrike-soak: soak store: {kept}"));
     }
 }
@@ -1093,7 +1100,7 @@ fn open_typed(
 }
 
 fn seeded(store: &LocalStore) -> Result<(HeldLog, bool), Unopened> {
-    reported(&store.swept());
+    reported(&store.swept(), &store.dir);
     let mut log = HeldLog::in_dir(&store.dir)
         .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?;
     let shard = Shard::new(SHARD).expect("nonzero shard");

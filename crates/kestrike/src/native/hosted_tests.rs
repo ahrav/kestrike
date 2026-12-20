@@ -2931,8 +2931,11 @@ fn a_start_removes_a_staged_record_of_the_calling_thread_s_user_where_the_leader
     let refused = super::hosted::admitted(&other.start, Duration::ZERO).map(drop);
     crate::bind::PROCFS_USER.set(None);
     assert_eq!((admitted, removed), (Ok(()), true));
-    let kept =
-        format!("the state directory: kept the staging entry \"ready.tmp\": a file of user {user}");
+    let kept = format!(
+        "the state directory: kept the staging entry \"ready.tmp\" in {}: a file of user {user}; see \
+         RB-bind-volume step 3",
+        other.state.display()
+    );
     assert_eq!(
         refused,
         Err(kept),
@@ -2951,8 +2954,12 @@ fn a_start_refuses_a_cut_staged_record_by_name_and_leaves_the_records_as_they_st
     staged_record(&client.state.join("ready.tmp"), cut);
     let stood = files(&client.state);
     let refused = super::hosted::admitted(&client.start, Duration::ZERO).map(drop);
-    let named = "the state directory: kept the staging entry \"ready.tmp\": bytes its record's proof refuses";
-    assert_eq!(refused, Err(named.to_owned()));
+    let named = format!(
+        "the state directory: kept the staging entry \"ready.tmp\" in {}: bytes its record's proof refuses; \
+         see RB-bind-volume step 3",
+        client.state.display()
+    );
+    assert_eq!(refused, Err(named));
     let left: Vec<_> = files(&client.state)
         .into_iter()
         .filter(|(name, _)| name != "bind.lock")
@@ -2980,7 +2987,9 @@ fn a_start_refuses_a_staged_record_cut_at_a_pair_boundary_by_name() {
             let stood = files(&client.state);
             let refused = super::hosted::admitted(&client.start, Duration::ZERO).map(drop);
             let named = format!(
-                "the state directory: kept the staging entry {staging:?}: bytes its record's proof refuses"
+                "the state directory: kept the staging entry {staging:?} in {}: bytes its record's proof \
+                 refuses; see RB-bind-volume step 3",
+                client.state.display()
             );
             assert_eq!(refused, Err(named), "{name} cut at {cut}");
             let left: Vec<_> = files(&client.state)

@@ -419,7 +419,7 @@ pub(crate) use lock::LOCK_NAME;
 pub(crate) use lock::{DEVICE_LOCKS, open_directory, overflow_uid};
 pub use lock::{DeviceLock, LockOwnerRefusal, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
-pub use mappings::{EniBinding, KeptStaging, Mappings, MappingsError, NvmeBinding};
+pub use mappings::{EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, NvmeBinding};
 pub(crate) use mappings::{
     Family, MAPPINGS_NAME, STAGING_SUFFIX, canonical_number, check_record_name, staged_record,
     sweep, sweep_at,

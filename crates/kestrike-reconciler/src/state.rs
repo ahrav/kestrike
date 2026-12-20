@@ -46,8 +46,12 @@ pub enum StateError {
     /// `lost+found`, look alike, and an empty watermark could reset the one an earlier run raised.
     Used,
     /// Opening the directory fails if the staging sweep retains `watermark.tmp` or a sweep step fails.
-    Staging(Vec<kestrike::bind::KeptStaging>),
+    Staging(PathBuf, Vec<kestrike::bind::KeptStaging>),
 }
+
+const MOVE_ASIDE: &str = "with the service stopped, move each kept staging entry aside by hand, put no staging \
+                          entry in the place of `watermark`, restore a missing or damaged `watermark` as the \
+                          store-degraded runbook states, and open the directory again";
 
 impl fmt::Display for StateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -68,16 +72,15 @@ impl fmt::Display for StateError {
                  only in an empty directory; restore the watermark of a directory that has run before, and give a \
                  first initialization an empty directory",
             ),
-            Self::Staging(kept) => {
-                let step = match kept.iter().any(|kept| kept.entry().is_some()) {
-                    true => {
-                        "with the service stopped, move each kept staging entry aside by hand, put no staging entry \
-                         in the place of `watermark`, restore a missing or damaged `watermark` as the \
-                         store-degraded runbook states, and open the directory again"
-                    }
-                    false => "open the directory again once the step that failed succeeds",
-                };
-                write!(f, "{}; {step}", kestrike::bind::KeptStaging::joined(kept))
+            Self::Staging(directory, kept) => {
+                let joined = kestrike::bind::KeptStaging::joined(kept, directory, MOVE_ASIDE);
+                match kept.iter().any(|kept| kept.entry().is_some()) {
+                    true => write!(f, "{joined}"),
+                    false => write!(
+                        f,
+                        "{joined}; open the directory again once the step that failed succeeds"
+                    ),
+                }
             }
         }
     }
@@ -140,7 +143,7 @@ impl State {
             .map_err(StateError::Io)?
             .swept(handle.as_fd());
         if !kept.is_empty() {
-            return Err(StateError::Staging(kept));
+            return Err(StateError::Staging(path.to_owned(), kept));
         }
         Ok(Self {
             path: path.to_owned(),

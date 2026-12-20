@@ -413,8 +413,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kestrike::bind::{
-    BindRequest, Binder, DeviceKind, DeviceRequest, EniRequest, Host, Imds, SysfsKernel,
-    VfioPosture, WcManifest, is_cache_volume, is_eni_id, is_serial, is_volume_id,
+    BindRequest, Binder, DeviceKind, DeviceRequest, EniRequest, Host, Imds, KEPT_ACT, KeptStaging,
+    SysfsKernel, VfioPosture, WcManifest, is_cache_volume, is_eni_id, is_serial, is_volume_id,
     prepare_state_dir,
 };
 
@@ -735,7 +735,15 @@ fn main() -> ExitCode {
             (bound.map(|mappings| format!("bound {mappings:?}")), kept)
         }
     };
-    ExitCode::from(ended(result, kept))
+    ExitCode::from(ended(result, located(&kept, &arguments.state_dir)))
+}
+
+fn located<'a>(
+    kept: &'a [KeptStaging],
+    state_dir: &'a Path,
+) -> impl Iterator<Item = impl std::fmt::Display + 'a> {
+    kept.iter()
+        .map(move |kept| kept.located(state_dir, KEPT_ACT))
 }
 
 #[cfg(test)]
@@ -867,6 +875,51 @@ mod tests {
             ],
             "(the status, the verdict, standard error's lines)"
         );
+    }
+
+    #[test]
+    fn a_kept_staging_entry_s_line_names_its_directory_and_the_runbook_step() {
+        if let Some(dir) = std::env::var_os(REPORT_CHILD) {
+            let binder = Binder {
+                host: Host::system(),
+                kernel: SysfsKernel,
+                state_dir: PathBuf::from(&dir),
+            };
+            let (released, kept) = binder.release_kept(&[]);
+            let result = released.map(|()| "released".to_owned());
+            std::process::exit(i32::from(ended(result, located(&kept, Path::new(&dir)))))
+        }
+        let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = base.join(format!("kestrike-bind-kept-{}", std::process::id()));
+        let state = dir.join("state");
+        for made in [&dir, &state] {
+            std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+                .create(made)
+                .expect("premise: a fresh directory of this case");
+        }
+        std::fs::write(state.join("mappings.tmp"), b"format=4\ninstance=cut").unwrap();
+        let path = dir.join("stderr");
+        let sink = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        let id = "tests::a_kept_staging_entry_s_line_names_its_directory_and_the_runbook_step";
+        let (status, stdout) = child(id, state.to_str().unwrap(), sink);
+        let lines = std::fs::read_to_string(&path).unwrap();
+        let staged = std::fs::read(state.join("mappings.tmp"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let kept = format!(
+            "kestrike-bind: owner lock: kept the staging entry \"mappings.tmp\" in {}: bytes its record's \
+             proof refuses; see RB-bind-volume step 3\n",
+            state.display()
+        );
+        assert_eq!(status.code(), Some(1), "{status}: {stdout}{lines}");
+        assert_eq!(
+            lines.lines().next().map(|line| format!("{line}\n")),
+            Some(kept)
+        );
+        assert_eq!(staged.ok().as_deref(), Some(&b"format=4\ninstance=cut"[..]));
     }
 
     /// Writes to `/dev/full` fail with `ENOSPC`, so `ended` meets a failed standard-error write in the child.

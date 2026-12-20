@@ -365,8 +365,12 @@ mod init {
         fs::write(state.join("watermark.tmp"), b"a cut watermark").unwrap();
         let second = command("init", &config);
         assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
-        let named = "kept the staging entry \"watermark.tmp\": bytes its record's proof refuses";
-        assert!(stderr(&second).contains(named), "{}", stderr(&second));
+        let named = format!(
+            "kept the staging entry \"watermark.tmp\" in {}: bytes its record's proof refuses; with the \
+             service stopped, move each kept staging entry aside by hand",
+            state.display()
+        );
+        assert!(stderr(&second).contains(&named), "{}", stderr(&second));
         assert_eq!(fs::read(state.join("watermark")).unwrap(), recorded);
         assert_eq!(
             fs::read(state.join("watermark.tmp")).unwrap(),

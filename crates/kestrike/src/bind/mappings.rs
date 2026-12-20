@@ -35,6 +35,8 @@ use crate::net::MAX_PEERS;
 
 pub(crate) const MAPPINGS_NAME: &str = "mappings";
 
+pub const KEPT_ACT: &str = "see RB-bind-volume step 3";
+
 /// [`Mappings::write_kept`] links the synced file at the record's path plus this suffix and renames it over the
 /// record. [`check_record_name`] reserves each name that ends in the suffix, in any ASCII case, for staging, so a
 /// record's name differs from every record's staging name.
@@ -295,10 +297,20 @@ enum Failure {
 }
 
 impl KeptStaging {
-    /// `StateError::Staging` and `HeldLog::in_dir` share this report format.
-    pub fn joined(kept: &[Self]) -> String {
-        let lines: Vec<String> = kept.iter().map(ToString::to_string).collect();
+    pub fn joined(kept: &[Self], directory: &Path, act: &str) -> String {
+        let lines: Vec<String> = kept
+            .iter()
+            .map(|kept| kept.located(directory, act).to_string())
+            .collect();
         lines.join("; ")
+    }
+
+    pub fn located<'a>(&'a self, directory: &'a Path, act: &'a str) -> impl std::fmt::Display + 'a {
+        Located {
+            kept: self,
+            directory,
+            act,
+        }
     }
 
     pub fn entry(&self) -> Option<&OsStr> {
@@ -340,18 +352,44 @@ impl std::fmt::Display for KeptStaging {
                 );
             }
         };
-        write!(f, "kept the staging entry {name:?}: ")?;
-        match cause {
-            Keeping::Spelling => f.write_str("another spelling of a record's staging name"),
-            Keeping::Type(kind) => f.write_str(kind),
-            Keeping::User(user) => write!(f, "a file of user {user}"),
-            Keeping::Linked(names) => write!(f, "a file of {names} names"),
-            Keeping::Bound(bytes) => write!(f, "{bytes} bytes, past its record's bound"),
-            Keeping::Unproved => f.write_str("bytes its record's proof refuses"),
-            Keeping::Replaced => f.write_str("its name links another file than the one opened"),
-            Keeping::Unopened(error) => write!(f, "its open failed: {error}"),
-            Keeping::Unexamined(error) => write!(f, "its read failed: {error}"),
-            Keeping::Unlinked(error) => write!(f, "its unlink failed: {error}"),
+        write!(f, "kept the staging entry {name:?}: {cause}")
+    }
+}
+
+impl std::fmt::Display for Keeping {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Spelling => f.write_str("another spelling of a record's staging name"),
+            Self::Type(kind) => f.write_str(kind),
+            Self::User(user) => write!(f, "a file of user {user}"),
+            Self::Linked(names) => write!(f, "a file of {names} names"),
+            Self::Bound(bytes) => write!(f, "{bytes} bytes, past its record's bound"),
+            Self::Unproved => f.write_str("bytes its record's proof refuses"),
+            Self::Replaced => f.write_str("its name links another file than the one opened"),
+            Self::Unopened(error) => write!(f, "its open failed: {error}"),
+            Self::Unexamined(error) => write!(f, "its read failed: {error}"),
+            Self::Unlinked(error) => write!(f, "its unlink failed: {error}"),
+        }
+    }
+}
+
+struct Located<'a> {
+    kept: &'a KeptStaging,
+    directory: &'a Path,
+    act: &'a str,
+}
+
+impl std::fmt::Display for Located<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (directory, act) = (self.directory.display(), self.act);
+        match &self.kept.0 {
+            Kept::Entry(name, cause) => {
+                write!(
+                    f,
+                    "kept the staging entry {name:?} in {directory}: {cause}; {act}"
+                )
+            }
+            Kept::Sweep(_) => self.kept.fmt(f),
         }
     }
 }

@@ -30,8 +30,8 @@ kestrike-reconciler verdict --config /etc/kestrike-reconciler/config.json
   first removes a `watermark.tmp` of the service's user that holds no bytes,
   the empty watermark, or a whole watermark beside a `watermark` that loads,
   the file a crash between the record writer's link and its rename leaves,
-  and refuses with exit 4 and a line that names the entry where another
-  `watermark.tmp` stands, a whole one that holds marks beside a missing or
+  and refuses with exit 4 and a line that names the entry and its directory
+  where another `watermark.tmp` stands, a whole one that holds marks beside a missing or
   unreadable `watermark` among them. With the service stopped, the operator
   moves that entry aside by hand and puts no staging entry in the place of
   `watermark`; a missing or damaged `watermark` is restored as

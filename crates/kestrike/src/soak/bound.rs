@@ -741,6 +741,7 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
     authority_directory(&state).map_err(|error| refused(&error))?;
     let mut lock = OwnerLock::acquire(&state).map_err(|error| format!("owner lock: {error}"))?;
     for kept in lock.take_kept() {
+        let kept = kept.located(&state, crate::bind::KEPT_ACT);
         complain(format_args!("kestrike-soak: owner lock: {kept}"));
     }
     let lock = lock

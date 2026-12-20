@@ -92,7 +92,7 @@ fn init_refuses_a_used_directory_without_a_watermark() {
     drop(State::create(&path).unwrap());
     fs::write(path.join("watermark.tmp"), b"partial").unwrap();
     let refused = State::open(&path).unwrap_err();
-    assert!(matches!(refused, StateError::Staging(_)), "{refused}");
+    assert!(matches!(refused, StateError::Staging(..)), "{refused}");
     assert!(
         refused.to_string().contains("\"watermark.tmp\""),
         "{refused}"

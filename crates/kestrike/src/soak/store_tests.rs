@@ -4484,6 +4484,7 @@ fn the_watermark_s_open_refuses_a_cut_staged_watermark_by_name_and_removes_a_who
     let staging = state.join("soak-store/watermark.tmp");
     staged(&staging, b"a cut watermark");
     let refused = HeldLog::in_dir(&dir).err().map(|error| error.to_string());
+    let store = fs::canonicalize(state.join("soak-store")).unwrap();
     let kept = fs::read(&staging).unwrap();
     fs::remove_file(&staging).unwrap();
     let mut loaded = Vec::new();
@@ -4496,8 +4497,12 @@ fn the_watermark_s_open_refuses_a_cut_staged_watermark_by_name_and_removes_a_who
     }
     drop(lock);
     remove(&state);
-    let named = "kept the staging entry \"watermark.tmp\": bytes its record's proof refuses";
-    assert_eq!(refused.as_deref(), Some(named));
+    let named = format!(
+        "kept the staging entry \"watermark.tmp\" in {}: bytes its record's proof refuses; see \
+         RB-bind-volume step 3",
+        store.display()
+    );
+    assert_eq!(refused, Some(named));
     assert_eq!(kept, b"a cut watermark");
     assert_eq!(
         loaded,
