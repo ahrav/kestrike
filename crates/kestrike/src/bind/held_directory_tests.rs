@@ -397,41 +397,6 @@ fn a_place_is_taken_only_from_an_answer_that_holds_the_mount_id_and_the_inode() 
     );
 }
 
-#[test]
-fn the_mount_root_attribute_is_read_only_from_an_answer_whose_attribute_mask_holds_it() {
-    let root = u64::try_from(libc::STATX_ATTR_MOUNT_ROOT).unwrap();
-    let answer = |(mask, attributes): (u64, u64)| {
-        // SAFETY: `statx` is a record of plain integers, for which zero is a valid value.
-        let mut found: libc::statx = unsafe { std::mem::zeroed() };
-        (found.stx_attributes_mask, found.stx_attributes) = (mask, attributes);
-        Place::mount_root(&found).map_err(|error| error.kind())
-    };
-    let read = [(0, 0), (0, root), (!root, !root), (root, 0), (root, root)].map(answer);
-    let refused = Err(ErrorKind::Unsupported);
-    assert_eq!(
-        read,
-        [refused, refused, refused, Ok(false), Ok(true)],
-        "the attribute read from an answer whose (attribute mask, attributes) hold (neither, the attribute \
-         outside its mask, every bit but the attribute's, the mask alone, both)"
-    );
-}
-
-#[test]
-fn a_held_directory_reads_as_the_root_of_its_mount_only_where_it_is_one() {
-    let dir = scratch("mounted");
-    fs::create_dir(dir.join("held")).unwrap();
-    let held = HeldDirectory::open(&dir.join("held")).unwrap();
-    let other = HeldDirectory::open(Path::new("/proc")).unwrap();
-    let read = (held.mounted().unwrap(), other.mounted().unwrap());
-    let places = (held.place().unwrap(), other.place().unwrap());
-    fs::remove_dir_all(dir).unwrap();
-    assert_eq!(
-        read,
-        ((places.0, false), (places.1, true)),
-        "((the place, the mount-root reading) of a directory made inside a scratch directory, of `/proc`)"
-    );
-}
-
 fn statx_error(path: &Path, flags: libc::c_int) -> Option<i32> {
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
     let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();

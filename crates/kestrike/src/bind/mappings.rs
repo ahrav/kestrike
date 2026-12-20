@@ -24,7 +24,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use super::behind_open::Opened;
 use super::eni::{Eni, NetState, format_mac, parse_cidr, parse_mac};
 use super::held_directory::HeldDirectory;
 use super::host::serial_of;
@@ -851,8 +850,7 @@ impl Mappings {
     ///
     /// # Errors
     ///
-    /// `read_bytes` propagates open errors, including `NotFound` for an absent file.
-    /// It returns
+    /// `read_bytes` propagates open, metadata and read errors, including `NotFound` for an absent file. It returns
     /// `InvalidData` for directories, special files, metadata `accept` refuses, or files longer than `bound` bytes,
     /// checked against the opened file's length before the read and against the bytes read after it.
     pub(crate) fn read_bytes(
@@ -860,8 +858,7 @@ impl Mappings {
         bound: u64,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> io::Result<Vec<u8>> {
-        let file = HeldDirectory::regular_at(path, false)?;
-        Self::read_through(Opened::Named(path.as_os_str()), &file, bound, accept)
+        Self::read_opened(&HeldDirectory::regular_at(path, false)?, bound, accept)
     }
 
     /// Reads the opened regular `file` in full when `accept` admits its metadata.
@@ -875,23 +872,12 @@ impl Mappings {
         bound: u64,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> io::Result<Vec<u8>> {
-        Self::read_through(Opened::Descriptor(file), file, bound, accept)
-    }
-
-    fn read_through(
-        opened: Opened<'_>,
-        file: &File,
-        bound: u64,
-        accept: impl FnOnce(&fs::Metadata) -> bool,
-    ) -> io::Result<Vec<u8>> {
-        let meta = opened.read("fstat", || file.metadata())?;
+        let meta = file.metadata()?;
         if !meta.is_file() || !accept(&meta) || meta.len() > bound {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-        opened.read("read", || {
-            file.take(bound.saturating_add(1)).read_to_end(&mut bytes)
-        })?;
+        file.take(bound.saturating_add(1)).read_to_end(&mut bytes)?;
         let read = bytes.len() as u64;
         if read > bound || read < meta.len() {
             return Err(io::ErrorKind::InvalidData.into());
@@ -1176,8 +1162,7 @@ impl Mappings {
         bound: u64,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> io::Result<Vec<u8>> {
-        let file = directory.regular(name, false)?;
-        Self::read_through(Opened::Named(name), &file, bound, accept)
+        Self::read_opened(&directory.regular(name, false)?, bound, accept)
     }
 
     fn decoded(bytes: Vec<u8>) -> Result<Self, MappingsError> {
