@@ -96,7 +96,9 @@ pub enum Rerun {
     /// is lost. In builds whose panics unwind, a restart or fresh sequence that unwinds inside `recover` ends
     /// `Unwound`, and a bring-up turn that unwinds inside `bring_up` ends `Unwound`. So does a role read that
     /// unwinds, ahead of a sequence in `incarnation::begin` and in a park's or a standby's wait (`serve::wait_with`),
-    /// and the caller's clock, lookup or vetting step that unwinds in `incarnation::begin`. The incarnation's
+    /// and the caller's clock, lookup or vetting step that unwinds in `incarnation::begin` ahead of a sequence;
+    /// an unwind of the caller's code inside a standby's wait ends no incarnation and leaves through `begin`.
+    /// The incarnation's
     /// driver ends further unwinds this way, which its module lists (`incarnation`'s CAUSE-KEPT and
     /// STOP-BEFORE-WAIT).
     Unwound,

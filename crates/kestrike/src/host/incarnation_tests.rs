@@ -335,6 +335,9 @@ struct Drive<'d> {
     /// Sets the stop flag inside this call of `park`, counted from one. A call that ends a view period stores
     /// the flag again behind it, as every such call does, so a case names a call inside a period.
     stops_in_park: Option<u32>,
+    /// Makes each call of `park` store the stop flag and answer at once that its period passed, as the park of
+    /// a caller that holds no process parked does, in place of the stop at the second period.
+    halts_in_park: bool,
     /// Gives the attachment a physical clock whose one reading is untrusted, so the bring-up holds on a clock
     /// refusal.
     untrusted: bool,
@@ -360,7 +363,8 @@ struct Drive<'d> {
     /// The clock a standby role's wait reads its nominations against ([`Composition::witness_us`]).
     witness_us: Box<dyn FnMut() -> u64>,
     /// The detector window a standby role's wait is told ([`Composition::window_us`]): two status periods in a
-    /// plain drive, so the wait bounds each call of the park by one status period, as a park does.
+    /// plain drive, so the wait bounds each call of the park by one status period, as a park does. The harness
+    /// holds each call of the park to the bound this window gives, so a drive of a role that parks leaves it.
     window_us: u64,
     /// The step that persists the local record of a standby role's enrollment ([`Composition::persist`]).
     persist: Box<dyn FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>>,
@@ -423,6 +427,7 @@ impl Drive<'_> {
             lookup_unwinds: false,
             tries: 1,
             stops_in_park: None,
+            halts_in_park: false,
             untrusted: false,
             twice: false,
             opens_refuse: None,
@@ -678,6 +683,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         lookup_unwinds,
         tries,
         stops_in_park,
+        halts_in_park,
         untrusted,
         twice,
         opens_refuse,
@@ -815,15 +821,23 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     super::AT.with(|at| *at.borrow_mut() = Some(Box::new(planted)));
     super::TWICE.set(twice);
     let _planted = Planted;
-    // A park that outlasts its second period ends at the stop. The driver bounds each call by a status period.
+    // A park that outlasts its second period ends at the stop. The driver bounds each call of a park by a status
+    // period, and a standby's wait bounds each call of its view period by half the window the drive tells it,
+    // which is a status period under a plain drive's window.
+    let bound = STATUS_US.min(window_us / 2);
     let (periods, calls) = (Cell::new(0), Cell::new(0_u32));
     let parking = |bound_us: u64| {
-        assert_eq!(bound_us, STATUS_US);
+        assert_eq!(bound_us, bound);
         note("park");
         park();
         calls.set(calls.get() + 1);
+        assert!(calls.get() < 1_000, "the park or the wait never ended");
         if stops_in_park == Some(calls.get()) {
             stop.store(true, Ordering::Release);
+        }
+        if halts_in_park {
+            stop.store(true, Ordering::Release);
+            return true;
         }
         if calls.get() % park_calls != 0 {
             return false;

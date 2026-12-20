@@ -12,7 +12,9 @@
 //! - NoEpochReuse: the serving authority comes only from the sequence's own result, whose session is its own
 //!   acknowledged bump. A refusal builds no authority, and the next incarnation runs its sequence from step 1. A
 //!   [`Tenure`]'s fields are private to the host composition, so only [`recover`] and [`stand_by`] build one, and
-//!   only the crate-visible first step of [`bring_up`](super::serve::bring_up), `start_up`, takes it apart.
+//!   only the crate-visible first step of [`bring_up`](super::serve::bring_up), `start_up`, takes it apart to
+//!   serve; the incarnation's driver takes the driver alone out of a standby's tenure that it ends unwound ahead
+//!   of its bring-up, and the authority and the fencing drop there.
 //! - RecordsBeforeDevice: `recover` issues no device command of its own; the fencer connects at the sequence's first
 //!   device step.
 //! - HOST-LOSS-KEEPS-VOLUME: an exit requests a flip only where the sequence's refusal requested it.
@@ -216,7 +218,7 @@ fn classify(holder: &Holder, shard: &ShardRecord, volume: &VolumeRecord) -> Role
 /// that the owner installs, the driver the fencer released once each of its commands reached its terminal, and the
 /// fencer's arena, the one whose memory that driver registered and the volume attaches over. The fields are private
 /// to the host composition: only [`recover`] and a [`stand_by`] takeover build a tenure, and only `start_up`, the
-/// crate-visible first step of [`bring_up`](super::serve::bring_up), takes it apart. The fencing reaches the owner's `install_coverage` with no hold or cover write after the sequence
+/// crate-visible first step of [`bring_up`](super::serve::bring_up), takes it apart to serve. The fencing reaches the owner's `install_coverage` with no hold or cover write after the sequence
 /// returned, so a warm restart's load filters its restored entries against the coverage the live fencing holds.
 ///
 /// A caller outside the host composition names a tenure:
