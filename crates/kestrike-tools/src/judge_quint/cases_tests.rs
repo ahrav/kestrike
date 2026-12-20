@@ -5,7 +5,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::cases::{Outcomes, Reads, RunPaths, judge_cases, pin_of, run_checks};
+use super::cases::{Outcomes, Reads, RunPaths, judge_cases, lane_checks, pin_of};
 use super::models::with_judge;
 use super::registry::Pinned;
 use super::result::RunnerView;
@@ -106,7 +106,7 @@ fn changed(change: &str) -> &'static Object {
 }
 
 /// The first and the last line of the script's function at which a row's call can end inside the
-/// steps `run_checks` holds; a row that ends past the last line passes every step.
+/// steps the table holds; a row that ends past the last line passes every step.
 fn lines() -> (usize, usize) {
     match array(get(&DOCUMENT, "lines")) {
         [first, last] => (number(first), number(last)),
@@ -232,7 +232,7 @@ fn run_of(shard: &Object) -> Run {
     shard_run(id.as_ref(), attempt.as_ref(), host.as_ref()).expect("a recorded run")
 }
 
-/// `found` holds the `run_checks` result, `reads` holds the reads it recorded, and `written` maps
+/// `found` holds the result of [`checked`], `reads` holds the reads it recorded, and `written` maps
 /// each `"file"` entry's path relative to `root` to the bytes `made` wrote before the checks.
 struct Judged {
     found: Result<RunPaths, Error>,
@@ -250,14 +250,19 @@ fn judged(row: &Object, cases: &[&str], root: &Path) -> Judged {
     }
 }
 
-/// `checked` calls `run_checks` on the row's registry, record, `cases`, shard, listing and working
-/// directory, with the evidence directory `root/evidence`, and returns its result with the reads it
-/// recorded.
+/// `checked` judges the row's lane files and its runner's exit on the row's registry, record,
+/// `cases`, shard, listing and working directory, with the evidence directory `root/evidence`,
+/// and returns the result with the reads the judgment recorded. A run whose lane files
+/// [`lane_checks`] passes with the runner's exit 0 passes every step of the table, with the
+/// paths `lane_checks` returns. A run of another exit is judged by [`judge_cases`], the one
+/// judgment of an exit, with `cases` as type checks of the recorded runner and the revision of
+/// the recorded results as the judged one: it ends as a refusal, whose reads are that
+/// judgment's own.
 fn checked(row: &Object, cases: &[&str], root: &Path) -> (Result<RunPaths, Error>, Reads) {
     let registry = filled_value(get(row, "registry"), root);
     let record = bound_record(filled_value(get(row, "record"), root));
     let models = object(get(row, "models"));
-    let listing = match models.get("listing") {
+    let listing = || match models.get("listing") {
         Some(listing) => Ok(object(listing)),
         None => {
             assert_eq!(string(get(models, "failure")), "absent");
@@ -270,17 +275,42 @@ fn checked(row: &Object, cases: &[&str], root: &Path) -> (Result<RunPaths, Error
     };
     let shard = run.as_ref().map(|(index, run)| (*index, run));
     let directory = PathBuf::from(filled(string(get(row, "cwd")), root));
+    let registry = (object(&registry), string(get(row, "registry_digest")));
+    let evidence = root.join("evidence");
     let mut reads = Reads::new();
-    let found = run_checks(
-        (object(&registry), string(get(row, "registry_digest"))),
-        &root.join("evidence"),
+    let lane = lane_checks(
+        registry,
+        &evidence,
         object(&record),
         cases,
         shard,
-        listing,
+        listing(),
         &directory,
         &mut reads,
     );
+    let found = match lane {
+        Err(error) => Err(error),
+        Ok((paths, exit)) if exit == Integer::from(0u64) => Ok(paths),
+        Ok(_) => {
+            let set: Vec<Case> = cases.iter().map(|name| typecheck(name)).collect();
+            let set: Vec<&Case> = set.iter().collect();
+            reads = Reads::new();
+            let ended = judge_cases(
+                &Made,
+                registry,
+                &evidence,
+                object(&record),
+                Some(&Text::from(JUDGED)),
+                &set,
+                Pinned::Unchecked,
+                shard,
+                listing(),
+                &directory,
+                &mut reads,
+            );
+            Err(ended.expect_err("a run of another exit than 0 ends as a refusal"))
+        }
+    };
     (found, reads)
 }
 
@@ -371,7 +401,7 @@ fn lead(sentence: &str) -> &str {
     &sentence[..end]
 }
 
-/// `compared` holds `found`, what `run_checks` raised, to `script`, what the row records. With no
+/// `compared` holds `found`, what the judgment raised, to `script`, what the row records. With no
 /// stated difference the two are equal. Under `words` and `utf8` a refusal keeps its code,
 /// completion and lead. When the recorded suffix starts with `[Errno `, `words` requires
 /// `(os error {errno})` in the found suffix. `utf8` requires `utf-8` in the found suffix. Under
@@ -444,7 +474,13 @@ fn replay(row: &Object) {
         assert_eq!(reads, wanted, "{label}: the reads");
         return;
     }
-    let wanted = reads_of(get(row, "reads"), &written);
+    // The judgment holds an interrupted run to the judged revision by its results, so it reads
+    // them where they stand; the script's function ended such a run ahead of that read.
+    let mut read = array(get(row, "reads")).to_vec();
+    if step(row) == "7" && written.contains_key("evidence/results.json") {
+        read.push(text_value("results.json"));
+    }
+    let wanted = reads_of(&Value::Array(read), &written);
     assert_eq!(reads, wanted, "{label}: the reads");
     match (found, line > last) {
         (Ok(paths), true) => {
@@ -667,7 +703,7 @@ fn a_shards_cases_in_any_order_give_one_option_each_in_byte_order() {
 }
 
 /// `oversized` makes the row's files below a fresh scratch directory, writes 65,536 digits `1` in
-/// place of the lane file `name`, and returns what `run_checks` gives while the thread refuses each
+/// place of the lane file `name`, and returns what [`checked`] gives while the thread refuses each
 /// allocation above `limit` bytes.
 fn oversized(row: &Object, name: &str, limit: usize) -> Result<RunPaths, Error> {
     let scratch = Scratch::new("judge-quint-cases");
@@ -684,8 +720,8 @@ fn oversized(row: &Object, name: &str, limit: usize) -> Result<RunPaths, Error> 
 }
 
 /// Under a thread limit of 16,384 bytes the reservation for a lane file of 65,536 bytes fails, and
-/// `run_checks` returns that `Error::Os` of kind `OutOfMemory` with no system error code. With no
-/// limit, `run_checks` reads the same file and reports its content as a tool failure.
+/// the judgment returns that `Error::Os` of kind `OutOfMemory` with no system error code. With no
+/// limit, it reads the same file and reports its content as a tool failure.
 #[test]
 fn a_failed_reservation_for_a_lane_file_is_returned_unwrapped() {
     let passing = changed("a single run's evidence");
@@ -712,7 +748,7 @@ fn a_failed_reservation_for_a_lane_file_is_returned_unwrapped() {
 }
 
 /// A NUL in the evidence directory's path fails the read of `quint.argv` with the reader's
-/// `embedded null byte` error. `run_checks` prefixes the error with `the lane recorded no runner
+/// `embedded null byte` error. `lane_checks` prefixes the error with `the lane recorded no runner
 /// command or exit: ` and leaves `reads` empty.
 #[test]
 fn a_nul_in_the_evidence_directory_is_the_tool_failure_of_the_lane_files() {
@@ -726,7 +762,7 @@ fn a_nul_in_the_evidence_directory_is_the_tool_failure_of_the_lane_files() {
     let record = bound_record(filled_value(get(row, "record"), &scratch.0));
     let evidence = scratch.0.join("evi\0dence");
     let mut reads = Reads::new();
-    let found = run_checks(
+    let found = lane_checks(
         registry,
         &evidence,
         object(&record),
@@ -735,7 +771,8 @@ fn a_nul_in_the_evidence_directory_is_the_tool_failure_of_the_lane_files() {
         Ok(listing),
         &scratch.0,
         &mut reads,
-    );
+    )
+    .map(|(paths, _)| paths);
     assert_eq!(
         reason(&found),
         "the lane recorded no runner command or exit: embedded null byte"

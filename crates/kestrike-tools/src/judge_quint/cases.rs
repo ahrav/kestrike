@@ -1,19 +1,22 @@
-//! The Quint judge's first checks of one case set, a single run's or one shard's. [`run_checks`]
-//! checks the identity record against the registry, the lane's recorded command against the
-//! record's Quint path, the registry's workers, the output directory and, for a shard, its cases,
-//! and the lane's recorded exit for completion. It returns [`RunPaths`] for the per-case result
-//! checks that determine case credit.
+//! The Quint judge's judgment of one case set, a single run's or one shard's. [`judge_cases`]
+//! checks, in this order: the identity record against the registry, the lane's recorded command
+//! against the record's Quint path, the registry's workers, the output directory and, for a
+//! shard, its cases, by [`lane_checks`]; the run's results, wherever its runner wrote them,
+//! against the judged revision and for a shard against the join's run, by [`held`]; the lane's
+//! recorded exit, by [`ended`]; the runner's results record; and each case's result, which
+//! determines case credit.
 //!
 //! A refusal carries [`Code::ToolFailure`] (exit status 2) for the identity, the lane files, a
-//! shard's record and the command, [`Code::Incomplete`] (3) for an interrupted run and
-//! [`Code::Mismatch`] (1) for a case the runner refused. The checks run in a fixed order and end at
-//! the first refusal or error, so an interrupted run with another command is a tool failure.
+//! shard's record, the command and results of another revision or run, [`Code::Incomplete`] (3)
+//! for an interrupted run and [`Code::Mismatch`] (1) for a case the runner refused. The checks
+//! run in a fixed order and end at the first refusal or error, so an interrupted run with
+//! another command is a tool failure.
 //!
-//! `run_checks` reads each lane file it reaches once through [`read_below`] or [`read_json`], and
+//! `judge_cases` reads each lane file it reaches once through [`read_below`] or [`read_json`], and
 //! [`Reads`] holds the SHA-256 of the bytes it checked. It records the digest of `quint.argv` and of
 //! `quint.exit` once the file's bytes decode as UTF-8, and the digest of `results.json` once
 //! [`read_json`] returns its object, so a `quint.exit` whose text is no integer has an entry and a
-//! file that fails its read, UTF-8 decoding, or JSON parsing has none. `run_checks` acts with its
+//! file that fails its read, UTF-8 decoding, or JSON parsing has none. `judge_cases` acts with its
 //! caller's authority and trusts the evidence directory its caller names and each directory above
 //! it.
 
@@ -67,9 +70,9 @@ impl Reads {
     }
 }
 
-/// What [`run_checks`] returns for a case set that passes.
+/// What [`lane_checks`] returns, beside the runner's exit, for a case set whose lane files pass.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RunPaths {
+pub(super) struct RunPaths {
     directory: PathBuf,
     output: Text,
     quint: Text,
@@ -101,7 +104,7 @@ fn unrecorded(words: &dyn fmt::Display) -> Error {
 }
 
 /// `unreserved` holds for a failed reservation of a read's buffer, which carries no system error
-/// code and which [`run_checks`] returns as it stands.
+/// code and which [`lane_checks`] returns as it stands.
 fn unreserved(error: &Error) -> bool {
     matches!(error, Error::Os(error)
         if error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none())
@@ -251,6 +254,13 @@ fn interrupted(exit: &Integer) -> bool {
 /// failure of a runner that recorded none. A runner whose write of a case's progress line
 /// failed names that case as its failure and exits with [`STREAM_FAILED`]: the case was not
 /// refused by its outcome, so that exit is no mismatch whatever the results name.
+///
+/// The refusals, in order: the incomplete refusal `the run was interrupted (exit <exit>)`,
+/// with the completion `timeout`, for an exit of 124, 130 or 143; the tool failure of an exit
+/// of [`STREAM_FAILED`]; the mismatch `the runner exited <exit>: it refused <case> by its
+/// outcome: <reason>` when `failure` is an object and [`truthy`] accepts its `case` value,
+/// where [`str_of`] formats `case` and `reason` and a missing `reason` prints as `None`; and
+/// otherwise the tool failure `the runner exited <exit> before recording a case outcome`.
 fn ended(exit: &Integer, failure: Option<&Value>) -> Error {
     if interrupted(exit) {
         return Error::Refusal(Refusal::with_completion(
@@ -333,15 +343,17 @@ pub(super) fn held(
     Ok(())
 }
 
-/// `run_checks` judges the lane files of the evidence directory `evidence` for the case set
-/// `cases`, a list of case names in any order. `registry` is the registry's object with the SHA-256
+/// `lane_checks` judges the lane files of the evidence directory `evidence` for the case set
+/// `cases`, a list of case names in any order, ahead of the judgment of the runner's exit, which
+/// it returns with the run's paths: [`judge_cases`] ends a run of another exit than 0 by
+/// [`ended`]. `registry` is the registry's object with the SHA-256
 /// of the one read that gave it, `record` the identity record's object and `models` the caller's
 /// listing of the bound files, or that listing's failure. `shard` is `None` for a single run, or a
 /// shard's index with the run of the join that judges it. `directory` is the process's working
 /// directory: a relative path of the record or of the command resolves against it, while the
 /// lookups and reads below `evidence` name it as the caller gives it. `reads` gains the digest of
-/// `quint.argv` and of `quint.exit` once each decodes as UTF-8, and of `results.json` once
-/// [`read_json`] returns its object; the entries stand at every return, a refusal's included.
+/// `quint.argv` and of `quint.exit` once each decodes as UTF-8; the entries stand at every
+/// return, a refusal's included.
 ///
 /// The command is the lines of `quint.argv`, split at each line boundary [`Text::splitlines`]
 /// takes. It passes where its first line's last path component is `bash` and the rest is
@@ -354,7 +366,7 @@ pub(super) fn held(
 ///
 /// # Errors
 ///
-/// `run_checks` returns the first of these, in order:
+/// `lane_checks` returns the first of these, in order:
 ///
 /// 1. An error of [`check_identity`] for `registry`, `record` and `models`.
 /// 2. The tool failure `the lane recorded no runner command or exit: <words>` for a failed read of
@@ -381,47 +393,11 @@ pub(super) fn held(
 ///    its second parent, compared by whole components.
 /// 6. [`Error::Key`] for a registry without `workers`, then the tool failure `the lane's runner
 ///    command differs from its declared Quint argv`.
-/// 7. The incomplete refusal `the run was interrupted (exit <exit>)`, with the completion
-///    `timeout`, for an exit of 124, 130 or 143.
-/// 8. For another exit than 0: a refusal of [`read_json`] where a lookup that follows links finds
-///    a regular file at `results.json`; the mismatch `the runner exited <exit>: it refused <case>
-///    by its outcome: <reason>` when `failure` is an object and [`truthy`] accepts its `case`
-///    value. [`str_of`] formats `case` and `reason`; a missing `reason` prints as `None`.
-///    Otherwise, the tool failure is `the runner exited <exit> before recording a case outcome`.
 ///
-/// A lookup of the `quint` entry or of `results.json` that fails with another error than `ENOENT`,
-/// `ENOTDIR`, `EBADF` or `ELOOP` is [`Error::Os`].
+/// A lookup of the `quint` entry that fails with another error than `ENOENT`, `ENOTDIR`, `EBADF`
+/// or `ELOOP` is [`Error::Os`].
 #[allow(clippy::too_many_arguments)]
-pub fn run_checks(
-    registry: (&Object, &str),
-    evidence: &Path,
-    record: &Object,
-    cases: &[&str],
-    shard: Option<(usize, &Run)>,
-    models: Result<&Object, Error>,
-    directory: &Path,
-    reads: &mut Reads,
-) -> Result<RunPaths, Error> {
-    let (paths, exit) = lane_checks(
-        registry, evidence, record, cases, shard, models, directory, reads,
-    )?;
-    if interrupted(&exit) {
-        return Err(ended(&exit, None));
-    }
-    if exit != Integer::from(0u64) {
-        let results = standing(evidence, reads)?;
-        let failure = results.as_ref().and_then(|results| results.get("failure"));
-        return Err(ended(&exit, failure));
-    }
-    Ok(paths)
-}
-
-/// `lane_checks` is the part of [`run_checks`] ahead of the exit's judgment, its steps 1 to 6,
-/// with the same errors in the same order. It returns the run's paths with the runner's exit,
-/// which it does not judge: [`run_checks`] and [`judge_cases`] end a run of another exit than
-/// 0 by [`ended`].
-#[allow(clippy::too_many_arguments)]
-fn lane_checks(
+pub(super) fn lane_checks(
     registry: (&Object, &str),
     evidence: &Path,
     record: &Object,
@@ -560,7 +536,7 @@ pub(super) fn pin_of<'r>(case: &Case, pin: &'r Value) -> Result<Option<&'r Objec
     }
 }
 
-/// `judge_cases` checks, in order, the lane's files as [`run_checks`] checks them, the runner's
+/// `judge_cases` checks, in order, the lane's files by [`lane_checks`], the runner's
 /// results record and [`check_result`] for each case in name order. The results' `revision` must
 /// equal `revision`, where `None` asks for a null or an absent member, and it is compared ahead
 /// of the exit's judgment, as a shard's results are compared with the join's run and attempt
@@ -574,19 +550,19 @@ pub(super) fn pin_of<'r>(case: &Case, pin: &'r Value) -> Result<Option<&'r Objec
 ///
 /// Except for `runtime` and `results`, a member of `results.json` read by lookup counts as null
 /// where absent; a subscript of an absent member is [`Error::Key`], and a read of either kind on a
-/// value that is no object is [`Error::Type`]. `reads` holds the entries of [`run_checks`] and, once
+/// value that is no object is [`Error::Type`]. `reads` holds the entries of [`lane_checks`] and, once
 /// [`read_json`] returns its object, the digest of `results.json`, at every return.
 ///
 /// # Errors
 ///
 /// It returns the first of these, in order:
 ///
-/// 1. An error of the steps of [`run_checks`] ahead of the exit's judgment, its steps 1 to 6.
+/// 1. An error of [`lane_checks`].
 ///    For a runner that exited with another exit than 0: where a lookup that follows links finds
 ///    a regular file at `results.json`, a refusal of [`read_json`] for it and then the tool
-///    failures of steps 2 to 4; then the refusal by which [`run_checks`] ends such a run, its steps 7
-///    and 8, with the tool failure `the runner exited <exit>: a write to one of its streams
-///    failed, which is no outcome of a case` for an exit of [`STREAM_FAILED`] ahead of step 8.
+///    failures of steps 2 to 4; then the refusal of [`ended`] for the exit and the results'
+///    `failure`. A lookup of `results.json` that fails with another error than `ENOENT`,
+///    `ENOTDIR`, `EBADF` or `ELOOP` is [`Error::Os`].
 ///    For an exit of 0, a refusal of [`read_json`] for `results.json`.
 /// 2. The tool failure `runner revision <recorded> differs from receipt revision <revision>`, each
 ///    as [`repr`] writes it, unless the results' `revision` equals `revision`.
