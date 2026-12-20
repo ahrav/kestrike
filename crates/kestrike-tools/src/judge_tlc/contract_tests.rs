@@ -269,7 +269,7 @@ fn kill_names(cases: &[Case]) -> BTreeSet<String> {
 fn the_committed_tree_meets_the_contract_with_a_basis_for_every_kill_case() {
     let found = Planted::default().run().expect("the committed tree passes");
     let kills = kill_names(&tla_check::cases());
-    assert_eq!(kills.len(), 70);
+    assert_eq!(kills.len(), 71);
     assert_eq!(found.keys().cloned().collect::<BTreeSet<_>>(), kills);
     for (name, expected) in [
         ("provider-statement-false", basis("device", &["OldServe"])),
@@ -909,7 +909,7 @@ fn profile_cases_selects_the_cases_of_the_tiers_each_profile_runs() {
         });
         let (selected, basis) = found.expect("the split profiles pass");
         assert_eq!(names(&selected), expected);
-        assert_eq!(basis.len(), 70);
+        assert_eq!(basis.len(), 71);
     }
     let unsplit = Planted::cases(moved).call(|registry, cases, models, source| {
         profile_cases(registry, "pr", cases, models, source)

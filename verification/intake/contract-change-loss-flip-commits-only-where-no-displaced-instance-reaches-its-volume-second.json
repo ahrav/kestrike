@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume-second",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume states the barrier of a wait ahead of the fence over a listing of a bound instance, over the loop's fence or over a witness read for the barrier alone where the loop holds none (SIGHTED-BARRIER), beside the barriers it stated, and names a wait ahead of the fence that bars over a fence it holds alone among the rules whose removal violates the property. The model had no step for a wait ahead of the fence.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-commits-only-where-no-displaced-instance-reaches-its-volume",
+    "reason": "The invariant states the change in the clause \"the same write-back in a wait ahead of the fence over a listing of a bound instance\". loss-fence and loss-fence-turning pass with Safety, and the control ahead-bars-only-a-held-fence, the wait's barrier over a held fence alone, violates FlipUnreachable in 23 states with its last step Land: a loop that holds no fence waits ahead of it, lists the relisted owner and writes nothing, and a commit a peer parked lands."
+  }
+}

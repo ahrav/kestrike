@@ -3,20 +3,20 @@
 use super::case::{Case, Settings, mutation, owned, pairs, violation};
 
 #[rustfmt::skip]
-pub(super) const LOSS_FENCE_ACTIONS: &[&str] = &["Witness", "Bar", "Detach", "Foreign", "Keep", "Flip", "Land", "Restart",
-                      "BRead", "BWrite", "BBack", "BLand", "Hold", "Relist", "Tick", "Leave"];
+pub(super) const LOSS_FENCE_ACTIONS: &[&str] = &["Witness", "Ahead", "Bar", "Detach", "Foreign", "Keep", "Flip", "Land",
+                      "Restart", "BRead", "BWrite", "BBack", "BLand", "Hold", "Relist", "Tick", "Leave"];
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_LIVE_ACTIONS: &[&str] = &["Witness", "Wait", "Bar", "Detach", "Keep", "Flip", "Land", "Restart",
                            "Elapse", "End", "Hold", "Relist", "Evidence", "Tick", "Leave"];
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_LIVE: &[(&str, &str)] = &[("Loops", "{1}"), ("Settle", "0"), ("MaxTime", "0"), ("Binders", "0"),
-                         ("Ends", "1"), ("Turns", "1"), ("Alarms", "1"), ("Floor", "0")];
+                         ("Ends", "1"), ("Turns", "1"), ("Aheads", "0"), ("Alarms", "1"), ("Floor", "0")];
 #[rustfmt::skip]
 pub(super) const LOSS_FENCE_TURNING: &[(&str, &str)] = &[("Turns", "1")];
 #[rustfmt::skip]
-pub(super) const LOSS_FENCE_TURNING_ACTIONS: &[&str] = &["Witness", "Wait", "Bar", "Detach", "Foreign", "Keep", "Flip", "Land",
-                              "Restart", "BRead", "BWrite", "BBack", "BLand", "Hold", "Relist", "Evidence",
-                              "Tick", "Leave"];
+pub(super) const LOSS_FENCE_TURNING_ACTIONS: &[&str] = &["Witness", "Wait", "Ahead", "Bar", "Detach", "Foreign", "Keep", "Flip",
+                              "Land", "Restart", "BRead", "BWrite", "BBack", "BLand", "Hold", "Relist",
+                              "Evidence", "Tick", "Leave"];
 
 pub(super) fn loss_fence(
     name: &str,
@@ -63,7 +63,7 @@ pub(super) fn cases() -> Vec<Case> {
                     ..loss_fence("LfNoRestartedAlarm", &live, Some(&[])) });
     let write_back = ("       THEN /\\ bph' = \"sent\"\n            /\\ ShardWritten(None)\n",
                       "       THEN /\\ bph' = \"sent\"\n            /\\ UNCHANGED << cur, pkCur, bcur >>\n");
-    let mutations: [(&str, &str, &str, (&str, &str)); 6] = [
+    let mutations: [(&str, &str, &str, (&str, &str)); 7] = [
         ("binder-without-write-back", "FlipUnreachable", "BLand", write_back),
         ("binder-commits-beside-flip", "BinderOrFlip", "Land", write_back),
         ("detach-without-barrier", "FlipUnreachable", "Land",
@@ -75,6 +75,8 @@ pub(super) fn cases() -> Vec<Case> {
          ("Made(l) == IF held[l] THEN origin[l] ELSE Max(origin[l], now + Floor)", "Made(l) == origin[l]")),
         ("barrier-skips-receipt", "DetachUnheld", "Detach",
          ("BarReceipt(l) == cur[l] /\\ rcur[l] /\\ ~rheld", "BarReceipt(l) == cur[l]")),
+        ("ahead-bars-only-a-held-fence", "FlipUnreachable", "Land",
+         ("    /\\ IF went[l] \\cap att # {}\n", "    /\\ IF held[l] /\\ went[l] \\cap att # {}\n")),
     ];
     for (name, invariant, last, (old, new)) in mutations {
         all.push(Case { invariant: Some(invariant.to_owned()), mutation: mutation(old, new), expected: violation(invariant),

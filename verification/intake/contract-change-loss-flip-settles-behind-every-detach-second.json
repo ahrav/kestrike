@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loss-flip-settles-behind-every-detach-second",
+  "kind": "contract-change",
+  "changed": "The invariant of loss-flip-settles-behind-every-detach holds the property with a step able to wait ahead of the fence for the spare (Ahead, Aheads = 1) and with a loop behind its own detach reading the loss evidence that detach keeps (own) and taking no unconfirmed wait, where it had stated that a loop waits in the unconfirmed wait behind its own detach. Under the turning evidence the earlier origin still violates FlipBehindDetaches in 21 states: a loop detached the relisted owner and waited ahead of its fence behind its detach's return, which writes no barrier there, and the other loop flipped one tick short.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loss-flip-settles-behind-every-detach",
+    "reason": "The invariant states the change in the clause \"a step able to wait ahead of the fence, and a loop behind its own detach reading the loss evidence that detach keeps and taking no unconfirmed wait\". loss-fence (4254768 distinct states) and loss-fence-turning (8859252) pass with Safety at the cases' bounds, and origin-at-the-moved-survey violates FlipBehindDetaches with its last step Land."
+  }
+}
