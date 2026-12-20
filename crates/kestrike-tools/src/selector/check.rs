@@ -3883,9 +3883,13 @@ static DOC_NAME: LazyLock<Regex> = LazyLock::new(|| {
 /// script's line, names a documentation case, which rustdoc builds from the library's sources and
 /// no test executable holds. It is true at two places and at no other. One is a filter of a Cargo
 /// command that runs such cases alone: the first word of [`DOC_WORD`] ahead of the path is `--doc`
-/// outside quotes, the blank ahead of it is not escaped by a backslash, and plain words alone
-/// stand between it and the path, each character a blank,
-/// a letter, a digit or one of `_:-.=/+,@`. The other is an entry of the lane's list of such
+/// outside quotes, and plain words alone stand between it and the path, each character a blank,
+/// a letter, a digit or one of `_:-.=/+,@`. The word stands in a `test` command written plainly:
+/// ahead of it stand plain words and double-quoted expansions alone, each character plain or one
+/// of `"${}[]`, and the last run of plain characters holds the word `test`. This place holds what
+/// the line's words say and no more: it knows no option of a command that takes the next word as
+/// its value and follows no expansion, so the path of a line whose wrapper or expansion consumes
+/// the word `--doc` is not read. The other is an entry of the lane's list of such
 /// cases: inside quotes, [`DOC_NAME`] ahead of the path and a colon, a count in digits and the
 /// closing quote behind it. Both places err toward reading the path: a line that is refused
 /// wrongly is seen by its author, and one that passes wrongly by nobody. Neither place holds on a
@@ -3898,9 +3902,13 @@ fn documented(code: &str, path: &regex::Match<'_>) -> bool {
     let (ahead, behind) = (&code[..path.start()], &code[path.end()..]);
     let plain = |character: char| character.is_alphanumeric() || " \t_:-.=/+,@".contains(character);
     let filter = DOC_WORD.find(ahead).is_some_and(|word| {
+        let command = &ahead[..word.start()];
+        let plainly = |character: char| plain(character) || "\"${}[]".contains(character);
+        let run = command.rsplit(|character: char| !plain(character)).next();
         word.as_str().trim() == "--doc"
-            && !ahead[..word.start()].ends_with('\\')
-            && shell_scan(&ahead[..word.start()]).1.is_none()
+            && run.is_some_and(|run| run.split([' ', '\t']).any(|part| part == "test"))
+            && command.chars().all(plainly)
+            && shell_scan(command).1.is_none()
             && ahead[word.end()..].chars().all(plain)
     });
     let counted = |quote: char| {

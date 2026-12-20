@@ -6911,6 +6911,43 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
             format!("LABEL=tag\\ --doc cargo test -p kestrike --tests -- {HOSTED}\n"),
             true,
         ),
+        (
+            format!("TSAN_FILTERS+=($(printf '%.0s%s' --doc {HOSTED}))\n"),
+            true,
+        ),
+        (
+            format!("TSAN_FILTERS+=($(printf '%.0s%.0s%s' test --doc {HOSTED}))\n"),
+            true,
+        ),
+        (
+            format!("{step} $(printf '%.0s%.0s%s' test --doc {HOSTED})\n"),
+            true,
+        ),
+        (
+            format!("step x deadline 1m \"${{build[@]}}\" --doc {HOSTED}\n"),
+            true,
+        ),
+        (
+            format!("TSAN_FILTERS+=(step --doc cargo test -p kestrike -- {HOSTED})\n"),
+            true,
+        ),
+        (
+            format!("TSAN_FILTERS+=(cargo test -p kestrike $'--' $'--' --doc {HOSTED})\n"),
+            true,
+        ),
+        (
+            format!("TSAN_FILTERS+=(cargo test -p kestrike $(printf '%.0s%s' --doc {HOSTED}))\n"),
+            true,
+        ),
+        (
+            format!("TSAN_FILTERS+=(cargo test -p kestrike << --doc -- {HOSTED})\n"),
+            true,
+        ),
+        (
+            "step lab-doc deadline 1m \"${lab_rustdoc[@]}\" test --locked -p kestrike --doc -- host::lab lab_client LabStop\n"
+                .to_owned(),
+            false,
+        ),
     ];
     let (found, expected) = lane_lines(rows);
     assert_eq!(found, expected);
