@@ -934,7 +934,7 @@ fn assign(
 }
 
 /// A slot hash of a 32-byte key that mixes all of its bytes.
-fn key_hash(key: &[u8]) -> usize {
+pub(super) fn key_hash(key: &[u8]) -> usize {
     let word = |at: usize| {
         let mut bytes = [0; 8];
         bytes.copy_from_slice(&key[at * 8..at * 8 + 8]);

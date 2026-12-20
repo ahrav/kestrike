@@ -9,11 +9,13 @@
 //! - An ended operation keeps its engine request until the engine retires it, and its entry is released only once the terminal was taken and the request retired.
 //! - SHOWN TO THE POLICY BY THE REQUEST: what the session policy learns of a request comes from that request's own admission and ending, never from a count over the client's life or over a turn. An admission keeps the turn it happened in: its time, its session generation and the driver's count of the peer's datagrams, which are the datagrams the client's polls accepted, the poll report's `accepted`. The engine request's ending is read behind the terminal as well, which the deadline may write first, until the request retires, the turn's second read behind an unsent INVALIDATE among its reads, and counts only under the generation of its admission, never at the generation's last value, where sessions no longer differ by it. That generation is read for a get or a put alone: no invalidate's terminal reads one. A put the engine ended `Unknown` is a candidate for silence only together with no datagram accepted since its admission, so an `Unknown` that the owner's own reply brought shows none, and a datagram the client dropped since the admission, whoever sent it, changes nothing: a healthy owner all of whose datagrams since the admission the client dropped reads as silent. A terminal's absent endpoint is never read as silence: under the generation of the request's admission, the engine's outcome and decider, whether the transport took the first GET frame of a get its wait ended, and that count decide, and the terminal's endpoint never does. A session that a spent send sequence ended shows as the `NoSession` refusal of the next admission, or first as the ending of a get it held in flight. An invalidate that waits unoffered behind a sent one of its key and interval meets no engine call, so it shows no refusal until the turn that offers it.
 
+use crate::net::auth::key_hash;
 use crate::net::client::{Client, GetRefused, Invalidated, PutRefused};
 use crate::net::datagram::Datagrams;
 use crate::net::fetch::{self, Decider};
 use crate::net::frame::Status;
 use crate::net::geometry::FragmentGeometry;
+use crate::net::linear_probe::spread;
 use crate::net::requests::RequestId;
 use crate::net::serve::Manifest;
 use crate::net::upload::UploadOutcome;
@@ -409,6 +411,17 @@ impl Operation {
     /// Whether this operation is a pending sent invalidate of the key and the interval of `other`, an invalidate no engine call has sent, which then waits unoffered. The owner holds one asker for a key and an interval under a session and answers the INVALIDATE of the highest sequence alone, so of two such invalidates out at once the earlier would never be acknowledged.
     pub(super) fn defers(&self, other: &Self) -> bool {
         self.invalidation().is_some() && self.key == other.key && self.request == other.request
+    }
+
+    /// The slot hash of the operation's key and, for an invalidate, its interval: where the driver's index of sent invalidates places the entry of a sent invalidate and where the probe for a waiting one begins. Two invalidates of one key and one interval give one hash, so a probe from a waiting invalidate's hash meets the entry of each sent invalidate that [`defers`](Self::defers) it.
+    pub(super) fn pair(&self) -> usize {
+        let fold = |bound: u64| spread((bound ^ (bound >> 32)) as u32);
+        match self.request {
+            Request::Invalidate { low, high } => {
+                key_hash(&self.key) ^ fold(low).rotate_left(7) ^ fold(high)
+            }
+            Request::Get | Request::Put { .. } => key_hash(&self.key),
+        }
     }
 
     /// Marks a pending operation cancelled, for its next turn to act on, and returns whether this call did.

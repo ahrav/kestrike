@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - CALLER-DRIVEN: the driver reads no clock, starts no thread and touches no device. The caller passes the time to every call that needs one, the boot-nonce source and the key function at construction, and calls [`Driver::turn`] in its own loop.
-//! - BOUNDED: the table's entries and its waiting queue are allocated at construction and charged to the caller's budget with the client's request table and the client; a refused construction leaves the budget unchanged. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
+//! - BOUNDED: the table's entries, its waiting queue and its index of sent invalidates are allocated at construction and charged to the caller's budget with the client's request table and the client; a refused construction leaves the budget unchanged. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
 //! - EVERY OPERATION ENDS ONCE: a submitted operation gets exactly one [`Terminal`], written by the first turn at or after its deadline at the latest, and a terminal stays as written. [`Counters::late_results`] counts the results dropped behind one.
 //! - A put is begun with the engine at most once. One a send call was offered a frame of ends `Expired` or in the outcome the engine settled, `Unknown` where no reply settled it.
 //! - An invalidate ends `Acknowledged` only on the INVALIDATED that names the request field its own engine call returned with the key and the interval it sent, taken no later than the turn that takes the next session's activating READY, which under CONFIRM UNCHALLENGED, the premise below, ends every invalidate sent before it. The engine's INVALIDATED names no session, so within that one turn the tie to the session of the call rests on the owner, which seals each INVALIDATED under the session of its INVALIDATE, and on the engine's request fields, which never repeat over the client's life.
@@ -32,6 +32,7 @@ use super::auth::{EntropyError, KeyEntry};
 use super::client::{AdmissionRefusals, Client, ClientMemory, SessionState};
 use super::datagram::Datagrams;
 use super::fetch::FetchReport;
+use super::linear_probe::{find, probe, table_len};
 
 mod config;
 mod operation;
@@ -74,6 +75,15 @@ const ENDPOINT: u32 = 0;
 /// The most datagrams a client of this driver receives in one poll: the INVALIDATED frames the engine keeps until [`Client::take_invalidated`] takes them. The engine drops the INVALIDATED that arrives while it holds this many, and a turn empties them once, behind its poll, so a larger batch could bring acknowledgments the turn never reads. The number is the engine client's own bound, which its case `an_inbox_filled_to_its_bound_drops_nothing` pins at 64; the driver's case `a_batch_at_the_inbox_bound_acknowledges_every_invalidate_of_one_receive` fails where the engine keeps fewer than this. The hosted start reads the same constant, so it refuses a client's batch above it ahead of any native step and this build's refusal stays the driver's own.
 pub(crate) const INVALIDATED_INBOX: u32 = 64;
 
+/// A slot of the index of sent invalidates that holds no entry. No entry bears the number: a table holds at most `u32::MAX` entries, numbered from zero.
+const VACANT: u32 = u32::MAX;
+
+/// Puts entry `at` into `index` at the first vacant slot in probe order from `hash`. The index has at least twice as many slots as the entries its caller puts into it, each once, so a vacant slot stands.
+fn place(index: &mut [u32], hash: usize, at: u32) {
+    let (Ok(slot) | Err(slot)) = probe(index, hash, |seen| seen == VACANT, |_| false);
+    index[slot] = at;
+}
+
 /// One owned snapshot of the driver's counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Counters {
@@ -100,6 +110,8 @@ pub struct Driver<'m, D> {
     operations: Records<Operation>,
     /// The entries whose operations wait for the engine to admit them, in submit order. A turn's last pass over it keeps exactly those, so it never holds an entry twice and never grows past the table.
     waiting: VecDeque<u32>,
+    /// The index of sent invalidates: the entries whose sent invalidate is pending, each at the hash of its key and interval, in [`table_len`] slots for the table's entries. It is valid inside one turn's offer pass alone: the pass fills it at its first waiting invalidate that a sent one could defer, from every entry, and adds each invalidate it sends behind that, so a waiting invalidate finds the one that defers it by one probe from its own hash.
+    outstanding: Box<[u32]>,
     bounds: Bounds,
     /// The session policy's record of the one peer, which holds the session generation.
     record: Record,
@@ -137,9 +149,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         let bounds = Bounds::new(config.policy, &config.client)?;
         let entries = config.entries as usize;
         let mut staged = *budget;
-        // The table, and each entry's place in the waiting queue.
+        // The table, each entry's place in the waiting queue, and the slots of the index of sent invalidates.
         let table = Records::<Operation>::metadata_bytes(config.entries)
-            .saturating_add(entries.saturating_mul(size_of::<u32>()));
+            .saturating_add(entries.saturating_mul(size_of::<u32>()))
+            .saturating_add(table_len(entries).saturating_mul(size_of::<u32>()));
         staged.charge(table).map_err(DriverError::Budget)?;
         let requests = (memory.endpoint.request_table(&mut staged)).map_err(DriverError::Budget)?;
         let memory = ClientMemory {
@@ -166,6 +179,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             key_function: config.key_function,
             operations: Records::new(config.entries),
             waiting: VecDeque::with_capacity(entries),
+            outstanding: vec![VACANT; table_len(entries)].into(),
             bounds,
             record: Record::START,
             accepted: 0,
@@ -282,18 +296,40 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 }
             }
         }
-        // One the engine has no room for keeps its place; an entry whose operation no longer waits leaves the queue. An invalidate keeps its place unoffered while a sent invalidate of its key and interval is pending, one this pass sent among them, so each such invalidate leaves behind the ending of the one before it.
+        // One the engine has no room for keeps its place; an entry whose operation no longer waits leaves the queue. An invalidate keeps its place unoffered while a sent invalidate of its key and interval is pending, one this pass sent among them, so each such invalidate leaves behind the ending of the one before it. The pass finds that sent invalidate in the index, which it fills once, at the first waiting invalidate it weighs so, with every sent invalidate that is pending there.
+        let mut indexed = false;
+        // The index's slots this pass uses: the entries it holds lie below the high-water mark, so the slots for that many entries hold them with a vacant slot left.
+        let index = &mut self.outstanding[..table_len(high as usize)];
         self.waiting.retain(|&at| {
             let live = |at| self.operations.get(at, self.operations.generation_of(at)?);
             let deferred = sent
                 && live(at).is_some_and(|new| {
-                    new.unsent() && (0..high).filter_map(live).any(|out| out.defers(new))
+                    new.unsent() && {
+                        if !indexed {
+                            indexed = true;
+                            index.fill(VACANT);
+                            for out in 0..high {
+                                let pending = live(out).filter(|out| out.invalidation().is_some());
+                                if let Some(pending) = pending {
+                                    place(index, pending.pair(), out);
+                                }
+                            }
+                        }
+                        let defers = |out| live(out).is_some_and(|out| out.defers(new));
+                        find(index, new.pair(), |out| out == VACANT, defers).is_some()
+                    }
                 });
             deferred
                 || (self.operations.slot_mut(at)).is_some_and(|(_, operation)| {
+                    // An invalidate this offer sends joins a filled index. It waits unsent ahead of the offer, so the fill did not hold its entry, and the index holds an entry once.
+                    let joins = indexed && operation.unsent();
                     let (waits, shown) = operation.offer(&mut self.client, self.limits, turn);
                     unsent |= operation.unsent();
-                    sent |= operation.invalidation().is_some();
+                    let left = operation.invalidation().is_some();
+                    if joins && left {
+                        place(index, operation.pair(), at);
+                    }
+                    sent |= left;
                     if let Some(shown) = shown {
                         opened |= signal(
                             &self.bounds,

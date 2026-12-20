@@ -1580,6 +1580,45 @@ fn invalidates_of_one_key_and_interval_are_each_acknowledged_in_turn() {
     });
 }
 
+/// Thirty-two pairs of a key and an interval, each invalidated twice in a table the 64 invalidates fill: the first of every pair, then the second of every pair. The 32 firsts leave in one turn and are out together, and each second waits behind the first of its own pair among them: it leaves in the turn that ends that first, and each of the 64 is acknowledged by its own INVALIDATED. A second that left while the first of its pair was out would bear the first's turn of admission, and the owner would answer the second alone.
+#[test]
+fn the_second_invalidate_of_each_of_many_pairs_out_at_once_waits_for_the_first_of_its_own() {
+    let sizes = Sizes {
+        batch: 64,
+        entries: 64,
+        ..SIZES
+    };
+    scene_sized(0x1AC, slot_zero, &[], sizes, |mut scene| {
+        scene.open(1);
+        // Four keys, each under eight intervals.
+        let pairs: Vec<([u8; 32], u64)> = (0..32u8)
+            .map(|pair| (key(1 + pair / 8), u64::from(pair % 8)))
+            .collect();
+        let mut submit = |&(key, high): &([u8; 32], u64)| {
+            scene.submit(key, Request::Invalidate { low: 0, high }, &[], 400_000)
+        };
+        let firsts: Vec<OperationId> = pairs.iter().map(&mut submit).collect();
+        let seconds: Vec<OperationId> = pairs.iter().map(&mut submit).collect();
+        let submitted_us = scene.now();
+        for (pair, (first, second)) in firsts.into_iter().zip(seconds).enumerate() {
+            let (first, second) = (scene.end(first, 600), scene.end(second, 600));
+            assert_eq!(
+                (first.outcome, second.outcome),
+                (Outcome::Acknowledged, Outcome::Acknowledged),
+                "pair {pair}: an invalidate stayed unacknowledged"
+            );
+            assert_eq!(
+                (first.admitted_us, second.admitted_us),
+                (Some(submitted_us), Some(first.decided_us)),
+                "pair {pair}: the first leaves in the first turn, the second in the turn that ends the first"
+            );
+        }
+        let late = scene.driver.counters().late_results;
+        assert_eq!(late, 0, "each INVALIDATED named a pending invalidate");
+        scene.drain();
+    });
+}
+
 /// An invalidate that waits behind a sent one of its key and interval, in the turn whose poll takes the READY that replaces the sent one's session. The link holds every INVALIDATED back 50 turns, so the first invalidate is unacknowledged when the READY comes. That turn ends the first `Failed` and then offers the second, which leaves under the new session in that same turn and ends `Acknowledged` by its own INVALIDATED. The engine refuses the first one's INVALIDATED, of the session the READY replaced, so nothing is counted late.
 #[test]
 fn an_invalidate_that_waits_is_offered_under_the_session_whose_ready_fails_the_one_before_it() {
