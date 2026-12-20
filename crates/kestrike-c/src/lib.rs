@@ -9,14 +9,18 @@
 //! The library holds the cache crate and, through it, the native layer:
 //! every SPDK and DPDK archive the native build links whole, with the
 //! constructors that register the NVMe PCIe transport, the PCI bus, the ENA
-//! PMD and the ring mempool handlers. The crate's build script links the
-//! library with `-z nodelete`, so it stays mapped until its process exits.
+//! PMD and the ring mempool handlers. The cache crate links the native layer
+//! on 64-bit Linux alone, the target this library is built for; on another
+//! target the library holds no native layer and the crate's test targets
+//! hold no case. The crate's build script links the library with
+//! `-z nodelete`, so it stays mapped until its process exits.
 //!
 //! [`kestrike_version`] is the one exported call.
 
 // rustc links a dependency's archives into a shared library only where the
-// library's root names the dependency. This import is that name: without it
-// the library holds no native layer and still links.
+// library names the dependency. This import is that name: without it the
+// library still links and holds no native layer, and the load test's read
+// of the constructors fails.
 use kestrike as _;
 
 /// The generation of the interface's ABI that this library implements.

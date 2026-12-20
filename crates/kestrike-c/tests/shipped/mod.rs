@@ -8,6 +8,7 @@
 //! crate takes the library from [`library`], and so reads one file of one
 //! build.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -17,11 +18,15 @@ use std::sync::OnceLock;
 ///
 /// The build is a child Cargo, the one that built this test, started in the
 /// crate's directory, so the workspace's Cargo configuration applies as it
-/// does to the command typed there. Its target directory is `shipped` under
-/// the tests' temporary directory, which Cargo keeps inside the target
-/// directory of the test run: a later test process finds the build fresh
-/// there and compiles nothing. The build's output is held back from the
-/// test's own and shown only where the build fails.
+/// does to the command typed there. The child inherits this process's
+/// environment, so the library is the release command's output under the
+/// caller's variables: a caller that sets `RUSTFLAGS`, a
+/// `CARGO_PROFILE_RELEASE_*` value or another build override gets the
+/// library the command builds with it. The build's output is held back from
+/// the test's own and shown only where the build fails.
+///
+/// The build's target directory is [`target`]: a later test process of this
+/// checkout finds the build fresh there and compiles nothing.
 ///
 /// # Panics
 ///
@@ -36,8 +41,21 @@ pub fn library() -> &'static Path {
     }
 }
 
+/// The target directory of the shipped library's build, under the tests'
+/// temporary directory, which Cargo keeps inside the target directory of
+/// the test run. Its name holds a digest of this crate's path, so each
+/// checkout builds into a directory of its own where several share one
+/// target directory: a shared library's file name carries no hash, and two
+/// checkouts in one directory would each read the library the other built
+/// last.
+fn target() -> PathBuf {
+    let mut checkout = DefaultHasher::new();
+    env!("CARGO_MANIFEST_DIR").hash(&mut checkout);
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("shipped-{:016x}", checkout.finish()))
+}
+
 fn build() -> Result<PathBuf, String> {
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shipped");
+    let target = target();
     let built = Command::new(env!("CARGO"))
         .args(["build", "--locked", "--release", "-p", "kestrike-c"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))

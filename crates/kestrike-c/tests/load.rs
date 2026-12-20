@@ -6,9 +6,8 @@
 //! library's directory: once linked against the library, which the loader
 //! then maps at program start, and once with no library named, which loads
 //! it through `dlopen`. It then reads the library's dynamic section through
-//! `readelf -d` and its symbol table through `nm`. The control case takes the
-//! ENA constructor out of that symbol listing and shows that the same check
-//! then fails.
+//! `readelf -d` and its symbol table through `nm`. The control case plants a
+//! defect for each check and shows that the check then fails.
 //!
 //! The cases run where the cache crate links the native layer, on 64-bit
 //! Linux, and need the native install, `cc`, `readelf` and `nm`. They have no
@@ -19,7 +18,7 @@ mod shipped;
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{self, Command};
 
 /// What a probe prints where it loaded the library, read 1 from the version
 /// call and found no shared SPDK or DPDK library in its map.
@@ -43,8 +42,7 @@ const CONSTRUCTORS: [&str; 5] = [
     "mp_hdlr_init_ops_mp_mc",
 ];
 
-/// Runs `command` to its end in the C locale and returns its standard
-/// output.
+/// Runs `command` to its end and returns its standard output.
 ///
 /// # Panics
 ///
@@ -52,7 +50,6 @@ const CONSTRUCTORS: [&str; 5] = [
 /// with its standard error, or prints bytes that are no UTF-8.
 fn output(command: &mut Command) -> String {
     let run = command
-        .env("LC_ALL", "C")
         .output()
         .unwrap_or_else(|error| panic!("{command:?} did not start: {error}"));
     assert!(
@@ -65,19 +62,32 @@ fn output(command: &mut Command) -> String {
         .unwrap_or_else(|error| panic!("{command:?} printed no UTF-8: {error}"))
 }
 
+/// What `tool` prints for `library` under `flags`, in the C locale, whose
+/// words the checks of a listing read.
+fn listing(tool: &str, flags: &[&str], library: &Path) -> String {
+    output(
+        Command::new(tool)
+            .args(flags)
+            .arg(library)
+            .env("LC_ALL", "C"),
+    )
+}
+
 /// Compiles the probe as `name` with `mode`'s words behind the common ones
 /// and returns what its run prints.
 ///
 /// The run path names the library's directory, so the loader finds the
 /// library there for a needed entry and for a `dlopen` by file name alike.
 /// The probe runs with an empty environment: Cargo gives a test process a
-/// library search path that holds the workspace's own build of this library,
-/// which the loader would search ahead of a run path.
+/// library search path that holds the workspace's own builds, which the
+/// loader would search ahead of a run path. The binary's name ends in this
+/// process's id and the run removes it, so test processes that share a
+/// target directory neither run nor replace each other's probe.
 fn probe(library: &Path, name: &str, mode: &[&str]) -> String {
-    let shipped = library.parent().expect("the library has a directory");
+    let directory = library.parent().expect("the library has a directory");
     let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("load");
     fs::create_dir_all(&scratch).expect("the probes' directory is made");
-    let binary = scratch.join(name);
+    let binary = scratch.join(format!("{name}-{}", process::id()));
     output(
         Command::new("cc")
             .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
@@ -85,12 +95,14 @@ fn probe(library: &Path, name: &str, mode: &[&str]) -> String {
             .arg("-o")
             .arg(&binary)
             .arg("-L")
-            .arg(shipped)
+            .arg(directory)
             .args(["-Xlinker", "-rpath", "-Xlinker"])
-            .arg(shipped)
+            .arg(directory)
             .args(mode),
     );
-    output(Command::new(&binary).env_clear())
+    let printed = output(Command::new(&binary).env_clear());
+    fs::remove_file(&binary).expect("the probe is removed");
+    printed
 }
 
 /// The lines of `dynamic`, `readelf -d`'s listing of a shared object, that
@@ -105,11 +117,11 @@ fn foreign_entries(dynamic: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Checks that `listing`, `nm`'s listing of an object, defines each of
+/// Checks that `symbols`, `nm`'s listing of an object, defines each of
 /// [`CONSTRUCTORS`] in its text, and names the first it lacks otherwise.
-fn constructors(listing: &str) -> Result<(), String> {
+fn constructors(symbols: &str) -> Result<(), String> {
     let defined = |name: &str| {
-        listing.lines().any(|line| {
+        symbols.lines().any(|line| {
             let mut fields = line.split_whitespace().skip(1);
             matches!(fields.next(), Some("t" | "T")) && fields.next() == Some(name)
         })
@@ -123,9 +135,7 @@ fn constructors(listing: &str) -> Result<(), String> {
 /// The cases stand in a module of their own, so the test inventory names
 /// them as cases the target must hold.
 mod library {
-    use std::process::Command;
-
-    use super::{ENA_CONSTRUCTOR, LOADED, constructors, foreign_entries, output, probe, shipped};
+    use super::{ENA_CONSTRUCTOR, LOADED, constructors, foreign_entries, listing, probe, shipped};
 
     /// The shipped library loads at program start and through `dlopen`,
     /// answers the version call with 1 both times while the process maps no
@@ -140,26 +150,30 @@ mod library {
         assert_eq!(linked, LOADED, "the probe linked against the library");
         let opened = probe(library, "probe-dlopen", &["-DPROBE_DLOPEN", "-ldl"]);
         assert_eq!(opened, LOADED, "the probe that loads through dlopen");
-        let dynamic = output(Command::new("readelf").arg("-d").arg(library));
+        let dynamic = listing("readelf", &["-d"], library);
         assert!(
             dynamic.contains("(NEEDED)"),
             "readelf listed no needed library, so no dynamic section: {dynamic}"
         );
         assert_eq!(foreign_entries(&dynamic), Vec::<&str>::new());
-        assert_eq!(
-            constructors(&output(Command::new("nm").arg(library))),
-            Ok(())
-        );
+        assert_eq!(constructors(&listing("nm", &[], library)), Ok(()));
     }
 
-    /// The symbol listing of the shipped library with the ENA constructor's
-    /// line taken out fails the check of the constructors by that name: the
-    /// check reads each constructor, and a library whose link dropped the
-    /// ENA PMD would fail the load case.
+    /// Each check fails on its planted defect. The symbol listing of the
+    /// shipped library passes the check of the constructors, and the same
+    /// listing with the ENA constructor's line taken out fails it by that
+    /// name: a library whose link dropped the ENA PMD fails the load case.
+    /// A dynamic section with a text relocation, as an entry and as a flag,
+    /// and a needed shared DPDK library gives those three lines as foreign
+    /// and leaves out its needed C library. A probe whose own file name
+    /// opens with `librte_` finds that name in its map and prints a count
+    /// other than 0 behind the version call's answer.
     #[test]
-    fn control_a_listing_without_the_ena_constructor_fails_the_check_of_the_constructors() {
-        let listing = output(Command::new("nm").arg(shipped::library()));
-        let without: String = listing
+    fn control_each_check_fails_on_its_planted_defect() {
+        let library = shipped::library();
+        let symbols = listing("nm", &[], library);
+        assert_eq!(constructors(&symbols), Ok(()));
+        let without: String = symbols
             .lines()
             .filter(|line| line.split_whitespace().last() != Some(ENA_CONSTRUCTOR))
             .flat_map(|line| [line, "\n"])
@@ -167,6 +181,22 @@ mod library {
         assert_eq!(
             constructors(&without),
             Err("the listing holds no constructor pciinitfn_net_ena".to_owned())
+        );
+        let foreign = [
+            " 0x0000000000000016 (TEXTREL)            0x0",
+            " 0x000000000000001e (FLAGS)              TEXTREL BIND_NOW",
+            " 0x0000000000000001 (NEEDED)             Shared library: [librte_eal.so.25]",
+        ];
+        let needed = " 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]";
+        let dynamic = [&foreign[..], &[needed]].concat().join("\n");
+        assert_eq!(foreign_entries(&dynamic), foreign);
+        let named = probe(library, "librte_probe", &["-lkestrike_c"]);
+        let mapped = named
+            .strip_prefix("version 1\nmapped ")
+            .and_then(|count| count.trim_end().parse::<u32>().ok());
+        assert!(
+            mapped.is_some_and(|count| count > 0),
+            "a probe whose file name opens with `librte_` printed {named:?}"
         );
     }
 }
