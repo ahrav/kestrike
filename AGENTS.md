@@ -213,10 +213,12 @@ block device.
   that are places of a host stay
   the caller's: `SPDK_PKG_CONFIG_PATH`, `RUSTUP_HOME` and `CARGO_HOME`. It exits 0 for a credited row, 1 for a mismatch, 3 for
   an incomplete run and 2 for a tool failure. Every run records a signal
-  that reaches the command behind the admission and its reading of the
-  project file: a run that a signal interrupts there is an incomplete one,
+  that reaches the command from its first read of the checkout on, the
+  read of `HEAD`'s commit: a run that a signal interrupts there is an
+  incomplete one,
   but for a signal that
-  ends a Git child of a scratch copy, which is exit 2; where its closing
+  ends a Git child of an opening read or of a scratch copy, or that the
+  admission's census takes, which is exit 2; where its closing
   comparison of the checkout then
   fails, as under a signal that also ends that comparison's Git, it is exit
   3 still and writes no receipt. Ahead of that point a signal ends the

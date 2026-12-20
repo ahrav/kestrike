@@ -608,10 +608,15 @@ esac
 /// reached, with no entry read, and `ROW_STANDIN=fail-closing` sends none and ends at exit 1.
 /// `ROW_STANDIN=cut-listing` does what `cut-closing` does at the second listing of the
 /// entries that Git does not track, which is the closing one.
+/// With `ROW_STANDIN=interrupt-opening` it sends the SIGTERM where the command reads the commit
+/// that `HEAD` names, which is the first read of the checkout in a run, and
+/// `ROW_STANDIN=cut-opening` sends it there to the command and then to the stand-in itself.
 const GIT: &str = r#"#!/bin/sh
 git=$(PATH=/usr/bin:/bin command -v git)
 [ -z "${BASH_ENV-}${ENV-}" ] || : > "${0%/work/bin/git}/out/git-held-a-start-up-file"
 case "${ROW_STANDIN-}: $* " in
+  interrupt-opening:*" rev-parse --verify HEAD^{commit} "*) kill -TERM "$PPID" ;;
+  cut-opening:*" rev-parse --verify HEAD^{commit} "*) kill -TERM "$PPID"; kill -TERM "$$" ;;
   interrupt-copy:*" worktree add "*) kill -TERM "$PPID" ;;
   interrupt-removal:*" worktree remove "*) kill -TERM "$PPID" ;;
   interrupt-second-copy:*" worktree add "* | interrupt-second-removal:*" worktree remove "*)
@@ -2191,6 +2196,13 @@ const CASES: &[Case] = &[
     Case { name: "a replaced object of the judged commit",
         shows: "one full commit: a replace ref of the repository gives the judgment no byte, so the receipt's digests are the commit's own",
         standin: "replace", said: CREDITED, ..GOOD },
+    Case { name: "a signal at the run's first read of the checkout",
+        shows: "an interrupted run: a signal that reaches the command while its first Git child reads the commit that HEAD names is recorded, where a command with no handler yet ends by the signal with no report; the run goes on to its end and ends as incomplete and not as the verdict it would give; exit 3 with an incomplete report and receipt",
+        standin: "interrupt-opening", exit: 3,
+        said: "unit-one: workspace interrupted: signal 15 ahead of the verdict", leaves: "incomplete", ..GOOD },
+    Case { name: "a signal that also ends the Git child of the run's first read of the checkout",
+        shows: "a step's failure under a signal: the signal reaches the command and the Git child that reads the commit that HEAD names, as a terminal's interrupt reaches both, so the command reads no commit and ends by that step's failure with its report, where a command with no handler yet ends by the signal with none; exit 2 and no receipt",
+        standin: "cut-opening", said: "git rev-parse --verify HEAD^{commit} failed", ..REFUSED },
     Case { name: "a signal inside the closing comparison of the checkout",
         shows: "an interrupted run: the closing comparison reads the checkout's every entry, and a signal recorded during it is read behind it, ahead of the detail and the receipt: the run ends as incomplete and not as the verdict it interrupted; exit 3",
         row: UNITS, standin: "interrupt-closing", exit: 3,

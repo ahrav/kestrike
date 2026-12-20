@@ -954,10 +954,14 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// stands ahead of this function: words that it refuses, an option of another command, an
 /// unknown option and an ambiguous prefix among them, reach no step here, so no place is
 /// known and no file is touched, and a receipt of an earlier run stays where it stood. Every
-/// run installs the signal handlers behind its reading of the project file and ahead of the
-/// arm's plan, which may read the commit in a copy: so ahead of each scratch copy, and ahead
-/// of the closing comparison of a run that makes none. Ahead of the handlers a signal ends
-/// the command as it ends any process. Under `--mutant` a live
+/// run installs the signal handlers behind its reading of the receipt's place and of its
+/// words and ahead of its first reading of the checkout: so ahead of the opening comparison,
+/// of the admission's census, of each scratch copy and of the closing comparison. Ahead of
+/// the handlers a signal ends the command as it ends any process. A signal that the command
+/// records and that ends none of its children leaves the run to its end, where it ends as
+/// incomplete; one that also ends a Git child of an opening read, or that reaches the
+/// census, whose own guard stops its child, ends the run by that step's failure, at exit 2
+/// with no receipt. Under `--mutant` a live
 /// mismatch is a tool failure, and a live tool failure or incomplete run stands as it is; the
 /// credited live verdict's detail is held to [`keyed`] ahead of the mutant's run, whose own
 /// detail takes its place. A
@@ -1076,6 +1080,13 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
         let unset = "EVIDENCE is set and names no directory; unset it to run the lane's recipe";
         return Err(refusal(unset));
     }
+    // Every run holds the handlers from here, ahead of its first reading of the checkout: the
+    // opening comparison of the checkout with its commit, the listing of the sources that Git
+    // does not track and the admission's census each take the time in which a signal can
+    // arrive, as the closing comparison does. The census holds a guard of its own over its
+    // child and hands a signal that it recorded on to these handlers at its end.
+    let unheld = |error| refusal(format!("no signal handler stands: {error}"));
+    process::install_handlers().map_err(unheld)?;
     let commit = commit(top, environ)?;
     let side = Tree::new(top, environ).at(&commit);
     let Some((Kind::Verification, doc)) = held(&side, ledger)? else {
@@ -1192,11 +1203,6 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     };
     let (project, covered) = frozen(&run)?;
     let mutated = values.flag("--mutant");
-    // Every run holds the handlers from here. A run on a stored lane run that judges a record
-    // makes no scratch copy, and its closing comparison still takes the time in which a signal
-    // can arrive.
-    let unheld = |error| refusal(format!("no signal handler stands: {error}"));
-    process::install_handlers().map_err(unheld)?;
     let mut stopped = None;
     if mutated {
         let path = run.mutant.path;

@@ -88,9 +88,10 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     Words that the tool's reader refuses ahead of row (an option of another command, an unknown\n\
     option, an ambiguous prefix) touch no file, so a receipt of an earlier run stays. A run\n\
     removes its scratch copies; one that the system kills leaves verify-receipts-row-* under\n\
-    TMPDIR. Every run records a signal that reaches the command behind the admission and its\n\
-    reading of the project file: a run that a signal interrupts there is exit 3, but for a signal\n\
-    that ends a Git child of a scratch copy, which is exit 2; where its closing comparison of the\n\
+    TMPDIR. Every run records a signal that reaches the command from its first read of the\n\
+    checkout on, the read of HEAD's commit: a run that a signal interrupts there is exit 3, but\n\
+    for a signal that ends a Git child of an opening read or of a scratch copy, or that the\n\
+    admission's census takes, which is exit 2; where its closing comparison of the\n\
     checkout then fails, as under a signal that also ends that comparison's Git, it is exit 3\n\
     still and leaves no receipt. Ahead of that point a signal ends the command as it ends any\n\
     process. Every run stages files of its own under TMPDIR,\n\
