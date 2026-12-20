@@ -397,6 +397,41 @@ fn a_deposition_refuses_a_retired_volume() {
     assert_eq!(refused, Some(ReconcileError::Conflict));
 }
 
+/// `witness` returns `ReconcileError::Conflict` when the owner's entry binds the standby's instance, before and
+/// after the owner's entry becomes `EventKind::Ended`, and a witness when it binds the owner's own instance.
+#[test]
+fn a_deposition_refuses_an_owner_entry_whose_instance_the_standby_s_entry_binds() {
+    for (shares, refused) in [(true, Some(ReconcileError::Conflict)), (false, None)] {
+        let store = world();
+        let owner = shard_now(&store).owner;
+        let bound = match shares {
+            true => instance_of(c_host()),
+            false => instance_of(owner),
+        };
+        rewrite_volume(&store, |volume| {
+            let own = volume.events.iter_mut().rfind(|event| event.host == owner);
+            own.unwrap().instance = Some(bound);
+        });
+        let mut steps = steps(&store);
+        let read = witness(&mut steps, &store);
+        assert_eq!(
+            read.as_ref().err().copied(),
+            refused,
+            "live, shares {shares}"
+        );
+        rewrite_volume(&store, |volume| {
+            let own = volume.events.iter_mut().rfind(|event| event.host == owner);
+            own.unwrap().kind = EventKind::Ended;
+        });
+        let read = witness(&mut steps, &store);
+        assert_eq!(
+            read.as_ref().err().copied(),
+            refused,
+            "ended, shares {shares}"
+        );
+    }
+}
+
 #[test]
 fn a_deposition_refuses_another_target_as_stale() {
     let later = |target: Target| {

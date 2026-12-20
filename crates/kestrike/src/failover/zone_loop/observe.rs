@@ -119,6 +119,7 @@ pub struct HostView {
     /// report silent past the silence window with no unanswered report read inside that window. QUORUM-PREMISE in
     /// `plan` reads it for a retired host.
     pub down: bool,
+    pub held_us: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -660,6 +661,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 answered: !unanswered.contains(&host),
                 report: self.reports.latest(host).cloned(),
                 down: answers_no_probe(&rule, silence, answered_us, instance),
+                held_us: silence.silent_us,
             }
         };
         directory.zone_hosts().map(view).collect()
