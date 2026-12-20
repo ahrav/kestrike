@@ -1039,3 +1039,146 @@ fn fenced_takeover_cycles_on_one_volume_end_at_a_named_refusal_and_no_silent_blo
     assert!(cycles > 1, "{cycles}");
     cell.clean();
 }
+
+fn fence_steps(survey: &Survey, owner: Host) -> (bool, bool) {
+    let of = |step: &&Step| step.shard().get() == 1;
+    let mut steps = survey.plan().steps.iter().filter(of);
+    let end = steps
+        .clone()
+        .any(|step| matches!(*step, Step::End { host, .. } if host == owner));
+    let release =
+        steps.any(|step| matches!(*step, Step::ReleaseAttach { host, .. } if host == owner));
+    (end, release)
+}
+
+/// `awaits_flip` samples shard 1 before the tick so the test can pair the next survey's plan with the records it
+/// read.
+fn awaits_flip(cell: &Cell) -> bool {
+    use super::replace::receipt;
+    use crate::failover::loss::Phase;
+    let record = cell.shard(1);
+    let Some(held) = receipt(cell, 1).filter(|held| held.request.generation > record.generation)
+    else {
+        return false;
+    };
+    let named = (record.spare).is_some_and(|(spare, _)| held.phase == Phase::Created(spare));
+    named && (!held.held || held.fence.is_some())
+}
+
+fn nominated_step(cell: &mut Cell, owner: Host) -> ((bool, bool), bool, Vec<Outcome>) {
+    let awaits = awaits_flip(cell);
+    let (survey, outcomes) = match cell.shard(1).standby {
+        Some(standby) => nominated_tick(cell, standby, FRESH_US),
+        None => cell.tick(),
+    };
+    (fence_steps(&survey, owner), awaits, outcomes)
+}
+
+/// ONE-FENCE (`flip_awaits` in `zone_loop::plan`): abandoning shard 1's spare reopens the takeover fence for the
+/// owner's `End` on the next survey.
+#[test]
+fn an_abandoned_spare_gives_the_owner_s_end_back_to_the_takeover_fence() {
+    use super::replace::{flipped, lost_zone, named};
+    use super::turns::replace_of;
+    use crate::failover::zone_loop::replace::Replaced;
+    let (mut cell, lost) = lost_zone();
+    let owner = cell.shard(1).owner;
+    named(&mut cell);
+    let host = cell.shard(1).spare.map(|(_, host)| host).unwrap();
+    let mut rows = Vec::new();
+    while !flipped(&cell, &lost) && rows.len() < TICKS {
+        let (steps, awaits, outcomes) = nominated_step(&mut cell, owner);
+        let replaced = replace_of(&outcomes, 1).and_then(|outcome| outcome.replaced);
+        let ended = outcomes.iter().any(advanced_end(owner));
+        rows.push((steps, awaits, replaced, ended));
+        if matches!(replaced, Some(Replaced::Fenced(_))) && !cell.silent.contains(&host.get()) {
+            cell.lose(host.get());
+        }
+    }
+    assert!(flipped(&cell, &lost), "no flip within {TICKS} ticks");
+    let abandon = (rows.iter())
+        .position(|row| row.2 == Some(Replaced::Abandoned))
+        .expect("the abandon");
+    let awaited: Vec<bool> = rows.iter().map(|row| row.1).collect();
+    assert!(
+        awaited[..=abandon].iter().all(|&awaits| awaits),
+        "{awaited:?}"
+    );
+    assert!(
+        !awaited[abandon + 1],
+        "the next attempt names no spare at once"
+    );
+    for (at, row) in rows.iter().enumerate() {
+        if row.1 {
+            assert_eq!(row.0, (false, false), "survey {at}: {rows:?}");
+        }
+    }
+    assert_eq!(
+        (rows[abandon + 1].0, rows[abandon + 1].3),
+        ((true, false), true),
+        "the survey behind the abandon ends the owner's attach: {rows:?}"
+    );
+    let renamed = (rows.iter().skip(abandon + 1)).position(|row| row.1);
+    assert!(renamed.is_some(), "the next attempt's spare is named");
+    cell.clean();
+}
+
+/// The helper writes the modified shard 1 record directly to the store.
+fn plant_shard(cell: &Cell, change: impl FnOnce(&mut ShardRecord)) {
+    use crate::storage::store::{Outcome as Written, Store, Tracked, Write};
+    let key = Key::Shard(super::actuate::shard(1));
+    let mut store = cell.store().clone();
+    let item = store.0.borrow().current(&key).cloned().unwrap();
+    let mut planted = cell.shard(1);
+    change(&mut planted);
+    let write = Write::Exact {
+        expect: item.version,
+        value: planted.encoded(&key).unwrap(),
+    };
+    let written = store.write(&key, &write);
+    assert!(matches!(written, Written::Committed(_)), "{written:?}");
+}
+
+#[test]
+fn a_landed_flip_gives_the_owner_s_end_back_to_the_takeover_fence() {
+    use super::actuate::plant_record;
+    use super::replace::{flipped, lost_zone, named};
+    use crate::failover::records::RecordedPair;
+    let (mut cell, lost) = lost_zone();
+    let (owner, standby) = (lost.owner, lost.standby.unwrap());
+    let displaced = cell.volume(1);
+    let seq = displaced.live(standby).unwrap();
+    let era = displaced.event(seq).unwrap().era;
+    let pair = displaced.enrolled(standby).unwrap();
+    named(&mut cell);
+    let mut rows = Vec::new();
+    while !flipped(&cell, &lost) && rows.len() < TICKS {
+        let (steps, awaits, _) = nominated_step(&mut cell, owner);
+        rows.push((steps, awaits));
+    }
+    assert!(flipped(&cell, &lost), "no flip within {TICKS} ticks");
+    assert!(
+        rows.iter().all(|row| row == &((false, false), true)),
+        "{rows:?}"
+    );
+    let flipped = cell.shard(1);
+    plant_record(&cell, flipped.active, |held| {
+        let attach = held.next;
+        held.push(EventKind::Attach, standby, era).unwrap();
+        let entry = held
+            .events
+            .iter_mut()
+            .find(|event| event.seq == attach)
+            .unwrap();
+        entry.instance = Some(instance(standby.get()));
+        let host = standby;
+        held.pairs.push(RecordedPair { host, pair, attach });
+    });
+    plant_shard(&cell, |record| {
+        record.attempts = 1;
+        record.standby = Some(standby);
+    });
+    assert!(!awaits_flip(&cell));
+    let (survey, _) = nominated_tick(&mut cell, standby, FRESH_US);
+    assert_eq!(fence_steps(&survey, flipped.owner), (true, false));
+}

@@ -6305,29 +6305,26 @@ fn a_restart_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earns
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
-/// A takeover over a replacement whose record names no checkpoint attaches cold. s3's owners hold no capture
-/// policy ([`scripted_plain`]). s3's volume is lost alone, H0's
-/// fresh activation serves the replacement cold and the reconciler names H2 standby on it. H0 is then lost for good:
-/// H2 takes s3 over at `E = 2` with no warm source, rewrites the roots and serves an empty index. The cold start is
-/// counted once, the zone log holds no restart of s3, and the lone loss earns its credit.
+/// With [`scripted_plain`], the replacement record's `checkpoint` remains `None`, so the takeover attaches cold.
+/// Only s3 loses its volume. H1 serves the replacement cold, and the reconciler names H0 the replacement's standby.
+/// When H1 fails permanently, H0 takes over s3 at `E = 2` cold.
 #[test]
 fn a_takeover_over_a_replacement_with_no_named_checkpoint_attaches_cold_and_earns_credit() {
     let script = lost_alone_then_h1_crashes(a_cold_start_served_under_a_standby, None);
     let report = scripted_plain(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.volumes.cold, [shard]);
-    const H2: u64 = 1003;
-    let retry = "H2, the replacement's named standby, retries its takeover refused Unfenced at the role read that finds the fence's mark of H1, and takes s3 at E = 2";
+    let retry = "H0, the replacement's named standby, retries its takeover refused Unfenced at the role read that finds the fence's mark of H1, and takes s3 at E = 2";
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
     assert_eq!(
         (last.owner.get(), last.attempts, last.checkpoint),
-        (H2, 2, None),
+        (H0, 2, None),
         "{retry}"
     );
     let (fresh, taken) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
     assert_eq!(
         recoveries_on_the_replacement(&report),
-        [(fresh, H1, Some((0, 0))), (taken, H2, Some((0, 0)))],
+        [(fresh, H1, Some((0, 0))), (taken, H0, Some((0, 0)))],
         "{retry}"
     );
     assert_eq!(returning_restarts_of_s3(&report), []);
@@ -6836,11 +6833,9 @@ fn a_returning_restart_whose_bump_or_recovery_names_another_host_fails_the_zone_
     assert_eq!(hosts::zone_outcome(&rehosted), Some(unbumped));
 }
 
-/// A takeover over a replacement whose first tenure published loads that checkpoint warm. s3's volume is lost
-/// alone, H0's fresh activation serves the replacement cold, its duties publish capture 1 of that tenure and the
-/// reconciler names H2 standby on the replacement. H0 is then lost for good: H2 takes s3 over at `E = 2` with a
-/// warm source of that checkpoint, which holds no entry, so its sweep counts no retained object. The cold start is
-/// counted once, the zone log holds no restart of s3, and every named verdict passes.
+/// The standby attaches warm using the checkpoint published during the replacement's first tenure. Only s3 loses
+/// its volume. H1 serves the replacement cold and publishes capture 1, and the reconciler names H0 the
+/// replacement's standby. When H1 fails permanently, H0 takes over s3 at `E = 2` and loads capture 1.
 ///
 /// Every shard of this run serves with a standby one round before the tick on which the zone loop reads H0 lost
 /// and ends its four leftover attaches, on a sample that finds every plan empty and no entry ended. The end of
@@ -6855,10 +6850,9 @@ fn a_takeover_over_a_replacement_whose_tenure_published_loads_that_checkpoint_wa
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.volumes.cold, [shard]);
     let (fresh, taken) = (Tenure { g: 4, a: 2 }, Tenure { g: 4, a: 4 });
-    const H2: u64 = 1003;
-    let retry = "H2, the replacement's named standby, retries its takeover refused Unfenced at the role read that finds the fence's mark of H1, and takes s3 at E = 2";
+    let retry = "H0, the replacement's named standby, retries its takeover refused Unfenced at the role read that finds the fence's mark of H1, and takes s3 at E = 2";
     let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
-    assert_eq!((last.owner.get(), last.attempts), (H2, 2), "{retry}");
+    assert_eq!((last.owner.get(), last.attempts), (H0, 2), "{retry}");
     assert_eq!(
         last.checkpoint
             .map(|named| (tenure_of(named.session), named.capture)),
@@ -6867,7 +6861,7 @@ fn a_takeover_over_a_replacement_whose_tenure_published_loads_that_checkpoint_wa
     assert_eq!(restored, last.checkpoint, "the takeover's warm source");
     assert_eq!(
         recoveries_on_the_replacement(&report),
-        [(fresh, H1, Some((0, 0))), (taken, H2, Some((0, 0)))],
+        [(fresh, H1, Some((0, 0))), (taken, H0, Some((0, 0)))],
         "{retry}"
     );
     assert_eq!(returning_restarts_of_s3(&report), []);
@@ -6930,8 +6924,8 @@ fn control_a_store_write_behind_the_reclaim_of_the_lost_host_s_attaches_fails_th
     assert!(report.planted, "the plant's write committed");
     assert_eq!(
         reclaims_of_h0(&report),
-        [3, 3, 3],
-        "the fence's End, Detach and mark of H0's attaches on its three owned shards; H0 holds no attach on s3's replacement"
+        [4, 4, 4],
+        "the fence's End, Detach and mark of H0's attaches on its three owned shards, and the End, Detach and release of its standby attach on s3's replacement"
     );
     let (settled, ended) = settled_and_first_end_of_h0(&report);
     assert!(
@@ -9209,6 +9203,111 @@ fn a_health_rule_that_reads_any_hold_unhealthy_moves_shards_whose_volumes_are_he
     let mut quorumless = mutant.clone();
     quorumless.recon.premise_failed = true;
     assert_eq!(hosts::expected(&quorumless).rule(), Some(rule));
+}
+
+/// `FenceRows` summarizes the ONE-FENCE observations of s3's lone volume loss: the rounds of H3's `End` and
+/// `ReleaseAttach` steps, the rounds of H0's attempts that acquired a tenure or held at their first Report, the
+/// count of the `Replace` step's `Alarm(Fence)` rows, the record's owners in order, and the flip's rounds behind the
+/// `Replace` step's first settling wait.
+type FenceRows = (Vec<u64>, Vec<u64>, Vec<u64>, usize, Vec<u64>, u64);
+
+fn lone_loss_fence_rows(report: &Report) -> FenceRows {
+    use crate::failover::zone_loop::actuate::{Reason, Verdict as StepVerdict};
+    use crate::failover::zone_loop::plan::Step;
+    const S3: u32 = hosts::FAULTED as u32 + 1;
+    assert_eq!(report.volumes.lost, [S3]);
+    assert_eq!(report.volumes.flipped, 1);
+    let rows = |of: &dyn Fn(&Step) -> bool| -> Vec<(u64, StepVerdict)> {
+        let stepped = (report.recon.outcomes.iter()).filter(|row| row.step.shard().get() == S3);
+        (stepped.filter(|row| of(&row.step)))
+            .map(|row| (row.round, row.verdict))
+            .collect()
+    };
+    let owned = |host: Host| host.get() == H3;
+    let ends = rows(&|step| matches!(step, Step::End { host, .. } if owned(*host)));
+    let releases = rows(&|step| matches!(step, Step::ReleaseAttach { host, .. } if owned(*host)));
+    let replace = rows(&|step| matches!(step, Step::Replace { .. }));
+    let settling = StepVerdict::Wait(Reason::Settling);
+    let detached = (replace.iter()).find(|row| row.1 == settling);
+    let detached = detached.expect("the tick of the fence's detaches").0;
+    let flipped = replace.last().expect("the flip's tick");
+    assert_eq!(flipped.1, StepVerdict::Advance, "{replace:?}");
+    let alarmed = replace
+        .iter()
+        .filter(|row| row.1 == StepVerdict::Alarm(Reason::Fence));
+    let tenured = |attempt: &&hosts::Attempt| {
+        let refused = attempt.refused.as_deref();
+        attempt.shard == S3 && attempt.host == H0 && matches!(refused, None | Some("FirstReport"))
+    };
+    let tenures = (report.hosts.takeovers.iter()).filter(tenured);
+    let mut owners: Vec<u64> = (report.evidence.histories[hosts::FAULTED].1.iter())
+        .map(|record| record.owner.get())
+        .collect();
+    owners.dedup();
+    (
+        ends.iter().map(|row| row.0).collect(),
+        releases.iter().map(|row| row.0).collect(),
+        tenures.map(|attempt| attempt.round).collect(),
+        alarmed.count(),
+        owners,
+        flipped.0 - detached,
+    )
+}
+
+/// Under ONE-FENCE, s3 flips two settle times and two ticks after the first `Replace` settling wait. The report
+/// counts zero H3 `End` steps, H3 `ReleaseAttach` steps, H0 tenures, and `Replace` rows with `Alarm(Fence)`. The
+/// recorded owner changes once, from H3 to H1.
+fn flipped_under_the_loss_fence_alone(report: &Report) {
+    let settle = super::reconcile::SETTLE_FLOOR_US / ROUND_US + 1;
+    let tick = super::reconcile::TICK_ROUNDS;
+    let none = Vec::new();
+    let alone = (
+        none.clone(),
+        none.clone(),
+        none,
+        0,
+        vec![H3, H1],
+        2 * settle + 2 * tick,
+    );
+    assert_eq!(lone_loss_fence_rows(report), alone, "{}", report.summary());
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+}
+
+/// ONE-FENCE in `failover::zone_loop::plan`: s3's volume is lost alone while H0, its named standby, runs and waits
+/// on s3. H0's takeover attempts remain waits, and `Replace` flips two settle times and two ticks after its first
+/// settling wait.
+#[test]
+fn a_lone_loss_with_its_standby_s_host_up_flips_two_settle_times_behind_the_loss_fence_s_detaches()
+{
+    let report = scripted(&Config::lost_alone(1), Scenario::LostAlone.episodes(false));
+    const S3: u32 = hosts::FAULTED as u32 + 1;
+    let waits = (report.hosts.takeovers.iter()).filter(|attempt| attempt.shard == S3);
+    assert!(
+        waits.clone().any(|attempt| attempt.host == H0),
+        "H0 waits on s3 behind the loss: {:?}",
+        report.hosts.takeovers
+    );
+    flipped_under_the_loss_fence_alone(&report);
+}
+
+/// In the control, H0 crashes when s3 loses its volume and stays down through the flip. The `Replace` step flips two
+/// settle times and two ticks behind its first settling wait, and the record's owner moves from H3 to H1.
+#[test]
+fn a_lone_loss_with_its_standby_s_host_down_flips_two_settle_times_behind_the_loss_fence_s_detaches()
+ {
+    let mut script = Scenario::LostAlone.episodes(false);
+    let loss = script[0].clone();
+    script.push(Episode {
+        scope: vec![0],
+        action: Action::Crash,
+        heal: None,
+        ..loss
+    });
+    let report = scripted(&Config::lost_alone(1), script);
+    const S3: u32 = hosts::FAULTED as u32 + 1;
+    let on_h0 = |attempt: &&hosts::Attempt| attempt.shard == S3 && attempt.host == H0;
+    assert_eq!(report.hosts.takeovers.iter().filter(on_h0).count(), 0);
+    flipped_under_the_loss_fence_alone(&report);
 }
 
 /// NoEpochReuse at the driver: a restart activates its session only from its own acknowledged bump.

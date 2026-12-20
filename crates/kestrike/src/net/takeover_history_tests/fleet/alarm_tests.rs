@@ -802,12 +802,8 @@ fn the_unknown_bump_scenario_fires_unknown_recovery_write_and_its_control_fails_
 /// In the lone volume loss, the zone loop judges s3's volume lost (`volume-lost`), the owner's
 /// restart over the lost device holds at a device check, which its host's reports carry (`hold-device`), and the shard
 /// has no live owner for longer than six statuses while the flip waits for the lost volume's detach to settle
-/// (`shard-silent`). The takeover makes the fence fresh, so the flip waits one settle period after the takeover, and
-/// the new owner first reports live one report period after the flip. Root 1 records nine statuses with no live
-/// owner. Under `HeldNoRecovery` (code 100) at s3 the held entry carries no recovery
-/// attempt and `hold-device` reads missing; under `LostListedHealthy` (code 101) at s3 the zone double lists the lost
-/// volume healthy, so `volume-lost` reads missing. The legal run judged against its set without `shard-silent` reads
-/// that row extra.
+/// (`shard-silent`). The loss flip ends the displaced owner's entry after the fence's detach and two settled
+/// listings.
 #[test]
 fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fail_them() {
     let rule = "the fired alarm rows differ from the scenario's expected set";
@@ -819,13 +815,13 @@ fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fai
     assert_eq!(unrecorded, "missing [\"hold-device\"] extra []");
     let listed = planted_set(config, Plant::LostListedHealthy, hosts::FAULTED);
     assert_eq!(
-        listed, "missing [\"volume-lost\"] extra []",
+        listed, "missing [\"volume-lost\"] extra [\"owner-attach-ended\"]",
         "the zone lists the lost volume healthy, so the loop replaces nothing: behind the takeover fence's End, \
          Detach and mark of H3, H0's takeover holds on the lost device for the rest of the run, and s3 has no live \
          owner past six statuses"
     );
     let report = run_shared(&config).expect("a run that ends");
-    let narrower = Expected::Rows(&["hold-device", "owner-attach-ended", "volume-lost"]);
+    let narrower = Expected::Rows(&["hold-device", "volume-lost"]);
     let judged = alarms::judged(
         &report.alarm_log,
         &catalog(),

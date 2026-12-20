@@ -916,13 +916,11 @@ fn a_replacement_volume_s_first_start_comes_from_a_supervisor_that_read_no_end()
     let refusals: Vec<&str> = takeovers
         .filter_map(|attempt| attempt.refused.as_deref())
         .collect();
-    let (stopped, last) = refusals.split_at(refusals.len().saturating_sub(1));
-    assert!(!stopped.is_empty(), "{refusals:?}");
+    assert!(!refusals.is_empty(), "{refusals:?}");
     assert!(
-        stopped.iter().all(|refused| *refused == "Stopped"),
-        "{refusals:?}"
+        refusals.iter().all(|refused| *refused == "Stopped"),
+        "H0's waits stop under the loss fence with no takeover: {refusals:?}"
     );
-    assert_eq!(last, ["FirstReport"], "{refusals:?}");
     let own = of(H0);
     let [
         Supervised::Start {
@@ -930,23 +928,16 @@ fn a_replacement_volume_s_first_start_comes_from_a_supervisor_that_read_no_end()
             ended: None,
             ..
         },
-        Supervised::End {
-            incarnation: ended,
-            label: Some(Ended::Rerun),
-            ..
-        },
         Supervised::Start {
-            incarnation: rerun,
-            ended: Some(Ended::Rerun),
+            incarnation: replaced,
+            ended: None,
             ..
         },
-        Supervised::Starting { .. },
-        Supervised::Recovered { .. },
     ] = own[..]
     else {
-        panic!("H0's fenced takeover and its rerun: {own:?}");
+        panic!("H0's wait on the lost volume and its wait on the replacement: {own:?}");
     };
-    assert_eq!(ended, standby);
+    assert!(replaced > standby, "{own:?}");
     let (activated, h1) = *shard.activated.last().expect("the replacement's tenure");
     const H1: u64 = 1002;
     assert_eq!(h1.get(), H1, "{:?}", shard.activated);
@@ -978,7 +969,7 @@ fn a_replacement_volume_s_first_start_comes_from_a_supervisor_that_read_no_end()
             matches!(*entry, Supervised::Start { incarnation: of, .. } if of == incarnation)
         })
     };
-    assert!(at(first) > at(rerun), "{:?}", shard.supervised);
+    assert!(at(first) < at(replaced), "{:?}", shard.supervised);
 }
 
 /// Control: the no-crash plant removes the kill from the scenario's script, as it removes a crash. The legal
