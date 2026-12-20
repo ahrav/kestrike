@@ -26,11 +26,12 @@
 //! A throughput line is the smaller of the volume's and the wire's body bytes a second in the rate part at
 //! depth `concurrency`, with `low` and `high` the least and greatest of ten equal parts of that part: all three
 //! figures come from the file whose part counts fewer bytes, and from the volume's where both count the same.
-//! The raw cases start the rows of a rate part inside its first `saturation_s` and then start no row, so that
+//! The raw cases start the rows of a rate part only on turns that begin inside its first `saturation_s`, and no
+//! row on a later turn, so that
 //! span is what a rate and its ten parts are taken over: a row that ends at or behind the span's end counts for no
 //! rate. The raw volume case holds a part at its depth through that span, and so does the raw wire case in a
-//! part of fills. A part of hits of the wire has at most its depth in flight there: a held hit moves only behind
-//! its receipt, so its pinger starts no exchange on a turn on which a receipt still waits for the transport, and
+//! part of fills. A part of hits of the wire has at most its depth in flight there: its pinger starts no
+//! exchange on a turn on which a receipt still waits for the transport, and
 //! starts toward the depth again on the first turn on which none waits. The reader holds a part to that span or
 //! longer and to at most its depth of rows in flight; how far the
 //! depth was held throughout the span is the cases' rule and no check of the tool. A part holds at most
@@ -161,7 +162,8 @@ pub fn quantile<T: Copy>(sorted: &[T], q: Quantile) -> Option<[T; 3]> {
 }
 
 /// The body bytes of the counting rows of `part` that end inside its first `window_us` microseconds, the span in
-/// which the raw cases start a rate part's rows, at its depth or, in a part of hits of the wire, at its depth
+/// which the turns begin on which the raw cases start a rate part's rows, at its depth or, in a part of hits of
+/// the wire, at its depth
 /// at the most, as the module's text states it, and with them those bytes a second and the least and the
 /// greatest rate of ten equal parts of that window, each row counted in the tenth its end falls in. A row that
 /// ends at or behind the window's end belongs to the part's drain and counts for no rate. `None` where the
@@ -212,7 +214,8 @@ pub fn over_bound(ended: usize, read: usize) -> bool {
     ended as u128 * 1000 > read as u128
 }
 
-/// The rows of the rate `part` that started inside its first `window_us` microseconds, the span in which the raw
+/// The rows of the rate `part` that started inside its first `window_us` microseconds, the span in which the
+/// turns begin on which the raw
 /// cases start its rows, at its depth or, in a part of hits of the wire, at its depth at the most, by class:
 /// entry `c` holds the count of those rows of class `c` that ended
 /// otherwise than well, and the count of all of them. A rate part's row is intended at its start, so a row
@@ -283,7 +286,8 @@ pub fn stands(counts: &[[usize; 2]], weights: &[u64], bodies: &[u64]) -> bool {
 }
 
 /// The slot time of `part`, a rate part of the wire's file, over its first `window_us` microseconds, the span
-/// in which the raw wire case starts its exchanges, a part of fills at its depth and a part of hits at its depth
+/// in which the turns begin on which the raw wire case starts its exchanges, a part of fills at its depth and a
+/// part of hits at its depth
 /// at the most, and ahead of it the slot time its lost exchanges held
 /// there, both in microseconds. The slot time is the part's depth times the window. A lost row holds
 /// [`LOST_US`] from its start, the time the case waits before it ends an exchange as lost, cut at the window's

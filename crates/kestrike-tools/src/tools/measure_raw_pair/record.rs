@@ -1,7 +1,8 @@
 //! [`text`] writes the raw figures of a ceiling run as one JSON object: for each file its header as written
 //! and, for each part and each operation of the part, the counts by outcome, the nearest-rank median, p90
 //! and p99 of the counting rows' latencies in microseconds, and for a rate part its body bytes a second over
-//! the part's first `saturation_s`, the span in which the raw cases start its rows: the volume's case and the
+//! the part's first `saturation_s`, the span in which the turns begin on which the raw cases start its rows: the
+//! volume's case and the
 //! wire's in a part of fills hold it at its depth there, and a part of hits of the wire has at most its depth in
 //! flight, and the depth again on the first turn on which no receipt waits. The open part holds
 //! both operations and a rate part its one, whether or not the part holds a row of it: an operation with no

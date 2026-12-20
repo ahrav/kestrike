@@ -89,7 +89,8 @@ of the transport, ended otherwise; a sentence on standard error names, for each 
 otherwise and the count read. A throughput line is the smaller of the volume's and the wire's
 body bytes a second at depth concurrency, with low and high the least and greatest of ten equal parts: the
 file whose part counts fewer bytes gives all three figures, and the volume's where both count the same. A
-rate and its ten parts are taken over a rate part's first saturation_s, the span in which the raw cases
+rate and its ten parts are taken over a rate part's first saturation_s, the span in which the turns begin
+on which the raw cases
 start the part's rows: the volume's case and the wire's in a part of fills hold the part at its depth there,
 and a part of hits of the wire has at most its depth in flight, and the depth again on the first turn on
 which no receipt waits. A row that ends at or behind that span's end counts for no rate. The bound on a
@@ -124,7 +125,9 @@ a gap shorter than 250 microseconds with none in flight where it starts fewer th
 behind it, idle behind 250 microseconds or more with none in flight from there on, and first or with an
 unknown predecessor where no row stands before it. Every row is a request in the walk, a write and a row
 that did not end ok among them, and beside is read from requests and not from commands, so a large read
-counts as holding between two of its commands. For each form the sentence gives the count of the reads that
+counts as holding between two of its commands. The held read of a run that held one is no row and stands in
+no form: for such a file the first sentence says that each form is of the rows alone and that none says the
+volume was idle. For each form the sentence gives the count of the reads that
 ended ok and the nearest-rank median of their end less their start in microseconds, then the idle share of
 the arrivals whose form is known as a decimal rounded down to a thousandth, the count of the reads that
 ended otherwise, and the lag of a start behind its intended time at its median, its 99th percentile and its
@@ -322,7 +325,11 @@ pub fn judged(
     drop(schedule);
     let verdict = derive::derive(workload, &device, &transport);
     let mut notes = verdict.notes().to_vec();
-    notes.extend(arrival::notes(workload.object_bytes(), device.open()));
+    notes.extend(arrival::notes(
+        workload.object_bytes(),
+        device.open(),
+        device.held_read().is_some(),
+    ));
     Ok(Output {
         lines: verdict.text(),
         notes,

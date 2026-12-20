@@ -169,7 +169,7 @@ mod on_files {
     use crate::tools::measure_raw_pair::command::{USAGE, decided, judged, ran, recorded, stored};
     use crate::tools::measure_raw_pair::derive::tests::{lost, printed};
     use crate::tools::measure_raw_pair::raw::tests::{
-        COMMIT, WORKLOAD, held_open, plan_text, samples, samples_at, tape_sha256, workload,
+        COMMIT, WORKLOAD, armed, held_open, plan_text, samples, samples_at, tape_sha256, workload,
     };
     use crate::tools::measure_raw_pair::raw::{
         Opened, QUEUE, QUEUE_PER_OBJECT, SPAN_GIB_MAX, Which,
@@ -734,6 +734,27 @@ mod on_files {
             header.is_ok(),
             "the wire's header of the pair is taken: the flush alone refuses the pair"
         );
+    }
+
+    /// The arrival's first sentence names a held read. A volume's file of a run that held a read gives the
+    /// fixture's rows under its arm's header and the line of its held reads, so its sentences by body size are
+    /// the default run's word for word, and its first sentence is the default run's with the clause that the
+    /// held read is no row, that each form is of the rows alone and that none says the volume was idle. The
+    /// default run's first sentence holds no such clause.
+    #[test]
+    fn the_arrival_s_first_sentence_names_the_held_read_of_a_run_that_held_one() {
+        let (scratch, mut paths) = planted("raw-pair-held-arrival");
+        let plain = judged(&workload(), &paths[1], &paths[2], false).unwrap();
+        paths[1] = scratch.0.join("held.samples");
+        fs::write(&paths[1], armed(Some((7, 2)), false)).unwrap();
+        let held = judged(&workload(), &paths[1], &paths[2], false).unwrap();
+        // The held run's first note names its arm, ahead of the two notes on the files' rows.
+        assert_eq!((plain.notes.len(), held.notes.len()), (7, 8));
+        assert!(!plain.notes[2].contains("held"));
+        let clause = "; the run held one read in flight through the part, which is no row and stands in no \
+                      form, so each form is of the rows alone and none says that the volume was idle";
+        assert_eq!(held.notes[3], format!("{}{clause}", plain.notes[2]));
+        assert_eq!(held.notes[4..], plain.notes[3..]);
     }
 
     /// A run whose wire's file holds no counting hit of the first class, where the volume's holds 472 counting

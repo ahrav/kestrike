@@ -856,7 +856,8 @@ impl<R: BufRead> Opened<R> {
     }
 
     /// Reads the line of a held read's counts, `{"held_read":{"ok":N,"error":N}}`, which the raw volume case
-    /// writes behind the open part's closing line in a run that held a read. The case submits the read ahead of
+    /// writes behind the open part's closing line, and behind that part's close reading of the statistics
+    /// page where the file holds page lines, in a run that held a read. The case submits the read ahead of
     /// the part's begin and picks its last completion behind the part's end, so the line counts one held read
     /// or more.
     ///

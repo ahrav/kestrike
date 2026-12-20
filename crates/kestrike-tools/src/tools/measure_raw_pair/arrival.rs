@@ -2,7 +2,7 @@
 //! how its reads arrived at the volume, how long each form took from its start, and how late the reads started.
 //!
 //! The part's rows are walked in the file's order, the order they started. The greatest end of the rows before
-//! a row is the last microsecond at which a request before it was in flight, so a row arrives
+//! a row is the microsecond at which the last request before it ended, so a row arrives
 //!
 //! - first, where no row stands before it: its predecessor is unknown;
 //! - beside a request in flight, where it starts below that end;
@@ -20,7 +20,9 @@
 //! a row of either outcome; that member also takes the writes, so it can stand above the greatest lag here.
 //!
 //! Beside is read from requests and not from commands: a row is in flight from its start to its end, also
-//! between two of its commands, so a large read counts as holding the volume through its whole span. The
+//! between two of its commands, so a large read counts as holding the volume through its whole span. The held
+//! read of a run that held one is no row: it stands in no form, and the first sentence of such a file says
+//! that the forms are of the rows alone. The
 //! figures are an observation. They enter no `MEASURE` line and no record, and nothing compares them with
 //! another file's.
 //!
@@ -61,12 +63,14 @@ fn figure(value: Option<u64>) -> String {
 
 /// The sentences of the arrival's form of `open`, the open part of a volume's accepted file, for a workload
 /// whose classes hold the body sizes `bodies`: one that says what the figures are, and one for each body size
-/// in the order of each size's first class.
+/// in the order of each size's first class. `held` says that the file's run held one read in flight through
+/// the part: that read is no row and stands in no form, so the first sentence then says that the forms are of
+/// the rows alone and that none of them says the volume was idle.
 ///
 /// # Panics
 ///
 /// If a row holds a class `bodies` has no entry for, which no file accepted against the workload does.
-pub fn notes(bodies: &[u64], open: &Part) -> Vec<String> {
+pub fn notes(bodies: &[u64], open: &Part, held: bool) -> Vec<String> {
     let mut sizes: Vec<Size> = Vec::new();
     for body in bodies {
         if !sizes.iter().any(|size| size.body == *body) {
@@ -101,12 +105,17 @@ pub fn notes(bodies: &[u64], open: &Part) -> Vec<String> {
             false => size.ended += 1,
         }
     }
-    let mut notes = vec![
-        "arrival: the volume's open part by body size, an observation that enters no line and no record: \
-         beside is read from requests and not from commands, so a large hit counts as holding between two \
-         of its commands"
-            .to_owned(),
-    ];
+    let mut what = "arrival: the volume's open part by body size, an observation that enters no line and no \
+                    record: beside is read from requests and not from commands, so a large hit counts as \
+                    holding between two of its commands"
+        .to_owned();
+    if held {
+        what.push_str(
+            "; the run held one read in flight through the part, which is no row and stands in no form, so \
+             each form is of the rows alone and none says that the volume was idle",
+        );
+    }
+    let mut notes = vec![what];
     for mut size in sizes {
         let forms: Vec<String> = FORMS
             .iter()

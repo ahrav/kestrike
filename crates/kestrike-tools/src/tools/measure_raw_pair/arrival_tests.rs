@@ -18,10 +18,10 @@ fn read(start_us: u64, end_us: u64, lag_us: u64, class: u8) -> Sample {
     )
 }
 
-/// The sentences of an open part of `rows`, which stand in the order they started.
+/// The sentences of an open part of `rows`, which stand in the order they started, of a run that held no read.
 fn stated(bodies: &[u64], rows: Vec<Sample>) -> Vec<String> {
     let end_us = rows.iter().map(Sample::end_us).max().unwrap_or(1000);
-    notes(bodies, &part("open", 0, (1000, end_us), rows))
+    notes(bodies, &part("open", 0, (1000, end_us), rows), false)
 }
 
 /// Twelve rows in the order they started, by the greatest end of the rows before each. The first read has no
