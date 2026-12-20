@@ -1350,12 +1350,14 @@ pub fn held_tenure(read: Target) -> Option<(ShardGeneration, ActivatedEpoch)> {
     epoch.is_activated().then_some((read.generation, epoch))
 }
 
-/// What a tenure whose warm load ended refused reports of it: the refusal, the retention account when the load's
+/// What a tenure whose warm load ended `unloadable`, `collided` or `metadata-failed` reports of it: the ending's
+/// label, the refusal and its cause, which an unloadable load alone has, the retention account when the load's
 /// stage recorded one, and the tenure's completed reads. The owner's entry and the final entry of a bring-up held on
-/// the refusal ([`VolumeEntry::held_load`]) both read it.
+/// the load ([`VolumeEntry::held_load`]) both read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefusedLoad {
-    pub refusal: LoadRefusal,
+    pub metadata: Metadata,
+    pub refusal: Option<LoadRefusal>,
     pub cause: Option<LoadCause>,
     pub retention: Option<Retention>,
     pub served: u64,
@@ -1465,11 +1467,13 @@ impl VolumeEntry {
         (self.metadata == Some(Metadata::Open)).then_some(FellBack { refusal, cause })
     }
 
-    /// Whether this is the final entry of a bring-up held on a refused warm load (HELD-LOAD): role `Owner`, a tenure
-    /// at an activated epoch, phase `Held`, the exit label `held`, metadata `unloadable` with the load's refusal, a
-    /// served count of zero, the retention account when the load's stage recorded one, a recovery part other than
-    /// [`Recovery::unknown_bump_hold`], and every other field absent or unavailable, so no serving state, flag or
-    /// duration. Its tenure is the `(g, 2E)` of the session its own incarnation activated, so the entry stands at
+    /// Whether this is the final entry of a bring-up held on a warm load that ended short of its commit (HELD-LOAD):
+    /// role `Owner`, a tenure at an activated epoch, phase `Held`, the exit label `held`, a served count of zero, a
+    /// recovery part other than [`Recovery::unknown_bump_hold`], one of the two endings below, and every other field
+    /// absent or unavailable, so no serving state, flag or duration. An ending is metadata `unloadable` with the
+    /// load's refusal and the retention account when the load's stage recorded one, or metadata `collided` or
+    /// `metadata-failed` with no refusal, no cause and the retention account ([`VolumeEntry::held_unrefused_load`]).
+    /// Its tenure is the `(g, 2E)` of the session its own incarnation activated, so the entry stands at
     /// the record's tenure until a later write moves the record, and its served count is the first reading of that
     /// tenure's series.
     pub fn held_load(&self) -> bool {
@@ -1479,7 +1483,7 @@ impl VolumeEntry {
             tenure: self.tenure,
             phase: Some(Phase::Held),
             ended: Some(Ended::Held),
-            metadata: Some(Metadata::Unloadable),
+            metadata: self.metadata,
             load_refusal: self.load_refusal,
             load_cause: self.load_cause,
             retention: self.retention,
@@ -1488,8 +1492,22 @@ impl VolumeEntry {
             ..Self::unobserved(self.volume, self.shard)
         };
         let bump = self.recovery.unknown_bump_hold() || self.recovery.refused_bump_hold();
-        let refused = self.load_refusal.is_some() && !bump;
-        activated && refused && *self == held
+        let ending = match self.metadata {
+            Some(Metadata::Unloadable) => self.load_refusal.is_some(),
+            Some(Metadata::Collided | Metadata::MetadataFailed) => {
+                self.load_refusal.is_none() && self.load_cause.is_none() && self.retention.is_some()
+            }
+            _ => false,
+        };
+        activated && ending && !bump && *self == held
+    }
+
+    /// Whether this is a held load's final entry ([`VolumeEntry::held_load`]) whose load ended `collided` or
+    /// `metadata-failed`: it carries the account and no refusal. The host agent's status table, the zone loop's
+    /// device hold, the rollout grade and the gate's inventory of omitted shards each read such an entry as they
+    /// read no entry of its process, by this predicate.
+    pub fn held_unrefused_load(&self) -> bool {
+        self.metadata != Some(Metadata::Unloadable) && self.held_load()
     }
 
     /// The entry's fixed encoding in a schema-[`SCHEMA`] report, returned only when [`VolumeEntry::decode`] accepts

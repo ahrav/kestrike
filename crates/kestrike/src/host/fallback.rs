@@ -311,10 +311,10 @@ where
             let dropped = client.drop_checkpoint(read, owner.tenure(), named);
             // `StoreError::Log` follows the store's acknowledged commit of the clear: the client's log write failed.
             if matches!(dropped, Ok(_) | Err(StoreError::Log)) {
-                let refused = owner.refused_load();
+                let refused = owner.refused_load().and_then(|load| load.refusal);
                 let cause = owner.recovery_report().warm.cause;
-                if let Some((load, cause)) = refused.zip(cause) {
-                    recovery.fell_back(load.refusal, cause, target);
+                if let Some((refusal, cause)) = refused.zip(cause) {
+                    recovery.fell_back(refusal, cause, target);
                 }
             }
             match dropped {

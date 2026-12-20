@@ -2324,7 +2324,8 @@ fn a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenur
             "{block:?}"
         );
         let load = RefusedLoad {
-            refusal,
+            metadata: Metadata::Unloadable,
+            refusal: Some(refusal),
             cause: entry.load_cause,
             retention: entry.retention,
             served: 0,
@@ -2346,7 +2347,7 @@ fn falls_back_with_no_final_status(held: &HeldLoad, refusal: crate::storage::Loa
     let load = held.load.expect("the refused load stays reportable");
     assert_eq!(
         (load.refusal, load.cause),
-        (refusal, Some(LoadCause::Saved))
+        (Some(refusal), Some(LoadCause::Saved))
     );
     assert!(
         load.retention.is_some(),
@@ -2425,8 +2426,9 @@ fn a_bring_up_held_on_a_refused_warm_load_hands_over_its_final_status_with_its_r
 /// HELD-LOAD for a load that ends with no refusal: a restart whose warm load ends `Collided`, or `MetadataFailed`
 /// behind the account its stage recorded, ends `Exit::Held` at the tenure its own bump wrote, and its incarnation
 /// hands over one final status. The status has the form of a held restart's, and its entry reads the load's own
-/// ending, no refusal, no cause, a served count of zero and the account of the fixture's load: no damage, nothing
-/// installed, and the one slot entry the suffix replaced. Every report the agent seals after it holds that one
+/// ending, no refusal, no cause, a served count of zero and the account of the fixture's intact load: no damage,
+/// nothing unread, and nothing installed, since the load ended ahead of its commit. Every report the agent seals
+/// after it holds that one
 /// entry at the renewed tenure and counts the owned role without a producer. The shipped alarm rows `load-refused`,
 /// `load-refused-clock` and `retention-damage` fire on no such entry. The host's health bit turns unhealthy at the
 /// restart grace, the instant it has for a hold that hands over no final status.
@@ -2503,16 +2505,22 @@ fn a_bring_up_held_on_a_collided_or_metadata_failed_load_hands_over_its_decided_
             "{block:?}"
         );
         assert_eq!(
-            (kept.suffix_damage, kept.suffix_unread, kept.slot_superseded),
-            (0, 0, 1),
+            (
+                kept.failed_units,
+                kept.unread_units,
+                kept.suffix_damage,
+                kept.suffix_unread
+            ),
+            (0, 0, 0, 0),
             "{block:?}"
         );
         let load = held.load.expect("the owner reports the load it held on");
         assert_eq!(
-            (load.cause, load.retention, load.served),
-            (None, Some(kept), 0),
+            (load.metadata, load.refusal, load.cause),
+            (label, None, None),
             "{block:?}"
         );
+        assert_eq!((load.retention, load.served), (Some(kept), 0), "{block:?}");
         assert!(
             (held.reports.iter()).any(|(since, ..)| *since > STALE_US),
             "{block:?}: a report past the staleness bound"

@@ -3907,6 +3907,7 @@ impl Gate {
         }
         let reports_omitted = |report: &HostReport| {
             (report.entries.iter())
+                .filter(|entry| !entry.held_unrefused_load())
                 .any(|entry| may_hold_role(entry) && observation.shard(entry.shard).is_none())
         };
         let target_side = match target(action) {
@@ -4031,7 +4032,9 @@ fn may_hold_role(entry: &VolumeEntry) -> bool {
 }
 
 /// The entries of the shards the view omits in the fresh reports (`fresh`), or in the stale reports and the
-/// reports of the hosts the directory retired.
+/// reports of the hosts the directory retired. The final entry of a hold on a `collided` or `metadata-failed` load
+/// ([`VolumeEntry::held_unrefused_load`]) is left out, here and in the admission's read of its own two reports: it
+/// names no pair.
 fn omitted<'a>(
     observation: &'a Observation<'_>,
     fresh: bool,
@@ -4040,6 +4043,7 @@ fn omitted<'a>(
     let retired = (observation.retired.iter().copied()).filter(move |_| !fresh);
     (hosts.filter_map(|fact| fact.report).chain(retired))
         .flat_map(|report| &report.entries)
+        .filter(|entry| !entry.held_unrefused_load())
         .filter(|entry| observation.shard(entry.shard).is_none())
 }
 

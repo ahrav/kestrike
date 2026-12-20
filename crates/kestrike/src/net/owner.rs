@@ -1720,19 +1720,31 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.metadata_outcome()
     }
 
-    /// The warm load's refusal, when the attach's metadata outcome is `Unloadable`, with what the tenure reports
-    /// beside it: the retention account once the load's stage recorded one, and the attach's completed reads.
-    /// [`Self::report_entry_at`] reads the same three values, so the owner's entry and the final entry of a
-    /// bring-up held on the refusal agree.
+    /// What the tenure reports of a warm load that ended short of its commit, for an attach whose metadata outcome is
+    /// `Unloadable`, `Collided` or `MetadataFailed`: the outcome's label, the retention account once the load's
+    /// stage recorded one, and the attach's completed reads. An `Unloadable` attach reports its refusal and the
+    /// warm report's cause beside them. A `Collided` or `MetadataFailed` attach reports neither, and reports the
+    /// load only once its account is decided, so a load that failed ahead of its stage reports nothing.
+    /// [`Self::report_entry_at`] reads the same values, so the owner's entry and the final entry of a bring-up held
+    /// on the load agree.
     pub fn refused_load(&self) -> Option<crate::failover::report::RefusedLoad> {
-        let crate::storage::MetadataOutcome::Unloadable(refusal) = self.volume.metadata_outcome()
-        else {
-            return None;
+        use crate::storage::MetadataOutcome;
+        let outcome = self.volume.metadata_outcome();
+        let retention = self.retention();
+        let (refusal, cause) = match outcome {
+            MetadataOutcome::Unloadable(refusal) => {
+                (Some(refusal), self.volume.recovery_report().warm.cause)
+            }
+            MetadataOutcome::Collided | MetadataOutcome::MetadataFailed if retention.is_some() => {
+                (None, None)
+            }
+            _ => return None,
         };
         Some(crate::failover::report::RefusedLoad {
+            metadata: crate::failover::report::Metadata::from(&outcome),
             refusal,
-            cause: self.volume.recovery_report().warm.cause,
-            retention: self.retention(),
+            cause,
+            retention,
             served: self.volume.counters().complete,
         })
     }

@@ -89,6 +89,11 @@ pub(crate) fn graded(
     let Some(entry) = entry_of(report, record) else {
         return (Grade::Inconclusive, false);
     };
+    // The final entry of a hold on a collided or metadata-failed load grades as a report with no entry of the shard
+    // does: it shows no recovery of a transfer's target, no takeover and no load damage.
+    if entry.held_unrefused_load() {
+        return (Grade::Inconclusive, false);
+    }
     let lineage = recovered(action, record, entry);
     if took_over(action, serving, record, entry) {
         return (Grade::Unhealthy(Reason::Takeover), lineage);

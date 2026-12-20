@@ -1613,6 +1613,49 @@ fn a_restart_of_the_owner_of_an_omitted_shard_is_refused_inventory() {
     );
 }
 
+/// The final entry of a hold on a collided or metadata-failed load names no pair under a shard the view omits.
+/// Host 1's report holds the one entry of shard 6, which the view omits and whose record names no standby. A
+/// serving entry and an unloadable hold's final entry each hold the host's restart `Inventory`. The hold's entry
+/// with no refusal lets the gate admit the restart, as a report with no entry of the shard does.
+#[test]
+fn a_held_load_s_entry_with_no_refusal_names_no_pair_under_an_omitted_shard() {
+    use crate::failover::report::tests::held_unrefused;
+    use crate::failover::report::{Metadata, VolumeEntry};
+    use crate::storage::LoadRefusal;
+    let restarted = |change: &dyn Fn(&mut World)| {
+        let mut world = solo();
+        world.put(shard_record(6, 1, None));
+        world.inputs.inventory = false;
+        world.omitted.push(shard(6));
+        change(&mut world);
+        let mut gate = gate_with(2, 2);
+        let restart = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        (restart.state, restart.reason, admitted_pairs(&restart))
+    };
+    let held = (State::Held, Some(Reason::Inventory), Vec::new());
+    assert_eq!(restarted(&|_| {}), held, "a serving entry");
+    let unloadable = |world: &mut World| {
+        let serving = *world.entry(6);
+        let entry = VolumeEntry {
+            metadata: Some(Metadata::Unloadable),
+            load_refusal: Some(LoadRefusal::Unreadable),
+            ..held_unrefused(&serving, Metadata::Collided)
+        };
+        assert!(entry.held_load() && !entry.held_unrefused_load());
+        *world.entry(6) = entry;
+    };
+    assert_eq!(restarted(&unloadable), held, "an unloadable hold's entry");
+    let absent = restarted(&|world| world.unreported.push(shard(6)));
+    assert_eq!(absent.2, [(1, 1)], "no entry of the shard");
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let unrefused = |world: &mut World| {
+            let serving = *world.entry(6);
+            *world.entry(6) = held_unrefused(&serving, ending);
+        };
+        assert_eq!(restarted(&unrefused), absent, "{ending:?}");
+    }
+}
+
 #[test]
 fn a_transfer_by_the_owner_of_an_omitted_shard_is_refused_inventory() {
     let mut world = World::new();

@@ -1534,6 +1534,59 @@ fn a_device_hold_on_both_sides_of_a_takeover_plans_no_standby() {
     assert_eq!(reserves(&own.plan()), [(1, 12)]);
 }
 
+/// The final entry of a bring-up held on a collided or metadata-failed load is no device hold, and as the owner's
+/// entry it leaves the owner unresolved. Three arms, each as the same scene reads with no such entry:
+///
+/// - As the owner's entry it gives the survey's row no blocker beside the standby's enrollment, and the gate's view
+///   no owner's hold, where a held owner entry of any other kind gives `DeviceFailureHold`.
+/// - In a predecessor's report on another attached host, beside a successor that holds its device, it lets the
+///   standby be reserved, as a predecessor with no hold does.
+/// - As the owner's entry beside a predecessor's device hold it keeps the plan from reserving a standby, with
+///   `NoCandidate` and `DeviceFailureHold`, as an absent owner entry does.
+#[test]
+fn a_held_load_s_entry_with_no_refusal_is_no_device_hold_and_leaves_its_owner_unresolved() {
+    use crate::failover::report::Metadata;
+    use crate::failover::report::tests::held_unrefused;
+    use crate::failover::zone_loop::plan::owner_hold;
+    let enrolling = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Unreserved,
+        host: host(12),
+    };
+    let mut absent = Scene::standby_needs(1);
+    absent.shards[0].entries.clear();
+    assert_eq!(state_of(&absent.plan(), 1), (enrolling, None));
+    assert_eq!(owner_hold(&absent.shards[0]), None);
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let mut owner = Scene::standby_needs(1);
+        owner.shards[0].entries = vec![owner_entry(1, |entry| {
+            *entry = held_unrefused(entry, ending)
+        })];
+        let plan = owner.plan();
+        assert_eq!(reserves(&plan), [(1, 12)], "{ending:?}");
+        assert_eq!(state_of(&plan, 1), (enrolling, None), "{ending:?}");
+        assert_eq!(owner_hold(&owner.shards[0]), None, "{ending:?}");
+
+        let mut predecessor = guard_scene(true, true);
+        let former = &mut predecessor.reports.get_mut(&12).unwrap().entries[0];
+        former.tenure = Some((record().generation, ActivatedEpoch::new(2).unwrap()));
+        assert!(guarded(&predecessor.plan()), "a held predecessor");
+        let former = &mut predecessor.reports.get_mut(&12).unwrap().entries[0];
+        *former = held_unrefused(former, ending);
+        assert_eq!(
+            reserves(&predecessor.plan()),
+            reserves(&guard_scene(true, false).plan()),
+            "{ending:?}"
+        );
+        assert_eq!(reserves(&predecessor.plan()), [(1, 12)], "{ending:?}");
+
+        let mut unresolved = guard_scene(true, true);
+        let owned = &mut unresolved.shards[0].entries[0].1;
+        *owned = held_unrefused(owned, ending);
+        assert!(guarded(&unresolved.plan()), "{ending:?}");
+    }
+}
+
 /// With a serving owner, a slot host that reports the device-failure hold on the shard's active volume retains its
 /// slot and counts as one in-flight unit. The hold blocks `Attach` in `Recorded` and `Designate` in `Enrolled`.
 #[test]

@@ -94,6 +94,13 @@
 //!   A final status of the volume's newest incarnation latches, or of a later one whose `Starting` status the cell
 //!   lost before a take. The status carries no tenure, so it gives no heartbeat entry and no progress credit, and
 //!   HOST-HEALTH reads its process held.
+//!   One final status latches and changes nothing else: that of a bring-up held on a warm load that ended `collided`
+//!   or `metadata-failed` ([`VolumeEntry::held_unrefused_load`]). It replaces no status row and ends no unreported
+//!   run of its role, and a sync keeps no row for its latch, so HOST-HEALTH reads the volume's process by the
+//!   statuses the agent held before it and the health bit turns when it turns for a hold that hands over no final
+//!   status: at the successor's first status, which carries the exit label `held`, or by silence at the restart
+//!   grace. While that latch stands, a fresh row of its volume seals no entry, so the latched entry is the volume's
+//!   one entry in each report, as it is behind every other final held status.
 //! - INCARNATION-ORDER: the agent keeps, for each volume, the greatest [`Incarnation`] of a status it took, for as
 //!   long as it runs, and drops every later-received status of a lower incarnation before the replay checks: it
 //!   changes no row, latch, baseline or progress total. A predecessor's final held status or `Closing` status that
@@ -672,8 +679,13 @@ impl Agent {
         let standing = move |held: &&Status| {
             !planted || (agent.fresh(now)).any(|status| status.volume == held.volume)
         };
+        // A latch stands beside a fresh row of its volume only for a hold on a collided or metadata-failed load,
+        // whose final status took no row: the latched entry is then the volume's one entry in the report.
+        let latched =
+            |status: &&Status| self.latched.iter().any(|held| held.volume == status.volume);
         let sealed = || {
             (self.fresh(now).filter(|status| !Self::final_held(status)))
+                .filter(|status| !latched(status))
                 .chain(self.latched.iter().filter(standing))
         };
         let entries: Vec<VolumeEntry> = (sealed().filter(listed))
@@ -752,6 +764,16 @@ impl Agent {
             && status.tenure.is_none()
             && status.ended == Some(Ended::Held)
             && Self::own_entry(status).is_some_and(|entry| entry.tenure.is_some())
+    }
+
+    /// Whether `status` is the final status of a bring-up held on a warm load that ended `collided` or
+    /// `metadata-failed` ([`VolumeEntry::held_unrefused_load`]), which latches and takes no status row
+    /// (HELD-RESTART-LATCH).
+    fn unrefused_hold(status: &Status) -> bool {
+        Self::final_held(status)
+            && status
+                .entry
+                .is_some_and(|entry| entry.held_unrefused_load())
     }
 
     /// HELD-RESTART-LATCH for one received status that passed INCARNATION-ORDER and the replay checks: a final held
@@ -855,6 +877,12 @@ impl Agent {
                     }
                 }
             }
+            // The final status of a hold on a collided or metadata-failed load is latched above and stops here: the
+            // volume's row and its role's unreported run stay as they stood, so HOST-HEALTH dates the process as it
+            // does where no final status arrives.
+            if Self::unrefused_hold(status) {
+                continue;
+            }
             // The row is built behind the checks, so a status they drop is copied nowhere.
             let received = Received {
                 status: *status,
@@ -914,11 +942,16 @@ impl Agent {
         self.owned = Some(owned);
         // A status of a role the records no longer list stays for the restart grace, so the fresh-status readers keep
         // the entry of a process that still runs, and for as long as its volume's latch stands, so HOST-HEALTH reads
-        // the held process when a later sync lists the role again.
+        // the held process when a later sync lists the role again. The latch of a hold on a collided or
+        // metadata-failed load keeps no row: its status took none.
         let (roles, latched, grace) = (&self.roles, &self.latched, self.grace());
+        let latch_keeps = |kept: &Received| {
+            (latched.iter())
+                .any(|held| held.volume == kept.status.volume && !Self::unrefused_hold(held))
+        };
         self.statuses.retain(|kept| {
             roles.contains(&(kept.status.shard, kept.status.volume))
-                || latched.iter().any(|held| held.volume == kept.status.volume)
+                || latch_keeps(kept)
                 || now.saturating_sub(kept.at) <= grace
         });
         // A standby-named role that stays named and unreported keeps its original `since`, so repeated syncs
