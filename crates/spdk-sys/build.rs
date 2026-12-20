@@ -40,7 +40,10 @@
 //! prefix alone. Under either, the digest is handed on only where the
 //! library directory resolves, through links, to the `lib` of the resolved
 //! prefix and each linked archive to a file under it, as does each archive
-//! in that directory of a library the link takes by a bare name. The second,
+//! in that directory of a library the link takes by a bare name. The prefix
+//! is resolved once, ahead of the record's read: the record is read under
+//! the resolved prefix, the archives are staged from the files that check
+//! resolved, and the digest is handed on behind the staging. The second,
 //! `COMMIT_PATCHES`, is taken of the `native/patches` the build reads, the
 //! files of the checkout it runs in and no commit's objects, by the rule of
 //! the tool `native-install`, which
@@ -194,14 +197,29 @@ fn main() {
     // The record is read in the one arm that names it as
     // a rerun input and nowhere else, behind the one check of its directory, so no digest comes from
     // a place Cargo was not told of.
+    //
+    // The install is resolved once, ahead of the record's read: its prefix, which stands two levels
+    // above the record's directory, with each link followed. The record is read under that place,
+    // the library directory and each archive are held to it below, and the archives are staged from
+    // the resolved paths that check read. A prefix or an archive that is a link, turned to another
+    // install between two reads of one run, then gives no digest of the one for archives of the
+    // other.
     let directory = record.as_deref().filter(|held| Path::new(held).is_dir());
+    let root = directory.and_then(|directory| {
+        let prefix = Path::new(directory).ancestors().nth(2)?;
+        let below = Path::new(directory).strip_prefix(prefix).ok()?;
+        let root = fs::canonicalize(prefix).ok()?;
+        let record = root.join(below);
+        Some((root, record))
+    });
     let recorded = match directory {
         Some(directory) => {
             println!("cargo::rerun-if-changed={directory}");
             let file = select::record_file(directory);
             if fs::metadata(&file).is_ok_and(|entry| entry.is_file()) {
                 println!("cargo::rerun-if-changed={file}");
-                select::install_patches(directory)
+                let resolved = root.as_ref().and_then(|(_, record)| record.to_str());
+                resolved.and_then(select::install_patches)
             } else {
                 None
             }
@@ -237,21 +255,24 @@ fn main() {
     // each archive of the link plan to a file under it. A library the plan names bare is left to the
     // linker where the library directory, which is a search path of the link, holds no archive of its
     // name; an entry of that name there, a link that leads nowhere among them, is held as a planned
-    // archive is. The record's directory stands two levels under the prefix.
-    let own = directory.is_some_and(|directory| {
-        let prefix = Path::new(directory).ancestors().nth(2);
-        let prefix = prefix.and_then(|prefix| fs::canonicalize(prefix).ok());
-        let (Some(prefix), Ok(resolved)) = (prefix, fs::canonicalize(&libdir)) else {
-            return false;
-        };
-        let named = |name: &String| libdir.join(format!("lib{name}.a"));
-        let inside = |name: &String| {
-            fs::canonicalize(named(name)).is_ok_and(|file| file.starts_with(&resolved))
+    // archive is. Each planned archive is resolved once here, and the staging copies from the paths
+    // this check read.
+    let named = |name: &String| libdir.join(format!("lib{name}.a"));
+    let planned = plan.archives.iter().chain(&plan.bundled);
+    let sources: Vec<Option<PathBuf>> = planned
+        .map(|name| fs::canonicalize(named(name)).ok())
+        .collect();
+    let own = root.as_ref().is_some_and(|(root, _)| {
+        let lib = root.join("lib");
+        let inside = |file: &Option<PathBuf>| {
+            let file = file.as_ref();
+            file.is_some_and(|file| file.starts_with(&lib))
         };
         let searched = |name: &&String| fs::symlink_metadata(named(name)).is_ok();
-        resolved == prefix.join("lib")
-            && plan.archives.iter().chain(&plan.bundled).all(inside)
-            && plan.system.iter().filter(searched).all(inside)
+        let mut bare = plan.system.iter().filter(searched);
+        fs::canonicalize(&libdir).is_ok_and(|resolved| resolved == lib)
+            && sources.iter().all(inside)
+            && bare.all(|name| inside(&fs::canonicalize(named(name)).ok()))
     });
     // The lane's measure of the linked archives, where the lane states one, is held to the record's
     // own `Archive: ` lines. The variable is handed on as the environment holds it and read as Cargo
@@ -262,12 +283,13 @@ fn main() {
         let archives = (!archives.is_empty()).then(|| sha256::hex(archives));
         select::agreed(recorded.patches, archives.as_deref(), measured.as_deref())
     });
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| fail("OUT_DIR is unset")));
+    let staged = staged_archives(&libdir, &plan, &sources, &out);
+    // The digest is handed on behind the staging: a run that fails at a step ahead hands on none.
     println!(
         "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={}",
         installed.unwrap_or_default()
     );
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| fail("OUT_DIR is unset")));
-    let staged = staged_archives(&libdir, &plan, &out);
     let archive = |name: &str| Archive {
         copy: staged.join(copy_file(name)),
         installed: libdir.join(format!("lib{name}.a")),
@@ -389,7 +411,16 @@ fn commit_patches() -> String {
     sha256::hex(lines.as_bytes())
 }
 
-fn staged_archives(libdir: &Path, plan: &metadata::LinkPlan, out: &Path) -> PathBuf {
+/// Copies each planned archive into a new staging directory under `out`. `sources` holds, in the
+/// plan's order, the file each archive's name resolved to at the build's one check of it, and the
+/// copy is taken from that file: an archive's link turned elsewhere behind the check stages the
+/// checked file. An archive that resolved to no file is copied by its name, which fails as before.
+fn staged_archives(
+    libdir: &Path,
+    plan: &metadata::LinkPlan,
+    sources: &[Option<PathBuf>],
+    out: &Path,
+) -> PathBuf {
     let staged = out.join(STAGED);
     match fs::remove_dir_all(&staged) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -398,12 +429,14 @@ fn staged_archives(libdir: &Path, plan: &metadata::LinkPlan, out: &Path) -> Path
         _ => {}
     }
     fs::create_dir(&staged).unwrap_or_else(|e| fail(&format!("making {}: {e}", staged.display())));
-    for archive in plan.archives.iter().chain(&plan.bundled) {
+    let planned = plan.archives.iter().chain(&plan.bundled);
+    for (archive, source) in planned.zip(sources) {
         let installed = libdir.join(format!("lib{archive}.a"));
+        let source = source.as_deref().unwrap_or(&installed);
         let copy = staged.join(copy_file(archive));
-        let copied = fs::metadata(&installed)
+        let copied = fs::metadata(source)
             .and_then(|entry| entry.modified())
-            .and_then(|modified| fs::copy(&installed, &copy).map(|_| modified))
+            .and_then(|modified| fs::copy(source, &copy).map(|_| modified))
             .and_then(|modified| {
                 let mut opening = [0; 8];
                 let mut file = fs::File::open(&copy)?;
