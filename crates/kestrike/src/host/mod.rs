@@ -118,4 +118,6 @@ mod recover_tests;
 #[cfg(test)]
 mod standby_tests;
 #[cfg(test)]
+mod starting_replay_tests;
+#[cfg(test)]
 mod wait_tests;

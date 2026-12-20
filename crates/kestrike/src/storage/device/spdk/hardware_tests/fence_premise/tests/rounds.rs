@@ -436,7 +436,8 @@ fn a_closed_writer_and_a_writer_the_fence_met_set_up_no_write() {
 }
 
 /// A writer at its budget sets up no further write and faults with the budget's name: its trial holds every
-/// write it set up as a row, each with its terminal collected, and reads `failure`.
+/// write it set up as a row, each with its terminal collected, and reads `failure`. At depth two, a round that
+/// takes both of its writes' terminals at a budget of three sets up the third write and no fourth.
 #[test]
 fn a_writer_at_its_budget_sets_up_no_further_write() {
     let (rig, [holder, _]) = Rig::new();
@@ -450,10 +451,66 @@ fn a_writer_at_its_budget_sets_up_no_further_write() {
     let never = |_: &Writer| false;
     let spent = write_until(&mut side, &mut writer, (&mut table, arena), never, STEP);
     let budget = "the trial's budget of 3 writes is spent".to_owned();
-    assert_eq!(spent, Err(budget));
+    assert_eq!(spent, Err(budget.clone()));
     drained(&rig, &mut side, &mut table, &mut writer);
     let classes: Vec<Class> = writer.writes.iter().map(|write| write.class()).collect();
     assert_eq!(classes, [Class::Success; 3]);
     trial.writes = Some(writer);
     assert_eq!(trial.word(), Word::Failure);
+
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let (mut table, arena, device) = (rig.table(holder, 2), &rig.arenas[0], &rig.pace.devices[0]);
+    take(&mut side, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
+    let mut writer = side.writer(0, 2);
+    writer.budget = 3;
+    writer.start(&mut table, arena, &rig.pace);
+    let tokens = device.ready(Stage::Execute);
+    tokens.iter().for_each(|token| device.post(*token));
+    let spent = writer.round(&mut table, arena, &rig.pace);
+    assert_eq!(spent, Err(budget));
+    assert_eq!((writer.writes.len(), writer.tokens().len()), (3, 1));
+    drained(&rig, &mut side, &mut table, &mut writer);
+}
+
+/// A writer keeps one write in flight on each unit of its trial's region and on no unit behind it, however many
+/// writes its table has room for: with room for five writes over a region of four units it sets up four writes,
+/// on the region's four units, the four behind the volume's first.
+#[test]
+fn a_writer_keeps_its_writes_on_the_units_of_its_region_whatever_room_its_table_has() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let (mut table, arena) = (rig.table(holder, 5), &rig.arenas[0]);
+    take(&mut side, &mut table, &mut Trial::new(0, 0), pair(2)).unwrap();
+    let mut writer = side.writer(0, 5);
+    writer.start(&mut table, arena, &rig.pace);
+    let units: Vec<u64> = writer.writes.iter().map(|write| write.unit).collect();
+    assert_eq!((units, table.report().pending), (vec![1, 2, 3, 4], 4));
+    writer.close();
+    drained(&rig, &mut side, &mut table, &mut writer);
+}
+
+/// A holder whose first completion is the fence's says no `READY`: its one write ends with the preempt's abort
+/// status ahead of any success, so the side's whole output is the trial's `TRIAL` line, and the trial reads
+/// `apart`.
+#[test]
+fn a_holder_whose_first_completion_is_refused_says_no_ready() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let mut table = rig.table(holder, 1);
+    let device = rig.pace.devices[0].clone();
+    *rig.pace.script.borrow_mut() = Box::new(move |_| {
+        for write in device.ready(Stage::Execute) {
+            device.fault(write, Fault::Status(status(PREEMPT_ABORTED)));
+        }
+    });
+    let trial = hold(&mut side, &mut table, &rig.arenas[0], (0, 1), pair(2));
+    assert_eq!(trial.fault, None);
+    let writer = trial.writes.as_ref().unwrap();
+    let met = writer.met.map(|met| (met.in_flight, met.ready));
+    assert_eq!((writer.ready, met), (None, Some((1, false))));
+    assert_eq!(side.record.trial(&trial), Word::Apart);
+    let counts =
+        "TRIAL other-keys 0 apart writes=1 not-submitted=0 success=0 failed=0 in-flight=1\n";
+    assert_eq!(rig.said(), counts);
 }
