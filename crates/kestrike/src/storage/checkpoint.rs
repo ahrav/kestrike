@@ -1556,7 +1556,9 @@ impl SlotReader {
     /// The next read to submit, while fewer than [`READ_DEPTH`] are outstanding and fewer than [`WINDOWS`] windows are
     /// held: the suffix blocks first, each read ending at the next window boundary, the region's wrap or its
     /// run's end, then the slot's bytes from the previous read's end to the next window boundary or the slot's
-    /// end.
+    /// end. While the decode holds a queued reread ([`Reread`]), the method returns that reread or `None`
+    /// (`RereadFirst`): a slot reread when fewer than [`READ_DEPTH`] reads are outstanding, and a suffix reread when
+    /// fewer than [`WINDOWS`] windows are held as well.
     #[must_use]
     pub fn next_read(&mut self) -> Option<DeviceRange> {
         let (issued, released) = (self.issued, self.decode.released());
