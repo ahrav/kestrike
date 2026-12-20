@@ -87,8 +87,11 @@
 //!   page command is submitted, polled and answered between the parts, so the prefill stands outside every pair
 //!   of readings and no row's span holds a page command. A pair's two readings stand around the part with its
 //!   drain, from ahead of its begin to behind the last completion it picked, and name no narrower span. A
-//!   reading that fails is written with its reason and ends nothing. A reading that does not return inside
-//!   [`PAGE_BOUND_US`] ends nothing either: the case asks no further page of the attachment, writes each later
+//!   reading that fails is written with its reason and ends nothing, but for one that finds the driver's
+//!   device lost: the run ends at that reading, between two parts, where the next part would end the case at
+//!   its first submit. A reading that does not return inside
+//!   [`PAGE_BOUND_US`], or that the driver publishes under another number than the next, ends nothing either:
+//!   the case asks no further page of the attachment, writes each later
 //!   reading as one it did not ask, and looks once at each later part's open, by one service call of the driver
 //!   ahead of the part's begin, whether the unanswered command has ended, by its late return or by the driver's
 //!   abandoning it. A part that began while the page command stood unanswered may hold that one command beside
@@ -182,8 +185,13 @@ const CLASSES: usize = 255;
 /// How long a part waits for a completion while a command is outstanding.
 const PATIENCE_US: u64 = 60_000_000;
 /// PAGE: how long the case waits for a reading of the statistics page, from its request, before it writes the
-/// reading as one that did not return. It stands far below the driver's own threshold for a slow admin command.
+/// reading as one that did not return. The bound is judged at the clock's read behind each service call of
+/// the driver and does not cut a call short. It stands far below the driver's own threshold for a slow admin
+/// command.
 const PAGE_BOUND_US: u64 = 1_000_000;
+/// PAGE: the reason of a reading the case did not ask.
+const UNASKED: &str =
+    "no page is asked behind a reading that did not return or came out of sequence";
 /// The refusal of a tape with a section that holds no row where a rate part draws its keys from it, or with a
 /// row of a class the plan lacks.
 const UNCLASSED: &str = "the tape holds an empty section or a row of no class of the plan";
@@ -800,12 +808,13 @@ struct Held {
 }
 
 /// PAGE: the handle the case asks the driver's readings of the statistics page through, and what a reading
-/// that did not return leaves behind.
+/// that did not return or came out of sequence leaves behind.
 struct Pages {
     handle: StatisticsHandle,
-    /// Set by the reading that did not return inside [`PAGE_BOUND_US`]: the sequence number of the last
-    /// reading the driver had published at that request, zero for none. The unanswered command has ended once
-    /// the driver publishes a reading of a greater number. While this is set the case asks no page.
+    /// Set by the reading that did not return inside [`PAGE_BOUND_US`], to the sequence number of the last
+    /// reading the driver had published at that request, zero for none, and by a reading out of sequence, to
+    /// the number it came under. The case's unanswered command has ended once the driver publishes a reading
+    /// of a greater number. While this is set the case asks no page.
     silent: Option<u64>,
 }
 
@@ -1335,13 +1344,16 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// and returns the reading's lines for the samples file. The driver submits the page command at the first
     /// service call behind the request and publishes the reading at the service call that finds it answered;
     /// the clock is read ahead of the request and behind each service call, and the reading returned at the
-    /// read behind the call that published it. A reading the driver publishes under another sequence number
-    /// than the next is written as failed, since it would answer another request than this one.
+    /// read behind the call that published it.
     ///
-    /// A reading that the driver has not published [`PAGE_BOUND_US`] behind its request is written as one that
-    /// did not return, and from it on the case asks no page: each later reading is written as not asked, and
-    /// ahead of each later `open` reading stands the line of one look, made by one service call, at whether
-    /// the unanswered command has ended.
+    /// The bound is judged at each of those reads, ahead of the reading: a reading that the driver has not
+    /// published at a read below [`PAGE_BOUND_US`] behind its request is written as one that did not return,
+    /// one that the call across the bound published among them, since a service call can last as long as the
+    /// device takes. A reading the driver publishes under another sequence number than the next answers
+    /// another request than this one and is written as out of sequence: the case's own command can then
+    /// still be outstanding. From either reading on the case asks no page: each later reading is written as
+    /// not asked, and ahead of each later `open` reading stands the line of one look, made by one service
+    /// call, at whether the driver has published a reading behind the one the case last saw.
     ///
     /// # Panics
     ///
@@ -1365,10 +1377,7 @@ impl<D: Disk> Rig<'_, '_, D> {
                 lines =
                     format!("{{\"page_look\":{{\"at_us\":{at_us},\"command\":\"{command}\"}}}}\n");
             }
-            lines.push_str(&pageless(
-                at,
-                "no page is asked behind a reading that did not return",
-            ));
+            lines.push_str(&pageless(at, UNASKED));
             return lines;
         }
         let before = published(pages);
@@ -1377,10 +1386,6 @@ impl<D: Disk> Rig<'_, '_, D> {
         let (returned_us, reading) = loop {
             self.disk.service();
             let now_us = clock();
-            let latest = pages.handle.latest();
-            if let Some(reading) = latest.filter(|reading| reading.sequence > before) {
-                break (now_us, reading);
-            }
             if now_us.saturating_sub(asked_us) >= PAGE_BOUND_US {
                 pages.silent = Some(before);
                 return pageless(
@@ -1390,9 +1395,16 @@ impl<D: Disk> Rig<'_, '_, D> {
                     ),
                 );
             }
+            let latest = pages.handle.latest();
+            if let Some(reading) = latest.filter(|reading| reading.sequence > before) {
+                break (now_us, reading);
+            }
         };
         let sequence = reading.sequence;
         if sequence != before + 1 {
+            // The look's baseline is the number seen: a reading behind it is the first that can be the
+            // case's own command's.
+            pages.silent = Some(sequence);
             return pageless(
                 at,
                 &format!(
@@ -1403,6 +1415,29 @@ impl<D: Disk> Rig<'_, '_, D> {
         match reading.outcome {
             Ok(page) => paged(at, (asked_us, returned_us, sequence), &page),
             Err(failure) => pageless(at, &unread(failure)),
+        }
+    }
+
+    /// PAGE: [`page`](Self::page) for the part `name`, `at` its `open` or its `close`, held to a driver
+    /// that still runs. A reading's page command or a look's poll can find the device lost; the run then
+    /// ends here, between two parts and with no command of a row outstanding, where a part behind it
+    /// would end the case at its first submit.
+    ///
+    /// # Errors
+    ///
+    /// A driver that latched the loss of its device, by the reading it stands behind.
+    fn reading(
+        &mut self,
+        pages: &mut Pages,
+        (name, at): (&str, &str),
+        clock: &impl Fn() -> u64,
+    ) -> Result<String, String> {
+        let lines = self.page(pages, at, clock);
+        match self.disk.lost() {
+            true => Err(format!(
+                "the driver's device is lost behind the {at} reading of the part {name}"
+            )),
+            false => Ok(lines),
         }
     }
 }
@@ -1444,20 +1479,26 @@ fn part(
 /// Prefills the span, runs the five parts in the file's order and writes the samples file to `out`, each part's
 /// rows behind the part. `out` is flushed behind the header and behind each part, ahead of the next part's begin.
 /// The parts' rows stand in `rows`, the storage [`reserved`] made. The call returns, `Ok` or `Err`, with no
-/// command outstanding: the prefill and each part end with their last completion picked, and every refusal
+/// row's command and no held read outstanding: the prefill and each part end with their last completion
+/// picked, and every refusal
 /// stands between them. HELD: a run of an `arm` that holds a read keeps it in flight through the open part and
 /// writes the line of its counts behind that part, flushed as a part is. READS-ONLY: a run of an `arm` that
 /// writes nothing makes no prefill and runs the open part and the two read parts alone. PAGE: `pages` is the
-/// handle of `disk`'s statistics page; the run takes a reading ahead of each part's begin and behind its last
-/// completion, with no command outstanding, and writes both with the part's lines. Through a handle of another
-/// driver no reading returns, and the run writes each as [`Rig::page`] states it.
+/// handle of `disk`'s statistics page, which the caller takes from that driver; the run takes a reading ahead
+/// of each part's begin and behind its last
+/// completion, with no row's command and no held read outstanding, and writes both with the part's lines. The
+/// page command of a reading that did not return can still be outstanding at the return: it holds no buffer
+/// of the arena, the driver keeps its request until the command ends or the controller is detached, and the
+/// latch that stops the page requests is this run's, so the caller stops the controller ahead of any other
+/// run on the attachment.
 ///
 /// # Errors
 ///
 /// What [`Rig::new`] refuses, a rows' storage that holds fewer rows than the tape's open section, what
 /// [`Arm::fits`] refuses of the shape and the queue, and an open section with a row of a key at or above the
 /// population, a write, in a run that writes nothing, each ahead of the first command; what the prefill
-/// refuses, a rate part that filled the storage of its rows, and a failed write to `out`.
+/// refuses, a rate part that filled the storage of its rows, a driver whose device a reading of the
+/// statistics page or a look found lost, and a failed write to `out`.
 ///
 /// # Safety
 ///
@@ -1517,9 +1558,9 @@ unsafe fn run<D: Disk>(
         handle: pages.clone(),
         silent: None,
     };
-    let opened = rig.page(&mut pages, "open", clock);
+    let opened = rig.reading(&mut pages, ("open", "open"), clock)?;
     let steady = rig.open(plan.population_objects, &tape.open, clock);
-    let closed = rig.page(&mut pages, "close", clock);
+    let closed = rig.reading(&mut pages, ("open", "close"), clock)?;
     let (rows, read) = (&rig.rows, (opened.as_str(), closed.as_str()));
     part(out, ("open", 0), steady, rows, Some(&tape.open), read).map_err(unwritten)?;
     if let Some(held) = rig.held.take() {
@@ -1537,7 +1578,7 @@ unsafe fn run<D: Disk>(
     // READS-ONLY: neither write part runs.
     let parts = rates.into_iter().filter(|rate| !(arm.reads_only && rate.2));
     for (name, section, write, depth) in parts {
-        let opened = rig.page(&mut pages, "open", clock);
+        let opened = rig.reading(&mut pages, (name, "open"), clock)?;
         let span = rig.closed(section, write, depth as usize, duration_us, clock);
         if rig.full() {
             return Err(format!(
@@ -1545,7 +1586,7 @@ unsafe fn run<D: Disk>(
                 rig.limit
             ));
         }
-        let closed = rig.page(&mut pages, "close", clock);
+        let closed = rig.reading(&mut pages, (name, "close"), clock)?;
         let read = (opened.as_str(), closed.as_str());
         part(out, (name, depth), span, &rig.rows, None, read).map_err(unwritten)?;
     }
@@ -1757,7 +1798,8 @@ fn durable(disk: &impl Disk) -> Result<(), String> {
 /// the run's arm makes of them, as [`run`] states it. A refusal ahead of the creation leaves no entry at
 /// `second`, and a later one leaves the file there with the bytes written before it. No return gives the file
 /// its final name, which is [`concluded`]'s to give behind the case's verdict. The call returns, `Ok` or `Err`,
-/// with no command outstanding. PAGE: `pages` is the handle of `disk`'s statistics page, as for [`run`].
+/// with no row's command and no held read outstanding. PAGE: `pages` is the handle of `disk`'s statistics
+/// page, and the page command of a reading that did not return can still be outstanding, as for [`run`].
 ///
 /// # Errors
 ///
@@ -1902,7 +1944,8 @@ fn loaded(name: &str, path: &Path, whole: bool) -> Result<String, String> {
 /// the process, so no code of the case hands a buffer to its next taker or releases the arena while the device
 /// may still read or write it. The abort is no proof that the controller stopped: on a host that runs the driver
 /// without an IOMMU the device may still write into memory the ended process gave back, and what follows an
-/// abort there is the measuring cell's to order. A refusal behind the attach returns with no command
+/// abort there is the measuring cell's to order. A refusal behind the attach returns with no row's command
+/// and no held read
 /// outstanding, and the case stops the controller and tears the attach down before it fails with the refusal's
 /// sentence.
 #[test]
@@ -1944,8 +1987,10 @@ fn the_raw_volume_is_timed() {
     // the arena again or releases the arena.
     let ended = unsafe { timed((&mut disk, &pages), &arena, inputs, rows, &second, &clock) };
     drop(guard);
-    // The call returned with no command outstanding, so a refusal reaches the stop and the teardown as a whole
-    // run does. Its sentence is written first, since a stop that fails panics ahead of the report below, and
+    // The call returned with no row's command and no held read outstanding, so a refusal reaches the stop and
+    // the teardown as a whole run does; a page command that a reading left unanswered holds no buffer of the
+    // arena and ends with the stop. The refusal's sentence is written first, since a stop that fails panics
+    // ahead of the report below, and
     // written without a panic of its own: a standard error that takes no write keeps neither the stop nor the
     // teardown from running.
     if let Err(reason) = &ended {

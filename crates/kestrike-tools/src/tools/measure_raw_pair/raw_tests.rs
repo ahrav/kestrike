@@ -2891,7 +2891,8 @@ fn a_volume_s_file_holds_both_readings_at_every_part_or_a_page_line_at_none() {
 }
 
 /// The reason the raw volume case writes for a reading it did not ask.
-pub(crate) const UNASKED: &str = "no page is asked behind a reading that did not return";
+pub(crate) const UNASKED: &str =
+    "no page is asked behind a reading that did not return or came out of sequence";
 
 /// A volume's file `text` as a run writes it whose first reading did not return: every reading as one line
 /// with its reason, the first as `unanswered` and each later one as [`UNASKED`], and ahead of the open
