@@ -13,7 +13,7 @@ use std::path::Path;
 use super::super::bringup::ReleaseStage;
 use super::super::bringup_tests::UP;
 use super::super::hosted::{check, served_run};
-use super::{Free, ROUTED, free, held, no_share, run_start, scratch, trusted};
+use super::{Free, ROUTED, RUN, free, held, no_share, run_start, scratch, trusted};
 
 /// The keys an end record opens with, in the writer's order.
 const FACTS: [&str; 15] = [
@@ -114,11 +114,15 @@ fn ready_form(text: &str) -> bool {
     facts.iter().map(|(key, _)| *key).eq(READY_FACTS) && stage_times(timed)
 }
 
+/// The line of a `check` over `state` beside a host's count of `host`.
+fn check_line(state: &Path, host: Option<Free>) -> String {
+    let mut count = || host.clone();
+    check(Ok((&held(state), trusted())), &mut count)
+}
+
 /// Whether a `check` over `state` took its end record: every reason code but the one of no record.
 fn end_taken(state: &Path, host: Option<Free>) -> bool {
-    let mut count = || host.clone();
-    let line = check(Ok((&held(state), trusted())), &mut count);
-    !line.contains("\"check:record\"")
+    !check_line(state, host).contains("\"check:record\"")
 }
 
 /// The records one pair away from `whole`, each with the name of its change and the key it changes: each
@@ -268,7 +272,8 @@ fn a_record_cut_behind_any_byte_but_its_last_is_no_record() {
 /// to its place: the end record's 32 pairs take an unknown pair ahead of each, 30 exchanges and 30 moves that
 /// leave the verdict last, and the removal of each of the 15 times ahead of the burst's; the ready record's
 /// 22 pairs take an unknown pair ahead of each, 20 exchanges and 20 moves that leave the burst's time last,
-/// and the same 15 removals. No taken record changes a verdict or the run a record names. A reader that
+/// and the same 15 removals. Each taken end record gives `check` the line the writer's record gives, and
+/// each taken ready record names the writer's run, so none changes a verdict or a binding. A reader that
 /// holds a record to the writer's keys in the writer's order takes none of the 184, and this case then fails
 /// with the counts it took.
 #[cfg_attr(
@@ -279,19 +284,34 @@ fn a_record_cut_behind_any_byte_but_its_last_is_no_record() {
 fn the_readers_take_an_unknown_pair_another_order_and_a_missing_stage_time_beyond_the_writer_s_form()
  {
     let (state, ready, end) = served("made-pairs");
+    // The writer's own records: the line `check` gives for the end record, and the run the ready record names.
+    let whole = check_line(&state, free(10));
+    assert!(whole.contains("\"ok\": true"), "{whole}");
+    let run = served_run(&held(&state), trusted());
+    assert_eq!(run.as_deref(), Some(RUN));
     let (mut of_end, mut of_ready) = (Vec::new(), Vec::new());
     let mut tried = 0;
     for (change, key, text) in one_pair_away(&end) {
         tried += 1;
         std::fs::write(state.join("end"), &text).unwrap();
-        if end_taken(&state, free(10)) && !end_form(&text) {
+        let line = check_line(&state, free(10));
+        if !line.contains("\"check:record\"") && !end_form(&text) {
+            assert_eq!(
+                line, whole,
+                "{change}, {key}: the line of the writer's record"
+            );
             of_end.push((change, key));
         }
     }
     for (change, key, text) in one_pair_away(&ready) {
         tried += 1;
         std::fs::write(state.join("ready"), &text).unwrap();
-        if served_run(&held(&state), trusted()).is_some() && !ready_form(&text) {
+        let named = served_run(&held(&state), trusted());
+        if named.is_some() && !ready_form(&text) {
+            assert_eq!(
+                named, run,
+                "{change}, {key}: the run of the writer's record"
+            );
             of_ready.push((change, key));
         }
     }
