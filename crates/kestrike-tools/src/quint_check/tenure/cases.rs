@@ -1,3 +1,4 @@
+use super::reclaim_cases::bounded;
 use super::*;
 use crate::json::Integer;
 use crate::quint_check::{Case, CaseFields, Command, Expected, Refusal, forms};
@@ -9,6 +10,14 @@ pub(super) type RunEdits = (&'static str, &'static [Replacement]);
 
 fn edits(replacements: &[Replacement]) -> Vec<(String, String)> {
     replacements.iter().copied().map(edit).collect()
+}
+
+fn init_of(run: &str) -> &'static str {
+    if RECLAIM_ROOTED_RUNS.contains(&run) {
+        RECLAIM_INIT
+    } else {
+        ""
+    }
 }
 
 fn scheduled(mut f: CaseFields, schedule: Option<Schedule>) -> CaseFields {
@@ -65,9 +74,13 @@ pub(super) fn cases(
         let mut reach = forms::reach("tenure", witness)?.fields().clone();
         if witness == FENCED_REACH.0 {
             let prefix = [&FRESH_H1[..], &FENCE.map(String::from)].concat();
-            reach.extra = format!("{}{}", prefixed(&prefix, Some("takeoverStep")), reach.extra);
+            reach.extra = format!(
+                "{}{}",
+                prefixed(&prefix, Some(TAKEOVER_STEP.step)),
+                reach.extra
+            );
             reach.step = Some("prefixed".into());
-            let bound = prefix.len() + FENCED_REACH.1;
+            let bound = bounded(&reach.name, prefix.len(), FENCED_REACH.1)?;
             reach.settings.insert("BOUND".into(), bound.to_string());
             reach.after = Some(Integer::from(prefix.len() + 1));
             cases.push(Case::try_from(reach)?);
@@ -80,11 +93,7 @@ pub(super) fn cases(
             .iter()
             .find(|row| row.0 == *name)
             .map_or_else(Vec::new, |row| edits(row.1));
-        let init = if RECLAIM_ROOTED_RUNS.contains(name) {
-            RECLAIM_INIT
-        } else {
-            ""
-        };
+        let init = init_of(name);
         let safety = format!(
             "{init}  val runSafety = safety and (turn == {} implies {end})\n",
             recipe.len()
@@ -248,7 +257,7 @@ fn controls(runs: &[Run], run_edits: &[RunEdits], mutants: &[ModelMutant]) -> Re
     let prefix = [&FRESH_H1[..], &opened, &CHAIN, &acts(&["takeoverPreempt(3)"])].concat();
     let bound = prefix.len() + 5;
     let invariants = TAKEOVER_INVARIANTS.join(" and ");
-    let extra = format!("{}  val takeoverSafety = {invariants}\n", prefixed(&prefix, Some("takeoverStep")));
+    let extra = format!("{}  val takeoverSafety = {invariants}\n", prefixed(&prefix, Some(TAKEOVER_STEP.step)));
     let searched = |mut f: CaseFields| {
         f.step = Some("prefixed".into());
         f.settings.insert("BOUND".into(), bound.to_string());
@@ -263,7 +272,8 @@ fn controls(runs: &[Run], run_edits: &[RunEdits], mutants: &[ModelMutant]) -> Re
 
     for (name, mutation, trace) in REUSED_KEY_CONTROLS.iter() {
         let mutations = [edits_of(name, "reusedAttachmentKey")?, vec![edit(*mutation)]].concat();
-        let f = declared(format!("tenure-run-{name}"), "StalePreemptRetainsVolume", mutations, RECLAIM_INIT.into());
+        let init = init_of("reusedAttachmentKey");
+        let f = declared(format!("tenure-run-{name}"), "StalePreemptRetainsVolume", mutations, init.into());
         cases.push(violated(directed(f, &REUSED_KEY), *trace)?);
     }
 

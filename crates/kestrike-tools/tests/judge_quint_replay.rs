@@ -3087,6 +3087,20 @@ fn a_head_whose_over_or_command_disagrees_with_its_base_blobs_or_registry_is_ref
             "{program}"
         );
     }
+    let programs = ["quint/tenure_check.py", "quint/tenure_fixtures.py"];
+    let listed = |paths: &[&str]| Value::Array(paths.iter().map(|&path| word(path)).collect());
+    for changed in [
+        &programs[..1],
+        &programs[1..],
+        &[programs[1], programs[0]][..],
+    ] {
+        assert_eq!(
+            refused(sweep, &|head| again_at(head, 0)
+                .insert("changed", listed(changed))),
+            "the entries of again change other paths than the overlay's programs",
+            "{changed:?}"
+        );
+    }
     let stated = text_of(head.get("command").expect("a command"), "the command").unwrap();
     let program = text_of(head.get("program").expect("a program"), "the program").unwrap();
     assert_eq!(
