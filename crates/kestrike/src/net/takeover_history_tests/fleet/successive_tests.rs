@@ -220,9 +220,11 @@ pub(super) fn isolated_on(root: u64) {
     // offered their FILL first, whose device command met Reservation Conflict.
     let first = &deposed[0];
     let shard = Shard::new(first.shard).expect("a shard number");
+    let paged =
+        (first.requests.iter()).any(|(key, _)| matches!(key, Key::Page(of, _) if *of == shard));
     assert_eq!(
-        (first.withdrawal, first.sent_on(Key::Page(shard, 0))),
-        (Some(Cause::RecordedHolder), (0, 0)),
+        (first.withdrawal, paged),
+        (Some(Cause::RecordedHolder), false),
         "{first:?}"
     );
     assert_eq!(first.sent_on(Key::Shard(shard)), (1, 0), "{first:?}");

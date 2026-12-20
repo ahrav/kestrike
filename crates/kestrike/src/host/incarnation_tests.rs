@@ -5072,11 +5072,8 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
     }
 }
 
-/// The peers are the restart sequence's, so no other role asks the caller's lookup. Over a volume record that
-/// holds another host's attach, which a lookup would be asked for, a fresh role, a retired one, a standby and
-/// an unnamed one each end with a lookup that unwinds as they end with one that answers. The standby waits out
-/// its view periods with no nomination, so it starts no takeover, whose peers alone would ask the lookup, and
-/// ends on the stop.
+/// When the volume record names another host's attachment, fresh, retired, and unnamed roles skip the instance
+/// lookup. A standby with an empty inbox also skips the lookup.
 #[test]
 fn a_role_whose_recovery_reads_no_peers_asks_no_lookup_of_an_instance() {
     let world = |role: &str| {
