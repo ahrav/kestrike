@@ -138,6 +138,9 @@
 //!   start) while the displaced volume shows an attachment or reads unknown, each wait of the step ahead of the
 //!   fence for the spare's state or its host's (`Unhealthy`, `Unlisted`, `Attacher`, `Unreported`) raises
 //!   `Alarm(Fence)` in its place (`ZoneLoop::fence_lingers`); the alarm sends no detach and writes no flip.
+//!   The `Unconfirmed` wait raises `Alarm(Fence)` at once behind a detach this loop sent for the receipt's fence or
+//!   over the receipt's fence mark (`ZoneLoop::fence_detached`), and otherwise once the standing fence is past its
+//!   bound (`ZoneLoop::fence_overdue`).
 //! - FENCE-MARK: `Reconciler::bar_marked` writes the fence's mark into an unmarked receipt and preserves an existing
 //!   mark.
 //! - ABANDON-ENTRY: `abandon` follows this tick's listing of the created volume as lost under an unheld receipt, a

@@ -172,7 +172,7 @@ enum Unread {
 }
 
 #[test]
-fn an_unreadable_entry_drops_the_first_listing_and_a_failed_listing_keeps_it() {
+fn an_unreadable_entry_or_a_failed_listing_drops_the_first_listing() {
     let cases = [
         Unread::Empty,
         Unread::Malformed,
@@ -213,9 +213,7 @@ fn an_unreadable_entry_drops_the_first_listing_and_a_failed_listing_keeps_it() {
             assert!(held.detaches.is_empty(), "{unread:?}");
             assert!(!flipped(&cell, &lost), "{unread:?}");
         }
-        let failed = matches!(unread, Unread::Failed);
-        let held = cell.zone.fence_kept(shard(1));
-        assert_eq!(held, failed.then_some(at), "{unread:?}");
+        assert_eq!(cell.zone.fence_kept(shard(1)), None, "{unread:?} {at}");
         let world = &mut cell.fixture.world;
         world.faults.unlisted.clear();
         world.faults.listings.clear();
@@ -225,24 +223,72 @@ fn an_unreadable_entry_drops_the_first_listing_and_a_failed_listing_keeps_it() {
             .find(|row| row.volume == lost.active);
         row.unwrap().attachments.clear();
         let clean = turn(&mut cell);
-        let mut flip = clean.step.and_then(|step| step.replaced);
-        if !failed {
-            assert_eq!(
-                verdict(&clean),
-                Some(Verdict::Wait(Reason::Settling)),
-                "{unread:?}"
-            );
-            assert_eq!(cell.zone.fence_kept(shard(1)), Some(clean.at), "{unread:?}");
-            let turns = turns_to_flip(&mut cell, &lost);
-            let (last, waits) = turns.split_last().unwrap();
-            for waited in waits {
-                let settling = Some(Verdict::Wait(Reason::Settling));
-                assert_eq!(verdict(waited), settling, "{unread:?} {}", waited.at);
-            }
-            assert_eq!(last.at, clean.at + SETTLE_US, "{unread:?}");
-            flip = last.step.and_then(|step| step.replaced);
+        assert_eq!(
+            verdict(&clean),
+            Some(Verdict::Wait(Reason::Settling)),
+            "{unread:?}"
+        );
+        assert_eq!(cell.zone.fence_kept(shard(1)), Some(clean.at), "{unread:?}");
+        let turns = turns_to_flip(&mut cell, &lost);
+        let (last, waits) = turns.split_last().unwrap();
+        for waited in waits {
+            let settling = Some(Verdict::Wait(Reason::Settling));
+            assert_eq!(verdict(waited), settling, "{unread:?} {}", waited.at);
         }
+        assert_eq!(last.at, clean.at + SETTLE_US, "{unread:?}");
+        let flip = last.step.and_then(|step| step.replaced);
         assert_eq!(flip, Some(Replaced::Flipped), "{unread:?}");
+        generation_once(&cell, &lost);
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Unanswered {
+    Own,
+    Survey,
+    Relisted,
+}
+
+/// An `Unlisted` fence listing invalidates the first clean listing even when the survey row is clean. A failed
+/// survey listing with no sighting invalidates the first clean listing, even if both reads miss a relisting.
+#[test]
+fn an_unlisted_answer_between_the_two_clean_listings_restarts_the_flip_s_pair() {
+    for unanswered in [Unanswered::Own, Unanswered::Survey, Unanswered::Relisted] {
+        let Fenced { mut cell, lost, .. } = fenced_zone();
+        let at = kept(&mut cell);
+        while cell.now_us < at + SETTLE_US / 3 {
+            let waited = turn(&mut cell);
+            let settling = Some(Verdict::Wait(Reason::Settling));
+            assert_eq!(verdict(&waited), settling, "{unanswered:?}");
+        }
+        let owner = instance(lost.owner.get());
+        let world = &mut cell.fixture.world;
+        match unanswered {
+            Unanswered::Own => {
+                world.faults.unlisted.insert(lost.active);
+            }
+            Unanswered::Survey => world.faults.volumes = true,
+            Unanswered::Relisted => {
+                world.faults.unlisted.insert(lost.active);
+                world.faults.volumes = true;
+                world.attach(lost.active, owner);
+            }
+        }
+        let unread = turn(&mut cell);
+        assert!(!flipped(&cell, &lost), "{unanswered:?}");
+        let world = &mut cell.fixture.world;
+        world.faults.unlisted.clear();
+        world.faults.volumes = false;
+        if matches!(unanswered, Unanswered::Relisted) {
+            world.detach(lost.active, owner);
+        }
+        let turns = turns_to_flip(&mut cell, &lost);
+        let flip_at = turns.last().unwrap().at;
+        assert!(
+            flip_at >= unread.at + TICK_US + SETTLE_US,
+            "{unanswered:?}: flip {flip_at}, unread answer {}",
+            unread.at
+        );
         generation_once(&cell, &lost);
     }
 }
@@ -320,7 +366,7 @@ fn a_survey_row_in_use_with_no_record_drops_the_first_listing() {
 /// A volume listing that the source refuses still carries its sightings (`VolumeSource::sighted`): a sighting of
 /// a bound instance on the displaced volume, from a row the source read ahead of the refusal, drops the fence's
 /// first listing, as the same row of a whole listing does, and the flip follows two clean listings behind it. A
-/// refused listing with no sighting of the volume keeps the first listing.
+/// refused listing with zero sightings of the volume drops the first listing too.
 #[test]
 fn a_sighting_in_a_volume_listing_the_source_refuses_drops_the_first_listing() {
     for sighted in [true, false] {
@@ -340,15 +386,15 @@ fn a_sighting_in_a_volume_listing_the_source_refuses_drops_the_first_listing() {
             refused.detaches
         );
         let kept_now = cell.zone.fence_kept(shard(1));
-        assert_eq!(kept_now, (!sighted).then_some(at), "{sighted}");
+        assert_eq!(kept_now, None, "{sighted} {at}");
         cell.fixture.world.faults.volumes = false;
         let cleared = cell.now_us;
         let turns = turns_to_flip(&mut cell, &lost);
         let flip_at = turns.last().unwrap().at;
-        match sighted {
-            true => assert!(flip_at >= cleared + SETTLE_US, "{flip_at} {cleared}"),
-            false => assert!(flip_at < cleared + SETTLE_US, "{flip_at} {cleared}"),
-        }
+        assert!(
+            flip_at >= cleared + SETTLE_US,
+            "{sighted}: {flip_at} {cleared}"
+        );
         generation_once(&cell, &lost);
     }
 }
@@ -634,7 +680,8 @@ fn a_fence_past_its_bound_alarms_on_ticks_whose_write_and_call_budgets_are_spent
         assert!(waited.detaches.is_empty(), "{}", waited.at);
         assert!(!flipped(&cell, &lost), "{}", waited.at);
         assert_eq!(receipt(&cell, 1).unwrap().attempt, 1);
-        assert_eq!(cell.zone.fence_kept(shard(1)), Some(at));
+        let kept_now = cell.zone.fence_kept(shard(1));
+        assert_eq!(kept_now, (waited.at < bound).then_some(at), "{}", waited.at);
     }
     assert_eq!(alarms, 2);
     (cell.bounds, cell.zone.bounds) = (bounds.clone(), bounds);
@@ -1557,6 +1604,34 @@ fn a_directory_that_omits_the_shard_drops_its_fence() {
     let flip_at = turns.last().unwrap().at;
     assert!(flip_at >= returned + SETTLE_US, "{flip_at} {returned}");
     generation_once(&cell, &lost);
+}
+
+#[test]
+fn a_fence_dropped_while_its_shard_was_omitted_queues_the_retirement_of_a_peer_s_flip_at_the_return()
+ {
+    let Fenced {
+        mut cell,
+        lost,
+        spare,
+        ..
+    } = fenced_zone();
+    kept(&mut cell);
+    super::list_shard_1(&mut cell, false);
+    turn(&mut cell);
+    assert!(!cell.zone.fences.contains_key(&shard(1)));
+    let record = cell.shard(1);
+    let (_, host) = record.spare.unwrap();
+    super::peer_flip(&cell, Target::of(&record), (spare, host)).unwrap();
+    assert!(flipped(&cell, &lost));
+    turn(&mut cell);
+    let state = record_of(&cell, lost.active).state;
+    assert_eq!(state, VolumeState::Active, "the omitted shard");
+    super::list_shard_1(&mut cell, true);
+    for _ in 0..4 {
+        turn(&mut cell);
+    }
+    assert_eq!(record_of(&cell, lost.active).state, VolumeState::Retired);
+    assert!(cell.zone.displaced.is_empty(), "the retirement settles");
 }
 
 #[test]
