@@ -1956,7 +1956,7 @@ impl<D: Disk> HoldAt<D> {
     /// `reused` latches the record where a write that an earlier submit passed on under `token` still
     /// has its `passed` entry, and then forgets that write. A completed write's entry left when its
     /// completion was handed on, and a refused write's at its refusal, so an entry that stands at the
-    /// token's next submit is of a write whose submit unwound: the driver may hold it (I10), and its line
+    /// token's next submit is of a write whose submit unwound: its line
     /// stays in the record with no terminal, where a replay admits its bytes beside what a completed
     /// write left at the same piece. A tenure that goes on behind it could so pass a check over a device
     /// that lost that completed write, so the record latches (LATCH): the command submitted now is
@@ -1964,6 +1964,11 @@ impl<D: Disk> HoldAt<D> {
     /// under the token is such a write too: its arming ends first, behind its `unheld` line, which the
     /// latch would keep from the record. A token submitted again behind a handed completion or a refusal
     /// finds no entry and latches nothing.
+    ///
+    /// The guard holds no more than that. It forgets the unwound write's entry, so where a driver took
+    /// that write ahead of the unwind (I10) and gives its completion behind the reuse, the wrapper finds
+    /// no entry that names the completion as a write's, and states no line of it. The guard's case
+    /// unwinds the submit ahead of the driver's acceptance, where no such completion comes.
     fn reused(&mut self, token: CommandToken) {
         self.ended(
             Some(token),
