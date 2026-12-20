@@ -194,6 +194,8 @@ pub(super) struct Script {
     kept: RefCell<Option<String>>,
     /// The scripted clock of the teardown watchdog under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`] and [`Plant::Late`].
     deadline: RefCell<Option<watchdog_tests::Scripted>>,
+    /// The teardown deadline the case's words give, where it is another than the bring-up cases' configuration's.
+    pub(super) teardown: Cell<Option<Duration>>,
 }
 
 impl Script {
@@ -738,7 +740,8 @@ impl Stages<TestPlatform> for Scripted {
                 Ok(watchdog)
             }
             _ => {
-                assert_eq!(deadline, config().teardown, "the teardown's deadline");
+                let expected = self.script.teardown.get().unwrap_or(config().teardown);
+                assert_eq!(deadline, expected, "the teardown's deadline");
                 Watchdog::arm(deadline, supervisor)
             }
         }
@@ -1033,7 +1036,19 @@ impl Process {
         counts: &mut dyn FnMut() -> Option<Free>,
         at_ready: impl FnOnce(&Record) -> Result<(), String>,
     ) -> (Record, bool, Vec<String>) {
-        let (platform, supervisor) = (TestPlatform::heap(4096), self.supervisor.clone());
+        self.started_under(self.supervisor.clone(), given, counts, at_ready)
+    }
+
+    /// [`started`](Self::started) with `supervisor` in place of this
+    /// process's recording one.
+    pub(super) fn started_under(
+        &mut self,
+        supervisor: Arc<dyn Supervisor>,
+        given: Given<'_>,
+        counts: &mut dyn FnMut() -> Option<Free>,
+        at_ready: impl FnOnce(&Record) -> Result<(), String>,
+    ) -> (Record, bool, Vec<String>) {
+        let platform = TestPlatform::heap(4096);
         let stages = Uncached(&mut self.stages);
         hosted::started(
             given,

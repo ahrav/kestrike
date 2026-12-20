@@ -2846,3 +2846,6 @@ fn the_stages_a_native_start_hands_its_guard_keep_the_environment_s_native_log()
         "the premise: the plain form keeps no log"
     );
 }
+
+#[path = "hosted_zero_deadline_tests.rs"]
+mod zero_deadline;
