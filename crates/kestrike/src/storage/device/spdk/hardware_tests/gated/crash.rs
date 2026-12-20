@@ -1574,7 +1574,9 @@ impl Handed {
 ///
 /// `read_start` returns an error if `last_start` fails, and if `handed` is no report of the start the other
 /// witnesses name. If a later start began, it returns an error if the check read behind a refused open, if the
-/// check read no reply, if an open record in the interval is refused or absent, if the count of opens that
+/// check read no reply, if a listed open record in the interval cannot be read as an open record or left its
+/// name behind the listing (a start with no listed open record, and an open record that reads refused, name
+/// no session and are no error), if the count of opens that
 /// name `session` is not one, if the open records or the check reports cannot be listed, or if a check report
 /// stands in the interval above the start that open names.
 pub(super) fn read_start(
@@ -1816,7 +1818,9 @@ fn changed(dir: &Path, base: &Base, (last, keys): (u64, u64)) -> Result<bool, St
 ///
 /// `judged` returns an outer `Err`, with no report, in the following cases: that the cycle's last start is
 /// another than `read`, or answered under another session than its accepted open names (behind a refused open
-/// the standing check adopts an owner, whose session is not compared); that the standing report is not the
+/// the standing check adopts an owner, whose session is not compared); where it reads the standing report
+/// (every path but the `None` above, which hands the report's text through behind [`read_start`]'s check of
+/// its name and ordinal alone), that the standing report is not the
 /// judged start's own, as [`reported`] reads it; and, where the standing verdict is no failure of
 /// rule 1 or of rule 2 and no reuse record of the cycle names a hit with other bytes, that the last start was
 /// given an instant and stands behind no interrupted start, or the refusal of a record or the ledger, the
@@ -2233,7 +2237,9 @@ thread_local! {
 ///   [`voided`] builds it, where [`judged`] refuses the cycle with an outer error; a report that [`reported`]
 ///   refuses is told and none is published.
 ///
-/// A publication replaces a regular file that stands at the name, and fails on an entry of another kind there.
+/// A publication replaces a regular file that stands at the name, and fails on an entry of another kind that
+/// its lookup ahead of the write finds there; an entry of another kind that takes the name behind that lookup
+/// is replaced by the rename.
 /// One that fails is told, exits 1 with no `RESULT`,
 /// and is followed by no second publication under that name, which would begin by unlinking an entry at the
 /// staging name that can be another writer's; the report's bytes can stand at the name then, since

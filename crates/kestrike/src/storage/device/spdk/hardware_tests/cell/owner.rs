@@ -2029,7 +2029,7 @@ fn staging_admitted(dir: &Path, name: &str, what: &str) -> Result<(), Cut> {
     }
 }
 
-/// `removal_admitted` runs the admissions of the live store's removal on the state directory as it stands and changes no entry: [`store_admitted`] at the kept name, then at the live name, and [`other_unmarked`] over the two. It returns the live name's admission and the kept store. [`remove_store_owned`] runs it ahead of its first change, and [`zero_by`] ahead of its first gate reading, so a zeroing refuses, with the owner file, both stores, the markers and the device unchanged, what the cleanup behind its writes would refuse. A kept store that no keep marker names passes, as it passes that cleanup.
+/// `removal_admitted` runs the admissions of the live store's removal on the state directory as it stands and changes no entry: [`store_admitted`] at the kept name, then at the live name, and [`other_unmarked`] over the two. It returns the live name's admission and the kept store. [`remove_store_owned`] runs it ahead of its first change, and [`zero_by`] ahead of its first gate reading, so a zeroing refuses, with the owner file, both stores, the markers and the device unchanged, what these admissions of the cleanup behind its writes would refuse. A kept store that no keep marker names passes, as it passes that cleanup. Behind these admissions the cleanup can still fail at a step of its own, such as an entry that cannot be unlinked or renamed; in a zeroing that failure comes behind the owner file's retirement and the device's writes, which it does not undo.
 fn removal_admitted(
     dir: &Path,
     mounted: Mounted<'_>,
@@ -2041,7 +2041,7 @@ fn removal_admitted(
     Ok((found, kept))
 }
 
-/// `remove_store_owned` retires the live store behind [`removal_admitted`]. [`retired`] holds the marker's check for its callers that retire the kept store, so this removal runs [`other_unmarked`] twice.
+/// `remove_store_owned` retires the live store behind [`removal_admitted`]. [`retired`] holds the marker's check for its callers that retire the kept store, so a removal that reaches [`retired`] runs [`other_unmarked`] twice.
 pub(super) fn remove_store_owned(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut> {
     let (found, kept) = removal_admitted(dir, mounted, owner)?;
     retired(dir, crate::soak::STORE_DIR, found, kept.as_ref(), mounted)
@@ -2074,7 +2074,7 @@ fn other_unmarked(
     Ok(())
 }
 
-/// `retired` ends a staged retirement of the store at `name` and retires the live store of the admission it is handed. It returns the refusal of [`other_unmarked`] before changing any entry.
+/// `retired` ends the staged retirement of the admission it is handed and retires the live store of that admission at `name`. The live and the kept store share the staging name and the marker, so the staged retirement it ends can be one that a removal at the other name began. It returns the refusal of [`other_unmarked`] before changing any entry.
 fn retired(
     dir: &Path,
     name: &str,

@@ -703,8 +703,8 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
             // A staging conflict retires the record at its name, and a replaced publication leaves the entry
             // that stands there.
             let kept = at == RecordStep::FileSync;
-            let record = std::fs::read(dir.join("record")).ok();
-            let left = (!kept).then_some(&b"another writer's file"[..]);
+            let record = state::read(dir, "record").unwrap();
+            let left = (!kept).then_some("another writer's file");
             assert_eq!(record.as_deref(), left, "{row}");
             let staged = std::fs::read(&staging).ok();
             assert_eq!(
@@ -743,6 +743,20 @@ fn passing_end(scratch: &Scratch) -> super::record::Ended {
     );
     assert_eq!((end.exit, &end.record["verdict"]), (0, &"none".into()));
     end
+}
+
+/// The end that a seal returns behind a failed publication states the failure whole: the record reads exit 1
+/// with no measure, a null verdict and the error's kind under `unsynced`, and the end holds no measure.
+fn assert_failure_record(refused: &super::record::Ended) {
+    let record = &refused.record;
+    assert_eq!(
+        (&record["exit"], &record["measures"]),
+        (&1.into(), &0.into()),
+        "{record}"
+    );
+    assert!(record["verdict"].is_null(), "{record}");
+    assert!(record["unsynced"].is_string(), "{record}");
+    assert!(refused.measures.is_empty(), "{record}");
 }
 
 /// Behind a first publication that a staging conflict refused, the seal publishes no second time and retires
@@ -790,7 +804,10 @@ fn a_seal_whose_publication_was_replaced_leaves_the_entry_at_the_record_s_name_w
     if include_str!("binding.rs") == include_str!("binding_start.rs") {
         return;
     }
-    let end = passing_end(&Scratch::new());
+    // The end holds a measure, so the returned end shows that the failure cleared it.
+    let mut end = passing_end(&Scratch::new());
+    end.measures.push("MEASURE a row".to_owned());
+    end.record["measures"] = 1.into();
     let held = Scratch::new();
     let dir = held.path();
     let named = dir.join("record");
@@ -815,7 +832,7 @@ fn a_seal_whose_publication_was_replaced_leaves_the_entry_at_the_record_s_name_w
         (1, false, 1),
         "one publication and no retirement, and the end reads exit 1"
     );
-    assert!(refused.record["unsynced"].is_string(), "{}", refused.record);
+    assert_failure_record(&refused);
     let planted = planted
         .get()
         .expect("the other writer's file took the name");
@@ -869,7 +886,7 @@ fn a_seal_whose_amended_publication_was_replaced_leaves_the_entry_at_the_record_
         (2, false, 1),
         "two publications and no retirement, and the end reads exit 1"
     );
-    assert!(refused.record["unsynced"].is_string(), "{}", refused.record);
+    assert_failure_record(&refused);
     let planted = planted
         .get()
         .expect("the other writer's file took the name");

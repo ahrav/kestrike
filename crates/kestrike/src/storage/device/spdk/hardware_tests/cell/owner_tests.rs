@@ -5744,6 +5744,56 @@ fn a_zeroing_beside_a_kept_store_that_no_keep_marker_names_runs_to_its_end_and_l
     }
 }
 
+/// The cleanup behind the zeroing's writes runs its admissions anew, on the directory as it then stands. A file
+/// that takes the kept name behind the admission ahead, at the zeroing's first gate reading, is refused by that
+/// cleanup: the zeroing returns the cleanup's refusal behind the owner file's retirement and the device's
+/// writes, and the live store and the file at the kept name stay as they stood.
+#[test]
+fn a_zeroing_s_cleanup_refuses_an_entry_that_took_the_kept_name_behind_the_admission_ahead() {
+    for held in [false, true] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let prefix = shape().prefix().unwrap() as usize;
+        let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(owner::KEPT));
+        store_at(&store, b"the live store");
+        rig.media.borrow_mut()[..prefix].fill(0xA5);
+        state::publish(&scratch.anchored(), state::OWNER, b"another form\n").unwrap();
+        let mut calls = 0;
+        let mut gate = || {
+            calls += 1;
+            if calls == 1 {
+                put(&kept, b"foreign").unwrap();
+            }
+            Ok(())
+        };
+        let zeroed = match held {
+            true => owner::zero_held(&mut rig, &scratch.anchored(), &shape(), &mut gate),
+            false => owner::zero(&mut rig, dir, &shape(), &mut gate),
+        };
+        assert_eq!(
+            zeroed,
+            Err(Cut::new("soak-store is no directory")),
+            "held {held}: the cleanup's own admission refuses the entry"
+        );
+        assert!(calls >= 1, "held {held}: the gate was read");
+        assert_eq!(state::read(dir, state::OWNER).unwrap(), None, "held {held}");
+        let zero = |&byte: &u8| byte == 0;
+        assert!(rig.media.borrow()[..prefix].iter().all(zero), "held {held}");
+        assert_eq!(
+            std::fs::read(store.join("watermark")).unwrap(),
+            b"the live store",
+            "held {held}: the live store stays"
+        );
+        assert_eq!(
+            std::fs::read(&kept).unwrap(),
+            b"foreign",
+            "held {held}: the file at the kept name stays"
+        );
+    }
+}
+
 #[test]
 fn a_preparation_of_a_class_outside_the_seams_keeps_the_owner_file() {
     let scratch = Scratch::new();

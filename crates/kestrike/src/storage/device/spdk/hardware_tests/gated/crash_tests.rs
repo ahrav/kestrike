@@ -2942,8 +2942,9 @@ fn a_check_behind_a_later_start_whose_open_was_refused_judges_no_start_and_voids
     let ((exit, out), before, after) = behind_a_kill(&cycle, || {
         let session = second_session(dir);
         // The standing check connects behind the accepted open of start 2. Behind it start 3 begins and its
-        // open is refused: the one open that names the reply's session and the highest report are start 2's,
-        // so the check read start 2, and the cycle's last start is start 3, whose open names no session.
+        // open is refused: the one open that names the reply's session is start 2's, no check report stands
+        // above it and the handed report is start 2's, so the check read start 2, and the cycle's last start
+        // is start 3, whose open names no session.
         let stood = RefCell::new(None);
         let checked = check_behind(exercise, || {
             let planted = later(exercise, (3, session), false);
@@ -3261,6 +3262,59 @@ fn a_check_behind_a_later_start_voids_the_report_its_two_witnesses_name_and_none
         );
         assert_eq!(before, after, "{row}: every report keeps its bytes");
     }
+}
+
+/// Behind a later start whose open alone names the session of the check's reply, while the handed report is
+/// that of the earlier start, which the standing check selected, the two witnesses name different starts and
+/// the judged start is unknown: the check exits 1 with no `RESULT` and publishes nothing. The earlier start's
+/// report and the entry under the later start's name keep their bytes.
+#[test]
+fn a_check_whose_handed_report_and_the_session_s_one_open_name_different_starts_publishes_nothing_and_exits_1()
+ {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let reports =
+        || [2, 3].map(|ordinal| state::read(dir, &record_name("check", ordinal)).unwrap());
+    let ((exit, out), before, after) = behind_a_kill(&cycle, || {
+        // A whole check ahead leaves the report of start 2 with its result under its name.
+        let whole = check(exercise);
+        assert_eq!(whole.0, 0, "the check ahead: {}", whole.1);
+        let session = second_session(dir);
+        let second = record_name("open", 2);
+        let kept = state::read(dir, &second)
+            .unwrap()
+            .expect("the open of start 2");
+        let stood = RefCell::new(None);
+        let checked = check_behind(exercise, || {
+            // Start 3 opens under the reply's session and holds a report under its name, and the open of
+            // start 2 names another session: the one open that names the reply's session is start 3's.
+            let planted = later(exercise, (3, session), true);
+            let mut open: Value = serde_json::from_str(kept.trim_end()).unwrap();
+            open["session"] = (session + 4).into();
+            state::publish(dir, &second, format!("{open}\n").as_bytes()).unwrap();
+            *stood.borrow_mut() = Some((planted, reports()));
+        });
+        let (planted, before) = stood.into_inner().expect("the standing check connected");
+        let after = reports();
+        for name in &planted {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        state::publish(dir, &second, kept.as_bytes()).unwrap();
+        (checked, before, after)
+    });
+    assert_eq!(
+        (exit, out.as_str()),
+        (1, ""),
+        "the handed report is start 2's and the session's one open is start 3's: no RESULT"
+    );
+    assert!(
+        before.iter().all(Option::is_some),
+        "premise: a report stands under each start's name: {before:?}"
+    );
+    assert_eq!(
+        before, after,
+        "no report is judged, rewritten or voided under either start"
+    );
 }
 
 #[test]
