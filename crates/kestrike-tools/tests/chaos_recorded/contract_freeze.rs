@@ -30,7 +30,7 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::judges;
 use kestrike_tools::tools::chaos_validate_contract::NAME;
 
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, private_dir};
 use crate::restart::{Start, started_again};
 use crate::scratch_support::scratch_root;
 
@@ -123,11 +123,11 @@ impl Tree {
 
     /// `cwd` returns the row's working directory. The name holds ordinary components alone, is
     /// empty or is `.`, the tree's root, so a row names no directory outside the tree. `cwd`
-    /// walks the name's components from the tree's root and reads each one's own status, with no
-    /// link followed. It panics on any other name, at a component that is a symbolic link, and
-    /// at one whose status does not read or that is no directory: a failed read refuses the row
-    /// and is not taken for the absence of a link. It judges the recorded name as the tree
-    /// stands at the call and confines no child behind it.
+    /// reads the own status of the tree's root and then of each directory the name's components
+    /// reach from it, with no link followed. It panics on any other name, at the root or a
+    /// component that is a symbolic link, and at one whose status does not read or that is no
+    /// directory: a failed read refuses the row and is not taken for the absence of a link. It
+    /// judges the recorded name as the tree stands at the call and confines no child behind it.
     fn cwd(&self, row: &Object) -> PathBuf {
         let below = name(member(row, "cwd"));
         let plain = Path::new(&below)
@@ -138,14 +138,18 @@ impl Tree {
             "{below:?} is no name of ordinary components alone, by which a working directory is \
              named below the tree"
         );
-        let mut at = self.path().to_path_buf();
-        for part in Path::new(&below).components().filter(|_| plain) {
-            at.push(part);
-            let status = fs::symlink_metadata(&at);
+        let stands = |at: &Path| {
+            let status = fs::symlink_metadata(at);
             let linked = status.as_ref().is_ok_and(fs::Metadata::is_symlink);
             assert!(!linked, "{below:?} passes through a link below the tree");
             let stands = status.is_ok_and(|status| status.is_dir());
             assert!(stands, "{below:?} is no directory that stands in the tree");
+        };
+        let mut at = self.path().to_path_buf();
+        stands(&at);
+        for part in Path::new(&below).components().filter(|_| plain) {
+            at.push(part);
+            stands(&at);
         }
         at
     }
@@ -692,6 +696,24 @@ fn an_entry_whose_status_does_not_read_is_refused() {
     );
 }
 
+/// `at_cwd` gives a row that holds the working directory `cwd` and no other member.
+fn at_cwd(cwd: &str) -> Object {
+    let hex: String = cwd.bytes().map(|byte| format!("{byte:02x}")).collect();
+    match json::parse(&format!(r#"{{"cwd": "{hex}"}}"#)) {
+        Ok(Value::Object(row)) => row,
+        other => panic!("{other:?} is no row"),
+    }
+}
+
+/// `refusal` returns the text by which `tree` refuses the working directory `cwd`.
+fn refusal(tree: &Tree, cwd: &str) -> String {
+    let row = at_cwd(cwd);
+    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tree.cwd(&row)));
+    let payload = read.expect_err("the working directory is refused");
+    let said = payload.downcast_ref::<String>();
+    said.expect("a formatted message").clone()
+}
+
 /// A row's working directory lies below its tree and stands there. A recorded name that is
 /// absolute, here an existing directory outside the tree, or that holds `..` is refused where the
 /// row's working directory is read, which is ahead of each child's start, and so is a name that
@@ -706,11 +728,6 @@ fn a_working_directory_outside_the_tree_is_refused() {
     fs::write(tree.path().join("tree/file"), "").expect("the file is written");
     fs::create_dir(outside.path().join("inner")).expect("the directory is made");
     symlink(outside.path(), tree.path().join("out")).expect("the link is made");
-    let hex = |text: &str| -> String { text.bytes().map(|byte| format!("{byte:02x}")).collect() };
-    let row = |cwd: &str| match json::parse(&format!(r#"{{"cwd": "{}"}}"#, hex(cwd))) {
-        Ok(Value::Object(row)) => row,
-        other => panic!("{other:?} is no row"),
-    };
     let beside = outside.path().to_str().expect("the scratch path is UTF-8");
     let above = format!(
         "../{}",
@@ -719,7 +736,7 @@ fn a_working_directory_outside_the_tree_is_refused() {
     let outer = "is no name of ordinary components alone";
     let absent = "is no directory that stands in the tree";
     let linked = "passes through a link below the tree";
-    for (cwd, refusal) in [
+    for (cwd, expected) in [
         (beside, outer),
         (above.as_str(), outer),
         ("tree/../..", outer),
@@ -729,15 +746,39 @@ fn a_working_directory_outside_the_tree_is_refused() {
         ("out", linked),
         ("out/inner", linked),
     ] {
-        let row = row(cwd);
-        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tree.cwd(&row)));
-        let payload = read.expect_err("the working directory is refused");
-        let said = payload
-            .downcast_ref::<String>()
-            .expect("a formatted message");
-        assert!(said.contains(refusal), "{cwd}: {said}");
+        let said = refusal(&tree, cwd);
+        assert!(said.contains(expected), "{cwd}: {said}");
     }
-    assert_eq!(tree.cwd(&row("")), tree.path());
-    assert_eq!(tree.cwd(&row(".")), tree.path());
-    assert_eq!(tree.cwd(&row("tree/two")), tree.path().join("tree/two"));
+    assert_eq!(tree.cwd(&at_cwd("")), tree.path());
+    assert_eq!(tree.cwd(&at_cwd(".")), tree.path());
+    assert_eq!(tree.cwd(&at_cwd("tree/two")), tree.path().join("tree/two"));
+}
+
+/// The tree's root is judged as each directory below it is. The empty name and `.` name the
+/// root: where the root is gone they are refused as no directory that stands, and where a link to
+/// a directory that stands has taken the root's place they are refused as a link. The root that
+/// the case removes and replaces is an entry of a directory of the case's own, which the checked
+/// helper made at mode 0700 and which stands until the case's tree is dropped: each name the
+/// case vacates is one that this user alone can take, and the drop of the case's tree removes by
+/// such a name. The case makes the root again at its end, for the removal of the tree's drop.
+#[test]
+fn a_working_directory_at_a_root_that_is_gone_or_is_a_link_is_refused() {
+    let holder = Tree::made("chaos-contract-freeze-holder");
+    let outside = Tree::made("chaos-contract-freeze-aside");
+    let tree = Tree(holder.path().join("root"));
+    private_dir(tree.path()).expect("the root is made");
+    fs::remove_dir(tree.path()).expect("the root is removed");
+    for cwd in ["", "."] {
+        let said = refusal(&tree, cwd);
+        let absent = said.contains("is no directory that stands in the tree");
+        assert!(absent, "{cwd:?} at a root that is gone: {said}");
+    }
+    symlink(outside.path(), tree.path()).expect("the link is made");
+    for cwd in ["", "."] {
+        let said = refusal(&tree, cwd);
+        let linked = said.contains("passes through a link below the tree");
+        assert!(linked, "{cwd:?} at a root that is a link: {said}");
+    }
+    fs::remove_file(tree.path()).expect("the link is removed");
+    private_dir(tree.path()).expect("the root is made again");
 }
