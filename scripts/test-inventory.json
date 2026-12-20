@@ -5630,7 +5630,18 @@
         "doc:kestrike_tools",
         "kestrike_tools",
         "tools"
-      ]
+      ],
+      "required": {
+        "tools": {
+          "modules": [
+            "runbook_commands"
+          ],
+          "tests": [
+            "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
+            "runbook_commands::a_fixture_runbook_that_names_an_absent_word_is_refused_by_its_step"
+          ]
+        }
+      }
     },
     "kept-threads": {
       "targets": [
