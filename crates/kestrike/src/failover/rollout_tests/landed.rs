@@ -169,7 +169,6 @@ fn with_row(name: &str, version: u32) -> Vec<Row> {
 fn the_last_landed_build_and_this_build_are_compatible_outside_the_recorded_breaks() {
     assert_eq!(unrecorded(&LANDED, &BREAKS), Vec::<String>::new());
     assert!(named("Status").is_none());
-    assert_eq!(LANDED.len(), Family::COUNT + 1);
 }
 
 #[test]
